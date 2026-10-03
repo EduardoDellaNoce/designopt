@@ -1,4 +1,8 @@
-"""Population scatter plots and per-algorithm progress entry points.
+"""Draw population histories and the recorded decisions of population algorithms.
+
+Static plots show final generations. Animation frames show successive retained generations.
+Coordinate projections expose population movement. Stage plots also show the operators that produced
+each generation.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -45,7 +49,7 @@ from .stages import _plot_population_stage_progress, _resolve_population_stage
 
 @_close_new_figures_on_error
 def plot_population(result: PopulationOptimizationResult) -> PlotResult:
-    """Plot initial and final population projections plus best-value convergence.
+    """Plot initial and final populations beside best-objective history.
 
     Parameters
     ----------
@@ -57,6 +61,11 @@ def plot_population(result: PopulationOptimizationResult) -> PlotResult:
     PlotResult
         Figure containing population-projection and best-objective axes.
 
+    Notes
+    -----
+    For one variable, place initial and final populations on separate horizontal rows.
+    Otherwise project the first two design coordinates.
+    The second panel uses recorded iteration numbers and best objective values.
     """
 
     dimension = result.problem.bounds.dimension
@@ -92,7 +101,7 @@ def plot_population(result: PopulationOptimizationResult) -> PlotResult:
 def animate_population(
     result: PopulationOptimizationResult, *, interval: int = 200
 ) -> FuncAnimation:
-    """Create a pairwise population animation from recorded population iterations.
+    """Animate the first two coordinates of each retained population.
 
     Parameters
     ----------
@@ -104,8 +113,13 @@ def animate_population(
     Returns
     -------
     FuncAnimation
-        Animation object or controller for selecting, saving, and replaying frames.
+        Matplotlib animation for saving and replaying the recorded populations.
 
+    Notes
+    -----
+    Project the first two coordinates of each retained population.
+    Convert the millisecond interval to frames per second and disable the slider.
+    Return the underlying Matplotlib animation object.
     """
 
     if result.problem.bounds.dimension < 2:
@@ -128,7 +142,7 @@ def animate_population(
     axis.grid(True)
 
     def update(frame: int) -> tuple[PathCollection]:
-        """Update the artists for the requested animation frame.
+        """Draw the recorded data for one animation frame.
 
         Parameters
         ----------
@@ -140,6 +154,9 @@ def animate_population(
         tuple[PathCollection]
             The updated population scatter collection.
 
+        Notes
+        -----
+        Use the zero-based frame index to select retained evidence and update existing artists.
         """
         population = frames[frame].population
         scatter.set_offsets(population[:, :2])
@@ -227,6 +244,15 @@ def plot_population_progress(
         Static final current/next population projections, or a generation
         controller updating every ordered pair of design variables.
 
+    Notes
+    -----
+    Generic plots use every ordered coordinate pair, so swapped axes receive separate panels.
+    Each frame compares the saved starting population with the population produced by that
+    generation.
+    Sparse histories require enough evidence to identify the starting population.
+    Stage plots instead use unordered coordinate pairs and recorded algorithm-specific decisions.
+    Contours are available only for two-variable problems.
+    When no generation records exist, return a static initial/final population plot.
     """
 
     if result.problem.bounds.dimension < 2:
@@ -330,7 +356,7 @@ def plot_population_progress(
             axis.legend()
 
     def update(frame: int) -> tuple[Artist, ...]:
-        """Update the artists for the requested animation frame.
+        """Draw the recorded data for one animation frame.
 
         Parameters
         ----------
@@ -342,6 +368,9 @@ def plot_population_progress(
         tuple[Artist, ...]
             Current- and next-population scatter artists for every projection.
 
+        Notes
+        -----
+        Use the zero-based frame index to select retained evidence and update existing artists.
         """
         current = _population_start(result, frames, frame)
         following = frames[frame].population
@@ -431,6 +460,12 @@ def plot_differential_evolution_progress(
     PlotResult | AnimationController
         Static final-generation stage panels, or a generation controller.
 
+    Notes
+    -----
+    Project every unordered coordinate pair into four stage panels.
+    Saved donor indices and vectors show mutation. Coordinate masks show recombination.
+    Survivor decisions distinguish retained population members from accepted or rejected trials.
+    The function draws saved decisions without rerunning differential evolution.
     """
 
     return plot_population_progress(
@@ -511,6 +546,13 @@ def plot_genetic_algorithm_progress(
     PlotResult | AnimationController
         Static final-generation stage panels, or a generation controller.
 
+    Notes
+    -----
+    Project every unordered coordinate pair into four stage panels.
+    Saved parent indices show selection. Offspring show crossover and mutation.
+    Survivor evidence identifies which original and mutated candidates remain in the next
+    population.
+    The function draws saved decisions without rerunning the genetic algorithm.
     """
 
     return plot_population_progress(
@@ -597,6 +639,12 @@ def plot_particle_swarm_progress(
     PlotResult | AnimationController
         Static final-generation swarm panels, or a generation controller.
 
+    Notes
+    -----
+    Project every unordered coordinate pair into one panel.
+    Personal and global best positions provide the recorded attraction targets.
+    Velocity arrows show the displacement information retained for that generation.
+    The function draws saved decisions without rerunning particle swarm optimization.
     """
 
     return plot_population_progress(

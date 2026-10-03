@@ -1,4 +1,9 @@
-"""Observable drawing and callback-domain regressions for point plots.
+"""Check plotted data, callback domains, and figure ownership.
+
+Literal traces control the values available to each animation frame.
+Restricted callbacks detect invalid grid or derivative samples.
+Failure cases verify that a drawing operation closes its new figures while preserving existing
+figures.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -77,7 +82,9 @@ def _result(problem: OptimizationProblem) -> OptimizationResult:
 
 @pytest.mark.usefixtures("owned_figures")
 def test_animation_drawing_and_saving_preserve_selected_frame(tmp_path: Path) -> None:
-    """Draw and GIF export keep the public controller, slider and artist in sync."""
+    """Draw and Graphics Interchange Format (GIF) export keep the public controller, slider and
+    artist in sync.
+    """
     figure, axis = plt.subplots()
     line = axis.plot([], [])[0]
     axis.set_xlim(0.0, 2.0)

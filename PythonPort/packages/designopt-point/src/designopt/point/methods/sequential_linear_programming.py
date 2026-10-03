@@ -1,17 +1,31 @@
-"""Sequential linear programming with move limits and feasibility retries.
+"""Solve smooth constrained problems through bounded sequential linear programming
+(SLP) steps.
 
-Linearize objective and constraints at the current design and solve an LP
-in the displacement variable. Move limits bound that displacement. If solving
-or checking the candidate fails, shrink the move allowance and retry. An
-optional line search further shortens an accepted feasible step, and its
-candidate is checked against the nonlinear constraints again.
+Accept one continuous initial design, finite bounds, configured constraints,
+and optional derivative/solver callbacks.
+Return accepted designs, evaluator objectives, actual residuals, counts, and
+sequential-model history.
+Solve a move-limited linear program (LP) and check its candidate against the
+original constraints.
+If the solve or feasibility check fails, shrink the move allowance and retry.
+The default LP backend is SciPy HiGHS; an injected linear_solver can replace
+it.
+An optional golden-section search shortens the feasible proposal.
+Use the searched endpoint only when its original constraints are feasible;
+otherwise retain the full feasible proposal.
 
-The default subproblem solver is the SciPy HiGHS adapter, not the native tableau
-simplex; an injected linear_solver can replace it. Finite differences are the
-default derivatives. Constraint inequalities use c(x) <= 0. The history stores
-accepted endpoints with their scalar objectives and actual nonlinear residuals.
-Shared finalization checks feasibility and first-order stationarity before
-reporting convergence after objective stagnation.
+Linearize the objective and constraints at the current point in displacement
+coordinates.
+Move limits control the region where these first-order models are used.
+Relative allowances use max(abs(current_coordinate), 1); absolute allowances
+use direct coordinate units.
+Finite differences stay within design bounds; analytic callbacks can replace
+them.
+Inequalities use c(x) <= 0, and equalities use zero residuals.
+Objective stagnation triggers final feasibility and, by default, a
+linearized-cone stationarity check.
+The result remains a local calculation dependent on model smoothness and
+derivative accuracy.
 
 Examples
 --------
@@ -86,21 +100,32 @@ from designopt.point.results import (
 
 @dataclass(frozen=True, slots=True, eq=False)
 class SlpOptions(ImmutableArrayRecord):
-    """Sequential linear programming controls.
+    """Configure sequential linear programming (SLP) models, retries, and final
+    verification.
+
+    Default to 100 iterations, objective tolerance=1e-6, and move_limit=0.5.
+    Use move_limit_update=0.9, minimum_move_limit=0.05, and at most ten subproblem
+    attempts per iteration.
+    Enable line_search by default and leave normalize_direction false.
+    Use LPBackendOptions for the HiGHS linear programming (LP) backend.
+    StationarityOptions enables final linearized feasible-descent verification by
+    default.
+    Move limits keep first-order approximations local; reducing them cannot
+    guarantee a feasible nonlinear step.
 
     Attributes
     ----------
     derivative_policy : DerivativePolicy
-        Bound-aware numerical gradient, Jacobian and Hessian relative steps.
-        Supplied analytic providers remain in use during final verification.
+        Relative steps for numerical gradients, Jacobians, and Hessians inside bounds.
+        Use supplied analytic providers during final verification too.
     stationarity : StationarityOptions
-        Final verification, active-set and descent-LP settings; verification
-        remains enabled by default.
+        Controls for final verification, active inequalities, and feasible-descent
+        linear programs. Enable verification by default.
     history_stride : int
-        Retain first, latest, and each stride-th completed iteration.
+        Retain the first and latest completed iterations, and every history_stride iterations.
     history_limit : int | None
-        Optional positive cap retaining the latest selected records; counts
-        and completed iterations remain independent of trace retention.
+        Positive optional limit on retained records. Keep the latest selected records.
+        Retention does not change counts or completed iterations.
     max_iterations : int
         Maximum number of algorithm iterations.
     tolerance : float
@@ -110,12 +135,12 @@ class SlpOptions(ImmutableArrayRecord):
         max(abs(current_coordinate), 1); absolute mode uses it directly.
         Both modes clip the resulting local bounds to the problem box.
     move_limit_update : float
-        Factor applied to shrink the move limit after a rejected step.
+        Factor applied after failed feasibility attempts and after each completed iteration.
     minimum_move_limit : float
-        Smallest move limit allowed before the search is considered stalled.
+        Positive floor on the move parameter during retries and later iterations.
     max_feasibility_retries : int
-        Number of times the move limit is shrunk to recover feasibility of
-        the linearized subproblem before giving up on an iteration.
+        Maximum subproblem attempts, including the first attempt,
+        before returning NO_FEASIBLE_STEP for the iteration.
     line_search : bool
         Whether a golden-section line search is performed along each accepted
         step direction.
@@ -127,7 +152,7 @@ class SlpOptions(ImmutableArrayRecord):
         Controls for the HiGHS LP adapter used on each linearized subproblem;
         method, iteration limit and validated backend settings are forwarded.
     stop_callback : StopCallback | None
-        Optional user callback invoked each iteration to request early termination.
+        Optional callback called after each iteration. Return true to request termination.
     """
 
     derivative_policy: DerivativePolicy = field(default_factory=DerivativePolicy)
@@ -197,25 +222,34 @@ def sequential_linear_programming(
     line_search_function: ConstraintLineSearch | None = None,
     convergence_function: ConstraintConvergence | None = None,
 ) -> ConstrainedOptimizationResult:
-    """Solve a nonlinear constrained problem through feasible linearized steps.
+    """Solve a constrained objective through feasible sequential linear programming
+    (SLP) proposals.
+
+    Use one continuous initial point and finite bounds.
+    Construct a move-limited linear program from current objective and residual
+    derivatives.
+    Retry with smaller moves until the original constraints accept a proposal.
+    If optional line-search motion is infeasible, retain the full feasible
+    proposal.
+    Return accepted endpoints, residuals, counts, and sequential-model history.
+    Objective-change convergence is qualified by final feasibility and default
+    first-order verification.
 
     Parameters
     ----------
     problem : OptimizationProblem
-        Optimization problem defining the objective, constraints, and bounds.
+        Problem containing the objective, constraints, bounds, and initial design.
     options : SlpOptions | None
-        Move-limit, feasibility-retry, line-search, linear-subproblem,
-        convergence, and iteration controls; :class:`SlpOptions` defaults are
-        used when omitted.
+        Move bounds, feasibility retries, line search, subproblem budgets,
+        convergence, and outer iterations. If omitted, use :class:`SlpOptions` defaults.
     relative_move_limit : bool
         Scale the move allowance by ``max(abs(x), 1)`` instead of using an
         absolute allowance at every coordinate. Ignored when
         ``move_limit_function`` is supplied.
     move_limit_function : MoveLimitFunction | None
-        Optional callback ``(point, move_limit, lower, upper) -> Bounds``
-        implementing a custom move-limit strategy. When
-        omitted, ``relative_move_limit`` selects between the built-in
-        :func:`relative_move_limits` and :func:`absolute_move_limits`.
+        Custom callback ``(point, move_limit, lower, upper) -> Bounds``.
+        If omitted, select :func:`relative_move_limits` or :func:`absolute_move_limits`
+        with relative_move_limit.
     gradient_function : GradientFunction | None
         Optional analytic objective-gradient callback.
     jacobian_function : JacobianFunction | None
@@ -233,7 +267,6 @@ def sequential_linear_programming(
     ConstrainedOptimizationResult
         Final design/objective/constraint residuals, termination status,
         evaluation counts, and sequential linearization history.
-
     """
 
     options = SlpOptions() if options is None else options
@@ -380,14 +413,19 @@ def sequential_linear_programming(
 def absolute_move_limits(
     point: object, move_limit: FloatArray | float, lower: object, upper: object
 ) -> Bounds:
-    """Return absolute move limits clipped to global bounds.
+    """Return direct coordinate move bounds intersected with the global design box.
+
+    Subtract move_limit from point for lower bounds and add it for upper bounds.
+    Accept a broadcast scalar or per-coordinate allowance in design units.
+    Return Bounds after intersection with lower and upper.
+    These limits do not multiply the allowance by the global bound width.
 
     Parameters
     ----------
     point : object
         Design point to evaluate.
     move_limit : FloatArray | float
-        Absolute or relative per-variable move allowance.
+        Direct coordinate allowance, scalar or one value per variable.
     lower : object
         Per-variable lower bounds.
     upper : object
@@ -397,7 +435,6 @@ def absolute_move_limits(
     -------
     Bounds
         Lower and upper bounds after applying the requested move limits.
-
     """
 
     current_point = _as_real_array(point, name="point").reshape(-1)
@@ -413,14 +450,19 @@ def absolute_move_limits(
 def relative_move_limits(
     point: object, move_limit: FloatArray | float, lower: object, upper: object
 ) -> Bounds:
-    """Return relative move limits clipped and correctly ordered.
+    """Return relative coordinate move bounds intersected with the global design box.
+
+    Multiply move_limit by max(abs(point), 1) before applying absolute_move_limits.
+    The unit floor permits motion from zero or small coordinates.
+    Return the intersected Bounds; allowances depend on current coordinate
+    magnitudes rather than global bound widths.
 
     Parameters
     ----------
     point : object
         Design point to evaluate.
     move_limit : FloatArray | float
-        Absolute or relative per-variable move allowance.
+        Relative coordinate allowance, scalar or one value per variable.
     lower : object
         Per-variable lower bounds.
     upper : object
@@ -430,7 +472,6 @@ def relative_move_limits(
     -------
     Bounds
         Lower and upper bounds after applying the requested move limits.
-
     """
 
     current_point = _as_real_array(point, name="point").reshape(-1)

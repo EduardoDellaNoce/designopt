@@ -1,4 +1,9 @@
-"""Controlled regression cases for point methods, probes and trace rendering.
+"""Check method callbacks, numerical probes, and plot behavior with controlled inputs.
+
+Known coefficients and derivatives expose domain, shape, and representability errors.
+Genetic operators must preserve requested row counts and finite values.
+Plot and animation limits must reject excessive work before model or frame callbacks run.
+Unavailable derivative evidence remains distinct from measured zero values.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -136,7 +141,7 @@ def test_fitness_rejects_invalid_pressure(exponent: float) -> None:
     ],
 )
 def test_genetic_selection_rejects_invalid_parent_pairs(selection: FloatArray) -> None:
-    """Extension indices cannot truncate, wrap or broadcast."""
+    """Reject parent indices that require truncation, wrapping, or implicit repetition."""
     problem = replace(_bounded_problem(), initial_design=np.array([[0.0], [0.5], [1.0], [1.5]]))
     with pytest.raises(ValueError, match="selection_function"):
         genetic_algorithm(
@@ -191,7 +196,12 @@ def test_heuristic_crossover_preserves_fitter_parent_and_extrapolates() -> None:
 
 
 def test_gp_response_default_and_acquisition_latent_quantity() -> None:
-    """Public noisy-response variance and latent EI use distinct declared quantities."""
+    """Public noisy-response variance and latent expected improvement (EI) use distinct declared
+    quantities.
+
+    Response variance includes observation noise. Expected improvement uses latent function
+    variance.
+    """
     model = GaussianProcess(np.array([[0.0]]), np.array([0.0]), noise=1.0)
     response = model.predict([[0.0]])
     latent = model.predict([[0.0]], uncertainty_kind="latent")
@@ -236,7 +246,11 @@ def test_physical_domain_affine_and_quadratic_coefficients() -> None:
 
 
 def test_offset_independent_validation_detects_hidden_nonaffinity() -> None:
-    """A large constant cannot permit unresolved or nonlinear coefficient recovery."""
+    """A large constant cannot permit unresolved or nonlinear coefficient recovery.
+
+    Validation compares variations so a large constant offset cannot conceal a nonlinear
+    response.
+    """
     with pytest.raises(ValueError, match=r"polynomial degree|resolution"):
         extract_program_coefficients(
             lambda points: 1e16 + 2 * points[:, 0] ** 2,
@@ -268,13 +282,13 @@ def test_coefficient_resource_limit_precedes_callback() -> None:
 def test_scalar_derivatives_reject_vector_callback_outputs(
     method: Callable[..., FloatArray],
 ) -> None:
-    """Scalar derivative APIs do not silently select the first response."""
+    """Scalar derivative functions require a scalar response from every callback evaluation."""
     with pytest.raises(ValueError, match="stable width"):
         method(lambda point: np.array([point[0], point[0] ** 2]), [1.0])
 
 
 def test_jacobian_rejects_changed_width_and_nonfinite_outputs() -> None:
-    """Every numerical probe preserves the declared finite output width."""
+    """Numerical probes require the same output width and finite values."""
     with pytest.raises(ValueError, match="stable width"):
         finite_difference_jacobian(
             lambda point: np.array([0.0, 1.0]) if point[0] == 0 else np.array([1.0]), [0.0]
@@ -342,7 +356,9 @@ def test_final_stationarity_preserves_selected_derivative_providers() -> None:
 
 
 def test_qp_infeasibility_is_structured_and_sqp_does_not_certify_nonlinear_infeasibility() -> None:
-    """Mathematical infeasibility stays a solver outcome rather than input failure."""
+    """Report mathematical infeasibility as a solver outcome. A failed nonlinear step does not
+    certify global infeasibility.
+    """
     program = QuadraticProgram(
         quadratic=np.array([[1.0]]),
         linear=np.array([0.0]),
@@ -448,7 +464,10 @@ def test_plot_options_own_nested_configuration_and_survive_pickle() -> None:
 
 
 def test_omitted_gradient_evidence_is_unavailable() -> None:
-    """Empty retained derivatives never plot as measured zero gradients."""
+    """Empty retained derivatives never plot as measured zero gradients.
+
+    A missing derivative array cannot be interpreted as a measured stationary gradient.
+    """
     result = steepest_descent(
         _bounded_problem(), options=LocalOptions(max_iterations=1, retain_derivatives=False)
     )
@@ -457,7 +476,9 @@ def test_omitted_gradient_evidence_is_unavailable() -> None:
 
 
 def test_native_frame_dpi_override_has_one_effective_value(tmp_path: Path) -> None:
-    """Native still-frame DPI overrides the typed default without duplicate keywords."""
+    """Native still-frame dots per inch (DPI) overrides the typed default without duplicate
+    keywords.
+    """
     figure, axis = plt.subplots(figsize=(2, 1))
     (line,) = axis.plot([0, 1], [0, 1])
     plot_create_gif_video_slider(
@@ -490,7 +511,12 @@ def test_contour_resource_guard_precedes_evaluation() -> None:
 
 
 def test_sparse_bayesian_frames_keep_initial_doe_and_actual_previous_samples() -> None:
-    """Capped records cannot relabel earlier acquisition trials as initial DOE."""
+    """Capped records cannot relabel earlier acquisition trials as initial design of experiments
+    (DOE).
+
+    Evaluation offsets preserve the initial sample set and the chronology of later training
+    points.
+    """
     result = bayesian_stage_result()
     result = replace(result, history=result.history[1:])
     plots = plot_bayesian_progress_1d(result, number_evaluation_points=8)
@@ -524,7 +550,7 @@ def test_larger_derivative_step_resolves_quantized_objective_descent() -> None:
 
 
 def test_animation_memory_limit_precedes_frame_callback() -> None:
-    """Frame-buffer estimates reject expensive encoding before updates."""
+    """Reject animation buffers that exceed the memory limit before invoking frame updates."""
     figure, _ = plt.subplots(figsize=(2, 1))
 
     def forbidden(frame: int) -> NoReturn:
@@ -546,7 +572,7 @@ def test_animation_memory_limit_precedes_frame_callback() -> None:
 def test_combined_animation_budget_uses_its_own_dpi_despite_still_frame_override(
     tmp_path: Path,
 ) -> None:
-    """A lower still-frame DPI cannot understate the combined animation buffer."""
+    """A lower still-frame dots per inch (DPI) cannot understate the combined animation buffer."""
     figure, _ = plt.subplots(figsize=(2, 1))
 
     def forbidden(frame: int) -> NoReturn:
@@ -663,7 +689,7 @@ def test_simple_population_animation_uses_finite_observed_unbounded_extents() ->
 
 
 def test_result_dashboard_preflights_requested_panels() -> None:
-    """An explicit panel cap rejects a dashboard before objective evaluation."""
+    """Before evaluating the objective background, reject dashboards over the panel limit."""
     result = population_stage_result("differential_evolution")
 
     def forbidden(points: FloatArray) -> NoReturn:
@@ -719,7 +745,7 @@ def test_selected_bfgs_guard_changes_weak_curvature_steps(solver: str) -> None:
 
 
 def test_empty_genetic_extension_batches_preserve_population() -> None:
-    """No selected pairs and an empty mutation batch remain valid extensions."""
+    """Empty parent selection and mutation batches preserve the population."""
     initial = np.array([[0.0], [0.5], [1.0], [1.5]])
     result = genetic_algorithm(
         replace(_bounded_problem(), initial_design=initial),
@@ -764,7 +790,10 @@ def test_genetic_extensions_reject_wrong_width_extra_rows_and_nonfinite_values(
 def test_outer_methods_preserve_unavailable_inner_derivative_counts(
     solver: Callable[..., OptimizationResult],
 ) -> None:
-    """Unavailable backend derivative accounting cannot become a measured zero."""
+    """Unavailable backend derivative accounting cannot become a measured zero.
+
+    Unknown collaborator work is reported as unavailable, not as a measured zero count.
+    """
     problem = _bounded_problem(
         constraints=NonlinearConstraints(inequality=lambda points: -np.ones(points.shape[0])),
     )

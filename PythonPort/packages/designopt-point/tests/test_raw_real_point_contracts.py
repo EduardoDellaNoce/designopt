@@ -1,4 +1,8 @@
-"""Real-only point boundaries reject complex values before numeric conversion.
+"""Check real-value validation before numeric conversion at point optimization boundaries.
+
+Complex arrays include zero imaginary components to test representation-based rejection.
+Real object arrays exercise accepted inputs and the meanings of infinite or unavailable values.
+Analytic derivatives and optima check that validation preserves valid numerical behavior.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -202,7 +206,7 @@ def test_problem_and_coefficient_inputs_reject_complex_before_conversion(
             return QuadraticProgram(complex_value.reshape(1, 1), [0.0], 0.0, Bounds([-3.0], [3.0]))
     else:
         value = complex_value.reshape(1, 1) if boundary.endswith("matrix") else complex_value
-        # Construct the supplied branch once, keeping the other branch valid.
+        # Construct the tested branch once. Use valid data for the other branch.
         inputs = {
             "dimension": 1,
             "inequality_matrix": [[1.0]],
@@ -314,7 +318,7 @@ def test_line_search_objective_rejects_complex(complex_value: np.ndarray) -> Non
 
 
 def test_quasi_newton_hessian_rejects_complex(complex_value: np.ndarray) -> None:
-    """BFGS validates its supplied Hessian before a real update."""
+    """Validate supplied Hessians before real Broyden-Fletcher-Goldfarb-Shanno (BFGS) updates."""
     with pytest.raises(ValueError, match="hessian"):
         bfgs_hessian_update(complex_value.reshape(1, 1), [1.0], [1.0])
 
@@ -360,7 +364,7 @@ def test_genetic_callbacks_reject_complex_design_and_fitness(
 
 
 def test_sampling_callback_rejects_complex_designs(complex_value: np.ndarray) -> None:
-    """A sampling collaborator cannot silently write complex designs into real buffers."""
+    """Reject complex sampling callback designs before assignment to real arrays."""
     with pytest.raises(ValueError, match="sampler"):
         sampling_optimization(
             _problem(),
@@ -414,7 +418,10 @@ def test_real_bounds_and_scalarization_keep_sentinel_policies() -> None:
 
 
 def test_real_object_barrier_keeps_boundary_infinity() -> None:
-    """A real object zero residual remains the logarithmic barrier boundary."""
+    """A real object zero residual remains the logarithmic barrier boundary.
+
+    The logarithmic barrier diverges at a zero residual and forbids positive residuals.
+    """
     assert np.isposinf(logarithmic_barrier(np.array([[0.0]], dtype=object))[0])
 
 

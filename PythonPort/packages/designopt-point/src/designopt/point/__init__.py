@@ -1,4 +1,7 @@
-"""Inspectable numerical optimization algorithms with unified result traces.
+"""Expose numerical optimization methods, options, results, and plotting entry points.
+
+Load solver and plotting modules when callers request their public exports.
+Lazy loading avoids importing every solver during package initialization.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -413,7 +416,11 @@ _EXPORT_MODULES = {
 
 
 def __getattr__(name: str) -> object:
-    """Load a public numerical or plotting export only when requested."""
+    """Load a public numerical or plotting export only when requested.
+
+    Import the owning module for a requested public export and cache the exported value.
+    This keeps imports lazy while subsequent requests reuse the same public binding.
+    """
     module = _EXPORT_MODULES.get(name)
     if module is None:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
@@ -423,7 +430,11 @@ def __getattr__(name: str) -> object:
 
 
 def __dir__() -> list[str]:
-    """Include lazily available public names in interactive discovery."""
+    """Include lazily available public names in interactive discovery.
+
+    Combine loaded globals with lazy export names.
+    Interactive discovery can therefore show public names before their modules are imported.
+    """
     return sorted(set(globals()) | set(_EXPORT_MODULES))
 
 

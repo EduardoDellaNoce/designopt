@@ -1,4 +1,10 @@
-"""Shared population initialization, convergence, and result construction.
+"""Provide population initialization, convergence checks, and result construction.
+
+These helpers retain supplied initial designs, sample missing rows, and project the resulting
+population to its domain.
+Default convergence uses the objective range within the current population.
+Custom callbacks receive copied population state so their changes cannot modify solver state.
+Result construction checks the best design's constraints before reporting successful convergence.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -47,12 +53,16 @@ def convergence_criterion_max_population_variance(
 ) -> bool:
     """Return whether the current population objective range is within tolerance.
 
+    Compare the largest and smallest current scalar objectives. Despite the function name, this
+    criterion uses range rather than statistical variance. The other state arguments provide the
+    shared callback layout and do not affect the calculation.
+
     Parameters
     ----------
     optimum_candidate : object
-        Best design in the current generation. Accepted for compatibility with
-        the common population-convergence callback signature but not used by
-        this criterion.
+        Best design in the current generation. Accepted by the common population-convergence
+        callback signature.
+        This criterion does not use the design values.
     optimum_candidate_previous : object | None
         Best design in the preceding generation, or ``None`` when unavailable.
         This criterion does not inspect the design.
@@ -79,7 +89,6 @@ def convergence_criterion_max_population_variance(
     bool
         ``True`` when the current population objective range is no greater
         than ``tolerance``; otherwise ``False``.
-
     """
 
     del (
@@ -116,12 +125,16 @@ def convergence_criterion_optimum_candidate_variance(
 ) -> bool:
     """Return whether successive best objective values differ by at most tolerance.
 
+    If either preceding best design or preceding best objective is unavailable, return False.
+    Otherwise compare successive best scalar objective values. Despite the function name, this
+    criterion measures objective change rather than design variance.
+
     Parameters
     ----------
     optimum_candidate : object
-        Best design in the current generation. Accepted for compatibility with
-        the common population-convergence callback signature but not used by
-        this criterion.
+        Best design in the current generation. Accepted by the common population-convergence
+        callback signature.
+        This criterion does not use the design values.
     optimum_candidate_previous : object | None
         Best design in the preceding generation, or ``None`` when unavailable.
         Its presence determines whether a successive-generation comparison is
@@ -149,7 +162,6 @@ def convergence_criterion_optimum_candidate_variance(
         ``True`` when a preceding best design and objective are available and
         the absolute change in best objective is no greater than ``tolerance``;
         otherwise ``False``.
-
     """
 
     del (
@@ -176,7 +188,12 @@ def convergence_criterion_optimum_candidate_variance(
 
 
 def _generator(value: Generator | None) -> Generator:
-    """Normalize an integer seed or generator to a NumPy random generator."""
+    """Return a supplied NumPy random generator or create a default generator.
+
+    Return the supplied NumPy Generator, or create a default generator when None is supplied.
+    Reusing the supplied generator lets the caller control population sampling and solver random
+    choices.
+    """
     return default_rng() if value is None else value
 
 
@@ -187,7 +204,12 @@ def _initialize_population(
     sampling_function: PopulationSampler | None,
     sampling_options: Mapping[str, object],
 ) -> FloatArray:
-    """Build, project, and validate an initial population within problem bounds."""
+    """Build, project, and validate an initial population within problem bounds.
+
+    Keep supplied initial rows and sample only the missing rows, then project all designs to the
+    problem domain. Reject nonfinite bounds or malformed sampled arrays. Projection applies both box
+    bounds and integer-coordinate restrictions.
+    """
     if not np.all(np.isfinite(problem.bounds.lower)) or not np.all(
         np.isfinite(problem.bounds.upper)
     ):
@@ -217,7 +239,11 @@ def _initialize_population(
 
 
 def _population_converged(values: FloatArray, tolerance: float) -> bool:
-    """Evaluate the configured population convergence callback."""
+    """Check the current population objective range.
+
+    Return whether the current objective range is no greater than tolerance. This spread measures
+    agreement between current candidates rather than global optimality.
+    """
     return float(np.max(values) - np.min(values)) <= tolerance
 
 
@@ -236,7 +262,12 @@ def _population_has_converged(
     population_previous: FloatArray | None,
     objective_value_population_previous: FloatArray | None,
 ) -> bool:
-    """Combine population convergence with objective-progress tolerances."""
+    """Apply default or custom population convergence.
+
+    Use current objective range when no convergence callback is supplied. Otherwise select the
+    eight-state or compact callback layout from its signature. Pass array copies so callback
+    mutation cannot alter solver state.
+    """
     if convergence_function is None:
         return _population_converged(values, tolerance)
     if _accepts_full_convergence_state(convergence_function):
@@ -259,7 +290,12 @@ def _population_has_converged(
 
 
 def _accepts_full_convergence_state(function: PopulationConvergence) -> bool:
-    """Recognize eight-state convergence callbacks without invoking them twice."""
+    """Recognize eight-state convergence callbacks without invoking them twice.
+
+    Recognize callbacks with at least eight positional parameters or an optimum_candidate parameter.
+    If signature inspection fails, select the compact callback layout. Inspecting the signature
+    avoids invoking a convergence callback twice.
+    """
 
     try:
         parameters = tuple(signature(function).parameters.values())
@@ -289,7 +325,12 @@ def _population_result(
     final_population: FloatArray,
     final_values: FloatArray,
 ) -> PopulationOptimizationResult:
-    """Assemble a population result with best-point and generation histories."""
+    """Assemble a population result with best-point and generation histories.
+
+    Return the best design with initial and final population arrays and retained history. If
+    constraints exist, check the best design once more. A converged population with an infeasible
+    best design receives INFEASIBLE status instead of success.
+    """
     if problem.constraints is not None:
         feasible = bool(problem.constraints.evaluate(best_point).feasible()[0])
         evaluator.constraint_evaluations += 1

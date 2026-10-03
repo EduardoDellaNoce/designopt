@@ -1,4 +1,10 @@
-"""Analytic solutions, transparent steps, and residual callback contracts.
+"""Check residual-based optimization against analytic and controlled nonlinear fits.
+
+A least-squares optimum can have nonzero residuals when observations are inconsistent.
+Linear models provide exact Gauss-Newton steps. Damped models provide known Levenberg-Marquardt
+reductions.
+Rejected trials, sparse histories, and derivative probes must preserve values, status, and work
+accounting.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -51,7 +57,11 @@ def test_linear_fit_reaches_nonzero_residual_stationary_solution(
 
 
 def test_gauss_newton_linear_step_is_minimum_norm_solution() -> None:
-    """The full step solves an overdetermined affine model in one iteration."""
+    """The full step solves an overdetermined affine model in one iteration.
+
+    The linearized residual model is exact for affine residuals, so one full step reaches its
+    least-squares solution.
+    """
     result = gauss_newton(_linear_fit(), options=GaussNewtonOptions(max_iterations=1))
     assert result.success
     first = result.history[0]
@@ -64,7 +74,10 @@ def test_gauss_newton_linear_step_is_minimum_norm_solution() -> None:
 
 
 def test_lm_first_damped_step_has_hand_computed_model_agreement() -> None:
-    """For J=1, r=-2 and damping=1 the step is 1 and reduction is 1.5."""
+    """For J=1, r=-2 and damping=1 the step is 1 and reduction is 1.5.
+
+    Damping changes model curvature, which changes the trial step and predicted reduction.
+    """
     problem = LeastSquaresProblem(
         lambda points: points - 2.0, np.array([0.0]), jacobian=lambda point: np.ones((1, 1))
     )
@@ -85,7 +98,11 @@ def test_lm_first_damped_step_has_hand_computed_model_agreement() -> None:
 def test_rank_deficient_residuals_have_finite_minimum_norm_steps(
     solver: LeastSquaresSolver,
 ) -> None:
-    """Identical Jacobian columns preserve symmetry while solving x+y=2."""
+    """Identical Jacobian columns preserve symmetry while solving x+y=2.
+
+    The pseudoinverse selects a minimum-norm step when residual derivatives do not determine a
+    unique direction.
+    """
     problem = LeastSquaresProblem(
         lambda points: points.sum(axis=1, keepdims=True) - 2.0,
         np.array([0.0, 0.0]),
@@ -155,7 +172,7 @@ def test_finite_difference_fit_converges_on_nonlinear_residuals(solver: LeastSqu
 
 @pytest.mark.parametrize("solver", [gauss_newton, levenberg_marquardt])
 def test_residual_count_includes_all_observed_numerical_probes(solver: LeastSquaresSolver) -> None:
-    """Reported sample/batch totals include evaluations inside numerical Jacobians."""
+    """Sample and batch counts include model evaluations used by numerical Jacobians."""
     observed_rows: list[int] = []
 
     def residual(points: FloatArray) -> FloatArray:
@@ -174,7 +191,7 @@ def test_residual_count_includes_all_observed_numerical_probes(solver: LeastSqua
 def test_analytic_jacobian_count_matches_user_visible_callback_traffic(
     solver: LeastSquaresSolver,
 ) -> None:
-    """Analytic derivatives are included in gradient accounting."""
+    """Gradient counts include analytic Jacobian callback evaluations."""
     observed: list[FloatArray] = []
 
     def jacobian(point: FloatArray) -> FloatArray:
@@ -209,7 +226,11 @@ def test_zero_iteration_budget_returns_initial_residuals(
 def test_stationary_start_returns_success_without_attempted_steps(
     solver: LeastSquaresSolver,
 ) -> None:
-    """Stationarity can hold at a nonzero residual before any optimization step."""
+    """Stationarity can hold at a nonzero residual before any optimization step.
+
+    A zero residual gradient can occur with inconsistent observations and a positive residual
+    cost.
+    """
     result = solver(
         LeastSquaresProblem(
             lambda points: points - np.array([1.0, 3.0]),
@@ -271,7 +292,11 @@ def test_stop_callback_observes_every_attempt_with_sparse_retention(
 def test_small_nonstationary_step_is_failure(
     solver: LeastSquaresSolver, options: LeastSquaresOptions
 ) -> None:
-    """A permissive stagnation tolerance cannot turn a remaining gradient into success."""
+    """A permissive stagnation tolerance cannot turn a remaining gradient into success.
+
+    A small displacement does not establish stationarity when the residual gradient remains
+    nonzero.
+    """
     result = solver(
         LeastSquaresProblem(lambda points: points**2 - 1.0, np.array([2.0])), options=options
     )
@@ -302,7 +327,7 @@ def test_residual_evaluator_validates_shape_and_finite_values() -> None:
 
 
 def test_residual_count_change_is_rejected_during_differentiation() -> None:
-    """Changing the residual dimension cannot broadcast silently into a Jacobian."""
+    """Reject numerical Jacobian probes whose residual width changes."""
     problem = LeastSquaresProblem(
         lambda points: np.zeros((1, 1 if points[0, 0] == 0.0 else 2)), np.array([0.0])
     )
@@ -342,7 +367,7 @@ def test_residual_cost_reports_overflow_and_preserves_half_norm_convention() -> 
 
 @pytest.mark.parametrize("solver", [gauss_newton, levenberg_marquardt])
 def test_scalar_problems_require_explicit_residual_model(solver: LeastSquaresSolver) -> None:
-    """A bounded scalar problem is never silently reinterpreted as residuals."""
+    """Require an explicit residual problem for residual-based solvers."""
     problem = OptimizationProblem.from_bounds(
         lambda points: points[:, 0] ** 2, [1.0], [-2.0], [2.0]
     )

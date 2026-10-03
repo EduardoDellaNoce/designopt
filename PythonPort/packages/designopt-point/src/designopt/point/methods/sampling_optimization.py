@@ -1,17 +1,24 @@
-"""Direct sampling with feasibility filtering and batched stopping.
+"""Evaluate supplied or generated designs and select the lowest scalar objective
+among callback-feasible rows.
 
-Evaluate an explicit sweep or uniformly sampled designs, select the best
-feasible scalar objective, and retain the best-so-far history. This method
-does not move points using a gradient or population recurrence. An objective
-threshold is checked after a complete batch, so the final batch can contain
-evaluations beyond the first threshold hit.
-
-Explicit points override the random sampling budget and must lie inside the
-box by default. Set outside_points="sweep" to evaluate outside continuous
-points without clipping. Integer designs are projected to their feasible
-lattice. SamplingResult preserves evaluated points, scalar
-values, and constraint residuals; history records the incumbent after each complete batch.
+Return evaluated designs, scalar values, constraint residuals, counts, and
+retained batch-incumbent records.
+When no row is callback-feasible, return the lowest sampled objective with
+infeasibility evidence.
+Explicit points replace the generated-sampling max_evaluations budget.
+By default, require explicit points inside the bounds.
+With outside_points="sweep", evaluate continuous outside points without
+clipping or a separate bound-feasibility filter.
+Project integer designs to the problem's feasible lattice.
 The first evaluated row supplies initial_point and initial_objective_value.
+
+Generate all required candidates before evaluation and process them in batches.
+Check a finite objective_threshold only after a complete batch.
+The last batch can include rows after the first threshold hit.
+When batch_size is omitted, use one batch without a finite threshold and a
+square-root-sized batch with one.
+This direct comparison uses no gradients or population-update model.
+Useful sampled success does not certify stationarity or a global optimum.
 
 Examples
 --------
@@ -66,7 +73,18 @@ from designopt.point.results import (
 
 @dataclass(frozen=True, slots=True, eq=False)
 class SamplingOptions(ImmutableArrayRecord):
-    """Brute-force/random sampling controls.
+    """Configure generated or explicit sampling and complete-batch stopping.
+
+    Default max_evaluations=1000 must be positive and controls generated rows only.
+    Explicit points override this count and replace the initial sample set.
+    Default outside_points='reject' requires explicit designs inside the bounds.
+    objective_threshold defaults to negative infinity, disabling threshold
+    stopping.
+    If batch_size is omitted, use all rows without a finite threshold and
+    ceil(sqrt(sample_count)) with one.
+    Generate the complete candidate set before evaluating batches.
+    Retained batch history and stop callbacks observe completed evaluations rather
+    than speculative candidates.
 
     Attributes
     ----------
@@ -78,8 +96,8 @@ class SamplingOptions(ImmutableArrayRecord):
     max_evaluations : int
         Maximum objective rows for generated sampling. Explicit points override this budget.
     batch_size : int | None
-        Number of points evaluated per batch, or ``None`` to evaluate all
-        points in a single batch.
+        Maximum callback rows per batch. If None, use all rows without a
+        finite threshold and ceil(sqrt(sample_count)) with a finite threshold.
     objective_threshold : float
         Objective value at or below which sampling stops early.
     points : FloatArray | None
@@ -92,11 +110,11 @@ class SamplingOptions(ImmutableArrayRecord):
         Custom function generating candidate points, used in place of the
         default sampler when supplied.
     sampling_options : Mapping[str, object] | None
-        Keyword arguments forwarded to ``sampling_function``.
+        Options mapping passed as the sampler callback's fourth positional argument.
     generator : Generator | None
-        NumPy Generator controlling stochastic operations; integer seeds are not accepted.
+        NumPy Generator controlling random draws. Supply a generator rather than an integer seed.
     stop_callback : StopCallback | None
-        Optional user callback invoked each iteration to request early termination.
+        Optional callback called after each iteration. Return true to request termination.
     """
 
     outside_points: str = "reject"
@@ -143,7 +161,12 @@ class SamplingOptions(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class SamplingResult(OptimizationResult):
-    """All samples and evaluations made by sampling optimization.
+    """Return all processed samples with aligned scalar objectives and constraint
+    residuals.
+
+    These arrays include the final completed batch before threshold or callback
+    stopping.
+    Batch history separately records the best candidate observed so far.
 
     Attributes
     ----------
@@ -173,33 +196,40 @@ def sampling_optimization(
     sampling_function: SamplingFunction | None = None,
     sampling_options: Mapping[str, object] | None = None,
 ) -> SamplingResult:
-    """Evaluate supplied or sampled points and return the best feasible point.
+    """Evaluate supplied or generated points and select the best callback-feasible
+    objective.
 
+    If no row is feasible, retain the unconstrained sample minimum with separate
+    infeasibility evidence.
     A sampler receives ``(problem, remaining_count, generator, options)`` and
-    returns exactly ``remaining_count`` sample-major points.  Explicit keyword
-    arguments override the corresponding values stored in :class:`SamplingOptions`.
+    returns exactly that many design rows.
+    Explicit function arguments override corresponding SamplingOptions callback
+    settings.
+    Generate all candidates before complete-batch evaluation and check only finite
+    thresholds.
+    The method compares observations directly and does not certify global
+    optimality.
 
     Parameters
     ----------
     problem : OptimizationProblem
-        Optimization problem defining the objective, constraints, and bounds.
+        Problem containing the objective, constraints, bounds, and initial design.
     options : SamplingOptions | None
-        Sample count, batching, objective threshold, and random-generator controls;
-        :class:`SamplingOptions` defaults are used when omitted.
+        Sample count, batching, objective threshold, and random generator.
+        If omitted, use :class:`SamplingOptions` defaults.
     sampling_function : SamplingFunction | None
         Callback used to generate candidate design points.
     sampling_options : Mapping[str, object] | None
-        Keyword options forwarded to the sampling callback.
+        Options mapping passed as the sampling callback's fourth argument.
 
     Returns
     -------
     SamplingResult
-        Best feasible sampled design, all evaluated points/objectives/
-        constraints, evaluation counts, and retained best-so-far batch records.
-
+        Best callback-feasible design, or the sample objective minimum when none is feasible.
+        Include evaluated designs, objectives, constraints, counts, and best-so-far batch records.
     """
 
-    # Supplied points use a declared domain policy before any model callback.
+    # Apply the configured domain policy to supplied points before model evaluation.
     options = SamplingOptions() if options is None else options
     generator = default_rng() if options.generator is None else options.generator
     sampler = options.sampling_function if sampling_function is None else sampling_function

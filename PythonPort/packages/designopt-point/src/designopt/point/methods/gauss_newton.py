@@ -1,15 +1,24 @@
-"""Gauss-Newton with residual linearization and Armijo backtracking.
+"""Minimize an unconstrained residual sum of squares with Gauss-Newton steps.
 
-For ``F(x) = 0.5 ||r(x)||²``, linearize ``r(x+p) ≈ r + Jp`` and solve
-``min_p ||Jp+r||``. A least-squares solve avoids forming normal equations and
-returns a minimum-norm step even when J is rank deficient. Backtracking scales
-that step until the true cost satisfies sufficient decrease. This is a local
-unconstrained method; it can fail when the residual linearization is poor.
+Accept a LeastSquaresProblem with one initial point and optional analytic
+residual Jacobian.
+Return the accepted design, final residual vector, half-squared cost, counts,
+and retained step records.
+Backtrack until the true cost strictly decreases and satisfies the Armijo
+sufficient-decrease inequality.
+Only ``||J.T @ r||_inf <= gradient_tolerance`` certifies the selected
+first-order convergence check.
+A small step with a remaining gradient reports stagnation.
 
-Only ``||J.T @ r||_inf <= gradient_tolerance`` certifies convergence. A small
-step with a remaining gradient reports stagnation. Each record contains the
-starting residual/Jacobian, full Gauss-Newton direction, accepted multiplier,
-last trial, and accepted endpoint, so sparse histories remain interpretable.
+For ``F(x) = 0.5 ||r(x)||²``, linearize ``r(x+p) ≈ r + Jp`` and solve ``min_p
+||Jp+r||``.
+Here, r is the residual vector and J is its Jacobian of first derivatives.
+Solve this least-squares model directly instead of forming normal equations.
+The minimum-norm solution supports rank-deficient Jacobians.
+The local approximation can fail when residual curvature is large or the
+initial point is unsuitable.
+Each record distinguishes starting derivatives, full direction, final trial,
+and accepted endpoint.
 
 Examples
 --------
@@ -55,12 +64,15 @@ from designopt.point.results import (
 
 @dataclass(frozen=True, slots=True, eq=False)
 class GaussNewtonOptions(LeastSquaresOptions):
-    """Gauss-Newton controls in addition to :class:`LeastSquaresOptions`.
+    """Configure Gauss-Newton backtracking and inherited least-squares controls.
 
-    ``sufficient_decrease_fraction`` is the fraction of predicted first-order
-    decrease required in the Armijo inequality. ``step_contraction_factor``
-    multiplies alpha after rejection. Both lie strictly between zero and one.
-    ``max_backtracks`` allows that many reductions after the full-step attempt.
+    Default sufficient_decrease_fraction=1e-4 requires that fraction of predicted
+    first-order decrease in the Armijo inequality.
+    Default step_contraction_factor=0.5 halves a rejected step.
+    Require both factors strictly between zero and one.
+    max_backtracks=30 permits 30 reductions after the first full-step attempt.
+    LeastSquaresOptions supplies default 100 iterations, gradient_tolerance=1e-8,
+    step_tolerance=1e-12, and numerical Jacobian controls.
     """
 
     sufficient_decrease_fraction: float = 1e-4
@@ -78,14 +90,16 @@ class GaussNewtonOptions(LeastSquaresOptions):
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class GaussNewtonIteration(GradientIteration):
-    """Residual linearization at the start and accepted endpoint of one step.
+    """Record a residual linearization, its search trials, and the retained endpoint.
 
-    ``residuals``, ``jacobian``, ``gradient``, and ``search_direction`` belong to
-    ``starting_point``. ``trial_point``/``trial_objective`` describe the final
-    backtracking candidate, including a rejected one. ``step_size`` is zero on
-    failure and otherwise multiplies the full direction. ``line_search`` stores
-    every Armijo trial, including rejections before an accepted candidate.
-    ``jacobian_rank`` is the rank used by the minimum-norm least-squares solve.
+    residuals, jacobian, gradient, and search_direction belong to starting_point.
+    trial_point and trial_objective describe the final trial, including a rejected
+    trial.
+    step_size is zero on failure and otherwise scales the full direction.
+    line_search retains all Armijo trials, including rejections before an accepted
+    step.
+    jacobian_rank is the rank used by the minimum-norm least-squares solve.
+    These separate fields keep sparse step histories interpretable.
     """
 
     residuals: FloatArray
@@ -99,7 +113,16 @@ class GaussNewtonIteration(GradientIteration):
 def gauss_newton(
     problem: LeastSquaresProblem, *, options: GaussNewtonOptions | None = None
 ) -> LeastSquaresResult:
-    """Minimize an unconstrained residual sum of squares by Gauss-Newton.
+    """Minimize half the squared residual norm with unconstrained Gauss-Newton steps.
+
+    Use the supplied GaussNewtonOptions or its defaults and the problem's analytic
+    or numerical residual Jacobian.
+    Solve the residual linearization directly, then backtrack for strict cost
+    decrease and Armijo sufficient decrease.
+    Return the accepted endpoint and final residuals with exact callback counts and
+    retained search records.
+    Only a sufficiently small residual gradient reports convergence; a small
+    nonstationary step reports stagnation.
 
     Parameters
     ----------
@@ -140,7 +163,7 @@ def gauss_newton(
             status = OptimizationStatus.CONVERGED
             message = "Residual gradient is within tolerance."
             break
-        # Solve the linear residual model directly; rank deficiency is allowed.
+        # Solve the linear residual model directly. Dependent Jacobian columns are allowed.
         direction, _, rank, _ = np.linalg.lstsq(jacobian, -residuals, rcond=None)
         with np.errstate(over="ignore", invalid="ignore"):
             directional_derivative = float(gradient @ direction)
@@ -218,7 +241,7 @@ def gauss_newton(
             status = OptimizationStatus.NO_FEASIBLE_STEP
             message = "Backtracking could not find sufficient decrease."
             break
-        # Check the gradient at the accepted point, including on the final step.
+        # Check stationarity at each accepted point, including the final permitted step.
         jacobian = evaluator.jacobian(current)
         with np.errstate(over="ignore", invalid="ignore"):
             endpoint_gradient = jacobian.T @ residuals

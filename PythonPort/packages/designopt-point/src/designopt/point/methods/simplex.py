@@ -1,18 +1,36 @@
-"""Native dense two-phase simplex with retained pivot history.
+"""Solve linear programs with native dense two-phase simplex and retain every
+completed pivot.
 
-Shift variables by their finite lower bounds and scale design coordinates by
-finite movement ranges to obtain dimensionless nonnegative variables,
-add slack/surplus and artificial variables as needed, and perform phase I to
-find a feasible basis. Remove artificial variables, then perform phase II on
-the original linear objective. Each pivot updates the tableau by Gauss--Jordan
-elimination. This is a native implementation; solve_linear_program is a separate
-HiGHS adapter and does not expose its internal pivots.
+Accept affine coefficients, constraint rows, and design bounds.
+Require finite lower bounds. Empty lower bounds mean zero; empty upper bounds
+mean no upper limit.
+Return the candidate in caller coordinates, its objective, slack, phase status,
+and pivot history.
+One max_iterations budget covers Phase I, artificial-basis cleanup, and Phase
+II.
 
-SimplexIteration records the post-pivot tableau, basis, entering variable,
-leaving row, and phase. Its tableau objective belongs to the transformed phase
-problem; the final result maps the design and objective back to the caller's
-coordinates. Lower bounds must be finite; empty lower bounds mean zero. Empty
-upper bounds mean no upper limit. Every completed pivot is retained.
+Shift variables by their lower bounds and scale their movement to create
+nonnegative transformed variables.
+Add slack, surplus, and artificial variables as the constraint signs require.
+Phase I minimizes artificial variables to construct a feasible basis.
+Cleanup removes artificial basic variables, and Phase II minimizes the original
+linear objective.
+A basis selects the variables determined by the constraint equations.
+Each Gauss--Jordan pivot replaces one basic variable while preserving those
+equations.
+Bland's rule selects eligible variable indices to control cycling in degenerate
+problems.
+Verify primal feasibility and an independent dual lower bound before reporting
+optimality.
+
+SimplexIteration retains the transformed post-pivot tableau, basis, entering
+column, leaving row, and phase.
+Its tableau objective belongs to the transformed phase model; its public
+objective uses the caller's model.
+Dense tableau storage grows with constraint, variable, and completed-pivot
+counts.
+The separate solve_linear_program adapter uses HiGHS and exposes no internal
+pivot history.
 
 Examples
 --------
@@ -56,7 +74,14 @@ from designopt.point.results import (
 
 @dataclass(frozen=True, slots=True, eq=False)
 class SimplexOptions(ImmutableArrayRecord):
-    """Dense two-phase simplex controls.
+    """Configure the native dense two-phase simplex method.
+
+    Default to 100 total pivots and tolerance=1e-10.
+    Allow zero pivots; all phases and artificial-basis cleanup share the supplied
+    budget.
+    Apply relative scaled feasibility and dual-certificate checks.
+    Keep every positive nonbasic reduced cost eligible for improvement, including
+    small resolved coefficients.
 
     Attributes
     ----------
@@ -80,7 +105,13 @@ class SimplexOptions(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class SimplexIteration(IterationRecord):
-    """One post-pivot simplex tableau.
+    """Record one completed Gauss--Jordan simplex pivot.
+
+    Store the transformed tableau and basis after the pivot, with zero-based
+    entering and leaving indices.
+    The public point and objective use original design coordinates.
+    tableau_objective belongs to the transformed feasibility or optimization phase.
+    This distinction preserves the meaning of the auxiliary Phase I objective.
 
     Attributes
     ----------
@@ -108,7 +139,12 @@ class SimplexIteration(IterationRecord):
 
 @dataclass(frozen=True, slots=True)
 class _TableauPivot:
-    """Internal post-pivot snapshot."""
+    """Store one internal post-pivot tableau and basis snapshot.
+
+    Copy the transformed design, objective, entering column, and leaving row.
+    The public history conversion later maps these coordinates to the caller's
+    model.
+    """
 
     tableau: FloatArray
     design: FloatArray
@@ -120,7 +156,13 @@ class _TableauPivot:
 
 @dataclass(frozen=True, slots=True)
 class _TableauSolve:
-    """Internal result from solving one simplex phase."""
+    """Store the endpoint and completed pivots from one simplex phase.
+
+    Return the final tableau, explicit basis, status, and diagnostic message
+    together.
+    The outer solver uses completed-pivot counts to enforce the shared phase
+    budget.
+    """
 
     tableau: FloatArray
     pivots: tuple[_TableauPivot, ...]
@@ -141,11 +183,17 @@ def simplex(
     *,
     options: SimplexOptions | None = None,
 ) -> LinearProgrammingResult:
-    """Solve an LP with an inspectable dense two-phase simplex tableau.
+    """Solve a linear program (LP) and retain its native dense tableau pivots.
 
-    Empty lower bounds use the classical nonnegative-variable convention.
-    Empty upper bounds leave every variable unbounded above. Every completed
-    Gauss--Jordan pivot is retained as a :class:`SimplexIteration`.
+    Normalize affine coefficients and optional constraints before the two-phase
+    solve.
+    Empty lower bounds mean zero; empty upper bounds mean positive infinity.
+    Use finite lower bounds and the supplied SimplexOptions or its defaults.
+    Return original-coordinate designs and objectives with separate phase and
+    termination evidence.
+    Artificial variables construct feasibility before optimization of the original
+    objective.
+    Every completed Gauss--Jordan pivot is retained as a SimplexIteration.
 
     Parameters
     ----------
@@ -173,9 +221,8 @@ def simplex(
     Returns
     -------
     LinearProgrammingResult
-        Optimal design/objective, slack values, phase summaries, termination
+        Returned design/objective, slack values, phase summaries, termination
         data, and the complete native pivot history.
-
     """
 
     simplex_options = SimplexOptions() if options is None else options
@@ -206,7 +253,13 @@ def simplex(
 
 
 def _simplex_lower_bound(value: object, dimension: int) -> FloatArray:
-    """Normalize an optional simplex lower bound; empty means zero."""
+    """Return one finite lower bound per objective coordinate.
+
+    If value is None or empty, return zeros of length dimension.
+    Otherwise, flatten its real values and reject an incorrect length or nonfinite
+    bound.
+    The lower-bound shift defines nonnegative simplex decision coordinates.
+    """
 
     if value is None or np.asarray(value).size == 0:
         return np.zeros(dimension, dtype=np.float64)
@@ -217,7 +270,14 @@ def _simplex_lower_bound(value: object, dimension: int) -> FloatArray:
 
 
 def _simplex_upper_bound(value: object, dimension: int) -> FloatArray:
-    """Normalize an optional simplex upper bound; empty means +infinity."""
+    """Return one upper bound per objective coordinate.
+
+    If value is None or empty, return positive infinity for each coordinate.
+    Otherwise, flatten its real values and reject an incorrect length, NaN, or
+    negative infinity.
+    Infinite upper bounds leave the corresponding simplex coordinate unrestricted
+    above.
+    """
 
     if value is None or np.asarray(value).size == 0:
         return np.full(dimension, np.inf, dtype=np.float64)
@@ -237,7 +297,16 @@ def _dense_two_phase_simplex(
     bounds: Bounds,
     options: SimplexOptions,
 ) -> LinearProgrammingResult:
-    """Solve independently scaled rows with an explicit constraint-owned basis."""
+    """Solve the normalized linear model and return the original-coordinate result.
+
+    Scale coordinates and rows, add slack/artificial variables, and construct an
+    explicit constraint-row basis.
+    Share the pivot budget across Phase I, cleanup, and Phase II.
+    Return every completed pivot and phase status, including failure or an
+    exhausted budget.
+    Independent feasibility and dual lower-bound checks qualify apparent
+    optimality.
+    """
 
     dimension = linear.size
     finite_upper = np.isfinite(bounds.upper)
@@ -259,7 +328,7 @@ def _dense_two_phase_simplex(
         np.isfinite(transformed_equalities)
     ):
         raise ValueError("simplex coordinate scaling exceeds finite precision.")
-    # Scale by coefficient magnitude, excluding the RHS. Thus 1e-12*x <= 1
+    # Scale by coefficient magnitude. Exclude the right-hand side. Thus 1e-12*x <= 1
     # and x <= 1e12 have identical transformed rows and pivot decisions.
     inequality_scale = (
         np.max(np.abs(transformed_inequalities), axis=1) if inequality_count else np.empty(0)
@@ -328,7 +397,7 @@ def _dense_two_phase_simplex(
             status = OptimizationStatus.INFEASIBLE
             message = "Phase I could not reduce the sum of artificial variables to zero."
         if status is OptimizationStatus.OPTIMAL:
-            # Cleanup pivots consume the same budget and are retained as phase I.
+            # Count cleanup pivots against the shared budget. Record them as Phase I pivots.
             while np.any(basis >= first_artificial):
                 row = int(np.flatnonzero(basis >= first_artificial)[0])
                 real_columns = np.setdiff1d(np.arange(first_artificial), basis)
@@ -400,8 +469,8 @@ def _dense_two_phase_simplex(
             options.tolerance,
         )
         reduced = tableau[-1, :-1]
-        # Optimality requires both primal feasibility and a dual-feasible
-        # canonical row with zero reduced costs for the explicit basis.
+        # Check primal feasibility and dual feasibility before declaring an optimum.
+        # The canonical objective row must have zero reduced costs for basis variables.
         if failure is None and (
             np.any(reduced[np.setdiff1d(np.arange(reduced.size), basis)] > 0.0)
             or np.any(np.abs(reduced[basis]) > options.tolerance)
@@ -461,7 +530,14 @@ def _simplex_coordinate_limits(
     equality_rhs: FloatArray,
     widths: FloatArray,
 ) -> FloatArray:
-    """Recover finite movement limits implied by nonnegative-variable rows."""
+    """Bound nonnegative coordinate movement from widths and eligible constraint rows.
+
+    For a nonnegative row and nonnegative right-hand side, use each positive
+    coefficient's implied coordinate limit.
+    Flip nonpositive equality rows before this check.
+    Round an implied limit upward to avoid excluding a feasible boundary through
+    rounding.
+    """
     limits = widths.copy()
     for rows, rhs, is_equality in (
         (inequalities, inequality_rhs, False),
@@ -486,7 +562,16 @@ def _simplex_coordinate_scale(
     equality_rhs: FloatArray,
     limits: FloatArray,
 ) -> FloatArray:
-    """Scale bounded movement, with constraint-unit estimates for free columns."""
+    """Return positive decision-coordinate scales from movement and constraint
+    magnitudes.
+
+    Use finite positive movement limits when available, otherwise start with unit
+    scale.
+    For an unbounded coordinate, use the largest finite positive
+    right-hand-side/coefficient magnitude estimate.
+    This scaling preserves small coefficients that can cause substantial movement
+    or objective change.
+    """
     scale = np.where(np.isfinite(limits) & (limits > 0.0), limits, 1.0)
     rows = np.vstack((inequalities, equalities))
     rhs = np.concatenate((inequality_rhs, equality_rhs))
@@ -510,13 +595,22 @@ def _simplex_optimality_message(
     inequality_count: int,
     tolerance: float,
 ) -> str | None:
-    """Verify an independent dual lower bound, including finite-range residuals."""
+    """Return a dual-certificate failure message, or None when the objective gap is
+    acceptable.
+
+    Recover dual multipliers from the explicit basis and refine their linear
+    residuals.
+    Correct inequality multiplier signs and bound residual gains using finite
+    coordinate limits.
+    Reject nonfinite evidence or an unresolved gain on an unbounded coordinate.
+    Compare the primal and dual objectives with the configured relative tolerance.
+    """
     if basis.size:
         basic_columns = coefficients[:, basis].T
         target = cost[basis]
         dual = np.linalg.lstsq(basic_columns, target, rcond=None)[0]
-        # Refinement reduces rounding residuals without discarding a small
-        # improving direction in an unbounded coordinate.
+        # Refine the solution to reduce rounding residuals.
+        # Retain small improving directions in coordinates without upper bounds.
         for _ in range(3):
             residual = target - basic_columns @ dual
             dual += np.linalg.lstsq(basic_columns, residual, rcond=None)[0]
@@ -542,7 +636,12 @@ def _simplex_optimality_message(
 
 
 def _canonical_tableau(rows: FloatArray, cost: FloatArray, basis: IntArray) -> FloatArray:
-    """Attach a minimization reduced-cost row to the current explicit basis."""
+    """Append the reduced-cost objective row for the supplied explicit basis.
+
+    Start with negative minimization costs and eliminate basic-column costs with
+    constraint rows.
+    Positive nonbasic entries then indicate objective-improving entering variables.
+    """
     objective = np.r_[-cost, 0.0]
     for row, column in enumerate(basis):
         objective += cost[column] * rows[row]
@@ -550,7 +649,14 @@ def _canonical_tableau(rows: FloatArray, cost: FloatArray, basis: IntArray) -> F
 
 
 def _pivot_tableau(tableau: FloatArray, leaving: int, entering: int) -> FloatArray:
-    """Apply a nonzero finite Gauss--Jordan pivot without an absolute cutoff."""
+    """Return a copied tableau after one Gauss--Jordan pivot.
+
+    Require the selected pivot to be finite and nonzero without an absolute
+    magnitude cutoff.
+    Normalize its row and eliminate its column from all other rows.
+    Reject nonfinite results because they cannot represent a reliable equivalent
+    constraint system.
+    """
     pivot = float(tableau[leaving, entering])
     if not np.isfinite(pivot) or pivot == 0.0:
         raise FloatingPointError("The selected simplex pivot is numerically zero.")
@@ -565,7 +671,12 @@ def _pivot_tableau(tableau: FloatArray, leaving: int, entering: int) -> FloatArr
 
 
 def _tableau_values(tableau: FloatArray, basis: IntArray) -> FloatArray:
-    """Recover variable values solely from the explicit constraint-owned basis."""
+    """Recover variable values from the explicit basis and right-hand side.
+
+    Initialize nonbasic values to zero and assign each basic column its
+    constraint-row value.
+    Objective rows do not own basic variables.
+    """
     values = np.zeros(tableau.shape[1] - 1)
     values[basis] = tableau[: basis.size, -1]
     return values
@@ -574,7 +685,13 @@ def _tableau_values(tableau: FloatArray, basis: IntArray) -> FloatArray:
 def _pivot_snapshot(
     tableau: FloatArray, basis: IntArray, dimension: int, entering: int, leaving: int
 ) -> _TableauPivot:
-    """Retain one completed pivot and its design in transformed coordinates."""
+    """Copy one completed pivot into an internal history record.
+
+    Retain the full tableau and basis with the first dimension transformed design
+    coordinates.
+    Record entering/leaving indices and the transformed tableau objective for later
+    public conversion.
+    """
     return _TableauPivot(
         tableau.copy(),
         _tableau_values(tableau, basis)[:dimension],
@@ -586,12 +703,21 @@ def _pivot_snapshot(
 
 
 def _solve_tableau(tableau: FloatArray, basis: IntArray, options: SimplexOptions) -> _TableauSolve:
-    """Pivot with Bland's rule and one remaining budget for this phase."""
+    """Pivot one simplex phase until optimality, unboundedness, numerical failure, or
+    its budget.
+
+    Select the smallest-index positive nonbasic reduced cost as the entering
+    variable.
+    Use positive entering-column coefficients for the ratio test and Bland's index
+    rule for ties.
+    Return the endpoint, explicit basis, and all completed pivots.
+    The index rule limits cycling for degenerate exact-arithmetic simplex problems.
+    """
     current = tableau.copy()
     current_basis = basis.copy()
     pivots: list[_TableauPivot] = []
-    # The original design occupies the columns preceding slack/artificial
-    # variables. Snapshots keep all columns; the public conversion selects it.
+    # Design-variable columns precede slack and artificial-variable columns.
+    # Retain all columns in snapshots. Select design columns for the public result.
     while True:
         improving = np.flatnonzero(current[-1, :-1] > 0.0)
         improving = np.setdiff1d(improving, current_basis)
@@ -655,7 +781,13 @@ def _simplex_iterations(
     linear: FloatArray,
     constant: float,
 ) -> list[SimplexIteration]:
-    """Convert completed pivots into public affine-objective iteration records."""
+    """Map completed internal pivots to public simplex iteration records.
+
+    Apply lower + coordinate_scale*design to each transformed design.
+    Evaluate its original linear objective, and retain the phase tableau and pivot
+    indices.
+    Offset iteration numbers by the pivots completed in earlier phases.
+    """
     return [
         SimplexIteration(
             iteration=start_iteration + index,
@@ -684,7 +816,16 @@ def _simplex_feasibility_message(
     coordinate_scale: FloatArray,
     tolerance: float,
 ) -> str | None:
-    """Return a scaled primal-residual failure message, if any."""
+    """Return a final primal-feasibility failure message, or None when all checks
+    pass.
+
+    Require a finite candidate and check its bounds and affine constraint
+    residuals.
+    Scale bound tolerances by coordinate/design magnitudes and row tolerances by
+    the arithmetic terms.
+    These checks account for rounding while preserving the caller's physical
+    coordinates.
+    """
 
     if not np.all(np.isfinite(candidate)):
         return "The final simplex candidate contains nonfinite values."

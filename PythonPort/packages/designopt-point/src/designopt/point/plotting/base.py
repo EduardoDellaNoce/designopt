@@ -1,8 +1,8 @@
-"""Shared plot options, result records, and Matplotlib helpers.
+"""Configure optimization figures and share their drawing and export helpers.
 
-The option dataclasses, the :class:`PlotResult` record, the slider-driven
-:class:`AnimationController`, and the private axis/artist helpers reused by
-every plotting submodule live here.
+Option records control styles, resource limits, sliders, and file output.
+The drawing helpers convert recorded optimization data into Matplotlib artists.
+They derive finite display limits without changing optimization bounds.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -82,6 +82,12 @@ class SliderOptions:
     initial_frame : Literal['first', 'last'] | int
         Frame shown when the animation is created: the first frame, the
         last frame, or an explicit zero-based frame index.
+
+    Notes
+    -----
+    Slider geometry uses fractions of figure width and height.
+    Validation requires positive dimensions and a rectangle contained in the figure.
+    Integer initial frames use zero-based indexing; negative indices count from the end.
     """
 
     enabled: bool = True
@@ -125,8 +131,8 @@ class AnimationOptions(ImmutableArrayRecord):
     slider : SliderOptions
         Geometry and initial-state policy for the iteration slider.
     save_path : str | Path | None
-        Destination for the combined animation file (GIF or video); not
-        saved when ``None``.
+        Destination for a Graphics Interchange Format (GIF) or video animation.
+        Do not save when the value is ``None``.
     individual_frames_path : str | Path | None
         Destination folder for individually exported frame images; frames
         are not exported when ``None``.
@@ -137,9 +143,9 @@ class AnimationOptions(ImmutableArrayRecord):
         Filename template for individually exported frames; must contain a
         ``{frame...}`` replacement field.
     frame_save_options : Mapping[str, object] | None
-        Keyword options forwarded to ``Figure.savefig`` for individual frame
-        exports. Native ``dpi`` overrides the typed ``dpi`` default. Ordinary
-        containers are snapshotted; opaque Matplotlib collaborators are borrowed.
+        Keyword options forwarded to ``Figure.savefig`` for individual images.
+        A supplied ``dpi`` replaces the configured resolution.
+        Ordinary containers are copied. Matplotlib collaborator objects remain shared.
     writer : str | AbstractMovieWriter | None
         Matplotlib animation writer name or writer instance; defaults to
         ``"pillow"`` for GIF output when unset.
@@ -152,6 +158,13 @@ class AnimationOptions(ImmutableArrayRecord):
         between frames when stepping interactively.
     resource_policy : ResourceBudgetPolicy
         Frame count and owned frame-buffer limits, checked before updates/export.
+
+    Notes
+    -----
+    The frame rate determines the playback interval as its reciprocal.
+    Selected indices control individual images. The combined animation includes all frames.
+    Ordinary option containers are copied into immutable storage.
+    Writer objects remain shared because Matplotlib uses mutable writer state.
     """
 
     frames_per_second: float = 5.0
@@ -196,9 +209,8 @@ class AnimationOptions(ImmutableArrayRecord):
 class ProgressStyleOptions(ImmutableArrayRecord):
     """Algorithm-specific Matplotlib artist option mappings.
 
-    Behavioral choices remain typed function parameters.  These mappings
-    intentionally cover only artist styling, for which Matplotlib keyword
-    dictionaries are the native extension mechanism.
+    Use function arguments to control plot behavior.
+    These mappings contain native Matplotlib keyword options for artist styles.
 
     Attributes
     ----------
@@ -233,6 +245,8 @@ class ProgressStyleOptions(ImmutableArrayRecord):
     search_direction_arrow : Mapping[str, object] | None
         Styling for the arrow depicting the local search direction used by the
         line search.
+    violation_history : Mapping[str, object] | None
+        Style for the aggregate constraint-violation history.
     inequality_constraint : Mapping[str, object] | None
         Styling for the inequality-constraint boundary contours.
     equality_constraint : Mapping[str, object] | None
@@ -283,6 +297,13 @@ class ProgressStyleOptions(ImmutableArrayRecord):
         Particle-swarm global-best position.
     velocities : Mapping[str, object] | None
         Particle-swarm velocity arrows.
+
+    Notes
+    -----
+    Each mapping passes native Matplotlib keyword options to its corresponding artist.
+    Behavioral choices use separate function arguments.
+    Ordinary containers are copied into immutable storage; Matplotlib collaborator objects remain
+    shared.
     """
 
     contour: Mapping[str, object] | None = None
@@ -344,6 +365,11 @@ class PlotResult:
         Matplotlib figure containing the rendered axes.
     axes : tuple[Axes, ...]
         Axes populated by the plotting routine.
+
+    Notes
+    -----
+    The record groups the figure with its data axes.
+    Matplotlib objects remain mutable so callers can adjust or close the returned plot.
     """
 
     figure: Figure
@@ -354,8 +380,7 @@ class PlotResult:
 class PlotOptions(ImmutableArrayRecord):
     """Reusable high-level figure styling and export policy.
 
-    Matplotlib keyword mappings hold the option bundles and keep figure, line, axes,
-    legend, and save choices separate.
+    Separate Matplotlib keyword mappings control figures, lines, axes, legends, and saving.
     A suffix-less ``save_path`` is treated as a folder and receives the plotting
     function's descriptive default filename.
 
@@ -394,6 +419,13 @@ class PlotOptions(ImmutableArrayRecord):
         Font size, in points, applied to the axes title.
     resource_policy : ResourceBudgetPolicy
         Sample, pair, panel and owned-memory limits checked before plot work.
+
+    Notes
+    -----
+    Options apply to the returned figure and its axes.
+    A save path without a suffix receives the plot function's default filename.
+    Resource estimates use figure dimensions and output resolution before rendering or saving
+    buffers.
     """
 
     save_path: str | Path | None = None
@@ -469,6 +501,13 @@ class AnimationController:
         Zero-based frame indices selected for individual export.
     pause_seconds : float
         Delay applied after each frame update when stepping interactively.
+
+    Notes
+    -----
+    The controller uses one update callback for playback, explicit frame selection, and slider
+    changes.
+    Slider events are temporarily disabled during synchronization to prevent recursive updates.
+    Closing the controller stops its timer and closes its figure.
     """
 
     figure: Figure
@@ -482,17 +521,26 @@ class AnimationController:
     configuration: AnimationOptions = field(default_factory=AnimationOptions)
 
     def close(self) -> None:
-        """Stop playback and close this controller's owned figure."""
+        """Stop playback and close this controller's owned figure.
+
+        Stop the animation event source, when present, then close the associated figure.
+        """
         if self.animation.event_source is not None:
             cast(Callable[[], None], self.animation.event_source.stop)()
         plt.close(self.figure)
 
     def __enter__(self) -> Self:
-        """Return this controller for deterministic figure lifetime management."""
+        """Return this controller for deterministic figure lifetime management.
+
+        The returned controller supports a ``with`` block that closes the figure on exit.
+        """
         return self
 
     def __exit__(self, *_exception: object) -> None:
-        """Release animation and figure resources on context exit."""
+        """Release animation and figure resources on context exit.
+
+        Call ``close`` even when the managed block raises an exception.
+        """
         self.close()
 
     def set_frame(self, frame: int) -> tuple[Artist, ...]:
@@ -508,6 +556,11 @@ class AnimationController:
         tuple[Artist, ...]
             Artists returned by the frame-update callback after synchronization.
 
+        Notes
+        -----
+        Validate the requested index before calling the update callback.
+        Synchronize the slider without triggering its callback again.
+        Request a canvas redraw and apply the configured interactive pause.
         """
 
         if isinstance(frame, bool) or not isinstance(frame, (int, np.integer)):
@@ -537,7 +590,7 @@ class AnimationController:
         writer: str | AbstractMovieWriter | None = None,
         writer_options: Mapping[str, object] | None = None,
     ) -> Path:
-        """Export GIF or video through an available Matplotlib animation writer.
+        """Export an animation through an available Matplotlib writer.
 
         Parameters
         ----------
@@ -555,8 +608,15 @@ class AnimationController:
         Returns
         -------
         Path
-            Resolved path of the saved animation file.
+            Destination path of the saved animation file.
 
+        Notes
+        -----
+        Use the configured writer, frame rate, and resolution unless explicit values override them.
+        For Graphics Interchange Format (GIF) files, an unspecified writer defaults to Pillow.
+        Write to a temporary file in the target directory, then replace the destination after
+        successful export.
+        Always remove the temporary file and restore the selected frame.
         """
 
         frames_per_second = (
@@ -617,7 +677,11 @@ class AnimationController:
 
 
 def _close_new_figures_on_error[**P, T](function: Callable[P, T]) -> Callable[P, T]:
-    """Release only figures allocated by a failed plotting operation."""
+    """Release only figures allocated by a failed plotting operation.
+
+    Compare figure identifiers before and after the wrapped operation.
+    If the operation raises, close the figures it created and re-raise the exception.
+    """
 
     @wraps(function)
     def guarded(*args: P.args, **kwargs: P.kwargs) -> T:
@@ -637,7 +701,11 @@ def _artist_options(
     defaults: Mapping[str, object],
     overrides: Mapping[str, object] | None,
 ) -> dict[str, Any]:
-    """Merge artist-specific keyword options with immutable defaults."""
+    """Merge artist-specific keyword options with immutable defaults.
+
+    Copy the defaults, then replace matching keys with caller overrides.
+    The original mappings are not modified.
+    """
     options = dict(defaults)
     if overrides is not None:
         options.update(overrides)
@@ -669,6 +737,10 @@ def _plot_contour(
     QuadContourSet
         Contour collection with its geometry, styles, and identifier retained.
 
+    Notes
+    -----
+    Remove ``gid`` before calling Matplotlib, then set that identifier on the returned contour
+    collection.
     """
     identifier = cast(str | None, options.pop("gid", None))
     contour = axis.contour(x_grid, y_grid, values, **cast(dict[str, Any], options))
@@ -677,7 +749,11 @@ def _plot_contour(
 
 
 def _variable_names(dimension: int, names: Sequence[str] | None) -> tuple[str, ...]:
-    """Resolve user labels or generate one-based design-variable names."""
+    """Resolve user labels or generate one-based design-variable names.
+
+    Use the supplied labels or generate ``x_1``, ``x_2``, and later names.
+    Require one text label for each design coordinate.
+    """
     resolved = (
         tuple(names) if names is not None else tuple(f"x_{index + 1}" for index in range(dimension))
     )
@@ -687,7 +763,11 @@ def _variable_names(dimension: int, names: Sequence[str] | None) -> tuple[str, .
 
 
 def _history_renderer(renderer: str) -> HistoryRenderer:
-    """Dispatch a recorded result to the renderer for its history type."""
+    """Validate and normalize a history-renderer name.
+
+    Normalize the renderer name with case-insensitive matching.
+    Reject names outside the supported line, step, stem, and logarithmic renderers.
+    """
     normalized = renderer.casefold()
     supported = {"line", "plot", "stairs", "stem", "semilogx", "semilogy", "loglog"}
     if normalized not in supported:
@@ -703,7 +783,11 @@ def _plot_history(
     line_type: HistoryRenderer = "line",
     options: Mapping[str, object] | None = None,
 ) -> tuple[Artist, ...]:
-    """Render each configured history on its matching axes."""
+    """Render each configured history on its matching axes.
+
+    Treat each value column as a separate history with one row per x coordinate.
+    Dispatch to the selected Matplotlib line, step, stem, or logarithmic plotting function.
+    """
     x = np.asarray(x_values, dtype=np.float64).reshape(-1)
     y = np.asarray(y_values, dtype=np.float64)
     if y.ndim == 1:
@@ -734,7 +818,11 @@ def _plot_history(
 
 
 def _style_stem(container: StemContainer, options: Mapping[str, object]) -> None:
-    """Apply consistent colors and markers to a Matplotlib stem container."""
+    """Apply consistent colors and markers to a Matplotlib stem container.
+
+    Apply marker selection to the marker artist.
+    Apply the remaining line options to markers and vertical stems.
+    """
     line_options = dict(options)
     marker = line_options.pop("marker", None)
     if marker is not None:
@@ -744,7 +832,12 @@ def _style_stem(container: StemContainer, options: Mapping[str, object]) -> None
 
 
 def _plot_objective(result: OptimizationResult) -> Callable[[np.ndarray], object]:
-    """Select the saved optimization merit callback or the configured objective."""
+    """Select the saved optimization merit callback or the configured objective.
+
+    If a merit callback was retained, return that callback.
+    Otherwise return the problem objective. This preserves the function used by optimization
+    overlays.
+    """
     return result.merit_function if result.merit_function is not None else result.problem.objective
 
 
@@ -758,7 +851,12 @@ def _objective_grid(
     evaluate_objective: bool = True,
     resource_policy: ResourceBudgetPolicy | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Evaluate a scalar objective on a two-dimensional Cartesian grid."""
+    """Evaluate a scalar objective on a two-dimensional Cartesian grid.
+
+    Vary the two selected coordinates and hold all others at the initial design.
+    Clip grid coordinates to the actual bounds, even when display limits include padding.
+    Require one finite scalar per grid point. If evaluation is disabled, return a zero-valued grid.
+    """
     if isinstance(resolution, bool) or not isinstance(resolution, (int, np.integer)):
         raise TypeError("contour_resolution must be an integer.")
     if resolution < 2:
@@ -800,7 +898,11 @@ def _objective_grid(
 def _set_design_axis_limits(
     axis: Axes, result: OptimizationResult, first: int, second: int
 ) -> None:
-    """Set padded finite limits for the selected design coordinate."""
+    """Set padded finite limits for the selected design coordinate.
+
+    Resolve each selected coordinate through ``_design_limits`` and apply the results to x and y
+    axes.
+    """
     axis.set_xlim(*_design_limits(result, first))
     axis.set_ylim(*_design_limits(result, second))
 
@@ -811,14 +913,14 @@ def _design_limits(
     *,
     use_design_space_limits: bool = True,
 ) -> tuple[float, float]:
-    """Return display limits from finite bounds and the observed trajectory.
+    """Return finite display limits from problem bounds and recorded designs.
 
-    A missing bound uses the corresponding history extreme with five percent
-    padding. Constant histories use the existing constant-data fallback span.
-    Finite supplied bounds are retained; fixed bounds receive display padding,
-    while callers evaluating grids still clip points to the actual domain.
-    These are visualization extents only and never replace optimization bounds.
-    With ``use_design_space_limits=False``, use the history range directly.
+    If a bound is infinite, replace that display limit with the corresponding history extreme and
+    five percent padding.
+    Constant data use a finite fallback span. Fixed finite bounds also receive display padding.
+    Grid callers clip sample points to the actual domain.
+    If ``use_design_space_limits`` is false, use the history range with the constant-data fallback.
+    These limits affect the figure only.
     """
     history = result.point_history[:, coordinate]
     history_lower, history_upper = float(np.min(history)), float(np.max(history))
@@ -840,7 +942,12 @@ def _design_limits(
 
 
 def _set_grid(axis: Axes, show_grid: bool | str) -> None:
-    """Toggle and style an axes grid from the supplied plotting options."""
+    """Toggle and style an axes grid from the supplied plotting options.
+
+    Boolean values directly enable or disable the grid.
+    Text values support ``on``, ``off``, and ``minor``. The last also enables minor ticks and both
+    grid scales.
+    """
     if isinstance(show_grid, bool):
         axis.grid(show_grid)
         return
@@ -855,19 +962,30 @@ def _set_grid(axis: Axes, show_grid: bool | str) -> None:
 
 
 def _gradient_iterations(result: OptimizationResult) -> tuple[GradientIteration, ...]:
-    """Return iteration indices represented by a gradient history."""
+    """Return retained gradient iteration records in history order.
+
+    Filter the retained history by ``GradientIteration`` type and preserve record order.
+    """
     return tuple(item for item in result.history if isinstance(item, GradientIteration))
 
 
 def _population_iterations(result: PopulationOptimizationResult) -> tuple[PopulationIteration, ...]:
-    """Return iteration indices represented by a population history."""
+    """Return retained population iteration records in history order.
+
+    Filter the retained history by ``PopulationIteration`` type and preserve record order.
+    """
     return tuple(item for item in result.history if isinstance(item, PopulationIteration))
 
 
 def _population_start(
     result: PopulationOptimizationResult, frames: Sequence[PopulationIteration], frame: int
 ) -> np.ndarray:
-    """Resolve an actual pre-step population, rejecting unavailable sparse transitions."""
+    """Resolve an actual pre-step population, rejecting unavailable sparse transitions.
+
+    Prefer the record's starting population.
+    Otherwise use the initial population for iteration one or the preceding consecutive generation.
+    Reject sparse transitions when their starting population cannot be reconstructed.
+    """
     record = frames[frame]
     if record.starting_population is not None:
         return record.starting_population
@@ -883,7 +1001,12 @@ def _constraint_grids(
     points: np.ndarray,
     constraints: Callable[[np.ndarray], object] | None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Evaluate inequality and equality constraints on a contour grid."""
+    """Evaluate inequality and equality constraints on a contour grid.
+
+    Use an explicit callback or the problem's constraint evaluator.
+    Normalize inequalities and equalities into separate matrices with one row per sample.
+    Represent an absent constraint kind with zero columns.
+    """
     if constraints is None:
         if result.problem.constraints is None:
             return np.empty((points.shape[0], 0)), np.empty((points.shape[0], 0))
@@ -904,12 +1027,20 @@ def _constraint_grids(
 
 
 def _constraint_matrix(value: object, rows: int, name: str) -> np.ndarray:
-    """Concatenate one constraint kind into a sample-by-constraint matrix."""
+    """Normalize one residual channel into a sample-by-constraint matrix.
+
+    Delegate to the common constraint normalizer so every residual channel has the same sample-major
+    shape.
+    """
     return normalize_constraint_matrix(value, rows, name=name)
 
 
 def _objective_gradient(result: OptimizationResult, point: np.ndarray) -> np.ndarray:
-    """Evaluate a bounds-aware finite-difference objective gradient."""
+    """Evaluate a bounds-aware finite-difference objective gradient.
+
+    Apply finite differences to the stored merit callback or problem objective.
+    Pass the problem bounds so derivative probes remain within the domain.
+    """
     return finite_difference_gradient(
         lambda value: float(
             np.asarray(_plot_objective(result)(value.reshape(1, -1))).reshape(-1)[0]
@@ -924,7 +1055,10 @@ def _plot_spatial_line(
     points: np.ndarray,
     options: Mapping[str, object],
 ) -> Line2D:
-    """Create a two- or three-dimensional line for spatial optimization data."""
+    """Create a two- or three-dimensional line for spatial optimization data.
+
+    Use two coordinate columns for ordinary axes or three columns for spatial axes.
+    """
     if points.shape[1] == 2:
         return axis.plot(points[:, 0], points[:, 1], **cast(dict[str, Any], dict(options)))[0]
     assert isinstance(axis, Axes3D)
@@ -940,7 +1074,10 @@ def _plot_spatial_line(
 
 
 def _set_spatial_line(line: Line2D, points: np.ndarray) -> None:
-    """Update a two- or three-dimensional line with sample coordinates."""
+    """Update a two- or three-dimensional line with sample coordinates.
+
+    Replace x and y data. If points have three columns, also replace the z data.
+    """
     line.set_data(points[:, 0], points[:, 1])
     if points.shape[1] == 3:
         cast(Any, line).set_3d_properties(points[:, 2])
@@ -952,7 +1089,11 @@ def _spatial_quiver(
     delta: np.ndarray,
     options: Mapping[str, object],
 ) -> Artist:
-    """Draw a two- or three-dimensional vector field at sampled points."""
+    """Draw a two- or three-dimensional vector field at sampled points.
+
+    Use coordinate-unit scaling in two dimensions and unnormalized vectors in three dimensions.
+    The vector components therefore retain the requested plotted lengths.
+    """
     keyword_options = cast(dict[str, Any], dict(options))
     if start.size == 2:
         return axis.quiver(
@@ -982,7 +1123,10 @@ def _spatial_quiver(
 
 
 def _label_spatial_axis(axis: Axes, names: tuple[str, ...]) -> None:
-    """Label spatial axes with resolved design-variable names."""
+    """Label spatial axes with resolved design-variable names.
+
+    Assign x and y labels. If three names are supplied, also label the z axis.
+    """
     axis.set_xlabel(names[0])
     axis.set_ylabel(names[1])
     if len(names) == 3:
@@ -991,7 +1135,11 @@ def _label_spatial_axis(axis: Axes, names: tuple[str, ...]) -> None:
 
 
 def _set_spatial_limits(axis: Axes, result: OptimizationResult) -> None:
-    """Set padded limits for each visible spatial coordinate."""
+    """Set padded limits for each visible spatial coordinate.
+
+    Resolve x and y display limits from the problem and history.
+    For three-variable results, also resolve the z limits.
+    """
     axis.set_xlim(*_design_limits(result, 0))
     axis.set_ylim(*_design_limits(result, 1))
     if result.problem.bounds.dimension == 3:
@@ -1002,7 +1150,13 @@ def _set_spatial_limits(axis: Axes, result: OptimizationResult) -> None:
 def _finalize_plot(
     result: PlotResult, options: PlotOptions | None, default_filename: str
 ) -> PlotResult:
-    """Apply local Matplotlib options and optionally save and close a figure."""
+    """Apply local Matplotlib options and optionally save and close a figure.
+
+    Apply styles to this figure, its data axes, and existing line artists.
+    Estimate figure buffer memory before saving.
+    If a save path is supplied, create its directory and export the figure.
+    Close the figure only when saving occurred and the close option is enabled.
+    """
 
     if options is None:
         return result
@@ -1073,7 +1227,11 @@ def _finalize_plot(
 
 
 def _plot_contour_and_path(result: OptimizationResult, axis: Axes, names: tuple[str, ...]) -> None:
-    """Draw a scalar contour field and overlay the optimization path."""
+    """Draw a scalar contour field and overlay the optimization path.
+
+    Evaluate a 100-by-100 objective grid, then overlay the recorded path.
+    If constraints exist, draw their zero residual contours on the same axes.
+    """
     x_grid, y_grid, values = _objective_grid(
         result, 0, 1, resolution=100, use_design_space_limits=True
     )
@@ -1105,7 +1263,11 @@ def _plot_contour_and_path(result: OptimizationResult, axis: Axes, names: tuple[
 
 
 def _finite_limits(lower: float, upper: float) -> tuple[float, float]:
-    """Return finite padded limits, using a fallback span for constant data."""
+    """Return finite padded limits, using a fallback span for constant data.
+
+    Keep unequal limits unchanged.
+    For equal limits, add a half-width of five percent of ``max(1, abs(lower))``.
+    """
     if lower != upper:
         return lower, upper
     half_width = 0.05 * max(1.0, abs(lower))

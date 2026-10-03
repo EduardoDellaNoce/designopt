@@ -1,4 +1,6 @@
-"""Explicit residual problems and common least-squares evaluation contracts.
+"""Define residual problems, evaluate residuals and Jacobians, and retain least-squares result
+
+evidence.
 
 The minimized scalar is ``F(x) = 0.5 * r(x).T @ r(x)``. Residual callbacks
 take sample-major points; Jacobian callbacks take one design vector and put
@@ -37,6 +39,11 @@ type JacobianFunction = Callable[[FloatArray], FloatArray]
 class LeastSquaresProblem(ImmutableArrayRecord):
     """Unconstrained residual minimization with one finite starting design.
 
+    Store one finite starting design and residual callbacks for unconstrained continuous
+    optimization.
+    The methods minimize half the squared residual norm rather than treating residual columns as
+    separate objectives.
+
     Parameters
     ----------
     residual : callable
@@ -70,7 +77,12 @@ class LeastSquaresProblem(ImmutableArrayRecord):
         ImmutableArrayRecord.__post_init__(self)
 
     def evaluate_residuals(self, points: object) -> FloatArray:
-        """Evaluate finite sample-major residuals, rejecting ambiguous shapes."""
+        """Evaluate finite sample-major residuals, rejecting ambiguous shapes.
+
+        Normalize inputs to design rows and return finite residual rows with at least one residual
+        column.
+        For one sample, accept a residual vector and convert it to one row.
+        """
         samples = as_points(points, dimension=self.initial_design.size)
         values = _as_real_array(self.residual(samples.copy()), name="residual")
         if values.ndim == 1 and samples.shape[0] == 1:
@@ -82,7 +94,11 @@ class LeastSquaresProblem(ImmutableArrayRecord):
         return values.copy()
 
     def objective(self, points: FloatArray) -> FloatArray:
-        """Return ``0.5 * sum(residual**2)`` per design for scalar solvers."""
+        """Return ``0.5 * sum(residual**2)`` per design for scalar solvers.
+
+        Return half the sum of squared residuals for each design row.
+        Reject arithmetic overflow so the scalar adapter remains finite.
+        """
         residuals = self.evaluate_residuals(points)
         with np.errstate(over="ignore"):
             values = 0.5 * np.sum(residuals**2, axis=1)
@@ -91,7 +107,12 @@ class LeastSquaresProblem(ImmutableArrayRecord):
         return np.asarray(values, dtype=np.float64)
 
     def to_optimization_problem(self) -> OptimizationProblem:
-        """Adapt to the common scalar problem with explicitly infinite bounds."""
+        """Adapt to the common scalar problem with explicitly infinite bounds.
+
+        Return the equivalent scalar objective problem with unbounded coordinates.
+        The adapter supports common result inspection while residual solvers retain the original
+        residual structure.
+        """
         dimension = self.initial_design.size
         return OptimizationProblem.from_bounds(
             self.objective,
@@ -105,6 +126,9 @@ class LeastSquaresProblem(ImmutableArrayRecord):
 @dataclass(frozen=True, slots=True, eq=False)
 class LeastSquaresOptions(ImmutableArrayRecord):
     """Shared controls for residual-based local methods.
+
+    Set work limits, derivative controls, stopping thresholds, and iteration retention.
+    A stationary least-squares objective requires a small J.T @ r, even when residuals are nonzero.
 
     ``gradient_tolerance`` bounds ``||J.T @ r||_inf`` and is the only success
     criterion. ``step_tolerance`` detects stagnation relative to ``1 + ||x||``;
@@ -151,7 +175,11 @@ class LeastSquaresResult(OptimizationResult):
 
 
 class _LeastSquaresEvaluator:
-    """Count residual probes and validate a fixed residual/Jacobian dimension."""
+    """Count residual probes and validate a fixed residual/Jacobian dimension.
+
+    Count residual and Jacobian evaluations and keep the residual width fixed.
+    Stable dimensions make Jacobian rows correspond to the same residual channels at every step.
+    """
 
     def __init__(self, problem: LeastSquaresProblem, relative_step: float) -> None:
         self.problem = problem
@@ -161,7 +189,11 @@ class _LeastSquaresEvaluator:
         self.jacobian_evaluations = 0
 
     def residual(self, point: FloatArray) -> FloatArray:
-        """Evaluate one residual vector, including numerical-derivative probes."""
+        """Evaluate one residual vector, including numerical-derivative probes.
+
+        Return the current residual vector and increase the residual evaluation count.
+        Reject width changes because the solver linearizes a fixed residual system.
+        """
         self.residual_evaluations += 1
         value = np.asarray(self.problem.evaluate_residuals(point)[0], dtype=np.float64)
         if self.residual_count is not None and value.size != self.residual_count:
@@ -170,7 +202,12 @@ class _LeastSquaresEvaluator:
         return value
 
     def jacobian(self, point: FloatArray) -> FloatArray:
-        """Evaluate or approximate the residual derivative with outputs in rows."""
+        """Evaluate or approximate the residual derivative with outputs in rows.
+
+        Use the analytic callback when supplied; otherwise approximate residual derivatives with
+        finite differences.
+        Require one Jacobian row per residual and one column per design coordinate.
+        """
         self.jacobian_evaluations += 1
         if self.problem.jacobian is None:
             value = finite_difference_jacobian(
@@ -183,7 +220,12 @@ class _LeastSquaresEvaluator:
         return value.copy()
 
     def counts(self) -> EvaluationCounts:
-        """Expose sample and batch counts under the common result convention."""
+        """Expose sample and batch counts under the common result convention.
+
+        Report residual design evaluations as objective rows and batches, with Jacobian calls as
+        gradient work.
+        One-point residual probes make row and batch counts equal.
+        """
         return EvaluationCounts(
             objective=self.residual_evaluations,
             objective_batches=self.residual_evaluations,
@@ -192,7 +234,12 @@ class _LeastSquaresEvaluator:
 
 
 def _residual_cost(residual: FloatArray) -> float:
-    """Compute the half-squared residual norm, rejecting arithmetic overflow."""
+    """Compute the half-squared residual norm, rejecting arithmetic overflow.
+
+    Return half the residual inner product when it is finite.
+    Reject overflow because an infinite squared norm cannot provide a valid finite least-squares
+    objective.
+    """
     with np.errstate(over="ignore"):
         cost = 0.5 * float(residual @ residual)
     if not np.isfinite(cost):

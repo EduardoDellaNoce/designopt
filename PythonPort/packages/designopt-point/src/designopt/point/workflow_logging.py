@@ -1,4 +1,8 @@
-"""Instance-local evaluation logging for point workflows.
+"""Record objective and constraint calls in separate logger instances.
+
+Keep exact call layouts, flattened sample rows, and total evaluated row counts.
+Retained-call limits discard old records without reducing counters or sharing state across nested
+solver calls.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -25,10 +29,13 @@ from designopt.point.problem import (
 class ObjectiveLog(ImmutableArrayRecord):
     """Exact and flattened objective-call history.
 
+    Keep input and output arrays grouped by exact callback call.
+    Flattened properties concatenate rows while counts include calls removed by retention limits.
+
     Attributes
     ----------
     inputs : tuple[FloatArray, ...]
-        Stored inputs.
+        Independently retained input arrays in callback call order.
     values : tuple[FloatArray, ...]
         Responses corresponding to the recorded samples.
     number_of_evaluations : int or None
@@ -50,7 +57,6 @@ class ObjectiveLog(ImmutableArrayRecord):
         -------
         ndarray of shape (n_logged_samples, n_dimensions)
             Inputs from all logged calls, concatenated in call order.
-
         """
 
         return _stack_history(self.inputs)
@@ -63,7 +69,6 @@ class ObjectiveLog(ImmutableArrayRecord):
         -------
         ndarray of shape (n_logged_samples, n_objectives)
             Objective rows normalized and concatenated in call order.
-
         """
 
         normalized: list[FloatArray] = []
@@ -86,6 +91,9 @@ class ObjectiveLog(ImmutableArrayRecord):
 class ObjectiveLogger:
     """Log objective calls after real input/output validation.
 
+    Record successful real-valued objective calls without changing their input or output layout.
+    Separate logger instances keep nested solver histories independent.
+
     Inputs obey :func:`as_points`; the callback keeps its original vector or
     sample-major input layout. Output layout and finiteness are validated by the
     consuming evaluator, while this boundary rejects complex and nonnumeric
@@ -94,6 +102,9 @@ class ObjectiveLogger:
 
     def __init__(self, objective: ObjectiveFunction, *, history_limit: int | None = None) -> None:
         """Wrap an objective with an optional retained-call cap.
+
+        Store the objective callback and an optional positive latest-call cap.
+        None retains all calls, while counts continue after old records are discarded.
 
         ``history_limit`` keeps the most recent calls; ``None`` retains all.
         Actual evaluated-row counts remain available after records are dropped.
@@ -109,7 +120,13 @@ class ObjectiveLogger:
         self._values: list[FloatArray] = []
 
     def __call__(self, points: FloatArray) -> FloatArray | float:
-        """Evaluate and retain one exact call without changing its layout."""
+        """Evaluate and retain one exact call without changing its layout.
+
+        Invoke the callback with the original input layout, validate real output, and copy both
+        arrays into history.
+        Increment evaluated row counts and discard the oldest retained call when the cap is
+        exceeded.
+        """
 
         sample_count = as_points(points).shape[0]
         samples = _as_real_array(points, name="points")
@@ -127,12 +144,14 @@ class ObjectiveLogger:
     def history(self) -> ObjectiveLog:
         """Return immutable copies of the exact and flattened history.
 
+        Return an immutable record of retained exact calls and the total evaluated row count.
+        Copied array storage prevents later logger changes from altering an earlier returned log.
+
         Returns
         -------
         ObjectiveLog
             Immutable tuples preserving exact input/output call boundaries;
             flattened ``samples`` and ``objectives`` remain available as properties.
-
         """
 
         return ObjectiveLog(
@@ -140,7 +159,11 @@ class ObjectiveLogger:
         )
 
     def reset(self) -> None:
-        """Clear all retained calls while keeping the wrapped objective."""
+        """Clear all retained calls while keeping the wrapped objective.
+
+        Remove retained input and output arrays and reset counts and truncation state.
+        Keep the callback and retention setting so the same logger can start a new history.
+        """
 
         self._inputs.clear()
         self._values.clear()
@@ -152,10 +175,13 @@ class ObjectiveLogger:
 class ConstraintLog(ImmutableArrayRecord):
     """Exact constraint-call history.
 
+    Keep exact constraint calls with their normalized residual records.
+    Flattened properties preserve row alignment across retained call boundaries.
+
     Attributes
     ----------
     inputs : tuple[FloatArray, ...]
-        Stored inputs.
+        Independently retained input arrays in callback call order.
     values : tuple[ConstraintValues, ...]
         Responses corresponding to the recorded samples.
     number_of_evaluations : int or None
@@ -177,7 +203,6 @@ class ConstraintLog(ImmutableArrayRecord):
         -------
         ndarray of shape (n_logged_samples, n_dimensions)
             Constraint inputs concatenated in call order.
-
         """
 
         return _stack_history(self.inputs)
@@ -190,7 +215,6 @@ class ConstraintLog(ImmutableArrayRecord):
         -------
         ndarray of shape (n_logged_samples, n_inequalities)
             Logged inequality residuals concatenated in call order.
-
         """
 
         return _stack_history(tuple(item.inequality for item in self.values))
@@ -203,19 +227,26 @@ class ConstraintLog(ImmutableArrayRecord):
         -------
         ndarray of shape (n_logged_samples, n_equalities)
             Logged equality residuals concatenated in call order.
-
         """
 
         return _stack_history(tuple(item.equality for item in self.values))
 
 
 class ConstraintLogger:
-    """Callable, instance-local constraint logger with exact call boundaries."""
+    """Callable, instance-local constraint logger with exact call boundaries.
+
+    Evaluate nonlinear constraints and retain their design rows and residual records per call.
+    Separate state provides independent histories for nested or sequential solver calls.
+    """
 
     def __init__(
         self, constraints: NonlinearConstraints, *, history_limit: int | None = None
     ) -> None:
-        """Wrap constraints with optional newest-call retention and full row counts."""
+        """Wrap constraints with optional newest-call retention and full row counts.
+
+        Store the nonlinear constraint provider and optional positive latest-call cap.
+        Counters measure all successful rows even when older records are removed.
+        """
         if not isinstance(constraints, NonlinearConstraints):
             raise TypeError("constraints must be NonlinearConstraints.")
         _validate_history_limit(history_limit)
@@ -227,7 +258,12 @@ class ConstraintLogger:
         self._values: list[ConstraintValues] = []
 
     def __call__(self, points: FloatArray) -> tuple[FloatArray, FloatArray]:
-        """Evaluate and retain one constraint call."""
+        """Evaluate and retain one constraint call.
+
+        Normalize design rows, evaluate both constraint groups, and retain a copied design array and
+        residual record.
+        Return copied residual arrays so caller changes cannot alter retained values.
+        """
 
         samples = as_points(points)
         values = self.constraints.evaluate(samples)
@@ -244,11 +280,14 @@ class ConstraintLogger:
     def history(self) -> ConstraintLog:
         """Return immutable exact and flattened constraint history.
 
+        Return the retained exact calls, total evaluated row count, and truncation flag as an
+        immutable log.
+        The independent record preserves evidence after the logger changes.
+
         Returns
         -------
         ConstraintLog
             Immutable tuples preserving exact input/residual call boundaries.
-
         """
 
         return ConstraintLog(
@@ -256,7 +295,12 @@ class ConstraintLogger:
         )
 
     def reset(self) -> None:
-        """Clear all retained calls while keeping the wrapped constraints."""
+        """Clear all retained calls while keeping the wrapped constraints.
+
+        Remove retained calls and reset counts and truncation state while keeping the constraint
+        provider.
+        The cleared state starts a new independent history with the same configuration.
+        """
 
         self._inputs.clear()
         self._values.clear()
@@ -265,13 +309,21 @@ class ConstraintLogger:
 
 
 def _validate_history_limit(value: int | None) -> None:
-    """Validate an optional positive retained-call budget."""
+    """Validate an optional positive retained-call budget.
+
+    Require None or a positive nonboolean integer retained-call cap.
+    Logger caps preserve at least one call when a finite cap is supplied.
+    """
     if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 1):
         raise ValueError("history_limit must be a positive integer or None")
 
 
 def _stack_history(values: tuple[FloatArray, ...]) -> FloatArray:
-    """Stack logged sample-major arrays while preserving an empty history."""
+    """Stack logged sample-major arrays while preserving an empty history.
+
+    Convert retained arrays to rows and concatenate them in call order.
+    Return a (0,0) matrix for an empty history because no sample or channel width is available.
+    """
     if not values:
         return np.empty((0, 0), dtype=np.float64)
     normalized = [np.asarray(value, dtype=np.float64) for value in values]
@@ -282,7 +334,12 @@ def _stack_history(values: tuple[FloatArray, ...]) -> FloatArray:
 def _merge_objective_logs(
     left: object | None, right: object | None, *, history_limit: int | None = None
 ) -> ObjectiveLog | None:
-    """Merge sequential objective logs under one final retained-call cap."""
+    """Merge sequential objective logs under one final retained-call cap.
+
+    Concatenate available phase objective logs, sum known counts, and apply one final latest-call
+    cap.
+    If any available count is None, preserve the combined count as unavailable.
+    """
     _validate_history_limit(history_limit)
     logs = [log for log in (left, right) if isinstance(log, ObjectiveLog)]
     if not logs:
@@ -310,7 +367,12 @@ def _merge_objective_logs(
 def _merge_constraint_logs(
     left: object | None, right: object | None, *, history_limit: int | None = None
 ) -> ConstraintLog | None:
-    """Merge sequential constraint logs under one final retained-call cap."""
+    """Merge sequential constraint logs under one final retained-call cap.
+
+    Concatenate available phase constraint logs, sum known counts, and apply one final latest-call
+    cap.
+    Retain truncation evidence from either phase or from the final merge cap.
+    """
     _validate_history_limit(history_limit)
     logs = [log for log in (left, right) if isinstance(log, ConstraintLog)]
     if not logs:

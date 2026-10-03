@@ -1,18 +1,26 @@
-"""Nelder-Mead reflection, expansion, contraction, and shrink in a bounded box.
+"""Minimize a bounded scalar objective with Nelder-Mead simplex updates.
 
-The worst of d+1 simplex vertices is reflected through the remaining centroid.
-An especially good reflection is expanded; an unsuccessful reflection is
-contracted, and failed contraction shrinks every non-best vertex. This is the
-classical coefficient variant (1, 2, 1/2, 1/2), with configurable coefficients.
-It needs only objective values and is distinct from linear-programming simplex.
+Accept one continuous starting design, finite bounds, and no general
+constraints.
+Return the best retained vertex, actual counts, and simplex/trial history.
+Normalize free coordinates to [0, 1] and exclude fixed coordinates.
+Mirror trial coordinates repeatedly into the box.
+If the initial simplex cannot fit the evaluation budget, return its best
+evaluated vertex and MAX_EVALUATIONS.
+Require both small normalized simplex diameter and small objective spread for
+convergence.
+This convergence check does not certify stationarity.
 
-Free coordinates are scaled to [0, 1]; fixed coordinates are excluded. Trial
-coordinates are mirrored repeatedly into this box instead of clipped. Mirroring
-changes classical unconstrained Nelder-Mead and can still flatten a simplex:
-when its numerical rank is lost before geometric convergence, rebuild inward
-coordinate vertices at its current scale. Convergence requires both small
-simplex diameter and objective spread; it is not a stationarity certificate.
-Only continuous finite boxes without nonlinear constraints are supported.
+A simplex has d+1 vertices for d free coordinates.
+Reflect its worst vertex through the centroid of the other vertices.
+Expand a good reflection, contract an unsuccessful reflection, and shrink after
+a failed contraction.
+The configurable coefficients default to (1, 2, 1/2, 1/2).
+This derivative-free simplex is a geometric search object, distinct from
+linear-programming simplex.
+If mirroring causes numerical rank loss before geometric convergence, rebuild
+inward coordinate vertices at the current scale.
+Bounds and rebuilding change the classical unconstrained method.
 
 Examples
 --------
@@ -54,17 +62,22 @@ from designopt.point.results import (
 
 @dataclass(frozen=True, slots=True, eq=False)
 class NelderMeadOptions(ImmutableArrayRecord):
-    """Simplex budgets, geometry, scalarization, and trace controls.
+    """Configure bounded Nelder-Mead geometry, budgets, and retained trial records.
 
-    ``initial_step`` is a fraction of each free bound width, in (0, 1].
-    ``point_tolerance`` bounds the largest normalized vertex distance from the
-    best; ``objective_tolerance`` bounds the scalar objective spread. Both must
-    hold to converge. ``max_evaluations`` counts design rows, including simplex
-    initialization. Reflection must be positive, expansion exceed one and
-    reflection, and contraction/shrink lie strictly between zero and one.
-    ``history_stride`` retains first, latest, and stride-aligned iterations;
-    ``stop_callback`` still sees every completed iteration. ``evaluation``
-    provides the usual objective scalarization policy.
+    Default to 500 iterations, 10000 objective rows, and initial_step=0.05 of each
+    free bound width.
+    point_tolerance=1e-7 bounds normalized distance from the best vertex;
+    objective_tolerance=1e-10 bounds objective spread.
+    Require both convergence checks.
+    max_evaluations includes simplex initialization.
+    Default reflection, expansion, contraction, and shrink are 1, 2, 0.5, and 0.5.
+    Require positive reflection, expansion greater than one and reflection, and
+    contraction/shrink strictly between zero and one.
+    history_stride retains the first, latest, and stride-aligned updates; callbacks
+    receive every completed update.
+    evaluation configures scalarization.
+    These controls change geometric exploration and stopping without requiring
+    derivatives.
     """
 
     max_iterations: int = 500
@@ -107,15 +120,17 @@ class NelderMeadOptions(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class NelderMeadIteration(IterationRecord):
-    """One completed simplex update, with self-contained geometry.
+    """Record the simplex before and after one completed bounded update.
 
-    ``starting_simplex`` and ``simplex`` are full physical designs before and
-    after the update; ``simplex_objectives`` aligns with the latter. Evaluated
-    trial designs and their scalar values are retained separately, including
-    rejected trials. ``operation`` names reflection, expansion, inside/outside
-    contraction, shrink, partial_shrink, or rebuild. ``simplex_diameter`` is
-    the largest normalized distance from the best vertex after the update.
-    All arrays are immutable snapshots.
+    starting_simplex and simplex use physical coordinates; simplex_objectives
+    aligns with the latter.
+    trial_points and trial_objectives separately retain evaluated proposals,
+    including rejected proposals.
+    operation identifies reflection, expansion, inside/outside contraction, shrink,
+    partial_shrink, or rebuild.
+    simplex_diameter is the largest normalized distance from the best vertex after
+    the update.
+    All arrays are immutable snapshots of the geometric search state.
     """
 
     starting_simplex: FloatArray
@@ -131,7 +146,17 @@ class NelderMeadIteration(IterationRecord):
 def nelder_mead(
     problem: OptimizationProblem, *, options: NelderMeadOptions | None = None
 ) -> OptimizationResult:
-    """Minimize a scalarized objective using a mirrored, bounded simplex.
+    """Minimize a scalarized objective with a bounded, mirrored Nelder-Mead simplex.
+
+    Use one continuous starting point and finite bounds without general
+    constraints.
+    Return the best retained vertex, exact objective counts, and geometric/trial
+    records.
+    Mirror proposals into normalized free coordinates and rebuild a rank-deficient
+    simplex when needed.
+    Require both small vertex spread and small objective spread for convergence.
+    These derivative-free stopping checks do not establish first-order
+    stationarity.
 
     Parameters
     ----------
@@ -176,9 +201,15 @@ def nelder_mead(
     trial_points: list[FloatArray] = []
     trial_values: list[float] = []
 
-    # This closure shares the current trial log and the evaluator's counters.
+    # This nested function updates the shared trial history and evaluation counts.
     def evaluate_trial(candidate: FloatArray) -> tuple[FloatArray, float]:
-        """Mirror a normalized trial and evaluate its physical design."""
+        """Mirror one normalized trial into the box and evaluate its physical design.
+
+        Return the repaired free-coordinate vector and scalar objective.
+        Append the physical design and value to the shared current-trial logs.
+        Mirroring preserves finite-box queries while changing the unconstrained trial
+        geometry.
+        """
         candidate = 1.0 - np.abs(np.remainder(candidate, 2.0) - 1.0)
         point = initial_point.copy()
         point[free] = lower[free] + width[free] * candidate

@@ -1,4 +1,8 @@
-"""Bayesian surrogate and acquisition-function plots.
+"""Draw Bayesian surrogate predictions, uncertainty, and acquisition curves.
+
+The functions require one design variable and saved predictive models.
+Prediction standard deviations set the displayed uncertainty intervals.
+Progress figures use the previous model for acquisition and the updated model for prediction.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -52,6 +56,12 @@ def plot_bayesian(
     PlotResult
         Figure with posterior mean, 95-percent response uncertainty band, and samples.
 
+    Notes
+    -----
+    Predict on 400 equally spaced points across the design bounds.
+    Draw the mean and ``mean +/- 1.96 * standard_deviation``.
+    This approximates a central 95-percent interval for a Gaussian predictive response.
+    It is not the one-standard-deviation display used by the progress plot.
     """
 
     if result.problem.bounds.dimension != 1:
@@ -90,7 +100,10 @@ def plot_bayesian(
 
 
 def _tol_color(name: str) -> tuple[float, float, float]:
-    """Return one named Paul Tol bright color as a Matplotlib RGB triple."""
+    """Return a named Paul Tol bright color as three channel values.
+
+    Convert the palette's three channels into a red, green, blue (RGB) tuple.
+    """
     channels = np.asarray(color_palette_tol(name), dtype=np.float64).reshape(-1)
     return float(channels[0]), float(channels[1]), float(channels[2])
 
@@ -102,7 +115,12 @@ def _bayesian_progress_frame(
     title: str,
     include_legend: bool,
 ) -> tuple[Figure, Axes]:
-    """Draw the objective, surrogate mean, and uncertainty band of one frame."""
+    """Draw the objective, surrogate mean, and uncertainty band of one frame.
+
+    Call the saved model's ``predict`` method on the supplied grid.
+    Draw dotted limits one prediction standard deviation above and below the mean.
+    Reject a frame whose model does not retain prediction support.
+    """
     if not hasattr(model, "predict"):
         raise ValueError(
             "the result does not retain a surrogate for this frame; rerun the optimization "
@@ -162,12 +180,12 @@ def plot_bayesian_progress_1d(
     frame_stride: int = 1,
     resource_policy: ResourceBudgetPolicy | None = None,
 ) -> tuple[PlotResult, ...]:
-    """Plot the initial and per-iteration surrogates of a one-dimensional run.
+    """Plot saved one-variable Bayesian models before and after selected iterations.
 
-    One figure is produced for the initial design of experiments and one for
-    every recorded iteration, each showing the true objective, the surrogate
-    mean, its plus/minus one standard-deviation band, the previously and newly
-    evaluated points, and the expected improvement of the previous surrogate.
+    Draw objective values, prediction means, and one-standard-deviation limits.
+    Show previous and newly evaluated points separately.
+    Each iteration also shows the previous model's expected improvement.
+    The initial figure shows the initial data and its model.
 
     Parameters
     ----------
@@ -198,6 +216,17 @@ def plot_bayesian_progress_1d(
         save-only mode (retain_figures=False). Expected improvement uses its
         own labeled y-axis. frame_stride decimates iterations before plotting.
 
+    Notes
+    -----
+    Evaluate the objective once on the shared grid.
+    The initial figure uses the initial design of experiments and its saved model.
+    Each selected iteration uses its updated model for prediction.
+    Expected improvement uses the previous model, previous best value, and that iteration's
+    exploration setting.
+    A separate y-axis prevents acquisition values from being interpreted as objective values.
+    Frame stride reduces rendered iteration figures and always includes the final retained
+    iteration.
+    Resource figure limits are checked against all retained iterations before stride selection.
     """
 
     if (

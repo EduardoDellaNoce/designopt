@@ -1,17 +1,26 @@
-"""Levenberg-Marquardt with visible damping and model agreement.
+"""Minimize unconstrained residuals with adaptive Levenberg-Marquardt damping.
 
-The residual model ``r(x+p) ≈ r + Jp`` yields the damped system
-``(J.T@J + damping*I)p = -J.T@r``. We solve the equivalent augmented
-least-squares problem ``[J; sqrt(damping)*I] p ≈ [-r; 0]`` for numerical
-stability, including rank-deficient Jacobians. Large damping produces a short
-gradient-like step; small damping approaches Gauss-Newton.
+Accept one initial point and a residual model with optional analytic Jacobian.
+Return the accepted design, residual vector, half-squared cost, counts, and
+model-agreement records.
+Accept a trial only when its true cost decreases and its agreement ratio
+exceeds the configured threshold.
+If a trial is rejected, retain the current point and its residual
+linearization.
+Check the residual gradient before reporting convergence.
 
-The agreement ratio compares actual cost reduction to the reduction predicted
-by the *undamped* residual model. A poor ratio increases damping, a good ratio
-decreases it, and a step is accepted only when the ratio exceeds the configured
-threshold and the true cost falls. Rejected attempts leave the iterate and
-linearization unchanged. This educational version is unconstrained and uses
-isotropic damping; variable scaling must be chosen by the caller.
+The model ``r(x+p) ≈ r + Jp`` gives ``(J.T@J + damping*I)p = -J.T@r``.
+Solve the equivalent augmented least-squares model ``[J; sqrt(damping)*I] p ≈
+[-r; 0]``.
+This calculation avoids forming the normal equations and supports
+rank-deficient Jacobians.
+Large damping gives shorter steps close to gradient descent; small damping
+approaches Gauss-Newton.
+Compare actual cost reduction with reduction predicted by the undamped residual
+model.
+Poor agreement increases damping, and good agreement decreases it.
+Isotropic damping applies one scale to all coordinates, so callers must choose
+suitable variable units.
 
 Examples
 --------
@@ -50,13 +59,19 @@ from designopt.point.results import GradientIteration, OptimizationStatus, _reta
 
 @dataclass(frozen=True, slots=True, eq=False)
 class LevenbergMarquardtOptions(LeastSquaresOptions):
-    """Damping controls in addition to :class:`LeastSquaresOptions`.
+    """Configure Levenberg-Marquardt damping and inherited least-squares controls.
 
-    Positive ``initial_damping`` lies between ``minimum_damping`` and
-    ``maximum_damping``. Ratios below 0.25 multiply damping by
-    ``damping_increase > 1``; ratios above 0.75 multiply it by
-    ``0 < damping_decrease < 1``. ``acceptance_threshold`` lies in [0, 0.25).
-    Rejected attempts at maximum damping terminate without claiming success.
+    Default initial_damping=1e-3 lies between minimum_damping=1e-15 and
+    maximum_damping=1e15.
+    Require all three damping values positive and finite.
+    If the agreement ratio is below 0.25, multiply damping by damping_increase,
+    default 4.
+    If the ratio is above 0.75, multiply damping by damping_decrease, default 0.5.
+    Clamp damping to the configured limits.
+    acceptance_threshold defaults to 1e-4 and must lie in [0, 0.25).
+    Rejected attempts at maximum damping stop without success.
+    LeastSquaresOptions supplies iteration, gradient, step, numerical Jacobian, and
+    retention controls.
     """
 
     initial_damping: float = 1e-3
@@ -86,14 +101,16 @@ class LevenbergMarquardtOptions(LeastSquaresOptions):
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class LevenbergMarquardtIteration(GradientIteration):
-    """One damped residual-model attempt, whether accepted or rejected.
+    """Record one damped residual trial and its cost-model agreement.
 
-    ``residuals``, ``jacobian``, and ``gradient`` belong to ``starting_point``.
-    ``search_direction`` leads to ``trial_point``; ``step_size`` is one for an
-    accepted trial and zero for rejection. ``point`` is the accepted endpoint
-    and equals the start on rejection. ``damping`` generated this step and
-    ``next_damping`` is the updated value. Reductions and ``agreement_ratio``
-    compare the true trial cost and the undamped linear residual model.
+    residuals, jacobian, and gradient belong to starting_point.
+    search_direction reaches trial_point, while point stores the accepted endpoint.
+    step_size is one on acceptance and zero on rejection; a rejected point equals
+    its start.
+    damping generated the trial, and next_damping is the updated control.
+    predicted_reduction uses the undamped residual model.
+    actual_reduction and agreement_ratio use the true trial cost, including
+    rejected trials.
     """
 
     residuals: FloatArray
@@ -111,7 +128,17 @@ class LevenbergMarquardtIteration(GradientIteration):
 def levenberg_marquardt(
     problem: LeastSquaresProblem, *, options: LevenbergMarquardtOptions | None = None
 ) -> LeastSquaresResult:
-    """Minimize unconstrained residuals with adaptive Levenberg-Marquardt damping.
+    """Minimize half the squared residual norm with adaptive Levenberg-Marquardt
+    damping.
+
+    Use the supplied options or their defaults and the problem's analytic or
+    numerical residual Jacobian.
+    Solve an augmented least-squares model to penalize long steps without forming
+    normal equations.
+    Accept only a decreasing trial with sufficient actual-to-predicted agreement.
+    Return the retained endpoint, residuals, counts, and accepted/rejected model
+    records.
+    A sufficiently small residual gradient is required for convergence.
 
     Parameters
     ----------
@@ -154,7 +181,7 @@ def levenberg_marquardt(
             status = OptimizationStatus.CONVERGED
             message = "Residual gradient is within tolerance."
             break
-        # The extra identity rows penalize long steps without forming J.T @ J.
+        # The added identity rows penalize step length without forming J.T @ J.
         augmented_jacobian = np.vstack((jacobian, np.sqrt(damping) * identity))
         augmented_target = np.concatenate((-residuals, np.zeros(current.size)))
         step = np.linalg.lstsq(augmented_jacobian, augmented_target, rcond=None)[0]

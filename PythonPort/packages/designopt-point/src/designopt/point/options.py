@@ -1,4 +1,8 @@
-"""Shared option dataclasses for gradient and population methods.
+"""Define shared solver controls for gradient methods, population methods, and initial feasibility
+
+recovery.
+Validate control values before solver work. Keep retention limits separate from iteration and
+callback work limits.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -19,7 +23,11 @@ from designopt.point.results import StopCallback
 
 
 def _validate_integer(value: object, name: str, minimum: int) -> None:
-    """Validate one non-boolean integer control."""
+    """Validate one non-boolean integer control.
+
+    Require an integer at or above the supplied minimum and reject booleans.
+    Work and retention controls need discrete counts rather than truth values.
+    """
 
     if isinstance(value, bool) or not isinstance(value, (int, np.integer)):
         raise TypeError(f"{name} must be an integer.")
@@ -32,10 +40,14 @@ def _validate_integer(value: object, name: str, minimum: int) -> None:
 class FeasibleStartOptions(ImmutableArrayRecord):
     """Scoped recovery controls used before a wrapper's main solver.
 
+    Set separate recovery work limits, randomness, and optional callback row limits.
+    The recovery phase minimizes constraint violation before the main solver starts.
+
     Parameters
     ----------
     continuous_max_iterations : int
-        SLSQP recovery iterations; default 200. Its ftol remains the constraint
+        Sequential Least Squares Programming (SLSQP) recovery iterations;
+        default 200. Its ftol remains the constraint
         tolerance floored at ``1e-12``.
     integer_max_iterations : int
         Differential-evolution recovery iterations; default 50.
@@ -77,6 +89,9 @@ class FeasibleStartOptions(ImmutableArrayRecord):
 @dataclass(frozen=True, slots=True, eq=False)
 class LocalOptions(ImmutableArrayRecord):
     """Shared controls for local derivative-based methods.
+
+    Control derivative-based solver work, direction calculation, and retained records.
+    Separate retention controls preserve work counts when callers discard detailed trace data.
 
     Attributes
     ----------
@@ -160,6 +175,9 @@ class LocalOptions(ImmutableArrayRecord):
 @dataclass(frozen=True, slots=True, eq=False)
 class PopulationOptions(ImmutableArrayRecord):
     """Shared controls for population methods.
+
+    Control population size, stochastic sampling, stopping rules, and retained generations.
+    A population maintains several candidate designs rather than one local iterate.
 
     Attributes
     ----------

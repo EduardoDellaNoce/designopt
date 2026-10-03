@@ -1,4 +1,9 @@
-"""Tests for the algorithm-stage and Bayesian progress visualizations.
+"""Check population stage and Bayesian progress figures against recorded evidence.
+
+Literal traces distinguish donors, trials, offspring, survivors, and swarm velocities.
+Caller-supplied artist identifiers expose the corresponding public coordinate data.
+Bayesian frames separate previous acquisition values from updated prediction curves and newly
+evaluated points.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -112,16 +117,16 @@ def _scatter_by_id(axis: plt.Axes, identifier: str) -> PathCollection:
 
 
 def _face_color(artist: PathCollection) -> np.ndarray:
-    """Return the opaque face color of one scatter artist."""
+    """Return red, green, and blue channels from the scatter artist's first face color."""
 
     return np.asarray(artist.get_facecolor())[0, :3]
 
 
 class DifferentialEvolutionStageTest(unittest.TestCase):
-    """Donor, trial, and survivor artists of the differential-evolution stages."""
+    """Check donor, trial, and survivor data in differential evolution panels."""
 
     def setUp(self) -> None:
-        """Keep preexisting figures alive while cleaning up this test."""
+        """Register cleanup for new test figures. Preserve existing figures."""
 
         self.addCleanup(_close_new_figures, set(plt.get_fignums()))
 
@@ -159,7 +164,7 @@ class DifferentialEvolutionStageTest(unittest.TestCase):
         self.assertTrue(segments)
         for donor_indices in np.asarray(record.donor_indices):
             selected = current[donor_indices]
-            # Polygon rotation and traversal direction do not alter its membership.
+            # Changing the first vertex or traversal direction preserves the polygon vertices.
             self.assertTrue(
                 any(
                     np.asarray(segment).shape == (len(selected) + 1, 2)
@@ -173,10 +178,10 @@ class DifferentialEvolutionStageTest(unittest.TestCase):
             )
 
     def test_recombination_mask_disambiguates_coincidental_donor_equality(self) -> None:
-        """The renderer trusts the recorded mask, not trial/donor equality.
+        """Use the recorded mask to classify donors even when coordinates coincide.
 
-        A donor vector that coincidentally equals the population vector it
-        was *not* selected to replace must not be classified as "used".
+        A donor that equals a population vector remains unused when its selection mask is false.
+        Coordinate equality does not identify a recombination decision.
         """
 
         result = _differential_evolution_result()
@@ -184,8 +189,8 @@ class DifferentialEvolutionStageTest(unittest.TestCase):
         template = result.history[-1]
         donors = np.asarray(template.donor_vectors, dtype=np.float64).copy()
         trials = np.asarray(template.trial_vectors, dtype=np.float64).copy()
-        # Force individual 0's donor to coincidentally equal its population
-        # vector, but record that it was *not* selected for recombination.
+        # Set individual 0's donor equal to its population vector.
+        # Keep its recorded recombination decision false.
         donors[0] = current[0]
         trials[0] = current[0]
         recombination_mask = np.asarray(template.recombination_mask, dtype=bool).copy()
@@ -208,9 +213,9 @@ class DifferentialEvolutionStageTest(unittest.TestCase):
             rebuilt, show_contour=False, style_options=_styles()
         )
         assert not isinstance(plotted, AnimationController)
-        # Individual 0's donor is coincidentally equal to the population
-        # vector; since it was not selected (mask False), it must appear
-        # among the excluded donor markers, not the "trial from donor" ones.
+        # Individual 0's donor equals its population vector by construction.
+        # Its selection mask is False, so the donor is excluded.
+        # Draw it among excluded donors. Do not classify it as a donor-derived trial.
         excluded_donors = _scatter_by_id(plotted.axes[2], "donor_not_in_trial").get_offsets()
         included_from_donor = _scatter_by_id(plotted.axes[2], "donor_vector").get_offsets()
         self.assertTrue(np.any(np.all(np.isclose(excluded_donors, donors[0]), axis=1)))
@@ -218,7 +223,7 @@ class DifferentialEvolutionStageTest(unittest.TestCase):
             self.assertFalse(np.any(np.all(np.isclose(included_from_donor, donors[0]), axis=1)))
 
     def test_stage_style_options_override_every_stage_marker(self) -> None:
-        """Every restored differential-evolution artist has a style hook."""
+        """Caller style options control each differential evolution stage artist."""
 
         plotted = plot_differential_evolution_progress(
             _differential_evolution_result(),
@@ -311,10 +316,10 @@ class DifferentialEvolutionStageTest(unittest.TestCase):
 
 
 class GeneticAlgorithmStageTest(unittest.TestCase):
-    """Parent, offspring, mutation, and survivor artists of the genetic stages."""
+    """Check parent, offspring, mutation, and survivor data in genetic algorithm panels."""
 
     def setUp(self) -> None:
-        """Keep preexisting figures alive while cleaning up this test."""
+        """Register cleanup for new test figures. Preserve existing figures."""
 
         self.addCleanup(_close_new_figures, set(plt.get_fignums()))
 
@@ -349,7 +354,7 @@ class GeneticAlgorithmStageTest(unittest.TestCase):
         )
 
     def test_stage_style_options_override_every_stage_marker(self) -> None:
-        """Every restored genetic-algorithm artist has a style hook."""
+        """Caller style options control each genetic algorithm stage artist."""
 
         plotted = plot_genetic_algorithm_progress(
             _genetic_algorithm_result(),
@@ -391,10 +396,10 @@ class GeneticAlgorithmStageTest(unittest.TestCase):
 
 
 class ParticleSwarmStageTest(unittest.TestCase):
-    """Swarm position, best-position, and velocity artists of the swarm stage."""
+    """Check recorded swarm positions, best positions, and velocity vectors."""
 
     def setUp(self) -> None:
-        """Keep preexisting figures alive while cleaning up this test."""
+        """Register cleanup for new test figures. Preserve existing figures."""
 
         self.addCleanup(_close_new_figures, set(plt.get_fignums()))
 
@@ -492,10 +497,10 @@ class ParticleSwarmStageTest(unittest.TestCase):
 
 
 class PopulationStageDispatchTest(unittest.TestCase):
-    """Stage selection, validation, and the unchanged generic renderer."""
+    """Check stage selection, trace validation, and generic population projections."""
 
     def setUp(self) -> None:
-        """Keep preexisting figures alive while cleaning up this test."""
+        """Register cleanup for new test figures. Preserve existing figures."""
 
         self.addCleanup(_close_new_figures, set(plt.get_fignums()))
 
@@ -583,10 +588,10 @@ class PopulationStageDispatchTest(unittest.TestCase):
 
 
 class BayesianProgressTest(unittest.TestCase):
-    """Per-iteration Bayesian surrogate, acquisition, and sample artists."""
+    """Check saved prediction models, acquisition scales, and sample chronology."""
 
     def setUp(self) -> None:
-        """Keep preexisting figures alive while cleaning up this test."""
+        """Register cleanup for new test figures. Preserve existing figures."""
 
         self.addCleanup(_close_new_figures, set(plt.get_fignums()))
 
@@ -640,7 +645,10 @@ class BayesianProgressTest(unittest.TestCase):
             np.testing.assert_allclose(predicted, record.evaluated_objectives, atol=1e-5, rtol=1e-5)
 
     def test_acquisition_uses_an_independent_nonnegative_scale(self) -> None:
-        """Every iteration displays acquisition separately from objective values."""
+        """Every iteration displays acquisition separately from objective values.
+
+        Expected improvement has its own units and scale, so it uses a separate y-axis.
+        """
         result = self._result()
         plots = plot_bayesian_progress_1d(result, number_evaluation_points=64)
         self.assertEqual(len(plots), len(result.history) + 1)

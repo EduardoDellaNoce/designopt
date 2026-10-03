@@ -1,19 +1,30 @@
-"""Moving-asymptote optimization using separable reciprocal subproblems.
+"""Solve smooth constrained problems with the Method of Moving Asymptotes (MMA).
 
-Approximate each objective/inequality row by sum(p/(U-x) + q/(x-L)) + r,
-matching its value and gradient at the current point. Positive derivatives
-contribute to p and negative derivatives to q. After two steps, shrink
-asymptote distances for oscillating coordinates and relax them otherwise.
-Move bounds keep candidate designs away from the reciprocal poles. Fixed
-coordinates retain their bound value, zero derivative, and finite asymptote
-distances, so reciprocal arithmetic remains defined.
+Accept one continuous initial design, finite bounds, configured residuals, and
+optional derivative/subproblem callbacks.
+Return accepted endpoints, evaluator objectives, actual residuals, counts, and
+iteration records.
+Use SciPy sequential least squares programming (SLSQP) for each subproblem
+unless a callback replaces it.
+The standalone mma_subproblem interface also accepts approximation coefficients
+directly.
+Final feasibility and default stationarity verification qualify convergence
+after objective stagnation.
 
-The outer loop solves the reciprocal objective and inequality approximations,
-with linearized equalities, using SciPy SLSQP by default. A subproblem callback
-can replace that solve. The standalone mma_subproblem function below exposes
-a coefficient-based reciprocal subproblem interface. Accepted endpoints and
-actual residuals are recorded; shared finalization checks feasibility and
-stationarity before reporting convergence.
+Approximate each objective/inequality row by sum(p/(U-x) + q/(x-L)) + r.
+Match its current value and gradient; positive derivatives contribute to p and
+negative derivatives to q.
+After two steps, shrink asymptote distances for changing motion signs and relax
+them otherwise.
+Move bounds keep candidates away from the reciprocal poles, where a denominator
+becomes zero.
+Linearize equalities about the current point.
+Fixed coordinates retain their bound value and use a finite unit asymptote
+span.
+Bound-aware numerical derivatives are zero for fixed coordinates, so their
+reciprocal arithmetic remains defined.
+The approximations describe local behavior and do not certify global
+optimality.
 
 Examples
 --------
@@ -82,21 +93,31 @@ from designopt.point.results import (
 
 @dataclass(frozen=True, slots=True, eq=False)
 class MmaOptions(ImmutableArrayRecord):
-    """Method of Moving Asymptotes controls.
+    """Configure Method of Moving Asymptotes (MMA) local approximations and subproblem
+    solves.
+
+    Default to 1000 iterations, tolerance=1e-6, and initial_asymptote_fraction=1.
+    Use asymptote_update=0.7 to shrink changing-sign motion and its inverse power
+    for relaxation.
+    Default asymptote_relaxation_exponent=0.5 controls that relaxation.
+    move_limit_fraction=0.1 keeps move bounds strictly inside asymptotes.
+    Allow 200 iterations in the default reciprocal subproblem backend.
+    StationarityOptions verifies feasible local descent before accepting a
+    stagnation-based convergence claim.
 
     Attributes
     ----------
     derivative_policy : DerivativePolicy
-        Bound-aware numerical gradient, Jacobian and Hessian relative steps.
-        Supplied analytic providers remain in use during final verification.
+        Relative steps for numerical gradients, Jacobians, and Hessians inside bounds.
+        Use supplied analytic providers during final verification too.
     stationarity : StationarityOptions
-        Final verification, active-set and descent-LP settings; verification
-        remains enabled by default.
+        Controls for final verification, active inequalities, and feasible-descent
+        linear programs. Enable verification by default.
     history_stride : int
-        Retain first, latest, and each stride-th completed iteration.
+        Retain the first and latest completed iterations, and every history_stride iterations.
     history_limit : int | None
-        Optional positive cap retaining the latest selected records; counts
-        and completed iterations remain independent of trace retention.
+        Positive optional limit on retained records. Keep the latest selected records.
+        Retention does not change counts or completed iterations.
     max_iterations : int
         Maximum number of algorithm iterations.
     tolerance : float
@@ -105,18 +126,19 @@ class MmaOptions(ImmutableArrayRecord):
         Initial distance of the moving asymptotes from the current design
         point, as a fraction of the variable's bounded range.
     asymptote_update : float
-        Factor by which the asymptote distance shrinks (oscillating) or
-        grows (monotone) between iterations.
+        Shrink factor for changing motion signs. Otherwise, relax distances
+        by (1/asymptote_update)**asymptote_relaxation_exponent.
     asymptote_relaxation_exponent : float
         Exponent controlling how aggressively the asymptote distance is
         relaxed based on the sign-change history of the design variables.
     move_limit_fraction : float
-        Per-variable move limit relative to the current asymptote distance.
+        Fraction blending each asymptote toward the current point to form a move bound;
+        larger fractions give smaller allowable moves.
     subproblem_max_iterations : int
         Maximum number of iterations allowed when solving the convex,
         separable MMA subproblem at each outer iteration.
     stop_callback : StopCallback | None
-        Optional user callback invoked each iteration to request early termination.
+        Optional callback called after each iteration. Return true to request termination.
     """
 
     derivative_policy: DerivativePolicy = field(default_factory=DerivativePolicy)
@@ -184,16 +206,27 @@ def method_of_moving_asymptotes(
     subproblem_solver: MmaSubproblemSolver | None = None,
     convergence_function: ConstraintConvergence | None = None,
 ) -> ConstrainedOptimizationResult:
-    """Solve a smooth constrained problem using separable reciprocal MMA approximations.
+    """Solve a smooth constrained objective with Method of Moving Asymptotes (MMA)
+    approximations.
+
+    Use one continuous initial point, finite bounds, and analytic or bounded
+    numerical gradients/Jacobians.
+    Construct reciprocal objective and inequality rows with linearized equalities.
+    Solve them using SciPy sequential least squares programming (SLSQP) unless
+    subproblem_solver replaces it.
+    Return accepted endpoints, actual residuals, counts, and retained outer
+    history.
+    Adaptive asymptotes control reciprocal curvature and the region of each local
+    approximation.
 
     Parameters
     ----------
     problem : OptimizationProblem
-        Optimization problem defining the objective, constraints, and bounds.
+        Problem containing the objective, constraints, bounds, and initial design.
     options : MmaOptions | None
-        Asymptote initialization/update, move-limit, subproblem-budget,
-        convergence, and iteration controls; :class:`MmaOptions` defaults are
-        used when omitted.
+        Asymptote initialization and updates, move bounds, subproblem budgets,
+        convergence, and outer iteration controls. If omitted, use
+        :class:`MmaOptions` defaults.
     gradient_function : GradientFunction | None
         Optional analytic objective-gradient callback.
     jacobian_function : JacobianFunction | None
@@ -207,9 +240,8 @@ def method_of_moving_asymptotes(
     Returns
     -------
     ConstrainedOptimizationResult
-        Final design/objective/constraint residuals, termination status,
-        evaluation counts, and per-iteration point, objective, and constraint records.
-
+        Final design, objective, constraint residuals, status, and evaluation counts.
+        Include retained design, objective, and constraint records for outer iterations.
     """
 
     options = MmaOptions() if options is None else options
@@ -402,7 +434,15 @@ def _reciprocal_value(
     upper_asymptote: FloatArray,
     multiplier: float,
 ) -> float:
-    """Evaluate one separable reciprocal MMA approximation row."""
+    """Evaluate one separable reciprocal Method of Moving Asymptotes (MMA) row.
+
+    Sum upper- and lower-asymptote terms, add the row constant, and apply
+    multiplier.
+    Use multiplier=-1 to adapt a residual to SciPy's nonnegative inequality
+    convention.
+    The caller must keep point strictly between the asymptotes to avoid reciprocal
+    poles.
+    """
 
     value = np.sum(
         positive[row] / (upper_asymptote - point) + negative[row] / (point - lower_asymptote)
@@ -417,7 +457,12 @@ def _linearized_equality(
     gradient: FloatArray,
     center: FloatArray,
 ) -> float:
-    """Evaluate a first-order equality approximation."""
+    """Return an affine equality approximation about center.
+
+    Add initial_residual to gradient dotted with point-center.
+    This first-order model preserves the original residual value and derivative at
+    center.
+    """
 
     return initial_residual + float(gradient @ (point - center))
 
@@ -437,18 +482,27 @@ def mma_subproblem(
     optimization_function: Callable[..., OptimizationResult] | None = None,
     optimization_options: Mapping[str, object] | None = None,
 ) -> OptimizationResult:
-    """Solve one separable reciprocal MMA subproblem.
+    """Solve one coefficient-based Method of Moving Asymptotes (MMA) subproblem.
 
-    Row zero of the coefficient matrices defines the objective; subsequent
-    rows define inequality residuals. Equality residuals use the standard
-    first-order approximation about ``initial_design``.  A custom optimizer
-    receives the constructed :class:`OptimizationProblem` and an ``options``
-    keyword, matching the package's native solver convention.
+    Row zero defines the reciprocal objective; remaining rows define inequality
+    residuals.
+    Linearize equalities about initial_design using equality_initial_values and
+    equality_gradients.
+    Require each subproblem bound strictly inside its corresponding reciprocal
+    asymptotes.
+    Use the package SciPy sequential least squares programming (SLSQP) adapter by
+    default.
+    A custom optimizer receives OptimizationProblem and an options keyword and must
+    return OptimizationResult.
+    Return that delegated result with its approximation objective and termination
+    evidence.
+    Reciprocal coefficients define the local model; backend success must be
+    assessed from the returned status.
 
     Parameters
     ----------
     initial_design : object
-        Initial design point or sample-major starting population.
+        One initial design vector, flattened to the subproblem dimension.
     positive_coefficients : object
         Matrix of reciprocal terms divided by ``upper_asymptote - x``;
         row zero is the objective and remaining rows are inequalities.
@@ -470,16 +524,15 @@ def mma_subproblem(
         Matrix with one first-order equality gradient per residual.
     optimization_function : Callable[..., OptimizationResult] | None
         Solver accepting the constructed problem and ``options`` keyword;
-        native SLSQP is used when omitted.
+        the SciPy SLSQP adapter is used when omitted.
     optimization_options : Mapping[str, object] | None
         Keyword settings forwarded to the selected subproblem optimizer.
 
     Returns
     -------
     OptimizationResult
-        Subproblem minimizer, approximation objective, termination status,
+        Returned subproblem candidate, approximation objective, termination status,
         evaluation counts, and the delegated optimizer's iteration history.
-
     """
 
     initial = _as_real_array(initial_design, name="initial_design").reshape(-1)
@@ -524,7 +577,12 @@ def mma_subproblem(
         raise ValueError("equality values and gradients have incompatible shapes.")
 
     def approximations(points: FloatArray) -> FloatArray:
-        """Compute approximations.
+        """Return all reciprocal approximation values for the supplied design rows.
+
+        Use captured coefficients and asymptotes to produce one objective column
+        followed by inequality columns.
+        Separable reciprocal terms describe each coordinate's contribution to the local
+        model.
 
         Parameters
         ----------
@@ -536,7 +594,6 @@ def mma_subproblem(
         FloatArray
             Reciprocal approximation matrix with shape
             ``(n_points, 1 + n_inequalities)``; column zero is the objective.
-
         """
         return np.asarray(
             np.sum(
@@ -549,7 +606,11 @@ def mma_subproblem(
         )
 
     def objective(points: FloatArray) -> FloatArray:
-        """Evaluate the locally defined scalar objective.
+        """Return the reciprocal objective column for each design row.
+
+        Select column zero from the captured approximation model.
+        The optimizer uses this scalar column while combined supplies the remaining
+        residual channels.
 
         Parameters
         ----------
@@ -560,12 +621,17 @@ def mma_subproblem(
         -------
         FloatArray
             Approximate objective for each sample row, shape ``(n_points,)``.
-
         """
         return approximations(points)[:, 0]
 
     def combined(points: FloatArray) -> tuple[FloatArray, FloatArray]:
-        """Evaluate and concatenate the configured constraint groups.
+        """Return reciprocal inequality and linearized equality residual matrices.
+
+        Use approximation columns after zero for inequalities.
+        Use equality_initial_values plus design displacement times equality_gradients
+        for equalities.
+        Keep one residual row per design so the delegated optimizer can evaluate
+        batches consistently.
 
         Parameters
         ----------
@@ -577,7 +643,6 @@ def mma_subproblem(
         tuple[FloatArray, FloatArray]
             Inequality and equality residual matrices, in that order, with
             one row per sample and one column per corresponding constraint.
-
         """
         inequality = approximations(points)[:, 1:]
         equality = equality_values + (points - initial) @ equality_matrix.T

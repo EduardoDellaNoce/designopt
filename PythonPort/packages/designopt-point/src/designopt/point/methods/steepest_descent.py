@@ -1,19 +1,24 @@
-"""Bounded steepest descent with an inspectable step history.
+"""Minimize a bounded scalar objective with steepest descent.
+
+The solver starts from one continuous design and returns the final design, status, counts, and
+retained transitions.
+It removes outward direction components at active bounds before the line search.
+Direction normalization is optional and disabled by default.
 
 At x_k, evaluate g_k = grad(phi)(x_k), set d_k = -g_k, and choose
 alpha_k by a bounded golden-section line search. The accepted point is
-x_(k+1) = clip(x_k + alpha_k*d_k). Before searching, outward components at
-active bounds are removed; direction normalization is optional (off by default).
+x_(k+1) = clip(x_k + alpha_k*d_k).
+The negative gradient gives the direction of greatest local decrease in the Euclidean norm.
+Here phi is the ObjectiveEvaluator scalar, including the configured scalarization and constraint
+terms.
+Finite differences use probes inside the bounds. Injected gradients must differentiate the same
+scalar.
 
-Here phi is ObjectiveEvaluator's scalar, including configured scalarization
-and constraint terms. Gradients default to bound-aware finite differences;
-injected gradients must differentiate that same scalar. The default stopping
-test is absolute objective change, not a certificate of stationarity. A zero
-step with a remaining projected descent direction reports NO_FEASIBLE_STEP.
-
-History stores the gradient and direction at starting_point, and the accepted point
-and scalar value in point and objective_value. Shared LocalOptions and GradientIteration
-describe the common gradient-method contract in options.py and results.py.
+The default stopping test measures absolute objective change. It does not establish stationarity.
+If a zero step leaves a projected descent direction, the solver reports NO_FEASIBLE_STEP.
+Each retained record stores the starting gradient and direction, followed by the accepted point and
+scalar value.
+LocalOptions and GradientIteration define the shared controls and record fields.
 
 Examples
 --------
@@ -77,6 +82,10 @@ def steepest_descent(
 ) -> GradientOptimizationResult:
     """Minimize a bounded problem using steepest descent.
 
+    Use one initial continuous design with finite lower and upper bounds. The line search uses the
+    projected negative gradient. Default convergence compares successive evaluator scalar values,
+    which include configured objective and constraint terms.
+
     Parameters
     ----------
     problem : OptimizationProblem
@@ -87,16 +96,16 @@ def steepest_descent(
     line_search : LineSearch | None
         Line-search callback used to choose a step length.
     gradient_function : GradientFunction | None
-        Optional analytic objective-gradient callback.
+        Optional gradient callback for the evaluator scalar, including its
+        configured scalarization and constraint terms.
     convergence_function : ConvergenceFunction | None
         Optional callback implementing a custom convergence criterion.
 
     Returns
     -------
     GradientOptimizationResult
-        Final design/objective, termination status, evaluation counts, and one
-        gradient-descent trace record per completed iteration.
-
+        Final design and objective, termination status, evaluation counts, and
+        retained gradient-descent transitions.
     """
 
     options = LocalOptions() if options is None else options

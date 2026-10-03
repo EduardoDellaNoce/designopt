@@ -1,20 +1,28 @@
-"""Bounded nonlinear conjugate gradients with Fletcher--Reeves updates.
+"""Minimize a bounded scalar objective with nonlinear conjugate gradients.
+
+The solver starts from one continuous design and returns the final design, status, counts, and
+retained transitions.
+It reuses the preceding search direction, with a coefficient computed from the current and previous
+gradients.
+If the proposed direction does not decrease the local linear model, the recurrence restarts with
+steepest descent.
 
 The first direction is -g_0. Subsequently beta_k = (g_k.T g_k)/(g_(k-1).T
 g_(k-1)) and d_k = -g_k + beta_k*d_(k-1). A non-descent direction (d_k.T g_k
->= 0) restarts with beta_k = 0 and d_k = -g_k. The denominator guard and
-alternative conjugacy_coefficient callback are visible below. The previous direction is the
-one actually used after projection and optional normalization.
+>= 0) restarts with beta_k = 0 and d_k = -g_k.
+The Fletcher--Reeves coefficient uses squared gradient norms. A negligible denominator produces a
+zero coefficient.
+A custom conjugacy_coefficient_function can replace that formula.
+The preceding direction is the direction used after bound projection and optional normalization.
 
-Bound projection removes outward components and can fall back to projected
-steepest descent. Golden-section search then selects alpha_k on the feasible
-ray. The gradient differentiates ObjectiveEvaluator's scalar, including any
-configured constraint terms. Default termination measures absolute objective
-change; it does not prove stationarity or global optimality.
-
-ConjugateGradientIteration records starting_point, its gradient, the final direction,
-accepted endpoint point, conjugacy_coefficient, and whether the explicit descent check restarted
-the recurrence. Active-bound projection is separate from that restart flag.
+Bound projection removes outward components and can select projected steepest descent.
+Golden-section search selects a step along the feasible ray.
+The gradient differentiates the ObjectiveEvaluator scalar, including configured constraint terms.
+The default stopping test measures absolute objective change. It does not prove stationarity or
+global optimality.
+Each retained record stores starting_point, its gradient, the final direction, and the accepted
+endpoint point.
+The restarted flag records the recurrence descent check. Bound projection is a separate safeguard.
 
 Examples
 --------
@@ -79,6 +87,10 @@ from designopt.point.results import (
 class ConjugateGradientIteration(GradientIteration):
     """Gradient iteration with a conjugacy coefficient.
 
+    The record describes one accepted transition and separates recurrence restart from bound
+    projection. The coefficient multiplies the preceding projected direction; a descent failure
+    resets it to zero.
+
     Attributes
     ----------
     conjugacy_coefficient : float
@@ -99,6 +111,10 @@ ConjugacyCoefficientFunction = Callable[[FloatArray, FloatArray], float]
 def fletcher_reeves_coefficient(current_gradient: object, previous_gradient: object) -> float:
     """Return the Fletcher--Reeves nonlinear conjugacy coefficient.
 
+    Compare squared gradient norms to set the contribution of the preceding direction. If the
+    denominator is negligible or the ratio is nonfinite, return zero to restart with steepest
+    descent.
+
     Parameters
     ----------
     current_gradient : object
@@ -112,7 +128,6 @@ def fletcher_reeves_coefficient(current_gradient: object, previous_gradient: obj
     float
         Squared current-gradient norm divided by the squared previous-gradient
         norm. Returns ``0.0`` for a negligible denominator or nonfinite ratio.
-
     """
 
     current = _as_real_array(current_gradient, name="current_gradient").reshape(-1)
@@ -136,6 +151,10 @@ def conjugate_gradient(
 ) -> GradientOptimizationResult:
     """Minimize a bounded problem using nonlinear conjugate gradients.
 
+    Use one initial continuous design with finite lower and upper bounds. The Fletcher--Reeves
+    recurrence combines the current negative gradient with the preceding projected direction. A
+    failed descent check restarts the recurrence before bounded line search.
+
     Parameters
     ----------
     problem : OptimizationProblem
@@ -149,7 +168,8 @@ def conjugate_gradient(
     line_search : LineSearch | None
         Line-search callback used to choose a step length.
     gradient_function : GradientFunction | None
-        Optional analytic objective-gradient callback.
+        Optional gradient callback for the evaluator scalar, including its
+        configured scalarization and constraint terms.
     convergence_function : ConvergenceFunction | None
         Optional callback implementing a custom convergence criterion.
 
@@ -158,7 +178,6 @@ def conjugate_gradient(
     GradientOptimizationResult
         Final design/objective, termination status, evaluation counts, and
         conjugate-gradient direction history.
-
     """
 
     options = LocalOptions() if options is None else options

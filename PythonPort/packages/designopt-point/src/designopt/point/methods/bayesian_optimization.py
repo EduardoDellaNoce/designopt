@@ -1,21 +1,35 @@
-"""Gaussian-process Bayesian optimization with inspectable acquisition steps.
+"""Search a bounded scalar objective with Gaussian-process Bayesian optimization.
 
-Fit an isotropic RBF Gaussian process to evaluated scalar objectives. At each
-iteration generate trial starts, optimize an acquisition function from them,
-evaluate selected candidates, and refit the model. Expected improvement is the
-default acquisition. The exploration offset controls the improvement target
-and decreases after the first iteration unless an update callback is supplied.
+Accept continuous design bounds, initial observations, and optional sampling,
+training, and acquisition callbacks.
+Return the best callback-feasible design, all observations, fitted surrogate,
+counts, and retained acquisition records.
+If no feasible observation exists, return the unconstrained observation minimum
+with separate feasibility evidence.
+Generate trial starts, optimize acquisition from each start, evaluate selected
+candidates, and refit the surrogate.
+Expected improvement (EI) is the default acquisition; probability of
+improvement (PI) is also available.
+Success and converged require a feasible objective-threshold result.
+useful_completion separately identifies finite feasible results at a threshold,
+completed budget, or no-new-design stop.
 
-The GP, acquisition functions, options, records, and outer loop live in this
-module. Dense linear algebra fits the GP; SciPy SLSQP is the default acquisition
-optimizer. Objective and constraint callbacks are evaluated directly, with
-feasibility considered when choosing the incumbent. Success and convergence
-require a feasible objective-threshold certificate; useful_completion separately
-identifies a finite feasible result at a threshold or completed search budget.
-
-BayesianIteration records trial starts, acquisition candidates and scores, and
-the newly evaluated data. Acquisition scores use the model before these
-evaluations; the retained surrogate is the refitted model after them.
+Fit an isotropic radial basis function (RBF) Gaussian process (GP) to scalar
+objectives.
+The surrogate estimates a mean and uncertainty between observed designs.
+Acquisition uses these estimates to balance predicted improvement and uncertain
+regions.
+The exploration offset subtracts from the improvement target and halves after
+the first iteration by default.
+Dense matrix calculations fit the GP.
+SciPy sequential least squares programming (SLSQP) is the default acquisition
+optimizer.
+Direct constraint checks or surrogate constraint means restrict acquisition;
+actual residuals qualify the incumbent.
+Surrogate mean constraints do not provide a probabilistic feasibility
+guarantee.
+BayesianIteration uses the pre-evaluation model for its scores and the refitted
+model for its retained surrogate.
 
 Examples
 --------
@@ -79,7 +93,25 @@ from designopt.point.results import (
 
 @dataclass(frozen=True, slots=True, eq=False)
 class BayesianOptions(ImmutableArrayRecord):
-    """Compact Gaussian-process Bayesian optimization controls.
+    """Configure Gaussian-process Bayesian sampling, acquisition, and retained
+    evidence.
+
+    Default to ten initial rows, 30 acquisition iterations, 100 trial starts, and
+    one newly evaluated candidate per iteration.
+    Expected improvement uses initial_exploration=0.2 as an improvement-target
+    offset.
+    objective_threshold defaults to negative infinity; source constraints retain
+    their own tolerances unless constraint_tolerance overrides them.
+    Deduplicate observations by default, retain trial designs and surrogates, and
+    keep every acquisition record.
+    Default kernel_length_scale=1 and noise=1e-8 specify the Gaussian process (GP).
+    fit_hyperparameters=False keeps these values fixed.
+    use_surrogate_constraints=False evaluates constraints directly during
+    acquisition optimization.
+    Each acquisition and optional hyperparameter solve has a 100-iteration default
+    backend budget.
+    These budgets control surrogate-guided exploration rather than an optimality
+    certificate.
 
     Attributes
     ----------
@@ -89,7 +121,7 @@ class BayesianOptions(ImmutableArrayRecord):
         False deduplicates initial designs and excludes known acquisition
         candidates. True enables explicit noisy repeated evaluations.
     history_stride : int
-        Retain first, latest, and each stride-th acquisition iteration.
+        Retain the first and latest acquisition iterations, and every history_stride iterations.
     history_limit : int | None
         Optional nonnegative cap on retained acquisition records; zero stores no
         acquisition history while iteration counts and callbacks remain complete.
@@ -98,8 +130,8 @@ class BayesianOptions(ImmutableArrayRecord):
     retain_trial_points : bool
         Retain trial and optimized candidate designs for acquisition plots.
     initial_evaluations : int
-        Number of design points sampled to initialize the Gaussian-process
-        surrogate before the acquisition loop begins.
+        Target initial observation count, including supplied designs;
+        exact deduplication can reduce the evaluated count.
     trial_batch_size : int
         Number of candidate points drawn per iteration when maximizing the
         acquisition function.
@@ -107,25 +139,24 @@ class BayesianOptions(ImmutableArrayRecord):
         Number of top-ranked candidates from each trial batch that are
         actually evaluated on the objective.
     initial_exploration : float
-        Exploration weight in the acquisition function (e.g. upper-confidence
-        bound), balancing predicted mean against predictive uncertainty.
+        Offset subtracted from the built-in improvement target.
+        Custom acquisition callbacks can use a different interpretation.
     objective_threshold : float
         Objective value at or below which the search stops early.
     constraint_tolerance : float | None
         Explicit global feasibility override. None honors each constraint
         source's tolerance, falling back to 1e-6 for unannotated residuals.
     generator : Generator | None
-        NumPy Generator controlling stochastic operations; integer seeds are not accepted.
+        NumPy Generator controlling random draws. Supply a generator rather than an integer seed.
     kernel_length_scale : float
         Initial length scale of the Gaussian-process kernel.
     noise : float
         Observation noise variance added to the Gaussian-process kernel
         diagonal for numerical stability.
     use_surrogate_constraints : bool
-        Whether constraints are also modeled by Gaussian-process surrogates
-        and their predicted means constrain acquisition, rather than evaluated
-        directly. This is not a probabilistic feasibility guarantee; actual
-        residuals determine final incumbent feasibility.
+        If true, constrain acquisition with predicted constraint means.
+        Otherwise, evaluate constraints directly. Actual residuals determine final
+        feasibility. Predicted means do not establish a feasibility probability.
     fit_hyperparameters : bool
         Whether the kernel length scale and noise are refit by maximizing
         the marginal likelihood after each batch of evaluations.
@@ -142,7 +173,7 @@ class BayesianOptions(ImmutableArrayRecord):
         Maximum number of optimizer iterations used when maximizing the
         acquisition function.
     stop_callback : StopCallback | None
-        Optional user callback invoked each iteration to request early termination.
+        Optional callback called after each iteration. Return true to request termination.
     """
 
     allow_repeated_evaluations: bool = False
@@ -234,7 +265,19 @@ class BayesianOptions(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class BayesianIteration(IterationRecord):
-    """One Bayesian acquisition, evaluation, and surrogate-refit cycle.
+    """Record one acquisition search, selected evaluation batch, and surrogate refit.
+
+    Use previous_surrogate and previous_best_value for the stored acquisition
+    scores.
+    surrogate contains the model refitted after evaluated_points and
+    evaluated_objectives are added.
+    evaluation_offset counts all earlier observations independently of history
+    retention.
+    acquisition_uncertainty_kind identifies latent uncertainty for built-in
+    improvement functions.
+    Latent uncertainty excludes observation noise; an undeclared custom policy
+    remains None.
+    This separation preserves which model generated the acquisition decisions.
 
     Attributes
     ----------
@@ -247,7 +290,7 @@ class BayesianIteration(IterationRecord):
     predicted_improvement : FloatArray
         Acquisition scores at candidate_points, evaluated with the pre-evaluation model.
     evaluated_points : FloatArray
-        Unique selected candidates actually evaluated in this cycle.
+        Selected rows actually evaluated in this cycle; repeats are allowed when configured.
     evaluated_objectives : FloatArray
         Observed scalar objectives at this cycle's evaluated_points.
     surrogate : object | None
@@ -278,7 +321,15 @@ class BayesianIteration(IterationRecord):
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class BayesianOptimizationResult(OptimizationResult):
-    """Final Bayesian training data and fitted objective surrogate.
+    """Return the observation data, best candidate, and fitted Bayesian surrogate.
+
+    success and converged require a feasible objective-threshold result.
+    useful_completion can also describe a finite feasible candidate at a budget or
+    no-new-design stop.
+    Accumulated observations and initial_points are independent of
+    acquisition-history thinning.
+    Missing initial or model evidence remains None rather than an inferred empty
+    observation.
 
     Attributes
     ----------
@@ -301,8 +352,8 @@ class BayesianOptimizationResult(OptimizationResult):
         Objective surrogate fitted to the initial design of experiments, before
         the first acquisition iteration.
     initial_points : FloatArray | None
-        Initial DOE points, shape (n_initial, n_variables), independent of
-        history thinning. None means legacy evidence is unavailable.
+        Initial design-of-experiments points, shape (n_initial, n_variables),
+        independent of history thinning. None means this evidence is unavailable.
     """
 
     evaluated_points: FloatArray
@@ -315,7 +366,11 @@ class BayesianOptimizationResult(OptimizationResult):
 
     @property
     def converged(self) -> bool:
-        """A successful feasible objective-threshold certificate was reached."""
+        """Return whether a successful feasible objective threshold was reached.
+
+        Require success and OBJECTIVE_THRESHOLD status together.
+        Budget completion with a useful candidate remains separate from convergence.
+        """
         return self.success and self.status is OptimizationStatus.OBJECTIVE_THRESHOLD
 
 
@@ -354,12 +409,27 @@ def bayesian_optimization(
     exploration_update: ExplorationUpdate | None = None,
     model_trainer: ModelTrainer | None = None,
 ) -> BayesianOptimizationResult:
-    """Minimize an expensive bounded objective using a compact GP surrogate.
+    """Minimize a bounded scalar objective with a Gaussian process (GP) surrogate.
+
+    Use the supplied BayesianOptions or their defaults with continuous finite
+    design bounds.
+    Preserve valid seeds, sample missing initial rows, and exclude exact repeats
+    unless repeated evaluations are enabled.
+    Optimize expected or probability of improvement from trial starts and evaluate
+    the highest-ranked new candidates.
+    Use SciPy sequential least squares programming (SLSQP) for acquisition
+    optimization unless a callback replaces it.
+    Return observations, the best callback-feasible candidate, fitted models, and
+    acquisition history.
+    If no observation is feasible, use the unconstrained observation minimum with
+    separate failure evidence.
+    Actual constraint residuals qualify feasible threshold success; surrogate
+    predictions alone cannot certify it.
 
     Parameters
     ----------
     problem : OptimizationProblem
-        Optimization problem defining the objective, constraints, and bounds.
+        Problem containing the objective, constraints, bounds, and initial design.
     options : BayesianOptions | None
         Initial-sample, iteration, candidate, exploration, and random-generator
         controls; :class:`BayesianOptions` defaults are used when omitted.
@@ -388,9 +458,8 @@ def bayesian_optimization(
     Returns
     -------
     BayesianOptimizationResult
-        Best feasible design and objective, all evaluated points/objectives/
-        constraints, fitted surrogate, termination data, and iteration trace.
-
+        Best callback-feasible design, or the observation minimum when none is feasible.
+        Include observations, constraints, the fitted surrogate, status, and history.
     """
 
     options = BayesianOptions() if options is None else options
@@ -666,7 +735,14 @@ def bayesian_optimization(
 
 @dataclass(frozen=True, slots=True, eq=False)
 class GaussianProcessPrediction(ImmutableArrayRecord):
-    """Predictive mean and standard deviation.
+    """Store aligned predictive means, standard deviations, and the uncertainty kind.
+
+    Require finite one-dimensional arrays with equal shape and nonnegative
+    deviations.
+    Response uncertainty includes observation noise; latent uncertainty describes
+    the underlying process.
+    The named quantity prevents acquisition and plots from silently mixing these
+    two variances.
 
     Attributes
     ----------
@@ -683,7 +759,13 @@ class GaussianProcessPrediction(ImmutableArrayRecord):
     uncertainty_kind: Literal["response", "latent"] = "response"
 
     def __post_init__(self) -> None:
-        """Validate finite aligned scalar predictions and their uncertainty quantity."""
+        """Validate and freeze aligned scalar prediction vectors.
+
+        Require finite means, nonnegative finite deviations, and a response or latent
+        uncertainty label.
+        Reject inconsistent shapes before the predictions reach acquisition or plotting
+        code.
+        """
         mean = _as_real_array(self.mean, name="mean")
         deviation = _as_real_array(self.standard_deviation, name="standard_deviation")
         if (
@@ -703,16 +785,26 @@ class GaussianProcessPrediction(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class GaussianProcess(ImmutableArrayRecord):
-    """An immutable fitted isotropic RBF regressor with empirical target mean.
+    """Fit an immutable isotropic radial basis function (RBF) Gaussian process (GP).
+
+    Require nonempty finite design rows with one scalar training value per row.
+    Use positive length_scale and nonnegative noise, defaulting to 1 and 1e-8.
+    Center values on their empirical mean and factor the dense covariance with
+    Cholesky decomposition.
+    Noise adds observation variance to the training diagonal and response
+    predictions.
+    The isotropic kernel uses one length scale for every coordinate; caller
+    variable scaling affects its meaning.
+    Singular covariance can prevent construction when noise is insufficient.
 
     Attributes
     ----------
     training_points : FloatArray
-        Stored training points.
+        Finite design-row matrix used by the fitted covariance.
     training_values : FloatArray
-        Stored training values.
+        One finite scalar observation for each stored design row.
     length_scale : float
-        Stored length scale.
+        Positive shared kernel distance scale in the supplied design coordinates.
     noise : float
         Nonnegative observation-noise variance in squared response units. Added
         to the training kernel diagonal and to response predictive variance.
@@ -755,7 +847,17 @@ class GaussianProcess(ImmutableArrayRecord):
     def predict(
         self, points: object, *, uncertainty_kind: Literal["response", "latent"] = "response"
     ) -> GaussianProcessPrediction:
-        """Predict the posterior mean and standard deviation.
+        """Return posterior means and deviations for finite query design rows.
+
+        Normalize a single vector to one query row and require the training variable
+        width.
+        Default uncertainty_kind='response' adds observation noise to latent posterior
+        variance.
+        For 'latent', report the variance of the underlying process instead.
+        Clip small negative calculated latent variances to zero before taking square
+        roots.
+        Cross-covariance and the fitted Cholesky solve condition predictions on the
+        stored observations.
 
         Parameters
         ----------
@@ -769,7 +871,6 @@ class GaussianProcess(ImmutableArrayRecord):
         -------
         GaussianProcessPrediction
             Predictive mean and standard deviation at each query point.
-
         """
 
         if uncertainty_kind not in {"response", "latent"}:
@@ -796,14 +897,18 @@ class GaussianProcess(ImmutableArrayRecord):
         )
 
     def log_marginal_likelihood(self) -> float:
-        """Return the centered-data log marginal likelihood of the fitted parameters.
+        """Return the centered training-data log marginal likelihood at fitted parameters.
+
+        Use covariance fit, determinant, and Gaussian normalization terms.
+        If covariance factorization is singular, return negative infinity.
+        This likelihood scores how well the fitted kernel explains the observed scalar
+        variation.
 
         Returns
         -------
         float
             Log marginal likelihood of the centered training targets. A
             singular covariance produces ``-inf``.
-
         """
 
         return _log_marginal_likelihood(
@@ -826,7 +931,20 @@ class GaussianProcess(ImmutableArrayRecord):
         noise_bounds: tuple[float, float] = (1e-12, 1.0),
         max_iterations: int = 100,
     ) -> GaussianProcess:
-        """Fit a GP, optionally maximizing likelihood over positive log-parameters.
+        """Construct a Gaussian process (GP) and optionally optimize its kernel
+        parameters.
+
+        Default to length_scale=1, noise=1e-8, and optimize_hyperparameters=True.
+        The initial model must first satisfy construction and covariance-factorization
+        requirements.
+        When fitting is enabled, optimize positive parameters in logarithmic
+        coordinates with bounded limited-memory Broyden-Fletcher-Goldfarb-Shanno
+        (L-BFGS-B).
+        Use the fitted model only if parameters are finite and its likelihood is no
+        worse than the initial model.
+        Otherwise, return the initial fit.
+        Logarithmic coordinates preserve positive length scale and observation
+        variance.
 
         Parameters
         ----------
@@ -836,7 +954,7 @@ class GaussianProcess(ImmutableArrayRecord):
             Scalar response for each training design; flattened to
             ``(n_samples,)``.
         length_scale : float
-            Positive initial RBF-kernel length scale.
+            Positive initial radial-basis-kernel length scale.
         noise : float
             Nonnegative observation-noise variance applied to the training
             kernel diagonal and response predictions.
@@ -854,7 +972,6 @@ class GaussianProcess(ImmutableArrayRecord):
         -------
         GaussianProcess
             The fitted model instance.
-
         """
 
         initial = cls(
@@ -913,13 +1030,24 @@ class GaussianProcess(ImmutableArrayRecord):
 
 
 def _rbf_kernel(left: FloatArray, right: FloatArray, length_scale: float) -> FloatArray:
-    """Evaluate isotropic covariance without a samples-by-samples-by-dimension tensor."""
+    """Return an isotropic radial basis function (RBF) cross-covariance matrix.
+
+    Use squared Euclidean distances between left and right design rows and the
+    common length_scale.
+    Evaluate exp(-0.5*distance_squared/length_scale**2) without constructing a
+    three-dimensional coordinate-difference tensor.
+    Nearby designs therefore have higher prior correlation.
+    """
     distance_squared = cdist(left, right, metric="sqeuclidean")
     return np.asarray(np.exp(-0.5 * distance_squared / (length_scale**2)), dtype=np.float64)
 
 
 def _validate_hyperparameter_bounds(bounds: tuple[float, float], name: str) -> tuple[float, float]:
-    """Validate positive ordered hyperparameter bounds."""
+    """Return a finite positive ordered pair of kernel-parameter bounds.
+
+    Require exactly two real values and allow equal endpoints.
+    Positive bounds keep the later logarithmic optimization coordinates defined.
+    """
 
     values = _as_real_array(bounds, name=name)
     if (
@@ -938,7 +1066,14 @@ def _log_marginal_likelihood(
     length_scale: float,
     noise: float,
 ) -> float:
-    """Evaluate centered-data GP log marginal likelihood."""
+    """Return the Gaussian-process (GP) log marginal likelihood of centered
+    observations.
+
+    Add noise to the radial basis covariance diagonal and use a Cholesky solve.
+    Combine the quadratic fit term, log determinant, and Gaussian normalization.
+    If factorization fails, return negative infinity so invalid covariance models
+    cannot improve the fit.
+    """
 
     kernel = _rbf_kernel(training_points, training_points, length_scale)
     kernel.flat[:: kernel.shape[0] + 1] += noise
@@ -962,7 +1097,13 @@ def _negative_log_marginal_likelihood(
     training_points: FloatArray,
     training_values: FloatArray,
 ) -> float:
-    """Log-space minimization adapter for positive GP hyperparameters."""
+    """Return a minimization score for logarithmic Gaussian-process (GP) parameters.
+
+    Exponentiate log_parameters to obtain positive length scale and noise.
+    Negate a finite log marginal likelihood; otherwise, return the largest finite
+    float64 value.
+    This score lets a bounded optimizer reject singular parameter choices.
+    """
 
     length_scale, noise = np.exp(log_parameters)
     likelihood = _log_marginal_likelihood(
@@ -980,7 +1121,16 @@ def expected_improvement(
     current_best: float,
     exploration: float = 0.0,
 ) -> FloatArray:
-    """Expected improvement for a minimization problem.
+    """Return expected improvement (EI) for minimization at each query design.
+
+    Request latent Gaussian-process uncertainty, which excludes observation noise.
+    Define improvement as current_best minus predicted mean minus exploration.
+    When deviation exceeds machine epsilon, use Gaussian cumulative-probability and
+    density terms.
+    Otherwise, return the positive part of deterministic improvement.
+    For finite valid inputs, EI is nonnegative and uses objective-value units.
+    The outer optimizer validates its nonnegative exploration policy; this helper
+    converts real scalar inputs without that policy check.
 
     Parameters
     ----------
@@ -991,14 +1141,14 @@ def expected_improvement(
     current_best : float
         Best observed scalar objective value.
     exploration : float
-        Nonnegative acquisition exploration offset.
+        Real scalar improvement-target offset, default zero; the outer optimizer requires it
+        nonnegative.
 
     Returns
     -------
     FloatArray
         Nonnegative expected improvement for each query row, shape
         ``(n_points,)``, in objective-value units.
-
     """
 
     current_best = _as_real_scalar(current_best, name="current_best")
@@ -1022,7 +1172,17 @@ def probability_of_improvement(
     current_best: float,
     exploration: float = 0.0,
 ) -> FloatArray:
-    """Probability of improvement for a minimization problem.
+    """Return minimization probability of improvement (PI) for each query design.
+
+    Request latent Gaussian-process uncertainty and subtract exploration from the
+    improvement target.
+    For resolved nonzero deviation, use the Gaussian probability of beating that
+    target.
+    Otherwise, return one for strictly positive deterministic improvement and zero
+    for no improvement.
+    For finite valid inputs, results lie in [0, 1].
+    The outer optimizer validates its exploration policy; this helper only converts
+    its scalar inputs.
 
     Parameters
     ----------
@@ -1033,14 +1193,14 @@ def probability_of_improvement(
     current_best : float
         Best observed scalar objective value.
     exploration : float
-        Nonnegative acquisition exploration offset.
+        Real scalar improvement-target offset, default zero; the outer optimizer requires it
+        nonnegative.
 
     Returns
     -------
     FloatArray
         Improvement probability for each query row, shape ``(n_points,)``,
         with values in ``[0, 1]``.
-
     """
 
     current_best = _as_real_scalar(current_best, name="current_best")
@@ -1054,7 +1214,13 @@ def probability_of_improvement(
 
 
 def _objective_values(problem: OptimizationProblem, points: FloatArray) -> FloatArray:
-    """Evaluate objectives and normalize the result to sample-major form."""
+    """Return one finite scalar objective per design row.
+
+    Evaluate problem.objective, flatten its real result, and require the supplied
+    row count.
+    This Bayesian model uses scalar responses rather than automatic multiobjective
+    aggregation.
+    """
     values = _as_real_array(problem.objective(points), name="objective").reshape(-1)
     if values.size != points.shape[0] or not np.all(np.isfinite(values)):
         raise ValueError("Bayesian objective must return one finite scalar per point.")
@@ -1062,7 +1228,13 @@ def _objective_values(problem: OptimizationProblem, points: FloatArray) -> Float
 
 
 def _constraint_values(problem: OptimizationProblem, points: FloatArray) -> ConstraintValues:
-    """Evaluate all constraints and concatenate their sample-major columns."""
+    """Return evaluated residual rows or empty constraint families for the sample
+    count.
+
+    If no constraints are configured, use ConstraintValues.empty with
+    points.shape[0].
+    Otherwise, retain the source callback's residuals and feasibility tolerances.
+    """
     return (
         ConstraintValues.empty(points.shape[0])
         if problem.constraints is None
@@ -1073,7 +1245,13 @@ def _constraint_values(problem: OptimizationProblem, points: FloatArray) -> Cons
 def _best_index(
     objectives: FloatArray, constraints: ConstraintValues, tolerance: float | None
 ) -> tuple[int, bool]:
-    """Select the best feasible sample, or least-violating sample if needed."""
+    """Return the lowest objective index and whether any feasible observation exists.
+
+    If at least one row is feasible, compare only feasible rows.
+    Otherwise, compare all objective values without ranking constraint violation.
+    This fallback identifies a candidate while retaining the absence of feasible
+    evidence.
+    """
     feasible = constraints.feasible(tolerance)
     valid = feasible if np.any(feasible) else np.ones(objectives.size, dtype=bool)
     indices = np.flatnonzero(valid)
@@ -1086,7 +1264,14 @@ def _constraint_models(
     options: BayesianOptions,
     model_trainer: ModelTrainer | None,
 ) -> tuple[tuple[GaussianProcess, ...], tuple[GaussianProcess, ...]]:
-    """Fit one Gaussian-process model per scalar constraint response."""
+    """Return one fitted Gaussian-process model per constraint column when enabled.
+
+    If use_surrogate_constraints is false, return two empty tuples.
+    Otherwise, fit inequality and equality columns separately using the shared
+    training policy.
+    Their predicted means restrict acquisition but do not guarantee actual
+    feasibility.
+    """
     if not options.use_surrogate_constraints:
         return (), ()
     inequality = tuple(
@@ -1101,7 +1286,12 @@ def _constraint_models(
 
 
 def _fit_model(points: FloatArray, values: FloatArray, options: BayesianOptions) -> GaussianProcess:
-    """Fit one objective or constraint model under the shared Bayesian policy."""
+    """Fit one Gaussian-process model under the shared Bayesian settings.
+
+    Pass kernel defaults, optional hyperparameter fitting, positive bounds, and
+    backend budget to GaussianProcess.fit.
+    The same policy applies to objective and surrogate-constraint columns.
+    """
 
     return GaussianProcess.fit(
         points,
@@ -1121,7 +1311,14 @@ def _train_model(
     options: BayesianOptions,
     model_trainer: ModelTrainer | None,
 ) -> GaussianProcess:
-    """Fit and validate an injected or built-in Gaussian-process trainer."""
+    """Return a built-in or injected fitted GaussianProcess instance.
+
+    If model_trainer is supplied, pass copies of points and values with
+    BayesianOptions.
+    Otherwise, call the built-in fitting policy.
+    Require a GaussianProcess result so acquisition can use the expected prediction
+    interface.
+    """
 
     model = (
         _fit_model(points, values, options)
@@ -1140,7 +1337,14 @@ def _bayesian_samples(
     phase: str,
     sampling_function: BayesianSampler | None,
 ) -> FloatArray:
-    """Generate and validate one initial or trial Bayesian sample batch."""
+    """Return the requested finite bounded initial or trial design rows.
+
+    For count=0, return a zero-row matrix without invoking a sampler.
+    Otherwise, use bounded uniform sampling or the supplied callback with bounds,
+    count, generator, and phase.
+    Validate exact shape and in-box coordinates before any model callback evaluates
+    those designs.
+    """
 
     if count == 0:
         return np.empty((0, bounds.dimension), dtype=np.float64)
@@ -1166,7 +1370,11 @@ def _direct_constraint(
     constraints: NonlinearConstraints,
     equality: bool,
 ) -> FloatArray:
-    """Adapt residual conventions to SciPy's dictionary constraint API."""
+    """Adapt one design's residuals to SciPy dictionary-constraint signs.
+
+    Return equality residuals unchanged and negate inequalities.
+    The toolbox uses c<=0, while SciPy expects nonnegative inequality values.
+    """
 
     values = constraints.evaluate(point)
     return values.equality.reshape(-1) if equality else -values.inequality.reshape(-1)
@@ -1180,7 +1388,13 @@ def _negative_custom_acquisition(
     current_best: float,
     exploration: float,
 ) -> float:
-    """Adapt an injected positive acquisition to minimization convention."""
+    """Return the negative scalar acquisition at one design.
+
+    Pass point, model, current_best, and exploration to the selected acquisition
+    callback.
+    The sign change converts acquisition maximization to the backend's minimization
+    convention.
+    """
 
     return -_as_real_scalar(
         acquisition(point, model, current_best, exploration), name="acquisition_function"

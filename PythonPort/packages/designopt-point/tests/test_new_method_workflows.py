@@ -1,4 +1,8 @@
-"""Public dispatch and result consumers for the additional educational methods.
+"""Check public dispatch and result consumers for additional native optimization methods.
+
+Known box and equality optima check scalar solver selection.
+Inconsistent observations check residual solvers without requiring zero residuals.
+Problem types and option records must agree before optimization starts.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -34,7 +38,7 @@ from designopt.point.results import OptimizationResult
     ],
 )
 def test_named_box_methods_find_known_minimum(solver: str, options: object) -> None:
-    """Public solver selection preserves each native method's meaningful solution."""
+    """Public solver selection preserves the known minimum for each native method."""
     problem = OptimizationProblem.from_bounds(
         objective=lambda points: (points[:, 0] - 0.3) ** 2,
         initial_design=[0.9],
@@ -82,7 +86,7 @@ def test_named_residual_methods_fit_inconsistent_data(solver: str, options: obje
 
 
 def test_dispatch_rejects_incompatible_problem_and_option_families() -> None:
-    """Residuals, scalar objectives and method options are never silently interchanged."""
+    """Reject incompatible residual or scalar problems and method options."""
     residual_problem = LeastSquaresProblem(lambda points: points, np.array([1.0]))
     scalar_problem = OptimizationProblem.from_bounds(
         objective=lambda points: points[:, 0] ** 2,

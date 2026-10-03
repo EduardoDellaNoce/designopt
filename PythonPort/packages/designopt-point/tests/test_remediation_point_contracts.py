@@ -1,4 +1,10 @@
-"""Analytic qualification for point solver contracts repaired in September 2026.
+"""Check point solver results, budgets, and conditioning against controlled numerical cases.
+
+Equivalent coordinate and constraint units must preserve analytic linear and quadratic optima.
+Tiny curvature and subnormal coefficients must retain material effects across wide domains.
+Other cases separate feasibility, mathematical convergence, budget completion, and retained
+evidence.
+Independent callback counters check work without relying on stored trace length.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -292,7 +298,7 @@ def test_scipy_preflight_rejects_bounds_ignoring_method_before_callback() -> Non
 
 @pytest.mark.parametrize("maxiter", [0, 1])
 def test_scipy_de_projects_integer_start_before_all_callbacks(maxiter: int) -> None:
-    """Legacy DE callbacks and result assembly only see feasible lattice points."""
+    """Differential evolution callbacks and results use integer-feasible designs."""
     seen = []
 
     def objective(x: FloatArray) -> FloatArray:
@@ -314,7 +320,9 @@ def test_scipy_de_projects_integer_start_before_all_callbacks(maxiter: int) -> N
 
 
 def test_scipy_de_polish_is_explicit_and_generation_budget_remains_honest() -> None:
-    """Optional polishing improves a zero-generation seed without inventing generations."""
+    """Polishing can improve the initial candidate while the completed generation count remains
+    zero.
+    """
     problem = OptimizationProblem(lambda x: (x[:, 0] - 0.371) ** 2, [[0.8]], Bounds([0.0], [1.0]))
     plain = scipy_differential_evolution(
         problem, seed=4, options={"maxiter": 0, "polish": False, "popsize": 5}
@@ -441,7 +449,7 @@ def test_default_equality_violation_weight_and_explicit_weight_follow_normalized
 
 
 def test_compact_local_retention_preserves_endpoint_work_and_actual_iterations() -> None:
-    """Trace caps and response/derivative controls preserve the numerical result."""
+    """History limits and response or derivative settings preserve numerical results."""
     problem = OptimizationProblem(lambda x: x[:, 0] ** 2, [[0.9]], Bounds([0.0], [1.0]))
 
     def step(
@@ -511,7 +519,7 @@ def test_bayesian_known_designs_are_not_repeated_unless_noisy_mode_is_explicit(
 def test_bfgs_relative_curvature_accepts_small_positive_changes(
     update: Callable[..., tuple[FloatArray, bool]],
 ) -> None:
-    """Positive curvature remains valid when the objective is expressed in small units."""
+    """Accept positive relative curvature when objective units make its absolute magnitude small."""
     matrix, applied = update(np.eye(1), [1e-4], [2e-12])
     assert applied
     assert np.all(np.isfinite(matrix))
@@ -599,7 +607,9 @@ def test_sqp_backtracking_restores_a_linear_equality_with_default_subsolver() ->
 
 
 def test_bayesian_budget_completion_is_feasible_with_or_without_harmless_constraints() -> None:
-    """Useful completion and mathematical convergence are separate at zero generations."""
+    """A feasible zero-generation result can be useful while its iteration budget prevents
+    convergence.
+    """
     problem = OptimizationProblem(lambda x: x[:, 0] ** 2, [[0.0]], Bounds([-1.0], [1.0]))
     free = bayesian_optimization(
         problem, options=BayesianOptions(initial_evaluations=1, max_iterations=0)
@@ -743,8 +753,9 @@ def test_pareto_history_cap_preserves_a_useful_feasible_archive() -> None:
     front_tolerance = 1e-6
     problem = OptimizationProblem(
         lambda x: np.column_stack((x[:, 0] ** 2, (1.0 - x[:, 0]) ** 2)),
-        # Adjacent values can share a rounded second objective while their first
-        # objectives differ. Such sub-tolerance improvements are valid archive rows.
+        # Adjacent values can have the same rounded second objective.
+        # Their first objectives can differ. Archive rows remain valid when this improvement is
+        # below tolerance.
         [[0.5], [0.1], [0.10000000000000002]],
         Bounds([0.0], [1.0]),
     )
@@ -767,10 +778,10 @@ def test_pareto_history_cap_preserves_a_useful_feasible_archive() -> None:
     assert np.all(result.pareto_designs >= 0.0) and np.all(result.pareto_designs <= 1.0)
     coordinates = result.pareto_designs[:, 0]
     assert result.pareto_objectives.shape == (coordinates.size, 2)
-    # On [0, 1], sqrt(f1)=x and sqrt(f2)=1-x independently identify the
-    # analytic Pareto front: improving either objective worsens the other.
-    # The unit-scale subtraction, square and inverse square incur only a few
-    # rounding units; 1e-12 allows these while remaining far below the search margin.
+    # On [0, 1], sqrt(f1)=x and sqrt(f2)=1-x identify the analytic Pareto front.
+    # Improving either objective worsens the other.
+    # Subtraction, squaring, and square roots at unit scale incur a few rounding units.
+    # Tolerance 1e-12 allows this rounding and remains much smaller than the search margin.
     np.testing.assert_allclose(
         np.sqrt(result.pareto_objectives),
         np.column_stack((coordinates, 1.0 - coordinates)),
@@ -797,7 +808,7 @@ def test_pareto_history_cap_preserves_a_useful_feasible_archive() -> None:
 def test_simplex_large_worsening_cost_does_not_hide_a_unit_improvement(
     linear: list[float], expected_point: list[float]
 ) -> None:
-    """An unrelated large positive cost cannot suppress a bounded improving slope."""
+    """A large worsening cost cannot suppress a separate bounded improving direction."""
     result = simplex(linear, 0.0, None, None, None, None, [0.0, 0.0], [1.0, 1.0])
     assert result.success and result.status is OptimizationStatus.OPTIMAL
     np.testing.assert_allclose(result.point, expected_point, rtol=0.0, atol=1e-10)
@@ -868,7 +879,7 @@ def test_simplex_constraint_implied_wide_ranges_preserve_material_costs(row_unit
 
 
 def test_simplex_does_not_discard_a_small_unbounded_improving_direction() -> None:
-    """Every positive reduced cost requires a pivot or an honest unbounded result."""
+    """An improving reduced cost requires a pivot or an unbounded result."""
     result = simplex([-1e-20, -1.0], 0.0, None, None, None, None, [0.0, 0.0], [np.inf, 1.0])
     assert result.status is OptimizationStatus.UNBOUNDED
     assert not result.success
@@ -949,13 +960,13 @@ def test_scaled_semidefinite_qp_keeps_retention_and_iteration_budget_independent
 def test_convex_qp_rejects_material_indefiniteness_hidden_by_coefficient_units(
     quadratic: FloatArray,
 ) -> None:
-    """Negative curvature cannot pass PSD validation because another coefficient is huge."""
+    """Reject negative curvature even when another coefficient has a much larger magnitude."""
     with pytest.raises(ValueError, match="quadratic"):
         QuadraticProgram(quadratic, np.zeros(2), 0.0, Bounds([0.0, -1.0], [1e12, 1.0]))
 
 
 def test_convex_qp_rejects_pair_coupling_before_spectral_norm_overflow() -> None:
-    """An impossible unit-diagonal correlation cannot yield an infinite PSD tolerance."""
+    """Reject invalid unit-diagonal coupling before spectral-norm overflow changes the tolerance."""
     with pytest.raises(ValueError, match="quadratic"):
         QuadraticProgram(
             np.array([[1.0, 1e308, 1e308], [1e308, 1.0, 1e308], [1e308, 1e308, 1.0]]),
@@ -979,7 +990,7 @@ def test_convex_qp_rejects_a_representable_negative_subnormal_diagonal() -> None
 
 @pytest.mark.parametrize("zero_diagonal", [False, True])
 def test_convex_qp_rejects_asymmetric_subnormal_negative_curvature(zero_diagonal: bool) -> None:
-    """Raw symmetric coupling cannot disappear into an unrepresentable half-coefficient."""
+    """Reject symmetric coupling whose half-coefficient cannot be represented."""
     smallest = np.nextafter(0.0, 1.0)
     block = (
         [[0.0, smallest], [0.0, smallest]]
@@ -991,7 +1002,10 @@ def test_convex_qp_rejects_asymmetric_subnormal_negative_curvature(zero_diagonal
 
 
 def test_convex_qp_accepts_exact_subnormal_antisymmetric_cancellation() -> None:
-    """Opposite offdiagonal coefficients cancel and retain a valid convex scalar optimum."""
+    """Opposite offdiagonal coefficients cancel and retain a valid convex scalar optimum.
+
+    Only the symmetric matrix part contributes to a real scalar quadratic form.
+    """
     smallest = np.nextafter(0.0, 1.0)
     program = QuadraticProgram(
         np.array([[0.0, smallest], [-smallest, smallest]]),
@@ -1006,7 +1020,10 @@ def test_convex_qp_accepts_exact_subnormal_antisymmetric_cancellation() -> None:
 
 
 def test_native_qp_removes_huge_antisymmetric_terms_from_all_objective_records() -> None:
-    """Mathematically cancelling coefficients preserve literal initial/final/batched values."""
+    """Mathematically cancelling coefficients preserve literal initial/final/batched values.
+
+    Antisymmetric terms cancel mathematically before objective products are formed.
+    """
     program = QuadraticProgram(
         np.array([[1.0, 1e308], [-1e308, 1.0]]),
         np.array([-2.0, -2.0]),
@@ -1044,7 +1061,7 @@ def test_scipy_adapter_reuses_the_coherent_symmetric_quadratic_model() -> None:
 
 
 def test_symmetric_quadratic_model_rejects_an_unrepresentable_subnormal_midpoint() -> None:
-    """A valid convex input cannot silently lose a nonrepresentable symmetric coefficient."""
+    """Reject a symmetric quadratic coefficient that cannot be represented without value loss."""
     smallest = np.nextafter(0.0, 1.0)
     with pytest.raises(ValueError, match="quadratic"):
         QuadraticProgram(
@@ -1057,7 +1074,11 @@ def test_symmetric_quadratic_model_rejects_an_unrepresentable_subnormal_midpoint
 
 @pytest.mark.parametrize("sign", [-1.0, 1.0])
 def test_half_quadratic_conversion_rejects_a_lost_nonzero_coefficient(sign: float) -> None:
-    """Convention conversion cannot silently replace represented curvature with zero."""
+    """Reject convention conversion that loses a nonzero quadratic coefficient.
+
+    The one-half convention must preserve represented curvature or report that conversion is
+    unavailable.
+    """
     coefficients = ProgramCoefficients(
         quadratic=np.diag([sign * np.nextafter(0.0, 1.0), 1.0]),
         linear=np.zeros(2),
@@ -1073,7 +1094,7 @@ def test_half_quadratic_conversion_rejects_a_lost_nonzero_coefficient(sign: floa
 
 @pytest.mark.parametrize("scale", [np.nextafter(0.0, 1.0), 1e-20])
 def test_convex_qp_rejects_an_indefinite_tiny_block_beside_unit_curvature(scale: float) -> None:
-    """An unrelated unit eigenvalue cannot hide a negative eigenvalue in another block."""
+    """Reject negative curvature in a tiny block even when another block has unit curvature."""
     with pytest.raises(ValueError, match="quadratic"):
         QuadraticProgram(
             np.array([[1.0, 0.0, 0.0], [0.0, scale, 2.0 * scale], [0.0, 2.0 * scale, scale]]),
@@ -1256,7 +1277,10 @@ def test_anisotropic_positive_curvature_is_never_an_unbounded_ray(
     expected: list[float],
     objective: float,
 ) -> None:
-    """Strictly positive tiny curvature retains its finite literal minimizer."""
+    """Strictly positive tiny curvature retains its finite literal minimizer.
+
+    Strictly positive curvature gives a finite stationary point along that direction.
+    """
     program = QuadraticProgram(
         np.diag([1e-20, 1.0]),
         np.array(linear),
@@ -1285,7 +1309,10 @@ def test_anisotropic_positive_curvature_preserves_equivalent_coordinate_units(un
 
 
 def test_true_flat_curvature_still_exposes_an_unbounded_linear_ray() -> None:
-    """A zero eigenvalue keeps its mathematically unbounded tiny linear slope."""
+    """A zero eigenvalue keeps its mathematically unbounded tiny linear slope.
+
+    A nonzero linear improvement along zero curvature has no finite unconstrained minimum.
+    """
     program = QuadraticProgram(
         np.diag([0.0, 1.0]),
         np.array([-1e-20, 0.0]),

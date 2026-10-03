@@ -1,4 +1,9 @@
-"""Hand-computed steps and independently interpretable gradient-method histories.
+"""Check local optimization directions and histories against hand-calculated steps.
+
+An anisotropic quadratic separates gradient direction from curvature-scaled Newton direction.
+Controlled step lengths expose conjugate-gradient recurrence and quasi-Newton curvature decisions.
+Sparse records must retain their actual starting point. Bound projection must remove only outward
+movement.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -92,7 +97,10 @@ def test_newton_step_uses_curvature_to_scale_the_direction() -> None:
 
 
 def test_conjugate_gradient_reports_a_non_descent_restart() -> None:
-    """An injected negative beta produces ascent and restarts with the current gradient."""
+    """An injected negative beta produces ascent and restarts with the current gradient.
+
+    A restart removes the ascent recurrence term and restores negative-gradient descent.
+    """
     result = conjugate_gradient(
         _bowl(),
         options=LocalOptions(max_iterations=2),
@@ -123,7 +131,11 @@ def test_conjugate_gradient_retains_a_descent_recurrence() -> None:
 
 
 def test_bfgs_history_distinguishes_initialization_from_a_curvature_update() -> None:
-    """For x**2, the second step learns inverse curvature 1/2 and ends at 3/4."""
+    """For x**2, the second step learns inverse curvature 1/2 and ends at 3/4.
+
+    The secant equation sets inverse curvature after the first pair of distinct gradient
+    observations.
+    """
     problem = OptimizationProblem.from_bounds(
         objective=lambda points: points[:, 0] ** 2,
         initial_design=[2.0],
@@ -146,7 +158,11 @@ def test_bfgs_history_distinguishes_initialization_from_a_curvature_update() -> 
 
 
 def test_bfgs_history_explains_a_skipped_zero_curvature_update() -> None:
-    """A linear objective changes the point but not its gradient, so BFGS skips updating."""
+    """A linear objective changes the point but not its gradient, so Broyden-Fletcher-Goldfarb-
+    Shanno (BFGS) skips updating.
+
+    The secant curvature is zero because the gradient is constant.
+    """
     problem = OptimizationProblem.from_bounds(
         objective=lambda points: points[:, 0],
         initial_design=[2.0],
@@ -205,8 +221,8 @@ def test_sparse_history_keeps_its_own_starting_point(
         lower=[-5.0],
         upper=[5.0],
     )
-    # All four methods converge on the same analytic minimizer; this check is
-    # independent of their differing intermediate directions.
+    # All four methods reach the same analytic minimum.
+    # The check does not depend on their different intermediate directions.
     options = (ModifiedNewtonOptions if solver is modified_newton else LocalOptions)(
         max_iterations=5,
         history_stride=3,
@@ -226,7 +242,11 @@ def test_sparse_history_keeps_its_own_starting_point(
 
 
 def test_projection_removes_outward_components_at_active_bounds() -> None:
-    """A direction at a lower bound cannot move farther below that bound."""
+    """A direction at a lower bound cannot move farther below that bound.
+
+    Projection preserves feasible components so one blocked coordinate cannot suppress other
+    descent directions.
+    """
     direction = _project_direction(
         np.array([-2.0, -1.0]),
         np.array([2.0, 1.0]),

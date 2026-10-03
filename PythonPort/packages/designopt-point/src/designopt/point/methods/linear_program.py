@@ -1,14 +1,20 @@
-"""Coefficient-form linear programming through SciPy HiGHS.
+"""Solve coefficient-based linear programs with the SciPy HiGHS backend.
 
 Minimize c.T*x + constant subject to A*x <= b, E*x = d, and variable bounds.
-Pass the coefficients and iteration budget to HiGHS, then normalize its status,
-solution, and slack values into LinearProgrammingResult. The constant affects
-the reported objective but not the optimizer's decisions.
+Pass validated coefficients, method selection, and backend options to HiGHS, a
+linear programming engine.
+Return LinearProgrammingResult with the candidate, objective, normalized
+status, and slack values.
+Concatenate inequality, lower-bound, and upper-bound slack in that order.
+If the backend returns no design, use a clipped zero design as a fallback
+candidate.
+The failure status remains available and prevents a successful result.
 
-This module is an adapter: it cannot explain or record HiGHS's internal
-iterations. Open methods/simplex.py for the native educational tableau method.
-This adapter returns an empty pivot history, and its slack vector concatenates
-inequality, lower-bound, and upper-bound slack.
+The constant shifts the reported objective without changing the minimizing
+design.
+The adapter returns an empty pivot history because HiGHS does not expose its
+internal pivots here.
+Use methods/simplex.py to inspect native dense tableau pivots.
 
 Examples
 --------
@@ -44,7 +50,13 @@ from designopt.point.results import (
 
 @dataclass(frozen=True, slots=True, eq=False)
 class LPBackendOptions(ImmutableArrayRecord):
-    """SciPy HiGHS method and validated native backend options.
+    """Configure the SciPy HiGHS linear programming (LP) backend.
+
+    Default to method='highs', max_iterations=100, and no additional backend
+    options.
+    Use max_iterations=None to retain the backend's own iteration limit.
+    The method chooses automatic, dual-simplex, or interior-point solving.
+    Validate native settings here so unsupported options fail before the solve.
 
     Parameters
     ----------
@@ -54,9 +66,9 @@ class LPBackendOptions(ImmutableArrayRecord):
     method : {'highs', 'highs-ds', 'highs-ipm'}
         Automatic HiGHS selection, dual simplex or interior point.
     backend_options : Mapping[str, object]
-        Native presolve/display booleans, positive time/feasibility/optimality
-        tolerances, or a documented simplex dual-edge strategy. ``maxiter`` is
-        owned by max_iterations and cannot be duplicated here.
+        Backend settings for presolve, display, time limits, feasibility, optimality,
+        and simplex dual-edge selection. Set ``maxiter`` through max_iterations.
+        Do not also include it in this mapping.
     """
 
     max_iterations: int | None = 100
@@ -64,7 +76,14 @@ class LPBackendOptions(ImmutableArrayRecord):
     backend_options: Mapping[str, object] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        """Reject unsupported backend configuration before solving."""
+        """Validate method, budget, and supported backend settings.
+
+        Require a supported HiGHS method and a mapping of recognized native options.
+        Check boolean flags, positive numerical controls, and accepted edge-weight
+        strategies.
+        This validation keeps backend configuration errors separate from optimization
+        termination.
+        """
         if self.max_iterations is not None:
             _validate_integer(self.max_iterations, "max_iterations", 0)
         if self.method not in {"highs", "highs-ds", "highs-ipm"}:
@@ -98,7 +117,11 @@ class LPBackendOptions(ImmutableArrayRecord):
         ImmutableArrayRecord.__post_init__(self)
 
     def as_scipy_options(self) -> dict[str, object]:
-        """Build the owned native settings for a HiGHS invocation.
+        """Return a copy of the native HiGHS option mapping.
+
+        If max_iterations is supplied, add it as maxiter.
+        Otherwise, leave that backend control absent so HiGHS chooses its native limit.
+        Do not modify the stored option mapping.
 
         Returns
         -------
@@ -114,7 +137,17 @@ class LPBackendOptions(ImmutableArrayRecord):
 def solve_linear_program(
     program: LinearProgram, *, options: LPBackendOptions | None = None
 ) -> LinearProgrammingResult:
-    """Solve a coefficient-form LP and return normalized explicit termination.
+    """Solve a coefficient-based linear program (LP) and return explicit termination
+    evidence.
+
+    Use the selected SciPy HiGHS backend for inequalities, equalities, and variable
+    bounds.
+    Add the objective constant after solving and compute slack in caller
+    coordinates.
+    If no design is returned, expose a clipped zero candidate with the failure
+    status.
+    An optimal backend status controls success; a fallback candidate alone cannot
+    establish feasibility or optimality.
 
     Parameters
     ----------
@@ -126,9 +159,8 @@ def solve_linear_program(
     Returns
     -------
     LinearProgrammingResult
-        Optimal design/objective, slack values, phase summaries, termination
-        data, and empty pivot history. Use simplex for native pivot diagnostics.
-
+        Returned design, objective, slack, phase summaries, status, and empty pivot history.
+        Use simplex to retain native pivot records.
     """
 
     options = LPBackendOptions() if options is None else options

@@ -1,13 +1,15 @@
-"""Generic and algorithm-specific Matplotlib visualization of optimization traces.
+"""Draw optimization results and recorded algorithm steps with Matplotlib.
 
-The submodules group the plots by domain: shared options and helpers in
-``base``, slider/GIF export in ``animation``, final-result figures in
-``results``, objective and constraint animations in ``progress``, Bayesian
-surrogate figures in ``bayesian``, gradient and line-search animations in
-``gradient``, and population figures in ``population`` with their
-algorithm-specific stage artists in ``stages``.
+Import public plot functions and option records from ``designopt.point.plotting``.
+The submodules group related plots. ``base`` contains shared options and drawing helpers.
+``animation`` handles sliders and animation exports. ``results`` draws final result dashboards.
+``progress`` draws objective and constraint histories. ``bayesian`` draws surrogate and acquisition
+curves.
+``gradient`` draws derivative steps and line searches. ``population`` draws population histories.
+``stages`` draws the intermediate decisions of each population algorithm.
 
-Every public name stays importable from ``designopt.point.plotting``.
+Plots use recorded results. Some optional backgrounds also evaluate objective or constraint
+callbacks.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

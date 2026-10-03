@@ -1,18 +1,28 @@
-"""Outer penalty/barrier iterations around an injected scalar optimizer.
+"""Solve bounded constraint-penalty subproblems with a configurable inner
+optimizer.
 
-In penalty mode, add (sum(max(c, 0)**2) + sum(h**2))/factor to the base
-objective, where c <= 0 and h = 0 are the constraint conventions. Halving
-factor therefore strengthens the penalty. Solve this transformed subproblem,
-check the candidate against the original constraints, update factor, and repeat.
-The default inner method is differential evolution; the example uses steepest
-descent to make the scalar subproblem deterministic.
+Accept one continuous initial point, finite bounds, and configured constraints.
+Use differential evolution for inner solves by default.
+Return original evaluator objectives, actual residuals, counts, and outer
+records containing the inner result.
+Require small objective change and feasibility, then apply the optional final
+first-order stationarity check.
+Inner STOPPED and NUMERICAL_ERROR statuses propagate to the outer result.
+Barrier mode requires a backend declaring supports_infinite_objective=True
+before any model evaluation.
 
-Barrier mode requires an inner solver explicitly supporting infinite objective
-values. The implementation rejects incompatible backends before evaluation.
-History records original-problem evaluator values and residuals at outer
-endpoints, rather than the transformed objective minimized by the inner solve.
-Termination requires small objective change and feasibility, followed by the
-shared first-order stationarity check.
+For c <= 0 and h = 0, penalty mode adds (sum(max(c, 0)**2) + sum(h**2))/factor.
+The default update halves factor, so squared violation penalties become
+stronger.
+Barrier mode adds factor*sum(-log(-c)) for strictly negative inequalities and
+sum(h**2)/factor for equalities.
+An inequality at or outside its barrier boundary gives positive infinity.
+Smaller factor weakens the inequality barrier and strengthens equality
+penalties.
+These transformed objectives guide each inner search; final checks use the
+original constraint residuals.
+The deterministic example uses steepest descent in place of the default inner
+method.
 
 Examples
 --------
@@ -76,23 +86,31 @@ from designopt.point.results import (
 
 @dataclass(frozen=True, slots=True, eq=False)
 class PenaltyOptions(ImmutableArrayRecord):
-    """Outer penalty/barrier method controls.
+    """Configure outer constraint-penalty solves and final first-order verification.
+
+    Default to initial_penalty_factor=1, max_iterations=100, and tolerance=1e-6.
+    The factor divides squared penalties; smaller values strengthen them.
+    Use the default factor-halving update unless update supplies a replacement
+    callback.
+    StationarityOptions enables final feasible-descent verification by default.
+    History stride and limits control retained outer records rather than actual
+    inner work.
 
     Attributes
     ----------
     derivative_policy : DerivativePolicy
-        Bound-aware numerical gradient, Jacobian and Hessian relative steps.
-        Supplied analytic providers remain in use during final verification.
+        Relative steps for numerical gradients, Jacobians, and Hessians inside bounds.
+        Use supplied analytic providers during final verification too.
     stationarity : StationarityOptions
-        Final verification, active-set and descent-LP settings; verification
-        remains enabled by default.
+        Controls for final verification, active inequalities, and feasible-descent
+        linear programs. Enable verification by default.
     initial_penalty_factor : float
-        Starting weight applied to the constraint-violation penalty term.
+        Positive divisor for squared constraint penalties and multiplier for the inequality barrier.
     history_stride : int
-        Retain first, latest, and each stride-th completed iteration.
+        Retain the first and latest completed iterations, and every history_stride iterations.
     history_limit : int | None
-        Optional positive cap retaining the latest selected records; counts
-        and completed iterations remain independent of trace retention.
+        Positive optional limit on retained records. Keep the latest selected records.
+        Retention does not change counts or completed iterations.
     max_iterations : int
         Maximum number of algorithm iterations.
     tolerance : float
@@ -102,7 +120,7 @@ class PenaltyOptions(ImmutableArrayRecord):
         ``(initial_factor, current_factor, iteration)``, used in place
         of the default update rule when supplied.
     stop_callback : StopCallback | None
-        Optional user callback invoked each iteration to request early termination.
+        Optional callback called after each iteration. Return true to request termination.
     """
 
     initial_penalty_factor: float = 1.0
@@ -141,7 +159,13 @@ BaseOptimizer = Callable[[OptimizationProblem], OptimizationResult]
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class PenaltyIteration(ConstrainedIteration):
-    """Outer penalty step retaining the inner optimizer's termination evidence.
+    """Record one outer endpoint and its inner optimization result.
+
+    Store the original evaluator scalar and actual constraint residuals.
+    inner_result preserves the transformed subproblem's objective and termination
+    evidence.
+    These values differ because the inner objective contains additional penalty or
+    barrier terms.
 
     Attributes
     ----------
@@ -153,10 +177,13 @@ class PenaltyIteration(ConstrainedIteration):
 
 
 def penalty_factor_update(initial_penalty: float, current_penalty: float, iteration: int) -> float:
-    """Return the toolbox's default geometric penalty-factor update.
+    """Return half the current positive finite penalty factor.
 
-    ``initial_penalty`` and ``iteration`` remain explicit so the function can
-    be replaced by state-aware policies with the same callback contract.
+    Ignore initial_penalty and iteration in this default policy.
+    Keep those arguments for custom state-dependent update callbacks with the same
+    interface.
+    Halving the denominator strengthens squared penalties and weakens the
+    logarithmic inequality barrier.
 
     Parameters
     ----------
@@ -165,13 +192,12 @@ def penalty_factor_update(initial_penalty: float, current_penalty: float, iterat
     current_penalty : float
         Current positive factor; the default policy returns half this value.
     iteration : int
-        Zero-based algorithm iteration index.
+        One-based outer iteration index; unused by the default policy.
 
     Returns
     -------
     float
         Next positive penalty factor, equal to half ``current_penalty``.
-
     """
 
     del initial_penalty, iteration
@@ -189,7 +215,16 @@ def _penalized_values(
     factor: float,
     barrier: bool,
 ) -> FloatArray:
-    """Evaluate one fixed-factor penalty or barrier subproblem."""
+    """Return scalar objectives for one fixed-factor penalty or barrier batch.
+
+    Evaluate base objective rows and their inequality/equality residuals.
+    Penalty mode divides squared positive inequality and equality residuals by
+    factor.
+    Barrier mode uses logarithms for strictly negative inequalities and positive
+    infinity at or beyond their boundary.
+    Its equality penalties still divide by factor.
+    Fixed factor state gives the inner solver one unchanged transformed objective.
+    """
 
     samples = _as_real_array(points, name="points")
     base = objective_evaluator.evaluate(samples)[0]
@@ -218,24 +253,32 @@ def penalty_barrier(
     gradient_function: GradientFunction | None = None,
     jacobian_function: JacobianFunction | None = None,
 ) -> ConstrainedOptimizationResult:
-    """Repeatedly solve penalized subproblems while updating the penalty factor.
+    """Solve bounded transformed subproblems and update their penalty factor.
+
+    Use one continuous initial point, configured constraints, and the selected
+    scalar base optimizer.
+    Validate returned inner designs against shape, finiteness, and bounds.
+    Retain the original evaluator objective and actual residuals at each outer
+    endpoint.
+    Return counts and inner termination evidence, propagating inner stops or
+    numerical failures.
+    Default factor updates strengthen violations; feasibility and final
+    stationarity separately qualify stagnation convergence.
 
     Parameters
     ----------
     problem : OptimizationProblem
-        Optimization problem defining the objective, constraints, and bounds.
+        Problem containing the objective, constraints, bounds, and initial design.
     base_optimizer : BaseOptimizer, default=differential_evolution
         Scalar optimizer applied to each penalized or barrier subproblem.
     options : PenaltyOptions | None
-        Initial penalty factor, outer iteration budget, convergence tolerance,
-        update callback, and stop callback; :class:`PenaltyOptions` defaults are
-        used when omitted.
+        Initial penalty factor, outer budget, tolerance, factor update, and stop callback.
+        If omitted, use :class:`PenaltyOptions` defaults.
     barrier : bool
         Use a logarithmic inequality barrier with squared equality penalties
         when true; otherwise use squared inequality and equality penalties.
-        Barrier mode requires an
-        injected backend declaring ``supports_infinite_objective=True``; native
-        finite-objective backends are rejected before evaluating the model.
+        For barrier mode, supply a backend declaring ``supports_infinite_objective=True``.
+        Reject a backend that requires finite objectives before model evaluation.
 
     gradient_function : GradientFunction | None
         Optional scalar objective-gradient provider for final stationarity.
@@ -245,9 +288,8 @@ def penalty_barrier(
     Returns
     -------
     ConstrainedOptimizationResult
-        Best constrained design/objective/residuals, outer-loop termination
-        data, evaluation counts, and per-iteration point, objective, and constraint records.
-
+        Returned design, objective, residuals, status, and evaluation counts.
+        Include retained design, objective, and constraint records for outer iterations.
     """
 
     options = PenaltyOptions() if options is None else options

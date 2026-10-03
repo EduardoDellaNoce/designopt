@@ -1,4 +1,8 @@
-"""Behavioral tests for numeric linear/quadratic coefficient recovery.
+"""Check numerical recovery of affine and quadratic callback coefficients.
+
+Analytic polynomials provide known constants, linear terms, and symmetric cross terms.
+Separate adapters identify objective and constraint evaluations.
+Retained coefficient and evaluation arrays must remain independent of caller storage.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

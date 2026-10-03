@@ -1,4 +1,6 @@
-"""Shared coefficient-form linear and quadratic program inputs.
+"""Define validated linear and quadratic coefficient models shared by native solvers and external
+
+adapters.
 
 LinearProgram represents c.T*x + constant; QuadraticProgram represents
 x.T*Q*x + c.T*x + constant, with Hessian Q + Q.T. Constraint rows use
@@ -31,7 +33,12 @@ from designopt.point.problem import (
 
 
 def _matrix(value: object | None, columns: int, name: str) -> FloatArray:
-    """Coerce an optional coefficient matrix to the requested column count."""
+    """Coerce an optional coefficient matrix to the requested column count.
+
+    Return an empty matrix for an absent coefficient group, or a finite matrix with the required
+    column count.
+    Each column corresponds to one design variable.
+    """
     if value is None:
         return np.empty((0, columns), dtype=np.float64)
     array = _as_real_array(value, name=name)
@@ -47,7 +54,11 @@ def _matrix(value: object | None, columns: int, name: str) -> FloatArray:
 
 
 def _rhs(value: object | None, rows: int, name: str) -> FloatArray:
-    """Coerce a right-hand-side vector and validate its row count."""
+    """Coerce a right-hand-side vector and validate its row count.
+
+    Flatten and validate one finite right-hand-side vector with the required row count.
+    Each constraint row needs one corresponding limit or target.
+    """
     if value is None:
         array = np.empty(0, dtype=np.float64)
     else:
@@ -61,6 +72,10 @@ def _rhs(value: object | None, rows: int, name: str) -> FloatArray:
 
 def _symmetric_part(matrix: FloatArray) -> FloatArray:
     """Average a finite square matrix and its transpose without erasing subnormals.
+
+    Return the average of each coefficient and its transpose counterpart.
+    Choose addition and halving order to preserve representable tiny coefficients while avoiding
+    overflow.
 
     Add before halving when both entries are at most half the largest finite
     float. For larger entries, halve before adding to avoid sum overflow.
@@ -80,6 +95,9 @@ def _symmetric_part(matrix: FloatArray) -> FloatArray:
 class LinearProgram(ImmutableArrayRecord):
     """A bounded linear program ``linear @ x + constant``.
 
+    Store linear objective coefficients, bounds, and affine constraint rows.
+    The coefficient model lets solvers evaluate the objective and residuals with array arithmetic.
+
     Attributes
     ----------
     linear : FloatArray
@@ -87,7 +105,7 @@ class LinearProgram(ImmutableArrayRecord):
     constant : float
         Constant offset in the coefficient model.
     bounds : Bounds
-        Closed lower/upper variable bounds; infinite endpoints are allowed for LPs.
+        Closed lower/upper variable bounds; outward infinite endpoints are allowed.
     inequality_matrix : FloatArray | None
         Affine inequality rows A in A @ x <= b.
     inequality_rhs : FloatArray | None
@@ -109,6 +127,9 @@ class LinearProgram(ImmutableArrayRecord):
     @classmethod
     def from_coefficients(cls, coefficients: ProgramCoefficients, bounds: Bounds) -> LinearProgram:
         """Construct an affine program from the standard coefficient record.
+
+        Copy affine objective and constraint data from a standard coefficient record.
+        Reject a quadratic objective because this model represents a linear program.
 
         Parameters
         ----------
@@ -159,6 +180,12 @@ class LinearProgram(ImmutableArrayRecord):
 class QuadraticProgram(ImmutableArrayRecord):
     """A bounded quadratic program ``x.T @ quadratic @ x + linear @ x + constant``.
 
+    Store a convex quadratic objective and affine constraints.
+    Validate the symmetric coefficient matrix as positive semidefinite after balancing its diagonal
+    units.
+    Only the symmetric part affects x.T @ Q @ x, so storing it gives all solver paths one objective
+    model.
+
     Attributes
     ----------
     quadratic : FloatArray
@@ -173,7 +200,7 @@ class QuadraticProgram(ImmutableArrayRecord):
     constant : float
         Constant offset in the coefficient model.
     bounds : Bounds
-        Closed lower/upper variable bounds; infinite endpoints are allowed for LPs.
+        Closed lower/upper variable bounds; outward infinite endpoints are allowed.
     inequality_matrix : FloatArray | None
         Affine inequality rows A in A @ x <= b.
     inequality_rhs : FloatArray | None
@@ -198,6 +225,11 @@ class QuadraticProgram(ImmutableArrayRecord):
         cls, coefficients: ProgramCoefficients, bounds: Bounds
     ) -> QuadraticProgram:
         """Convert standard half-quadratic coefficients without a factor-of-two ambiguity.
+
+        Convert the standard half-quadratic objective to this model by halving its quadratic
+        coefficients.
+        Reject a nonzero coefficient lost during halving so conversion does not silently change the
+        objective.
 
         Parameters
         ----------
@@ -254,9 +286,9 @@ class QuadraticProgram(ImmutableArrayRecord):
         if np.any(diagonal < 0.0):
             raise ValueError("quadratic symmetric part must be positive semidefinite.")
         zero = diagonal == 0.0
-        # A zero diagonal requires exact cancellation in the raw symmetric
-        # row. A lone subnormal offdiagonal can have an unrepresentable half,
-        # yet its quadratic effect over wide coordinates remains material.
+        # If a diagonal is zero, its raw symmetric row must cancel exactly.
+        # A tiny off-diagonal coefficient can lose its half during rounding.
+        # Large coordinate values can still make its quadratic contribution significant.
         if np.any(quadratic[zero] != -quadratic.T[zero]):
             raise ValueError("quadratic symmetric part must be positive semidefinite.")
         positive = ~zero
@@ -269,8 +301,8 @@ class QuadraticProgram(ImmutableArrayRecord):
                 normalized = normalized / coordinate_scale[None, :]
             if not np.all(np.isfinite(normalized)):
                 raise ValueError("quadratic symmetric part must be positive semidefinite.")
-            # Balance before averaging: fractional-subnormal coupling is
-            # representable in these dimensionless units.
+            # Balance coordinate units before averaging the coefficient pairs.
+            # Scaling makes the tiny coupling representable in dimensionless units.
             normalized = _symmetric_part(normalized)
             correlation_roundoff = 32.0 * np.finfo(np.float64).eps * normalized.shape[0]
             if np.any(np.abs(normalized) > 1.0 + correlation_roundoff):
@@ -307,7 +339,11 @@ class QuadraticProgram(ImmutableArrayRecord):
 def _constraints(
     program: LinearProgram | QuadraticProgram,
 ) -> tuple[FloatArray, FloatArray, FloatArray, FloatArray]:
-    """Return normalized constraint arrays established by the dataclass constructor."""
+    """Return normalized constraint arrays established by the dataclass constructor.
+
+    Return the validated inequality and equality arrays for a coefficient program.
+    Construction has already normalized missing groups to their empty array representations.
+    """
 
     inequality_matrix = program.inequality_matrix
     inequality_rhs = program.inequality_rhs
@@ -331,6 +367,10 @@ def typed_program_to_problem(
     tolerance: float = 1e-6,
 ) -> OptimizationProblem:
     """Expose a coefficient program through the equivalent callable problem contract.
+
+    Return a callable objective and affine constraint problem equivalent to the coefficient program.
+    If the start is omitted, clip zero to the bounds. A start need not satisfy affine constraints.
+    The adapter preserves coefficient semantics for generic solver and plotting interfaces.
 
     Parameters
     ----------
@@ -357,7 +397,11 @@ def typed_program_to_problem(
     """
 
     def objective(points: FloatArray) -> FloatArray:
-        """Evaluate the coefficient objective once for each sample-major design row."""
+        """Evaluate the coefficient objective once for each sample-major design row.
+
+        Evaluate one affine or quadratic objective value per input design row.
+        Use the stored coefficients directly so replay matches the validated program model.
+        """
         samples = as_points(points, dimension=program.bounds.dimension)
         values = samples @ program.linear + program.constant
         if isinstance(program, QuadraticProgram):

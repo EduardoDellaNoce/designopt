@@ -1,20 +1,29 @@
-"""Bounded inverse-BFGS optimization with guarded curvature updates.
+"""Minimize a bounded scalar objective with an inverse-Hessian approximation.
+
+The solver starts from one continuous design and returns the final design, status, counts, and
+retained transitions.
+It uses the Broyden-Fletcher-Goldfarb-Shanno (BFGS) update to estimate inverse curvature from
+successive gradients and displacements.
+If a curvature check fails, it keeps the preceding matrix.
+If the proposed direction fails the descent check, it resets the matrix to the identity and uses
+steepest descent.
 
 Start with H_0 = I. At later iterates form s = x_k - x_(k-1) and
 y = g_k - g_(k-1). The shared bfgs_inverse_update computes
 H_k = (I-rho*s*y.T) H_(k-1) (I-rho*y*s.T) + rho*s*s.T,
 where rho = 1/(y.T s), only when the curvature and finiteness guards pass.
-Otherwise the preceding approximation is kept. Form d_k = -H_k*g_k; a
-non-descent direction resets H_k to I and uses -g_k.
+Form d_k = -H_k*g_k; a non-descent direction resets H_k to I and uses -g_k.
+The update approximates the inverse secant relation without calculating a Hessian at every
+iteration.
 
-Project at active bounds, optionally normalize, and apply bounded golden-section
-search. Gradients differentiate ObjectiveEvaluator's scalar, including configured
-constraint terms. Absolute objective change is the default stopping criterion.
-
-Each record describes a transition from starting_point to point. inverse_hessian is
-the matrix used for its direction. update_applied distinguishes no attempted
-update (None), a rejected update (False), and an applied update (True).
-reset_to_identity records the subsequent descent safeguard independently.
+The solver projects the direction at active bounds, optionally normalizes it, and applies bounded
+golden-section search.
+Gradients differentiate the ObjectiveEvaluator scalar, including configured constraint terms.
+Absolute objective change is the default stopping test.
+Each retained record describes the transition from starting_point to point.
+inverse_hessian is the matrix used to form the direction.
+update_applied is None when no update was attempted, False when rejected, and True when applied.
+reset_to_identity records the later descent safeguard independently.
 
 Examples
 --------
@@ -79,6 +88,10 @@ from designopt.point.results import (
 class QuasiNewtonIteration(GradientIteration):
     """Gradient iteration carrying an inverse-Hessian approximation.
 
+    The record describes one accepted transition and the inverse-curvature matrix used for its
+    direction. Broyden-Fletcher-Goldfarb-Shanno (BFGS) update acceptance and a later identity reset
+    are recorded independently.
+
     Attributes
     ----------
     inverse_hessian : FloatArray
@@ -108,6 +121,11 @@ def quasi_newton(
 ) -> GradientOptimizationResult:
     """Minimize a bounded problem using a guarded inverse-BFGS method.
 
+    Use one initial continuous design with finite lower and upper bounds. The
+    Broyden-Fletcher-Goldfarb-Shanno (BFGS) update estimates inverse curvature from gradient
+    differences. Guarded updates and an identity reset preserve a usable descent direction before
+    bounded line search.
+
     Parameters
     ----------
     problem : OptimizationProblem
@@ -118,7 +136,8 @@ def quasi_newton(
     line_search : LineSearch | None
         Line-search callback used to choose a step length.
     gradient_function : GradientFunction | None
-        Optional analytic objective-gradient callback.
+        Optional gradient callback for the evaluator scalar, including its
+        configured scalarization and constraint terms.
     convergence_function : ConvergenceFunction | None
         Optional callback implementing a custom convergence criterion.
 
@@ -127,7 +146,6 @@ def quasi_newton(
     GradientOptimizationResult
         Final design/objective, termination status, evaluation counts, and
         inverse-Hessian update history.
-
     """
 
     options = LocalOptions() if options is None else options

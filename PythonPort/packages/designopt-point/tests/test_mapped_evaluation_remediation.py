@@ -1,4 +1,8 @@
-"""Cross-package mappings and bounded retained-response behavior.
+"""Check mapped responses, retention limits, and actual evaluation counts.
+
+Controlled solvers use literal candidate sequences with known best designs.
+Objective and constraint consumers can share the latest response without retaining response history.
+Record limits reduce stored evidence while counters still describe every evaluated row.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -41,7 +45,7 @@ def _sequence_solver(problem: OptimizationProblem, **options: object) -> Optimiz
 
 
 def test_performance_only_core_mapping_optimizes_through_point_public_api() -> None:
-    """An absent physical channel allows a performance-only objective."""
+    """A mapping with no physical-feasibility outputs supports a performance-only objective."""
     mapping = CallableMapping(lambda samples: (samples[:, [0]] - 0.25) ** 2)
     result = optimize_quantities_of_interest(
         mapping,
@@ -60,7 +64,7 @@ def test_performance_only_core_mapping_optimizes_through_point_public_api() -> N
 
 @pytest.mark.parametrize("policy", ["none", "metrics", "all"])
 def test_mapped_response_retention_preserves_result_and_full_work_count(policy: str) -> None:
-    """Dropping snapshots does not alter mapping outputs or actual row accounting."""
+    """Limiting stored responses preserves mapped outputs and actual evaluation counts."""
     observed: list[np.ndarray] = []
 
     def model(samples: np.ndarray) -> tuple[np.ndarray, None, np.ndarray]:
@@ -95,7 +99,7 @@ def test_scalar_response_and_shaped_empty_batch_are_normalized_at_consumer() -> 
     """Single-row scalars remain usable response forms."""
 
     class ScalarMapping:
-        """Return a scalar for the controlled one-row objective evaluations."""
+        """Return a scalar response for controlled one-row objective requests."""
 
         def response(self, samples: np.ndarray) -> tuple[float, None]:
             """Provide the square of the sole supplied candidate."""
@@ -196,7 +200,7 @@ def test_mapped_retention_limit_rejects_invalid_options_before_model_work(limit:
 
 
 def test_objective_logger_bounds_calls_preserves_actual_rows_and_reset() -> None:
-    """Retained calls can be compact while total evaluated rows remain truthful."""
+    """Limit retained calls while preserving the count of all evaluated rows."""
     logger = ObjectiveLogger(lambda points: np.sum(points**2, axis=1), history_limit=1)
     logger(np.array([[1.0], [2.0]]))
     logger(np.array([[3.0]]))

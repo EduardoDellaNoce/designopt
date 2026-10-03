@@ -1,4 +1,8 @@
-"""Analytic solutions, multiplier transitions and safeguards for augmented Lagrangian.
+"""Check augmented Lagrangian solutions, multiplier updates, and termination behavior.
+
+Analytic equality and inequality problems provide known constrained optima and multipliers.
+Injected inner solvers exercise inaccurate, stopped, and invalid candidate outcomes.
+The tests distinguish feasibility from stationarity and count model work at callback boundaries.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -45,7 +49,11 @@ def test_equality_solution_and_multiplier_match_analytic_optimum() -> None:
 
 
 def test_first_outer_step_records_penalty_used_and_multiplier_update() -> None:
-    """For penalty two, the first unconstrained subproblem minimizes at 1.5."""
+    """For penalty two, the first unconstrained subproblem minimizes at 1.5.
+
+    The stored penalty describes the solved subproblem. Its residual determines the next
+    multiplier.
+    """
     result = augmented_lagrangian(
         _equality_problem(),
         options=AugmentedLagrangianOptions(max_iterations=1, initial_penalty=2.0),
@@ -95,7 +103,10 @@ def test_mixed_constraints_and_box_stationarity() -> None:
 
 
 def test_inaccurate_inner_solver_cannot_claim_feasible_stagnation_as_success() -> None:
-    """A feasible but nonstationary frozen inner iterate must not converge."""
+    """A feasible but nonstationary frozen inner iterate must not converge.
+
+    Feasibility alone does not satisfy the constrained first-order stationarity condition.
+    """
     problem = replace(
         _equality_problem(),
         constraints=NonlinearConstraints(inequality=lambda points: points[:, :1] - 2.5),
@@ -154,7 +165,11 @@ def test_accounting_includes_inner_solves_and_stationarity_probes() -> None:
 
 
 def test_augmented_objective_handles_inactive_inequality_and_equality_terms() -> None:
-    """The PHR inequality term becomes constant below its multiplier threshold."""
+    """The Powell-Hestenes-Rockafellar (PHR) inequality term becomes constant below its multiplier
+    threshold.
+
+    An inactive inequality below its multiplier threshold contributes a constant augmented term.
+    """
     problem = OptimizationProblem.from_bounds(
         objective=lambda points: np.zeros(points.shape[0]),
         initial_design=[0.0],

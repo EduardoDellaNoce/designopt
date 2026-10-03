@@ -1,4 +1,7 @@
-"""Behavioral tests for immutable optimization result array payloads.
+"""Check ownership and read-only storage in optimization records.
+
+Modify caller arrays after record construction to detect shared writable storage.
+Attempt writes through returned arrays to verify that retained numerical evidence remains stable.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -13,7 +16,7 @@ from designopt.point.results import IterationRecord, LineSearchIteration
 
 
 def test_iteration_record_copies_and_freezes_array_payloads() -> None:
-    """A frozen record must not retain a writable alias to caller-owned data."""
+    """The record copies caller data and exposes read-only arrays."""
 
     source = np.array([1.0, 2.0])
     record = IterationRecord(iteration=1, point=source, objective_value=3.0)
@@ -26,7 +29,7 @@ def test_iteration_record_copies_and_freezes_array_payloads() -> None:
 
 
 def test_line_search_trace_point_is_read_only() -> None:
-    """Nested line-search traces expose stable snapshots rather than live arrays."""
+    """Nested line-search traces expose read-only copies of recorded points."""
 
     record = LineSearchIteration(
         iteration=1,

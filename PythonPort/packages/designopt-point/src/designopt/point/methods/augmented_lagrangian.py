@@ -1,24 +1,36 @@
-"""Powell-Hestenes-Rockafellar augmented Lagrangian with box subproblems.
+"""Minimize a constrained objective through bounded augmented-Lagrangian
+subproblems.
 
-For inequalities c <= 0, equalities h = 0, penalty p > 0 and multipliers
-lambda >= 0 and mu, minimize the following function over the original box:
+Accept one continuous initial point, finite bounds, and configured constraint
+residuals.
+Use native inverse Broyden-Fletcher-Goldfarb-Shanno (BFGS) optimization for
+each inner solve unless a callback replaces it.
+Return original objective values, residuals, counts, and outer records
+containing inner results and multiplier updates.
+For vector objectives, the original scalar is the sum of its columns.
+Require feasibility, complementarity, and projected Lagrangian stationarity
+before success.
+Complementarity measures whether each inequality multiplier vanishes when its
+constraint is inactive.
+Bound-aware finite differences estimate the final stationarity gradient.
+
+For c <= 0, h = 0, p > 0, lambda >= 0 and mu, minimize:
 
     f + mu @ h + p/2 * ||h||**2
       + (||max(0, lambda + p*c)||**2 - ||lambda||**2)/(2*p).
 
-Then update lambda = max(0, lambda + p*c) and mu = mu + p*h. Unlike a
-quadratic penalty method, multiplier updates can enforce constraints without
-continually increasing the penalty. Increase it only when the combined
-feasibility/complementarity progress measure fails to decrease sufficiently.
-This is a local method; it does not certify global optimality or infeasibility.
-
-The inner optimizer is injectable; by default it is the native inverse BFGS.
-Every outer record retains the inner result, the penalty and multipliers used,
-the updated multipliers, and endpoint KKT residuals. Objective values always
-refer to the original objective (sum of columns for a vector objective), not
-the augmented objective. Success requires feasibility, complementarity and
-box-projected Lagrangian stationarity, not merely small objective change.
-Derivatives for this final check use bound-aware finite differences.
+Update lambda = max(0, lambda + p*c) and mu = mu + p*h after each inner solve.
+The Lagrangian combines objective and constraint terms through these
+multipliers.
+Multiplier updates can enforce constraints without increasing p at every
+iteration.
+Increase p only when the feasibility and inactive-multiplier progress measure
+decreases too slowly.
+Each outer record contains the inner penalty, starting multipliers, updated
+multipliers, and endpoint optimality residuals.
+These residuals support the Karush-Kuhn-Tucker (KKT) checks.
+The local method does not certify global optimality or prove that the problem
+is infeasible.
 
 Examples
 --------
@@ -78,7 +90,21 @@ from designopt.point.results import (
 
 @dataclass(frozen=True, slots=True, eq=False)
 class AugmentedLagrangianOptions(ImmutableArrayRecord):
-    """Controls for multiplier updates and inner box minimization.
+    """Configure bounded augmented-Lagrangian inner solves and outer multiplier
+    updates.
+
+    Default to 50 outer solves, initial_penalty=10, maximum_penalty=1e12, and
+    penalty_growth=10.
+    required_progress=0.25 sets the residual reduction needed to avoid increasing
+    the penalty.
+    Require feasibility=1e-6, projected stationarity=1e-5, and complementarity=1e-6
+    by default.
+    These are Karush-Kuhn-Tucker (KKT) residual checks.
+    Use gradient_step=1e-6 for bound-aware final derivatives.
+    The default inner solver uses Broyden-Fletcher-Goldfarb-Shanno (BFGS) updates
+    with its own LocalOptions.
+    An injected inner solver owns its configuration.
+    Callbacks and outer-history thinning do not change completed solve counts.
 
     Attributes
     ----------
@@ -149,16 +175,17 @@ class AugmentedLagrangianOptions(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class AugmentedLagrangianIteration(ConstrainedIteration):
-    """One outer solve, with original objective and updated KKT residuals.
+    """Record one inner solve and its updated constrained optimality evidence.
 
-    ``penalty`` and ``starting_*_multipliers`` define the inner objective.
-    ``inequality_multipliers`` and ``equality_multipliers`` are its endpoint
-    updates. ``stationarity`` is the infinity norm of point minus the box
-    projection of point minus the updated ordinary Lagrangian gradient.
-    ``constraint_violation`` is the largest positive inequality or absolute
-    equality residual; ``complementarity`` is max(abs(multiplier * inequality)).
-    ``progress_measure`` also accounts for inactive-inequality multiplier decay.
-    ``inner_result`` explains every step of the delegated box minimization.
+    penalty and starting_*_multipliers define the inner augmented objective.
+    inequality_multipliers and equality_multipliers store endpoint updates.
+    stationarity is the infinity norm of point minus the box projection of point
+    minus its updated Lagrangian gradient.
+    constraint_violation is the largest positive inequality or absolute equality
+    residual.
+    complementarity is max(abs(multiplier * inequality)).
+    progress_measure also checks multipliers on inactive inequalities.
+    inner_result retains the bounded subproblem's termination evidence and history.
     """
 
     starting_point: FloatArray
@@ -181,7 +208,18 @@ def augmented_lagrangian(
     options: AugmentedLagrangianOptions | None = None,
     inner_optimizer: Callable[[OptimizationProblem], OptimizationResult] | None = None,
 ) -> ConstrainedOptimizationResult:
-    """Minimize a continuous, finitely bounded problem with general constraints.
+    """Minimize a finitely bounded continuous objective through augmented-Lagrangian
+    inner solves.
+
+    Use one initial design and configured inequality/equality constraints.
+    The default inner method uses inverse Broyden-Fletcher-Goldfarb-Shanno (BFGS)
+    updates; inner_optimizer can replace it.
+    Validate the inner candidate, update multipliers, and check feasibility,
+    complementarity, and projected stationarity.
+    Return original objective values, actual residuals, exact callback accounting,
+    and outer records with inner results.
+    Multiplier updates reduce the need for continually increasing the quadratic
+    penalty in this local method.
 
     Parameters
     ----------
@@ -209,7 +247,7 @@ def augmented_lagrangian(
     if inner_optimizer is not None and not callable(inner_optimizer):
         raise TypeError("inner_optimizer must be callable.")
     constraints = problem.constraints
-    # Removing both constraint fields avoids counting a penalty twice.
+    # Remove both constraint sources so the inner evaluator applies the penalty once.
     base_problem = replace(problem, constraints=None, linear_constraints=None)
     evaluator = ObjectiveEvaluator(base_problem)
     initial_value = evaluator.scalar(starting_point)
@@ -227,7 +265,7 @@ def augmented_lagrangian(
     completed_iterations = 0
 
     for iteration in range(1, controls.max_iterations + 1):
-        # Freeze this subproblem's parameters: multiplier updates happen after it.
+        # Copy the current parameters before the inner solve. Update multipliers afterward.
         augmented_objective = _AugmentedObjective(
             evaluator, constraints, penalty, inequality_multipliers, equality_multipliers
         )
@@ -257,7 +295,7 @@ def augmented_lagrangian(
         equality = residuals.equality[0]
         next_inequality_multipliers = np.maximum(0.0, inequality_multipliers + penalty * inequality)
         next_equality_multipliers = equality_multipliers + penalty * equality
-        # This measure detects feasibility AND multipliers on inactive constraints.
+        # Measure constraint violations and nonzero multipliers on inactive inequalities.
         progress = max(
             _maximum_absolute(equality),
             _maximum_absolute(np.maximum(inequality, -inequality_multipliers / penalty)),
@@ -356,7 +394,13 @@ def augmented_lagrangian(
 
 @dataclass(frozen=True, slots=True)
 class _AugmentedObjective:
-    """Evaluate one fixed multiplier state; zero penalty gives the ordinary Lagrangian."""
+    """Evaluate a fixed-state augmented objective over design rows.
+
+    Combine the base scalar with equality and nonnegative shifted-inequality
+    multiplier terms.
+    If penalty is zero, use the ordinary Lagrangian without squared penalties.
+    Fixed multiplier state ensures each inner solve sees one unchanged subproblem.
+    """
 
     evaluator: ObjectiveEvaluator
     constraints: NonlinearConstraints
@@ -365,7 +409,12 @@ class _AugmentedObjective:
     equality_multipliers: FloatArray
 
     def scalar(self, point: FloatArray) -> float:
-        """Adapt the fixed-state batch objective to a numerical-gradient callback."""
+        """Evaluate the fixed-state objective at one design vector.
+
+        Convert point to one sample row and return its scalar value.
+        This adapter gives numerical differentiation the same objective as the inner
+        batch callback.
+        """
         return float(self(point.reshape(1, -1))[0])
 
     def __call__(self, points: FloatArray) -> FloatArray:
@@ -383,5 +432,9 @@ class _AugmentedObjective:
 
 
 def _maximum_absolute(values: FloatArray) -> float:
-    """Return an infinity norm, including zero for an empty constraint family."""
+    """Return the largest absolute residual, or zero for an empty family.
+
+    The infinity norm makes feasibility, stationarity, and complementarity checks
+    comparable to scalar tolerances.
+    """
     return float(np.max(np.abs(values), initial=0.0))

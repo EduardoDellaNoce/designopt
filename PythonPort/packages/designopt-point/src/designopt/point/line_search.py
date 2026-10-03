@@ -1,4 +1,8 @@
-"""Inspectable golden-section and Armijo line searches.
+"""Select scalar steps along a supplied design direction and retain search evaluations.
+
+Golden-section search brackets and refines a local minimum. Armijo backtracking requires sufficient
+objective decrease.
+Both methods inspect objective values along one line; they do not certify a global minimum.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -94,7 +98,6 @@ class GoldenSectionOptions:
         float
             Positive relative sectioning tolerance. The legacy
             ``sectioning_relative_tolerance`` overrides ``tolerance`` when set.
-
         """
 
         return (
@@ -148,6 +151,9 @@ def golden_section_search(
 ) -> LineSearchResult:
     """Minimize a scalar objective along a bounded nonnegative line.
 
+    Return a nonnegative line step and its evaluation trace.
+    First bracket a local minimum, then refine the interval and try guarded quadratic interpolation.
+
     The search first expands or contracts an initial trial step until it
     brackets a local minimum, sections that bracket with the golden ratio,
     and finally uses a guarded quadratic interpolation.  The trace retains
@@ -172,7 +178,6 @@ def golden_section_search(
     LineSearchResult
         Accepted scalar step, convergence flag, and every bracketing interval
         and objective evaluation recorded during the search.
-
     """
 
     options = GoldenSectionOptions() if options is None else options
@@ -387,7 +392,11 @@ def _line_search_record(
     left: float,
     right: float,
 ) -> LineSearchIteration:
-    """Build one independently owned line-search trace record."""
+    """Build one independently owned line-search trace record.
+
+    Copy one evaluated design and its search interval into a trace record.
+    Independent storage prevents later changes from altering previous search evidence.
+    """
 
     return LineSearchIteration(
         iteration=iteration,
@@ -404,7 +413,11 @@ def _quadratic_interpolation_step(
     objectives: FloatArray,
     fallback: float,
 ) -> float:
-    """Return a guarded three-point quadratic minimizer."""
+    """Return a guarded three-point quadratic minimizer.
+
+    Fit a quadratic to three objective samples and return a guarded minimizer.
+    Use safeguards when curvature or the fitted step cannot provide an admissible improvement.
+    """
 
     matrix = np.column_stack((np.ones(3), steps, steps**2))
     if not np.all(np.isfinite(objectives)) or np.linalg.cond(matrix) >= 1e12:
@@ -430,6 +443,10 @@ def backtracking_search(
 ) -> LineSearchResult:
     """Perform an Armijo sufficient-decrease line search.
 
+    Start at maximum_step and contract the step after each rejected objective value.
+    Accept values at or below the Armijo sufficient decrease threshold.
+    If no step is accepted, return zero while retaining the last rejected trial separately.
+
     Parameters
     ----------
     objective : Callable[[FloatArray], float]
@@ -443,15 +460,14 @@ def backtracking_search(
     gradient : FloatArray | None
         Objective gradient at the current point.
     options : BacktrackingOptions | None
-        Armijo constant, contraction factor, minimum step, and iteration-budget
-        controls; :class:`BacktrackingOptions` defaults are used when omitted.
+            Armijo decrease fraction, contraction factor, and iteration limit;
+        :class:`BacktrackingOptions` defaults are used when omitted.
 
     Returns
     -------
     LineSearchResult
         Accepted scalar step, convergence flag, and every rejected or accepted
         trial evaluation in order.
-
     """
 
     options = BacktrackingOptions() if options is None else options

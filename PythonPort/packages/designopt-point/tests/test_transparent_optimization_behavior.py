@@ -1,4 +1,10 @@
-"""Regression tests for high-level optimization behavior and option contracts.
+"""Check high-level point workflows, wrapper options, and result visualization.
+
+Controlled problems test constraint composition, integer projection, and mapped design
+reconstruction.
+Native pattern and Pareto searches retain their observed decisions and feasible results.
+Injected callbacks expose option forwarding. Plot checks use recorded values and public Matplotlib
+data.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -79,7 +85,7 @@ from designopt.point import (
 
 
 class OptionValidationTests(unittest.TestCase):
-    """Ensure every previously unchecked option family fails at construction."""
+    """Check invalid iteration and tolerance controls before solver execution."""
 
     def test_iteration_and_tolerance_controls_are_strictly_validated(self) -> None:
         """Invalid types and domains are rejected before an algorithm starts."""
@@ -99,7 +105,7 @@ class OptionValidationTests(unittest.TestCase):
 
 
 class ProblemAndDispatchTests(unittest.TestCase):
-    """Verify linear constraints, integer metadata, and normalized dispatch."""
+    """Check constraint composition, integer designs, and solver selection."""
 
     def test_linear_constraints_are_combined_with_nonlinear_constraints(self) -> None:
         """The common evaluator sees both coefficient and callback residuals."""
@@ -178,7 +184,9 @@ class ProblemAndDispatchTests(unittest.TestCase):
         assert_allclose(result.point, np.array([0.0]))
 
     def test_population_sampler_and_convergence_callbacks_receive_payloads(self) -> None:
-        """DE exposes deterministic sampling and convergence extension points."""
+        """differential evolution (DE) exposes deterministic sampling and convergence extension
+        points.
+        """
 
         sample_payloads = []
         convergence_payloads = []
@@ -234,10 +242,10 @@ class ProblemAndDispatchTests(unittest.TestCase):
 
 
 class LoggingAndWorkflowTests(unittest.TestCase):
-    """Exercise the idiomatic logger and mapped-design compatibility workflows."""
+    """Check logger independence and full-design reconstruction in mapped workflows."""
 
     def test_instance_loggers_preserve_exact_calls_and_flattened_history(self) -> None:
-        """Independent logger instances keep separate call histories."""
+        """Independent logger instances retain separate call histories."""
 
         objective = ObjectiveLogger(lambda points: np.sum(points**2, axis=1))
         objective(np.array([[1.0, 2.0], [3.0, 4.0]]))
@@ -254,7 +262,9 @@ class LoggingAndWorkflowTests(unittest.TestCase):
         assert_allclose(constraints.history.equality, np.array([[0.5]]))
 
     def test_nonlinear_violation_adds_linear_inequality_and_weighted_squared_equality_terms(self) -> None:
-        """Positive inequalities are linear and equalities are weighted quadratic."""
+        """Positive inequality residuals contribute linear violations. Equality residuals contribute
+        weighted squares.
+        """
 
         constraints = NonlinearConstraints(
             combined=lambda points: (points[:, [0]] - 1.0, points[:, [1]] - 2.0)
@@ -322,7 +332,7 @@ class LoggingAndWorkflowTests(unittest.TestCase):
 
 
 class PatternAndParetoSearchTests(unittest.TestCase):
-    """Cover the native pattern search and Pareto search."""
+    """Check native pattern search and nondominated archive behavior."""
 
     def test_pattern_search_converges_and_retains_complete_poll_traces(self) -> None:
         """Mesh contraction reaches a bounded scalar optimum with inspectable polls."""
@@ -354,7 +364,10 @@ class PatternAndParetoSearchTests(unittest.TestCase):
             self.assertTrue(np.all(problem.bounds.contains(record.poll_points)))
 
     def test_pattern_search_uses_feasibility_first_ordering(self) -> None:
-        """An infeasible objective minimizer yields to a feasible bounded point."""
+        """An infeasible objective minimizer yields to a feasible bounded point.
+
+        Feasible candidates outrank infeasible candidates before objective values are compared.
+        """
 
         problem = OptimizationProblem.from_bounds(
             lambda points: points[:, 0] ** 2,
@@ -411,10 +424,10 @@ class PatternAndParetoSearchTests(unittest.TestCase):
 
 
 class VisualizationAndWrapperSurfaceTests(unittest.TestCase):
-    """Exercise all ten public visualization functions and wrapper aliases."""
+    """Check plot functions and wrapper surfaces through observed results."""
 
     def setUp(self) -> None:
-        """Close every figure created by a visualization regression test."""
+        """Register cleanup for new test figures. Preserve existing figures."""
 
         existing_figures = set(plt.get_fignums())
         self.addCleanup(
@@ -455,7 +468,8 @@ class VisualizationAndWrapperSurfaceTests(unittest.TestCase):
                 if isinstance(artist, QuadContourSet)
             )
         )
-        # Linear contour interpolation on a 0.04 grid has quadratic error at most 0.0008.
+        # For grid spacing 0.04, linear contour interpolation has quadratic error no greater than
+        # 0.0008.
         assert_allclose(
             (vertices[:, 0] - 0.25) ** 2 + (vertices[:, 1] + 0.1) ** 2, 0.25, atol=1e-3, rtol=0.0
         )
@@ -576,7 +590,10 @@ class VisualizationAndWrapperSurfaceTests(unittest.TestCase):
         )
 
     def test_animation_controller_scrubs_and_exports_individual_frames(self) -> None:
-        """The common animation helper synchronizes frames and writes PNG snapshots."""
+        """The common animation helper synchronizes frames and writes Portable Network Graphics
+        (PNG)
+        snapshots.
+        """
 
         figure, axis = plt.subplots()
         (line,) = axis.plot([], [])
@@ -663,7 +680,7 @@ class VisualizationAndWrapperSurfaceTests(unittest.TestCase):
 
 
 class CompletionRegressionTests(unittest.TestCase):
-    """Cover restored public workflows and option routes."""
+    """Check callback forwarding, feasible starts, and public workflow completion."""
 
     def test_sampling_injection_receives_remaining_count_and_vectorizes_default_batch(
         self,
@@ -713,7 +730,7 @@ class CompletionRegressionTests(unittest.TestCase):
         assert_allclose(result.point, np.array([0.0]))
 
     def test_custom_solver_supports_function_call_style_and_option_forwarding(self) -> None:
-        """Native dispatch can adapt typed problems to constrained function signatures."""
+        """Dispatch converts problem records into the selected constrained solver signature."""
 
         observed: list[object] = []
 
@@ -766,7 +783,9 @@ class CompletionRegressionTests(unittest.TestCase):
         assert_allclose(result.evaluated_constraints.inequality, [[-0.8], [0.2]], atol=1e-12)
 
     def test_wrappers_restore_feasible_start_logging_and_two_phase_result(self) -> None:
-        """SLSQP receives a feasible start and the combined workflow retains both phases."""
+        """sequential least squares programming (SLSQP) receives a feasible start and the combined
+        workflow retains both phases.
+        """
 
         problem = OptimizationProblem.from_bounds(
             lambda points: (points[:, 0] - 0.25) ** 2,
@@ -814,7 +833,9 @@ class CompletionRegressionTests(unittest.TestCase):
         )
 
     def test_pattern_search_wrapper_accepts_linear_constraint_kwargs(self) -> None:
-        """The pattern-search wrapper accepts the constraint keywords of its sibling wrappers."""
+        """The pattern-search wrapper accepts the same linear-constraint keywords as the SciPy
+        local and genetic-algorithm wrappers.
+        """
 
         problem = OptimizationProblem.from_bounds(
             lambda points: (points[:, 0] - 0.9) ** 2,
@@ -897,7 +918,9 @@ class CompletionRegressionTests(unittest.TestCase):
         self.assertFalse(convergence_criterion_optimum_candidate_variance(*varying))
 
     def test_mma_subproblem_reaches_the_analytic_minimum(self) -> None:
-        """A scalar convex MMA subproblem reaches its controlled stationary point."""
+        """A scalar convex method of moving asymptotes (MMA) subproblem reaches its controlled
+        stationary point.
+        """
 
         subproblem = mma_subproblem(
             np.array([0.5]),
@@ -913,7 +936,9 @@ class CompletionRegressionTests(unittest.TestCase):
         self.assertAlmostEqual(subproblem.point[0], 0.0, places=5)
 
     def test_callback_lp_qp_facades_and_history_controls(self) -> None:
-        """Function-based LP/QP routes recover coefficients and expose tableau policies."""
+        """Callback-based linear and quadratic programs recover coefficients and apply requested
+        history retention.
+        """
 
         linear = optimization_linear_programming(
             lambda points: points[:, 0],

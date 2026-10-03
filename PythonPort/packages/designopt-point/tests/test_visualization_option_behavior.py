@@ -1,4 +1,9 @@
-"""Behavioral and option tests for optimization visualization.
+"""Check optimization plot options and rendered data against controlled histories.
+
+Literal gradient, population, and constrained records provide known coordinates and vectors.
+Contour geometry uses analytic residual levels. Spatial vectors use public axes projections.
+Animation checks select frames and export images. Styles and resource controls remain local to each
+figure.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -224,15 +229,15 @@ def _constrained_result() -> GradientOptimizationResult:
 
 
 class VisualizationOptionBehaviorTests(unittest.TestCase):
-    """Exercise every behavioral visualization option family."""
+    """Check plot configuration through rendered data and exported images."""
 
     def setUp(self) -> None:
-        """Close figures created by each test."""
+        """Register cleanup for new test figures. Preserve existing figures."""
 
         self.original_figures = set(plt.get_fignums())
 
     def tearDown(self) -> None:
-        """Close only figures created by this test."""
+        """Close figures created by this test. Preserve figures present at setup."""
 
         for number in set(plt.get_fignums()) - self.original_figures:
             plt.close(number)
@@ -444,7 +449,8 @@ class VisualizationOptionBehaviorTests(unittest.TestCase):
                     axis.get_proj(),
                 )[:2]
             )
-            # A 3-D scatter's public offsets are its rendered projection, possibly depth sorted.
+            # Public offsets for a three-dimensional scatter are projected display coordinates.
+            # Depth sorting can change their order.
             assert_xy_data([axis], "history", projected)
 
     def test_objective_progress_exposes_axis_arrow_renderer_and_animation_policies(self) -> None:
@@ -665,7 +671,10 @@ class VisualizationOptionBehaviorTests(unittest.TestCase):
         self.assertIn("<script", animated.animation.to_jshtml())
 
     def test_line_search_converts_unavailable_objectives_and_exposes_trace_options(self) -> None:
-        """Unavailable objective samples become NaN instead of object-typed plot data."""
+        """Unavailable objective samples become NaN instead of object-typed plot data.
+
+        Numeric ``NaN`` preserves the missing-value signal in Matplotlib input arrays.
+        """
 
         result = _gradient_result(unavailable_objective=True)
         basic = plot_line_search(result, 0)

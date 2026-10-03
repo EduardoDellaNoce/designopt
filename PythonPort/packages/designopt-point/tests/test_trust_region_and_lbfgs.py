@@ -1,4 +1,10 @@
-"""Analytic solutions, bounded steps, safeguards, and transparent local histories.
+"""Check trust-region and limited-memory Broyden-Fletcher-Goldfarb-Shanno (L-BFGS) optimization.
+
+Analytic quadratic steps compare predicted and actual objective reduction.
+Negative curvature, poor models, and active bounds exercise step rejection and descent safeguards.
+Secant pairs expose inverse-curvature learning without requiring a particular intermediate
+trajectory.
+Callbacks and independent counters check sparse retention and actual evaluation work.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -30,7 +36,10 @@ def _anisotropic_bowl() -> OptimizationProblem:
 
 
 def test_trust_region_exact_quadratic_step_and_model_agreement() -> None:
-    """An unconstrained Newton step solves a quadratic and predicts its decrease."""
+    """An unconstrained Newton step solves a quadratic and predicts its decrease.
+
+    An exact quadratic model predicts the same reduction as the actual objective.
+    """
     result = trust_region(
         _anisotropic_bowl(),
         options=TrustRegionOptions(initial_radius=5.0, max_iterations=1, cg_tolerance=1e-8),
@@ -49,7 +58,10 @@ def test_trust_region_exact_quadratic_step_and_model_agreement() -> None:
 
 
 def test_trust_region_negative_curvature_uses_radius_boundary() -> None:
-    """A concave model follows descent to the trust boundary instead of solving uphill."""
+    """A concave model follows descent to the trust boundary instead of solving uphill.
+
+    Along negative curvature, the bounded quadratic subproblem prefers a boundary step.
+    """
     problem = OptimizationProblem.from_bounds(
         objective=lambda points: -(points[:, 0] ** 2) / 2,
         initial_design=[1.0],
@@ -70,7 +82,11 @@ def test_trust_region_negative_curvature_uses_radius_boundary() -> None:
 
 
 def test_trust_region_rejects_bad_model_without_false_convergence() -> None:
-    """A quartic rejects a locally plausible large step and keeps the old point."""
+    """A quartic rejects a locally plausible large step and keeps the old point.
+
+    A poor ratio of actual to predicted reduction rejects the trial and reduces the trust
+    radius.
+    """
     problem = OptimizationProblem.from_bounds(
         objective=lambda points: points[:, 0] ** 4 / 4 - points[:, 0] ** 2 / 2,
         initial_design=[0.1],
@@ -94,8 +110,9 @@ def test_trust_region_rejects_bad_model_without_false_convergence() -> None:
 
 def test_trust_region_cauchy_safeguard_recovers_from_bound_truncation() -> None:
     """A Newton displacement blocked at a bound is replaced by feasible descent."""
-    # The positive definite Hessian [[2,3],[3,5]] gives the Newton direction
-    # (1,-1) for g=(1,2). Its x component is blocked at x=0, but -g is feasible.
+    # Hessian [[2,3],[3,5]] is positive definite.
+    # For g=(1,2), the Newton direction is (1,-1). At x=0, its x component is blocked; -g remains
+    # feasible.
     matrix = np.array([[2.0, 3.0], [3.0, 5.0]])
     linear = np.array([1.0, 2.0])
     problem = OptimizationProblem.from_bounds(
@@ -176,7 +193,11 @@ def test_lbfgs_two_loop_step_matches_hand_computed_one_dimensional_secant() -> N
 
 
 def test_lbfgs_negative_curvature_pair_is_skipped() -> None:
-    """A decreasing concave step is usable even though its curvature pair is rejected."""
+    """A decreasing concave step is usable even though its curvature pair is rejected.
+
+    The curvature guard prevents a secant pair from creating an invalid inverse-curvature
+    approximation.
+    """
     problem = OptimizationProblem.from_bounds(
         objective=lambda points: -(points[:, 0] ** 2) / 2,
         initial_design=[1.0],
@@ -215,7 +236,7 @@ def test_lbfgs_memory_is_bounded_and_arrays_are_immutable() -> None:
 
 
 def test_lbfgs_failed_armijo_search_does_not_report_convergence() -> None:
-    """A one-trial search fails honestly when the first steepest step is too large."""
+    """A single oversized steepest-descent trial fails and preserves the starting point."""
     problem = OptimizationProblem.from_bounds(
         objective=lambda points: 50 * points[:, 0] ** 2,
         initial_design=[1.0],
@@ -279,7 +300,7 @@ def test_zero_budget_returns_evaluated_start_without_derivative_work(
     solver: Callable[..., GradientOptimizationResult],
     options_type: type[TrustRegionOptions] | type[LimitedMemoryBFGSOptions],
 ) -> None:
-    """A zero iteration budget still returns a meaningful initial objective."""
+    """A zero iteration budget returns the evaluated initial objective without derivative work."""
     result = solver(_anisotropic_bowl(), options=options_type(max_iterations=0))
     assert result.status is OptimizationStatus.MAX_ITERATIONS
     assert result.objective_value == pytest.approx(4.0)
@@ -291,7 +312,10 @@ def test_zero_budget_returns_evaluated_start_without_derivative_work(
 def test_stationary_but_infeasible_point_is_not_success(
     solver: Callable[..., GradientOptimizationResult],
 ) -> None:
-    """Stationarity of an unpenalized objective does not imply constraint feasibility."""
+    """Stationarity of an unpenalized objective does not imply constraint feasibility.
+
+    Success requires constraint feasibility as well as objective stationarity.
+    """
     problem = OptimizationProblem.from_bounds(
         objective=lambda points: points[:, 0] ** 2,
         initial_design=[0.0],
@@ -308,7 +332,10 @@ def test_stationary_but_infeasible_point_is_not_success(
 def test_final_feasibility_honors_problem_constraint_tolerance(
     solver: Callable[..., GradientOptimizationResult],
 ) -> None:
-    """A violation below the default tolerance still fails a stricter problem contract."""
+    """A violation below the default tolerance still fails a stricter problem contract.
+
+    Final feasibility uses the problem tolerance rather than a looser default.
+    """
     problem = OptimizationProblem.from_bounds(
         objective=lambda points: points[:, 0] ** 2,
         initial_design=[0.0],
@@ -430,7 +457,9 @@ def test_local_accounting_includes_all_callbacks_and_final_gradient(
 def test_near_active_bound_does_not_block_other_coordinates(
     solver: Callable[..., GradientOptimizationResult],
 ) -> None:
-    """One-ULP bound distances cannot shorten every remaining descent component."""
+    """One-unit in the last place (ULP) bound distances cannot shorten every remaining descent
+    component.
+    """
     problem = OptimizationProblem.from_bounds(
         objective=lambda points: 10.0 - points[:, 0] + 0.5 * points[:, 1] ** 2,
         initial_design=[np.nextafter(1.0, 0.0), 1.0],
@@ -467,8 +496,8 @@ def test_lbfgs_restarts_when_bound_projection_leaves_an_ineffective_direction() 
         gradient_function=lambda scalar, point, step: matrix @ point + linear,
     )
     assert result.success
-    # With y=1 and z=-1, differentiating the scalar quadratic in x gives this
-    # independently evaluated optimum. Its other gradient signs satisfy KKT.
+    # Fix y=1 and z=-1. Differentiate the scalar quadratic in x to calculate this optimum.
+    # The other gradient signs satisfy the Karush-Kuhn-Tucker (KKT) bound conditions.
     assert_allclose(result.point, [0.075817975082476, 1.0, -1.0], atol=1e-6)
     assert np.all(np.diff(result.objective_history) <= 1e-12)
     restarted = [record for record in result.history if record.discarded_line_search is not None]

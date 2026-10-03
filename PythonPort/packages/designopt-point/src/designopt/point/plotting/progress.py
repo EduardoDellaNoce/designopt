@@ -1,4 +1,8 @@
-"""Objective-value and constraint progress animations.
+"""Draw objective and constraint histories beside recorded design trajectories.
+
+Animations reveal retained points and population states in sequence.
+Optional contours evaluate objective or constraint callbacks on coordinate slices.
+The plots show recorded optimization progress without executing a solver.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -90,7 +94,7 @@ def plot_objective_value_progress_2d(
     include_arrow : bool
         Whether to draw a direction arrow on the trajectory.
     arrow_scale : float
-        Multiplicative scale applied to plotted gradient arrows.
+        Arrowhead width as a fraction of the larger coordinate display span.
     line_type : HistoryRenderer
         Requested Matplotlib line or trajectory representation.
     use_design_space_as_axis_limits : bool
@@ -117,6 +121,11 @@ def plot_objective_value_progress_2d(
         Static contour/path/objective-history figure, or a controller that
         reveals the accepted trajectory one iteration per frame.
 
+    Notes
+    -----
+    Require exactly two design variables, then use the shared pairwise progress renderer.
+    Recorded objective values color trajectory points. Optional contours evaluate the objective or
+    stored merit callback.
     """
 
     if result.problem.bounds.dimension != 2:
@@ -191,7 +200,7 @@ def plot_objective_value_progress_nd(
     include_arrow : bool
         Whether to draw a direction arrow on the trajectory.
     arrow_scale : float
-        Multiplicative scale applied to plotted gradient arrows.
+        Arrowhead width as a fraction of the larger coordinate display span.
     line_type : HistoryRenderer
         Requested Matplotlib line or trajectory representation.
     use_design_space_as_axis_limits : bool
@@ -223,6 +232,14 @@ def plot_objective_value_progress_nd(
         Static pairwise projections plus objective history, or a controller
         revealing path, population, arrows, and history through time.
 
+    Notes
+    -----
+    Use unordered coordinate pairs unless explicit pairs select other projections.
+    Hold coordinates outside each contour pair at their initial values.
+    The objective panel uses retained iteration numbers.
+    A panel budget limits coordinate views while keeping the objective history.
+    Animation reveals the trajectory and, for population results, the corresponding retained
+    populations.
     """
 
     dimension = result.problem.bounds.dimension
@@ -368,7 +385,7 @@ def plot_objective_value_progress_nd(
     population_frames = _population_iterations(population_result) if population_result else ()
 
     def update(frame: int) -> tuple[Artist, ...]:
-        """Update the artists for the requested animation frame.
+        """Draw the recorded data for one animation frame.
 
         Parameters
         ----------
@@ -380,6 +397,9 @@ def plot_objective_value_progress_nd(
         tuple[Artist, ...]
             Path, population, objective-history, and arrow artists modified for this frame.
 
+        Notes
+        -----
+        Use the zero-based frame index to select retained evidence and update existing artists.
         """
         stop = frame + 1
         updated: list[Artist] = []
@@ -473,7 +493,7 @@ def plot_constraint_optimization_progress(
         Constrained result whose history contains ``ConstrainedIteration``
         residual matrices alongside accepted design/objective history.
     optimization_method : str | None
-        Solver method name forwarded to the backend.
+        Method label displayed in the figure. No solver is executed.
     design_variable_names : tuple[str, str] | None
         Labels for the plotted design coordinates.
     show_contour : bool
@@ -489,7 +509,7 @@ def plot_constraint_optimization_progress(
     use_design_space_as_axis_limits : bool
         Use problem bounds instead of observed data to set axis limits.
     arrow_scale : float
-        Multiplicative scale applied to plotted gradient arrows.
+        Scale for the reference displacement arrow, relative to each coordinate display span.
     include_legend : bool
         Whether to add a legend for labeled artists.
     style_options : ProgressStyleOptions | None
@@ -509,6 +529,13 @@ def plot_constraint_optimization_progress(
         Static spatial and objective/violation history axes, or a controller
         revealing the accepted constrained path by iteration.
 
+    Notes
+    -----
+    Use retained constraint records to calculate aggregate violation.
+    Two-variable results show spatial progress beside objective and violation histories.
+    Other dimensions support static history panels only. Animation requires exactly two variables.
+    Optional boundaries are zero contours of each constraint residual.
+    The method name labels the figure; it does not start a solver.
     """
 
     constraints = [
@@ -650,7 +677,7 @@ def plot_constraint_optimization_progress(
         return _finalize_plot(PlotResult(figure, axes), plot_options, "constraint_progress.png")
 
     def update(frame: int) -> tuple[Artist, ...]:
-        """Update the artists for the requested animation frame.
+        """Draw the recorded data for one animation frame.
 
         Parameters
         ----------
@@ -662,6 +689,9 @@ def plot_constraint_optimization_progress(
         tuple[Artist, ...]
             Initial, intermediate, final, path, objective, and violation artists.
 
+        Notes
+        -----
+        Use the zero-based frame index to select retained evidence and update existing artists.
         """
         stop = frame + 1
         path_line.set_data(path[:stop, 0], path[:stop, 1])
@@ -693,7 +723,12 @@ def _constraint_history_plot(
     optimization_method: str | None,
     plot_options: PlotOptions | None,
 ) -> PlotResult:
-    """Plot one constraint history and its feasibility reference line."""
+    """Plot recorded objective values and aggregate constraint violations.
+
+    Draw objective values associated with retained constraint records beside their aggregate
+    violations.
+    Use record order as the horizontal iteration coordinate.
+    """
     figure, axes_array = plt.subplots(1, 2, figsize=(10.0, 4.0))
     axes = tuple(np.asarray(axes_array, dtype=object).reshape(-1))
     axes[0].plot(result.objective_history[1 : len(constraints) + 1], marker="o")

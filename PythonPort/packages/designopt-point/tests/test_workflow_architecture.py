@@ -1,4 +1,8 @@
-"""Behavior of the public solver entry point and its owning workflow module.
+"""Check bounded minimization through public and direct workflow entry points.
+
+Both entry points solve the same scalar quadratic.
+Its known minimum verifies that dispatch and the owning workflow preserve observable solver
+behavior.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

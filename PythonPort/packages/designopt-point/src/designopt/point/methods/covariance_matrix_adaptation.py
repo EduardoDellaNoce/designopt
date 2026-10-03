@@ -1,20 +1,34 @@
-"""Positive-weight CMA-ES with cumulative step-size adaptation and box mirroring.
+"""Search a finite box with positive-weight covariance matrix adaptation evolution
+strategy (CMA-ES).
 
-Sample a Gaussian population m + sigma*C**(1/2)*z, rank the objective values,
-and recombine the best half with logarithmic positive weights. Cumulated
-whitened mean steps control sigma (CSA); a second evolution path supplies the
-rank-one covariance update, combined with a rank-mu update from selected steps.
-The learning rates are the usual dimension/effective-parent-size defaults.
-This implements the positive-weight variant, without active negative weights,
-restarts, or elitist parent selection. The result retains the best observation.
+Accept one continuous initial design, finite bounds, and no general
+constraints.
+Return the best evaluated design, actual row counts, and retained
+population/distribution records.
+Normalize free coordinates to [0, 1] and remove fixed coordinates from the
+sampling distribution.
+Mirror each proposed coordinate repeatedly at the box faces.
+Start a generation only when the entire population fits the remaining
+evaluation budget.
+Require both small normalized sampling scale and small objective spread for
+convergence.
+These checks do not certify stationarity or a global optimum.
 
-Work in normalized free coordinates [0, 1], removing fixed coordinates. Mirror
-offspring repeatedly at box faces and use their repaired displacements for all
-updates. This is a bounded educational variant: repair changes the Gaussian
-sampling distribution and classical CMA-ES invariance near faces. Covariance
-eigenvalues are floored relative to the largest to keep whitening well-defined.
-Convergence requires small normalized sampling scale and objective spread;
-it does not certify stationarity. Nonlinear constraints are unsupported.
+Sample m + sigma*C**(1/2)*z from a Gaussian distribution and rank its observed
+objectives.
+Recombine the best half with positive logarithmic weights.
+Cumulative step-size adaptation (CSA) uses whitened mean steps to update sigma.
+A second evolution path supplies the rank-one covariance update.
+A rank-mu update adds covariance information from selected repaired steps.
+Learning rates use the free dimension and effective parent count.
+Floor covariance eigenvalues relative to the largest so whitening remains
+defined.
+Mirroring changes the Gaussian distribution and classical CMA-ES invariance
+near bounds.
+This variant has no active negative weights, automatic restarts, or elitist
+parent selection.
+The reported best observation remains available even when later populations are
+worse.
 
 Examples
 --------
@@ -63,18 +77,25 @@ from designopt.point.results import (
 
 @dataclass(frozen=True, slots=True, eq=False)
 class CovarianceMatrixAdaptationOptions(ImmutableArrayRecord):
-    """CMA-ES population, termination, randomness, and trace controls.
+    """Configure covariance matrix adaptation evolution strategy (CMA-ES) search and
+    retention.
 
-    ``population_size=None`` uses 4 + floor(3*log(d)) for d free coordinates;
-    an explicit population size must be at least four. ``initial_step_size``
-    is sigma in normalized bound-width coordinates. ``point_tolerance``
-    bounds sigma times the largest covariance standard deviation, while
-    ``objective_tolerance`` bounds offspring objective spread; convergence
-    requires both. ``max_evaluations`` includes the initial design; a generation
-    is only started when its entire population fits in the remaining budget.
-    ``history_stride`` keeps first, latest, and stride-aligned generations.
-    ``stop_callback`` observes every completed generation. ``generator`` accepts
-    a NumPy Generator, and ``evaluation`` configures objective scalarization.
+    Default to 300 generations, 100000 objective rows, and initial_step_size=0.2 in
+    normalized coordinates.
+    population_size=None uses 4 + floor(3*log(d)) for d free variables; explicit
+    sizes require at least four.
+    point_tolerance=1e-7 bounds sigma times the largest covariance standard
+    deviation.
+    objective_tolerance=1e-10 bounds offspring objective spread; require both
+    checks for convergence.
+    max_evaluations includes the initial design, and each generation must fit
+    completely in the remaining budget.
+    history_stride retains the first, latest, and stride-aligned generations.
+    stop_callback still receives every completed generation.
+    generator requires a NumPy Generator; evaluation configures objective
+    scalarization.
+    These sampling-spread checks measure a contracted search distribution rather
+    than stationarity.
     """
 
     max_iterations: int = 300
@@ -112,16 +133,18 @@ class CovarianceMatrixAdaptationOptions(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class CovarianceMatrixAdaptationIteration(PopulationIteration):
-    """Offspring and before/after sampling distributions for one generation.
+    """Record one repaired population and the sampling distribution before and after
+    its update.
 
-    ``population`` contains evaluated, repaired physical designs, and the base
-    ``point`` is the best design observed over the whole run. ``mean`` and
-    ``starting_mean`` are physical designs; covariance matrices, evolution paths,
-    and step sizes use normalized free coordinates selected by ``free_indices``.
-    ``starting_covariance``/``starting_step_size`` generated this population;
-    ``covariance``/``step_size`` describe the next distribution. ``selected_indices``
-    and positive ``recombination_weights`` explain mean and covariance updates.
-    The mean is a distribution parameter and need not have been evaluated.
+    population contains evaluated physical designs, and point is the best
+    observation over the complete run.
+    starting_mean and mean use physical coordinates.
+    Covariance matrices, evolution paths, and step sizes use normalized coordinates
+    selected by free_indices.
+    starting_covariance and starting_step_size generated this population;
+    covariance and step_size define the next distribution.
+    selected_indices and positive recombination_weights describe the update inputs.
+    The distribution mean need not be an evaluated design.
     """
 
     free_indices: IntArray
@@ -143,7 +166,17 @@ def covariance_matrix_adaptation(
     *,
     options: CovarianceMatrixAdaptationOptions | None = None,
 ) -> PopulationOptimizationResult:
-    """Minimize an objective with positive-weight, mirrored-box CMA-ES.
+    """Minimize a finite-box objective with covariance matrix adaptation evolution
+    strategy (CMA-ES).
+
+    Use positive parent weights and repeatedly mirrored Gaussian offspring.
+    Exclude fixed coordinates and require no general constraints.
+    Return the best evaluated design and immutable distribution/population records.
+    The initial population contains only the evaluated initial mean.
+    The final population is the last offspring batch or that initial row when no
+    generation ran.
+    Covariance and step-size adaptation model promising search directions from
+    selected population displacements.
 
     Parameters
     ----------

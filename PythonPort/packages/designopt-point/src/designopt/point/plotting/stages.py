@@ -1,9 +1,9 @@
-"""Algorithm-specific population stage artists and their shared layout.
+"""Draw the recorded stages of population optimization algorithms.
 
-Differential evolution, genetic algorithm, and particle swarm each render
-their own per-iteration stage panels (donor and trial vectors, parents and
-offspring, velocities and best positions) on top of the common population
-progress figure.
+Differential evolution panels show donors, trials, and survivors.
+Genetic algorithm panels show parents, offspring, mutation, and survivor selection.
+Particle swarm panels show positions, personal and global best positions, and velocities.
+The shared layout projects retained algorithm evidence onto pairs of design coordinates.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -82,7 +82,11 @@ _STAGE_LIGHT_GRAY: tuple[float, float, float] = (0.8, 0.8, 0.8)
 def _resolve_population_stage(
     stage: PopulationStage, frames: Sequence[PopulationIteration]
 ) -> PopulationStage:
-    """Validate a stage request and resolve ``'auto'`` from the recorded trace."""
+    """Validate a stage request and resolve ``'auto'`` from the recorded trace.
+
+    Use the first retained record to choose an automatic stage renderer.
+    An explicit algorithm stage requires the corresponding record type.
+    """
     supported = {
         "auto",
         "none",
@@ -114,7 +118,12 @@ def _resolve_population_stage(
 def _stage_layout(
     pair_count: int, number_of_rows: int | None, number_of_columns: int | None
 ) -> tuple[int, int]:
-    """Resolve the subplot grid for one panel per variable pair."""
+    """Resolve the subplot grid for one panel per variable pair.
+
+    Derive a nearly square grid when both dimensions are omitted.
+    If one dimension is supplied, calculate the other to hold every pair.
+    Reject a grid that has too few cells.
+    """
     for name, value in (
         ("number_of_rows", number_of_rows),
         ("number_of_columns", number_of_columns),
@@ -146,7 +155,11 @@ def _stage_marker_options(
     defaults: Mapping[str, object],
     override: Mapping[str, object] | None,
 ) -> dict[str, Any]:
-    """Merge shared, stage-default, and user marker options, in that order."""
+    """Merge shared, stage-default, and user marker options in precedence order.
+
+    Apply base size, shared marker options, stage defaults, then caller overrides.
+    Later mappings replace matching keys from earlier mappings.
+    """
     merged: dict[str, Any] = {"s": 100.0}
     merged.update(dict(styles.stage_scatter or {}))
     merged.update(dict(defaults))
@@ -159,7 +172,10 @@ def _stage_derived_options(
     defaults: Mapping[str, object],
     override: Mapping[str, object] | None,
 ) -> dict[str, Any]:
-    """Derive one stage marker style from an already resolved style."""
+    """Derive one stage marker style from an already resolved style.
+
+    Copy the resolved style, then apply derived defaults and caller overrides.
+    """
     merged = dict(base)
     merged.update(dict(defaults))
     merged.update(dict(override or {}))
@@ -167,14 +183,22 @@ def _stage_derived_options(
 
 
 def _stage_scatter(axis: Axes, label: str, options: Mapping[str, Any]) -> PathCollection:
-    """Create one empty labeled stage scatter updated frame by frame."""
+    """Create one empty labeled stage scatter updated frame by frame.
+
+    Create an empty Matplotlib scatter with the supplied label and style.
+    Frame callbacks fill its coordinate offsets later.
+    """
     return axis.scatter([], [], label=label, **cast(dict[str, Any], dict(options)))
 
 
 def _stage_line_collection(
     axis: Axes, styles: ProgressStyleOptions, defaults: Mapping[str, object]
 ) -> LineCollection:
-    """Create one unlabeled connector-line collection for a stage panel."""
+    """Create one unlabeled connector-line collection for a stage panel.
+
+    Add an empty collection to the axes.
+    Shared connector styles override the stage defaults.
+    """
     collection = LineCollection([], **_artist_options(defaults, styles.stage_line))
     axis.add_collection(collection)
     return collection
@@ -183,7 +207,11 @@ def _stage_line_collection(
 def _set_stage_offsets(
     artist: PathCollection, points: np.ndarray, first: int, second: int
 ) -> PathCollection:
-    """Update one stage scatter with the selected projection of design rows."""
+    """Update one stage scatter with the selected projection of design rows.
+
+    Select the two requested coordinate columns from sample rows.
+    Empty input clears the scatter by assigning an empty two-column offset matrix.
+    """
     selected = np.asarray(points, dtype=np.float64)
     if selected.size == 0:
         artist.set_offsets(np.empty((0, 2), dtype=np.float64))
@@ -195,7 +223,10 @@ def _set_stage_offsets(
 def _stage_legend(
     axis: Axes, handles: Sequence[Artist], labels: Sequence[str], include_legend: bool
 ) -> None:
-    """Attach the legend entries of one stage panel."""
+    """Attach the legend entries of one stage panel.
+
+    If the legend is enabled, use the supplied handles and labels in their supplied order.
+    """
     if include_legend:
         axis.legend(list(handles), list(labels))
 
@@ -215,7 +246,12 @@ def _create_stage_axes(
     styles: ProgressStyleOptions,
     resource_policy: ResourceBudgetPolicy,
 ) -> tuple[Figure, tuple[Axes, ...]]:
-    """Create, label, and optionally contour every panel of a stage figure."""
+    """Create, label, and optionally contour every panel of a stage figure.
+
+    Allocate the requested grid and hide cells that have no coordinate pair.
+    Reuse contour evaluations for repeated pairs in a two-variable problem.
+    Apply coordinate labels and bounds or observed population limits to each active axes.
+    """
     resource_policy.require_at_most(
         number_rows * number_columns, "maximum_figures", "population stage panels"
     )
@@ -282,7 +318,12 @@ def _differential_evolution_stage_update(
     styles: ProgressStyleOptions,
     include_legend: bool,
 ) -> Callable[[int], tuple[Artist, ...]]:
-    """Create the mutation, donor, recombination, and selection panel artists."""
+    """Create the mutation, donor, recombination, and selection panel artists.
+
+    Build scatter and connector artists, then return a callback for recorded generations.
+    The callback uses donor indices, recombination masks, and survivor decisions to fill the stage
+    panels.
+    """
     current_options = _stage_marker_options(
         styles, {"marker": ".", "color": "tab:blue"}, styles.current_population
     )
@@ -413,6 +454,9 @@ def _differential_evolution_stage_update(
         tuple[Artist, ...]
             Stage artists of every panel after the update.
 
+        Notes
+        -----
+        Use the zero-based frame index to select retained evidence and update existing artists.
         """
         record = frames[frame]
         current = _population_start(result, frames, frame)
@@ -479,7 +523,12 @@ def _genetic_algorithm_stage_update(
     styles: ProgressStyleOptions,
     include_legend: bool,
 ) -> Callable[[int], tuple[Artist, ...]]:
-    """Create the selection, crossover, mutation, and survivor panel artists."""
+    """Create the selection, crossover, mutation, and survivor panel artists.
+
+    Build scatter and connector artists, then return a callback for recorded generations.
+    The callback uses saved parent, offspring, mutation, and survivor evidence to fill the stage
+    panels.
+    """
     current_options = _stage_marker_options(
         styles, {"marker": ".", "color": "tab:blue"}, styles.current_population
     )
@@ -607,6 +656,9 @@ def _genetic_algorithm_stage_update(
         tuple[Artist, ...]
             Stage artists of every panel after the update.
 
+        Notes
+        -----
+        Use the zero-based frame index to select retained evidence and update existing artists.
         """
         record = frames[frame]
         current = _population_start(result, frames, frame)
@@ -685,7 +737,11 @@ def _particle_swarm_stage_update(
     styles: ProgressStyleOptions,
     include_legend: bool,
 ) -> Callable[[int], tuple[Artist, ...]]:
-    """Create swarm position, personal-best, global-best, and velocity artists."""
+    """Create swarm position, personal-best, global-best, and velocity artists.
+
+    Build position and best-position artists, then return a callback for recorded generations.
+    The callback replaces velocity arrows so each frame shows its retained velocity field.
+    """
     current_options = _stage_marker_options(
         styles, {"marker": ".", "color": "tab:blue"}, styles.current_population
     )
@@ -755,6 +811,9 @@ def _particle_swarm_stage_update(
         tuple[Artist, ...]
             Stage artists of every panel after the update.
 
+        Notes
+        -----
+        Use the zero-based frame index to select retained evidence and update existing artists.
         """
         record = frames[frame]
         current = _population_start(result, frames, frame)
@@ -803,7 +862,12 @@ def _plot_population_stage_progress(
     style_options: ProgressStyleOptions | None,
     plot_options: PlotOptions | None,
 ) -> PlotResult | AnimationController:
-    """Render the algorithm-stage panels of one population optimizer."""
+    """Render the algorithm-stage panels of one population optimizer.
+
+    Use unordered coordinate pairs and the selected algorithm's stage layout.
+    Create its frame-update callback, then draw the last generation or return a shared animation
+    controller.
+    """
     dimension = result.problem.bounds.dimension
     names = _variable_names(dimension, variable_names)
     styles = style_options or ProgressStyleOptions()

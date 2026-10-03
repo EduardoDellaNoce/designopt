@@ -1,4 +1,8 @@
-"""Behavioral tests for line search and the Pareto wrapper.
+"""Check golden-section line searches and Pareto wrapper feasibility policies.
+
+Controlled quadratics provide known line minima and curvature at different objective scales.
+Wrapper tests distinguish feasible-start recovery from preservation of the supplied population.
+Linear constraints and option payloads must reach the same problem used by the native search.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -24,7 +28,7 @@ from designopt.point import (
 
 
 class GoldenSectionBehaviorTests(unittest.TestCase):
-    """Test the documented behavior of the golden-section line search."""
+    """Check golden-section behavior against bounded quadratic line minima."""
 
     @staticmethod
     def _options(**changes: object) -> GoldenSectionOptions:
@@ -77,7 +81,7 @@ class GoldenSectionBehaviorTests(unittest.TestCase):
         self.assertAlmostEqual(result.step_size, 3.0, delta=1e-2)
 
     def test_retains_scaled_quadratic_curvature(self) -> None:
-        """Sub-unit-EPS objective scaling does not disable interpolation."""
+        """Objective scaling below machine epsilon does not disable quadratic interpolation."""
 
         result = golden_section_search(
             lambda design: float(1e-20 * (design[0] - 2.0) ** 2),
@@ -238,7 +242,7 @@ class ParetoWrapperBehaviorTests(unittest.TestCase):
         self.assertGreaterEqual(result.initial_feasible_design[0, 0], 0.7 - 1e-6)
 
     def test_wrapper_policy_options_are_boolean(self) -> None:
-        """Python rejects truthy non-booleans instead of silently changing policy."""
+        """Reject non-boolean policy values, including values that evaluate as true."""
 
         problem = OptimizationProblem.from_bounds(
             self._objective,

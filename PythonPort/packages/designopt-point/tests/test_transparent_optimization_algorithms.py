@@ -1,4 +1,9 @@
-"""Behavioral tests spanning the transparent optimization solver families.
+"""Check native solver families and their shared result consumers.
+
+Analytic bounded problems provide known local and constrained optima.
+Population checks require bounded designs and a best objective that cannot worsen.
+Linear and quadratic programs exercise feasibility, degeneracy, and unbounded outcomes.
+Callbacks and plots must use the same recorded result evidence across solver families.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -95,7 +100,7 @@ def _constrained_problem() -> OptimizationProblem:
 
 
 class LocalOptimizationTests(unittest.TestCase):
-    """Exercise each transparent local derivative-based optimizer."""
+    """Check bounded minima and recorded steps from local derivative-based solvers."""
 
     def test_all_local_methods_improve_and_return_typed_traces(self) -> None:
         """Every local method lowers the same bounded quadratic objective."""
@@ -119,7 +124,7 @@ class LocalOptimizationTests(unittest.TestCase):
 
 
 class PopulationOptimizationTests(unittest.TestCase):
-    """Exercise stochastic methods with explicit deterministic generators."""
+    """Check bounded designs and monotone best values with explicit random generators."""
 
     def test_genetic_algorithm_regression_keeps_mutable_evaluation_records(self) -> None:
         """Replacing survivors must not attempt assignment into an evaluator tuple."""
@@ -157,7 +162,9 @@ class PopulationOptimizationTests(unittest.TestCase):
         )
 
     def test_population_families_improve_or_retain_initial_best(self) -> None:
-        """DE and PSO remain bounded and preserve monotone best-so-far behavior."""
+        """differential evolution (DE) and particle swarm optimization (PSO) remain bounded and
+        preserve monotone best-so-far behavior.
+        """
 
         de_result = differential_evolution(
             _quadratic_problem(),
@@ -202,10 +209,13 @@ class PopulationOptimizationTests(unittest.TestCase):
 
 
 class MathematicalProgrammingTests(unittest.TestCase):
-    """Verify LP termination and the feasible-start active-set QP."""
+    """Check linear program termination and feasible-start active-set quadratic solutions."""
 
     def test_linear_program_honors_constant_bounds_and_inequality(self) -> None:
-        """The coefficient API returns the known bounded LP optimum and slacks."""
+        """Check bounded linear programming (LP) results.
+
+        The coefficient interface returns the known optimum and slacks.
+        """
 
         program = LinearProgram(
             linear=np.array([-1.0, -2.0]),
@@ -370,7 +380,7 @@ class MathematicalProgrammingTests(unittest.TestCase):
 
 
 class ConstrainedOptimizationTests(unittest.TestCase):
-    """Exercise SLP, SQP, MMA, and the outer penalty/barrier controller."""
+    """Check native constrained solvers and their penalty or barrier inner problems."""
 
     def test_slp_sqp_and_mma_make_feasible_progress(self) -> None:
         """All constrained solvers approach the active-boundary solution."""
@@ -463,7 +473,7 @@ class ConstrainedOptimizationTests(unittest.TestCase):
             self.assertEqual(result.n_iterations, 3)
 
     def test_slp_move_limit_function_overrides_built_in_selection(self) -> None:
-        """An injected move-limit callback is used instead of the relative/absolute built-ins."""
+        """An explicit move-limit callback controls the step interval."""
 
         def custom_move_limit(
             point: object,
@@ -484,7 +494,7 @@ class ConstrainedOptimizationTests(unittest.TestCase):
 
 
 class SamplingBayesianAndAdapterTests(unittest.TestCase):
-    """Cover sampling, Bayesian optimization, and normalized SciPy adapters."""
+    """Check sampling, Bayesian model updates, and common results from SciPy adapters."""
 
     def test_sampling_threshold_stops_on_feasible_point(self) -> None:
         """Batched sampling only applies the threshold to feasible samples."""
@@ -505,7 +515,7 @@ class SamplingBayesianAndAdapterTests(unittest.TestCase):
         self.assertEqual(result.evaluated_points.shape[0], 2)
 
     def test_bayesian_optimizer_expands_training_data_and_returns_surrogate(self) -> None:
-        """Bayesian iterations record acquisition trials and refit the final GP."""
+        """Record Bayesian acquisition trials and refit the final Gaussian process (GP)."""
 
         problem = OptimizationProblem.from_bounds(
             objective=lambda points: (points[:, 0] - 0.2) ** 2,
@@ -577,7 +587,7 @@ class SamplingBayesianAndAdapterTests(unittest.TestCase):
 
 
 class EarlyStopTests(unittest.TestCase):
-    """Verify the uniform retained-iteration callback contract across solver families."""
+    """Check callback-requested termination and retention of the triggering iteration."""
 
     def test_iterative_solver_families_retain_the_callback_iteration(self) -> None:
         """Local, population, constrained, sampling, and Bayesian stops share one state."""
@@ -668,7 +678,7 @@ class EarlyStopTests(unittest.TestCase):
 
 
 class PlottingTests(unittest.TestCase):
-    """Ensure generic and specialized plots consume the shared result models."""
+    """Check generic and method-specific plots against recorded result values."""
 
     def assert_line_data(self, plot: object, x: object, y: object) -> None:
         """Require a plotted series without depending on artist or panel placement."""

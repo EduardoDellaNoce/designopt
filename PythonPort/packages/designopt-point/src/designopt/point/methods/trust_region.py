@@ -1,24 +1,32 @@
-"""Newton trust regions with Steihaug conjugate-gradient subproblems.
+"""Minimize a bounded evaluator scalar through accepted or rejected Newton
+trust-region trials.
 
-The local model is m(p) = f(x) + g.T p + p.T B p / 2. Conjugate
-gradients approximately solves B p = -g, stopping at negative curvature or
-the Euclidean trust-region boundary. The ratio of actual to predicted decrease
-decides whether to accept the trial and whether to shrink or enlarge the radius.
+Accept one continuous starting point, finite bounds, and optional analytic
+gradient and Hessian callbacks.
+Return the retained design, evaluator scalar, counts, and trial/model-agreement
+history.
+Use actual-to-predicted reduction to accept a trial and adjust its Euclidean
+trust radius.
+Keep rejected trials in history while retaining the last accepted design.
+Stop when the infinity norm of x - clip(x - g) meets gradient_tolerance.
+Final constraint feasibility must also pass before success is reported.
 
-Bounds receive an explicit, deliberately simple treatment: hold outward-gradient
-active coordinates fixed (within eight relative machine epsilons of a bound),
-truncate the CG displacement at the first box boundary,
-and compare it with a feasible Cauchy step along projected steepest descent.
-The better model decrease wins. This is a safeguarded bounded Newton variant,
-not an exact solver for the box-constrained quadratic subproblem. The dense
-Hessian makes this an educational small/moderate-dimensional implementation.
-Stationarity uses the infinity norm of x - clip(x - g), including at bounds.
-It establishes first-order stationarity; a zero-gradient saddle can terminate.
-
-Derivatives are of ObjectiveEvaluator's scalar, including configured constraint
-terms. General constraints need an appropriate evaluation policy; final
-feasibility is checked before success is reported. Rejected trials remain in
-history with their own reductions while ``point`` stays at the accepted design.
+The local model is m(p) = f(x) + g.T p + p.T B p / 2.
+Steihaug conjugate gradient (CG) approximately solves B p = -g within the trust
+region.
+Stop CG on a small residual, negative curvature, the trust boundary, or its
+dimension budget.
+Hold outward-gradient active coordinates fixed within eight relative machine
+epsilons of their bounds.
+Truncate the proposed displacement at the first box boundary.
+Compare it with a bounded Cauchy step along projected negative-gradient motion
+and use the larger predicted decrease.
+This safeguard approximates the box-constrained quadratic subproblem; it does
+not solve that model exactly.
+Dense Hessian storage suits small or moderate problems.
+First-order stationarity can hold at a saddle with zero gradient.
+All derivatives must describe the complete evaluator scalar, including
+configured constraint terms.
 
 Examples
 --------
@@ -69,7 +77,15 @@ from designopt.point.results import (
 
 @dataclass(frozen=True, slots=True, eq=False)
 class TrustRegionOptions(ImmutableArrayRecord):
-    """Controls for bounded Newton trust regions.
+    """Configure bounded Newton trust-region trials and conjugate gradient (CG)
+    subproblems.
+
+    Default to max_iterations=100 and gradient_tolerance=1e-6.
+    Default initial, maximum, and minimum radii are 1, 100, and 1e-12.
+    acceptance_threshold=0.1 requires positive actual-to-predicted agreement.
+    cg_tolerance=0.1 controls the relative model residual.
+    Retain every trial by default, including rejected trials, and call
+    stop_callback after each completed trial.
 
     Attributes
     ----------
@@ -88,7 +104,7 @@ class TrustRegionOptions(ImmutableArrayRecord):
         Required actual/predicted reduction ratio, strictly between zero and 0.25.
         Ratios below 0.25 shrink the radius; ratios above 0.75 can double it.
     cg_tolerance : float
-        Relative residual tolerance for the truncated CG solve, in (0, 1).
+        Relative residual tolerance for the truncated conjugate-gradient solve, in (0, 1).
     history_stride : int
         Retain first, latest, and each stride-th iteration.
     evaluation : EvaluationOptions
@@ -141,18 +157,22 @@ class TrustRegionOptions(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class TrustRegionIteration(GradientIteration):
-    """One trust-region trial and its model agreement.
+    """Record one trust-region proposal, its model agreement, and the retained design.
 
-    ``gradient`` and ``hessian`` belong to ``starting_point``. ``trial_point``
-    and ``trial_step`` describe the proposal; ``point`` is the retained endpoint.
-    ``search_direction`` is the trial displacement, with ``step_size`` one if
-    accepted and zero otherwise. ``trust_radius`` is the radius used to build
-    the trial; ``next_trust_radius`` is the radius after the agreement test.
-    ``predicted_reduction`` and ``actual_reduction`` describe the trial even
-    when it is rejected. ``reduction_ratio`` is None when the model predicts no
-    positive decrease. ``cg_stop_reason`` identifies residual convergence,
-    negative curvature, the trust boundary, or the dimension limit.
-    ``used_cauchy_step`` reports the bounded model-decrease safeguard.
+    gradient and hessian belong to starting_point.
+    trial_point and trial_step describe the proposal; point is the retained
+    endpoint.
+    search_direction is the trial displacement, and step_size is one on acceptance
+    or zero on rejection.
+    trust_radius generated the proposal; next_trust_radius follows the agreement
+    test.
+    predicted_reduction and actual_reduction describe the trial even after
+    rejection.
+    reduction_ratio is None when the model predicts no positive decrease.
+    cg_stop_reason identifies conjugate gradient (CG) residual convergence,
+    negative curvature, trust-boundary arrival, or the dimension budget.
+    used_cauchy_step reports whether bounded negative-gradient motion gave the
+    larger model decrease.
     """
 
     hessian: FloatArray
@@ -178,7 +198,17 @@ def trust_region(
     gradient_function: GradientFunction | None = None,
     hessian_function: HessianFunction | None = None,
 ) -> GradientOptimizationResult:
-    """Minimize an evaluator scalar using bounded Newton trust-region trials.
+    """Minimize a bounded scalar through Newton trust-region model trials.
+
+    Use the supplied options or defaults and differentiate the complete
+    ObjectiveEvaluator scalar.
+    Solve the local model with truncated conjugate gradient (CG) and compare its
+    step with a bounded Cauchy step.
+    Accept trials using actual-to-predicted objective reduction.
+    Return the retained design, counts, and trial/model history; subproblems counts
+    CG solves.
+    The projected-gradient check establishes first-order stationarity rather than a
+    global minimum.
 
     Parameters
     ----------
@@ -242,8 +272,8 @@ def trust_region(
             raise ValueError("hessian_function must return a finite symmetric variable matrix.")
         hessian = (hessian + hessian.T) / 2.0
 
-        # Relative roundoff bands prevent a coordinate one representable value
-        # inside a bound from truncating useful motion in all other coordinates.
+        # Use relative rounding bands near each bound.
+        # A coordinate one floating-point step inside a bound must not stop other useful motion.
         bound_roundoff = 8.0 * np.finfo(np.float64).eps
         at_lower = current <= problem.bounds.lower + bound_roundoff * np.maximum(
             np.abs(current), np.abs(problem.bounds.lower)
@@ -251,7 +281,7 @@ def trust_region(
         at_upper = current >= problem.bounds.upper - bound_roundoff * np.maximum(
             np.abs(current), np.abs(problem.bounds.upper)
         )
-        # Solve only on coordinates whose negative gradient can enter the box.
+        # Solve on coordinates where the negative gradient permits movement inside the box.
         free = ~(
             (at_lower & (gradient > 0.0))
             | (at_upper & (gradient < 0.0))
@@ -277,7 +307,8 @@ def trust_region(
             curvature = float(direction @ hessian_direction)
             direction_squared = float(direction @ direction)
             cross = float(displacement @ direction)
-            # Positive root of ||p + tau*d||^2 = radius^2.
+            # Use the positive root of ||p + tau*d||^2 = radius^2 to reach the trust-region
+            # boundary.
             discriminant = cross**2 + direction_squared * max(
                 0.0, radius**2 - float(displacement @ displacement)
             )
@@ -300,8 +331,8 @@ def trust_region(
             direction = -residual + (next_residual_squared / residual_squared) * direction
             residual_squared = next_residual_squared
 
-        # Truncation is feasible but can damage model quality; the Cauchy
-        # candidate guarantees at least a projected-gradient model decrease.
+        # Truncation satisfies bounds but can reduce the predicted improvement.
+        # Compare the projected-gradient Cauchy candidate to retain a model decrease.
         box_fraction = min(1.0, float(problem.bounds.maximum_step(current, displacement)[0]))
         displacement = box_fraction * displacement
         cauchy_direction = -projected_gradient

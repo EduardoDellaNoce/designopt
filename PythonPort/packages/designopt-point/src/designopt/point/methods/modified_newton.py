@@ -1,16 +1,24 @@
-"""Bounded Newton directions with explicit gradient fallback.
+"""Minimize a bounded scalar objective with Newton directions and gradient fallback.
 
-At x_k compute g_k and the Hessian B_k of ObjectiveEvaluator's scalar, then
-solve B_k*d_k = -g_k. Bound-aware finite differences are the defaults; analytic
-gradient and Hessian callbacks can replace them. The default Cholesky check
-rejects a non-positive-definite Hessian and uses d_k = -g_k. A singular solve
-also falls back to -g_k, even when the positive-definiteness check is disabled.
-This implementation does not shift Hessian eigenvalues or add regularization.
+The solver starts from one continuous design and returns the final design, status, counts, and
+retained transitions.
+It computes a gradient and Hessian at each starting point, then solves for a Newton direction.
+With the default controls, a failed positive-definiteness check selects the negative gradient.
+A singular linear solve always selects the negative gradient, regardless of the fallback option.
 
-Project the direction at active bounds, optionally normalize it, and choose a
-step by bounded golden-section search. Default termination measures absolute
-objective change, not the gradient norm. NewtonIteration stores the Hessian
-and gradient at starting_point, the accepted point, and used_gradient_fallback.
+At x_k compute g_k and the Hessian B_k of the ObjectiveEvaluator scalar, then
+solve B_k*d_k = -g_k.
+This equation minimizes the local quadratic model when B_k is positive definite.
+Bound-aware finite differences are the defaults. Analytic gradient and Hessian callbacks can replace
+them.
+The optional Cholesky check detects a Hessian that is not positive definite.
+The solver does not shift Hessian eigenvalues or add regularization.
+
+The solver projects the direction at active bounds, optionally normalizes it, and applies bounded
+golden-section search.
+The default stopping test measures absolute objective change.
+Each retained NewtonIteration stores the starting Hessian and gradient, accepted point, and
+used_gradient_fallback flag.
 
 Examples
 --------
@@ -79,14 +87,18 @@ from designopt.point.results import (
 class ModifiedNewtonOptions(LocalOptions):
     """Modified-Newton controls.
 
+    These controls enable the Cholesky check and fallback after that check fails. Newton directions
+    use the local quadratic objective model. A singular linear solve always falls back to the
+    negative gradient.
+
     Attributes
     ----------
     check_positive_definite : bool
         Whether the Hessian is checked for positive definiteness before use as a
         descent-direction operator.
     gradient_fallback : bool
-        Whether the step falls back to steepest descent when the Hessian is not
-        usable (singular or not positive definite).
+        Whether a failed positive-definiteness check selects steepest descent.
+        Singular linear solves always select steepest descent.
     """
 
     check_positive_definite: bool = True
@@ -105,6 +117,9 @@ class ModifiedNewtonOptions(LocalOptions):
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class NewtonIteration(GradientIteration):
     """Gradient iteration carrying a Hessian matrix.
+
+    The record describes one accepted transition and the Hessian at its starting point. The fallback
+    flag shows whether the Hessian check or linear solve selected the negative gradient.
 
     Attributes
     ----------
@@ -133,6 +148,10 @@ def modified_newton(
 ) -> GradientOptimizationResult:
     """Minimize a bounded problem using Newton directions with a gradient fallback.
 
+    Use one initial continuous design with finite lower and upper bounds. Newton directions solve
+    the stationarity equation for the local quadratic objective model. Bound projection and the line
+    search limit the accepted movement.
+
     Parameters
     ----------
     problem : OptimizationProblem
@@ -144,9 +163,10 @@ def modified_newton(
     line_search : LineSearch | None
         Line-search callback used to choose a step length.
     gradient_function : GradientFunction | None
-        Optional analytic objective-gradient callback.
+        Optional gradient callback for the evaluator scalar, including its
+        configured scalarization and constraint terms.
     hessian_function : HessianFunction | None
-        Optional analytic objective-Hessian callback.
+        Optional Hessian callback for the same evaluator scalar.
     convergence_function : ConvergenceFunction | None
         Optional callback implementing a custom convergence criterion.
 
@@ -155,7 +175,6 @@ def modified_newton(
     GradientOptimizationResult
         Final design/objective, termination status, evaluation counts, and
         Newton-step and gradient-fallback history.
-
     """
 
     options = ModifiedNewtonOptions() if options is None else options

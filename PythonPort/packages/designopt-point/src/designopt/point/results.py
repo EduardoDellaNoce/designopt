@@ -1,4 +1,7 @@
-"""Immutable result and iteration trace models.
+"""Store solver outputs, callback counts, and iteration records in immutable result objects.
+
+Retain method-specific design transitions and termination evidence for later inspection.
+Separate completed work from retained history so discarding records does not change reported work.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -23,11 +26,19 @@ from designopt.point.problem import (
 
 
 class _NumberedIteration(Protocol):
-    """Read-only iteration number required by history retention."""
+    """Read-only iteration number required by history retention.
+
+    Expose an iteration number for retention decisions.
+    The history filter needs this value without depending on a concrete record class.
+    """
 
     @property
     def iteration(self) -> int:
-        """Return the completed iteration number."""
+        """Return the completed iteration number.
+
+        Return the completed iteration identifier.
+        Sparse history uses the identifier to distinguish retained records from skipped work.
+        """
         ...
 
 
@@ -35,6 +46,10 @@ def _retain_history[T: _NumberedIteration](
     history: list[T], stride: int, limit: int | None = None
 ) -> None:
     """Retain the first, stride-aligned, and latest appended iteration records.
+
+    Keep the first, stride-aligned, and newest record before applying the optional latest-record
+    cap.
+    Completed iteration counts remain with the caller, so thinning history does not erase work.
 
     Parameters
     ----------
@@ -54,7 +69,11 @@ def _retain_history[T: _NumberedIteration](
 
 
 class OptimizationStatus(StrEnum):
-    """Normalized solver termination states."""
+    """Normalized solver termination states.
+
+    Name convergence, budget, infeasibility, unboundedness, numerical, and requested-stop outcomes.
+    A stopping condition and a convergence certificate are distinct result states.
+    """
 
     CONVERGED = "converged"
     OPTIMAL = "optimal"
@@ -72,6 +91,9 @@ class OptimizationStatus(StrEnum):
 class EvaluationCounts(ImmutableArrayRecord):
     """Counts of evaluations performed by a solver.
 
+    Report callback row counts, batch counts, derivative work, and subproblem counts.
+    Separate units let callers distinguish batched model work from backend derivative estimates.
+
     Attributes
     ----------
     objective : int
@@ -88,6 +110,9 @@ class EvaluationCounts(ImmutableArrayRecord):
         None means unavailable; zero means no work.
     subproblems : int
         Number of solver subproblems reported by the method.
+    objective_batches, constraint_batches : int | None
+            Actual callback invocations for each channel, or None when the solver does not provide
+        this evidence.
     """
 
     objective: int = 0
@@ -103,6 +128,10 @@ class EvaluationCounts(ImmutableArrayRecord):
 class ObjectiveEvaluation(ImmutableArrayRecord):
     """Detailed evaluation information for a single point.
 
+    Retain raw objective columns, the scalarized base objective, constraints, and merit
+    contributions for one design.
+    The decomposition explains why the final scalar can differ from the raw objective.
+
     Attributes
     ----------
     point : FloatArray
@@ -114,7 +143,7 @@ class ObjectiveEvaluation(ImmutableArrayRecord):
     objective : float
         Final scalar after scalarization and configured constraint terms.
     constraints : ConstraintValues | None
-        Stored constraints.
+        Nonlinear residual callbacks or evaluated residual evidence for the current record.
     inequality_penalty : float
         Sum of inequality penalty values before penalty-factor scaling.
     equality_penalty : float
@@ -137,20 +166,23 @@ class ObjectiveEvaluation(ImmutableArrayRecord):
 class LineSearchIteration(ImmutableArrayRecord):
     """One objective evaluation made by a line search.
 
+    Record one evaluated line point, its trial multiplier, objective value, and working interval.
+    A trial record can be rejected, so its multiplier is not necessarily the accepted final step.
+
     Attributes
     ----------
     iteration : int
-        Iteration recorded for this iteration.
+        Evaluation identifier within the line search.
     search_type : str
-        Search type recorded for this iteration.
+        Search phase that produced this evaluation.
     step_size : float
-        Accepted multiplier of ``search_direction`` in the design update.
+        Trial scalar multiplier used to form this evaluated line point.
     point : FloatArray
         Selected design point.
     objective : float | None
         Objective callback or evaluated objective data.
     working_interval : tuple[float, float]
-        Working interval recorded for this iteration.
+        Current scalar step interval during this evaluation.
     """
 
     iteration: int
@@ -164,6 +196,9 @@ class LineSearchIteration(ImmutableArrayRecord):
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class LineSearchResult(ImmutableArrayRecord):
     """Accepted line-search step and its complete evaluation trace.
+
+    Store the accepted scalar step, ordered evaluations, and line search completion flag.
+    The trace preserves rejected trials even when no step satisfies the search rule.
 
     Attributes
     ----------
@@ -181,7 +216,12 @@ class LineSearchResult(ImmutableArrayRecord):
 
     @property
     def last_rejected_trial(self) -> LineSearchIteration | None:
-        """Last evaluated rejected trial when no step was accepted."""
+        """Last evaluated rejected trial when no step was accepted.
+
+        Return the final noninitial trial when the search did not converge, or None otherwise.
+        A failed search returns an accepted step of zero while this property preserves the rejected
+        evidence.
+        """
         if not self.converged and self.iterations and self.iterations[-1].iteration > 0:
             return self.iterations[-1]
         return None
@@ -190,6 +230,11 @@ class LineSearchResult(ImmutableArrayRecord):
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class IterationRecord(ImmutableArrayRecord):
     """Common point-and-objective trace record.
+
+    Store the completed iteration identifier, selected design, scalar value, and optional evaluation
+    decomposition.
+    The method defines selection timing, so interpret the design with its method-specific transition
+    record.
 
     Attributes
     ----------
@@ -211,10 +256,18 @@ class IterationRecord(ImmutableArrayRecord):
 
 
 class StopCallback(Protocol):
-    """Uniform early-stop callback invoked after an iteration is retained."""
+    """Early-stop callback for the current completed iteration.
+
+    Receive each current iteration record and return a stop decision.
+    Callbacks can observe work discarded by sparse or zero-length retained history.
+    """
 
     def __call__(self, iteration: IterationRecord, /) -> bool:
-        """Return true to stop with the triggering iteration in the result trace."""
+        """Request termination at the current completed iteration.
+
+        Return True to request termination at the supplied iteration.
+        The solver records the triggering work according to its history retention settings.
+        """
 
         ...
 
@@ -222,6 +275,9 @@ class StopCallback(Protocol):
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class GradientIteration(IterationRecord):
     """One transition from ``starting_point`` to the accepted ``point``.
+
+    Store the pre-step design and derivative information together with the accepted endpoint.
+    Separating these states makes a retained transition interpretable without intermediate history.
 
     The gradient, direction, and method-specific curvature information belong
     to the start of the step. ``point``, ``objective_value``, and ``evaluation``
@@ -254,6 +310,9 @@ class GradientIteration(IterationRecord):
 class PopulationIteration(IterationRecord):
     """Common trace record for a population optimizer.
 
+    Store the starting population, updated population, and aligned objective values.
+    The pre-update state explains the operators that produced the selected population.
+
     Attributes
     ----------
     starting_population : FloatArray | None
@@ -273,10 +332,13 @@ class PopulationIteration(IterationRecord):
 class ConstrainedIteration(IterationRecord):
     """Common constrained-optimizer trace record.
 
+    Retain actual constraint residuals at the accepted design.
+    Constraint evidence supplements the objective trace when judging feasibility.
+
     Attributes
     ----------
     constraints : ConstraintValues
-        Actual nonlinear residuals at the accepted endpoint best_point.
+        Actual nonlinear residuals at the accepted endpoint ``point``.
     """
 
     constraints: ConstraintValues
@@ -286,10 +348,15 @@ class ConstrainedIteration(IterationRecord):
 class OptimizationResult(ImmutableArrayRecord):
     """Base result shared by every optimizer and generic plotter.
 
+    Retain the selected design, objective, termination evidence, completed work counts, and optional
+    histories.
+    A returned candidate does not establish global optimality; success follows the selected method
+    stopping contract.
+
     Attributes
     ----------
     problem : OptimizationProblem
-        Stored problem.
+        Problem used by the solve, including callbacks, bounds, and constraint metadata.
     point : FloatArray
         Final selected design, shape (n_variables,).
     objective_value : float
@@ -312,11 +379,11 @@ class OptimizationResult(ImmutableArrayRecord):
     history : tuple[IterationRecord, ...]
         Ordered iteration or evaluation records.
     objective_log : object | None
-        Stored objective log.
+        Optional exact objective call history retained by a wrapper.
     constraint_log : object | None
-        Stored constraint log.
+        Optional exact constraint call history retained by a wrapper.
     feasibility_result : OptimizationResult | None
-        Stored feasibility result.
+        Optional initial recovery solve result, including its termination evidence.
     feasibility_options : object | None
         Effective scoped preparation policy retained when feasible-start recovery ran.
     feasible : bool | None
@@ -354,12 +421,20 @@ class OptimizationResult(ImmutableArrayRecord):
 
     @property
     def converged(self) -> bool:
-        """Whether termination established the method's convergence criterion."""
+        """Whether termination established the method's convergence criterion.
+
+        Return True for CONVERGED or OPTIMAL termination states.
+        Budget and requested-stop states do not establish this convergence property.
+        """
         return self.status in (OptimizationStatus.CONVERGED, OptimizationStatus.OPTIMAL)
 
     @property
     def budget_exhausted(self) -> bool:
-        """Whether termination reached an iteration or evaluation budget."""
+        """Whether termination reached an iteration or evaluation budget.
+
+        Return True when termination reached an iteration or callback evaluation cap.
+        Budget termination remains separate from mathematical convergence.
+        """
         return self.status in (
             OptimizationStatus.MAX_ITERATIONS,
             OptimizationStatus.MAX_EVALUATIONS,
@@ -369,11 +444,14 @@ class OptimizationResult(ImmutableArrayRecord):
     def point_history(self) -> FloatArray:
         """Initial point followed by the best point from each iteration.
 
+        Stack the initial design with each retained iteration design in record order.
+        Sparse retention can omit intermediate movement even when completed work counts remain
+        larger.
+
         Returns
         -------
         ndarray of shape (len(history) + 1, n_dimensions)
             Initial design followed by each iteration's recorded best design.
-
         """
 
         values = [np.asarray(self.initial_point, dtype=np.float64).reshape(-1)]
@@ -384,11 +462,13 @@ class OptimizationResult(ImmutableArrayRecord):
     def objective_history(self) -> FloatArray:
         """Initial objective followed by the best value from each iteration.
 
+        Return the initial scalar objective followed by retained iteration objective values.
+        Each value uses the method evaluation policy for its corresponding recorded design.
+
         Returns
         -------
         ndarray of shape (len(history) + 1,)
             Initial objective followed by each iteration's best objective.
-
         """
 
         return np.asarray(
@@ -398,19 +478,26 @@ class OptimizationResult(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class GradientOptimizationResult(OptimizationResult):
-    """Result from a first- or second-order local optimizer."""
+    """Result from a first- or second-order local optimizer.
+
+    Use the common result fields for a local method that computes first or second derivatives.
+    Its gradient transition history explains movements from pre-step designs to accepted endpoints.
+    """
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class SequentialOptimizationResult(OptimizationResult):
     """Result of a search phase followed by a local-refinement phase.
 
+    Retain both the search and refinement results alongside the combined top-level result.
+    Separate phase results preserve each phase termination and work evidence.
+
     Attributes
     ----------
     search_result : OptimizationResult
-        Stored search result.
+        Complete result from the first search phase.
     refinement_result : OptimizationResult
-        Stored refinement result.
+        Complete result from the following local refinement phase.
     """
 
     search_result: OptimizationResult
@@ -421,16 +508,19 @@ class SequentialOptimizationResult(OptimizationResult):
 class PopulationOptimizationResult(OptimizationResult):
     """Result from an optimizer that evolves a population.
 
+    Retain initial and final populations with their objective values.
+    Population rows describe several candidates, while the common point field selects one incumbent.
+
     Attributes
     ----------
     initial_population : FloatArray
-        Stored initial population.
+        Candidate design rows before population updates.
     initial_population_objectives : FloatArray
-        Stored initial population objectives.
+        Objective values aligned with the initial population rows.
     final_population : FloatArray
-        Stored final population.
+        Candidate design rows after the last population update.
     final_population_objectives : FloatArray
-        Stored final population objectives.
+        Objective values aligned with the final population rows.
     """
 
     initial_population: FloatArray
@@ -443,10 +533,13 @@ class PopulationOptimizationResult(OptimizationResult):
 class ConstrainedOptimizationResult(OptimizationResult):
     """Result with final nonlinear-constraint information.
 
+    Add final constraint residuals to the common scalar solver result.
+    These residuals let callers inspect the final design feasibility directly.
+
     Attributes
     ----------
     final_constraints : ConstraintValues
-        Stored final constraints.
+        Constraint residuals at the final selected design.
     """
 
     final_constraints: ConstraintValues
@@ -456,14 +549,18 @@ class ConstrainedOptimizationResult(OptimizationResult):
 class LinearProgrammingResult(OptimizationResult):
     """Dense simplex result with slacks and phase summaries.
 
+    Add slack values and optional simplex phase statuses to the common solver result.
+    External linear program adapters can use the same record without supplying a simplex pivot
+    trace.
+
     Attributes
     ----------
     slack_values : FloatArray
-        Stored slack values.
+        Slack values associated with the linear program result.
     phase_one_status : OptimizationStatus | None
-        Stored phase one status.
+        Termination status of the initial simplex feasibility phase, or None when unavailable.
     phase_two_status : OptimizationStatus | None
-        Stored phase two status.
+        Termination status of the objective optimization phase, or None when unavailable.
     """
 
     slack_values: FloatArray
@@ -474,6 +571,11 @@ class LinearProgrammingResult(OptimizationResult):
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class ParetoIteration(ImmutableArrayRecord):
     """One multiobjective population and its current nondominated archive.
+
+    Retain the updated population, violation values, and feasible nondominated archive for one
+    generation.
+    A design is nondominated when no competing design improves every minimized objective without
+    worsening another.
 
     Attributes
     ----------
@@ -503,10 +605,19 @@ class ParetoIteration(ImmutableArrayRecord):
 
 
 class ParetoStopCallback(Protocol):
-    """Early-stop callback for a retained Pareto-search generation."""
+    """Early-stop callback for the current Pareto search generation.
+
+    Receive each current Pareto generation and return a stop decision.
+    Generation records provide the archive and population state needed for a custom stopping rule.
+    """
 
     def __call__(self, iteration: ParetoIteration, /) -> bool:
-        """Return true to stop after retaining the supplied generation."""
+        """Request termination after the current generation.
+
+        Return True to request termination after the supplied generation.
+        History retention controls whether that generation remains stored, not whether the callback
+        receives it.
+        """
 
         ...
 
@@ -515,14 +626,18 @@ class ParetoStopCallback(Protocol):
 class MultiobjectiveOptimizationResult(ImmutableArrayRecord):
     """Nondominated feasible archive returned by a multiobjective solver.
 
+    Return a feasible nondominated archive with final population and termination evidence.
+    Multiple objective tradeoffs do not define one universally best design, so the archive remains
+    explicit.
+
     Attributes
     ----------
     problem : OptimizationProblem
-        Stored problem.
+        Problem used by the solve, including callbacks, bounds, and constraint metadata.
     pareto_designs : FloatArray
-        Stored pareto designs.
+        Feasible nondominated design rows in the returned archive.
     pareto_objectives : FloatArray
-        Stored pareto objectives.
+        Objective columns aligned with the Pareto archive design rows.
     status : OptimizationStatus
         Termination status reported by the algorithm.
     success : bool
@@ -530,27 +645,28 @@ class MultiobjectiveOptimizationResult(ImmutableArrayRecord):
     message : str
         Human-readable termination explanation.
     n_iterations : int
-        Stored n iterations.
+        Actual completed iteration count, including work omitted from retained history.
     counts : EvaluationCounts
         Objective and constraint evaluation counters.
     final_population : FloatArray
-        Stored final population.
+        Candidate design rows after the last population update.
     final_population_objectives : FloatArray
-        Stored final population objectives.
+        Objective values aligned with the final population rows.
     final_population_constraints : ConstraintValues
-        Stored final population constraints.
+        Constraint residuals aligned with the final population rows.
     initial_feasible_design : FloatArray
-        Stored initial feasible design.
+            Starting candidate after optional feasibility preparation; inspect retained feasibility
+        evidence before certification.
     history : tuple[ParetoIteration, ...]
         Ordered iteration or evaluation records.
     objective_log : object | None
-        Stored objective log.
+        Optional exact objective call history retained by a wrapper.
     constraint_log : object | None
-        Stored constraint log.
+        Optional exact constraint call history retained by a wrapper.
     constraint_violation_feasible : float | None
-        Stored constraint violation feasible.
+        Optional violation objective value from initial feasibility preparation.
     feasibility_result : OptimizationResult | None
-        Stored feasibility result.
+        Optional initial recovery solve result, including its termination evidence.
     """
 
     problem: OptimizationProblem
@@ -576,10 +692,19 @@ class MultiobjectiveOptimizationResult(ImmutableArrayRecord):
 
     @property
     def converged(self) -> bool:
-        """Whether evolutionary archive convergence was established."""
+        """Whether evolutionary archive convergence was established.
+
+        Return True only for CONVERGED termination.
+        An archive can contain useful feasible designs after a budget stop without archive
+        convergence.
+        """
         return self.status is OptimizationStatus.CONVERGED
 
     @property
     def feasible(self) -> bool:
-        """Whether a nonempty archive of feasible designs was returned."""
+        """Whether a nonempty archive of feasible designs was returned.
+
+        Return True when the result contains at least one feasible archive design.
+        An empty archive provides no feasible returned candidate.
+        """
         return bool(self.pareto_designs.shape[0])

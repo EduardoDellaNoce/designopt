@@ -1,4 +1,9 @@
-"""Solver wrappers and workflow policies.
+"""Provide solver workflows with optional preparation and selection policies.
+
+Apply optional evaluation logging, initial feasibility recovery, and selection of retained feasible
+candidates.
+Separate preparation and main solver policies while preserving problem constraints and design
+metadata.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -66,6 +71,12 @@ def optimization_constrained_local_wrapper(
 ) -> OptimizationResult:
     """Run SciPy constrained local optimization with the toolbox workflow rules.
 
+    Run SciPy Sequential Least Squares Programming (SLSQP) with optional logging and initial
+    feasibility recovery.
+    Return a common scalar result with optional retained feasible candidate selection.
+    The wrapper provides the toolbox workflow contract while the numerical backend remains SciPy
+    SLSQP.
+
     Linear constraints may be supplied either on ``problem`` or through these
     convenience keywords. Evaluation logs, feasible-start recovery, and
     best-feasible return behavior use no persistent
@@ -88,7 +99,8 @@ def optimization_constrained_local_wrapper(
         Scoped recovery settings and independent budget; omitted uses defaults.
         The main population generator is reused when recovery has no generator.
     return_best_feasible : bool
-        Return the best feasible history point when termination is unsuccessful.
+            Select the best retained feasible candidate when it improves the result or replaces an
+        infeasible final candidate.
     inequality_matrix : object | None
         Inequality coefficient matrix with one constraint per row.
     inequality_rhs : object | None
@@ -103,7 +115,6 @@ def optimization_constrained_local_wrapper(
     OptimizationResult
         SLSQP result with feasible-start result and optional objective/constraint
         call logs attached; may be replaced by the best logged feasible point.
-
     """
 
     augmented = _with_wrapper_metadata(
@@ -144,12 +155,18 @@ def optimization_genetic_algorithm_wrapper(
 ) -> OptimizationResult:
     """Run the native genetic algorithm with the toolbox workflow rules.
 
+    Run the native genetic algorithm with optional logging, recovery, and integer coordinate
+    metadata.
+    Retain recovery evidence separately from the main population result.
+    Population operators explore several candidates while the shared wrapper controls prepare and
+    record the solve.
+
     Parameters
     ----------
     problem : OptimizationProblem
         Optimization problem defining the objective, constraints, and bounds.
     options : GeneticAlgorithmOptions | None
-        Population size, convergence, crossover, mutation, RNG, and stopping
+        Population size, convergence, crossover, mutation, random number generator, and stopping
         settings; native defaults are constructed when omitted.
     log_evaluations : bool
         Whether to retain evaluated samples and responses in the result history.
@@ -177,7 +194,6 @@ def optimization_genetic_algorithm_wrapper(
     OptimizationResult
         Genetic-algorithm population result with optional evaluation logs and
         a retained feasible-start recovery result.
-
     """
 
     augmented = _with_wrapper_metadata(
@@ -216,6 +232,11 @@ def optimization_pattern_search_wrapper(
 ) -> OptimizationResult:
     """Run native bounded pattern search with the toolbox workflow rules.
 
+    Run native bounded pattern search with optional logging, recovery, and retained feasible
+    candidate selection.
+    Forward linear metadata through the common problem representation.
+    The polling algorithm remains independent of these workflow preparation policies.
+
     Linear constraints may be supplied either on ``problem`` or through these
     convenience keywords, as in the sibling
     ``optimization_constrained_local_wrapper``/``optimization_genetic_algorithm_wrapper`` convenience
@@ -226,7 +247,7 @@ def optimization_pattern_search_wrapper(
     problem : OptimizationProblem
         Optimization problem defining the objective, constraints, and bounds.
     options : PatternSearchOptions | None
-        Mesh expansion/contraction, polling, convergence, RNG, and stopping
+        Mesh expansion/contraction, polling, convergence, random number generator, and stopping
         settings; native defaults are used when omitted.
     log_evaluations : bool
         Whether to retain evaluated samples and responses in the result history.
@@ -239,7 +260,8 @@ def optimization_pattern_search_wrapper(
         Scoped recovery settings and independent budget; omitted uses defaults.
         The main population generator is reused when recovery has no generator.
     return_best_feasible : bool
-        Return the best feasible history point when termination is unsuccessful.
+            Select the best retained feasible candidate when it improves the result or replaces an
+        infeasible final candidate.
     inequality_matrix : object | None
         Inequality coefficient matrix with one constraint per row.
     inequality_rhs : object | None
@@ -254,7 +276,6 @@ def optimization_pattern_search_wrapper(
     OptimizationResult
         Pattern-search result with optional evaluation logs and feasible-start
         recovery; may report the best logged feasible design when requested.
-
     """
 
     augmented = _with_wrapper_metadata(
@@ -287,7 +308,11 @@ def optimization_pattern_search_local_wrapper(
     feasible_start: FeasibleStartOptions | None = None,
     return_best_feasible: bool = True,
 ) -> SequentialOptimizationResult:
-    """Run pattern search and refine its result with constrained SLSQP.
+    """Run pattern search and refine its result with Sequential Least Squares Programming (SLSQP).
+
+    Run native pattern search first, then use its returned design as the SLSQP refinement start.
+    Retain both phase results and merge available counts and callback logs.
+    The top-level candidate and status describe the final refinement phase.
 
     Both phase results are retained. The normalized top-level fields describe
     the local-refinement result.
@@ -311,14 +336,14 @@ def optimization_pattern_search_local_wrapper(
         Scoped recovery settings and independent budget; omitted uses defaults.
         The main population generator is reused when recovery has no generator.
     return_best_feasible : bool
-        Return the best feasible history point when termination is unsuccessful.
+            Select the best retained feasible candidate when it improves the result or replaces an
+        infeasible final candidate.
 
     Returns
     -------
     SequentialOptimizationResult
         Combined result normalized to the refinement optimum/status, with
         summed counts, merged histories/logs, and both phase results retained.
-
     """
 
     search = optimization_pattern_search_wrapper(
@@ -385,6 +410,11 @@ def optimization_pareto_search_wrapper(
 ) -> MultiobjectiveOptimizationResult:
     """Run native bounded Pareto search with the toolbox workflow rules.
 
+    Run native Pareto search with optional callback logs and initial feasibility recovery.
+    When requested, check every initial point and recover a start if any point is infeasible.
+    Preserve the returned nondominated archive because multiple objectives do not define one
+    selected optimum.
+
     Linear constraints may be carried by ``problem`` or supplied through the
     convenience keywords.  When requested, every initial point is checked and
     an aggregate-violation problem is solved before the Pareto phase if any
@@ -396,7 +426,7 @@ def optimization_pareto_search_wrapper(
     problem : OptimizationProblem
         Optimization problem defining the objective, constraints, and bounds.
     options : ParetoSearchOptions | None
-        Population, offspring, crossover/mutation, archive convergence, RNG,
+        Population, offspring, crossover/mutation, archive convergence, random number generator,
         and stopping settings; native defaults are used when omitted.
     log_evaluations : bool
         Whether to retain evaluated samples and responses in the result history.
@@ -422,7 +452,6 @@ def optimization_pareto_search_wrapper(
     MultiobjectiveOptimizationResult
         Pareto archive, objective vectors, final population/constraints,
         iteration trace, optional call logs, and feasible-start recovery result.
-
     """
 
     if not isinstance(log_evaluations, bool) or not isinstance(find_feasible_initial_point, bool):
@@ -466,7 +495,13 @@ def nonlinear_constraint_violation(
     *,
     equality_penalty_factor: float = 1.0,
 ) -> FloatArray:
-    """Return the linear-inequality plus squared-equality violation.
+    """Return the positive inequality plus squared equality violation.
+
+    Return positive inequality residual sums plus weighted squared equality residual sums for every
+    design row.
+    A nonnegative equality weight scales only the equality contribution.
+    Feasible inequalities contribute zero, while squared equalities measure deviations of either
+    sign.
 
     Parameters
     ----------
@@ -482,7 +517,6 @@ def nonlinear_constraint_violation(
     ndarray of shape (n_samples,)
         Sum of positive inequality residuals plus the weighted sum of squared
         equality residuals for each sample.
-
     """
 
     if equality_penalty_factor < 0.0 or not np.isfinite(equality_penalty_factor):
@@ -502,7 +536,13 @@ def _with_wrapper_metadata(
     equality_rhs: object | None,
     integer_variables: object | None = None,
 ) -> OptimizationProblem:
-    """Add wrapper-style linear and integer metadata to a typed problem."""
+    """Add wrapper-style linear and integer metadata to a typed problem.
+
+    Return the problem unchanged when no override is supplied; otherwise rebuild it with linear or
+    integer metadata.
+    Reject simultaneous problem-owned and keyword-owned linear constraints to avoid duplicate
+    residual sources.
+    """
 
     has_linear_override = any(
         value is not None
@@ -550,7 +590,12 @@ def _with_wrapper_metadata(
 
 
 def _problem_with_initial(problem: OptimizationProblem, initial: object) -> OptimizationProblem:
-    """Rebuild a problem with one initial point without duplicating linear residuals."""
+    """Rebuild a problem with one initial point without duplicating linear residuals.
+
+    Rebuild the problem with a supplied initial design and its existing objective, constraints,
+    bounds, and metadata.
+    The constructor preserves source separation so copied linear constraints are not added twice.
+    """
 
     return OptimizationProblem(
         objective=problem.objective,
@@ -567,7 +612,12 @@ def _problem_with_initial(problem: OptimizationProblem, initial: object) -> Opti
 def _logged_problem(
     problem: OptimizationProblem, *, enabled: bool, history_limit: int | None = None
 ) -> tuple[OptimizationProblem, ObjectiveLogger | None, ConstraintLogger | None]:
-    """Create an instance-local logged view of a problem when requested."""
+    """Create an instance-local logged view of a problem when requested.
+
+    Return the original problem when logging is disabled. Otherwise create independent objective and
+    nonlinear constraint loggers.
+    Keep affine constraints as coefficient arithmetic and preserve the nonlinear source tolerance.
+    """
 
     if not enabled:
         return problem, None, None
@@ -609,7 +659,16 @@ def _find_feasible_initial(
     options: FeasibleStartOptions | None = None,
     generator: np.random.Generator | None = None,
 ) -> tuple[OptimizationProblem, OptimizationResult | None]:
-    """Minimize aggregate violation when a start exceeds the configured tolerance."""
+    """Minimize aggregate violation when a start exceeds the configured tolerance.
+
+    Use an accepted initial row when available under the requested initial-population policy.
+    Otherwise minimize positive inequality and squared equality residuals from the least-violating
+    initial row.
+    Use Sequential Least Squares Programming (SLSQP) for continuous recovery.
+    Use SciPy differential evolution for integer recovery.
+    Return the recovery candidate with its original constrained problem and retained recovery
+    evidence.
+    """
 
     controls = FeasibleStartOptions() if options is None else options
     if not isinstance(controls, FeasibleStartOptions):
@@ -637,6 +696,10 @@ def _find_feasible_initial(
     def violation(points: FloatArray) -> FloatArray:
         """Evaluate the aggregate constraint violation.
 
+        Return a nonnegative aggregate for each candidate by summing positive inequalities and
+        squared equalities.
+        The preparation problem minimizes this scalar to reduce original constraint violations.
+
         Parameters
         ----------
         points : FloatArray
@@ -647,7 +710,6 @@ def _find_feasible_initial(
         ndarray of shape (n_samples,)
             Sum of positive inequality residuals and squared equality residuals
             for each candidate point.
-
         """
         values = constraints.evaluate(points)
         inequality = np.sum(np.maximum(values.inequality, 0.0), axis=1)
@@ -700,7 +762,13 @@ def _run_scalar_wrapper(
     feasible_start: FeasibleStartOptions | None = None,
     recovery_generator: np.random.Generator | None = None,
 ) -> OptimizationResult:
-    """Apply common logging, feasible-start, and best-feasible wrapper behavior."""
+    """Apply common logging, feasible-start, and best-feasible wrapper behavior.
+
+    Validate policy controls, prepare logging and optional recovery, then invoke the scalar solver.
+    Attach logs and recovery evidence and optionally select a retained feasible candidate.
+    A shared workflow keeps scalar wrappers consistent while their solver algorithms remain
+    separate.
+    """
 
     if (
         not isinstance(log_evaluations, bool)
@@ -733,7 +801,13 @@ def _run_scalar_wrapper(
 def _return_best_feasible(
     problem: OptimizationProblem, result: OptimizationResult
 ) -> OptimizationResult:
-    """Select the best feasible point retained by logs or normalized history."""
+    """Select the best feasible point retained by logs or normalized history.
+
+    Compare initial, retained-history, final, and available logged scalar objective candidates.
+    Check constraints and bounds, then choose a feasible candidate when it improves the result or
+    replaces an infeasible result.
+    Retained evidence limits which previous candidates remain available for selection.
+    """
 
     points = [result.initial_point, *(item.point for item in result.history), result.point]
     values = [
@@ -782,5 +856,9 @@ def _return_best_feasible(
 
 
 def _sum_available_counts(left: int | None, right: int | None) -> int | None:
-    """Combine sequential work counts while preserving unavailable evidence."""
+    """Combine sequential work counts while preserving unavailable evidence.
+
+    Add two known work counts, or return None if either count is unavailable.
+    Missing evidence must not become a numeric estimate for the combined phases.
+    """
     return None if left is None or right is None else left + right

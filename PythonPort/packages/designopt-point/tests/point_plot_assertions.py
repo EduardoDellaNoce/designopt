@@ -1,4 +1,8 @@
-"""Public Matplotlib data assertions for controlled point-workflow fixtures.
+"""Compare rendered Matplotlib data with controlled optimization fixtures.
+
+The helpers find artists through caller-supplied identifiers and inspect public coordinate data.
+Line comparisons preserve chronology. Scatter comparisons allow grouping and row-order changes.
+Spatial vector checks project known endpoints through the axes' public projection.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -13,7 +17,11 @@ from mpl_toolkits.mplot3d import proj3d
 
 
 def assert_xy_data(axes: Iterable[Axes], identifier: str, expected: object) -> None:
-    """Require a caller-tagged line or scatter to carry the expected associated rows."""
+    """Check expected coordinate rows in a line or scatter with the supplied artist identifier.
+
+    Compare lines in chronological order. Compare scatter rows as a multiset, independent of
+    grouping.
+    """
     expected = np.asarray(expected, dtype=float).reshape(-1, 2)
     line_candidates = []
     scatter_candidates = []
@@ -35,7 +43,7 @@ def assert_xy_data(axes: Iterable[Axes], identifier: str, expected: object) -> N
         and np.allclose(actual, expected, rtol=1e-9, atol=1e-12, equal_nan=True)
         for actual in line_candidates
     )
-    # Marker grouping and insertion order can change without changing a displayed population.
+    # The same displayed population can use different marker groups and insertion orders.
     marker_match = any(
         actual.shape == expected.shape
         and np.allclose(
@@ -51,7 +59,10 @@ def assert_xy_data(axes: Iterable[Axes], identifier: str, expected: object) -> N
 
 
 def contour_vertices(axes: Iterable[Axes], identifier: str | None = None) -> np.ndarray:
-    """Require nonempty public contour paths and return their two-dimensional vertices."""
+    """Return vertices from matching, nonempty public contour paths.
+
+    Combine the vertices of each matching contour path. Require at least one nonempty path.
+    """
     paths = [
         path.vertices
         for axis in axes
@@ -66,7 +77,12 @@ def contour_vertices(axes: Iterable[Axes], identifier: str | None = None) -> np.
 
 
 def assert_projected_vector(axis: Axes, identifier: str, start: object, delta: object) -> None:
-    """Check the visible shaft against the public projection of its controlled 3-D endpoints."""
+    """Compare a plotted vector shaft with the projected endpoints of a controlled three-dimensional
+    vector.
+
+    Project known spatial endpoints with the axes projection and compare either shaft
+    orientation.
+    """
     start = np.asarray(start, dtype=float)
     end = start + np.asarray(delta, dtype=float)
     projected = np.column_stack(

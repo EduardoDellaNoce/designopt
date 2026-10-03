@@ -1,4 +1,9 @@
-"""Behavior regressions for edge cases of point optimization.
+"""Check point optimization outcomes in controlled boundary cases.
+
+Controlled sampling and Bayesian callbacks expose threshold, exploration, and infeasibility
+outcomes.
+Analytic local problems expose curvature guards, fallback directions, and line-search limits.
+Population and wrapper checks preserve integer designs, callback inputs, and plotted history data.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -49,7 +54,7 @@ from designopt.point import (
 
 
 class SamplingAndBayesianBehaviorTests(unittest.TestCase):
-    """Cover the sampling and Bayesian optimization contracts."""
+    """Check sampling and Bayesian threshold, exploration, and infeasibility outcomes."""
 
     def test_sampling_prefers_feasibility_and_stops_at_threshold(self) -> None:
         """A feasible threshold candidate stops evaluation after the configured batch."""
@@ -74,7 +79,7 @@ class SamplingAndBayesianBehaviorTests(unittest.TestCase):
         self.assertEqual(feasible.status, OptimizationStatus.OBJECTIVE_THRESHOLD)
 
     def test_sampling_reports_infeasible_fallback_minimum(self) -> None:
-        """An impossible sample set returns its known raw minimum and honest status."""
+        """An infeasible sample set returns its known raw minimum with an infeasible status."""
 
         impossible = OptimizationProblem.from_bounds(
             lambda points: points[:, 0] ** 2,
@@ -93,7 +98,7 @@ class SamplingAndBayesianBehaviorTests(unittest.TestCase):
         self.assertEqual(fallback.status, OptimizationStatus.INFEASIBLE)
 
     def test_sampling_budget_options_reject_invalid_domains(self) -> None:
-        """Nonpositive and fractional sampling budgets fail before optimization."""
+        """Reject nonpositive and fractional sampling budgets before optimization."""
 
         for invalid in (
             lambda: SamplingOptions(max_evaluations=0),
@@ -200,7 +205,7 @@ class SamplingAndBayesianBehaviorTests(unittest.TestCase):
 
 
 class LocalAndPopulationBehaviorTests(unittest.TestCase):
-    """Exercise edge policies in local and population solvers."""
+    """Check the boundary behavior of local and population methods."""
 
     def test_objective_evaluator_empty_batch_has_no_records(self) -> None:
         """An empty requested batch returns no values or evaluation records."""
@@ -327,7 +332,7 @@ class LocalAndPopulationBehaviorTests(unittest.TestCase):
         self.assertFalse(rejected.converged)
 
     def test_line_search_options_reject_invalid_domains(self) -> None:
-        """Invalid search budgets and contraction/decrease domains fail explicitly."""
+        """Reject invalid budgets, contraction factors, and sufficient-decrease factors."""
 
         for invalid in (
             lambda: GoldenSectionOptions(max_iterations=0),
@@ -407,7 +412,9 @@ class LocalAndPopulationBehaviorTests(unittest.TestCase):
             ParticleSwarmOptions(velocity_bounds=np.array([[1.0, 0.0], [0.0, -1.0]]))
 
     def test_genetic_algorithm_wrapper_integer_keyword_projects_every_population(self) -> None:
-        """The wrapper's integer-variable option reaches the native GA problem model."""
+        """The wrapper's integer-variable option reaches the native genetic algorithm (GA) problem
+        model.
+        """
 
         observed = []
 
@@ -444,10 +451,10 @@ class LocalAndPopulationBehaviorTests(unittest.TestCase):
 
 
 class WrapperConstraintAndPlotBehaviorTests(unittest.TestCase):
-    """Cover portable wrapper, constrained-status, and plotting contracts."""
+    """Check solver signatures, constrained outcomes, and plotted history values."""
 
     def setUp(self) -> None:
-        """Close figures created by each plotting test."""
+        """Register cleanup for new test figures. Preserve existing figures."""
 
         existing_figures = set(plt.get_fignums())
         self.addCleanup(
@@ -494,7 +501,9 @@ class WrapperConstraintAndPlotBehaviorTests(unittest.TestCase):
             solve(problem, constrained_solver, call_style="unconstrained")
 
     def test_slp_impossible_problem_reports_no_feasible_step(self) -> None:
-        """An impossible linearized subproblem reports a stable normalized status."""
+        """An infeasible linearized subproblem reports the project status for unavailable feasible
+        steps.
+        """
 
         problem = OptimizationProblem.from_bounds(
             lambda points: points[:, 0] ** 2,
@@ -517,7 +526,7 @@ class WrapperConstraintAndPlotBehaviorTests(unittest.TestCase):
         self.assertFalse(result.success)
 
     def test_objective_progress_builds_pairwise_axes_without_contours(self) -> None:
-        """Three-dimensional results create every pair plus objective history."""
+        """Three-variable results show each coordinate pair beside the objective history."""
 
         problem = OptimizationProblem.from_bounds(
             lambda points: np.sum(points**2, axis=1),

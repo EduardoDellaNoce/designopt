@@ -1,4 +1,8 @@
-"""Behavioral tests for the native genetic-algorithm implementation.
+"""Check genetic algorithm operator invariants and controlled workflow outcomes.
+
+Literal populations expose fitness, parent selection, crossover, mutation, and survivor decisions.
+Explicit random number generators reproduce selection without changing shared random state.
+Callback payloads and zero variation rates must preserve operator inputs and evaluated work.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -72,10 +76,10 @@ def _never_converged(
 
 
 class GeneticAlgorithmLeafOperatorTests(unittest.TestCase):
-    """Check the behavior of the genetic-algorithm leaf operators."""
+    """Check genetic algorithm operators against manual values and defining invariants."""
 
     def test_fitness_transforms_apply_reciprocals_and_normalized_exponents(self) -> None:
-        """Inverse is literal reciprocal and normalized fitness supports its exponent."""
+        """Inverse fitness uses reciprocals. Normalized fitness applies the requested exponent."""
 
         assert_allclose(inverse_fitness(np.array([2.0, 4.0, 1.0])), [0.5, 0.25, 1.0])
         assert_allclose(
@@ -135,7 +139,9 @@ class GeneticAlgorithmLeafOperatorTests(unittest.TestCase):
         assert_allclose(exchange_one + exchange_two, parent_one + parent_two)
 
     def test_mutations_and_selection_respect_bounds_and_parent_distinctness(self) -> None:
-        """Mutations stay bounded and roulette pairs never repeat one parent."""
+        """Mutations remain within bounds. Roulette selection uses distinct parents within each
+        pair.
+        """
 
         parents = np.array([[1.0, 12.0], [3.0, 14.0], [5.0, 16.0]])
         lower = np.array([0.0, 10.0])
@@ -184,7 +190,10 @@ class GeneticAlgorithmLeafOperatorTests(unittest.TestCase):
                 )
 
     def test_explicit_generators_reproduce_roulette_selection(self) -> None:
-        """Equal independent generators reproduce draws without ambient RNG state."""
+        """Equal independent generators reproduce draws without ambient random number generator
+        (RNG)
+        state.
+        """
 
         fitness = np.array([1.0, 2.0, 3.0, 4.0])
         first = roulette_wheel_selection(fitness, default_rng(53), number_of_couples=6)
@@ -195,10 +204,14 @@ class GeneticAlgorithmLeafOperatorTests(unittest.TestCase):
 
 
 class GeneticAlgorithmWorkflowBehaviorTests(unittest.TestCase):
-    """Verify genetic-algorithm defaults, options, and retained decisions."""
+    """Check genetic algorithm defaults, callback options, and retained population decisions."""
 
     def test_default_crossover_preserves_the_fitter_parent(self) -> None:
-        """The optimizer defaults to fitness-aware heuristic crossover."""
+        """The optimizer defaults to fitness-aware heuristic crossover.
+
+        Heuristic crossover retains the fitter parent. The other child follows the parent-
+        difference direction.
+        """
 
         result = genetic_algorithm(
             _problem(),
@@ -301,7 +314,7 @@ class GeneticAlgorithmWorkflowBehaviorTests(unittest.TestCase):
         assert_array_equal(result.history[0].mutated, np.full((4, 1), 0.4))
 
     def test_legacy_three_argument_custom_crossover_remains_supported(self) -> None:
-        """Existing Python callbacks need not opt into the new fitness context."""
+        """Three-argument crossover callbacks remain valid without a fitness-context argument."""
 
         observed = False
 
@@ -334,7 +347,7 @@ class GeneticAlgorithmWorkflowBehaviorTests(unittest.TestCase):
         )
 
     def test_callback_option_payloads_require_string_keyed_mappings(self) -> None:
-        """Invalid payload containers fail before any optimizer iteration is started."""
+        """Reject invalid callback payload containers before starting optimization."""
 
         with self.assertRaises(TypeError):
             genetic_algorithm(_problem(), fitness_options=42)  # type: ignore[arg-type]
@@ -345,7 +358,10 @@ class GeneticAlgorithmWorkflowBehaviorTests(unittest.TestCase):
             )
 
     def test_zero_variation_rates_skip_empty_objective_evaluations(self) -> None:
-        """An unchanged population is not sent through the objective again."""
+        """An unchanged population is not sent through the objective again.
+
+        Without crossover or mutation, stored population objective values remain valid.
+        """
 
         calls: list[int] = []
 

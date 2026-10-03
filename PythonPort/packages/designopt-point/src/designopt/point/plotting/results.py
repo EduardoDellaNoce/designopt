@@ -1,4 +1,8 @@
-"""Final-result plots: traces, contours, gradients, and Pareto fronts.
+"""Draw optimization histories, objective contours, derivative traces, and Pareto fronts.
+
+Dashboards combine recorded designs and objective values with optional callback evaluations.
+Display limits and normalization can use observed data when problem bounds are infinite.
+Pareto plots show designs whose objective vectors are not dominated by other archived designs.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -70,6 +74,11 @@ def plot_results(
         Figure with design-variable and objective-history axes and, for a
         two-variable problem when requested, a contour/path axis.
 
+    Notes
+    -----
+    Use retained iteration numbers for the design and objective histories.
+    For a two-variable result, the optional third panel evaluates a contour grid and overlays the
+    recorded path.
     """
 
     dimension = result.problem.bounds.dimension
@@ -112,6 +121,11 @@ def plot_gradients(result: OptimizationResult) -> PlotResult:
     PlotResult
         Figure with gradient-norm and accepted-step-size axes.
 
+    Notes
+    -----
+    Filter retained records to gradient iterations.
+    Plot Euclidean gradient norms and accepted line-search step sizes against their recorded
+    iteration numbers.
     """
 
     gradient_steps = [item for item in result.history if isinstance(item, GradientIteration)]
@@ -159,6 +173,10 @@ def plot_line_search(result: OptimizationResult, iteration: int = -1) -> PlotRes
     PlotResult
         Figure with sampled objective values and the accepted-step reference line.
 
+    Notes
+    -----
+    Select one retained gradient iteration with ordinary Python indexing.
+    Draw its stored trial objective values against step sizes and mark the accepted step.
     """
 
     gradient_steps = [item for item in result.history if isinstance(item, GradientIteration)]
@@ -206,7 +224,7 @@ def plot_point_optimization_results(
     style_options: ProgressStyleOptions | None = None,
     plot_options: PlotOptions | None = None,
 ) -> PlotResult:
-    """Create a comprehensive native scalar-optimization result dashboard.
+    """Draw a dashboard of scalar optimization histories and optional spatial views.
 
     Parameters
     ----------
@@ -224,7 +242,8 @@ def plot_point_optimization_results(
     show_constraints : bool
         Draw zero-level constraint boundaries on the two-dimensional contour panel.
     constraints : Callable[[np.ndarray], object] | None
-        Constraint callbacks or evaluated constraint values.
+        Callback returning inequalities or an ``(inequality, equality)`` pair. Use the problem
+        constraints when omitted.
     contour_levels : int | Sequence[float]
         Number or locations of contour levels to draw.
     contour_resolution : int
@@ -239,12 +258,12 @@ def plot_point_optimization_results(
     line_type : HistoryRenderer
         Requested Matplotlib line or trajectory representation.
     subplot_structure : Literal['horizontal', 'vertical', 'grid', 'separate']
-        Arrange panels in a row, column, or two-column grid. The legacy
-        "separate" spelling is an alias for "grid"; all panels share one figure.
+        Arrange panels in a row, column, or two-column grid. The
+        "separate" value is an alias for "grid"; all panels share one figure.
     gradient_arrow_scale : float
-        Nonnegative multiplier for gradient-history arrows on the contour.
+        Nonnegative scale for the normalized finite-difference gradient arrow on the contour.
     make_individual_design_variable_plots : bool
-        Add value and relative-error panels for every design variable.
+        Add value and final-value difference panels for each design variable.
     make_normalized_design_variable_plots : bool
         Add combined normalized-value and normalized-error panels. Coordinates
         with two finite bounds use the bound interval. Other coordinates use
@@ -260,6 +279,17 @@ def plot_point_optimization_results(
     PlotResult
         Dashboard figure and all generated data axes.
 
+    Notes
+    -----
+    History error curves use the final recorded value minus each earlier value.
+    These errors describe change relative to the final design, not error relative to a known
+    optimum.
+    Normalize finite-bound coordinates by their bound interval and other coordinates by their
+    observed range.
+    Fixed intervals and constant histories map to zero.
+    Contour and surface grids respect actual bounds even when display limits include padding.
+    The contour's gradient arrow uses a finite-difference gradient at a reference point inside the
+    display grid.
     """
 
     dimension = result.problem.bounds.dimension
@@ -540,6 +570,12 @@ def plot_point_optimization_contour_2d(
     PlotResult
         Figure and contour axes, reusing ``figure`` when it was supplied.
 
+    Notes
+    -----
+    Build a Cartesian grid with spacing based on each bound width.
+    Evaluate one scalar objective value per point, then draw contour levels.
+    Reuse the first ordinary two-dimensional axes of a supplied figure.
+    If no such axes exist, create them.
     """
 
     from designopt.point.problem import Bounds
@@ -631,6 +667,12 @@ def plot_point_multiobjective_optimization_results(
     PlotResult
         Figure with objective-space Pareto front and first design-space projection.
 
+    Notes
+    -----
+    The archive contains nondominated objective vectors.
+    Plot the first two objective coordinates, even when the archive has more objectives.
+    The design panel uses the first two design coordinates.
+    For one design variable, plot that coordinate against the first objective value.
     """
 
     objective_count = result.pareto_objectives.shape[1]

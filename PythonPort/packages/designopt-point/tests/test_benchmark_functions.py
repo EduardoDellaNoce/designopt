@@ -1,4 +1,8 @@
-"""Known-minimum smoke tests for vectorized benchmark examples.
+"""Check vectorized benchmark values against known minima and independent reference values.
+
+Distinct sample rows check batch evaluation. Shifted minima distinguish an optimum from an arbitrary
+zero design.
+Configurable benchmarks reject missing parameters when their canonical defaults do not apply.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

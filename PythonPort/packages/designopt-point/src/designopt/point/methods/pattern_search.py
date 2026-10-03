@@ -1,16 +1,30 @@
-"""Derivative-free coordinate polling with an adaptive mesh.
+"""Minimize a bounded scalar objective by polling coordinate directions on an
+adaptive mesh.
 
-Poll positive and negative coordinate directions around the current design,
-scaled by the mesh and bound widths. Prefer feasible points over infeasible
-ones, then improve objective or violation as appropriate. Complete polling
-selects the best improving poll point; opportunistic polling accepts the first.
-Expand the mesh on acceptance and contract it otherwise. No derivatives are
-needed, and termination is based on mesh size or evaluation/iteration budgets.
+Accept one continuous initial design, finite bounds, and optional general
+constraints.
+Return the retained design, objective, actual residuals, termination evidence,
+and evaluated-poll history.
+Prefer feasible candidates over infeasible candidates.
+Among feasible candidates, require objective improvement beyond
+objective_tolerance.
+Among infeasible candidates, prefer lower violation and then an improving
+objective when violations are close.
+Complete polling selects the best improving evaluated candidate; default
+polling stops at the first improvement.
+Expand the mesh after acceptance and contract it otherwise.
+Stop on mesh tolerance, no remaining bounded motion, a callback, or an
+evaluation/iteration budget.
+An infeasible endpoint cannot report convergence success.
 
-PatternSearchIteration stores only evaluated poll points, their scalar objective
-and constraint violation, the accepted mask, and the resulting current design.
-mesh_size is the mesh used for that poll, before expansion or contraction.
-The scalar comes from ObjectiveEvaluator with its default evaluation policy.
+Poll positive and negative coordinate steps scaled by mesh_size and
+design-bound widths.
+This comparison requires no derivatives.
+A small mesh describes limited explored motion and does not prove global
+optimality.
+PatternSearchIteration stores only evaluated polls and their accepted mask.
+Its mesh_size is the size used before the update.
+ObjectiveEvaluator supplies the scalar through its default evaluation policy.
 
 Examples
 --------
@@ -62,7 +76,15 @@ from designopt.point.results import (
 
 @dataclass(frozen=True, slots=True, eq=False)
 class PatternSearchOptions(ImmutableArrayRecord):
-    """Bounded coordinate pattern-search controls.
+    """Configure bounded coordinate polling, mesh changes, and stopping.
+
+    Default to 100 iterations, 10000 objective rows, and initial_mesh_size=0.1.
+    Expand an accepted mesh by 2 and contract an unsuccessful mesh by 0.5.
+    mesh_tolerance=1e-6 controls geometric stopping; objective_tolerance=0 controls
+    required feasible objective improvement.
+    Default polling stops at the first improving point and keeps a deterministic
+    poll order.
+    History limits do not change callback visibility or actual evaluation counts.
 
     Attributes
     ----------
@@ -84,7 +106,8 @@ class PatternSearchOptions(ImmutableArrayRecord):
     mesh_tolerance : float
         Mesh size below which the search is considered converged.
     objective_tolerance : float
-        Absolute objective-change convergence tolerance.
+        Required objective decrease for a feasible candidate; this is not a separate convergence
+        check.
     complete_poll : bool
         Whether every poll direction is evaluated before choosing the best,
         instead of stopping at the first improving direction.
@@ -92,9 +115,9 @@ class PatternSearchOptions(ImmutableArrayRecord):
         Whether the order in which poll directions are tried is randomized
         each iteration.
     generator : Generator | None
-        NumPy Generator controlling stochastic operations; integer seeds are not accepted.
+        NumPy Generator controlling random draws. Supply a generator rather than an integer seed.
     stop_callback : StopCallback | None
-        Optional user callback invoked each iteration to request early termination.
+        Optional callback called after each iteration. Return true to request termination.
     """
 
     history_stride: int = 1
@@ -139,7 +162,13 @@ class PatternSearchOptions(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class PatternSearchIteration(IterationRecord):
-    """One bounded coordinate-poll iteration.
+    """Record one evaluated bounded coordinate poll and its selected endpoint.
+
+    mesh_size is the relative mesh before its next expansion or contraction.
+    poll_points, poll_objectives, and poll_violations contain only evaluated rows.
+    accepted identifies the chosen row or remains all false when the current design
+    is retained.
+    These records distinguish trial comparison from accepted design motion.
 
     Attributes
     ----------
@@ -164,12 +193,16 @@ class PatternSearchIteration(IterationRecord):
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class PatternSearchResult(OptimizationResult):
-    """Pattern-search result including final constraint residuals.
+    """Return the pattern-search endpoint with final constraint residuals.
+
+    Feasibility qualifies geometric convergence before success.
+    The result can retain a least-violating endpoint when no feasible design was
+    found.
 
     Attributes
     ----------
     final_constraints : ConstraintValues
-        Nonlinear constraint residuals at the returned design.
+        Combined constraint residuals at the returned design.
     """
 
     final_constraints: ConstraintValues
@@ -179,23 +212,29 @@ class PatternSearchResult(OptimizationResult):
 def pattern_search(
     problem: OptimizationProblem, *, options: PatternSearchOptions | None = None
 ) -> PatternSearchResult:
-    """Minimize a bounded scalar merit through adaptive coordinate polling.
+    """Minimize a bounded scalar through feasibility-first adaptive coordinate
+    polling.
+
+    Use the supplied PatternSearchOptions or its defaults.
+    Evaluate positive and negative bounded coordinate directions until the selected
+    polling policy is complete.
+    Return the retained endpoint, actual residuals, counts, and mesh/poll history.
+    Objective comparisons select feasible improvements; lower constraint violation
+    guides an infeasible starting design.
 
     Parameters
     ----------
     problem : OptimizationProblem
-        Optimization problem defining the objective, constraints, and bounds.
+        Problem containing the objective, constraints, bounds, and initial design.
     options : PatternSearchOptions | None
-        Initial mesh, expansion/contraction, tolerance, iteration, evaluation,
-        and polling controls; :class:`PatternSearchOptions` defaults are used
-        when omitted.
+        Initial mesh, mesh changes, tolerances, budgets, and polling controls.
+        If omitted, use :class:`PatternSearchOptions` defaults.
 
     Returns
     -------
     PatternSearchResult
-        Final design/objective/constraint residuals, termination status,
-        evaluation counts, and mesh/poll history.
-
+        Final design, objective, constraint residuals, status, and evaluation counts.
+        Include retained mesh and poll records.
     """
 
     options = PatternSearchOptions() if options is None else options
@@ -332,7 +371,12 @@ def pattern_search(
 
 
 def _poll_points(problem: OptimizationProblem, current: FloatArray, mesh_size: float) -> FloatArray:
-    """Return unique bounded positive and negative coordinate polls."""
+    """Return unique bounded positive and negative coordinate trial rows.
+
+    Scale each coordinate displacement by mesh_size times its bound width.
+    Clip proposals, omit zero motion, and remove duplicate rows.
+    Return a zero-row matrix when no coordinate has nonzero bounded motion.
+    """
 
     scale = mesh_size * problem.bounds.width
     points: list[FloatArray] = []
@@ -351,7 +395,12 @@ def _poll_points(problem: OptimizationProblem, current: FloatArray, mesh_size: f
 
 
 def _constraints(value: ConstraintValues | None) -> ConstraintValues:
-    """Normalize optional objective-evaluation constraints."""
+    """Return constraint values or an empty one-row constraint record.
+
+    If the evaluator supplied no constraints, use ConstraintValues.empty(1).
+    This normalization gives the poll comparison the same feasibility interface in
+    both cases.
+    """
 
     return ConstraintValues.empty(1) if value is None else value
 
@@ -364,7 +413,15 @@ def _improves(
     objective_tolerance: float,
     constraint_tolerance: float | None,
 ) -> bool:
-    """Apply feasibility-first pattern-search ordering."""
+    """Return whether a candidate improves the feasibility-first poll ordering.
+
+    A feasible candidate beats an infeasible current design.
+    If both are feasible, require an objective decrease larger than
+    objective_tolerance.
+    If both are infeasible, prefer lower violation beyond machine epsilon.
+    When violations are close, an objective improvement can also qualify.
+    Use each constraint source's tolerance when no global override is supplied.
+    """
 
     candidate_feasible = bool(candidate_constraints.feasible(constraint_tolerance)[0])
     current_feasible = bool(current_constraints.feasible(constraint_tolerance)[0])

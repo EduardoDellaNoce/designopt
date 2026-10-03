@@ -1,4 +1,10 @@
-"""Analytic regressions for bounded numerical and result contracts.
+"""Check bounded optimization results against analytic solutions and numerical invariants.
+
+Controlled problems exercise active bounds, integer projection, derivative domains, and coefficient
+ownership.
+Linear and quadratic programs include degenerate constraints and directions with zero curvature.
+Retention checks compare result values and callback observations independently of stored history
+size.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -37,7 +43,10 @@ from designopt.point.results import OptimizationResult, OptimizationStatus
 
 
 def test_near_equal_pareto_vectors_have_an_acyclic_front() -> None:
-    """Near-equal tradeoffs retain a nonempty aligned Pareto archive."""
+    """Near-equal tradeoffs retain a nonempty aligned Pareto archive.
+
+    Tolerance comparisons must not create a dominance cycle that removes every candidate.
+    """
     values = 1e-6 * np.array([[0, 0, 0], [-2, 1, 1], [-1, -1, 2]])
     np.testing.assert_array_equal(nondominated_mask(values, tolerance=1e-6), [True, True, True])
     problem = OptimizationProblem(lambda points: points, values, Bounds([-1e-5] * 3, [1e-5] * 3))
@@ -73,7 +82,10 @@ def test_simplex_recovers_the_optimal_basic_design(
 
 
 def test_semidefinite_qp_follows_a_null_space_descent_direction() -> None:
-    """A linear convex quadratic model reaches the bounding optimum."""
+    """A linear convex quadratic model reaches the bounding optimum.
+
+    Zero curvature permits linear descent until a real bound becomes active.
+    """
     result = solve_quadratic_program(
         QuadraticProgram(np.zeros((1, 1)), np.array([-1.0]), 0.0, Bounds([0.0], [1.0])), [0.5]
     )
@@ -149,7 +161,7 @@ def test_free_unbounded_lp_retains_its_status() -> None:
 
 
 def test_constraint_composition_survives_dataclass_replacement() -> None:
-    """Unrelated problem replacement preserves each residual exactly once."""
+    """Replacing unrelated problem fields preserves each residual without duplicate composition."""
     problem = OptimizationProblem(
         lambda x: x[:, 0],
         [[0.2]],
@@ -190,7 +202,7 @@ def test_exhausted_backtracking_returns_the_evaluated_start() -> None:
 
 
 def test_gp_rejects_nonfinite_configuration_and_bad_queries() -> None:
-    """Invalid public GP inputs fail before numerical factorization."""
+    """Invalid public Gaussian process (GP) inputs fail before numerical factorization."""
     with pytest.raises(ValueError, match="length_scale"):
         GaussianProcess(np.array([[0.0], [1.0]]), np.array([0.0, 1.0]), length_scale=np.nan)
     model = GaussianProcess(np.array([[0.0], [1.0]]), np.array([0.0, 1.0]))
@@ -213,7 +225,11 @@ def test_sampling_initial_record_belongs_to_the_first_evaluated_row() -> None:
 
 
 def test_rank_deficient_equalities_preserve_the_convex_optimum() -> None:
-    """Redundant affine equalities do not prevent a valid QP KKT solution."""
+    """Redundant affine equalities do not prevent a valid quadratic programming (QP) Karush-Kuhn-
+    Tucker (KKT) solution.
+
+    Dependent equality rows describe the same feasible set and must not alter the solution.
+    """
     program = QuadraticProgram(
         np.eye(2),
         np.zeros(2),
@@ -241,7 +257,7 @@ def test_program_coefficients_are_independent_of_caller_mutation() -> None:
     with pytest.raises(ValueError):
         program.linear[0] = 3.0
 
-    # This optimum depends on both retained constraint coefficients.
+    # Both retained constraint coefficients determine this optimum.
     matrix = np.array([[1.0]])
     rhs = np.array([0.5])
     constrained = LinearProgram(
@@ -290,7 +306,10 @@ def test_history_decimation_keeps_results_and_callback_observations() -> None:
 
 
 def test_standard_quadratic_conversion_preserves_the_objective() -> None:
-    """The half-quadratic convention converts to the native model exactly once."""
+    """The half-quadratic convention converts to the native model exactly once.
+
+    The conversion accounts for the one-half multiplier in the source quadratic convention.
+    """
     from designopt.point.coefficients import ProgramCoefficients
 
     coefficients = ProgramCoefficients(

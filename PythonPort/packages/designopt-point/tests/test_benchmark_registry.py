@@ -1,4 +1,8 @@
-"""Tests for the benchmark registry.
+"""Check registered benchmark domains, output widths, and numerical reference values.
+
+The registry supplies each function with design bounds and requirement limits.
+Composite benchmarks place their component responses in separate output columns.
+Electrostatic actuator checks use the analytic pull-in gap and voltage relationships.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -22,7 +26,7 @@ from designopt.point.benchmarks import (
 
 
 class BenchmarkRegistryStructureTests(unittest.TestCase):
-    """The registry holds well-formed benchmark definitions."""
+    """Check registered benchmark domains and output schemas."""
 
     def test_every_entry_is_well_formed(self) -> None:
         self.assertTrue(BENCHMARK_REGISTRY)
@@ -43,7 +47,7 @@ class BenchmarkRegistryStructureTests(unittest.TestCase):
                     )
                 )
 
-                # Ordered limits: lower <= upper wherever both are finite.
+                # Where both limits are finite, require lower <= upper.
                 lower_limit = entry.desired_output_lower_limit
                 upper_limit = entry.desired_output_upper_limit
                 self.assertEqual(lower_limit.shape, upper_limit.shape)
@@ -59,7 +63,7 @@ class BenchmarkRegistryStructureTests(unittest.TestCase):
                 value = entry.function(midpoint[None, :])
                 value = np.asarray(value)
                 self.assertTrue(np.all(np.isfinite(value)))
-                # Output width matches the number of output limits declared.
+                # Each declared output limit corresponds to one response column.
                 n_outputs = entry.desired_output_lower_limit.shape[0]
                 if n_outputs == 1:
                     self.assertIn(value.shape, ((1,), (1, 1)))
@@ -83,8 +87,8 @@ class BenchmarkRegistryStructureTests(unittest.TestCase):
             get_benchmark("NotARealBenchmark")
 
     def test_known_registry_keys_are_present(self) -> None:
-        # Spot-check a representative subset of the registry keys,
-        # including math, mixed, and engineering benchmarks.
+        # Check representative public registry keys.
+        # Include mathematical, composite, and engineering benchmarks.
         for key in (
             "Ackley-2",
             "Ackley-10-RegularLimits",
@@ -102,7 +106,7 @@ class BenchmarkRegistryStructureTests(unittest.TestCase):
 
 
 class BenchmarkRegistryValueBehaviorTests(unittest.TestCase):
-    """Evaluations at documented optima match the reference values."""
+    """Check benchmark minima against analytic and published mathematical values."""
 
     def test_ackley_registry_entry_has_zero_value_at_the_origin(self) -> None:
         entry = get_benchmark("Ackley-2")
@@ -114,8 +118,8 @@ class BenchmarkRegistryValueBehaviorTests(unittest.TestCase):
 
     def test_hartman6_registry_entry_reaches_the_published_minimum(self) -> None:
         entry = get_benchmark("Hartman6")
-        # Rounded literature optimum (https://www.sfu.ca/~ssurjano/hart6.html);
-        # the rounding limits precision, so this pins the value to 2 places.
+        # Use the rounded published optimum: https://www.sfu.ca/~ssurjano/hart6.html.
+        # Input rounding limits precision. Compare the result to two decimal places.
         optimum = np.array([[0.20169, 0.150011, 0.476874, 0.275332, 0.311652, 0.6573]])
         self.assertAlmostEqual(float(entry.function(optimum)[0]), -3.322368, places=2)
 
@@ -126,7 +130,7 @@ class BenchmarkRegistryValueBehaviorTests(unittest.TestCase):
 
 
 class MixedBenchmarkTests(unittest.TestCase):
-    """The three mixed-function composites stack two existing benchmarks."""
+    """Check that each composite returns its two component benchmark outputs."""
 
     def test_trid_zakharov_stacks_trid_and_zakharov(self) -> None:
         from designopt.point.benchmarks import trid, zakharov
@@ -154,10 +158,10 @@ class MixedBenchmarkTests(unittest.TestCase):
 
 
 class ElectrostaticActuatorModelTests(unittest.TestCase):
-    """Tests of the electrostatic parallel-plate micro-actuator model."""
+    """Check parallel-plate electrostatic actuator responses against analytic pull-in values."""
 
     def test_three_column_input_uses_vacuum_permittivity(self) -> None:
-        # gapRest=3um, area=1000um^2, stiffness=1 N/m -> hand-computed reference.
+        # Hand-calculated reference: gapRest=3um, area=1000um^2, stiffness=1 N/m.
         design = np.array([[3.0, 1000.0, 1.0]])
         result = electrostatic_parallel_plate_micro_actuator_model(design)
         self.assertEqual(result.shape, (1, 2))
@@ -171,7 +175,7 @@ class ElectrostaticActuatorModelTests(unittest.TestCase):
 
     def test_fourth_column_overrides_vacuum_permittivity(self) -> None:
         design_default = np.array([[3.0, 1000.0, 1.0]])
-        # Four times vacuum permittivity halves the analytic pull-in voltage.
+        # Quadrupling vacuum permittivity halves the analytic pull-in voltage.
         design_custom = np.array([[3.0, 1000.0, 1.0, 35.4167512512]])
         result_default = electrostatic_parallel_plate_micro_actuator_model(design_default)
         result_custom = electrostatic_parallel_plate_micro_actuator_model(design_custom)
@@ -180,7 +184,8 @@ class ElectrostaticActuatorModelTests(unittest.TestCase):
 
     def test_higher_permittivity_lowers_pull_in_voltage(self) -> None:
         design_vacuum = np.array([[3.0, 1000.0, 1.0]])
-        design_dense = np.array([[3.0, 1000.0, 1.0, 100.0]])  # much larger permittivity
+        design_dense = np.array([[3.0, 1000.0, 1.0, 100.0]])  # Use a permittivity much larger than
+        # the vacuum value.
         voltage_vacuum = electrostatic_parallel_plate_micro_actuator_model(design_vacuum)[0, 1]
         voltage_dense = electrostatic_parallel_plate_micro_actuator_model(design_dense)[0, 1]
         self.assertLess(voltage_dense, voltage_vacuum)

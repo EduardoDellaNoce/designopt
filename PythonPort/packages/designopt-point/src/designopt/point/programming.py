@@ -1,4 +1,9 @@
-"""Callback-to-coefficient adapters for linear and quadratic programs.
+"""Recover coefficients from objective and constraint callbacks and solve the resulting linear or
+
+quadratic program.
+Keep probe and independent validation callback counts separate from coefficient arithmetic.
+The coefficient representation lets program solvers operate without repeatedly calling the original
+model.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -48,12 +53,17 @@ def optimization_linear_programming(
 ) -> LinearProgrammingResult:
     """Recover an affine callback problem and solve it with SciPy HiGHS.
 
+    Return a SciPy HiGHS solve result with callback recovery and validation counts included.
+    Probe the callback within its design domain, convert residual constants to right-hand sides, and
+    solve the coefficient model.
+    Independent finite samples check the affine assumption but cannot prove it globally.
+
     Parameters
     ----------
     objective_function : Callable[..., object]
         Sample-major scalar callback assumed affine in the design variables.
     initial_design : object
-        Initial design point or sample-major starting population.
+        One initial design point matching the bound dimension.
     lower_bound : object
         Per-variable lower bounds.
     upper_bound : object
@@ -80,7 +90,6 @@ def optimization_linear_programming(
     LinearProgrammingResult
         HiGHS design/objective, slack values, translated termination status,
         and evaluation counts. Pivot history is empty; use simplex for tableaux.
-
     """
 
     initial = _as_real_array(initial_design, name="initial_design").reshape(-1)
@@ -150,12 +159,18 @@ def optimization_quadratic_programming(
 ) -> QuadraticProgrammingResult:
     """Recover a quadratic callback problem and solve it by active set.
 
+    Return an active-set quadratic program result with callback recovery and validation counts
+    included.
+    Recover the quadratic objective and affine constraints within bounds before solving the convex
+    coefficient model.
+    Independent sample checks support the model assumption without proving polynomial degree.
+
     Parameters
     ----------
     objective_function : Callable[..., object]
         Sample-major scalar callback assumed quadratic in the design variables.
     initial_design : object
-        Initial design point or sample-major starting population.
+        One initial design point matching the bound dimension.
     lower_bound : object
         Per-variable lower bounds.
     upper_bound : object
@@ -171,8 +186,8 @@ def optimization_quadratic_programming(
         tableau retention/printing controls; :class:`ActiveSetOptions` defaults
         are used when omitted.
     validate_model : bool
-        Re-evaluate callbacks at independent points and reject objective terms
-        above degree two or non-affine constraints.
+            Re-evaluate callbacks at independent points and reject a quadratic objective or affine
+        constraints inconsistent with sampled callback values.
     validation_tolerance : float
         Relative and absolute tolerance for callback-versus-coefficient comparisons.
 
@@ -184,7 +199,6 @@ def optimization_quadratic_programming(
     QuadraticProgrammingResult
         Optimal design/objective, inequality/equality multipliers, active-set
         mask, termination data, and tableau history when retained.
-
     """
 
     initial = _as_real_array(initial_design, name="initial_design").reshape(-1)
@@ -244,7 +258,12 @@ def optimization_quadratic_programming(
 def _callback_matrix(
     function: Callable[..., object], points: FloatArray, options: Mapping[str, object]
 ) -> FloatArray:
-    """Evaluate callbacks and stack their outputs as matrix columns."""
+    """Evaluate callbacks and stack their outputs as matrix columns.
+
+    Forward callback keyword options and normalize outputs to a finite real matrix with one row per
+    sample.
+    A scalar output is valid only for one requested sample.
+    """
     values = _as_real_array(function(points, **dict(options)), name="objective_function")
     if values.ndim == 0:
         if points.shape[0] != 1:
@@ -269,7 +288,11 @@ def _extract_affine_callback(
     options: Mapping[str, object],
     probe_options: CoefficientProbeOptions,
 ) -> tuple[FloatArray, FloatArray]:
-    """Extract affine coefficients from one callback, preserving empty input."""
+    """Extract affine coefficients from one callback, preserving empty input.
+
+    Return the linear rows and constants recovered through the shared affine probe routine.
+    The callback matrix adapter ensures each probe keeps the requested sample-row layout.
+    """
     model = extract_affine_coefficients(
         lambda points: _callback_matrix(function, points, options),
         dimension,
@@ -285,7 +308,12 @@ def _extract_quadratic_callback(
     options: Mapping[str, object],
     probe_options: CoefficientProbeOptions,
 ) -> tuple[FloatArray, FloatArray, FloatArray]:
-    """Extract quadratic coefficients from one callback, preserving empties."""
+    """Extract quadratic coefficients from one callback, preserving empties.
+
+    Return quadratic, linear, and constant arrays recovered through the shared quadratic probe
+    routine.
+    The callback matrix adapter normalizes output layout before extracting coefficients.
+    """
     model = extract_quadratic_coefficients(
         lambda points: _callback_matrix(function, points, options),
         dimension,
@@ -301,7 +329,13 @@ def _extract_constraints(
     options: Mapping[str, object],
     probe_options: CoefficientProbeOptions,
 ) -> tuple[FloatArray, FloatArray, FloatArray, FloatArray]:
-    """Extract linear or quadratic coefficients for each constraint group."""
+    """Extract linear or quadratic coefficients for each constraint group.
+
+    Return affine coefficients for both nonlinear callback residual groups, or empty arrays when
+    absent.
+    Combine both groups during each probe, then split them using their validated widths.
+    This avoids duplicate callback work for inequality and equality recovery.
+    """
     if function is None:
         empty_matrix = np.empty((0, dimension), dtype=np.float64)
         empty_vector = np.empty(0, dtype=np.float64)
@@ -310,7 +344,12 @@ def _extract_constraints(
     widths: tuple[int, int] | None = None
 
     def combined(points: FloatArray, **kwargs: object) -> FloatArray:
-        """Recover both affine channels from one batch without duplicate callback work."""
+        """Recover both affine channels from one batch without duplicate callback work.
+
+        Evaluate both residual groups once and concatenate their columns.
+        Require stable inequality and equality widths so the recovered rows can be split
+        consistently.
+        """
         nonlocal widths
         inequality, equality, _ = evaluate_optimization_constraint(function, points, **kwargs)
         observed_widths = inequality.shape[1], equality.shape[1]
@@ -339,7 +378,13 @@ def _validate_callback_program(
     tolerance: float,
     probe_options: CoefficientProbeOptions,
 ) -> None:
-    """Compare coefficient-model and callback values at representative points."""
+    """Compare coefficient-model and callback values at representative points.
+
+    Compare callback outputs with coefficient objective and residual predictions at bounded
+    representative points.
+    Use supplied relative and absolute tolerances; finite comparisons cannot establish a global
+    polynomial identity.
+    """
     tolerance = _as_real_scalar(tolerance, name="validation_tolerance")
     if tolerance < 0.0 or not np.isfinite(tolerance):
         raise ValueError("validation_tolerance must be finite and nonnegative.")
@@ -389,10 +434,19 @@ def _count_callback(
     rows: dict[str, int],
     batches: dict[str, int],
 ) -> Callable[..., object]:
-    """Count actual callback rows/batches across recovery and independent validation."""
+    """Count actual callback rows/batches across recovery and independent validation.
+
+    Return a callback that records actual design rows and batches before evaluation.
+    Count recovery and validation work at the user callback interface, excluding coefficient
+    arithmetic.
+    """
 
     def evaluate(points: FloatArray, **kwargs: object) -> object:
-        """Invoke one model batch while retaining its actual work units."""
+        """Invoke one model batch while retaining its actual work units.
+
+        Increase row and batch counts, then forward one callback batch and its keyword options.
+        Counts describe requested model work even when the callback raises an error.
+        """
         rows[channel] += points.shape[0]
         batches[channel] += 1
         return callback(points, **kwargs)
@@ -405,7 +459,11 @@ def _add_callback_counts[T: LinearProgrammingResult | QuadraticProgrammingResult
     rows: dict[str, int],
     batches: dict[str, int],
 ) -> T:
-    """Include recovery work without conflating coefficient arithmetic with model work."""
+    """Include recovery work without conflating coefficient arithmetic with model work.
+
+    Add recovery and validation counts to the existing solver result counts.
+    Keep coefficient arithmetic excluded because it does not invoke the user model.
+    """
     return replace(
         result,
         counts=replace(

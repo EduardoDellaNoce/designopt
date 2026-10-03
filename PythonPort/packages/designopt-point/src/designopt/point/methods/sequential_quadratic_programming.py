@@ -1,18 +1,34 @@
-"""Sequential quadratic programming with a merit-function line search.
+"""Solve nonlinear constrained problems through sequential quadratic programming
+(SQP) and a merit line search.
 
-At each iterate minimize g.T*s + 0.5*s.T*B*s subject to linearized constraints
-and displacement bounds. The default feasible-start active-set QP solver can
-be replaced by a quadratic_solver callback. Estimate B by guarded BFGS or an
-explicit Hessian, optionally using the Lagrangian formulation. QP multipliers
-update strictly larger weights of an L1 merit function for the subsequent line
-search. Indefinite Hessians receive a diagonal shift for the convex QP subsolver;
-accepted steps are evaluated on the actual objective and residuals.
+Accept one continuous initial point, finite bounds, configured constraints, and
+optional derivative/solver callbacks.
+Return accepted designs, evaluator objectives, actual residuals, counts, and
+iteration records.
+Use the native feasible-start quadratic programming (QP) solver unless
+quadratic_solver replaces it.
+Shift negative Hessian curvature before passing the model to this convex
+backend.
+Search the weighted absolute-residual merit and evaluate accepted endpoints
+with the original objective and constraints.
+Final feasibility and default stationarity verification qualify
+objective-stagnation convergence.
 
-Inequalities use c(x) <= 0. History records the accepted design, its evaluator
-scalar, and actual constraint residuals; objective_value is not the L1 line-search
-merit. The common finalizer rejects objective stagnation when a feasible
-first-order descent direction remains. Callback evaluation accounting wraps
-the outer algorithm independently of the mathematical iteration.
+Minimize g.T*s + 0.5*s.T*B*s with linearized constraints and displacement
+bounds.
+Here, g is the objective gradient and B models objective or Lagrangian
+curvature.
+The Lagrangian combines objective and constraint terms through their
+multipliers.
+Use explicit Hessians or guarded Broyden-Fletcher-Goldfarb-Shanno (BFGS)
+updates for B.
+When updating Lagrangian curvature, use the current multipliers at both secant
+endpoints.
+QP multipliers set larger weights for the L1 merit, which sums weighted
+positive inequality and absolute equality residuals.
+The stored objective_value remains the evaluator scalar rather than this
+additional line-search merit.
+Local models and derivative accuracy limit the convergence conclusions.
 
 Examples
 --------
@@ -93,21 +109,34 @@ from designopt.point.results import (
 
 @dataclass(frozen=True, slots=True, eq=False)
 class SqpOptions(ImmutableArrayRecord):
-    """Sequential quadratic programming controls.
+    """Configure sequential quadratic programming (SQP) curvature, search, and final
+    verification.
+
+    Default to 100 iterations and objective tolerance=1e-6.
+    Use Lagrangian curvature by default with explicit numerical Hessians.
+    If use_bfgs is true, apply guarded Broyden-Fletcher-Goldfarb-Shanno (BFGS)
+    secant updates instead.
+    curvature_tolerance defaults to 1e-12, and normalize_direction defaults to
+    false.
+    Initialize omitted constraint multipliers to zero.
+    Use the native active-set quadratic programming backend and golden-section
+    merit search by default.
+    StationarityOptions separately verifies feasible local descent before accepting
+    stagnation convergence.
 
     Attributes
     ----------
     derivative_policy : DerivativePolicy
-        Bound-aware numerical gradient, Jacobian and Hessian relative steps.
-        Supplied analytic providers remain in use during final verification.
+        Relative steps for numerical gradients, Jacobians, and Hessians inside bounds.
+        Use supplied analytic providers during final verification too.
     stationarity : StationarityOptions
-        Final verification, active-set and descent-LP settings; verification
-        remains enabled by default.
+        Controls for final verification, active inequalities, and feasible-descent
+        linear programs. Enable verification by default.
     history_stride : int
-        Retain first, latest, and each stride-th completed iteration.
+        Retain the first and latest completed iterations, and every history_stride iterations.
     history_limit : int | None
-        Optional positive cap retaining the latest selected records; counts
-        and completed iterations remain independent of trace retention.
+        Positive optional limit on retained records. Keep the latest selected records.
+        Retention does not change counts or completed iterations.
     max_iterations : int
         Maximum number of algorithm iterations.
     tolerance : float
@@ -134,7 +163,7 @@ class SqpOptions(ImmutableArrayRecord):
     quadratic_program_options : ActiveSetOptions
         Controls for the active-set solver used on each quadratic subproblem.
     stop_callback : StopCallback | None
-        Optional user callback invoked each iteration to request early termination.
+        Optional callback called after each iteration. Return true to request termination.
     """
 
     derivative_policy: DerivativePolicy = field(default_factory=DerivativePolicy)
@@ -205,20 +234,30 @@ def sequential_quadratic_programming(
     line_search_function: ConstraintLineSearch | None = None,
     convergence_function: ConstraintConvergence | None = None,
 ) -> ConstrainedOptimizationResult:
-    """Solve a nonlinear constrained problem using SQP and a merit line search.
+    """Solve a constrained objective with sequential quadratic programming (SQP) and
+    merit search.
+
+    Use one continuous initial point, finite bounds, and analytic or bounded
+    numerical derivatives.
+    Solve a convexified quadratic step model with linearized constraints.
+    Update merit weights from its multipliers and search within the bounded step
+    segment.
+    Return actual objective/residual endpoints, counts, termination evidence, and
+    retained history.
+    The quadratic and merit models guide local movement; final feasibility and
+    stationarity checks qualify convergence.
 
     Parameters
     ----------
     problem : OptimizationProblem
-        Optimization problem defining the objective, constraints, and bounds.
+        Problem containing the objective, constraints, bounds, and initial design.
     options : SqpOptions | None
-        Hessian formulation, multiplier initialization, line-search,
-        quadratic-subproblem, convergence, and iteration controls;
-        :class:`SqpOptions` defaults are used when omitted.
+        Hessian model, initial multipliers, line search, subproblem budget,
+        convergence, and outer iterations. If omitted, use :class:`SqpOptions` defaults.
     gradient_function : GradientFunction | None
         Optional analytic objective-gradient callback.
     hessian_function : Callable[[Callable[[FloatArray], float], FloatArray], FloatArray] | None
-        Optional analytic objective-Hessian callback.
+        Optional Hessian callback for the supplied objective or Lagrangian scalar.
     jacobian_function : JacobianFunction | None
         Optional analytic constraint-Jacobian callback.
     quadratic_solver : QuadraticSubproblemSolver | None
@@ -232,9 +271,8 @@ def sequential_quadratic_programming(
     Returns
     -------
     ConstrainedOptimizationResult
-        Final design/objective/constraint residuals, termination status,
-        evaluation counts, and per-iteration point, objective, and constraint records.
-
+        Final design, objective, constraint residuals, status, and evaluation counts.
+        Include retained design, objective, and constraint records for outer iterations.
     """
 
     options = SqpOptions() if options is None else options
@@ -321,9 +359,9 @@ def sequential_quadratic_programming(
             )
             if hessian.shape != (dimension, dimension) or not np.all(np.isfinite(hessian)):
                 raise ValueError("hessian_function must return a finite square variable matrix.")
-        # The convex QP subsolver requires a positive semidefinite model. Shift
-        # negative curvature while retaining the objective gradient and actual
-        # merit evaluations; final convergence still requires stationarity.
+        # The quadratic program subsolver requires a positive semidefinite Hessian.
+        # Shift negative curvature. Retain the objective gradient and actual merit values.
+        # Verify stationarity before accepting final convergence.
         hessian = 0.5 * (hessian + hessian.T)
         minimum_eigenvalue = float(np.min(np.linalg.eigvalsh(hessian)))
         if minimum_eigenvalue < 0.0:
@@ -465,7 +503,14 @@ def _merit_value(
     inequality_weights: FloatArray,
     equality_weights: FloatArray,
 ) -> float:
-    """Evaluate an exact L1 merit function with captured iteration weights."""
+    """Return the evaluator scalar plus weighted absolute constraint penalties at one
+    point.
+
+    Use positive inequality residuals and absolute equality residuals with the
+    captured iteration weights.
+    This L1 merit sums constraint magnitudes to guide line search while the result
+    stores the ordinary evaluator scalar.
+    """
 
     value = evaluator.scalar(point)
     residuals = constraints.evaluate(point)
@@ -484,7 +529,13 @@ def _lagrangian_value(
     inequality_multipliers: FloatArray,
     equality_multipliers: FloatArray,
 ) -> float:
-    """Evaluate the current SQP Lagrangian for Hessian approximation."""
+    """Return the current sequential quadratic programming (SQP) Lagrangian scalar.
+
+    Add each inequality and equality residual multiplied by its supplied multiplier
+    to the evaluator scalar.
+    This scalar gives numerical or analytic Hessian providers the selected
+    constraint-curvature model.
+    """
 
     residuals = constraints.evaluate(point)
     return float(
@@ -495,7 +546,12 @@ def _lagrangian_value(
 
 
 def _initial_multipliers(value: FloatArray | None, size: int, name: str) -> FloatArray:
-    """Expand and validate optional initial Lagrange multipliers."""
+    """Return one initial multiplier per corresponding constraint.
+
+    If value is None, return zeros of length size.
+    Expand a scalar to every row; otherwise, require exactly size flattened values.
+    Return a copy so later solver updates do not modify the caller's array.
+    """
 
     if value is None:
         return np.zeros(size, dtype=np.float64)

@@ -1,4 +1,7 @@
-"""Scoped accounting at user callback boundaries, including nested solver work.
+"""Count objective and constraint callback rows and batches for each solver call.
+
+Include nested solver work and enforce optional callback row limits.
+Count user callback work at its call boundary; coefficient arithmetic does not invoke a user model.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -29,6 +32,11 @@ from designopt.point.results import OptimizationResult, OptimizationStatus
 
 class EvaluationBudgetExceededError(RuntimeError):
     """Report a callback batch rejected before exceeding its hard row cap.
+
+    Retain completed counts and the best captured feasible scalar-objective candidate when a new
+    batch exceeds its limit.
+    Reserve an entire batch before invoking the callback, so rejected rows do not contribute model
+    work.
 
     Attributes
     ----------
@@ -71,6 +79,10 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
 ) -> Callable[Concatenate[OptimizationProblem, P], R]:
     """Count actual callback batches and rows across one complete solver invocation.
 
+    Return a wrapped solver with separate objective and constraint counters.
+    Count rows before each callback invocation and reject a batch that exceeds its configured row
+    limit.
+
     The callback wrappers preserve values and calling conventions. Nested
     solvers keep independent counters; the outer invocation includes their
     user-model work, feasibility searches, derivatives, and result selection.
@@ -87,7 +99,12 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
         last_constraints: dict[str, tuple[FloatArray, object]] = {}
 
         def capture_incumbent() -> None:
-            """Reuse matched callback evidence without spending final-check rows."""
+            """Reuse matched callback evidence without spending final-check rows.
+
+            Match the last objective design rows with recorded constraint design rows.
+            Select the lowest finite feasible scalar objective without making another callback
+            request.
+            """
             nonlocal incumbent, verified_evidence
             if last_objective is None:
                 return
@@ -139,7 +156,8 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
                     if incumbent is None or values[best] < incumbent[1]:
                         incumbent = points[best].copy(), float(values[best])
             except (TypeError, ValueError):
-                # Evidence validation cannot alter the consuming boundary's diagnostics.
+                # Leave callback validation errors to the consuming evaluator.
+                # Evidence capture must not replace those errors.
                 return
 
         def wrap[T](
@@ -220,7 +238,12 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
             merit_evaluator = ObjectiveEvaluator(problem, evaluation)
 
             def merit(points: object) -> FloatArray:
-                """Reevaluate the saved scalarization and constraint merit for plots."""
+                """Reevaluate the saved scalarization and constraint merit for plots.
+
+                Apply the saved evaluation policy to later plot samples.
+                These plot evaluations occur after the solve and do not change completed solver
+                counts.
+                """
                 return merit_evaluator._evaluate(points, include_records=False)[0]
 
             result = replace(
@@ -234,8 +257,8 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
                 evaluation_options=result.evaluation_options or evaluation,
             )
             if hasattr(result, "useful_completion"):
-                # Concrete result subclasses may add completion metadata beyond
-                # the common dataclass fields; the runtime feature check scopes it.
+                # Some result subclasses add useful completion evidence.
+                # Update that evidence only when the returned result exposes it.
                 completion_fields: dict[str, Any] = {
                     "useful_completion": bool(result.useful_completion) and feasible
                 }

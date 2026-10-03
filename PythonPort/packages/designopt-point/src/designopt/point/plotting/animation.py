@@ -1,4 +1,8 @@
-"""Slider, GIF, and video export shared by the progress plots.
+"""Create frame sliders and export optimization animations or individual images.
+
+One callback updates the artists for each frame. The controller synchronizes playback and slider
+selection.
+Exports use Matplotlib writers and restore the selected frame after saving.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -49,10 +53,7 @@ def plot_create_gif_video_slider(
     pause_between_frames: bool | None = None,
     figure_size_inches: tuple[float, float] | None = None,
 ) -> AnimationController:
-    """Create an animation with slider, selected-frame, and export policies.
-
-    The final frame is displayed initially. ``animation_options`` is the preferred typed
-    interface; legacy keyword arguments remain supported and override fields from that object.
+    """Create an animation and configure its slider and exports.
 
     Parameters
     ----------
@@ -65,23 +66,23 @@ def plot_create_gif_video_slider(
     frames_per_second : float | None
         Positive output animation frame rate.
     interactive_slider : bool | None
-        Legacy override enabling or suppressing the interactive frame slider.
+        Override enabling or suppressing the interactive frame slider.
     save_path : str | Path | None
         Destination path for an exported animation.
     save_individual_frames : str | Path | None
-        Legacy override for the directory receiving selected still frames.
+        Override for the directory receiving selected still frames.
     dpi : int | None
         Output resolution in dots per inch.
     animation_options : AnimationOptions | None
-        Typed frame-rate, export, DPI, writer, and pause policy.
+        Frame rate, export, dots-per-inch resolution, writer, and pause settings.
     slider_options : SliderOptions | None
         Typed slider visibility, placement, label and initial frame.
     selected_frames : Sequence[int] | None
-        Legacy override selecting zero-based frames for still-image export.
+        Override selecting zero-based frames for still-image export.
     frame_filename : str | None
-        Legacy filename format used for exported still frames.
+        Filename format used for exported still frames.
     frame_save_options : Mapping[str, object] | None
-        Legacy keyword options forwarded to :meth:`Figure.savefig` for stills.
+        Keyword options forwarded to :meth:`Figure.savefig` for stills.
     writer : str | AbstractMovieWriter | None
         Matplotlib animation writer name or writer instance.
     writer_options : Mapping[str, object] | None
@@ -89,7 +90,7 @@ def plot_create_gif_video_slider(
     pause_between_frames : bool | None
         Optional delay between interactively displayed frames.
     figure_size_inches : tuple[float, float] | None
-        Legacy positive ``(width, height)`` override applied before animation creation.
+        Positive ``(width, height)`` override applied before animation creation.
 
     Returns
     -------
@@ -97,6 +98,15 @@ def plot_create_gif_video_slider(
         Controller containing the ``FuncAnimation``, optional slider, synchronized
         frame callback, export policy, and current frame.
 
+    Notes
+    -----
+    The update callback supplies the artists for each zero-based frame index.
+    Playback and slider changes call the same controller method.
+    Explicit keyword values override the corresponding option-record fields.
+    The slider starts at the last frame unless its initial-frame option selects another frame.
+    A single-frame animation has no slider widget.
+    Resource limits are checked before updates and exports.
+    Individual image export restores the initial frame. Animation export restores the current frame.
     """
 
     if isinstance(frame_count, bool) or not isinstance(frame_count, (int, np.integer)):
@@ -245,7 +255,12 @@ def _initial_animation_frame(
     initial_frame: Literal["first", "last"] | int,
     frame_count: int,
 ) -> int:
-    """Resolve and validate the first frame shown by an animation."""
+    """Resolve and validate the first frame shown by an animation.
+
+    The strings select the first or last index. Negative integer indices count backward from the
+    frame count.
+    An index outside the available frame range raises ``IndexError``.
+    """
     if initial_frame == "first":
         return 0
     if initial_frame == "last":

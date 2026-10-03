@@ -1,4 +1,9 @@
-"""Analytic sparse-history origins, merit and display resource behavior.
+"""Check plotted origins, merits, and iteration coordinates from sparse histories.
+
+Literal records retain distinct iteration numbers and actual starting points.
+Curve evaluation must use the saved merit context at the recorded origin.
+Unbounded coordinates use finite display spans. Population transitions use explicit starting
+populations.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -48,7 +53,7 @@ def owned_figures() -> Iterator[None]:
 
 
 def _sparse_result() -> OptimizationResult:
-    """Build literal quarter-sphere steps with three retained iteration IDs."""
+    """Build literal quarter-sphere steps with three retained iteration identifiers."""
     problem = OptimizationProblem.from_bounds(
         lambda points: np.sum(points**2, axis=1), [2.0, 1.0], [-3.0, -3.0], [3.0, 3.0]
     )
@@ -100,7 +105,7 @@ def _sparse_result() -> OptimizationResult:
 
 @pytest.mark.parametrize("plotter", [plot_results, plot_point_optimization_results])
 def test_sparse_dashboard_uses_recorded_iteration_coordinates(plotter: object) -> None:
-    """History panels retain meaningful iteration locations [0,1,3,6]."""
+    """History panels use retained iteration coordinates [0,1,3,6]."""
     plotted = plotter(_sparse_result())
     np.testing.assert_allclose(plotted.axes[0].lines[0].get_xdata(), [0, 1, 3, 6], atol=1e-12)
 
@@ -115,7 +120,10 @@ def test_gradient_arrows_start_at_actual_sparse_step_origin() -> None:
 
 
 def test_line_curve_uses_saved_merit_at_actual_sparse_origin() -> None:
-    """Alpha zero evaluates the recorded start under the retained merit context."""
+    """Alpha zero evaluates the recorded start under the retained merit context.
+
+    Step size zero must evaluate the retained merit callback at the actual starting point.
+    """
     result = replace(
         _sparse_result(), merit_function=lambda points: 3.0 * np.sum(points**2, axis=1)
     )
@@ -157,7 +165,11 @@ def test_unbounded_progress_arrows_have_finite_vertices() -> None:
 
 
 def test_sparse_population_uses_explicit_pre_step_population() -> None:
-    """Current-population markers show the actual generation-five coordinates."""
+    """Current-population markers show the actual generation-five coordinates.
+
+    Sparse storage can omit the preceding generation, so the record carries its own starting
+    population.
+    """
     base = _sparse_result()
     record = PopulationIteration(
         iteration=6,

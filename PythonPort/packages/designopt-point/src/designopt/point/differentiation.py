@@ -1,4 +1,8 @@
-"""Finite-difference derivatives and guarded BFGS updates.
+"""Approximate derivatives within design bounds and update Hessian approximations.
+
+Use polynomial finite difference weights and guarded Broyden-Fletcher-Goldfarb-Shanno (BFGS)
+updates.
+One-sided probes preserve endpoint domains; curvature checks prevent invalid matrix updates.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -17,6 +21,9 @@ def _stencil(
     point: FloatArray, index: int, relative_step: float, bounds: Bounds | None
 ) -> tuple[FloatArray, FloatArray, FloatArray]:
     """Return bounded three-point offsets and first/second derivative weights.
+
+    Return finite difference offsets and derivative weights for one design coordinate.
+    Fit a dimensionless polynomial through three representable probe coordinates.
 
     Fixed coordinates have zero derivatives. The dimensionless polynomial
     system gives central stencils in the interior and one-sided stencils at
@@ -60,12 +67,16 @@ def finite_difference_gradient(
     relative_step: float = np.sqrt(np.finfo(np.float64).eps),
     bounds: Bounds | None = None,
 ) -> FloatArray:
-    """Compute a central finite-difference gradient of a scalar function.
+    """Approximate the gradient of a scalar function within its design domain.
+
+    Return one derivative per design coordinate for a finite scalar objective.
+    Use central three-point weights inside bounds and one-sided weights near an endpoint.
+    A fixed coordinate contributes zero because no independent movement is allowed.
 
     Parameters
     ----------
     function : Callable[[FloatArray], float]
-        Scalar- or vector-valued callback to differentiate or evaluate.
+        Finite scalar objective callback evaluated at one design vector.
     point : object
         Design point to evaluate.
     relative_step : float
@@ -77,8 +88,7 @@ def finite_difference_gradient(
     Returns
     -------
     FloatArray
-        Finite-difference derivative array with output axes preceding design variables.
-
+        Gradient vector with one entry per design coordinate.
     """
 
     evaluation_point = _as_real_array(point, name="point").reshape(-1)
@@ -101,7 +111,10 @@ def finite_difference_jacobian(
     relative_step: float = np.sqrt(np.finfo(np.float64).eps),
     bounds: Bounds | None = None,
 ) -> FloatArray:
-    """Compute a central finite-difference Jacobian with outputs in rows.
+    """Approximate a Jacobian within the design domain, with outputs in rows.
+
+    Return output derivatives in rows and design coordinate derivatives in columns.
+    Approximate each derivative with polynomial weights from bounded three-point probes.
 
     Parameters
     ----------
@@ -118,8 +131,7 @@ def finite_difference_jacobian(
     Returns
     -------
     FloatArray
-        Finite-difference derivative array with output axes preceding design variables.
-
+        Matrix with one row per flattened output and one column per design coordinate.
     """
 
     evaluation_point = _as_real_array(point, name="point").reshape(-1)
@@ -157,12 +169,16 @@ def finite_difference_hessian(
     relative_step: float = np.cbrt(np.finfo(np.float64).eps),
     bounds: Bounds | None = None,
 ) -> FloatArray:
-    """Compute a symmetric central finite-difference Hessian.
+    """Approximate a symmetric Hessian within the design domain.
+
+    Return a symmetric matrix of second derivatives for a finite scalar objective.
+    Use second derivative weights for diagonal entries and products of first derivative weights for
+    mixed entries.
 
     Parameters
     ----------
     function : Callable[[FloatArray], float]
-        Scalar- or vector-valued callback to differentiate or evaluate.
+        Finite scalar objective callback evaluated at one design vector.
     point : object
         Design point to evaluate.
     relative_step : float
@@ -174,8 +190,7 @@ def finite_difference_hessian(
     Returns
     -------
     FloatArray
-        Finite-difference derivative array with output axes preceding design variables.
-
+        Symmetric matrix with one row and column per design coordinate.
     """
 
     evaluation_point = _as_real_array(point, name="point").reshape(-1)
@@ -224,7 +239,11 @@ def finite_difference_hessian(
 
 
 def _validate_domain(point: FloatArray, bounds: Bounds | None) -> None:
-    """Reject incompatible derivative domains before callback evaluation."""
+    """Reject incompatible derivative domains before callback evaluation.
+
+    Require matching point and bound dimensions and a point inside the bounds.
+    Validate the domain before constructing callback probes.
+    """
     if bounds is not None and (
         bounds.dimension != point.size or not np.all(bounds.contains(point))
     ):
@@ -232,7 +251,11 @@ def _validate_domain(point: FloatArray, bounds: Bounds | None) -> None:
 
 
 def _finite_vector(value: object, width: int | None = None) -> FloatArray:
-    """Require finite callback outputs with a stable flattened output width."""
+    """Require finite callback outputs with a stable flattened output width.
+
+    Flatten real finite callback outputs and require the established output width.
+    A stable width keeps derivative rows aligned across probes.
+    """
     values = _as_real_array(value, name="function").reshape(-1)
     if not np.all(np.isfinite(values)) or (width is not None and values.size != width):
         raise ValueError("function must return finite outputs with a stable width.")
@@ -240,7 +263,11 @@ def _finite_vector(value: object, width: int | None = None) -> FloatArray:
 
 
 def _finite_scalar(value: object) -> float:
-    """Require exactly one finite scalar callback output for scalar derivatives."""
+    """Require exactly one finite scalar callback output for scalar derivatives.
+
+    Require one finite real callback value.
+    Scalar gradients and Hessians need a single objective value at each probe.
+    """
     values = _finite_vector(value, 1)
     return float(values[0])
 
@@ -253,6 +280,12 @@ def bfgs_inverse_update(
     curvature_tolerance: float = 1e-12,
 ) -> tuple[FloatArray, bool]:
     """Apply a guarded BFGS inverse-Hessian update.
+
+    Update the inverse Hessian from a displacement and gradient change when curvature and arithmetic
+    checks pass.
+    The Broyden-Fletcher-Goldfarb-Shanno (BFGS) formula satisfies the inverse secant relation for
+    that step.
+    When a guard fails, return an unchanged matrix copy and False.
 
     Parameters
     ----------
@@ -272,7 +305,6 @@ def bfgs_inverse_update(
         Symmetric updated inverse Hessian and an application flag. When
         curvature or finiteness checks fail, the returned matrix is an
         unchanged copy and the flag is ``False``.
-
     """
 
     curvature_tolerance = _as_real_scalar(curvature_tolerance, name="curvature_tolerance")
@@ -301,6 +333,12 @@ def bfgs_hessian_update(
 ) -> tuple[FloatArray, bool]:
     """Apply a guarded direct BFGS Hessian update.
 
+    Update the Hessian approximation from a displacement and gradient change when curvature and
+    arithmetic checks pass.
+    The Broyden-Fletcher-Goldfarb-Shanno (BFGS) formula satisfies the direct secant relation for
+    that step.
+    When a guard fails, return an unchanged matrix copy and False.
+
     Parameters
     ----------
     hessian : object
@@ -319,7 +357,6 @@ def bfgs_hessian_update(
         Symmetric updated Hessian and an application flag. When curvature or
         finiteness checks fail, the returned matrix is an unchanged copy and
         the flag is ``False``.
-
     """
 
     curvature_tolerance = _as_real_scalar(curvature_tolerance, name="curvature_tolerance")
@@ -351,6 +388,9 @@ def bfgs_hessian_update(
 def is_negligible_step(step: object, reference: object) -> tuple[bool, float, float]:
     """Classify a step using a scale-aware floating-point tolerance.
 
+    Return whether the displacement norm falls below a reference-scaled floating-point threshold.
+    Scaling by the reference norm distinguishes numerical stagnation from ordinary design movement.
+
     Parameters
     ----------
     step : object
@@ -363,7 +403,6 @@ def is_negligible_step(step: object, reference: object) -> tuple[bool, float, fl
     tuple[bool, float, float]
         Negligibility decision, Euclidean step norm, and scale-aware
         tolerance, in that order.
-
     """
 
     delta = _as_real_array(step, name="step").reshape(-1)

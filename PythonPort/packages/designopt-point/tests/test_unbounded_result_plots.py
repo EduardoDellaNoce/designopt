@@ -1,4 +1,8 @@
-"""Finite visualization extents and normalization for unbounded solver results.
+"""Check finite display limits and normalization for unbounded optimization results.
+
+Recorded coordinate ranges replace missing plotting limits without changing problem bounds.
+Constant histories require a positive display span.
+Restricted callbacks ensure padded displays do not produce samples outside finite or fixed bounds.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -104,7 +108,10 @@ def test_least_squares_default_dashboard_uses_finite_model_points(
 
 @pytest.mark.usefixtures("owned_figures")
 def test_unbounded_normalization_uses_history_range_per_coordinate() -> None:
-    """Unbounded coordinates use observed ranges; bounded coordinates retain bound scaling."""
+    """Unbounded coordinates use observed ranges; bounded coordinates retain bound scaling.
+
+    Each coordinate uses its own finite bound interval or observed range.
+    """
     result = _recorded_result(
         [[10.0, 0.0, 7.0, 5.0], [15.0, 1.0, 7.0, 5.0], [20.0, 2.0, 7.0, 5.0]],
         [-np.inf, 0.0, 7.0, 0.0],
@@ -180,7 +187,10 @@ def test_finite_bound_and_history_extent_choices_remain_distinct() -> None:
 
 @pytest.mark.parametrize("use_bounds", [True, False])
 def test_contour_grid_respects_one_sided_and_fixed_domains(use_bounds: bool) -> None:
-    """Display padding never sends objective evaluations beyond actual finite bounds."""
+    """Display padding never sends objective evaluations beyond actual finite bounds.
+
+    Grid sampling clips display coordinates to actual bounds, including fixed coordinates.
+    """
     result = _recorded_result([[0.0, 7.0]], [0.0, 7.0], [np.inf, 7.0])
     x_grid, y_grid, values = _objective_grid(
         result,
@@ -201,7 +211,10 @@ def test_contour_grid_respects_one_sided_and_fixed_domains(use_bounds: bool) -> 
 def test_stationary_unbounded_history_has_drawable_contours(
     plotter: Callable[..., PlotResult],
 ) -> None:
-    """A result without optimization steps still receives a nondegenerate finite view."""
+    """A result without optimization steps still receives a nondegenerate finite view.
+
+    Constant-data padding provides nonzero display width for a history with no movement.
+    """
     result = _recorded_result([[2.0, -1.0]], [-np.inf, -np.inf], [np.inf, np.inf])
     if plotter is plot_point_optimization_results:
         plotted = plotter(
@@ -227,7 +240,7 @@ def test_stationary_unbounded_history_has_drawable_contours(
     for contour in contours:
         for level, path in zip(contour.levels, contour.get_paths(), strict=True):
             if path.vertices.size:
-                # Quadratic interpolation on the stationary display grid errs by < 1e-3.
+                # Quadratic interpolation on this stationary display grid has error < 1e-3.
                 np.testing.assert_allclose(
                     np.sum(path.vertices**2, axis=1), level, atol=1e-3, rtol=0.0
                 )

@@ -1,4 +1,9 @@
-"""Analytic checks for constraint, scalarization, logging, and work contracts.
+"""Check constraint channels, scalar merits, adapters, and evaluation budgets.
+
+Controlled callbacks provide known residual shapes, tolerances, and row counts.
+Positive violation weights must preserve worsening order.
+Hard budgets include derivative and line-search work and can reuse retained feasibility evidence.
+Complex inputs must fail before conversion to real storage.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -79,7 +84,10 @@ def test_empty_constraint_batches_preserve_schema_and_absent_channels() -> None:
 def test_composed_sources_keep_their_feasibility_tolerance(
     linear_tolerance: float, nonlinear_tolerance: float, channel: str
 ) -> None:
-    """Adding a satisfied loose source cannot relax a tighter residual source."""
+    """Adding a satisfied loose source cannot relax a tighter residual source.
+
+    Each source retains its own tolerance before combined feasibility is calculated.
+    """
     tight_linear = linear_tolerance < nonlinear_tolerance
     linear_residual = 1e-4 if tight_linear else 0.0
     nonlinear_residual = 0.0 if tight_linear else 1e-4
@@ -195,7 +203,7 @@ def test_scipy_reports_actual_analytic_derivative_work() -> None:
 
 @pytest.mark.parametrize("kwargs", [dict(normalization=[-1.0]), dict(lower=[2.0], upper=[1.0])])
 def test_violation_scalarization_rejects_reversed_sign_policy(kwargs: dict[str, Any]) -> None:
-    """Targets and divisors cannot silently reward a worsening positive violation."""
+    """Reject target or divisor settings that reward a larger positive violation."""
     with pytest.raises(ValueError, match=r"normalization|lower"):
         ScalarizationOptions(**kwargs)
 
@@ -209,7 +217,11 @@ def test_violation_merit_is_monotone_with_positive_weight_and_divisor() -> None:
 
 
 def test_missing_objective_column_rejects_but_explicit_zero_is_valid() -> None:
-    """A missing output differs from a caller's valid constant-zero objective."""
+    """A missing output differs from a caller's valid constant-zero objective.
+
+    An empty output channel means unavailable data. A numeric zero is a valid measured
+    objective.
+    """
     problem = OptimizationProblem(
         lambda points: np.empty((len(points), 0)), [[0.0]], Bounds([-1.0], [1.0])
     )
@@ -408,7 +420,11 @@ def test_array_records_have_exact_value_equality() -> None:
 
 
 def test_hard_budget_reuses_captured_final_feasibility() -> None:
-    """A verified final candidate does not need another constraint row at the cap."""
+    """A verified final candidate does not need another constraint row at the cap.
+
+    Previously evaluated constraints can certify the captured candidate without additional model
+    work.
+    """
     rows = {"objective": 0, "constraints": 0}
 
     def objective(points: np.ndarray) -> np.ndarray:

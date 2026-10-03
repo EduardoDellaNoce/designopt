@@ -1,4 +1,18 @@
-"""Shared nonlinear-constraint derivatives, feasibility, and finalization.
+"""Evaluate derivatives and qualify results for constrained local solvers.
+
+Use one bounded design point, its objective, and its inequality and equality
+residuals.
+Return validated derivatives, stopping decisions, and final result records.
+Configured analytic callbacks replace the corresponding numerical derivatives.
+
+Final verification solves a linear program (LP) over locally feasible
+directions.
+The feasible cone contains directions satisfying active linearized inequalities
+and equalities.
+A sufficiently negative directional objective reveals descent and rejects a
+stagnation-based convergence claim.
+This first-order check depends on derivative accuracy and local constraint
+linearization.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -53,7 +67,16 @@ ConstraintLineSearch = Callable[
 
 @dataclass(frozen=True, slots=True, eq=False)
 class StationarityOptions(ImmutableArrayRecord):
-    """Final first-order verification controls for constrained local methods.
+    """Configure final first-order verification for constrained local methods.
+
+    By default, verify=True checks a claimed converged result for feasible descent.
+    Use radius=1 to bound each trial direction coordinate in the verification
+    linear program (LP).
+    The active-inequality and acceptance tolerances have separate scales.
+    Use an LPBackendOptions object to configure the SciPy HiGHS linear programming
+    backend.
+    The test uses linearized constraints, so its reliability depends on derivative
+    accuracy and constraint regularity.
 
     Parameters
     ----------
@@ -79,7 +102,12 @@ class StationarityOptions(ImmutableArrayRecord):
     )
 
     def __post_init__(self) -> None:
-        """Validate independent active-set and stationarity scales."""
+        """Validate stationarity controls before a verification solve.
+
+        Require a boolean verify flag, finite nonnegative supplied tolerances, positive
+        radius, and LPBackendOptions.
+        Normalize numeric fields and freeze array-record state after validation.
+        """
         if not isinstance(self.verify, bool):
             raise TypeError("verify must be boolean")
         for name in ("tolerance", "active_set_tolerance", "radius"):
@@ -100,7 +128,16 @@ class StationarityOptions(ImmutableArrayRecord):
 def _constraint_jacobians(
     problem: OptimizationProblem, point: FloatArray, policy: DerivativePolicy | None = None
 ) -> tuple[FloatArray, FloatArray]:
-    """Evaluate inequality and equality Jacobians at a single design point."""
+    """Estimate inequality and equality Jacobians at one bounded point.
+
+    Use problem.constraints to determine each residual count and the derivative
+    policy to set the relative step.
+    Return matrices with one row per residual and one column per design variable.
+    For an absent residual family, return a zero-row matrix with the correct
+    variable width.
+    Bound-aware finite differences estimate first derivatives without querying
+    outside the design box.
+    """
     constraints = _required_constraints(problem)
     policy = policy or DerivativePolicy()
     values = constraints.evaluate(point)
@@ -136,7 +173,15 @@ def _objective_gradient(
     bounds: Bounds,
     policy: DerivativePolicy | None = None,
 ) -> FloatArray:
-    """Evaluate or finite-difference the scalar objective gradient."""
+    """Return one finite objective-gradient component per design variable.
+
+    If gradient_function is supplied, call it with the scalar objective and a copy
+    of point.
+    Otherwise, use bound-aware finite differences with the configured gradient
+    relative step.
+    Flatten and validate the returned values against point.shape.
+    The gradient describes the local first-order change of the supplied scalar.
+    """
     value = (
         finite_difference_gradient(
             objective,
@@ -159,7 +204,14 @@ def _jacobians(
     jacobian_function: JacobianFunction | None,
     policy: DerivativePolicy | None = None,
 ) -> tuple[FloatArray, FloatArray]:
-    """Evaluate supplied Jacobians or finite-difference constraint callbacks."""
+    """Return validated inequality and equality Jacobians for one design.
+
+    Use an injected jacobian_function or bound-aware numerical constraint
+    derivatives.
+    Check matrix shapes against the current residual counts and require finite
+    entries.
+    Each row describes one residual's local change with the design coordinates.
+    """
     values = (
         _constraint_jacobians(problem, point, policy)
         if jacobian_function is None
@@ -188,7 +240,19 @@ def _constrained_has_converged(
     require_feasible: bool,
     constraint_tolerance: float | None = None,
 ) -> bool:
-    """Test step, objective, and feasibility tolerances for constrained solvers."""
+    """Compare successive objective values and optionally require constraint
+    feasibility.
+
+    If convergence_function is supplied, return its boolean decision without
+    applying the default checks.
+    Otherwise, require absolute objective change no larger than tolerance.
+    If require_feasible is true, also use the constraint values' own feasibility
+    tolerances.
+    The constraint_tolerance argument is accepted but does not change this
+    comparison.
+    Objective stagnation alone does not establish stationarity; final result
+    verification supplies that separate check.
+    """
     if convergence_function is not None:
         return bool(
             convergence_function(
@@ -200,14 +264,24 @@ def _constrained_has_converged(
 
 
 def _required_constraints(problem: OptimizationProblem) -> NonlinearConstraints:
-    """Return a validated nonempty constraint sequence."""
+    """Return the configured constraint object or reject its absence.
+
+    If problem.constraints is None, raise ValueError.
+    Otherwise, return that object without requiring a nonempty residual family.
+    Local constrained algorithms use its evaluate method and per-source tolerances.
+    """
     if problem.constraints is None:
         raise ValueError("this optimizer requires nonlinear constraints.")
     return problem.constraints
 
 
 def _single_initial(problem: OptimizationProblem) -> FloatArray:
-    """Return the sole initial design point required by local solvers."""
+    """Return a copy of the single continuous initial design.
+
+    Require finite lower and upper bounds and exactly one initial row.
+    Return a float64 design vector for local constrained iteration.
+    A single current design defines each local approximation point.
+    """
     problem.require_continuous("constrained optimization")
     if not np.all(np.isfinite(problem.bounds.lower)) or not np.all(
         np.isfinite(problem.bounds.upper)
@@ -234,7 +308,16 @@ def _constrained_result(
     derivative_policy: DerivativePolicy | None = None,
     stationarity: StationarityOptions | None = None,
 ) -> ConstrainedOptimizationResult:
-    """Assemble a constrained result with consistent histories and counters."""
+    """Build the final constrained result and qualify a claimed convergence status.
+
+    If final residuals are infeasible, change CONVERGED to INFEASIBLE.
+    If stationarity verification is enabled, reject CONVERGED when a linearized
+    feasible descent direction remains.
+    Return copied final/initial designs, retained history, final residuals, and
+    derivative/subproblem counters.
+    The finalizer separates a small objective change from feasibility and
+    first-order optimality evidence.
+    """
     stationarity = stationarity or StationarityOptions()
     feasible = bool(current_constraints.feasible()[0])
     if status is OptimizationStatus.CONVERGED and not feasible:
@@ -288,7 +371,21 @@ def _is_stationary(
     policy: DerivativePolicy | None = None,
     options: StationarityOptions | None = None,
 ) -> bool:
-    """Reject false convergence when the linearized feasible cone has descent."""
+    """Check whether a bounded linearized constraint cone permits significant
+    objective descent.
+
+    Evaluate the objective gradient and constraint Jacobians with the configured
+    providers or numerical policy.
+    Include inequalities whose residuals lie within active_set_tolerance and all
+    equality rows.
+    Minimize the directional objective in a linear program over the design box and
+    coordinate radius.
+    Return true only when the backend succeeds and its minimum is at least the
+    negative acceptance tolerance.
+    First-order stationarity means no significant feasible descent in this local
+    linear model.
+    It does not establish a global minimum.
+    """
     options = options or StationarityOptions()
     gradient = _objective_gradient(objective, point, gradient_function, problem.bounds, policy)
     inequality, equality = _jacobians(problem, point, jacobian_function, policy)

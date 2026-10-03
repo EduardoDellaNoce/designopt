@@ -1,4 +1,8 @@
-"""Cached response mapping and mapped-design optimization workflows.
+"""Optimize measures and scores derived from bottom-up mapping responses.
+
+Restore fixed design coordinates before calling the mapping and reuse the most recent identical
+response.
+The shared response cache avoids duplicate model work across objective and constraint requests.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -53,6 +57,11 @@ def optimize_quantities_of_interest(
 ) -> MappedOptimizationResult:
     """Optimize arbitrary quantities derived from one cached bottom-up response.
 
+    Return a full reconstructed candidate from a solver that varies only free design coordinates.
+    Map objective and constraint values from performance and physical response arrays.
+    Reuse an identical last response across callback channels; retain records independently of that
+    cache.
+
     Parameters
     ----------
     mapping : ResponseMapping
@@ -90,9 +99,8 @@ def optimize_quantities_of_interest(
     Returns
     -------
     MappedOptimizationResult
-        Reconstructed full optimum, scalar objective, underlying free-variable
-        solver result, and every uncached bottom-up evaluation record.
-
+            Reconstructed full candidate, scalar objective, free-coordinate solver result, and
+        retained mapping response records.
     """
 
     initial, bounds, fixed = _workflow_inputs(initial_design, lower, upper, fixed_variables)
@@ -103,17 +111,21 @@ def optimize_quantities_of_interest(
     def mapped_objective(free_points: FloatArray) -> FloatArray | float:
         """Evaluate the objective through the configured mapping.
 
+        Restore fixed coordinates through the response cache and pass both measure channels to
+        objective.
+        The shared cache avoids reevaluating the mapping for repeated identical free-coordinate
+        matrices.
+
         Parameters
         ----------
         free_points : FloatArray
-            Coordinates of unconstrained nodes in sample-major form.
+            Free design coordinates, with samples in rows and coordinates in columns.
 
         Returns
         -------
         FloatArray | float
             Objective value or sample-major objective array produced from the
             cached performance and physical-feasibility response.
-
         """
         response = cache.evaluate(free_points)
         return objective(response.performance, response.physical_feasibility)
@@ -162,6 +174,11 @@ def optimize_performance_score(
 ) -> MappedOptimizationResult:
     """Minimize performance-deficit score subject to physical feasibility.
 
+    Return a selected full design and its weighted performance deficit score under physical
+    feasibility constraints.
+    Use the default deficit scoring rules or supplied good and bad scoring callbacks.
+    The score ranks performance while separate weighted physical residuals enforce feasibility.
+
     Parameters
     ----------
     evaluator : DeficitEvaluator
@@ -201,16 +218,23 @@ def optimize_performance_score(
     Returns
     -------
     MappedOptimizationResult
-        Full optimum and weighted deficit score, underlying solver result, and
-        all recorded evaluator responses.
-
+            Full selected candidate, weighted deficit score, original solver result, and retained
+        evaluator response records.
     """
 
     class EvaluatorMapping:
-        """Describe callbacks used to map workflow evaluations."""
+        """Describe callbacks used to map workflow evaluations.
+
+        Forward mapping response requests to the supplied deficit evaluator.
+        The adapter lets the score workflow reuse quantity optimization and its shared response
+        cache.
+        """
 
         def response(self, samples: FloatArray) -> object:
             """Evaluate and normalize the mapped model response.
+
+            Return evaluator.evaluate(samples) without changing its response channels.
+            The quantity workflow then normalizes the returned deficit arrays and metadata.
 
             Parameters
             ----------
@@ -222,12 +246,15 @@ def optimize_performance_score(
             object
                 Evaluator response exposing performance and physical-feasibility
                 deficit arrays and optional metadata.
-
             """
             return evaluator.evaluate(samples)
 
     def objective(performance: FloatArray, _physical: FloatArray) -> FloatArray:
         """Evaluate the locally defined scalar objective.
+
+        Return the configured weighted deficit score for each performance row.
+        Physical deficits use a separate constraint callback rather than entering this score
+        formula.
 
         Parameters
         ----------
@@ -239,8 +266,7 @@ def optimize_performance_score(
         Returns
         -------
         ndarray of shape (n_samples,)
-            Weighted aggregate positive performance deficit per sample.
-
+            Weighted deficit score per sample, using the configured good and bad scoring rules.
         """
         if score_good is None and score_bad is None:
             return _deficit_score(performance, performance_weight)
@@ -257,6 +283,11 @@ def optimize_performance_score(
     def inequality(_performance: FloatArray, physical: FloatArray) -> FloatArray:
         """Evaluate the locally assembled inequality constraints.
 
+        Multiply physical residual columns by positive weights and replace inactive -infinity values
+        with -1.
+        A finite negative residual marks a satisfied inactive solver constraint while retained
+        response evidence keeps its original channel value.
+
         Parameters
         ----------
         _performance : FloatArray
@@ -268,10 +299,10 @@ def optimize_performance_score(
         -------
         ndarray of shape (n_samples, n_physical_constraints)
             Weighted physical-feasibility residuals.
-
         """
         weights = _weights(physical_feasibility_weight, physical.shape[1])
-        # Inactivity remains in ResponseRecord; solvers require finite residuals.
+        # Keep inactive values in the response record.
+        # Supply finite satisfied residuals to the solver.
         return np.where(np.isneginf(physical), -1.0, physical * weights)
 
     return optimize_quantities_of_interest(
@@ -291,7 +322,13 @@ def optimize_performance_score(
 
 
 class _ResponseCache:
-    """Exact-last-call cache shared by mapped objectives and constraints."""
+    """Exact-last-call cache shared by mapped objectives and constraints.
+
+    Retain the latest exact free-coordinate matrix and its reconstructed mapping response.
+    Identical requests reuse the cached record. Different requests evaluate the mapping and increase
+    model row counts.
+    Retention policy controls saved records separately from the live cache.
+    """
 
     def __init__(
         self,
@@ -321,18 +358,20 @@ class _ResponseCache:
         self.responses_truncated = False
 
     def expand(self, free_points: object) -> FloatArray:
-        """Expand unique evaluations back to the requested sample order.
+        """Restore fixed coordinates for each free design row.
+
+        Copy the initial full design for each requested sample and replace its free coordinates.
+        This reconstruction keeps each fixed coordinate at the initial value.
 
         Parameters
         ----------
         free_points : object
-            Coordinates of unconstrained nodes in sample-major form.
+            Free design coordinates, with samples in rows and coordinates in columns.
 
         Returns
         -------
         ndarray of shape (n_samples, n_dimensions)
             Full designs with fixed coordinates restored from the initial design.
-
         """
         free = as_points(free_points, dimension=int(np.count_nonzero(~self.fixed)))
         full = np.repeat(self.initial.reshape(1, -1), free.shape[0], axis=0)
@@ -342,17 +381,22 @@ class _ResponseCache:
     def evaluate(self, free_points: object) -> ResponseRecord:
         """Evaluate a full mapped response, reusing an exact last-call cache.
 
+        Return the cached response for an identical free-coordinate matrix, or evaluate and
+        normalize a new full response.
+        Count only uncached model rows and retain records under none, metrics, or all policy.
+        Metrics keeps the first and most recent records; a finite all-mode cap discards older
+        records.
+
         Parameters
         ----------
         free_points : object
-            Coordinates of unconstrained nodes in sample-major form.
+            Free design coordinates, with samples in rows and coordinates in columns.
 
         Returns
         -------
         ResponseRecord
             Expanded full designs, normalized performance and physical arrays,
             and optional metadata; repeated identical points return the cached record.
-
         """
         free = as_points(free_points, dimension=int(np.count_nonzero(~self.fixed)))
         if self.last_free is not None and np.array_equal(free, self.last_free):
@@ -380,7 +424,12 @@ class _ResponseCache:
 def _response_parts(
     value: object, sample_count: int
 ) -> tuple[FloatArray, FloatArray, object | None]:
-    """Split a response object or tuple into performance and feasibility parts."""
+    """Split a response object or tuple into performance and feasibility parts.
+
+    Read performance, physical, and metadata fields or a one-, two-, or three-item response tuple.
+    Normalize both response channels to the requested sample count so later mappers receive aligned
+    matrices.
+    """
     if isinstance(value, _DeficitResponse):
         performance_raw = value.performance_deficit
         physical_raw = value.physical_feasibility_deficit
@@ -404,7 +453,12 @@ def _response_parts(
 
 
 def _response_array(value: object, sample_count: int, name: str) -> FloatArray:
-    """Normalize a workflow response component to sample-major array form."""
+    """Normalize a workflow response component to sample-major array form.
+
+    Return a finite real response matrix with one row per sample.
+    Treat None or an empty vector as a zero-column channel and resolve a vector by sample count.
+    Reject incompatible output shapes before an objective or constraint mapper consumes them.
+    """
     if value is None:
         return np.empty((sample_count, 0), dtype=np.float64)
     array = as_float_array(value, name=name)
@@ -429,12 +483,20 @@ def _mapped_constraints(
     inequality: Callable[[FloatArray, FloatArray], FloatArray | float] | None,
     equality: Callable[[FloatArray, FloatArray], FloatArray | float] | None,
 ) -> NonlinearConstraints | None:
-    """Map raw responses to inequality and equality constraint arrays."""
+    """Map raw responses to inequality and equality constraint arrays.
+
+    Return None when both mapper callbacks are absent; otherwise create one combined nonlinear
+    constraint provider.
+    The combined callback uses the same cached mapping response as the objective.
+    """
     if inequality is None and equality is None:
         return None
 
     def combined(points: FloatArray) -> tuple[FloatArray | float, FloatArray | float]:
         """Evaluate and concatenate the configured constraint groups.
+
+        Evaluate the shared response and apply each supplied residual mapper.
+        For an absent group, return a zero-column matrix with the requested sample count.
 
         Parameters
         ----------
@@ -446,7 +508,6 @@ def _mapped_constraints(
         tuple[FloatArray | float, FloatArray | float]
             Inequality and equality outputs mapped from the cached response;
             absent groups are empty sample-major matrices.
-
         """
         response = cache.evaluate(points)
         inequality_values: FloatArray | float = (
@@ -470,7 +531,13 @@ def _workflow_inputs(
     upper: object,
     fixed_variables: object | None,
 ) -> tuple[FloatArray, Bounds, np.ndarray]:
-    """Validate workflow inputs and return normalized options and bounds."""
+    """Validate workflow inputs and return normalized options and bounds.
+
+    Require one initial design, a matching boolean fixed mask, and at least one free coordinate.
+    Accept bounds for the full design or only its free coordinates, then require the initial design
+    inside full bounds.
+    Free-only bounds fix the other full-coordinate limits at their initial values.
+    """
     initial = as_points(initial_design, name="initial_design")
     if initial.shape[0] != 1:
         raise ValueError("mapped optimization requires exactly one initial design.")
@@ -503,7 +570,11 @@ def _workflow_inputs(
 
 
 def _deficit_score(deficits: FloatArray, weight: object) -> FloatArray:
-    """Aggregate positive normalized deficits into one score per sample."""
+    """Aggregate positive normalized deficits into one score per sample.
+
+    Return the default weighted deficit score with at least one performance requirement.
+    Satisfied and violated rows use the shared core deficit scoring rules.
+    """
     weights = _weights(weight, deficits.shape[1])
     if deficits.shape[1] == 0:
         raise ValueError("performance deficits must contain at least one requirement")
@@ -512,7 +583,11 @@ def _deficit_score(deficits: FloatArray, weight: object) -> FloatArray:
 
 
 def _weights(value: object, size: int) -> FloatArray:
-    """Broadcast and validate nonnegative objective aggregation weights."""
+    """Broadcast and validate finite positive objective aggregation weights.
+
+    Broadcast one finite positive weight or validate one such value per requested channel.
+    Positive weights preserve the residual sign and therefore preserve the feasibility convention.
+    """
     weights = as_float_array(value, name="weight").reshape(-1)
     if weights.size == 1:
         weights = np.full(size, weights[0])

@@ -1,4 +1,8 @@
-"""Behavioral regression checks for shared numerical bookkeeping.
+"""Check history retention, mapped scores, and finite-difference Hessians.
+
+Literal checkpoint sequences test retention independently of optimization algorithms.
+Analytic quadratics provide diagonal and mixed second derivatives.
+Bounded callbacks detect invalid probes. Large coordinates expose overflow and subnormal rounding.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -77,7 +81,11 @@ def test_hessian_one_sided_stencils_respect_domain(point: list[float]) -> None:
 
 @pytest.mark.parametrize("bounds", [None, Bounds([0.0, 0.0], [2e160, 2e160])])
 def test_hessian_large_coordinates_avoid_squared_step_overflow(bounds: Bounds | None) -> None:
-    """A large finite coordinate preserves its representable subnormal curvature."""
+    """A large finite coordinate preserves its representable subnormal curvature.
+
+    Rescaling separates representable curvature from products that would overflow the step
+    denominator.
+    """
     scale = 1e160
 
     def objective(point: np.ndarray) -> float:
@@ -92,6 +100,6 @@ def test_hessian_large_coordinates_avoid_squared_step_overflow(bounds: Bounds | 
         bounds=bounds,
     )
     assert np.all(np.isfinite(actual))
-    # The derivative is subnormal: its roughly 5e-324 spacing becomes 5e-4
-    # after rescaling, so the absolute tolerance allows that quantization.
+    # This subnormal derivative has spacing of roughly 5e-324.
+    # Rescaling changes the spacing to 5e-4. The absolute tolerance allows this quantization.
     np.testing.assert_allclose(actual * scale * scale, [[2.0, 3.0], [3.0, 4.0]], atol=2e-3)

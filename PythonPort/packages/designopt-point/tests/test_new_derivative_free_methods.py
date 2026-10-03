@@ -1,4 +1,10 @@
-"""Behavioral tests for bounded Nelder-Mead and positive-weight CMA-ES.
+"""Check bounded Nelder-Mead and covariance matrix adaptation evolution strategy (CMA-ES).
+
+Rotated quadratics have known minima and test movement across correlated coordinates.
+Fixed dimensions and box boundaries restrict every evaluated design.
+Controlled plateaus expose simplex shrink behavior. Population records expose covariance and
+sampling results.
+Evaluation budgets and retention limits must preserve the actual work and termination cause.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -79,7 +85,11 @@ def test_bounds_and_fixed_coordinate(method: Callable[..., OptimizationResult]) 
 
 @pytest.mark.parametrize("method", [nelder_mead, covariance_matrix_adaptation])
 def test_all_fixed_box_needs_only_one_evaluation(method: Callable[..., OptimizationResult]) -> None:
-    """A singleton feasible domain returns its sole design immediately."""
+    """A singleton feasible domain returns its sole design immediately.
+
+    No free coordinate exists, so the solver evaluates the sole feasible design without taking a
+    step.
+    """
     problem = OptimizationProblem.from_bounds(
         objective=lambda points: points[:, 0] ** 2, initial_design=[2.0], lower=[2.0], upper=[2.0]
     )
@@ -210,7 +220,11 @@ def test_stop_callback_and_sparse_history(method: Callable[..., OptimizationResu
 
 
 def test_cma_complete_generation_budget_and_initial_incumbent() -> None:
-    """A best initial point is retained and incomplete generations are not sampled."""
+    """A best initial point is retained and incomplete generations are not sampled.
+
+    Admit generation work as a complete batch. Keep the incumbent independently of newly sampled
+    candidates.
+    """
     problem = OptimizationProblem.from_bounds(
         objective=lambda points: np.sum(points**2, axis=1),
         initial_design=[0.0, 0.0],
@@ -281,7 +295,7 @@ def test_scalarization_and_zero_iteration_result(method: Callable[..., Optimizat
 
 @pytest.mark.parametrize("method", [nelder_mead, covariance_matrix_adaptation])
 def test_unsupported_constraints_rejected(method: Callable[..., OptimizationResult]) -> None:
-    """Constraints must never silently disappear from an optimization request."""
+    """Reject constraint types that the selected derivative-free solver does not support."""
     problem = OptimizationProblem.from_bounds(
         objective=lambda points: points[:, 0] ** 2,
         initial_design=[0.0],

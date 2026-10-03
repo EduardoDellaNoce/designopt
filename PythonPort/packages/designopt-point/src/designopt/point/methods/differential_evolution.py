@@ -1,17 +1,22 @@
-"""Bounded differential evolution with whole-vector crossover.
+"""Minimize a bounded scalar objective with population difference directions.
+
+The solver fills the initial population, generates donor designs, and keeps strict scalar
+improvements.
+It returns the best design, initial and final populations, status, counts, and retained generations.
+The default convergence test compares the largest and smallest current population objectives.
 
 For each target, choose three distinct population rows a, b, c and form a
-donor a + F*(b-c). Donor rows may include the target. Reduce F when necessary
-to stay inside the bounds, then project to the design domain. A Bernoulli
-decision selects the entire donor vector or the entire target vector. This
-implementation does not use component-wise binomial crossover.
+donor a + F*(b-c). Donor rows may include the target.
+The difference between two designs supplies a direction and scale from the current population.
+The solver reduces F when necessary to keep the donor inside the bounds, then projects the design
+domain.
+A Bernoulli decision selects either the complete donor vector or the complete target vector.
+This implementation uses whole-vector crossover rather than component-wise binomial crossover.
 
-Evaluate selected donors with ObjectiveEvaluator and replace targets only on
-strict scalar improvement. The default convergence test uses the population
-objective range. DifferentialEvolutionIteration stores donor indices/vectors,
-trial vectors, the whole-row recombination mask, accepted replacements, and
-the population after selection. The source population is the preceding
-generation (or initial_population for the first generation).
+Only selected donors need objective evaluations. Equal values leave the target unchanged.
+Each retained DifferentialEvolutionIteration stores the source population, donor indices and
+vectors, trial vectors, and selection masks.
+Its population contains the designs after accepted replacements.
 
 Examples
 --------
@@ -73,13 +78,17 @@ from designopt.point.results import (
 class DifferentialEvolutionOptions(PopulationOptions):
     """Differential evolution controls.
 
+    These controls set donor displacement and the probability of selecting a whole donor row. The
+    population must contain at least three designs to choose distinct donor sources. mutation_factor
+    must lie strictly between zero and one.
+
     Attributes
     ----------
     mutation_factor : float
         Scale factor applied to the difference vector when generating mutants.
     crossover_probability : float
-        Per-individual probability that the complete donor row replaces the target
-        row. This is whole-row crossover, not binomial component crossover.
+        Probability of selecting the complete donor row as one target trial.
+        A selected trial replaces the target only after strict scalar improvement.
     """
 
     mutation_factor: float = 0.8
@@ -101,6 +110,10 @@ class DifferentialEvolutionOptions(PopulationOptions):
 class DifferentialEvolutionIteration(PopulationIteration):
     """Differential-evolution mutation and selection trace.
 
+    The record describes one generation before and after selection. Source indices refer to
+    starting_population. The recombination mask records a random selection decision that cannot be
+    inferred from equal donor and target coordinates.
+
     Attributes
     ----------
     donor_indices : IntArray
@@ -110,12 +123,9 @@ class DifferentialEvolutionIteration(PopulationIteration):
     trial_vectors : FloatArray
         Whole-row donor/target choices before acceptance, shape (n_population, n_variables).
     recombination_mask : BoolArray
-        Per-individual mask recording whether the trial vector was taken
-        from the donor vector (``True``) or kept from the population
-        (``False``). Recorded explicitly rather than derived from
-        ``trial_vectors == donor_vectors``, which is ambiguous whenever a
-        donor vector coincidentally equals the population vector it was
-        not selected to replace.
+        Mask recording whether each trial uses its donor (``True``) or target
+        (``False``). Equal donor and target coordinates cannot reveal this
+        selection decision, so the record stores the mask explicitly.
     accepted : BoolArray
         Per-target mask of strict scalar improvements accepted into the population.
     """
@@ -139,6 +149,10 @@ def differential_evolution(
 ) -> PopulationOptimizationResult:
     """Minimize a bounded problem with differential evolution.
 
+    Use finite bounds and fill missing initial rows with the selected sampler. Three distinct source
+    rows define each donor, and whole-vector crossover chooses which donors to evaluate. Strict
+    improvement makes each target objective nonincreasing across accepted generations.
+
     Parameters
     ----------
     problem : OptimizationProblem
@@ -150,7 +164,7 @@ def differential_evolution(
     sampling_function : PopulationSampler | None
         Callback used to generate candidate design points.
     sampling_options : Mapping[str, object] | None
-        Keyword options forwarded to the sampling callback.
+        Options mapping passed as one argument to the sampling callback.
     convergence_function : PopulationConvergence | None
         Optional callback implementing a custom convergence criterion.
     convergence_options : Mapping[str, object] | None
@@ -162,7 +176,6 @@ def differential_evolution(
         Best design/objective, initial and final populations/objectives,
         termination status, evaluation counts, and differential-evolution
         generation history.
-
     """
 
     options = DifferentialEvolutionOptions() if options is None else options

@@ -1,4 +1,8 @@
-"""Literal public traces for renderer tests independent of optimizer execution.
+"""Build literal optimization records for isolated renderer tests.
+
+Two controlled transitions include distinct proposals and survivor masks.
+The fixtures separate rendering behavior from solver execution.
+The surrogate fixture returns a known Gaussian predictive mean and standard deviation.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -25,7 +29,11 @@ from designopt.point.results import (
 
 
 def population_stage_result(kind: str, dimension: int = 2) -> PopulationOptimizationResult:
-    """Create two explicit transitions with mixed proposal and survivor masks."""
+    """Create two explicit transitions with mixed proposal and survivor masks.
+
+    Literal masks distinguish proposed coordinates from the candidates retained by each
+    generation.
+    """
     problem = OptimizationProblem.from_bounds(
         lambda points: np.sum(points**2, axis=1),
         np.full(dimension, 0.5),
@@ -105,7 +113,7 @@ def population_stage_result(kind: str, dimension: int = 2) -> PopulationOptimiza
 
 
 class ControlledSurrogate:
-    """Supply a deterministic predictive distribution for renderer-only traces."""
+    """Return known prediction values for isolated renderer traces."""
 
     def predict(
         self, points: object, *, uncertainty_kind: str = "response"
@@ -118,7 +126,12 @@ class ControlledSurrogate:
 
 
 def bayesian_stage_result() -> BayesianOptimizationResult:
-    """Create initial DOE and two distinct acquisition/evaluation trace frames."""
+    """Create initial design of experiments (DOE) and two distinct acquisition/evaluation trace
+    frames.
+
+    Keep initial samples separate from later evaluations so each acquisition frame has an
+    unambiguous model context.
+    """
     problem = OptimizationProblem.from_bounds(
         lambda points: (points[:, 0] - 0.25) ** 2,
         [[0.0]],

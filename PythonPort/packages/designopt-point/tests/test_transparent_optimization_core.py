@@ -1,4 +1,9 @@
-"""Core behavior tests for the transparent optimization package.
+"""Check point problem models and numerical optimization building blocks.
+
+Literal residuals and objective terms provide known feasibility and scalar merit values.
+Analytic quadratics provide derivative and secant-equation references.
+Controlled Gaussian predictions provide expected improvement and improvement-probability values.
+Line-search traces must associate each evaluated design with its recorded objective.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -159,7 +164,12 @@ class NumericalBuildingBlockTests(unittest.TestCase):
         )
 
     def test_bfgs_updates_satisfy_secant_equations(self) -> None:
-        """Accepted BFGS updates preserve the direct and inverse secant equations."""
+        """Accepted Broyden-Fletcher-Goldfarb-Shanno (BFGS) updates preserve the direct and inverse
+        secant equations.
+
+        The direct matrix maps displacement to gradient change. Its inverse maps gradient change
+        back to displacement.
+        """
 
         step = np.array([1.0, 0.0])
         gradient_change = np.array([2.0, 1.0])
@@ -202,7 +212,12 @@ class NumericalBuildingBlockTests(unittest.TestCase):
         )
 
     def test_compact_gaussian_process_and_acquisitions(self) -> None:
-        """The GP interpolates data and acquisitions match known Gaussian moments."""
+        """The Gaussian process (GP) interpolates data and acquisitions match known Gaussian
+        moments.
+
+        Gaussian moments provide literal expectations for improvement with stochastic and
+        deterministic predictions.
+        """
 
         points = np.array([[-1.0], [0.0], [1.0]])
         values = points[:, 0] ** 2
@@ -211,7 +226,7 @@ class NumericalBuildingBlockTests(unittest.TestCase):
         assert_allclose(prediction.mean, values, atol=1e-7)
 
         class ControlledPrediction:
-            """Provide query-controlled means and standard deviations to acquisitions."""
+            """Use supplied query coordinates as controlled acquisition prediction moments."""
 
             def predict(
                 self, points: np.ndarray, *, uncertainty_kind: str = "response"
@@ -221,7 +236,8 @@ class NumericalBuildingBlockTests(unittest.TestCase):
 
         queries = np.array([[-1.0, 1.0], [-1.0, 0.0], [0.0, 0.0], [1.0, 0.0]])
         controlled = ControlledPrediction()
-        # For a unit Gaussian with improvement one: EI = Phi(1) + phi(1).
+        # For unit Gaussian uncertainty and improvement one, expected improvement is EI = Phi(1) +
+        # phi(1).
         assert_allclose(
             expected_improvement(queries, controlled, current_best=0.0),
             [1.0833154705876864, 1.0, 0.0, 0.0],
@@ -234,7 +250,10 @@ class NumericalBuildingBlockTests(unittest.TestCase):
         )
 
     def test_gaussian_process_hyperparameter_fit_improves_likelihood(self) -> None:
-        """Log-space fitting keeps parameters positive and improves a poor fixed model."""
+        """Log-space fitting keeps parameters positive and improves a poor fixed model.
+
+        Logarithmic parameter coordinates enforce positivity during likelihood optimization.
+        """
 
         points = np.linspace(-2.0, 2.0, 15).reshape(-1, 1)
         values = np.sin(2.5 * points[:, 0])

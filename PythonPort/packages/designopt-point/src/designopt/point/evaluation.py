@@ -1,4 +1,7 @@
-"""Objective scalarization, constraint handling, penalties, and evaluation counting.
+"""Evaluate objective and constraint callbacks and return scalar merit values with optional records.
+
+Scalarization reduces multiple objective columns to one value for each design row.
+Configured penalties, barriers, and multiplier terms then modify that scalar value.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -36,6 +39,9 @@ def evaluate_optimization_constraint(
 ) -> tuple[FloatArray, FloatArray, bool]:
     """Evaluate a one- or two-output constraint callback exactly once.
 
+    Invoke the callback once for the normalized design matrix.
+    Keep inequality and equality groups separate because they use different feasibility conditions.
+
     A single returned array is interpreted as inequality residuals.  A
     two-item tuple is interpreted as inequality and equality residuals.  The
     arrays are normalized to sample-major matrices and the final flag reports
@@ -59,7 +65,6 @@ def evaluate_optimization_constraint(
     tuple[FloatArray, FloatArray, bool]
         Inequality and equality matrices, each with ``n_samples`` rows,
         followed by ``True`` when the callback used the inequality-only form.
-
     """
 
     if not callable(constraint_function):
@@ -91,6 +96,10 @@ def evaluate_optimization_constraint(
 @dataclass(frozen=True, slots=True, eq=False)
 class ScalarizationOptions(ImmutableArrayRecord):
     """Weights and target values for reducing vector objectives.
+
+    Configure weights, normalization divisors, nominal targets, and lower and upper objective
+    targets.
+    These output targets determine scalarization terms; they do not constrain design coordinates.
 
     Attributes
     ----------
@@ -150,6 +159,10 @@ class ScalarizationOptions(ImmutableArrayRecord):
 @dataclass(frozen=True, slots=True, eq=False)
 class EvaluationOptions(ImmutableArrayRecord):
     """Policies for converting raw objective and constraint values to a merit value.
+
+    Configure the scalar objective transformation and constraint merit terms.
+    A merit value combines optimization preference and constraint treatment in one scalar for each
+    design row.
 
     Attributes
     ----------
@@ -233,6 +246,9 @@ class EvaluationOptions(ImmutableArrayRecord):
 def squared_inequality_penalty(values: FloatArray) -> FloatArray:
     """Element-wise quadratic penalty for positive inequality residuals.
 
+    Return the squared positive part of each inequality residual.
+    Nonpositive residuals satisfy the constraint and contribute zero.
+
     Parameters
     ----------
     values : FloatArray
@@ -243,7 +259,6 @@ def squared_inequality_penalty(values: FloatArray) -> FloatArray:
     FloatArray
         Element-wise squared positive part, with the same shape as ``values``;
         nonpositive residuals map to zero.
-
     """
 
     return np.maximum(_as_real_array(values, name="values"), 0.0) ** 2
@@ -251,6 +266,9 @@ def squared_inequality_penalty(values: FloatArray) -> FloatArray:
 
 def squared_equality_penalty(values: FloatArray) -> FloatArray:
     """Element-wise quadratic penalty for equality residuals.
+
+    Square each equality residual while retaining its shape.
+    Squaring penalizes departures from zero with either sign.
 
     Parameters
     ----------
@@ -261,7 +279,6 @@ def squared_equality_penalty(values: FloatArray) -> FloatArray:
     -------
     FloatArray
         Element-wise squared residuals with the same shape as ``values``.
-
     """
 
     return _as_real_array(values, name="values") ** 2
@@ -269,6 +286,10 @@ def squared_equality_penalty(values: FloatArray) -> FloatArray:
 
 def logarithmic_barrier(values: FloatArray) -> FloatArray:
     """Element-wise logarithmic barrier, infinite outside strict feasibility.
+
+    Return -log(-values) for negative inequality residuals and positive infinity otherwise.
+    The barrier excludes the constraint boundary and infeasible points from a finite interior
+    objective.
 
     Parameters
     ----------
@@ -280,7 +301,6 @@ def logarithmic_barrier(values: FloatArray) -> FloatArray:
     FloatArray
         Element-wise ``-log(-values)`` for strictly negative residuals and
         ``inf`` for zero or positive residuals, preserving the input shape.
-
     """
 
     values = _as_real_array(values, name="values")
@@ -293,6 +313,9 @@ def logarithmic_barrier(values: FloatArray) -> FloatArray:
 def inverse_barrier(values: FloatArray) -> FloatArray:
     """Element-wise inverse barrier, infinite outside strict feasibility.
 
+    Return -1 / values for negative inequality residuals and positive infinity otherwise.
+    The barrier grows near the constraint boundary and requires strict interior feasibility.
+
     Parameters
     ----------
     values : FloatArray
@@ -303,7 +326,6 @@ def inverse_barrier(values: FloatArray) -> FloatArray:
     FloatArray
         Element-wise ``-1 / values`` for strictly negative residuals and
         ``inf`` for zero or positive residuals, preserving the input shape.
-
     """
 
     values = _as_real_array(values, name="values")
@@ -317,6 +339,10 @@ def objective_base_terms(
     values: FloatArray, options: ScalarizationOptions | None = None
 ) -> tuple[FloatArray, FloatArray, FloatArray, FloatArray]:
     """Return weighted raw, nominal, lower, and upper objective terms.
+
+    Return four weighted matrices for raw values, nominal deviations, and lower and upper target
+    violations.
+    Target violations use positive parts divided by positive normalization factors.
 
     Parameters
     ----------
@@ -333,7 +359,6 @@ def objective_base_terms(
         Weighted raw, nominal-deviation, lower-violation, and upper-violation
         matrices, in that order. Each has shape ``(n_samples, n_objectives)``;
         absent lower or upper targets are marked with ``NaN`` in that term.
-
     """
 
     options = ScalarizationOptions() if options is None else options
@@ -365,7 +390,12 @@ def objective_base_terms(
 
 
 def _normalization_factors(options: ScalarizationOptions, size: int) -> FloatArray:
-    """Build safe per-objective divisors from configured normalization values."""
+    """Build safe per-objective divisors from configured normalization values.
+
+    Use supplied normalization divisors, or derive divisors from target widths and magnitudes.
+    Replace unusable derived divisors with 1 so normalization does not divide by zero or a nonfinite
+    value.
+    """
     if options.normalization is not None:
         return _vector_option(options.normalization, size, 1.0)
     nominal = _vector_option(options.nominal, size, np.nan)
@@ -383,6 +413,9 @@ def _normalization_factors(options: ScalarizationOptions, size: int) -> FloatArr
 def scalarize_linear(values: FloatArray, options: ScalarizationOptions | None = None) -> FloatArray:
     """Reduce objectives through a weighted linear sum of applicable terms.
 
+    Sum the selected weighted objective terms for each design row.
+    Linear aggregation adds the influence of each selected objective column.
+
     Parameters
     ----------
     values : FloatArray
@@ -396,7 +429,6 @@ def scalarize_linear(values: FloatArray, options: ScalarizationOptions | None = 
     FloatArray
         Weighted sum of selected objective terms for each sample, shape
         ``(n_samples,)``.
-
     """
 
     effective_options = ScalarizationOptions() if options is None else options
@@ -408,6 +440,9 @@ def scalarize_quadratic(
     values: FloatArray, options: ScalarizationOptions | None = None
 ) -> FloatArray:
     """Reduce objectives through a weighted quadratic aggregation.
+
+    Sum the squares of the selected weighted objective terms for each design row.
+    Squaring increases the contribution of larger term magnitudes.
 
     Parameters
     ----------
@@ -422,7 +457,6 @@ def scalarize_quadratic(
     FloatArray
         Sum of squared selected objective terms for each sample, shape
         ``(n_samples,)``.
-
     """
 
     effective_options = ScalarizationOptions() if options is None else options
@@ -434,6 +468,9 @@ def scalarize_worst_case(
     values: FloatArray, options: ScalarizationOptions | None = None
 ) -> FloatArray:
     """Reduce objectives to the greatest applicable weighted term.
+
+    Return the largest selected weighted objective term for each design row.
+    The largest term controls the score instead of being offset by smaller terms.
 
     Parameters
     ----------
@@ -448,7 +485,6 @@ def scalarize_worst_case(
     FloatArray
         Greatest selected objective term for each sample, shape
         ``(n_samples,)``.
-
     """
 
     effective_options = ScalarizationOptions() if options is None else options
@@ -457,7 +493,12 @@ def scalarize_worst_case(
 
 
 def _select_objective_terms(values: FloatArray, options: ScalarizationOptions) -> FloatArray:
-    """Select objective columns and apply configured normalization and weights."""
+    """Select objective columns and apply configured normalization and weights.
+
+    Prefer target violation terms when target limits exist, then nominal deviations, then raw
+    objectives.
+    This priority supplies one applicable term per objective column.
+    """
     raw, nominal, lower, upper = objective_base_terms(values, options)
     both = lower + upper
     terms = raw.copy()
@@ -473,7 +514,11 @@ def _select_objective_terms(values: FloatArray, options: ScalarizationOptions) -
 
 
 def _vector_option(value: FloatArray | None, size: int, default: float) -> FloatArray:
-    """Broadcast a scalar option or validate a vector with the requested width."""
+    """Broadcast a scalar option or validate a vector with the requested width.
+
+    Broadcast a scalar to the requested width or accept a vector with that width.
+    Consistent widths align weights and targets with objective or constraint columns.
+    """
     if value is None:
         return np.full(size, default, dtype=np.float64)
     array = _as_real_array(value, name="option").reshape(-1)
@@ -485,7 +530,11 @@ def _vector_option(value: FloatArray | None, size: int, default: float) -> Float
 
 
 class ObjectiveEvaluator:
-    """Evaluate a problem consistently while recording evaluation counts."""
+    """Evaluate a problem consistently while recording evaluation counts.
+
+    Evaluate raw objectives, scalarize multiple columns, and add configured constraint terms.
+    Optionally retain immutable records that explain the final merit value for each sample.
+    """
 
     def __init__(
         self, problem: OptimizationProblem, options: EvaluationOptions | None = None
@@ -501,6 +550,10 @@ class ObjectiveEvaluator:
     def evaluate(self, points: object) -> tuple[FloatArray, tuple[ObjectiveEvaluation, ...]]:
         """Evaluate one or more points and return scalar merits and records.
 
+        Return scalar merit values and one decomposition record per design row.
+        The records preserve raw objectives and constraint terms so callers can explain each scalar
+        result.
+
         Parameters
         ----------
         points : object
@@ -511,7 +564,6 @@ class ObjectiveEvaluator:
         tuple[FloatArray, tuple[ObjectiveEvaluation, ...]]
             Scalar merit vector with shape ``(n_samples,)`` and immutable
             per-sample records in the same order as the input rows.
-
         """
 
         return self._evaluate(points, include_records=True)
@@ -519,7 +571,12 @@ class ObjectiveEvaluator:
     def _evaluate(
         self, points: object, *, include_records: bool
     ) -> tuple[FloatArray, tuple[ObjectiveEvaluation, ...]]:
-        """Share merit validation while allocating records only for retained evaluations."""
+        """Share merit validation while allocating records only for retained evaluations.
+
+        Validate callback channels and apply the same scalar merit formula with or without retained
+        records.
+        Skipping record allocation reduces storage without changing merit values.
+        """
         samples = as_points(points, dimension=self.problem.bounds.dimension)
         base = _as_real_array(self.problem.objective(samples), name="objective")
         if base.ndim == 0:
@@ -629,6 +686,9 @@ class ObjectiveEvaluator:
     def scalar(self, point: object) -> float:
         """Evaluate a single point and return its scalar merit.
 
+        Require exactly one design and return its configured scalar merit.
+        Reuse the batch evaluation policy without allocating decomposition records.
+
         Parameters
         ----------
         point : object
@@ -639,7 +699,6 @@ class ObjectiveEvaluator:
         float
             Scalar merit of the sole input point, including configured
             scalarization, constraint, penalty, barrier, and multiplier terms.
-
         """
 
         values, _ = self._evaluate(point, include_records=False)
@@ -655,7 +714,11 @@ def _policy_values(
     *,
     allow_positive_infinity: bool = False,
 ) -> FloatArray:
-    """Validate elementwise custom merit policies before reducing their output."""
+    """Validate elementwise custom merit policies before reducing their output.
+
+    Require each custom penalty or barrier to preserve the residual matrix shape.
+    Allow positive infinity only for a barrier policy, so finite residual penalties remain valid.
+    """
     values = _as_real_array(policy(residuals), name=name)
     valid = np.isfinite(values) | (allow_positive_infinity & np.isposinf(values))
     if values.shape != residuals.shape or not np.all(valid):

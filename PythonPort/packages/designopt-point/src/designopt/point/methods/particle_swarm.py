@@ -1,18 +1,26 @@
-"""Bounded particle swarm with personal and global best memories.
+"""Minimize a bounded scalar objective with particle motion and remembered best designs.
 
-Update each velocity as v = w*v + a*(pbest-x) + b*(gbest-x). By default a and b
-are fixed cognitive/social weights. Optional randomization draws signed weights
-uniformly from [-cognitive, cognitive] and [-social, social] per particle, with
-one weight shared across its coordinates. Coefficient normalization is optional.
-Clip velocities to configured limits, shorten
-each ray to stay in the box, and project the resulting design. Store the
-actual displacement as the velocity after projection.
+The solver fills the initial population, moves every particle, and evaluates the resulting designs.
+It updates personal bests only after strict scalar improvements.
+It returns the best remembered design, initial and final populations, status, counts, and retained
+generations.
+The default convergence test measures the current population objective range.
 
-Evaluate ObjectiveEvaluator's scalar, update improving personal bests, and
-choose the global best from those memories. The default convergence test
-uses the current population's objective range. ParticleSwarmIteration records
-the moved population, actual displacements, updated personal bests, and the
-global incumbent, which need not be a member of the current population.
+Update each velocity as v = w*v + a*(pbest-x) + b*(gbest-x).
+The inertia term preserves motion. The cognitive and social terms pull toward personal and global
+best designs.
+By default, a and b are fixed weights.
+Optional randomization draws signed weights uniformly from [-cognitive, cognitive] and [-social,
+social] for each particle.
+Each weight is shared across that particle's coordinates. Coefficient normalization is optional.
+The solver clips velocity components, shortens each ray to remain inside the box, and projects the
+design domain.
+The recorded velocity is the actual displacement after projection.
+
+Each retained ParticleSwarmIteration stores the moved population, displacement, and updated personal
+bests.
+It also stores the remembered designs used to calculate movement.
+The global best comes from personal memories and can lie outside the current population.
 
 Examples
 --------
@@ -74,6 +82,10 @@ from designopt.point.results import (
 class ParticleSwarmOptions(PopulationOptions):
     """Particle swarm controls.
 
+    These controls set the population size, velocity limits, and weights for inertia, personal
+    memory, and global memory. Positive cognitive and social weights pull toward remembered designs.
+    Optional signed randomization can reverse these contributions for a particle.
+
     Attributes
     ----------
     population_size : int
@@ -133,6 +145,10 @@ class ParticleSwarmOptions(PopulationOptions):
 class ParticleSwarmIteration(PopulationIteration):
     """Particle-swarm velocity and personal-best trace.
 
+    The record describes movement from starting_population to population. Starting memories explain
+    the cognitive and social terms. Updated memories retain earlier designs when the new scalar
+    value does not strictly improve them.
+
     Attributes
     ----------
     starting_personal_best_positions : FloatArray
@@ -169,6 +185,10 @@ def particle_swarm(
 ) -> PopulationOptimizationResult:
     """Minimize a bounded problem using particle swarm optimization.
 
+    Use finite bounds and fill missing initial rows with the selected sampler. Velocity combines
+    inertia with displacement toward personal and global best designs. Projection keeps moved
+    particles inside the design domain, while the returned best design comes from remembered values.
+
     Parameters
     ----------
     problem : OptimizationProblem
@@ -180,7 +200,7 @@ def particle_swarm(
     sampling_function : PopulationSampler | None
         Callback used to generate candidate design points.
     sampling_options : Mapping[str, object] | None
-        Keyword options forwarded to the sampling callback.
+        Options mapping passed as one argument to the sampling callback.
     convergence_function : PopulationConvergence | None
         Optional callback implementing a custom convergence criterion.
     convergence_options : Mapping[str, object] | None
@@ -191,7 +211,6 @@ def particle_swarm(
     PopulationOptimizationResult
         Global-best design/objective, initial and final swarm states,
         termination status, evaluation counts, and particle-best history.
-
     """
 
     options = ParticleSwarmOptions() if options is None else options
@@ -314,7 +333,12 @@ def particle_swarm(
 def _velocity_bounds(
     value: FloatArray | float, problem: OptimizationProblem
 ) -> tuple[FloatArray, FloatArray]:
-    """Convert particle velocity limits to per-variable lower and upper arrays."""
+    """Convert particle velocity limits to per-variable lower and upper arrays.
+
+    Expand a scalar or vector magnitude into symmetric lower and upper velocity limits. Preserve an
+    explicit ordered two-row matrix. These limits constrain individual coordinate displacements
+    before the feasible-ray step is shortened.
+    """
     array = _as_real_array(value, name="velocity_bounds")
     if array.ndim == 0:
         magnitude = np.full(problem.bounds.dimension, abs(float(array)))

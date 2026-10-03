@@ -1,4 +1,8 @@
-"""Native GIF timing and atomic animation export behavior.
+"""Check saved animation timing and destination-file protection.
+
+Read Graphics Interchange Format (GIF) metadata to verify the requested playback rate.
+A controlled frame-update failure checks that temporary exports cannot replace a completed
+destination.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -18,7 +22,11 @@ from designopt.point.plotting.animation import plot_create_gif_video_slider
 def test_requested_fps_controls_gif_frame_duration(
     tmp_path: Path, fps: float, duration_ms: int
 ) -> None:
-    """Read the saved media metadata rather than the controller configuration."""
+    """Read the saved media metadata rather than the controller configuration.
+
+    The encoded frame duration is the reciprocal of the requested frame rate, expressed in
+    milliseconds.
+    """
     figure, axes = plt.subplots()
     (line,) = axes.plot([0.0, 1.0], [0.0, 1.0])
     axes.set_ylim(-2.0, 2.0)
@@ -45,7 +53,10 @@ def test_requested_fps_controls_gif_frame_duration(
 
 
 def test_failed_animation_preserves_existing_destination(tmp_path: Path) -> None:
-    """A real update failure cannot publish a partial animation."""
+    """A real update failure cannot publish a partial animation.
+
+    Staged export replaces the destination only after every frame completes.
+    """
     figure, axes = plt.subplots()
     (line,) = axes.plot([0.0, 1.0], [0.0, 1.0])
     should_fail = False

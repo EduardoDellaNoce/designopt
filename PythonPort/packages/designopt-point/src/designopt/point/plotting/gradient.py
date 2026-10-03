@@ -1,4 +1,9 @@
-"""Gradient-step and line-search progress animations.
+"""Draw local optimization steps and recorded line-search evaluations.
+
+Gradient views show derivative vectors, search directions, and accepted trajectories.
+Line-search views distinguish evaluated trials and the accepted step.
+Animations update saved evidence. Optional background curves evaluate the stored objective or merit
+callback.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -62,7 +67,7 @@ def plot_point_gradient_progress(
     slider_options: SliderOptions | None = None,
     plot_options: PlotOptions | None = None,
 ) -> PlotResult | AnimationController:
-    """Plot gradient/search vectors and the complete accepted spatial path.
+    """Plot recorded gradients, search directions, and accepted design points.
 
     Parameters
     ----------
@@ -70,11 +75,11 @@ def plot_point_gradient_progress(
         Two- or three-variable local result containing ``GradientIteration``
         gradients, search directions, and accepted points.
     optimization_method : str
-        Solver method name forwarded to the backend.
+        Method label displayed in the figure. No solver is executed.
     design_variable_names : tuple[str, ...] | None
         Labels for the plotted design coordinates.
     arrow_scale : float
-        Multiplicative scale applied to plotted gradient arrows.
+        Multiplier for both stored gradient and search-direction vectors.
     show_contour : bool
         Whether to draw the objective contour background.
     contour_levels : int | Sequence[float]
@@ -102,6 +107,12 @@ def plot_point_gradient_progress(
         Static iteration/detail and accepted-path axes, or a controller stepping
         through gradient and search-direction vectors.
 
+    Notes
+    -----
+    The detail panel draws each stored gradient and search direction at the starting point.
+    The path panel reveals accepted points through the selected frame.
+    Optional contours apply only to two-variable problems.
+    The method name labels the figure; it does not start a solver.
     """
 
     gradient_steps = _gradient_iterations(result)
@@ -253,7 +264,7 @@ def plot_point_gradient_progress(
     vector_artists: list[Artist] = []
 
     def update(frame: int) -> tuple[Artist, ...]:
-        """Update the artists for the requested animation frame.
+        """Draw the recorded data for one animation frame.
 
         Parameters
         ----------
@@ -265,6 +276,9 @@ def plot_point_gradient_progress(
         tuple[Artist, ...]
             Point, step, and newly drawn gradient/search-direction artists.
 
+        Notes
+        -----
+        Use the zero-based frame index to select retained evidence and update existing artists.
         """
         for artist in vector_artists:
             artist.remove()
@@ -352,7 +366,7 @@ def plot_point_line_search_progress(
     result : OptimizationResult
         Local result whose ``GradientIteration`` history contains line-search evaluations.
     iteration : int
-        Zero-based algorithm iteration index.
+        Index into retained gradient iterations. Negative indices count from the end.
     plot_objective_value_along_line : bool
         Draw a discretized objective curve along the selected search direction.
     objective_value_along_line_discretization : int
@@ -376,6 +390,15 @@ def plot_point_line_search_progress(
         Static trace for the selected line search, or a controller revealing one
         evaluation and its category per frame.
 
+    Notes
+    -----
+    Select a retained gradient iteration with ordinary Python indexing, including negative indices.
+    Classify trace entries as bracketing, sectioning, or accepted trials.
+    Missing objective values become ``NaN`` so they are not drawn as numeric samples.
+    The optional background evaluates the stored objective or merit callback along the saved search
+    direction.
+    Animation reveals successive evaluations and shows the accepted-step reference on the last
+    frame.
     """
 
     gradient_steps = _gradient_iterations(result)
@@ -494,7 +517,7 @@ def plot_point_line_search_progress(
     accepted_line.set_visible(False)
 
     def update(frame: int) -> tuple[Artist, ...]:
-        """Update the artists for the requested animation frame.
+        """Draw the recorded data for one animation frame.
 
         Parameters
         ----------
@@ -506,6 +529,9 @@ def plot_point_line_search_progress(
         tuple[Artist, ...]
             Evaluation-category scatters, accepted-step line, and evaluation markers.
 
+        Notes
+        -----
+        Use the zero-based frame index to select retained evidence and update existing artists.
         """
         for marker in (bracketing_artist, sectioning_artist, accepted_artist):
             marker.set_visible(True)

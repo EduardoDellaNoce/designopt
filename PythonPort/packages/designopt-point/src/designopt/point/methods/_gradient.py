@@ -1,4 +1,10 @@
-"""Shared gradient-method callbacks, bound projection, and stopping support.
+"""Provide shared gradient-method validation, bound projection, and stopping rules.
+
+These helpers validate callback outputs and keep accepted steps inside the feasible line segment.
+They project outward direction components to zero at active bounds.
+If projection removes descent, they use the projected negative gradient.
+The default convergence rule compares successive scalar objective values rather than proving
+stationarity.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -41,8 +47,9 @@ ConvergenceFunction = Callable[[float, float, int], bool]
 def _validated_line_search(result: LineSearchResult, maximum_step: float) -> LineSearchResult:
     """Require an accepted finite multiplier in the admissible line segment.
 
-    An incomplete search may return a usable accepted point. Rejected trials
-    remain in its trace and do not establish an accepted multiplier.
+    Validate the result type and step_size, then clip rounding-scale excursions to the feasible
+    interval. Validation uses the returned accepted multiplier even if the search itself did not
+    converge. Rejected trials in the trace do not change this multiplier.
     """
     if not isinstance(result, LineSearchResult):
         raise TypeError("line_search must return LineSearchResult.")
@@ -61,14 +68,23 @@ def _default_line_search(
     *,
     options: LocalOptions,
 ) -> LineSearchResult:
-    """Run the default golden-section line search along a search direction."""
+    """Run the default golden-section line search along a search direction.
+
+    Search the finite feasible interval using LocalOptions.line_search. Golden-section search
+    reduces that interval by comparing scalar objective values at interior probes.
+    """
     return golden_section_search(
         objective, start, direction, maximum_step, options=options.line_search
     )
 
 
 def _single_initial_point(problem: OptimizationProblem) -> FloatArray:
-    """Return the sole initial point and reject population-shaped starts."""
+    """Return the sole initial point and reject population-shaped starts.
+
+    Require one continuous design and finite lower and upper bounds, then return a copy of the
+    design. A finite box gives local solvers a finite maximum step along each projected search
+    direction.
+    """
     problem.require_continuous("local optimization")
     if not np.all(np.isfinite(problem.bounds.lower)) or not np.all(
         np.isfinite(problem.bounds.upper)
@@ -80,7 +96,12 @@ def _single_initial_point(problem: OptimizationProblem) -> FloatArray:
 
 
 def _normalize_if_requested(direction: FloatArray, normalize: bool) -> FloatArray:
-    """Normalize a direction when requested while preserving a zero vector."""
+    """Normalize a direction when requested while preserving a zero vector.
+
+    If normalization is enabled, divide a nonzero direction by its Euclidean norm. Return a zero
+    direction unchanged in value. Normalization moves direction magnitude into the line-search
+    multiplier.
+    """
     if not normalize:
         return direction
     norm = float(np.linalg.norm(direction))
@@ -94,7 +115,12 @@ def _gradient(
     gradient_function: GradientFunction | None,
     bounds: Bounds,
 ) -> FloatArray:
-    """Evaluate and validate an injected or finite-difference gradient."""
+    """Evaluate and validate an injected or finite-difference gradient.
+
+    Use bound-aware finite differences unless a gradient callback is supplied. Give the callback a
+    copy of the point. Require one finite real component per variable because the direction
+    calculation uses the gradient in design coordinates.
+    """
 
     value = (
         finite_difference_gradient(objective, point, relative_step=relative_step, bounds=bounds)
@@ -114,7 +140,12 @@ def _has_converged(
     tolerance: float,
     convergence_function: ConvergenceFunction | None,
 ) -> bool:
-    """Apply an injected convergence policy or objective-delta default."""
+    """Apply an injected convergence policy or objective-delta default.
+
+    If a callback is supplied, return its Boolean decision for the previous value, next value, and
+    iteration. Otherwise compare absolute objective change with the tolerance. This default measures
+    progress rather than stationarity.
+    """
 
     if convergence_function is None:
         return abs(next_value - previous_value) <= tolerance
@@ -124,7 +155,13 @@ def _has_converged(
 def _project_direction(
     direction: FloatArray, gradient: FloatArray, point: FloatArray, bounds: Bounds
 ) -> FloatArray:
-    """Remove outward active-bound components, falling back to projected descent."""
+    """Remove outward active-bound components, falling back to projected descent.
+
+    Copy the direction and zero components that point outside active lower or upper bounds. If the
+    resulting direction fails the scalar descent check, repeat this projection for the negative
+    gradient. This prevents immediate outward movement while preserving feasible local descent where
+    possible.
+    """
     projected = np.array(direction, copy=True)
     projected[
         ((point <= bounds.lower) & (projected < 0.0))

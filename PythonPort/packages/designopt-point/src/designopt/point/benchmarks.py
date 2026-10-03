@@ -1,11 +1,15 @@
-"""Vectorized optimization benchmark functions used by the examples.
+"""Evaluate vectorized optimization benchmarks and expose their registry metadata.
+
+Each scalar benchmark returns one value per input row. Composite benchmarks return one column for
+each objective.
+A one-dimensional input represents one design. Mathematical benchmarks validate finite inputs and
+required coordinate counts.
+Their formulas evaluate the supplied coordinates directly; registry design bounds are separate
+metadata.
+The engineering model also validates positive physical inputs.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
-
-All functions accept a sample-major array and return one value per row. The
-small input validators are intentional: silent transposes make benchmark
-comparisons surprisingly difficult to trust.
 """
 
 from __future__ import annotations
@@ -21,7 +25,12 @@ from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_arr
 
 
 def _samples(value: FloatArray, dimensions: int | None = None) -> FloatArray:
-    """Validate a finite sample-major benchmark input and optional width."""
+    """Validate a finite sample-major benchmark input and optional width.
+
+    Convert a one-dimensional design to one row. Reject nonfinite values, arrays with more than two
+    dimensions, or a required-width mismatch. Keeping samples in rows prevents accidental coordinate
+    transposes.
+    """
     points = as_float_array(value, name="points")
     if points.ndim == 1:
         points = points[None, :]
@@ -35,10 +44,13 @@ def _samples(value: FloatArray, dimensions: int | None = None) -> FloatArray:
 def sphere(points: FloatArray) -> FloatArray:
     """Evaluate the sphere benchmark.
 
+    Sum squared coordinates independently for each row. This separable quadratic has its minimum at
+    the origin because every squared term is nonnegative.
+
     Parameters
     ----------
     points : ndarray of shape (n_samples, n_dimensions)
-        Finite sample-major coordinates.
+        Finite coordinates with one design per row.
 
     Returns
     -------
@@ -52,6 +64,10 @@ def sphere(points: FloatArray) -> FloatArray:
 
 def rosenbrock(points: FloatArray) -> FloatArray:
     """Evaluate the Rosenbrock benchmark.
+
+    Sum squared residuals between adjacent coordinates and their squared predecessors, with a
+    penalty for deviation from one. Coupling neighboring coordinates produces a curved valley. At
+    least two coordinates are required.
 
     Parameters
     ----------
@@ -75,10 +91,13 @@ def rosenbrock(points: FloatArray) -> FloatArray:
 def rastrigin(points: FloatArray) -> FloatArray:
     """Evaluate the Rastrigin benchmark.
 
+    Add a cosine modulation to each squared coordinate and sum the terms. The quadratic part sets
+    overall growth, while periodic cosine terms create repeated local minima.
+
     Parameters
     ----------
     points : ndarray of shape (n_samples, n_dimensions)
-        Finite sample-major coordinates.
+        Finite coordinates with one design per row.
 
     Returns
     -------
@@ -93,10 +112,14 @@ def rastrigin(points: FloatArray) -> FloatArray:
 def ackley(points: FloatArray) -> FloatArray:
     """Evaluate the Ackley benchmark.
 
+    Combine an exponential of the root-mean-square coordinate radius with an exponential of the mean
+    cosine modulation. The radial term and periodic term produce a central minimum with surrounding
+    oscillations.
+
     Parameters
     ----------
     points : ndarray of shape (n_samples, n_dimensions)
-        Finite sample-major coordinates.
+        Finite coordinates with one design per row.
 
     Returns
     -------
@@ -116,10 +139,13 @@ def ackley(points: FloatArray) -> FloatArray:
 def griewank(points: FloatArray) -> FloatArray:
     """Evaluate the Griewank benchmark.
 
+    Subtract a product of dimension-scaled cosines from a scaled sum of squares, then add one. The
+    product couples coordinates and introduces oscillations into the quadratic growth.
+
     Parameters
     ----------
     points : ndarray of shape (n_samples, n_dimensions)
-        Finite sample-major coordinates.
+        Finite coordinates with one design per row.
 
     Returns
     -------
@@ -137,10 +163,14 @@ def griewank(points: FloatArray) -> FloatArray:
 def schwefel(points: FloatArray) -> FloatArray:
     """Evaluate the Schwefel benchmark.
 
+    Subtract the sum of coordinate-weighted sine terms from a constant proportional to dimension.
+    Each sine uses the square root of the absolute coordinate, which creates irregularly spaced
+    oscillations.
+
     Parameters
     ----------
     points : ndarray of shape (n_samples, n_dimensions)
-        Finite sample-major coordinates.
+        Finite coordinates with one design per row.
 
     Returns
     -------
@@ -155,10 +185,14 @@ def schwefel(points: FloatArray) -> FloatArray:
 def levy(points: FloatArray) -> FloatArray:
     """Evaluate the Levy benchmark.
 
+    Transform coordinates with w = 1 + (x - 1)/4 before combining squared displacement and sine
+    terms. The first and last coordinates have separate endpoint terms. Oscillatory weights modulate
+    the interior-coordinate penalties.
+
     Parameters
     ----------
     points : ndarray of shape (n_samples, n_dimensions)
-        Finite coordinates; at least two dimensions are required.
+        Finite coordinates with at least one coordinate.
 
     Returns
     -------
@@ -178,12 +212,17 @@ def levy(points: FloatArray) -> FloatArray:
 def michalewicz(points: FloatArray, *, steepness: float = 10.0) -> FloatArray:
     """Evaluate the Michalewicz benchmark.
 
+    Sum the negative product of each coordinate sine and a powered dimension-weighted sine.
+    steepness controls the exponent and therefore the width of the oscillatory valleys. The
+    calculation uses the supplied exponent directly.
+
     Parameters
     ----------
     points : ndarray of shape (n_samples, n_dimensions)
-        Finite sample-major coordinates.
+        Finite coordinates with one design per row.
     steepness : float, default=10.0
-        Positive exponent controlling valley sharpness.
+        Exponent controlling valley sharpness; conventionally positive.
+        The function does not validate this parameter separately.
 
     Returns
     -------
@@ -201,10 +240,13 @@ def michalewicz(points: FloatArray, *, steepness: float = 10.0) -> FloatArray:
 def styblinski_tang(points: FloatArray) -> FloatArray:
     """Evaluate the Styblinski--Tang benchmark.
 
+    Sum half of a quartic polynomial in each coordinate. Negative quadratic terms create competing
+    wells, and the linear term makes the wells asymmetric.
+
     Parameters
     ----------
     points : ndarray of shape (n_samples, n_dimensions)
-        Finite sample-major coordinates.
+        Finite coordinates with one design per row.
 
     Returns
     -------
@@ -219,10 +261,13 @@ def styblinski_tang(points: FloatArray) -> FloatArray:
 def sum_squares(points: FloatArray) -> FloatArray:
     """Evaluate the dimension-weighted sum-squares benchmark.
 
+    Multiply each squared coordinate by its one-based coordinate index, then sum. All weights are
+    positive, so the origin minimizes this separable quadratic.
+
     Parameters
     ----------
     points : ndarray of shape (n_samples, n_dimensions)
-        Finite sample-major coordinates.
+        Finite coordinates with one design per row.
 
     Returns
     -------
@@ -237,10 +282,13 @@ def sum_squares(points: FloatArray) -> FloatArray:
 def sum_of_different_powers(points: FloatArray) -> FloatArray:
     """Evaluate the sum-of-different-powers benchmark.
 
+    Sum absolute coordinate powers with exponents increasing from two onward. Each term is
+    nonnegative and vanishes at the origin. Increasing powers changes the growth rate by coordinate.
+
     Parameters
     ----------
     points : ndarray of shape (n_samples, n_dimensions)
-        Finite sample-major coordinates.
+        Finite coordinates with one design per row.
 
     Returns
     -------
@@ -255,10 +303,14 @@ def sum_of_different_powers(points: FloatArray) -> FloatArray:
 def rotated_hyper_ellipsoid(points: FloatArray) -> FloatArray:
     """Evaluate the rotated hyper-ellipsoid benchmark.
 
+    Sum squared coordinates with weights descending from the number of dimensions to one. These
+    weights equal the number of cumulative coordinate sums containing each coordinate. The
+    implementation evaluates that equivalent quadratic directly.
+
     Parameters
     ----------
     points : ndarray of shape (n_samples, n_dimensions)
-        Finite sample-major coordinates.
+        Finite coordinates with one design per row.
 
     Returns
     -------
@@ -273,10 +325,14 @@ def rotated_hyper_ellipsoid(points: FloatArray) -> FloatArray:
 def dixon_price(points: FloatArray) -> FloatArray:
     """Evaluate the Dixon--Price benchmark.
 
+    Penalize the first coordinate relative to one, then sum dimension-weighted squared residuals
+    between neighboring coordinates. The nonlinear adjacent-coordinate terms couple the design
+    variables.
+
     Parameters
     ----------
     points : ndarray of shape (n_samples, n_dimensions)
-        Finite coordinates; at least two dimensions are required.
+        Finite coordinates with at least one coordinate.
 
     Returns
     -------
@@ -294,10 +350,13 @@ def dixon_price(points: FloatArray) -> FloatArray:
 def zakharov(points: FloatArray) -> FloatArray:
     """Evaluate the Zakharov benchmark.
 
+    Add squared and fourth-power terms of a dimension-weighted coordinate sum to the coordinate sum
+    of squares. The extra powers couple coordinates while remaining nonnegative.
+
     Parameters
     ----------
     points : ndarray of shape (n_samples, n_dimensions)
-        Finite sample-major coordinates.
+        Finite coordinates with one design per row.
 
     Returns
     -------
@@ -313,10 +372,13 @@ def zakharov(points: FloatArray) -> FloatArray:
 def trid(points: FloatArray) -> FloatArray:
     """Evaluate the Trid benchmark.
 
+    Subtract neighboring coordinate products from the sum of squared distances from one. The product
+    terms couple adjacent coordinates in an otherwise quadratic objective.
+
     Parameters
     ----------
     points : ndarray of shape (n_samples, n_dimensions)
-        Finite coordinates; at least two dimensions are required.
+        Finite coordinates with at least one coordinate.
 
     Returns
     -------
@@ -331,10 +393,14 @@ def trid(points: FloatArray) -> FloatArray:
 def powell(points: FloatArray) -> FloatArray:
     """Evaluate the Powell singular benchmark.
 
+    Process each group of four coordinates with two squared terms and two fourth-power terms. The
+    squared terms couple coordinate pairs, while the fourth powers produce flatter curvature near
+    zero residuals. The coordinate count must be divisible by four.
+
     Parameters
     ----------
     points : ndarray of shape (n_samples, n_dimensions)
-        Finite coordinates with a positive dimension divisible by four.
+        Finite coordinates with a coordinate count divisible by four.
 
     Returns
     -------
@@ -355,10 +421,13 @@ def powell(points: FloatArray) -> FloatArray:
 def beale(points: FloatArray) -> FloatArray:
     """Evaluate the two-dimensional Beale benchmark.
 
+    Sum three squared polynomial residuals in two coordinates. The powers of the second coordinate
+    couple it nonlinearly to the first coordinate.
+
     Parameters
     ----------
     points : ndarray of shape (n_samples, 2)
-        Finite sample-major coordinates.
+        Finite coordinates with one design per row.
 
     Returns
     -------
@@ -376,10 +445,13 @@ def beale(points: FloatArray) -> FloatArray:
 def booth(points: FloatArray) -> FloatArray:
     """Evaluate the two-dimensional Booth benchmark.
 
+    Sum two squared linear residuals in two coordinates. Their intersecting zero-residual lines
+    define the quadratic minimum.
+
     Parameters
     ----------
     points : ndarray of shape (n_samples, 2)
-        Finite coordinates.
+        Finite coordinates with one design per row.
 
     Returns
     -------
@@ -394,10 +466,13 @@ def booth(points: FloatArray) -> FloatArray:
 def matyas(points: FloatArray) -> FloatArray:
     """Evaluate the two-dimensional Matyas benchmark.
 
+    Combine equal squared-coordinate terms with a negative cross product. The cross term rotates the
+    principal axes of the quadratic surface.
+
     Parameters
     ----------
     points : ndarray of shape (n_samples, 2)
-        Finite coordinates.
+        Finite coordinates with one design per row.
 
     Returns
     -------
@@ -412,10 +487,14 @@ def matyas(points: FloatArray) -> FloatArray:
 def three_hump_camel(points: FloatArray) -> FloatArray:
     """Evaluate the two-dimensional three-hump camel benchmark.
 
+    Combine even powers through degree six in the first coordinate with a cross product and a
+    squared second coordinate. Higher powers bound the surface growth, while lower powers create its
+    local shape.
+
     Parameters
     ----------
     points : ndarray of shape (n_samples, 2)
-        Finite coordinates.
+        Finite coordinates with one design per row.
 
     Returns
     -------
@@ -430,10 +509,14 @@ def three_hump_camel(points: FloatArray) -> FloatArray:
 def six_hump_camel(points: FloatArray) -> FloatArray:
     """Evaluate the two-dimensional six-hump camel benchmark.
 
+    Combine even powers through degree six in the first coordinate and degree four in the second
+    coordinate. A cross product couples the two directions and creates an asymmetric arrangement of
+    stationary points.
+
     Parameters
     ----------
     points : ndarray of shape (n_samples, 2)
-        Finite coordinates.
+        Finite coordinates with one design per row.
 
     Returns
     -------
@@ -448,10 +531,13 @@ def six_hump_camel(points: FloatArray) -> FloatArray:
 def goldstein_price(points: FloatArray) -> FloatArray:
     """Evaluate the two-dimensional Goldstein--Price benchmark.
 
+    Multiply two shifted polynomial factors built from different linear combinations of two
+    coordinates. The product couples the factors and creates a strongly varying objective surface.
+
     Parameters
     ----------
     points : ndarray of shape (n_samples, 2)
-        Finite coordinates.
+        Finite coordinates with one design per row.
 
     Returns
     -------
@@ -470,10 +556,13 @@ def goldstein_price(points: FloatArray) -> FloatArray:
 def branin(points: FloatArray) -> FloatArray:
     """Evaluate the two-dimensional Branin benchmark.
 
+    Add a squared residual from a parabolic relation to a cosine term in the first coordinate. The
+    parabolic valley and periodic modulation produce separated low-value regions.
+
     Parameters
     ----------
     points : ndarray of shape (n_samples, 2)
-        Finite coordinates.
+        Finite coordinates with one design per row.
 
     Returns
     -------
@@ -492,10 +581,13 @@ def branin(points: FloatArray) -> FloatArray:
 def mccormick(points: FloatArray) -> FloatArray:
     """Evaluate the two-dimensional McCormick benchmark.
 
+    Combine a sine of the coordinate sum with a squared coordinate difference and unequal linear
+    terms. The quadratic difference penalizes separation, while the sine adds oscillation.
+
     Parameters
     ----------
     points : ndarray of shape (n_samples, 2)
-        Finite coordinates.
+        Finite coordinates with one design per row.
 
     Returns
     -------
@@ -510,10 +602,13 @@ def mccormick(points: FloatArray) -> FloatArray:
 def easom(points: FloatArray) -> FloatArray:
     """Evaluate the two-dimensional Easom benchmark.
 
+    Multiply two cosine terms by a negative Gaussian centered at (pi, pi). The exponential localizes
+    the negative well around that center.
+
     Parameters
     ----------
     points : ndarray of shape (n_samples, 2)
-        Finite coordinates.
+        Finite coordinates with one design per row.
 
     Returns
     -------
@@ -528,10 +623,14 @@ def easom(points: FloatArray) -> FloatArray:
 def drop_wave(points: FloatArray) -> FloatArray:
     """Evaluate the two-dimensional drop-wave benchmark.
 
+    Compute the coordinate radius and apply a negative cosine ratio that depends only on that
+    radius. The radial cosine creates rings, while the denominator reduces their amplitude away from
+    the origin.
+
     Parameters
     ----------
     points : ndarray of shape (n_samples, 2)
-        Finite coordinates.
+        Finite coordinates with one design per row.
 
     Returns
     -------
@@ -547,10 +646,13 @@ def drop_wave(points: FloatArray) -> FloatArray:
 def holder_table(points: FloatArray) -> FloatArray:
     """Evaluate the two-dimensional Holder-table benchmark.
 
+    Take the negative absolute product of two trigonometric terms and an exponential depending on
+    coordinate radius. The absolute value makes the oscillatory product nonpositive.
+
     Parameters
     ----------
     points : ndarray of shape (n_samples, 2)
-        Finite coordinates.
+        Finite coordinates with one design per row.
 
     Returns
     -------
@@ -565,10 +667,14 @@ def holder_table(points: FloatArray) -> FloatArray:
 def cross_in_tray(points: FloatArray) -> FloatArray:
     """Evaluate the two-dimensional cross-in-tray benchmark.
 
+    Combine the absolute sine product with a radial exponential, then apply a fractional power and
+    negative scale. The radial exponential changes the amplitude of the repeated trigonometric
+    wells.
+
     Parameters
     ----------
     points : ndarray of shape (n_samples, 2)
-        Finite coordinates.
+        Finite coordinates with one design per row.
 
     Returns
     -------
@@ -584,10 +690,14 @@ def cross_in_tray(points: FloatArray) -> FloatArray:
 def schaffer_2(points: FloatArray) -> FloatArray:
     """Evaluate the two-dimensional Schaffer N.2 benchmark.
 
+    Use a squared sine of the difference between squared coordinates, divided by a radial damping
+    factor. The numerator creates oscillations, and the denominator reduces their amplitude at large
+    radius.
+
     Parameters
     ----------
     points : ndarray of shape (n_samples, 2)
-        Finite coordinates.
+        Finite coordinates with one design per row.
 
     Returns
     -------
@@ -602,10 +712,13 @@ def schaffer_2(points: FloatArray) -> FloatArray:
 def schaffer_4(points: FloatArray) -> FloatArray:
     """Evaluate the two-dimensional Schaffer N.4 benchmark.
 
+    Use a squared cosine of a sine of the absolute squared-coordinate difference. Divide its
+    centered value by a radial damping factor. Nested trigonometric terms create oscillations.
+
     Parameters
     ----------
     points : ndarray of shape (n_samples, 2)
-        Finite coordinates.
+        Finite coordinates with one design per row.
 
     Returns
     -------
@@ -623,10 +736,13 @@ def schaffer_4(points: FloatArray) -> FloatArray:
 def bukin_6(points: FloatArray) -> FloatArray:
     """Evaluate the two-dimensional Bukin N.6 benchmark.
 
+    Combine a square root of the absolute deviation from a parabola with an absolute
+    first-coordinate penalty. Absolute values produce sharp changes along the zero-residual curves.
+
     Parameters
     ----------
     points : ndarray of shape (n_samples, 2)
-        Finite coordinates.
+        Finite coordinates with one design per row.
 
     Returns
     -------
@@ -641,10 +757,13 @@ def bukin_6(points: FloatArray) -> FloatArray:
 def eggholder(points: FloatArray) -> FloatArray:
     """Evaluate the two-dimensional Eggholder benchmark.
 
+    Sum two negative coordinate-weighted sine terms. Their square-root absolute arguments couple
+    coordinates and create many oscillatory regions.
+
     Parameters
     ----------
     points : ndarray of shape (n_samples, 2)
-        Finite coordinates.
+        Finite coordinates with one design per row.
 
     Returns
     -------
@@ -661,10 +780,13 @@ def eggholder(points: FloatArray) -> FloatArray:
 def shubert(points: FloatArray) -> FloatArray:
     """Evaluate the two-dimensional Shubert benchmark.
 
+    Multiply two separate sums of five weighted cosine terms. The product combines the
+    one-coordinate oscillations into a surface with repeated wells.
+
     Parameters
     ----------
     points : ndarray of shape (n_samples, 2)
-        Finite coordinates.
+        Finite coordinates with one design per row.
 
     Returns
     -------
@@ -682,10 +804,13 @@ def shubert(points: FloatArray) -> FloatArray:
 def bohachevsky_1(points: FloatArray) -> FloatArray:
     """Evaluate the two-dimensional Bohachevsky N.1 benchmark.
 
+    Add separate cosine modulations to a weighted coordinate quadratic. The cosine terms shift the
+    local surface while the quadratic controls large-coordinate growth.
+
     Parameters
     ----------
     points : ndarray of shape (n_samples, 2)
-        Finite coordinates.
+        Finite coordinates with one design per row.
 
     Returns
     -------
@@ -700,10 +825,13 @@ def bohachevsky_1(points: FloatArray) -> FloatArray:
 def bohachevsky_2(points: FloatArray) -> FloatArray:
     """Evaluate the two-dimensional Bohachevsky N.2 benchmark.
 
+    Modulate a weighted coordinate quadratic with a product of two cosine terms. The product couples
+    oscillations in the two coordinate directions.
+
     Parameters
     ----------
     points : ndarray of shape (n_samples, 2)
-        Finite coordinates.
+        Finite coordinates with one design per row.
 
     Returns
     -------
@@ -719,10 +847,13 @@ def bohachevsky_2(points: FloatArray) -> FloatArray:
 def bohachevsky_3(points: FloatArray) -> FloatArray:
     """Evaluate the two-dimensional Bohachevsky N.3 benchmark.
 
+    Modulate a weighted coordinate quadratic with a cosine of a linear coordinate combination. This
+    combination couples the periodic variation across both coordinates.
+
     Parameters
     ----------
     points : ndarray of shape (n_samples, 2)
-        Finite coordinates.
+        Finite coordinates with one design per row.
 
     Returns
     -------
@@ -737,10 +868,13 @@ def bohachevsky_3(points: FloatArray) -> FloatArray:
 def levy_13(points: FloatArray) -> FloatArray:
     """Evaluate the two-dimensional Levy N.13 benchmark.
 
+    Combine a squared sine in the first coordinate with oscillatory squared-displacement terms
+    around one. The second-coordinate sine terms modulate both displacement penalties.
+
     Parameters
     ----------
     points : ndarray of shape (n_samples, 2)
-        Finite coordinates.
+        Finite coordinates with one design per row.
 
     Returns
     -------
@@ -759,10 +893,13 @@ def levy_13(points: FloatArray) -> FloatArray:
 def forrester_2008(points: FloatArray) -> FloatArray:
     """Evaluate the one-dimensional Forrester 2008 benchmark.
 
+    Multiply a squared affine coordinate term by a sine of another affine term. The squared factor
+    changes the amplitude of the one-dimensional oscillation.
+
     Parameters
     ----------
     points : ndarray of shape (n_samples, 1)
-        Finite coordinates.
+        Finite coordinates with one design per row.
 
     Returns
     -------
@@ -777,10 +914,15 @@ def forrester_2008(points: FloatArray) -> FloatArray:
 def gramacy_lee_2012(points: FloatArray) -> FloatArray:
     """Evaluate the one-dimensional Gramacy--Lee 2012 benchmark.
 
+    Add a quartic displacement term to a scaled normalized sinc term. NumPy sinc evaluates
+    sin(pi*t)/(pi*t) and defines its limiting value at zero. This gives the continuous extension of
+    the removable singularity.
+
     Parameters
     ----------
     points : ndarray of shape (n_samples, 1)
-        Finite coordinates. At zero, the removable singularity is evaluated by
+        Finite coordinates with one design per row. At zero, the removable singularity is evaluated
+        by
         its continuous extension.
 
     Returns
@@ -796,10 +938,13 @@ def gramacy_lee_2012(points: FloatArray) -> FloatArray:
 def colville(points: FloatArray) -> FloatArray:
     """Evaluate the four-dimensional Colville benchmark.
 
+    Combine two Rosenbrock-style adjacent-coordinate residuals with squared and cross-coordinate
+    penalties around one. The residuals couple four coordinates into a quartic objective.
+
     Parameters
     ----------
     points : ndarray of shape (n_samples, 4)
-        Finite coordinates.
+        Finite coordinates with one design per row.
 
     Returns
     -------
@@ -821,10 +966,14 @@ def colville(points: FloatArray) -> FloatArray:
 def dejong5(points: FloatArray) -> FloatArray:
     """Evaluate De Jong's fifth function over its canonical 25 centers.
 
+    Compute sixth-power coordinate distances from 25 fixed grid centers. Sum reciprocal distance
+    terms with center-index offsets, then invert the shifted sum. Each center contributes a
+    localized low-value region.
+
     Parameters
     ----------
     points : ndarray of shape (n_samples, 2)
-        Finite coordinates.
+        Finite coordinates with one design per row.
 
     Returns
     -------
@@ -849,7 +998,12 @@ def _hartman_terms(
     centers: FloatArray,
     coefficients: FloatArray,
 ) -> FloatArray:
-    """Return the weighted exponential terms shared by Hartman functions."""
+    """Return the weighted exponential terms shared by Hartman functions.
+
+    Calculate weighted squared distances from every center, exponentiate their negatives, and sum
+    with center coefficients. This evaluates Gaussian-shaped contributions for each sample without a
+    loop over samples.
+    """
 
     distances = points[:, None, :] - centers[None, :, :]
     exponents = np.sum(weights[None, :, :] * distances**2, axis=2)
@@ -859,10 +1013,13 @@ def _hartman_terms(
 def hartman3(points: FloatArray) -> FloatArray:
     """Evaluate the canonical three-dimensional Hartman benchmark.
 
+    Return the negative sum of four weighted exponential terms at fixed three-dimensional centers.
+    Each term decays with weighted squared distance, creating overlapping localized wells.
+
     Parameters
     ----------
     points : ndarray of shape (n_samples, 3)
-        Finite coordinates.
+        Finite coordinates with one design per row.
 
     Returns
     -------
@@ -905,10 +1062,14 @@ _HARTMAN_COEFFICIENTS = np.array([1.0, 1.2, 3.0, 3.2])
 def hartman4(points: FloatArray) -> FloatArray:
     """Evaluate the normalized four-dimensional Hartman benchmark.
 
+    Use the first four coordinates of the six-dimensional Hartman center and weight tables. Shift
+    the exponential sum by 1.1 and divide by 0.839 to obtain the normalized four-dimensional
+    convention.
+
     Parameters
     ----------
     points : ndarray of shape (n_samples, 4)
-        Finite coordinates.
+        Finite coordinates with one design per row.
 
     Returns
     -------
@@ -930,10 +1091,13 @@ def hartman4(points: FloatArray) -> FloatArray:
 def hartman6(points: FloatArray) -> FloatArray:
     """Evaluate the canonical six-dimensional Hartman benchmark.
 
+    Return the negative sum of four weighted exponential terms at fixed six-dimensional centers.
+    Weighted squared distances control the shape and scale of each localized well.
+
     Parameters
     ----------
     points : ndarray of shape (n_samples, 6)
-        Finite coordinates.
+        Finite coordinates with one design per row.
 
     Returns
     -------
@@ -959,10 +1123,14 @@ def langermann(
 ) -> FloatArray:
     """Evaluate a configurable Langermann benchmark.
 
+    Sum coefficient-weighted cosines of squared distances from the selected centers, with
+    exponential radial decay. If default centers are used, require the canonical five-center,
+    two-dimensional case. Validate supplied center and coefficient shapes before evaluation.
+
     Parameters
     ----------
     points : ndarray of shape (n_samples, n_dimensions)
-        Finite sample-major coordinates.
+        Finite coordinates with one design per row.
     number_peaks : int, default=5
         Positive number of coefficient/center terms. Values other than five
         require both explicit ``coefficients`` and ``centers``.
@@ -1013,10 +1181,13 @@ def langermann(
 def peaks(points: FloatArray) -> FloatArray:
     """Evaluate the two-dimensional ``peaks`` surface.
 
+    Combine three polynomial factors with Gaussian exponential terms in two coordinates. The shifted
+    exponential centers produce separate positive and negative surface features.
+
     Parameters
     ----------
     points : ndarray of shape (n_samples, 2)
-        Finite coordinates.
+        Finite coordinates with one design per row.
 
     Returns
     -------
@@ -1035,10 +1206,14 @@ def peaks(points: FloatArray) -> FloatArray:
 def perm0db(points: FloatArray, *, beta: float = 10.0) -> FloatArray:
     """Evaluate the Perm 0, d, beta benchmark.
 
+    For each power from one through dimension, sum weighted deviations from reciprocal-index
+    coordinate powers. Sum the squares of those totals. Squaring the coupled power residuals makes
+    each contribution nonnegative.
+
     Parameters
     ----------
     points : ndarray of shape (n_samples, n_dimensions)
-        Finite coordinates.
+        Finite coordinates with one design per row.
     beta : float, default=10.0
         Finite coupling coefficient.
 
@@ -1063,10 +1238,14 @@ def perm0db(points: FloatArray, *, beta: float = 10.0) -> FloatArray:
 def permdb(points: FloatArray, *, beta: float = 0.5) -> FloatArray:
     """Evaluate the Perm d, beta benchmark.
 
+    Scale coordinates by their one-based indices, then form coefficient-weighted power residuals
+    relative to one. Sum squared residual totals across powers. The index scaling places the
+    zero-residual design at the coordinate-index vector.
+
     Parameters
     ----------
     points : ndarray of shape (n_samples, n_dimensions)
-        Finite coordinates.
+        Finite coordinates with one design per row.
     beta : float, default=0.5
         Finite coupling coefficient.
 
@@ -1091,10 +1270,13 @@ def permdb(points: FloatArray, *, beta: float = 0.5) -> FloatArray:
 def power_sum(points: FloatArray, *, targets: FloatArray | None = None) -> FloatArray:
     """Evaluate the dimension-dependent power-sum benchmark.
 
+    Compare sums of coordinate powers with one target for each power from one through dimension. Sum
+    squared differences. If targets are omitted, use the four-dimensional default target vector.
+
     Parameters
     ----------
     points : ndarray of shape (n_samples, n_dimensions)
-        Finite coordinates.
+        Finite coordinates with one design per row.
     targets : array_like, optional
         One target power sum per dimension; the default targets are available
         only for four dimensions.
@@ -1123,10 +1305,14 @@ def power_sum(points: FloatArray, *, targets: FloatArray | None = None) -> Float
 def shekel(points: FloatArray) -> FloatArray:
     """Evaluate the five-well, four-dimensional Shekel benchmark.
 
+    Return the negative sum of five reciprocal terms based on squared distances from fixed
+    four-dimensional centers. Positive offsets keep each denominator nonzero and set each well
+    depth.
+
     Parameters
     ----------
     points : ndarray of shape (n_samples, 4)
-        Finite coordinates.
+        Finite coordinates with one design per row.
 
     Returns
     -------
@@ -1153,26 +1339,34 @@ def shekel(points: FloatArray) -> FloatArray:
 # Engineering benchmark: electrostatic parallel-plate micro-actuator.
 # ---------------------------------------------------------------------------
 
-_VACUUM_PERMITTIVITY = 8.8541878128e-12  # F/m
+_VACUUM_PERMITTIVITY = 8.8541878128e-12  # Vacuum permittivity in farads per meter.
 
 
 def electrostatic_parallel_plate_micro_actuator_model(points: FloatArray) -> FloatArray:
     """Evaluate the electrostatic parallel-plate micro-actuator model.
 
+    Return one third of the rest gap and the voltage at pull-in for a linear-spring parallel-plate
+    model. Pull-in is the loss of stable force equilibrium as electrostatic attraction increases.
+    The displacement follows the force-balance and stability conditions. The calculation assumes a
+    uniform electric field, constant permittivity, and a linear spring. Convert input micrometers,
+    square micrometers, and picofarads per meter to International System of Units (SI) values before
+    calculating voltage.
+
     Parameters
     ----------
     points : ndarray of shape (n_samples, 3) or (n_samples, 4)
-        Column 0 is the rest electrode gap in micrometers, column 1 is the
-        electrode area in square micrometers, column 2 is the spring
-        stiffness in N/m, and the optional column 3 is the dielectric
-        permittivity in pF/m (defaults to the vacuum permittivity when
-        omitted). All supplied physical values must be strictly positive.
+        Column 0 is the rest electrode gap in micrometers.
+        Column 1 is the electrode area in square micrometers.
+        Column 2 is the spring stiffness in newtons per meter (N/m).
+        Optional column 3 is the dielectric permittivity in picofarads per meter (pF/m).
+        If column 3 is omitted, use vacuum permittivity.
+        All supplied physical values must be strictly positive.
 
     Returns
     -------
     ndarray of shape (n_samples, 2)
-        Column 0 is the pull-in gap in micrometers, column 1 is the pull-in
-        voltage in volts.
+        Column 0 is the pull-in displacement in micrometers, equal to one
+        third of the rest gap. Column 1 is the pull-in voltage in volts.
     """
 
     samples = as_float_array(points, name="points")
@@ -1185,20 +1379,20 @@ def electrostatic_parallel_plate_micro_actuator_model(points: FloatArray) -> Flo
     if np.any(samples <= 0):
         raise ValueError("points must contain strictly positive physical inputs")
 
-    gap_rest = samples[:, 0] * 1e-6  # micrometer to meter
-    electrode_area = samples[:, 1] * 1e-12  # square micrometer to square meter
+    gap_rest = samples[:, 0] * 1e-6  # Convert micrometers to meters.
+    electrode_area = samples[:, 1] * 1e-12  # Convert square micrometers to square meters.
     spring_stiffness = samples[:, 2]
 
-    # Picofarad per meter to farad per meter, or the vacuum default.
+    # Convert picofarads per meter to farads per meter, or use vacuum permittivity.
     permittivity = (
         samples[:, 3] * 1e-12
         if samples.shape[1] >= 4
         else np.full(samples.shape[0], _VACUUM_PERMITTIVITY)
     )
 
-    # Gap at pull-in: maximum displacement of the actuator (meter to micrometer).
+    # Pull-in displacement is one third of the rest gap. Convert meters to micrometers.
     gap_pull_in = 1e6 * gap_rest / 3
-    # Voltage required to reach pull-in.
+    # Calculate the voltage at which stable spring-force equilibrium is lost.
     voltage_pull_in = np.sqrt(
         8.0 / 27.0 * spring_stiffness * gap_rest**3 / (permittivity * electrode_area)
     )
@@ -1206,17 +1400,21 @@ def electrostatic_parallel_plate_micro_actuator_model(points: FloatArray) -> Flo
 
 
 # ---------------------------------------------------------------------------
-# Mixed (composite) benchmarks
+# Composite benchmarks.
 # ---------------------------------------------------------------------------
 
 
 def trid_zakharov(points: FloatArray) -> FloatArray:
     """Evaluate the Trid and Zakharov benchmarks side by side.
 
+    Evaluate Trid and Zakharov independently at the same input designs, then stack their outputs as
+    columns. This preserves both objective scales and produces a two-objective result without
+    scalarization.
+
     Parameters
     ----------
     points : ndarray of shape (n_samples, n_dimensions)
-        Finite sample-major coordinates.
+        Finite coordinates with one design per row.
 
     Returns
     -------
@@ -1230,10 +1428,14 @@ def trid_zakharov(points: FloatArray) -> FloatArray:
 def goldstein_price_three_hump_camel(points: FloatArray) -> FloatArray:
     """Evaluate the Goldstein-Price and Three-Hump Camel benchmarks side by side.
 
+    Evaluate Goldstein-Price and three-hump camel independently at the same input designs, then
+    stack their outputs as columns. This preserves both objective scales and produces a
+    two-objective result without scalarization.
+
     Parameters
     ----------
     points : ndarray of shape (n_samples, 2)
-        Finite sample-major coordinates.
+        Finite coordinates with one design per row.
 
     Returns
     -------
@@ -1246,6 +1448,10 @@ def goldstein_price_three_hump_camel(points: FloatArray) -> FloatArray:
 
 def colville_dixon_price(points: FloatArray) -> FloatArray:
     """Evaluate the Colville and Dixon-Price benchmarks side by side.
+
+    Evaluate Colville and Dixon-Price independently at the same input designs, then stack their
+    outputs as columns. This preserves both objective scales and produces a two-objective result
+    without scalarization.
 
     Parameters
     ----------
@@ -1269,6 +1475,11 @@ def colville_dixon_price(points: FloatArray) -> FloatArray:
 @dataclass(frozen=True, eq=False)
 class BenchmarkDefinition(ImmutableArrayRecord):
     """Metadata describing one entry of the benchmark registry.
+
+    Store a benchmark callback, design bounds, desired output limits, and compensation-coordinate
+    flags. Array fields are normalized and made immutable so registry entries remain stable when
+    shared by callers. The callback evaluates the objective; the metadata does not constrain its
+    input automatically.
 
     Each entry holds a display name, the vectorized benchmark function, the
     design-space bounds, the desired output limits, and the A-space mask.
@@ -1342,7 +1553,12 @@ def _def(
     output_upper: ArrayLike,
     compensation_is_a_space: tuple[bool, ...],
 ) -> BenchmarkDefinition:
-    """Build a :class:`BenchmarkDefinition` from loosely typed registry literals."""
+    """Build a :class:`BenchmarkDefinition` from loosely typed registry literals.
+
+    Convert registry literals to floating-point arrays, then construct an immutable
+    BenchmarkDefinition. Centralizing this conversion gives each registry entry the same array
+    representation.
+    """
 
     return BenchmarkDefinition(
         display_name=display_name,
@@ -1356,13 +1572,17 @@ def _def(
 
 
 def _uniform(bound: float, dimensions: int) -> FloatArray:
-    """Return a constant bound vector repeated across ``dimensions`` variables."""
+    """Return a constant bound vector repeated across ``dimensions`` variables.
+
+    Fill a floating-point vector with one bound value per coordinate. Registry entries use this
+    representation when all coordinates have the same bound.
+    """
 
     return np.full(dimensions, bound, dtype=np.float64)
 
 
 _BENCHMARKS: dict[str, BenchmarkDefinition] = {
-    # -- Math benchmarks --------------------------------------------------
+    # -- Mathematical benchmarks --------------------------------------------------
     "Ackley-2": _def("Ackley (2D)", ackley, -_uniform(5, 2), _uniform(5, 2), 3, 6, (True, False)),
     "Ackley-10-RegularLimits": _def(
         "Ackley (10D)",
@@ -1824,7 +2044,7 @@ _BENCHMARKS: dict[str, BenchmarkDefinition] = {
         100,
         (False, True),
     ),
-    # -- Mixed (composite) benchmarks --------------------------------------
+    # -- Composite benchmarks --------------------------------------
     "TridZakharov": _def(
         "Trid + Zakharov (2D)",
         trid_zakharov,
@@ -1878,6 +2098,10 @@ del _BENCHMARKS
 
 def get_benchmark(name: str) -> BenchmarkDefinition:
     """Look up one benchmark registry entry by its registry key.
+
+    Return the registered immutable definition for the exact key. Raise KeyError if the key is
+    absent. Dictionary lookup uses the exact registry key spelling and does not modify the
+    selected benchmark.
 
     Parameters
     ----------

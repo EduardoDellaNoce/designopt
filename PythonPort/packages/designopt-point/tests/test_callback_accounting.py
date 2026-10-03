@@ -1,4 +1,9 @@
-"""Observable model work, constrained failure, and snapshot regression checks.
+"""Check evaluation counts, constrained termination, and scalarization ownership.
+
+Independent callback counters include initial evaluations, derivative probes, and final feasibility
+checks.
+Stored weights must remain unchanged after callers modify their original arrays.
+Constrained stationarity uses the same scalar objective as the optimization run.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
