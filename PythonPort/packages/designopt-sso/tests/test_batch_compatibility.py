@@ -141,7 +141,7 @@ class BatchCompatibilityTests(unittest.TestCase):
             )
 
     def test_option_facade_binds_callback_payloads_and_independent_save_flags(self) -> None:
-        """Table option payloads preserve each independent trace flag."""
+        """Named option values control each independent trace-retention flag."""
 
         def measure(box: Box, fraction: float, *, scale: float) -> float:
             return float(scale * fraction * np.prod(box.lengths))
@@ -172,7 +172,7 @@ class BatchCompatibilityTests(unittest.TestCase):
         self.assertEqual(options.logging_level, "debug")
 
     def test_trimming_order_options_translate_order_preference_key(self) -> None:
-        """A TrimmingOrderOptions name/value payload with OrderPreference works."""
+        """A name/value option list selects the requested trimming-order preference."""
 
         options = sso_stochastic_options(
             "box",
@@ -296,7 +296,7 @@ class BatchCompatibilityTests(unittest.TestCase):
         self.assertEqual(counts, {"samples": "4", "physically_feasible": "4", "acceptable": "4"})
 
     def test_option_facade_applies_payloads_to_default_callbacks(self) -> None:
-        """Options without an explicit function configure the built-in callback."""
+        """Options without an explicit function configure the built-in configured function."""
 
         box_options = sso_stochastic_options(
             "box",

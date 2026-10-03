@@ -45,7 +45,7 @@ class BoundingBoxRegion(ImmutableArrayRecord):
     Attributes
     ----------
     bounds : Box
-        Immutable outer design bounds.
+        Read-only outer design bounds.
     box : Box | None
         Current axis-aligned candidate bounds; ``None`` means uninitialized.
     definition : RegionDefinition | None
@@ -53,7 +53,7 @@ class BoundingBoxRegion(ImmutableArrayRecord):
     sampling_box_slack : float
         Fraction used to relax the tight evidence box toward outer bounds.
     trimming_options : PlanarTrimmingOptions
-        Immutable validated removal-proposal settings owned by this region.
+        Read-only validated removal-proposal settings owned by this region.
     """
 
     bounds: Box
@@ -63,7 +63,7 @@ class BoundingBoxRegion(ImmutableArrayRecord):
     trimming_options: PlanarTrimmingOptions = field(default_factory=PlanarTrimmingOptions)
 
     def __post_init__(self) -> None:
-        """Validate constructor fields, normalize their values, and copy mutable data."""
+        """Validate constructor fields, normalize their values, and copy changeable data."""
         _validate_design_bounds(self.bounds)
         if not isinstance(self.trimming_options, PlanarTrimmingOptions):
             raise TypeError("trimming_options must be PlanarTrimmingOptions")
@@ -162,7 +162,7 @@ class BoundingBoxRegion(ImmutableArrayRecord):
             Fraction used to relax the tight evidence box toward outer bounds.
 
         trimming_options : PlanarTrimmingOptions | None
-            Owned proposal settings; None selects the default immutable record.
+            Owned proposal settings; None selects the default read-only record.
 
         Returns
         -------
@@ -274,7 +274,7 @@ class BoundingBoxRegion(ImmutableArrayRecord):
         Returns
         -------
         BoundingBoxRegion
-            Newly generated immutable region fitted to the supplied samples.
+            Newly generated read-only region fitted to the supplied samples.
         """
 
         del trimming_information
@@ -333,7 +333,7 @@ class BoundingBoxRegion(ImmutableArrayRecord):
         Returns
         -------
         tuple of numpy.ndarray and tuple
-            Removal-mask columns and corresponding geometry payloads.
+            Removal-mask columns and corresponding geometry description.
         """
         from .trimming import planar_trimming_candidates
 
@@ -390,7 +390,7 @@ class BoundingBoxRegion(ImmutableArrayRecord):
         Returns
         -------
         BoundingBoxRegion
-            New immutable region expanded within its design bounds.
+            New read-only region expanded within its design bounds.
         """
         if self.box is None:
             if not np.isfinite(growth_rate) or growth_rate < 0:

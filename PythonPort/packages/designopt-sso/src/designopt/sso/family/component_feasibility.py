@@ -52,14 +52,14 @@ class ConstraintPenaltyPolicy(ImmutableArrayRecord):
     weight : float, default=1e6
         Multiplier of squared positive normalized residuals.
     normalization : float or array-like, default=1
-        Positive finite scalar or one divisor per normalized constraint channel.
+        Positive finite scalar or one divisor per normalized constraint entry.
         Inequalities use ``residual <= 0``; tuple equalities use the shared
         family absolute tolerance of ``1e-8`` before normalization.
 
     Raises
     ------
     ValueError
-        A weight or divisor is nonpositive, nonfinite or complex.
+        A weight or divisor is nonpositive, NaN or infinite or complex.
     """
 
     weight: float = 1e6
@@ -93,7 +93,7 @@ class ConstraintPenaltyPolicy(ImmutableArrayRecord):
         Raises
         ------
         ValueError
-            The configured divisor vector does not match the channel width.
+            The configured divisor vector does not match the number of constraint entries.
         """
         scale = np.asarray(self.normalization)
         if scale.ndim and scale.size not in (1, residual.size):
@@ -123,7 +123,7 @@ def _validate_search_controls(
 
 
 class CommonDesignFinder(Protocol):
-    """Injected shared-design evaluator used by cached family searches.
+    """Caller-supplied shared-design evaluator used by cached family searches.
 
     Accept a region collection and return a CommonDesignResult. The result distinguishes a verified
     feasible witness from a proven empty intersection or an unresolved search miss.
@@ -140,13 +140,16 @@ class CommonDesignOptions(ImmutableArrayRecord):
     Known designs can supply a verified witness before continuous optimization. Otherwise the solver
     searches for a nonpositive cumulative score. Membership and user constraints independently
     determine whether the candidate is feasible.
+    Differential evolution updates a population using scaled differences between candidate vectors.
+    A witness is one design verified inside all requested regions. The search need not prove an
+    empty intersection.
 
     Attributes
     ----------
     known_designs : FloatArray | None
         Optional previously evaluated full-design rows used before optimization.
     score_function : ScoreFunction | None
-        Optional callable returning one finite score per design row.
+        Optional function or object that can be called returning one finite score per design row.
     check_existing_samples : bool
         Whether ``known_designs`` are tested before continuous optimization.
     stop_when_existing_feasible : bool
@@ -162,16 +165,16 @@ class CommonDesignOptions(ImmutableArrayRecord):
     constraint_function : Callable[..., object] | None
         Optional constraint function. Values at or below zero are feasible.
     constraint_options : Mapping[str, object] | None
-        Keyword arguments forwarded to the constraint callable.
+        Keyword arguments forwarded to the constraint function or object that can be called.
     rng : np.random.Generator | None
-        Random generator used by stochastic operations.
+        Random generator used by operations that draw random samples.
     maximum_iterations : int
         Maximum generations for the default differential-evolution score optimizer.
     constraint_penalty : ConstraintPenaltyPolicy
         Owned weight and positive divisors for the default exterior penalty.
     maximum_evaluations : int or None
         Total score-row cap across known designs, optimization and final checks.
-        None preserves the unrestricted default. Callback-internal work and
+        None preserves the unrestricted default. Configured function-internal work and
         feasibility classification are excluded from this score-row count.
     cancellation : callable or None
         Cooperative predicate checked before each score row. A stopped search
@@ -210,14 +213,16 @@ class CommonDesignOptions(ImmutableArrayRecord):
         Returns
         -------
         CommonDesignFinder
-            Callable that accepts regions and returns their common-design search result.
+            Function or object that can be called that accepts regions and returns their
+            common-design search result.
         """
 
         def finder(regions: Sequence[CandidateRegion]) -> CommonDesignResult:
             """Search the supplied regions with the bound options.
 
             Forward the region collection and saved configuration to find_common_design. The
-            returned CommonDesignResult describes the search outcome rather than another callable.
+            returned CommonDesignResult describes the search outcome rather than another function or
+            object that can be called.
             """
             return _find_common_design_with_options(regions, self)
 
@@ -252,7 +257,7 @@ def find_common_design(
     intersection.
 
     Existing active/definition samples are pooled and ranked by their worst
-    region score before the optional continuous score search.  Callback option
+    region score before the optional continuous score search.  Configured function option
     mappings are expanded as keyword arguments.
 
     Parameters
@@ -286,14 +291,14 @@ def find_common_design(
     maximum_iterations : int
         Maximum differential-evolution generations when using the default optimizer.
     constraint_penalty : ConstraintPenaltyPolicy
-        Quadratic exterior weight and positive channel divisors. Only the default
-        optimizer uses this policy; injected optimizers receive native constraints.
+        Quadratic exterior weight and positive per-constraint divisors. Only the default
+        optimizer uses this policy; caller-supplied optimizers receive built-in Python constraints.
     maximum_evaluations : int or None
         Optional total score-row cap, including known designs and final scoring.
-        Callback-internal allocations and region feasibility checks are excluded.
+        Configured function-internal allocations and region feasibility checks are excluded.
     cancellation : callable or None
         Cooperative predicate checked before every score row. Budget stops retain
-        a verified feasible incumbent; absence of one is a search miss.
+        a verified feasible best result so far; absence of one is a search miss.
 
     Returns
     -------
@@ -364,10 +369,11 @@ def find_common_design(
         )
 
     def objective(design: FloatArray) -> float:
-        """Score one row within the budget and retain a verified incumbent.
+        """Score one row within the budget and retain a verified best result so far.
 
         Check cancellation and the score-row cap before evaluating one row. Prefer a verified
-        feasible design over an infeasible incumbent, then compare scores among equally feasible
+        feasible design over an infeasible best result so far, then compare scores among equally
+        feasible
         candidates. This preserves usable evidence when search stops.
 
 
@@ -669,7 +675,8 @@ def _run_bounded_optimizer(
 ) -> OptimizationResult:
     """Invoke a bounded optimizer with the objective, initial design, bounds, and constraint.
 
-    Expand the options mapping as keyword arguments. The injected optimizer receives the same design
+    Expand the options mapping as keyword arguments. The caller-supplied optimizer receives the same
+    design
     and residual conventions as the default adapter.
     """
     configurable_optimizer = cast(Callable[..., OptimizationResult], optimizer)

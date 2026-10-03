@@ -1,6 +1,6 @@
-"""Adapt continuous optimizers to product-family search contracts.
+"""Adapt continuous optimizers to product-family search input and result rules.
 
-Adapters return a bounded candidate design, its cost, and backend diagnostics.
+Adapters return a bounded candidate design, its cost, and solver diagnostics.
 Candidate validation independently checks finite values, bounds, and constraint feasibility before
 accepting the result.
 
@@ -24,10 +24,10 @@ type InequalityConstraint = Callable[[FloatArray], FloatArray]
 
 
 class BoundedOptimizer(Protocol):
-    """Injected continuous optimizer used by exhaustive and nested searches.
+    """Caller-supplied continuous optimizer used by exhaustive and nested searches.
 
     Accept a scalar objective, initial vector, coordinate bounds, and optional nonpositive-feasible
-    constraint. Return a proposed design, cost, and backend output for independent validation by the
+    constraint. Return a proposed design, cost, and solver output for independent validation by the
     family workflow.
     """
 
@@ -54,16 +54,21 @@ def scipy_bounded_optimizer(
     tolerance: float | None = None,
     jacobian: Callable[[FloatArray], FloatArray] | str | None = None,
 ) -> OptimizationResult:
-    """Use SciPy Sequential Least Squares Programming (SLSQP) as the default bounded continuous
+    """Minimize bounded continuous designs with SciPy Sequential Least Squares Programming (SLSQP).
 
     Run the bounded solver, then evaluate and validate its proposed design independently. Negate
     nonpositive toolbox residuals before passing them to SciPy's nonnegative inequality convention.
     optimizer.
+    SLSQP solves local quadratic approximations with linearized constraints. It does not prove a
+    global minimum.
+    Finite differences estimate derivatives from nearby values. Complex-step mode uses a small
+    imaginary perturbation.
 
     Parameters
     ----------
     objective : ScalarObjective
-        Callable evaluating the scalar objective or its row-aligned values.
+        Function or object that can be called evaluating the scalar objective or its row-aligned
+        values.
     initial_design : FloatArray
         Initial continuous design vector. Its entries correspond to the supplied variable bounds.
     lower_bounds : FloatArray
@@ -71,25 +76,27 @@ def scipy_bounded_optimizer(
     upper_bounds : FloatArray
         One upper limit or an array that broadcasts to the data shape.
     constraint : InequalityConstraint | None
-        Callable returning residuals that are feasible at or below zero for one design.
+        Function or object that can be called returning residuals that are feasible at or below zero
+        for one design.
     options : mapping or None
         SLSQP controls: maxiter (positive integer), ftol, eps, finite_diff_rel_step
         (positive finite values) and disp (Boolean). Unknown settings raise.
     tolerance : float or None
-        Positive finite SciPy stopping tolerance; None retains backend defaults.
+        Positive finite SciPy stopping tolerance; None retains solver defaults.
     jacobian : callable, {"2-point", "3-point", "cs"}, or None
-        Objective derivative callable or finite-difference mode. None retains
+        Objective derivative function or object that can be called or finite-difference mode. None
+        retains
         SLSQP defaults; complex-step requires a complex-compatible objective.
 
     Returns
     -------
     OptimizationResult
-        Final design, independently evaluated objective, and opaque backend trace.
+        Final design, independently evaluated objective, and implementation-specific solver trace.
 
     Raises
     ------
     ValueError
-        Bounds, initial design or solver controls violate their contracts.
+        Bounds, initial design or solver controls violate their input and result rules.
     """
 
     lower = as_vector(lower_bounds, name="lower_bounds")
@@ -174,13 +181,13 @@ def _validate_optimizer_candidate(
     """Accept a finite, in-bounds family optimizer candidate satisfying its constraints.
 
     Require a finite design and cost, matching width, tolerated bounds, and satisfied residuals. An
-    invalid proposal becomes an unavailable design with infinite cost while its backend output
+    invalid proposal becomes an unavailable design with infinite cost while its solver output
     remains available for diagnosis.
 
     Parameters
     ----------
     result : OptimizationResult
-        Backend proposal; an unavailable design is retained unchanged.
+        Solver proposal; an unavailable design is retained unchanged.
     lower_bounds, upper_bounds : FloatArray
         Subproblem bounds. Designs may exceed a bound by at most ``1e-10``.
     constraint : callable or None
@@ -190,7 +197,7 @@ def _validate_optimizer_candidate(
     -------
     OptimizationResult
         The accepted proposal, or an unavailable design with infinite cost and
-        the original opaque backend output. Wrong design width raises ValueError.
+        the original implementation-specific solver output. Wrong design width raises ValueError.
     """
     if result.design is None:
         return result

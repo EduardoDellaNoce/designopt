@@ -69,7 +69,9 @@ def _require_lengths(cases: Sequence[BatchCase], metrics: Sequence[object]) -> N
 
 
 def _export_component(name: str) -> str:
-    """Encode one logical identifier as a portable, distinct filename component."""
+    """Encode one logical identifier as a portable, distinct filename component.
+    A filename component is one name between directory separators.
+    """
     encoded = quote(name, safe="-_").replace(".", "%2E")
     if not encoded:
         encoded = "%45"
@@ -780,7 +782,7 @@ def plot_sso_comparison_box_component_metrics(
         axes : object
             Matplotlib axes supplied by the caller. The function draws into these axes.
         name : str
-            Stable programmatic name used for lookup and serialization.
+            Stable programmatic name used for lookup and saved records.
         """
         axis = cast(Any, axes)
         axis.grid(visible=True, which="both", alpha=0.25)

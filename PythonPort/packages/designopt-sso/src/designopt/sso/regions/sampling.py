@@ -38,11 +38,11 @@ class SamplingWorkPlan:
     maximum_generated_rows : int
         Configured upper bound on proposals across the execution.
     retained_bytes : int
-        Estimated complete sample and padding output bytes. Callback allocations
+        Estimated complete sample and padding output bytes. Configured function allocations
         and caller-owned region evidence are excluded.
     maximum_classification_cells : int
         Upper estimate of generated-row membership checks. Default hit-and-run
-        includes chord refinement; injected locator internals are excluded.
+        includes chord refinement; caller-supplied locator internals are excluded.
     peak_work_bytes : int
         Conservative owned retained-output, batch, copy and chain array estimate.
     """
@@ -171,7 +171,7 @@ def _sample_from_method(
     rng: np.random.Generator,
     options: Mapping[str, object],
 ) -> FloatArray:
-    """Invoke and normalize one injected sampling method."""
+    """Invoke and normalize one caller-supplied sampling method."""
 
     points = as_float_array(sampler(box, number_samples, rng, **options), name="sampler samples")
     if points.shape != (number_samples, box.dimension) or not np.all(np.isfinite(points)):
@@ -226,7 +226,7 @@ def sample_all_feasible(
     resource_policy : ResourceBudgetPolicy or None
         Optional variable, output-byte and generated-proposal-row controls.
         maximum_evaluations caps actual generated proposals across components;
-        caller-owned callback allocations are excluded from the estimate.
+        caller-owned configured function allocations are excluded from the estimate.
     cancellation : callable or None
         Cooperative zero-argument predicate checked before owned sampling work.
 
@@ -400,7 +400,7 @@ def sample_individual_feasible(
     resource_policy : ResourceBudgetPolicy or None
         Optional variable, output-byte and generated-proposal-row controls.
         maximum_evaluations caps actual generated proposals across components;
-        caller-owned callback allocations are excluded from the estimate.
+        caller-owned configured function allocations are excluded from the estimate.
     cancellation : callable or None
         Cooperative zero-argument predicate checked before owned sampling work.
 
@@ -655,6 +655,9 @@ def sample_set_hit_and_run(
     when no definition point is available, bounded rejection sampling locates a
     seed. Proposals are uniform along the current box chord and retained only
     when they lie in the candidate region.
+    A chain is a sequence of accepted designs. A chord is the bounded segment along one sampled
+    direction.
+    Each step samples a position along that segment and tests membership before accepting it.
 
     Parameters
     ----------
@@ -705,7 +708,7 @@ def sample_set_hit_and_run(
     resource_policy : ResourceBudgetPolicy or None
         Optional variable, output-byte and generated-proposal-row controls.
         maximum_evaluations caps actual generated proposals across components;
-        caller-owned callback allocations are excluded from the estimate.
+        caller-owned configured function allocations are excluded from the estimate.
     cancellation : callable or None
         Cooperative zero-argument predicate checked before owned sampling work.
 
@@ -719,7 +722,7 @@ def sample_set_hit_and_run(
     RuntimeError
         If no feasible seed can be found.
     ValueError
-        If limits, layout, strategy options, or injected callback outputs are
+        If limits, layout, strategy options, or caller-supplied configured function outputs are
         invalid.
     """
 

@@ -44,7 +44,9 @@ class MappingEvaluatorBehaviorTests(unittest.TestCase):
         assert_allclose(output.physical_feasibility_normalization_factor, [1.0])
 
     def test_callable_preserves_response_tuple_and_applies_deficit_options(self) -> None:
-        """Ordinary callables use tuple outputs plus asymmetric normalized weights."""
+        """Ordinary functions or objects that can be called use tuple outputs plus asymmetric
+        normalized weights.
+        """
 
         evaluator = MappingEvaluator(
             lambda sample: (sample[:, :1], sample[:, 1:]),

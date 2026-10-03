@@ -1,4 +1,5 @@
-"""Test candidate acceptance and atomic validation in solution-space optimization (SSO).
+"""Test candidate acceptance and validation before any state changes in solution-space optimization
+(SSO).
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -56,7 +57,7 @@ def test_candidate_width_error_precedes_constraint_evaluation() -> None:
     """Malformed proposals cannot be forwarded to a domain-specific constraint."""
 
     def constraint(_point: np.ndarray) -> np.ndarray:
-        """Reject any call: width validation must happen before the callback."""
+        """Reject any call: width validation must happen before the configured function."""
         pytest.fail("constraint received an incompatible design")
 
     with pytest.raises(ValueError, match="width"):

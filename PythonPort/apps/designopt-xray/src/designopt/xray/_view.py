@@ -36,6 +36,7 @@ class XRayViewState:
     The engine session does not retain these Matplotlib handles. Closing the controller releases its
     windows and controls.
     The engine retains numeric evidence and selected model values.
+    A handle is a Python reference to a figure, axes, control, or plotted object.
     """
 
     figure: Figure | None = None

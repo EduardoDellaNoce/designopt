@@ -2,7 +2,8 @@
 
 A caller-supplied score function classifies each point. Scores at or below zero indicate inside
 points.
-Optional proposal-box checks constrain membership. These query fixtures do not support geometry
+Optional proposal-box checks constrain membership. These query controlled test examples do not
+support geometry
 updates or expansion.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
@@ -42,12 +43,12 @@ class AnalyticalRegion(ImmutableArrayRecord):
     This class cannot update or expand its geometry. Do not use it in component solution-space
     optimization (SSO).
     Its :class:`CandidateRegion` interface supports query, sampling, plotting, and product-family
-    test fixtures.
+    controlled test examples.
 
     Parameters
     ----------
     bounds : Box
-        Immutable outer design-space bounds.
+        Read-only outer design-space bounds.
     score_function : callable, optional
         Analytical function returning one score per sample row. An omitted
         function makes every point inside before optional box classification.
@@ -178,7 +179,7 @@ class AnalyticalRegion(ImmutableArrayRecord):
         Raises
         ------
         NotImplementedError
-            Always, because analytical fixtures have no update rule.
+            Always, because analytical controlled test examples have no update rule.
         """
 
         del design_samples, is_inside, update_data
@@ -203,7 +204,7 @@ class AnalyticalRegion(ImmutableArrayRecord):
         Raises
         ------
         NotImplementedError
-            Always, because analytical fixtures have no expansion rule.
+            Always, because analytical controlled test examples have no expansion rule.
         """
 
         del growth_rate

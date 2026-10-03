@@ -1,4 +1,4 @@
-"""Test serialization through the public Box X-Ray interface.
+"""Test saving and restoring records through the public Box X-Ray interface.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

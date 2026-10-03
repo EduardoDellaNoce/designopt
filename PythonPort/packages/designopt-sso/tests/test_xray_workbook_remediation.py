@@ -23,7 +23,7 @@ from designopt.sso._xray_workbook import _reader_limits, _worksheet_rows
 def _book(
     path: Path, *, qoi_upper: object = 0.1, formula_cell: tuple[str, str] | None = None
 ) -> None:
-    """Create the five-sheet schema using small literal rows and optional formulas."""
+    """Create the required five-sheet layout using small literal rows and optional formulas."""
     tables = {
         "Design Variables": [
             [
@@ -116,7 +116,7 @@ def test_uncached_numeric_formula_is_rejected_without_silent_blank_defaults(
 def test_intentional_blank_limit_remains_unlimited_and_literal_limit_is_enforced(
     tmp_path: Path, upper: object, expected_good: bool
 ) -> None:
-    """Real blank limits retain their sentinel meaning independently of formulas."""
+    """Real blank limits retain their meaning as an unlimited bound independently of formulas."""
     path = tmp_path / "literal.xlsx"
     _book(path, qoi_upper=upper)
     domain, session = parse_xray_workbook(path, evaluator=_mapping)

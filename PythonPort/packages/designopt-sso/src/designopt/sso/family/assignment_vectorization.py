@@ -244,7 +244,7 @@ def vectors_for_assignment_schemes(
     Returns
     -------
     AssignmentVectorization
-        Selected schemes and packed values in assignment-major order.
+        Selected schemes and packed values in assignment order.
     """
 
     ...
@@ -319,7 +319,7 @@ def vectors_for_assignment_schemes(
     Returns
     -------
     AssignmentVectorization | ComponentAssignmentVectorization
-        Assignment-major packed arrays for one component, or a component-major
+        Arrays indexed first by assignment for one component, or indexed first by component for a
         aggregate for multiple component types.
     """
 

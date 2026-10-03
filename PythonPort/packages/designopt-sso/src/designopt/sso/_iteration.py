@@ -31,9 +31,10 @@ def _retained_fields(
     labels: DesignLabels,
     options: CommonSsoOptions,
 ) -> dict[str, Any]:
-    """Select retained arrays and metadata for an immutable iteration record.
+    """Select retained arrays and metadata for a read-only iteration record.
 
-    The receiving record owns defensive snapshotting. Disabled fields remain
+    The receiving record copies selected arrays so later caller edits cannot change saved data.
+    Disabled fields remain
     ``None``; grouped options enable the corresponding independent fields.
     """
     return dict(
@@ -163,7 +164,7 @@ def _common_metric_fields(
     """Assemble phase, count, measure, and timing series shared by both solvers.
 
     ``full_measure`` is the caller's domain measure. Zero-measure domains
-    normalize to NaN; change ratios retain the leading infinity/NaN contract.
+    normalize to NaN; change ratios retain the leading infinity/NaN input and result rules.
     Geometry-specific and padding series remain with the caller.
     """
     phases = tuple(item.phase for item in records)

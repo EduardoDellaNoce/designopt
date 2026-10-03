@@ -49,6 +49,7 @@ def _normalize_order_mode(order: str) -> Literal["by_groups", "rgs"]:
     Return one of the two supported assignment-order identifiers. Only the documented spellings
     are accepted. Group-count order and restricted-growth string (RGS)
     order preserve the same set of assignments.
+    Restricted-growth labels start at 0 and introduce each new group with the next unused label.
 
     Parameters
     ----------
@@ -229,6 +230,9 @@ def all_assignment_schemes(
 
     The default count limit protects against building an excessively large assignment collection.
     Pass ``None`` to disable the limit explicitly.
+    A restricted-growth string lists group labels in variant order, starting at 0.
+    Each next label uses an existing group or the next unused label. This avoids duplicate group
+    renamings.
 
     Parameters
     ----------
@@ -274,6 +278,8 @@ def iter_assignment_schemes(
     The iterator does not calculate a Bell number before yielding.
     Consume only the prefix needed for the current search.
     If a request would exceed maximum_schemes, raise OverflowError before yielding that item.
+    Restricted-growth labels start at 0 and introduce each new group with the next unused label.
+    Depth-first search completes one partial assignment before trying its next alternative.
 
     Parameters
     ----------
@@ -289,7 +295,7 @@ def iter_assignment_schemes(
     Yields
     ------
     AssignmentScheme
-        Canonical assignments in the requested deterministic order.
+        Canonical assignments in the requested repeatable order.
     """
 
     _validate_nonnegative_integer(n_variants, "n_variants")
@@ -303,7 +309,7 @@ def iter_assignment_schemes(
         Parameters
         ----------
         prefix : tuple of int
-            Complete canonical restricted-growth string to materialize.
+            Complete canonical restricted-growth string to construct.
 
         Yields
         ------
@@ -404,7 +410,7 @@ def all_binary_vectors(
     maximum_vectors : int | None, default=100000
         Maximum number of results built in memory. If ``None``, disable this limit.
     maximum_elements : int | None, default=100000
-        Maximum Boolean entries in the eager output; ``None`` explicitly
+        Maximum Boolean entries in the complete output collection; ``None`` explicitly
         disables the allocation-size guard.
 
     Returns
@@ -456,7 +462,7 @@ def iter_binary_vectors(
     Yields
     ------
     BoolArray
-        One independently owned binary vector in eager-enumeration order.
+        One independently owned binary vector in complete enumeration order.
     """
 
     _validate_nonnegative_integer(n_elements, "n_elements")
@@ -581,7 +587,8 @@ def iter_commonality_patterns(
     exclude_singletons : bool
         Whether to omit patterns selecting exactly one variant.
     sort_by_shared_count : bool
-        If true, match eager decreasing-cardinality order.  Otherwise match
+        If true, match decreasing selected-member count used by complete enumeration. Otherwise
+        match
         Boolean-product enumeration order.
     maximum_patterns : int | None, default=100000
         Maximum number of patterns yielded; ``None`` disables the stream-count
@@ -593,7 +600,7 @@ def iter_commonality_patterns(
     Yields
     ------
     BoolArray
-        One independently owned commonality pattern in eager-enumeration order.
+        One independently owned commonality pattern in complete enumeration order.
     """
 
     _validate_nonnegative_integer(n_variants, "n_variants")
@@ -824,6 +831,8 @@ def _generate_allowed_assignment_schemes(
     At a completed assignment, require every group to match an allowed row exactly.
     The implementation stores candidate rows as a bit set, which encodes their indices in integer
     bits.
+    Restricted-growth labels start at 0 and introduce each new group with the next unused label.
+    Depth-first search completes one partial assignment before returning to an alternative.
 
     Parameters
     ----------
@@ -1010,7 +1019,7 @@ def increase_binary_cardinality(binary_vectors: object) -> BoolArray:
     """Return unique rows formed by activating one additional entry.
 
     Every input row must have the same number of active entries.  Ordering is
-    deterministic and follows descending binary-row order.
+    repeatable and follows descending binary-row order.
 
     Parameters
     ----------

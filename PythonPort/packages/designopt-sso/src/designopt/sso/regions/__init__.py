@@ -1,12 +1,12 @@
-"""Candidate-region geometry, lifecycle operations, and sampling algorithms.
+"""Candidate-region geometry, construction, update, growth, and sampling algorithms.
 
 Component solution-space optimization (SSO) represents each component by an independent region
 embedded in
 the full design domain.  This package provides bounding-box, convex-hull,
 planar-cut, and corner-removal implementations, a test-only analytical region,
 and uniform and hit-and-run samplers behind the shared
-:class:`~designopt.sso.regions.base.CandidateRegion` protocol.  Point arrays
-are sample major with shape ``(n_samples, dimension)``.  Region tests include
+:class:`~designopt.sso.regions.base.CandidateRegion` required interface.  Point arrays
+are arranged with one sample per row with shape ``(n_samples, dimension)``.  Region tests include
 their boundaries, use zero-based indices, and return a signed/ranked score
 whose nonpositive values are inside.  Geometry and distances inherit
 design-variable units unless a region explicitly normalizes coordinates.

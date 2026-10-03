@@ -97,7 +97,7 @@ class SlicePlotPolicy:
     maximum_bytes : int, default=268435456
         Conservative total allocation estimate, including full-dimensional
         designs, mesh coordinates, classification masks and rendering buffers.
-        Callback and Matplotlib internal allocations are outside this estimate.
+        Configured function and Matplotlib internal allocations are outside this estimate.
     classification_batch_size : int, default=10000
         Maximum designs passed to one region classification call.
     """
@@ -171,7 +171,7 @@ def _classify_slice(
     Parameters
     ----------
     region : CandidateRegion
-        Geometry collaborator supplying row-aligned membership.
+        Geometry supplied function or object supplying row-aligned membership.
     coordinates : sequence of numpy.ndarray
         Equal-length flattened displayed coordinates.
     free : tuple of int
@@ -340,6 +340,7 @@ def plot_candidate_space_3d(
     **kwargs: object,
 ) -> tuple[object, ...]:
     """Plot a voxelized boundary of a three-dimensional candidate-space slice.
+    A voxel is a small three-dimensional grid cell used to approximate the displayed boundary.
 
     Parameters
     ----------
@@ -502,7 +503,7 @@ class SelectiveProjectionPlotResult(ImmutableArrayRecord):
 
     The regular plotting return remains the backward-compatible
     ``(figure, projections)`` pair.  Callers requesting ``return_result=True``
-    receive this richer Python-native record instead.
+    receive this richer Python result record instead.
     """
 
     figure: Figure
@@ -523,14 +524,14 @@ def _projection_work_plan(
     maximum_evidence_bytes: int,
     retain_full_evidence: bool,
 ) -> tuple[int, int]:
-    """Validate projection work before materializing pairs, samples or figures.
+    """Validate projection work before constructing pairs, samples or figures.
 
     Parameters
     ----------
     solution_box, design_space : Box
         Retained solution bounds and containing full design domain.
     desired_pairs : tuple of tuple of int or None
-        Explicit zero-based pairs, or all unique pairs without materializing them.
+        Explicit zero-based pairs, or all unique pairs without constructing them.
     number_samples : int
         Positive rows per pair.
     maximum_evaluation_batch_size, maximum_total_samples, maximum_evidence_bytes : int
@@ -542,7 +543,7 @@ def _projection_work_plan(
     -------
     pair_count, base_bytes : tuple of int
         Number of pairs and conservative known-width owned allocation estimate.
-        Callback channel widths are bounded after their first evaluation.
+        Output column counts from configured functions are bounded after their first evaluation.
 
     Raises
     ------
@@ -620,11 +621,15 @@ def evaluate_selective_projection(
     physical_feasibility_upper_limit: float | FloatArray = 0.0,
 ) -> tuple[ProjectionEvaluation, ...]:
     """Evaluate selected projections with configurable sampling and requirement masks.
+    A channel is a named numeric output array, such as raw measures or deficits.
+    Each channel must keep one result row per design sample. Inactive deficit columns receive
+    neutral values.
 
     Parameters
     ----------
     evaluator : DesignEvaluator | BottomUpMapping
-        Evaluator or callable following the evaluation contract with one sample per row.
+        Evaluator or function or object that can be called following the evaluation input and result
+        rules with one sample per row.
     solution_box : Box
         Axis-aligned lower and upper limits in design-variable order.
     design_space : Box
@@ -663,11 +668,12 @@ def evaluate_selective_projection(
         One upper limit or an array that broadcasts to the data shape.
 
     maximum_evaluation_batch_size : int
-        Hard rows per evaluator call; callback channels must be row-wise.
+        Hard rows per evaluator call; configured functions must return one row per input design.
     maximum_total_samples : int
         Hard total across selected pairs, checked before sampling.
     maximum_evidence_bytes : int
-        Conservative owned sample/channel allocation cap, excluding callback internals.
+        Conservative memory limit for samples and output arrays created by this operation, excluding
+        configured function internals.
     retain_full_evidence : bool
         False keeps only projected coordinates, labels and violation diagnostics;
         raw evaluation channels and unrelated coordinates are explicitly unavailable.
@@ -1037,11 +1043,16 @@ def plot_selective_projection(
     return_result: bool = False,
 ) -> tuple[Figure, tuple[ProjectionEvaluation, ...]] | SelectiveProjectionPlotResult:
     """Evaluate and plot every requested two-variable design-space projection.
+    A projection varies two displayed coordinates while sampling other coordinates within the
+    solution box.
+    Matplotlib Artist objects are plotted lines, points, or patches. The caller retains control of
+    supplied figures.
 
     Parameters
     ----------
     evaluator : DesignEvaluator | BottomUpMapping
-        Evaluator or callable following the evaluation contract with one sample per row.
+        Evaluator or function or object that can be called following the evaluation input and result
+        rules with one sample per row.
     solution_box : Box
         Axis-aligned lower and upper limits in design-variable order.
     design_space : Box
@@ -1052,7 +1063,7 @@ def plot_selective_projection(
         Positive number of full-dimensional designs generated independently
         for each selected variable pair.
     maximum_evaluation_batch_size : int
-        Maximum sample rows passed to a row-wise evaluator per call.
+        Maximum sample rows passed to an evaluator that processes one design per row per call.
     maximum_total_samples : int
         Total sample-work cap across all requested pairs.
     maximum_axes : int
@@ -1061,7 +1072,7 @@ def plot_selective_projection(
         Bound on owned numeric sample and evaluation evidence.
     retain_full_evidence : bool
         False retains only projected coordinates, labels and scores; raw
-        arrays, deficits and callback metadata are explicitly unavailable.
+        arrays, deficits and configured function metadata are explicitly unavailable.
     requirement_space : RequirementSpace
         Policy used to combine performance and feasibility labels.
     rng : np.random.Generator | None
@@ -1124,10 +1135,10 @@ def plot_selective_projection(
         one file per requested format; it defaults to ``("png",)`` and is
         not forwarded to :meth:`Figure.savefig`.
     figure_formatter : Callable[[Figure], object] | None
-        Callable applied to the figure before it is saved.
+        Function applied to the figure before it is saved.
     return_result : bool, default=False
         Return :class:`SelectiveProjectionPlotResult`, including axes, the
-        generator's initial state, and effective option provenance.  The
+        generator's initial state, and effective option recorded inputs and source.  The
         default preserves the historical ``(figure, projections)`` pair.
 
     Returns
@@ -1709,7 +1720,7 @@ def _emit_metric_views(
     figure_formatter: Callable[[Figure], object] | None,
     owns_figures: bool = False,
 ) -> tuple[Figure, ...]:
-    """Format, save and return metric figures, releasing owned suites on failure.
+    """Format, save and return metric figures, closing figures created by this operation on failure.
 
     Parameters
     ----------
@@ -1722,15 +1733,15 @@ def _emit_metric_views(
     save_options : mapping or None
         Save options accepted by the shared figure exporter.
     figure_formatter : callable or None
-        Callback invoked before saving each view.
+        Configured function invoked before saving each view.
     owns_figures : bool, default=False
         True closes every supplied view if formatting or saving raises. False
-        preserves borrowed figures; the caller owns any failure cleanup.
+        preserves caller-supplied figures; the caller owns any failure cleanup.
 
     Returns
     -------
     tuple of Figure
-        Completed figure suite in input order, with ownership transferred.
+        Completed figure suite in input order, which the caller can use and later close.
     """
     folder = None if save_folder is None else Path(save_folder)
     style = {} if save_options is None else dict(save_options)
@@ -1785,7 +1796,7 @@ def plot_box_metrics(
         one file per requested format; it defaults to ``("png",)`` and is
         not forwarded to :meth:`Figure.savefig`.
     figure_formatter : Callable[[Figure], object] | None
-        Callable applied to every figure before it is saved.
+        Function applied to every figure before it is saved.
 
     Returns
     -------
@@ -1841,7 +1852,7 @@ def plot_component_metrics(
         one file per requested format; it defaults to ``("png",)`` and is
         not forwarded to :meth:`Figure.savefig`.
     figure_formatter : Callable[[Figure], object] | None
-        Callable applied to every figure before it is saved.
+        Function applied to every figure before it is saved.
 
     Returns
     -------
@@ -1949,7 +1960,7 @@ def plot_component_evolution(
         one file per requested format; it defaults to ``("png",)`` and is
         not forwarded to :meth:`Figure.savefig`.
     figure_formatter : Callable[[Figure], object] | None
-        Callable applied to every figure before it is saved.
+        Function applied to every figure before it is saved.
 
     Returns
     -------

@@ -78,7 +78,7 @@ class TrimmingOrderDefaultTests(unittest.TestCase):
         )
 
     def test_low_level_custom_order_preference_maps_excluded_rows(self) -> None:
-        """A Python callback can provide multiple validated removal permutations."""
+        """A Python configured function can provide multiple validated removal permutations."""
 
         is_exclude = np.array([False, True, True, False, True])
         score = np.array([0.9, 0.3, 0.1, 0.5, 0.7])
@@ -125,7 +125,7 @@ class TrimmingOrderDefaultTests(unittest.TestCase):
             return order
 
         def sampler(box: Box, number_samples: int, rng: np.random.Generator) -> np.ndarray:
-            """Return a deterministic mixed-performance sample."""
+            """Return a repeatable mixed-performance sample."""
 
             del box, number_samples, rng
             return np.array([[0.2], [0.4], [0.9]])
@@ -242,7 +242,7 @@ class ComponentLeannessGuaranteeTests(unittest.TestCase):
         np.testing.assert_array_equal(inside, np.array([True, True, True, False]))
 
     def test_empty_order_retains_observed_geometry_and_ingests_evidence(self) -> None:
-        """Refresh evidence without removing observed rows or mutating the source region."""
+        """Refresh evidence without removing observed rows or changing the source region."""
 
         points = np.array([[0.2], [0.8]])
         trimmed = component_trimming_leanness(

@@ -43,7 +43,7 @@ from designopt.sso.regions.planar import prune_planar_cuts
 
 
 def test_existing_designs_obey_score_and_constraints_without_optimization() -> None:
-    """An invalid incumbent cannot hide a satisfying known design."""
+    """An invalid best result so far cannot hide a satisfying known design."""
     region = AnalyticalRegion(Box([0.0], [1.0]))
     result = find_common_design(
         [region],
@@ -219,7 +219,7 @@ def test_cache_rebinding_recomputes_changed_objective() -> None:
         upper: np.ndarray,
         constraint: object,
     ) -> OptimizationResult:
-        """Evaluate a feasible bounded incumbent."""
+        """Evaluate a feasible bounded best result so far."""
         return OptimizationResult(initial, objective(initial))
 
     kwargs = dict(

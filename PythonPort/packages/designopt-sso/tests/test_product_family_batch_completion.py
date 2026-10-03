@@ -61,13 +61,13 @@ class IntervalRegion:
         return score <= 0.0, score
 
     def contains(self, designs: FloatArray) -> NDArray[np.bool_]:
-        """Return interval membership for the candidate-region protocol."""
+        """Return interval membership for the candidate-region required interface."""
 
         return self.classify(designs)[0]
 
 
 class MinimalEvaluator:
-    """Small valid evaluator used to verify batch-factory contracts."""
+    """Small valid evaluator used to verify batch-factory input and result rules."""
 
     def __init__(self, marker: str) -> None:
         self.marker = marker
@@ -83,7 +83,7 @@ class MinimalEvaluator:
 
 
 class ProductFamilyCommonalityCompletionTests(unittest.TestCase):
-    """Verify the multi-component and Bell number results."""
+    """Verify multicomponent bounds, assignment grouping, and Bell-number results."""
 
     def test_bell_result_exposes_row_and_complete_stirling_table(self) -> None:
         """The Bell number, its Stirling row, and the Stirling table share one typed result."""
@@ -178,7 +178,7 @@ class ProductFamilyCommonalityCompletionTests(unittest.TestCase):
 
 
 class ProductFamilyScoreHeuristicCompletionTests(unittest.TestCase):
-    """Verify the exhaustive and score-heuristic grouping paths."""
+    """Verify built-in score grouping and supplied score collaborators."""
 
     def test_score_heuristic_removes_worst_and_forwards_options(self) -> None:
         """The least-compatible variant is removed and every retry is configured."""
@@ -223,7 +223,7 @@ class ProductFamilyScoreHeuristicCompletionTests(unittest.TestCase):
         self.assertEqual(set(markers), {17})
 
     def test_reliable_exhaustive_score_search_remains_the_default(self) -> None:
-        """The public interface defaults to the explicitly named native search."""
+        """The public interface defaults to the explicitly named built-in Python search."""
 
         regions = (IntervalRegion(0.0, 1.0), IntervalRegion(0.5, 1.5))
         default = score_compatible_groups(regions, rng=np.random.default_rng(4))
@@ -265,7 +265,7 @@ class BatchFactoryCompletionTests(unittest.TestCase):
         self.assertEqual([run.result for run in result.runs], ["factory-1", "factory-2"])
 
     def test_case_aware_factory_receives_each_batch_case(self) -> None:
-        """The native extension can configure evaluators from case metadata."""
+        """The built-in Python extension can configure evaluators from case metadata."""
 
         cases = (BatchCase("one", "", {}), BatchCase("two", "", {}))
         result = run_batch(

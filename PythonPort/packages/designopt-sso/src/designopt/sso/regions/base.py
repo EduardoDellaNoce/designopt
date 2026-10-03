@@ -1,4 +1,4 @@
-"""Define region contracts, evidence records, and input validation.
+"""Define region input and result rules, evidence records, and input validation.
 
 Membership queries return aligned inside labels and scores for point matrices. Each row is one
 sample.
@@ -87,7 +87,7 @@ def _strict_logical(value: object, name: str) -> bool:
 
 
 def _validate_design_bounds(bounds: Box) -> None:
-    """Enforce the positive-width candidate-space design-domain contract."""
+    """Enforce the positive-width candidate-space design-domain input and result rules."""
 
     if bounds.dimension == 0 or np.any(bounds.lengths <= 0):
         raise ValueError("candidate-region bounds must have positive width")
@@ -224,10 +224,15 @@ class RegionClassification(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True)
 class MeasureEstimate:
-    """Bounded Monte Carlo measure and reproducible estimation provenance.
+    """Report a bounded Monte Carlo measure estimate and its sampling inputs.
 
-    ``standard_error`` is the binomial plug-in sampling error scaled by the
-    proposal volume, not a certificate. ``evaluations`` is zero on a cache hit;
+    Monte Carlo estimation multiplies proposal-box volume by the fraction of sampled points inside
+    the region.
+
+    ``standard_error`` estimates sampling uncertainty from the observed inside fraction and proposal
+    volume.
+    It does not prove feasibility or give a guaranteed error bound. ``evaluations`` is zero on a
+    cache hit;
     ``sample_count`` describes the estimate actually returned.
     """
 
@@ -246,7 +251,7 @@ def _estimate_measure(
     maximum_evaluations: int | None,
     refresh: bool,
 ) -> MeasureEstimate:
-    """Estimate one immutable region without changing caller random number generator (RNG) state."""
+    """Estimate one read-only region without changing caller random number generator (RNG) state."""
     seed = _integer(seed, "seed")
     count = (
         _positive_integer(number_samples, "number_samples")
@@ -303,16 +308,18 @@ class SamplingMethod(Protocol):
 
 @runtime_checkable
 class RegionQuery(Protocol):
-    """Read-only bounded membership contract accepted by region and family APIs.
+    """Read-only bounded membership input and result rules accepted by region and family programming
+    interfaces.
 
-    Built-in box, planar, corner, hull and analytical regions implement this
-    contract. Classification uses rows containing one sample each and authoritative inclusive
+    Built-in box, planar, corner, hull and analytical regions implement these
+    input and result rules. Classification uses rows containing one sample each and authoritative
+    inclusive
     membership labels. Sampling and trimming are independent capabilities.
     """
 
     @property
     def bounds(self) -> Box:
-        """Return the immutable outer design domain."""
+        """Return the read-only outer design domain."""
         ...
 
     def classify(self, samples: object) -> RegionClassification:
@@ -345,18 +352,20 @@ class GeometryComparable(Protocol):
 
 @runtime_checkable
 class CandidateRegion(RegionQuery, Protocol):
-    """Portable geometry protocol shared by component candidate regions.
+    """Portable geometry required interface shared by component candidate regions.
 
-    ``bounds`` is the immutable outer design domain, while ``sampling_box`` is
+    ``bounds`` is the read-only outer design domain, while ``sampling_box`` is
     a possibly tighter proposal box.  ``measure`` may be ``None`` when no
     candidate geometry has yet been generated. ``definition`` exposes retained
     evidence semantically without requiring an ``active_design`` convenience
     property or a particular internal storage layout.
+    A required interface specifies methods and properties. Any region object providing them can use
+    this interface.
     """
 
     @property
     def bounds(self) -> Box:
-        """Return the immutable outer design-space box.
+        """Return the read-only outer design-space box.
 
         Returns
         -------
@@ -426,18 +435,19 @@ class CandidateRegion(RegionQuery, Protocol):
         Returns
         -------
         Self
-            New immutable region expanded within its design bounds.
+            New read-only region expanded within its design bounds.
         """
         ...
 
 
 @runtime_checkable
 class TrimmableCandidateRegion(CandidateRegion, Protocol):
-    """Candidate geometry with object-owned initialization and trimming.
+    """Candidate geometry that performs its own initialization and trimming.
 
-    Payloads are opaque to the component coordinator. Proposal masks have one
-    row per supplied sample and one column per payload. Each lifecycle method
-    returns a separate immutable region while retaining object configuration.
+    The component coordinator passes proposal data back to its region without interpreting that
+    data. Proposal masks have one
+    row per supplied sample and one column per geometry description. Each creation or update method
+    returns a separate read-only region while retaining object configuration.
     Component factories must additionally produce a supported built-in shape or
     implement GeometryComparable; capability validation precedes evaluator work.
     """
@@ -449,13 +459,17 @@ class TrimmableCandidateRegion(CandidateRegion, Protocol):
     def propose_trimming(
         self, samples: object, remove_index: int, is_keep: object
     ) -> tuple[BoolArray, Sequence[object]]:
-        """Return removal masks and owned payloads for one rejected sample row."""
+        """Return removal masks and data descriptions supplied by the region for one rejected sample
+        row.
+        """
         ...
 
     def apply_trimming(
         self, samples: object, is_inside: object, information: Sequence[object]
     ) -> Self:
-        """Return an updated region using labels and selected owned payloads."""
+        """Return an updated region using labels and selected data descriptions supplied by the
+        region.
+        """
         ...
 
 
@@ -478,7 +492,7 @@ class RegionDefinition(ImmutableArrayRecord):
     is_shape: BoolArray | None = None
 
     def __post_init__(self) -> None:
-        """Validate constructor fields, normalize their values, and copy mutable data."""
+        """Validate constructor fields, normalize their values, and copy changeable data."""
         samples = as_samples(self.samples, name="definition samples")
         if not np.all(np.isfinite(samples)):
             raise ValueError("definition samples must be finite")

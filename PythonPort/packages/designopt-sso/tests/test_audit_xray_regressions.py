@@ -39,7 +39,7 @@ from designopt.sso.models import SsoTerminationReason
 
 
 def test_subclass_defaults_cannot_raise_resource_limits_without_confirmation() -> None:
-    """Changing a dataclass default still requires a trusted output override."""
+    """Changing a Python record-field default still requires a trusted output override."""
     base_limit = XRayResourceLimits().maximum_output_rows
 
     @dataclass(frozen=True)
@@ -116,7 +116,7 @@ def test_outside_policy_preserves_disabled_requirements() -> None:
 
 
 def test_compensation_preserves_better_initial_design_after_failed_solver() -> None:
-    """A worse unsuccessful solver proposal cannot replace a feasible incumbent."""
+    """A worse unsuccessful solver proposal cannot replace a feasible best result so far."""
 
     def base(samples: np.ndarray) -> DesignEvaluation:
         """Make zero B feasible and unit B violating."""
@@ -152,7 +152,7 @@ def test_compensation_preserves_better_initial_design_after_failed_solver() -> N
 
 
 def test_box_rejects_outside_samples_before_evaluator() -> None:
-    """An injected sampler cannot send out-of-domain rows to an evaluator."""
+    """A caller-supplied sampler cannot send out-of-domain rows to an evaluator."""
 
     def evaluator(samples: np.ndarray) -> DesignEvaluation:
         """Fail if a rejected proposal reaches expensive evaluation."""
@@ -225,7 +225,7 @@ def test_mutable_sample_schedule_is_snapshotted() -> None:
 
 @pytest.mark.parametrize("value", [np.nan, np.inf, -np.inf])
 def test_parameter_records_require_finite_values(value: float) -> None:
-    """Direct parameter records obey the same finite contract as updates."""
+    """Direct parameter records obey the same finite input and result rules as updates."""
     with pytest.raises(ValueError, match="design-parameter"):
         DesignParameter("p", value)
 
@@ -363,7 +363,7 @@ def test_unnamed_deficit_width_is_checked_before_retaining_projections() -> None
     """An undeclared wide evaluator cannot bypass the owned-memory budget."""
 
     class WideEvaluator:
-        """Return a modest test matrix wider than the initial declared schema."""
+        """Return a modest test matrix wider than the initially declared column count."""
 
         def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
             """Supply 1000 named-by-position deficit columns."""

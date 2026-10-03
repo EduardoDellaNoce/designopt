@@ -144,14 +144,14 @@ class ComponentAssignmentVectorization(ImmutableArrayRecord):
     and value-input indices.
 
     Each entry of ``components`` is the ordinary single-component
-    :class:`AssignmentVectorization`, retaining the same assignment-major,
-    input-minor layout at every level.
+    :class:`AssignmentVectorization`, retaining the same indexed first by assignment,
+    indexed next by input array layout at every level.
 
     Attributes
     ----------
     components : tuple[AssignmentVectorization, ...]
         Packed assignment results grouped in component-type order, each with
-        its own assignment-major, input-minor layout.
+        its own indexed first by assignment, then by input array layout.
     """
 
     components: tuple[AssignmentVectorization, ...]

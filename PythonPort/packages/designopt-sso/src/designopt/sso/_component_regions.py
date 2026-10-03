@@ -2,7 +2,7 @@
 
 A component layout embeds local coordinates in complete designs. Region definitions supply boundary
 sample rows.
-Proposal boxes limit sampling while immutable design bounds limit expansion.
+Proposal boxes limit sampling while read-only design bounds limit expansion.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -99,6 +99,10 @@ def sample_component_shapes(
     candidate_sampler: ComponentSamplingStrategy | None = None,
 ) -> FloatArray:
     """Assemble full-design points from component boundary definitions.
+    Complement coordinates are the design variables outside the component whose boundary is being
+    sampled.
+    Advanced sampling fills them with a feasible full design before inserting the component boundary
+    coordinates.
 
     Parameters
     ----------
@@ -258,7 +262,7 @@ def _initial_component_regions(
 
 
 def _require_trimming_capabilities(region: CandidateRegion) -> None:
-    """Require the geometry and lifecycle capabilities needed by components."""
+    """Require geometry, construction, update, and trimming methods needed by components."""
     validate_geometry_comparable(region)
     methods = ("classify", "expanded", "initialize_from_box", "propose_trimming", "apply_trimming")
     if not all(callable(getattr(region, name, None)) for name in methods):

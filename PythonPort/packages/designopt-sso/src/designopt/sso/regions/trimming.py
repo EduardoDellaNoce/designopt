@@ -1,6 +1,7 @@
-"""Construct sample-based cuts with immutable proposal settings.
+"""Construct sample-based cuts with read-only proposal settings.
 
-Each proposal returns one geometry payload and one removal-mask column. Rows identify the affected
+Each proposal returns one geometry description and one removal-mask column. Rows identify the
+affected
 samples.
 Region objects store the proposal settings. Component coordinators rank the resulting candidates.
 Planar and corner cuts use retained sample geometry to protect kept rows.
@@ -35,7 +36,7 @@ class TrimmingWorkPlan:
         Controlled input rows, variables and proposal count.
     peak_work_bytes : int
         Conservative owned peak bytes for directions, masks, distances and
-        intermediate arrays. Input storage and caller callback allocations are
+        intermediate arrays. Input storage and caller configured function allocations are
         excluded. Scalar and vectorized corner engines have different peaks.
     """
 
@@ -55,7 +56,7 @@ class TrimmingWorkPlan:
     def for_corner(
         cls, rows: int, dimension: int, columns: int, vectorized: bool
     ) -> TrimmingWorkPlan:
-        """Estimate corner arrays before constructing any orthant directions.
+        """Estimate corner arrays before constructing any combinations of corner directions.
 
         Parameters
         ----------
@@ -177,6 +178,9 @@ class PlanarTrimmingOptions:
 @dataclass(frozen=True, slots=True)
 class CornerTrimmingOptions:
     """Validated settings used by corner-removal proposals.
+    An orthant extends from an anchor in one selected direction on every coordinate axis.
+    The centroid is the coordinate-wise mean of the kept samples. A mebibyte (MiB) is 1,048,576
+    bytes.
 
     Parameters
     ----------
@@ -290,6 +294,7 @@ def corner_cut_candidates(
     slack: float = 0.5,
 ) -> tuple[CornerCut, ...]:
     """Construct corner-orthant cuts anchored between reject and keep center.
+    An orthant extends from its anchor in one selected direction on every coordinate axis.
 
     Parameters
     ----------
@@ -493,6 +498,9 @@ def corner_removal_candidates(
     maximum_work_bytes: int | None = 256 * 1024**2,
 ) -> tuple[BoolArray, tuple[CornerCut, ...]]:
     """Return corner-removal masks and anchors with every trimming option.
+    An orthant extends from its anchor in one selected direction on every coordinate axis.
+    Vectorized operations calculate many candidate distances together as arrays. A mebibyte (MiB) is
+    1,048,576 bytes.
 
     Parameters
     ----------

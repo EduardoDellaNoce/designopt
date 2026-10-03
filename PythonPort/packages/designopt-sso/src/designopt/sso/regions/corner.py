@@ -43,6 +43,8 @@ from .trimming import CornerTrimmingOptions
 class CornerCut(ImmutableArrayRecord):
     """Axis-aligned corner-removal anchor and orientation.
 
+    An orthant extends from its anchor in one selected direction on every coordinate axis.
+
     Attributes
     ----------
     anchor : FloatArray
@@ -55,7 +57,7 @@ class CornerCut(ImmutableArrayRecord):
     corner_direction: BoolArray
 
     def __post_init__(self) -> None:
-        """Validate constructor fields, normalize their values, and copy mutable data."""
+        """Validate constructor fields, normalize their values, and copy changeable data."""
         anchor = as_vector(self.anchor, name="anchor")
         direction = np.asarray(self.corner_direction)
         if direction.dtype != np.bool_:
@@ -156,6 +158,9 @@ def _detailed_corner_prune(
     orthant cuts, including lower-dimensional and empty retained geometry.
     If the explicit point-work cap is insufficient, every cut is retained.
     Finite evidence and projection choices do not establish redundancy.
+    Rectilinear boundaries follow coordinate axes. A stratum is one cell interior, face, edge, or
+    point.
+    Membership stays constant within each such piece, so one representative suffices for that piece.
     """
     del evidence, use_only_anchors
     maximum_cells = _positive_integer(maximum_cells, "maximum_cells")
@@ -228,13 +233,13 @@ class CornerRemovalRegion(ImmutableArrayRecord):
     Each :class:`CornerCut` anchor and Boolean direction identifies one open corner to remove.
     This corner is an orthant: it extends from the anchor in one selected direction on every axis.
     The retained region also intersects the design bounds
-    and, by default, the tight definition box.  ``measure`` is a deterministic
+    and, by default, the tight definition box.  ``measure`` is a repeatable
     Monte Carlo estimate.  ``definition=None`` denotes an uninitialized region.
 
     Attributes
     ----------
     bounds : Box
-        Immutable outer design bounds.
+        Read-only outer design bounds.
     cuts : tuple[CornerCut, ...]
         Selected or accumulated planar/corner cuts in component order.
     definition : RegionDefinition | None
@@ -288,7 +293,7 @@ class CornerRemovalRegion(ImmutableArrayRecord):
     redundancy_check_count : int
         Number of completed growth or update checks since the detailed-check cadence restarted.
     trimming_options : CornerTrimmingOptions
-        Immutable validated removal-proposal settings owned by this region.
+        Read-only validated removal-proposal settings owned by this region.
     """
 
     bounds: Box
@@ -325,7 +330,7 @@ class CornerRemovalRegion(ImmutableArrayRecord):
     )
 
     def __post_init__(self) -> None:
-        """Validate constructor fields, normalize their values, and copy mutable data."""
+        """Validate constructor fields, normalize their values, and copy changeable data."""
         _validate_design_bounds(self.bounds)
         if not isinstance(self.trimming_options, CornerTrimmingOptions):
             raise TypeError("trimming_options must be CornerTrimmingOptions")
@@ -427,7 +432,7 @@ class CornerRemovalRegion(ImmutableArrayRecord):
             Geometric measure. If unavailable, return ``None``.
 
         The Monte Carlo estimate uses a local generator seeded with
-        :data:`MEASURE_ESTIMATION_SEED` rather than an injected one, so
+        :data:`MEASURE_ESTIMATION_SEED` rather than a caller-supplied one, so
         querying the property is repeatable and free of side effects on any
         caller-supplied generator.
         """
@@ -449,7 +454,7 @@ class CornerRemovalRegion(ImmutableArrayRecord):
     ) -> MeasureEstimate:
         """Return a bounded estimate with count, cache and sampling uncertainty.
 
-        Each immutable geometry owns its cache. Changing the requested sample
+        Each read-only geometry owns its cache. Changing the requested sample
         count or seed refines independently without changing the scalar
         ``measure`` property's configured estimate. No caller random number generator (RNG) is
         consumed.
@@ -524,7 +529,7 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         samples: object,
         trimming_information: Sequence[CornerCut] | None = None,
     ) -> CornerRemovalRegion:
-        """Replace corner cuts and definition evidence in a new immutable region.
+        """Replace corner cuts and definition evidence in a new read-only region.
 
         Parameters
         ----------
@@ -584,7 +589,7 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         is_inside: object | None = None,
         trimming_information: Sequence[CornerCut] | None = None,
     ) -> CornerRemovalRegion:
-        """Update samples and cuts while preserving the immutable lifecycle.
+        """Return a new read-only region with updated samples and cuts.
 
         Parameters
         ----------
@@ -599,7 +604,7 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         Returns
         -------
         CornerRemovalRegion
-            New immutable region containing the supplied corner cuts and evidence.
+            New read-only region containing the supplied corner cuts and evidence.
         """
 
         points = _points(samples, self.bounds.dimension)
@@ -635,7 +640,7 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         Returns
         -------
         CornerRemovalRegion
-            Immutable region containing the retained cuts and merged evidence.
+            Read-only region containing the retained cuts and merged evidence.
         """
         combined = self.cuts + tuple(cuts)
         new_points = (
@@ -729,7 +734,7 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         Returns
         -------
         tuple of numpy.ndarray and tuple
-            Removal-mask columns and corresponding geometry payloads.
+            Removal-mask columns and corresponding geometry description.
         """
         from .trimming import corner_removal_candidates
 
@@ -781,7 +786,7 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         Returns
         -------
         CornerRemovalRegion
-            New immutable region expanded within its design bounds.
+            New read-only region expanded within its design bounds.
         """
         if not np.isfinite(growth_rate) or growth_rate < 0:
             raise ValueError("growth_rate must be nonnegative and finite")

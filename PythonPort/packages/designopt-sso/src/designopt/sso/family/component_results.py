@@ -48,7 +48,7 @@ def _canonical_group_evidence(
 
 @dataclass(frozen=True, slots=True, eq=False)
 class CliqueGroupingResult(ImmutableArrayRecord):
-    """Deterministic feasible-clique cover and its search evidence.
+    """Repeatable feasible-clique cover and its search evidence.
 
     Each design is a verified witness shared by all variants in its group. Bounds describe outer
     envelopes. Partial results map covered entries to original variants and list unresolved variants
@@ -76,7 +76,7 @@ class CliqueGroupingResult(ImmutableArrayRecord):
     termination_reason : str
         Complete, cancelled, or an owned operation-budget reason.
     work_plan : GroupingWorkPlan or None
-        Configured deterministic work estimates, excluding callback allocations.
+        Configured repeatable work estimates, excluding configured function allocations.
     pattern_checks, common_design_searches : int
         Actual clique cache queries and finder invocations in this execution.
     """

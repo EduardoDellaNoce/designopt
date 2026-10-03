@@ -42,11 +42,14 @@ class ConvexHullRegion(ImmutableArrayRecord):
     ``vertices/equations/volume=None`` together denote an uninitialized region.
     When ``normalize_variables`` is true, fitting occurs in unit-domain
     coordinates but stored equations are transformed back to physical space.
+    A convex hull is the smallest convex set containing its vertices.
+    A facet is a flat boundary face. Its half-space contains all points on the retained side of its
+    plane.
 
     Attributes
     ----------
     bounds : Box
-        Immutable outer design bounds.
+        Read-only outer design bounds.
     vertices : FloatArray | None
         Hull vertex coordinates with one vertex per row.
     equations : FloatArray | None
@@ -67,7 +70,7 @@ class ConvexHullRegion(ImmutableArrayRecord):
         Absolute facet acceptance tolerance. None derives local roundoff; outer
         design bounds remain hard. Copies retain this membership policy.
     trimming_options : PlanarTrimmingOptions
-        Immutable validated removal-proposal settings owned by this region.
+        Read-only validated removal-proposal settings owned by this region.
     """
 
     bounds: Box
@@ -89,7 +92,7 @@ class ConvexHullRegion(ImmutableArrayRecord):
     )
 
     def __post_init__(self) -> None:
-        """Validate constructor fields, normalize their values, and copy mutable data."""
+        """Validate constructor fields, normalize their values, and copy changeable data."""
         _validate_design_bounds(self.bounds)
         if self.classification_tolerance is not None and (
             isinstance(self.classification_tolerance, bool)
@@ -192,7 +195,7 @@ class ConvexHullRegion(ImmutableArrayRecord):
         classification_tolerance : float | None
             Absolute facet tolerance; None uses local roundoff estimation.
         trimming_options : PlanarTrimmingOptions | None
-            Owned proposal settings; None selects the default immutable record.
+            Owned proposal settings; None selects the default read-only record.
 
         Returns
         -------
@@ -365,7 +368,7 @@ class ConvexHullRegion(ImmutableArrayRecord):
         Returns
         -------
         ConvexHullRegion
-            Newly generated immutable hull fitted to the supplied samples.
+            Newly generated read-only hull fitted to the supplied samples.
         """
 
         del trimming_information
@@ -439,7 +442,7 @@ class ConvexHullRegion(ImmutableArrayRecord):
         Returns
         -------
         tuple of numpy.ndarray and tuple
-            Removal-mask columns and corresponding geometry payloads.
+            Removal-mask columns and corresponding geometry description.
         """
         from .trimming import planar_trimming_candidates
 
@@ -513,7 +516,7 @@ class ConvexHullRegion(ImmutableArrayRecord):
         Returns
         -------
         ConvexHullRegion
-            New immutable region expanded within its design bounds.
+            New read-only region expanded within its design bounds.
         """
         if not np.isfinite(growth_rate) or growth_rate < 0:
             raise ValueError("growth_rate must be nonnegative and finite")

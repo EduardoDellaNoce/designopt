@@ -151,14 +151,14 @@ def test_slack_one_does_not_commit_a_cut_that_keeps_its_target(
 
 @dataclass(frozen=True)
 class _UpperLimit:
-    """One custom geometry payload carrying a retained upper endpoint."""
+    """One custom geometry description carrying a retained upper endpoint."""
 
     upper: float
 
 
 @dataclass(frozen=True)
 class _IntervalRegion:
-    """Immutable custom interval candidate with object-owned proposal semantics."""
+    """Read-only custom interval candidate with object-owned proposal semantics."""
 
     bounds: Box
     upper: float = 1.0
@@ -195,7 +195,7 @@ class _IntervalRegion:
     def propose_trimming(
         self, samples: object, remove_index: int, is_keep: object
     ) -> tuple[np.ndarray, tuple[_UpperLimit, ...]]:
-        """Offer two immutable upper limits for a currently inside target row."""
+        """Offer two read-only upper limits for a currently inside target row."""
         del remove_index, is_keep
         points = np.asarray(samples, dtype=float)
         information = (_UpperLimit(0.45), _UpperLimit(0.7))
@@ -204,7 +204,9 @@ class _IntervalRegion:
     def apply_trimming(
         self, samples: object, is_inside: object, information: Sequence[object]
     ) -> _IntervalRegion:
-        """Apply custom payloads without mutating either the incumbent or trials."""
+        """Apply custom proposal descriptions without changing either the best result so far or
+        trials.
+        """
         del samples, is_inside
         limits = [cut.upper for cut in information if isinstance(cut, _UpperLimit)]
         return replace(self, upper=min([self.upper, *limits]))
@@ -232,7 +234,7 @@ class _IntervalRegion:
 
 
 def test_custom_payload_trials_remain_independent_and_rank_by_observed_retention() -> None:
-    """The coordinator accepts custom payloads and preserves competing trial values."""
+    """The coordinator accepts custom proposal descriptions and preserves competing trial values."""
     points = np.array([[0.2], [0.6], [0.8]])
     region = _IntervalRegion(Box([0.0], [1.0]))
     removal, information = region.propose_trimming(points, 2, [True, False, False])

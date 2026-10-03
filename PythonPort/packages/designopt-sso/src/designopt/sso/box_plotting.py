@@ -52,6 +52,7 @@ def plot_box(
     **kwargs: object,
 ) -> tuple[Artist, ...]:
     """Plot a closed box or a selected one-to-three-dimensional projection.
+    Matplotlib calls plotted lines, patches, and collections Artist objects.
 
     Parameters
     ----------
@@ -184,6 +185,7 @@ def plot_intervals(
     The older multi-box Python route remains available as a compact comparison.
     ``domain`` is shorthand for both design-space bounds, while ``labels`` is
     retained as an alias for ``variable_labels``.
+    A corridor is the shaded area between lines connecting lower and upper bounds across variables.
 
     Parameters
     ----------

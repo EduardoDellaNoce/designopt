@@ -1,6 +1,6 @@
 """Check X-Ray editing, retained evidence, and rendering resource limits.
 
-Use controlled worker callbacks and exact editor inputs to verify domain updates and failure
+Use controlled worker functions and exact editor inputs to verify domain updates and failure
 recovery.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
@@ -51,7 +51,9 @@ def _finish(controller: XRayController) -> None:
 
 
 def test_editor_apply_uses_worker_with_available_cancellation() -> None:
-    """The actual Apply callback commits inputs then executes a blocked model on a worker thread."""
+    """The actual Apply configured function commits inputs then executes a blocked model on a worker
+    thread.
+    """
     started, release, block = Event(), Event(), Event()
     threads = []
     domain = _domain()
@@ -179,7 +181,7 @@ def test_frontend_policy_admits_controlled_canvas_and_rejects_export_before_crea
 
 
 def test_headless_editor_and_cleanup_remain_controller_owned() -> None:
-    """Opening and closing a editor without a display preserves reusable engine exports."""
+    """Opening and closing an editor without a display preserves reusable engine exports."""
     controller = create_xray_gui(_domain(), show=False)
     try:
         controller.open_editor("QoI")

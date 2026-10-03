@@ -1,4 +1,4 @@
-"""Test domain-bound transactions and portable X-Ray evidence contracts.
+"""Test domain-bound transactions and portable X-Ray evidence input and result rules.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -88,7 +88,7 @@ def test_same_domain_snapshot_can_commit_complete_evidence() -> None:
 
 def test_raw_measures_deficits_and_serializable_record_survive_export(tmp_path: Path) -> None:
     """Archive and comma-separated values (CSV) retain raw measures, normalized deficits and
-    unavailable provenance.
+    unavailable recorded inputs and source.
     """
     domain = _domain()
     domain.configure(
@@ -120,7 +120,9 @@ def test_raw_measures_deficits_and_serializable_record_survive_export(tmp_path: 
 
 
 def test_partial_session_record_bounds_auxiliary_and_tags_unsupported_values() -> None:
-    """Unknown and oversized callback payloads remain honest serializable metadata."""
+    """Saved supporting data explicitly marks unsupported objects and values that exceed the size
+    limit.
+    """
 
     def mapping(samples: np.ndarray) -> MappingResult:
         """Emit numeric quantities with unsupported and oversized auxiliary data."""

@@ -79,7 +79,7 @@ def test_settings_are_immutable_and_independent_between_regions() -> None:
 def test_planar_settings_survive_initialization_generation_update_and_growth(
     region_type: type[PlanarRegion] | type[BoundingBoxRegion] | type[ConvexHullRegion],
 ) -> None:
-    """Each immutable geometry lifecycle keeps the object's proposal policy."""
+    """Construction, update, and growth preserve each region's proposal settings."""
     bounds = Box(np.zeros(2), np.ones(2))
     options = PlanarTrimmingOptions(reference_designs="center", trimming_slack=0.25)
     region = region_type(bounds, trimming_options=options)
@@ -217,7 +217,7 @@ def test_mixed_factories_initialize_in_declared_component_coordinates() -> None:
 
 
 def test_corner_candidate_budget_applies_before_geometry_enumeration() -> None:
-    """Objects expose the orthant-work safety policy instead of hiding a cap."""
+    """Region settings limit corner-direction combinations before geometry construction."""
     bounds = Box(np.zeros(3), np.ones(3))
     region = CornerRemovalRegion(
         bounds,
@@ -332,7 +332,7 @@ def test_no_proposal_result_still_retains_evaluated_component_evidence() -> None
 
 
 class _MembershipChangingRefreshRegion(PlanarRegion):
-    """Candidate whose empty-payload evidence update changes an observed membership."""
+    """Candidate whose update with empty supporting data changes an observed membership."""
 
     def apply_trimming(
         self, samples: object, is_inside: object, information: object

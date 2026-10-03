@@ -127,7 +127,7 @@ class CliqueSearchOptions:
     maximum_work_bytes: int | None = None
 
     def __post_init__(self) -> None:
-        """Validate constructor fields, normalize their values, and copy mutable data."""
+        """Validate constructor fields, normalize their values, and copy changeable data."""
         for name in (
             "maximum_pattern_checks",
             "maximum_common_design_evaluations",
@@ -204,7 +204,7 @@ class RandomGroupingOptions:
     cancellation: Callable[[], bool] | None = None
 
     def __post_init__(self) -> None:
-        """Validate constructor fields, normalize their values, and copy mutable data."""
+        """Validate constructor fields, normalize their values, and copy changeable data."""
         for name in ("maximum_classification_cells", "maximum_work_bytes"):
             value = getattr(self, name)
             if value is not None and (
@@ -269,7 +269,7 @@ def clique_compatible_groups(
     rng: np.random.Generator | None = None,
     options: CliqueSearchOptions | None = None,
 ) -> CliqueGroupingResult:
-    """Cover variants with deterministic feasible cliques and backtracking.
+    """Cover variants with repeatable feasible cliques and backtracking.
 
     Build a pairwise compatibility graph, then select subsets using the requested search mode.
     Independently verify their common designs. A feasible clique cover need not minimize the total
@@ -278,6 +278,9 @@ def clique_compatible_groups(
     Pairwise compatibility builds the graph. A maximum-degree seed and stable
     candidate ordering produce a greedy clique; if its complete intersection
     is infeasible, subsets are tried in descending size and lexical order.
+    Graph vertices represent variants. Edges connect pairs with compatible regions.
+    Degree counts a vertex's edges. The seed is the first variant selected for a proposed group.
+    Backtracking removes or replaces group members when no shared design is verified.
 
     Parameters
     ----------
@@ -290,7 +293,7 @@ def clique_compatible_groups(
         Optional function that searches for a design inside every selected region and returns its
         feasibility status.
     common_design_options : CommonDesignOptions | None
-        Native common-design search configuration; mutually exclusive with
+        Built-in Python common-design search configuration; mutually exclusive with
         ``common_design_finder``.
     cache : SearchCache | None
         Search cache shared across compatible subproblems.
@@ -590,7 +593,7 @@ def _select_feasible_clique(
     """Return a verified group using the selected clique-search method.
 
     Repeat search tests pairwise-compatible subsets from largest to smallest. Other modes search
-    within a deterministic greedy clique. Every accepted group still requires a common-design
+    within a repeatable greedy clique. Every accepted group still requires a common-design
     witness.
     """
     if method is CliqueSelectionMethod.REPEAT_SEARCH:
@@ -645,11 +648,12 @@ def _greedy_clique(
     remaining: tuple[int, ...],
     compatibility: NDArray[np.bool_],
 ) -> tuple[int, ...]:
-    """Build a deterministic group whose members are pairwise compatible.
+    """Build a repeatable group whose members are pairwise compatible.
 
     Start with the highest-degree remaining vertex, breaking ties by variant index. Add each
     candidate only if it connects to every current member. A graph clique alone does not prove a
     common geometric intersection.
+    A vertex represents a variant, and its degree counts pairwise-compatible neighbors.
     """
     degrees = {index: int(np.sum(compatibility[index, list(remaining)])) for index in remaining}
     seed = min(remaining, key=lambda index: (-degrees[index], index))

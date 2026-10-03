@@ -50,7 +50,7 @@ from designopt.sso.regions import AnalyticalRegion, BoundingBoxRegion
 
 @dataclass(frozen=True)
 class ScoredBoxRegion:
-    """Box-shaped region exposing the legacy product-family protocol."""
+    """Box-shaped region exposing the legacy product-family required interface."""
 
     lower_bounds: NDArray[np.float64]
     upper_bounds: NDArray[np.float64]
@@ -167,7 +167,7 @@ class ProductFamilyBehaviorTests(unittest.TestCase):
         )
 
     def test_vectorization_supports_multiple_inputs_and_automatic_schemes(self) -> None:
-        """The pattern-vector helper generates schemes and accepts multiple inputs."""
+        """The pattern-vector helper covers generated-scheme inputs and results."""
 
         patterns = np.array([[1, 1, 0], [0, 0, 1]], dtype=bool)
         lower = np.array([[10, 20], [30, 40]])
@@ -395,7 +395,7 @@ class ProductFamilyBehaviorTests(unittest.TestCase):
         np.testing.assert_allclose(grouping.bounds[:, :, 0], [[0.5, 0.25], [1.0, 1.0]])
 
     def test_box_commonality_and_grouping_match_each_component_independently(self) -> None:
-        """Multicomponent box workflows match each component solved independently."""
+        """Multicomponent box workflows retain the exact results of a controlled test example."""
 
         boxes = np.array(
             [
@@ -424,7 +424,7 @@ class ProductFamilyBehaviorTests(unittest.TestCase):
         np.testing.assert_allclose(commonality[1].upper_bounds, [[0.5], [0.2]])
 
     def test_clique_random_and_score_heuristics_return_feasible_covers(self) -> None:
-        """The clique, random, and score heuristics are available and deterministic."""
+        """The clique, random, and score heuristics are available and repeatable."""
 
         regions = (
             ScoredBoxRegion(np.array([0.0]), np.array([1.0])),

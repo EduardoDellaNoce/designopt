@@ -9,7 +9,8 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from itertools import product as product
 
-# Keep private enumeration bindings available for controlled backend replacement.
+# Keep private enumeration bindings available for controlled replacement of the enumeration
+# function.
 # These bindings are excluded from the public __all__ list.
 import numpy as np  # noqa: F401
 

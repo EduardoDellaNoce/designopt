@@ -33,7 +33,7 @@ def _quadratic(samples: np.ndarray) -> DesignEvaluation:
 
 
 def _compensation(base: Callable = _quadratic, **options: object) -> CompensationEvaluator:
-    """Create a two-variable fixture with one configured B-space start."""
+    """Create a two-variable controlled test example with one configured B-space start."""
     return CompensationEvaluator(
         base,
         [True, False],
@@ -51,7 +51,7 @@ def test_compensation_verifies_stale_solver_evidence_and_counts_every_row() -> N
     observed: list[np.ndarray] = []
 
     def base(samples: np.ndarray) -> DesignEvaluation:
-        """Record actual base rows and return the quadratic fixture."""
+        """Record actual base rows and return the quadratic controlled test example."""
         observed.extend(samples.copy())
         return _quadratic(samples)
 
@@ -94,7 +94,7 @@ def test_compensation_counts_callback_work_and_reuses_final_verification_without
     def solver(
         evaluate_b: Callable, initial: np.ndarray, lower: np.ndarray, upper: np.ndarray
     ) -> CompensationOptimizationStep:
-        """Perform several model queries independently of native solver counts."""
+        """Perform several model queries independently of built-in Python solver counts."""
         del initial, lower, upper
         evaluate_b(np.array([0.7]))
         result = evaluate_b(np.array([0.1]))
@@ -127,7 +127,7 @@ def test_compensation_rejects_outside_starts(source: str) -> None:
 
 @pytest.mark.parametrize("noisy, expected", [(False, 1), (True, 3)])
 def test_compensation_repeat_policy_counts_actual_initial_work(noisy: bool, expected: int) -> None:
-    """Deterministic starts deduplicate while explicit noisy repeats remain work."""
+    """Repeatable starts deduplicate while explicit noisy repeats remain work."""
     result = _compensation(
         additional_initial_designs=np.array([[0.2], [0.2]]),
         noisy_repeats=noisy,
@@ -237,7 +237,7 @@ def test_builtin_compensation_optimizer_uses_configured_score_and_neutral_constr
     """Configured custom scoring finds the known bounded B optimum."""
 
     def evaluation(b_design: np.ndarray) -> DesignEvaluation:
-        """Return a convex performance requirement and inactive physical channel."""
+        """Return a convex performance requirement and inactive physical requirement."""
         return DesignEvaluation([[(b_design[0] - 0.3) ** 2 + 1]], [[-np.inf]])
 
     def score_bad(deficits: np.ndarray, weights: np.ndarray, scale: float) -> np.ndarray:
@@ -365,7 +365,7 @@ def test_multifidelity_replaces_tagged_range_rejection_with_neutral_verified_req
     )
 
     def high(samples: np.ndarray) -> DesignEvaluation:
-        """Return trusted physical-model predictions with the same raw schema."""
+        """Return trusted physical-model predictions with the same raw-output column layout."""
         return DesignEvaluation(-np.ones((len(samples), 1)), np.empty((len(samples), 0)))
 
     result = MultiFidelityEvaluator(
@@ -401,7 +401,7 @@ def test_multifidelity_rejects_genuinely_different_raw_requirement_schemas() -> 
 
 
 def test_scalar_and_shaped_empty_evaluator_channels_remain_aligned() -> None:
-    """Scalar single-row outputs and absent channels have unambiguous schemas."""
+    """Scalar single-row outputs and absent arrays retain clear row and column layouts."""
     single = coerce_evaluation((np.float64(-2.0), None), 1)
     np.testing.assert_allclose(single.performance_deficit, [[-2]], atol=1e-12)
     assert single.physical_feasibility_deficit.shape == (1, 0)
@@ -411,7 +411,7 @@ def test_scalar_and_shaped_empty_evaluator_channels_remain_aligned() -> None:
 
 
 def test_case_aware_factory_creates_independent_evaluator_configuration() -> None:
-    """Case context is available without shared mutable factory indexing."""
+    """Case context is available without shared changeable factory indexing."""
     cases = (BatchCase("low", "", {"value": -2.0}), BatchCase("high", "", {"value": -4.0}))
 
     class ConstantEvaluator:
@@ -443,7 +443,7 @@ def test_factory_internal_failure_propagates_unchanged() -> None:
     """Factory argument detection never catches an error raised inside its body."""
 
     class FactoryFailureError(RuntimeError):
-        """Owned fixture diagnostic for a factory body failure."""
+        """Owned controlled test example diagnostic for a factory body failure."""
 
     def failed_factory(case: BatchCase) -> object:
         """Raise a controlled body error from a valid case-aware signature."""

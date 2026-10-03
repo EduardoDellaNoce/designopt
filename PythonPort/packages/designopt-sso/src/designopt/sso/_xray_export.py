@@ -5,7 +5,7 @@ Write projection tables and compressed NumPy archives from retained session evid
 Notes
 -----
 Freshness and resource checks run before output publication. Tagged values distinguish
-unavailable evidence from nonfinite numbers and unsupported metadata.
+unavailable evidence from NaN or infinite numbers and unsupported metadata.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -36,8 +36,8 @@ class _ExportSession(Protocol):
 
     Notes
     -----
-    A structural protocol lets export helpers use sessions without requiring a concrete
-    runtime class.
+    A structural required interface specifies required fields and methods. Any session providing
+    them can use these export helpers.
     """
 
     domain: XRayDomain
@@ -60,8 +60,9 @@ class _ExportSession(Protocol):
 
         Notes
         -----
-        Tag unavailable and nonfinite values so strict serialization does not confuse them or
-        require executable callback reconstruction.
+        Tag unavailable and NaN or infinite values so conversion to strict file data does not
+        confuse them or
+        require executable configured function reconstruction.
         """
         ...
 
@@ -76,9 +77,9 @@ def _session_record(session: _ExportSession) -> dict[str, object]:
     -----
     Compare retained identities and revisions with the accepted domain to label results
     current, stale, or unavailable.
-    Tagged values preserve nonfinite and unavailable states for strict JavaScript Object
+    Tagged values preserve NaN or infinite and unavailable states for strict JavaScript Object
     Notation (JSON) output.
-    Callback names identify model references but cannot establish reproducible hidden
+    Configured function names identify model references but cannot establish reproducible hidden
     state or a hard execution deadline.
     """
     from dataclasses import asdict, fields
@@ -164,12 +165,17 @@ def _portable_value(
 ) -> object:
     """Convert a value to a bounded portable representation.
 
-    Tag None, nonfinite numbers, oversized values, and unsupported objects separately.
+    Tag None, NaN or infinite numbers, oversized values, and unsupported objects separately.
     Preserve supported finite scalar values.
+    Mappings store values by key. Sequences store values in order. Dataclasses are Python records
+    with declared fields.
+    The element budget limits visited values; the depth limit bounds how deeply records can be
+    nested.
 
     Notes
     -----
-    Recursively convert mappings, sequences, arrays, and public dataclass fields. A shared
+    Recursively convert mappings, sequences, arrays, and public declared Python record fields. A
+    shared
     element budget and depth limit bound traversal.
     The result is compatible with strict JavaScript Object Notation (JSON) without
     reconstructing arbitrary objects.
@@ -220,13 +226,14 @@ def _portable_value(
 
 
 def _callback_record(callback: object | None) -> dict[str, object]:
-    """Return a callback reference and its hidden-state limitation.
+    """Return a configured function reference and its hidden-state limitation.
 
     Return unavailable status for None. Otherwise, record its module and qualified name.
 
     Notes
     -----
-    Names support inspection but do not reproduce closure state or mutable object
+    Names support inspection but do not reproduce values retained by a nested function or changeable
+    object
     internals. Mark that state unverifiable.
     """
     if callback is None:
@@ -248,7 +255,8 @@ def _export_npz(session: _ExportSession, filename: str | Path) -> Path:
     -----
     Store bounds, named arrays, classifications, and a portable session record in the .npz
     archive. Include retained optimization arrays when available.
-    Write a temporary sibling file and replace the destination only after serialization
+    Write a temporary sibling file and replace the destination only after conversion to the saved
+    array format
     succeeds. Always remove the temporary file.
     """
     path = session.domain.resource_limits.validate_output_destination(filename)
@@ -371,7 +379,7 @@ def _optimization_arrays(session: _ExportSession) -> dict[str, object]:
         array = np.asarray(value)
         if array.dtype.hasobject:
             # Mark unavailable numeric iteration values with a separate availability mask.
-            # NaN alone cannot distinguish unavailable evidence from a nonfinite value.
+            # NaN alone cannot distinguish unavailable evidence from a NaN or infinite value.
             available = np.asarray([item is not None for item in array.flat]).reshape(array.shape)
             arrays[name] = np.asarray(value, dtype=float)
             arrays[f"{name}_available"] = available
@@ -385,7 +393,8 @@ def _optimization_completion(session: _ExportSession) -> object:
 
     Notes
     -----
-    Select result dataclass fields that are not inputs, candidate bounds, generator state,
+    Select result declared Python record fields that are not inputs, candidate bounds, generator
+    state,
     or iteration trace. Convert the remaining outcomes to portable values.
     """
     from dataclasses import fields
@@ -500,7 +509,7 @@ def _require_output_bytes(session: _ExportSession, estimate: int, operation: str
 
     Notes
     -----
-    Compare the conservative serialization estimate with maximum_output_bytes before
+    Compare the conservative estimated size of saved data with maximum_output_bytes before
     opening output files.
     """
     maximum = session.domain.resource_limits.maximum_output_bytes
@@ -516,6 +525,7 @@ def _csv_header(session: _ExportSession) -> list[str]:
 
     Align variable, raw measure, deficit, and classification headings with retained
     channel widths. Reject inconsistent schemas.
+    A channel is a named output array. Its schema fixes the column count and element data type.
 
     Notes
     -----
@@ -613,7 +623,7 @@ def _iter_csv_rows(session: _ExportSession) -> Iterator[list[object]]:
 
 
 def _metadata_channel(evaluation: object, name: str) -> object | None:
-    """Return a named metadata channel or None when unavailable.
+    """Return a named supporting-data array or None when unavailable.
 
     Support mapping metadata and attribute-based metadata.
 
@@ -633,13 +643,14 @@ def _metadata_channel(evaluation: object, name: str) -> object | None:
 def _channel_matrix(evaluation: object, name: str, rows: int) -> np.ndarray:
     """Return a validated numeric metadata matrix for the requested rows.
 
-    If the channel is unavailable, return an array with shape ``(rows, 0)``. Otherwise,
+    If the supporting-data array is unavailable, return an array with shape ``(rows, 0)``.
+    Otherwise,
     require a two-dimensional row-aligned array.
 
     Notes
     -----
     Floating-point conversion normalizes numeric data. An empty column dimension preserves
-    channel absence without inventing values.
+    absence of the requested data without inventing values.
     """
     value = _metadata_channel(evaluation, name)
     if value is None:
@@ -680,6 +691,10 @@ def _npz_export_size(data: dict[str, object]) -> int:
 
     Reject object-dtype arrays. Count array bytes, array headers, compression expansion,
     and archive records.
+    An object-dtype array stores references to Python objects instead of fixed-size numeric
+    elements.
+    The zlib compression algorithm can slightly enlarge some inputs, so the estimate allows that
+    expansion.
 
     Notes
     -----
@@ -691,7 +706,8 @@ def _npz_export_size(data: dict[str, object]) -> int:
         array = np.asarray(value)
         if array.dtype.hasobject:
             raise TypeError(f"NPZ export field {name!r} has unsupported object dtype")
-        raw = int(array.nbytes) + 512  # Include the NumPy array header, shape, and dtype text.
+        raw = int(array.nbytes) + 512  # Include the NumPy array header, shape, and
+        # element-data-type text.
         # Bound zlib expansion and include local and central archive records.
         compressed_bound = raw + (raw >> 12) + (raw >> 14) + (raw >> 25) + 13
         filename_bytes = len(f"{name}.npy".encode())

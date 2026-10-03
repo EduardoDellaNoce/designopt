@@ -54,7 +54,7 @@ class ProjectionMapping:
 
 
 def test_custom_sampler_and_active_status_control_projection_labels() -> None:
-    """Sampler payloads and independent requirement masks control the projection labels."""
+    """Custom sampler results and independent requirement masks set the projection labels."""
 
     def sampler(
         box: Box,

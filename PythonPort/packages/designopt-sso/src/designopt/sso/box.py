@@ -72,7 +72,7 @@ class BoxTrimResult:
 
     Iteration yields the selected box and measure for geometric callers.
     Search completeness and residual requested exclusions are separate facts;
-    neither establishes unsampled feasibility. Omitted callback search
+    neither establishes unsampled feasibility. Omitted configured function search
     facts are ``None`` rather than fabricated completed work.
     """
 
@@ -89,7 +89,7 @@ class BoxTrimResult:
 
 
 def _measure_value(measure: BoxMeasure, box: Box, fraction: float) -> float:
-    """Validate every measure collaborator result at the public boundary."""
+    """Validate every measure function result at the public boundary."""
     raw = np.asarray(measure(box, fraction))
     if raw.ndim != 0 or raw.dtype.kind not in "buif" or not np.isfinite(raw) or raw < 0:
         raise ValueError("measure must return a finite nonnegative real scalar")
@@ -104,6 +104,9 @@ def _box_geometry_key(box: Box, domain: Box) -> tuple[float, ...]:
 
 def box_measure_volume(box: Box, fraction_useful: float = 1.0, *, weight: object = 1.0) -> float:
     """Return the usefulness-weighted generalized volume of a box.
+    A hyperrectangle is a box in any number of dimensions.
+    The product of its interval lengths gives volume; the exponents change each variable's
+    contribution.
 
     Parameters
     ----------
@@ -138,7 +141,7 @@ def box_measure_minimum_length(
     """Return the smallest weighted interval length of a box.
 
     ``fraction_useful`` is accepted for compatibility with the common measure
-    callback protocol but intentionally does not alter this measure.
+    required measure-function interface but intentionally does not alter this measure.
 
     Parameters
     ----------
@@ -216,7 +219,7 @@ def trimming_order(
     rng : numpy.random.Generator, optional
         Generator used only for random ordering.
     order_preference : callable, optional
-        Custom low-level ordering callback receiving scores for excluded rows.
+        Custom low-level ordering configured function receiving scores for excluded rows.
         It returns a zero-based permutation vector, or a matrix whose columns
         are independent permutations.  When supplied it takes precedence over
         ``mode``.
@@ -297,6 +300,8 @@ def trim_box(
     Each requested order is tried, optionally with viable samples as anchors.
     The candidate with greatest finite measured objective is selected; exact
     ties use normalized box endpoints in declared variable order.
+    Greedy trimming chooses a cut for the current rejected sample, then processes the next sample.
+    A viable anchor is a sample whose coordinates restrict cuts to protect that sample.
 
     Parameters
     ----------
@@ -545,7 +550,7 @@ def _record(
     timings: IterationTimings,
     trimming_result: BoxTrimResult | None = None,
 ) -> BoxIterationRecord:
-    """Build an immutable iteration record honoring all retention flags."""
+    """Build a read-only iteration record honoring all retention flags."""
     count = samples.shape[0]
     purity = float(np.count_nonzero(labels.is_acceptable) / count) if count else 0.0
     return BoxIterationRecord(
@@ -737,6 +742,8 @@ def optimize_box(
     rng: np.random.Generator | None = None,
 ) -> BoxOptimizationResult:
     """Approximate a box-shaped solution space by stochastic growth and trimming.
+    Stochastic growth and trimming use random samples to estimate the acceptable region.
+    Leanness removes unsupported boundaries while preserving the kept evaluated designs.
 
     Parameters
     ----------
@@ -750,7 +757,7 @@ def optimize_box(
         Outer domain that bounds exploration.
     options : BoxSsoOptions, optional
         Sampling schedules, stopping rules, retention flags, and strategy
-        callbacks.  Defaults to :class:`BoxSsoOptions`.
+        configured functions.  Defaults to :class:`BoxSsoOptions`.
     rng : numpy.random.Generator, optional
         Explicit generator, taking precedence over ``options.random_state``.
 
@@ -763,8 +770,8 @@ def optimize_box(
     Raises
     ------
     ValueError
-        If bounds or callback outputs have invalid shapes/values, or a strategy
-        violates its documented contract.
+        If bounds or configured function outputs have invalid shapes/values, or a strategy
+        violates its documented input and result rules.
 
     Notes
     -----
@@ -1055,7 +1062,7 @@ def postprocess_box(result: BoxOptimizationResult) -> BoxRunMetrics:
     -------
     BoxRunMetrics
         Series aligned by iteration.  Measures are normalized by the design
-        space evaluated with the configured measure callback; a zero-measure
+        space evaluated with the configured measure function; a zero-measure
         design space yields unavailable ``NaN`` values. Interval sizes are normalized by the
         design-space side lengths.  Times are in seconds.
 

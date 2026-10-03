@@ -2,11 +2,15 @@
 
 Solution-space optimization (SSO) consumes :class:`~designopt.core.DesignEvaluation` objects.
 Performance and physical-feasibility deficit matrices have one sample per row.
-This module converts evaluator outputs to that contract and provides mapping, surrogate,
+This module converts evaluator outputs to those input and result rules and provides mapping,
+surrogate,
 multi-fidelity, and compensation adapters.
 A deficit at or below zero satisfies its requirement. A positive deficit indicates a violation.
 An empty matrix with shape ``(n_samples, 0)`` confirms that no requirements of that type exist.
 ``None`` indicates optional metadata or data that was not retained.
+An adapter translates one model interface into the evaluator input and result rules.
+A surrogate is a fitted approximation to an expensive model.
+Multi-fidelity evaluation combines approximate and detailed models to reduce detailed model work.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -51,10 +55,10 @@ from .models import (
 
 @runtime_checkable
 class DesignEvaluator(Protocol):
-    """Contract for evaluators that return portable data with one sample per row."""
+    """Input and result rules for evaluators that return portable data with one sample per row."""
 
     def evaluate(self, samples: FloatArray) -> object:
-        """Evaluate candidate data using the enclosing workflow contract.
+        """Evaluate candidate data using the enclosing workflow input and result rules.
 
         Parameters
         ----------
@@ -103,8 +107,8 @@ def coerce_evaluation(value: object, number_samples: int) -> DesignEvaluation:
     TypeError
         If an object result exposes no recognized deficit attributes.
     ValueError
-        If a tuple has the wrong arity or the result has the wrong row count.
-        Absent channels normalize to aligned zero-column matrices; scalar
+        If a tuple has an unsupported number of entries or the result has the wrong row count.
+        Absent output arrays normalize to aligned zero-column matrices; scalar
         deficits are supported only for a single sample.
     """
 
@@ -146,7 +150,7 @@ def coerce_evaluation(value: object, number_samples: int) -> DesignEvaluation:
 
 
 def _deficit_array(value: object, number_samples: int, name: str) -> FloatArray:
-    """Normalize scalar, vector, absent and shaped-empty channel results."""
+    """Normalize scalar, vector, absent and empty output arrays with a declared shape."""
     if value is None:
         return np.empty((number_samples, 0), dtype=float)
     array = as_float_array(value, name=name)
@@ -180,12 +184,14 @@ def evaluate(
     _work_budget: _ModelWorkBudget | None = None,
     _channel: str = "base",
 ) -> DesignEvaluation:
-    """Evaluate samples through an evaluator object or ordinary callable.
+    """Evaluate samples through an evaluator object or ordinary function or callable object.
+
+    A callable object provides a __call__ method so it can accept inputs like a function.
 
     Parameters
     ----------
     evaluator : DesignEvaluator or callable
-        Object with ``evaluate(samples)`` or callable accepting the same
+        Object with ``evaluate(samples)`` or function or callable object accepting the same
         matrix with one sample per row.
     samples : numpy.ndarray, shape (n_samples, n_variables)
         Designs to evaluate.
@@ -201,7 +207,7 @@ def evaluate(
     Raises
     ------
     ModelWorkLimitError
-        If a underlying-model batch would exceed the actual-work cap. Its summary
+        If an underlying-model batch would exceed the actual-work cap. Its summary
         reports prior attempted model rows; rejected rows do not consume work.
     """
 
@@ -232,7 +238,8 @@ def label_evaluation(
         Rule combining good performance and physical feasibility into
         acceptable and useful masks.
     performance_scoring, physical_scoring : DeficitScoringPolicy, optional
-        Channel weights/scorers and callback options. Omission selects current
+        Performance and physical-deficit weights and scoring functions and configured function
+        options. Omission selects current
         defaults; custom rank signs do not change Boolean satisfaction.
 
     Returns
@@ -288,7 +295,7 @@ class MeasureDeficitOptions(ImmutableArrayRecord):
     normalize_with_measure: bool = False
 
     def __post_init__(self) -> None:
-        """Validate constructor fields, normalize their values, and copy mutable data."""
+        """Validate constructor fields, normalize their values, and copy changeable data."""
         if not isinstance(self.normalize_with_measure, bool):
             raise TypeError("normalize_with_measure must be a boolean")
         ImmutableArrayRecord.__post_init__(self)
@@ -298,7 +305,7 @@ class MeasureDeficitOptions(ImmutableArrayRecord):
 class MappingEvaluationOutput(ImmutableArrayRecord):
     """Measures, normalization factors, and mapping-specific metadata.
 
-    Measure and normalization arrays are sample major.  A missing requirement
+    Measure and normalization arrays are arranged with one sample per row.  A missing requirement
     family is represented by an array with zero columns.  Mapping metadata may
     be ``None``.
 
@@ -309,7 +316,7 @@ class MappingEvaluationOutput(ImmutableArrayRecord):
     physical_feasibility_measure : FloatArray
         Per-sample physical-feasibility measure returned by the mapping evaluator.
     bottom_up_mapping_output : object | None
-        Raw auxiliary output returned by the bottom-up mapping callback.
+        Raw auxiliary output returned by the bottom-up mapping configured function.
     performance_normalization_factor : FloatArray
         Per-performance-column normalization factors used in this evaluation.
     physical_feasibility_normalization_factor : FloatArray
@@ -351,11 +358,15 @@ class MappingEvaluationOutput(ImmutableArrayRecord):
 class MappingEvaluator(ImmutableArrayRecord):
     """Evaluate a bottom-up mapping against performance and physical limits.
 
-    Ordinary callables follow the same contract as :class:`CallableMapping`:
+    Ordinary functions or objects that can be called follow the same input and result rules as
+    :class:`CallableMapping`:
     they may return a performance array, ``(performance, physical)`` or
-    ``(performance, physical, metadata)``.  Wrapping a callable explicitly is
+    ``(performance, physical, metadata)``. Wrapping a function or object that can be called
+    explicitly is
     useful when it needs parameters, a separate feasibility function, or a
     default feasibility measure.
+    A bottom-up mapping converts design coordinates into model quantities.
+    The evaluator compares these raw quantities with limits to obtain signed requirement deficits.
 
     Parameters
     ----------
@@ -387,7 +398,7 @@ class MappingEvaluator(ImmutableArrayRecord):
         Parameters
         ----------
         samples : numpy.ndarray, shape (n_samples, n_variables)
-            Sample-major design matrix.
+            Design matrix with one sample per row.
 
         Returns
         -------
@@ -432,7 +443,7 @@ class MappingEvaluator(ImmutableArrayRecord):
         )
 
     def _mapping_response(self, samples: FloatArray) -> MappingResult:
-        """Invoke a mapping object or adapt an ordinary callable."""
+        """Invoke a mapping object or adapt an ordinary function or object that can be called."""
         if hasattr(self.mapping, "response"):
             return self.mapping.response(samples)
         return CallableMapping(self.mapping).response(samples)
@@ -470,9 +481,12 @@ def _measure_deficit(
 class FastForwardEvaluationOutput(MappingEvaluationOutput):
     """Raw predictions and explicit range-validity evidence.
 
-    Raw deficits retain the declared model requirement schema. When range
+    Raw deficits retain the declared model requirement column layout. When range
     rejection is enabled, the returned effective deficits have one additional
-    model-validity requirement per modeled channel. ``None`` masks mean range
+    model-validity requirement in each modeled response group.
+    Performance and physical feasibility form separate groups, each supplied by its own model.
+    Each group receives one validity column, regardless of how many quantity columns its model
+    returns. ``None`` masks mean range
     validity was not checked; a false mask identifies an untrusted prediction.
     """
 
@@ -507,6 +521,8 @@ class FastForwardEvaluator(ImmutableArrayRecord):
     Unlike :class:`MappingEvaluator`, this adapter accepts default *deficits*
     when a model is absent.  It can also mark predictions outside the bounding
     box of requirement-satisfying training designs as bad.
+    A surrogate is a fitted approximation used to predict model quantities.
+    The trusted prediction box encloses training designs that satisfy the configured requirements.
 
     Attributes
     ----------
@@ -531,7 +547,8 @@ class FastForwardEvaluator(ImmutableArrayRecord):
     physical_default_deficit : object | None
         Deficit row repeated when no physical model is supplied.
     treat_designs_outside_prediction_range_as_bad : bool
-        Whether effective deficits append an explicit model-validity requirement.
+        Whether each response group with a supplied model appends one model-validity requirement.
+        Performance and physical-feasibility groups each receive at most one such column.
     empty_prediction_range_policy : {"error", "reject_all"}, default="error"
         Fail when no training row satisfies the configured limits, or explicitly
         classify every prediction as outside the trusted range.
@@ -557,7 +574,7 @@ class FastForwardEvaluator(ImmutableArrayRecord):
     empty_prediction_range_policy: Literal["error", "reject_all"] = "error"
 
     def __post_init__(self) -> None:
-        """Validate constructor fields, normalize their values, and copy mutable data."""
+        """Validate constructor fields, normalize their values, and copy changeable data."""
         if not isinstance(self.treat_designs_outside_prediction_range_as_bad, bool):
             raise TypeError("treat_designs_outside_prediction_range_as_bad must be a boolean")
         if self.empty_prediction_range_policy not in ("error", "reject_all"):
@@ -586,7 +603,9 @@ class FastForwardEvaluator(ImmutableArrayRecord):
         Returns
         -------
         DesignEvaluation
-            Surrogate deficits.  Configured defaults replace absent models;
+            Surrogate deficits. Range checking adds one validity column per supplied model,
+            separately for performance and physical feasibility. Configured defaults replace absent
+            models;
             absent defaults produce zero-column deficit matrices.
 
         Raises
@@ -744,7 +763,7 @@ class MultiFidelityOutput(ImmutableArrayRecord):
 
 
 def _decision_accepts_samples(decision: Callable[..., BoolArray]) -> bool:
-    """Return whether a decision callable requires the sample and evaluation."""
+    """Return whether a decision function requires the sample and evaluation."""
     try:
         signature = inspect.signature(decision)
     except (TypeError, ValueError):
@@ -771,15 +790,18 @@ class MultiFidelityEvaluator:
 
     ``decision`` receives the evaluated design sample and the complete
     low-fidelity evaluation, and must return a Boolean mask of shape
-    ``(n_samples,)``.  This is the decision-function contract, in
+    ``(n_samples,)``.  These are the decision-function input and result rules, in
     which the sample matrix precedes the low-fidelity deficits and evaluator
     output, so that a decision may depend on the designs themselves and not
-    only on their deficits.  A single-argument callable receiving just the
-    evaluation is still accepted, and is detected from the callable signature.
-    Optional positional configuration parameters on a legacy callable do not
-    change that classification. Callables whose signature cannot be inspected
+    only on their deficits.  A single-argument decision function receiving just the
+    evaluation is still accepted, and is detected from the decision function parameter list.
+    Optional positional configuration parameters on a legacy decision function do not
+    change that classification. Decision functions whose parameter list cannot be inspected
     are called with both arguments. High-fidelity rows replace the corresponding
     low-fidelity rows without changing input order.
+    Low fidelity uses an approximate model; high fidelity uses a more detailed model.
+    The selection mask contains true for rows that require high-fidelity replacement.
+    A callable object provides a __call__ method so it accepts inputs like a function.
 
     Attributes
     ----------
@@ -789,7 +811,8 @@ class MultiFidelityEvaluator:
         Evaluator applied only to rows selected by ``decision``.
     decision : Callable[[FloatArray, DesignEvaluation], BoolArray] or \
 Callable[[DesignEvaluation], BoolArray]
-        Callable returning the row-aligned high-fidelity selection mask, taking
+        Function or callable object that returns the high-fidelity selection mask aligned with input
+        rows. It takes
         either the design sample and the low-fidelity evaluation or only the
         latter.
     """
@@ -804,7 +827,7 @@ Callable[[DesignEvaluation], BoolArray]
     model_work_is_composite: ClassVar[bool] = True
 
     def __post_init__(self) -> None:
-        """Validate the operation policy independently from runtime collaborators."""
+        """Validate operation settings separately from supplied functions and objects."""
         if not isinstance(self.model_work, ModelWorkPolicy):
             raise TypeError("model_work must be ModelWorkPolicy")
 
@@ -831,7 +854,9 @@ Callable[[DesignEvaluation], BoolArray]
             )
 
     def _evaluate(self, samples: FloatArray) -> DesignEvaluation:
-        """Combine low/high channels within the enclosing model-work operation."""
+        """Combine approximate-model and detailed-model outputs within the enclosing model-work
+        operation.
+        """
         samples = as_samples(samples)
         low = evaluate(self.low_fidelity, samples, _channel="low")
         if _decision_accepts_samples(self.decision):
@@ -886,7 +911,12 @@ def _align_validity_requirement(
     high_validity: int | None,
     name: str,
 ) -> tuple[FloatArray, FloatArray, int | None]:
-    """Align only an explicitly tagged final model-validity requirement."""
+    """Align the explicitly tagged final validity column for one response group.
+
+    The caller applies this function separately to performance and physical-feasibility deficits.
+    Require matching ordinary requirement widths. If one result lacks the tagged validity column,
+    append a neutral negative-infinity column.
+    This keeps requirements aligned when detailed results replace approximate model rows."""
     for values, column in ((low, low_validity), (high, high_validity)):
         if column is not None and column != values.shape[1] - 1:
             raise ValueError(f"{name} model-validity requirement must be the final column")
@@ -936,8 +966,9 @@ def score_threshold_decision(
     performance_deficit_weight, physical_deficit_weight : array-like, optional
         Positive finite scalar or per-column weights.
     performance_scoring, physical_scoring : DeficitScoringPolicy, optional
-        Scoped channel scorers/options. Cannot be combined with the standalone
-        weight for the same channel. Threshold precedence stays unchanged.
+        Separate performance and physical-deficit scoring functions and options. Cannot be combined
+        with the standalone
+        weight for the same deficit array. Threshold precedence stays unchanged.
 
     Returns
     -------
@@ -1046,7 +1077,7 @@ def _validate_deficit_weight(weight: object, width: int, name: str) -> None:
 class CompensationScoring(ImmutableArrayRecord):
     """One scoring policy for compensation objectives and candidate rankings.
 
-    Good/bad callbacks follow the core scorer contract. Positive physical
+    Good/bad configured functions follow the core scorer input and result rules. Positive physical
     weights scale solver constraints. Satisfaction always uses the deficits
     themselves, independently of an arbitrary custom score sign.
     """
@@ -1073,7 +1104,7 @@ class CompensationScoring(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class CompensationOptimizationStep(ImmutableArrayRecord):
-    """Result returned by an injected B-space optimizer.
+    """Result returned by a caller-supplied B-space optimizer.
 
     Attributes
     ----------
@@ -1084,7 +1115,7 @@ class CompensationOptimizationStep(ImmutableArrayRecord):
     score : float
         One ranking score or one score per row.
     optimizer_output : object | None
-        Optional backend-specific optimization result.
+        Optional solver-specific optimization result data.
     """
 
     design: FloatArray
@@ -1094,7 +1125,10 @@ class CompensationOptimizationStep(ImmutableArrayRecord):
 
 
 class CompensationOptimizer(Protocol):
-    """Protocol for bounded B-space optimizers used by compensation evaluation."""
+    """Required interface for bounded B-space optimizers used by compensation evaluation.
+    A space contains caller-fixed variables. B space contains variables adjusted to compensate for
+    each A design.
+    """
 
     def __call__(
         self,
@@ -1165,7 +1199,7 @@ class CompensationEvaluationOutput(ImmutableArrayRecord):
     number_of_evaluations : IntArray
         Actual base-model rows per A-space row, always retained.
     final_evaluation_source : tuple[str, ...]
-        Selected evidence source: initial, independently verified, or collaborator.
+        Selected evidence source: initial, independently verified, or supplied function or object.
     """
 
     a_space_path_order: IntArray | None = None
@@ -1249,6 +1283,9 @@ def scipy_compensation_optimizer(
     noisy_repeats: bool = False,
 ) -> CompensationOptimizationStep:
     """Minimize performance deficit score over bounded B-space variables.
+    A space contains fixed inputs; B space contains the variables optimized for each fixed input.
+    Sequential Least Squares Programming (SLSQP) solves local quadratic approximations with
+    linearized constraints.
 
     Parameters
     ----------
@@ -1371,6 +1408,10 @@ def _minimum_distance_path(
     degenerate_distance_policy: str = "error",
 ) -> tuple[np.ndarray, FloatArray]:
     """Choose a nearest-neighbour path with the smallest maximum segment.
+    The greedy path repeatedly visits the nearest remaining point.
+    Its quadratic work grows with the square of the number of points per tested start.
+    A pseudoinverse supplies an inverse-like matrix when ordinary covariance inversion is
+    unavailable.
 
     Parameters
     ----------
@@ -1470,7 +1511,7 @@ class CompensationEvaluator:
 
     The class intentionally exposes its persistent precomputed sample because
     enabling ``append_new_closest`` makes evaluation stateful, mirroring the
-    original compensation workflow while keeping that mutation explicit.
+    original compensation workflow while keeping those changes explicit.
 
     The Boolean ``a_space_mask`` partitions the full design vector: true
     entries are supplied by callers (A space), false entries are optimized (B
@@ -1566,15 +1607,15 @@ class CompensationEvaluator:
         Retain repeated starts and disable built-in optimizer cache reuse.
     verify_optimizer_evaluation : bool, default=True
         Resolve each returned design against owned base-model evidence before
-        decisions. Identical deterministic designs reuse owned evidence;
-        new designs are evaluated. False trusts the collaborator's evidence.
+        decisions. Identical repeatable designs reuse owned evidence;
+        new designs are evaluated. False trusts the supplied function or object's evidence.
     maximum_cached_designs : int or None, default=1024
         Bound closest-design storage, discarding oldest rows when full. ``None``
-        explicitly permits unbounded retention. Deterministic mode deduplicates.
+        explicitly permits unbounded retention. Repeatable mode deduplicates.
     requirement_widths : tuple[int, int] or None
         Declared performance/physical column counts, validated against each
         nonempty result. Empty batches preserve these or previously observed
-        widths; unknown schema is an error without base-model work.
+        widths; unknown column layout is an error without base-model work.
     model_work : ModelWorkPolicy
         Operation-total actual base rows across initial/solver/verification
         trials. The policy is independent of optional output retention.
@@ -1637,7 +1678,7 @@ class CompensationEvaluator:
     )
 
     def __post_init__(self) -> None:
-        """Validate constructor fields, normalize their values, and copy mutable data."""
+        """Validate constructor fields, normalize their values, and copy changeable data."""
         if not isinstance(self.model_work, ModelWorkPolicy):
             raise TypeError("model_work must be ModelWorkPolicy")
         if self.requirement_widths is not None and (
@@ -1899,7 +1940,9 @@ class CompensationEvaluator:
         return result
 
     def _validate_b_design(self, design: FloatArray) -> None:
-        """Reject nonfinite or out-of-domain compensation designs."""
+        """Reject compensation designs with NaN values, infinite values, or coordinates outside the
+        domain.
+        """
         if (
             not np.all(np.isfinite(design))
             or np.any(design < self.b_space_lower_bound)
@@ -1939,8 +1982,8 @@ class CompensationEvaluator:
         ------
         ValueError
             If sample dimensionality is invalid, no initial B-space design can
-            be constructed, or an injected optimizer violates its shape
-            contract.
+            be constructed, or a caller-supplied optimizer violates its shape
+            input and result rules.
         """
         with _model_work_operation(self.model_work) as budget:
             result = self._evaluate(samples)

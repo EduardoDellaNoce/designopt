@@ -1,4 +1,4 @@
-"""Test spreadsheet limits, projection work, and figure ownership.
+"""Test spreadsheet limits, projection work, and who creates and closes figures.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -169,10 +169,10 @@ def test_typed_blank_and_explicit_infinite_caps_preserve_intent() -> None:
     """Typed batch workflows inherit blanks and use explicit infinity for unlimited caps."""
 
     class Evaluator:
-        """Provide the model protocol without performing model work."""
+        """Provide the model interface without performing model work."""
 
         def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
-            """Reject any unexpected evaluator work in the configured-only fixture."""
+            """Reject unexpected model evaluations in this test of configuration only."""
             raise AssertionError("unexpected model evaluation")
 
     def optimizer(
@@ -207,7 +207,7 @@ def test_bound_callback_keeps_tighter_outer_pass_cap() -> None:
     """Configuration cannot override a stricter hard pass budget supplied by its caller."""
 
     def callback(*, maximum_passes: int) -> int:
-        """Return the cap observed by the actual callback."""
+        """Return the cap observed by the actual configured function."""
         return maximum_passes
 
     bound = _configure_callback(callback, {"maximum_passes": 8})
@@ -229,7 +229,7 @@ def test_projection_masks_preserve_active_margins_and_raw_deficits(
     """Inactive performance and physical requirements are neutral while raw evidence survives."""
 
     class Evaluator:
-        """Return controlled two-channel requirements independent of random samples."""
+        """Return controlled requirements in two output columns independent of random samples."""
 
         def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
             """Repeat the controlled requirement row for each sample."""
@@ -260,7 +260,7 @@ def test_projection_scoring_policy_changes_score_and_preserves_violation_identit
     """A custom scoring policy ranks active deficits while labels remain requirement-derived."""
 
     class Evaluator:
-        """Supply one violated requirement and one disabled channel."""
+        """Supply one violated requirement and one disabled requirement column."""
 
         def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
             """Return a hand-controlled active violation independent of samples."""
@@ -380,7 +380,9 @@ def test_metric_failure_closes_owned_suite_only(
     seen: set[Figure] = set()
 
     def formatter(figure: Figure) -> None:
-        """Raise in the first or a later formatted view, using public figure ownership."""
+        """Raise in the first or a later formatted view, with separately tracked figures created by
+        the caller and the test.
+        """
         if stage == "format_first" or (stage == "format_later" and seen):
             raise RuntimeError("controlled formatting failure")
         seen.add(figure)
@@ -422,7 +424,7 @@ def test_batch_later_render_failure_closes_previous_owned_figures(
 
 
 def test_batch_value_records_compare_nested_array_results_by_value() -> None:
-    """Generic batch results own and compare array payloads without ambiguous truth values."""
+    """Generic batch results own and compare array values without ambiguous truth values."""
     left = BatchResult(
         (BatchRun(BatchCase("case", "", {"weights": np.array([1, 2])}), np.array([3, 4])),)
     )
@@ -449,7 +451,9 @@ def test_bound_resource_policies_intersect_and_keep_diagnostics_opt_in() -> None
     def callback(
         *, resources: SsoResourcePolicy, geometry_work: GeometryWorkPolicy, retain_diagnostics: bool
     ) -> tuple[int, int, bool]:
-        """Return the effective work limits and retention choice observed by the collaborator."""
+        """Return the effective work limits and retention choice observed by the supplied function
+        or object.
+        """
         return (
             resources.maximum_trimming_candidates,
             geometry_work.maximum_cells,
@@ -495,7 +499,7 @@ def test_projection_empty_and_fully_disabled_channels_keep_neutral_score(size: i
         """Expose no performance requirements and optionally one disabled physical violation."""
 
         def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
-            """Return an absent performance schema and a controlled physical channel."""
+            """Return an empty performance array and a controlled physical-deficit column."""
             return DesignEvaluation(np.empty((len(samples), 0)), np.full((len(samples), size), 9.0))
 
     (projection,) = evaluate_selective_projection(
@@ -547,7 +551,8 @@ def test_slice_classification_batches_preserve_all_inside_geometry(
 
 
 def test_empty_typed_batch_preserves_empty_result_channels_without_work() -> None:
-    """An empty solution-space optimization (SSO) batch returns aligned empty channels without model
+    """An empty solution-space optimization (SSO) batch returns aligned empty output arrays without
+    model
     or factory work.
     """
 
@@ -570,7 +575,9 @@ def test_empty_typed_batch_preserves_empty_result_channels_without_work() -> Non
 
 
 def test_projection_rejects_complex_sampler_output_without_discarding_imaginary_data() -> None:
-    """The public sampler boundary preserves the real design contract before evaluation."""
+    """The public sampler boundary preserves the real design input and result rules before
+    evaluation.
+    """
 
     class Evaluator:
         """Reject evaluator work for an invalid sampled design."""
@@ -580,7 +587,7 @@ def test_projection_rejects_complex_sampler_output_without_discarding_imaginary_
             raise AssertionError("unexpected evaluation")
 
     def sampler(box: Box, number_samples: int, *, rng: np.random.Generator) -> np.ndarray:
-        """Return a controlled complex sample-major design batch."""
+        """Return a controlled complex with one sample per row design batch."""
         return np.full((number_samples, box.dimension), 0.5 + 0j)
 
     with pytest.raises(ValueError, match="real"):
@@ -594,7 +601,7 @@ def test_projection_rejects_complex_sampler_output_without_discarding_imaginary_
 
 
 def test_invalid_projection_scoring_policy_rejects_before_evaluator_work() -> None:
-    """A malformed scoring collaborator is diagnosed at the public boundary."""
+    """A malformed scoring supplied function or object is diagnosed at the public boundary."""
 
     class Evaluator:
         """Reject any evaluation caused by invalid scoring configuration."""

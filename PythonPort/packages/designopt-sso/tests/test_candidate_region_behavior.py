@@ -158,7 +158,7 @@ class CandidateRegionGeometryBehaviorTests(unittest.TestCase):
                         self.assertGreater(classification.score[1], 0.0)
 
     def test_planar_generation_growth_update_measure_and_shape(self) -> None:
-        """Verify the one-dimensional planar lifecycle and dependent state."""
+        """Check planar construction, update, and growth, with their dependent state."""
 
         samples = np.array([[-2.0], [-0.8], [0.0], [0.9], [2.0]])
         bounds = Box(np.array([-2.0]), np.array([2.0]))
@@ -341,7 +341,7 @@ class CandidateRegionGeometryBehaviorTests(unittest.TestCase):
         self.assertEqual(state_before[2:], state_after[2:])
 
     def test_analytical_region_supports_queries_but_rejects_mutation(self) -> None:
-        """Expose the minimal protocol while keeping test-only limits explicit."""
+        """Expose the minimal required interface while keeping test-only limits explicit."""
 
         definition = RegionDefinition(
             np.array([[0.25], [0.75]]),
@@ -379,10 +379,10 @@ class CandidateRegionGeometryBehaviorTests(unittest.TestCase):
 
 
 class CandidateSamplingBehaviorTests(unittest.TestCase):
-    """Check candidate sampling contracts, including scoped method options."""
+    """Check candidate sampling input and result rules, including scoped method options."""
 
     def test_all_and_individual_sampler_options_are_forwarded(self) -> None:
-        """Forward one immutable-style option mapping at every sampling call."""
+        """Forward one read-only-style option mapping at every sampling call."""
 
         calls: list[tuple[int, int, float]] = []
 

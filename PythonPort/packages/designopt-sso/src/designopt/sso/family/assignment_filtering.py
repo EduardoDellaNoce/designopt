@@ -161,7 +161,7 @@ def assignment_schemes_from_commonality(
     component variant.  Patterns marked invalid therefore reject an assignment.
     When ``unspecified_are_invalid`` is true, every non-singleton sharing pattern
     not listed in *patterns* is also rejected.  ``cadence_removal`` has no effect:
-    eager filtering has the same output regardless of cadence.
+    filtering that builds the complete result has the same output regardless of cadence.
 
     Parameters
     ----------

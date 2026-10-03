@@ -1,4 +1,5 @@
-"""Test Box X-Ray domain configuration and atomic updates.
+"""Test Box X-Ray domain configuration and updates that validate all inputs before changing the
+domain.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -266,7 +267,7 @@ def test_invalid_configuration_is_atomic(
 
 
 def test_configuration_normalizes_legacy_options_and_keyword_overrides() -> None:
-    """Name/value payloads normalize to backend keywords and explicit overrides win."""
+    """Name/value options normalize to Python option keywords and explicit overrides win."""
     domain = _domain()
     domain.configure(
         {

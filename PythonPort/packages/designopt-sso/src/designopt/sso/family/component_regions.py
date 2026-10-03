@@ -1,7 +1,7 @@
 """Validate region capabilities and normalize component-family inputs.
 
 Family algorithms require bounded membership queries from each region.
-Built-in candidate regions and family-only adapters provide this contract.
+Built-in candidate regions and family-only adapters provide these input and result rules.
 Numeric validation checks samples, bounds, labels, and constraint residuals before search work.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
@@ -22,12 +22,12 @@ from designopt.sso.regions.base import RegionClassification, RegionQuery, _binar
 
 @runtime_checkable
 class FamilyRegionQuery(Protocol):
-    """Alternative family-only bounds/contains membership query contract.
+    """Alternative family-only bounds/contains membership query input and result rules.
 
     Expose finite lower and upper bounds plus row-aligned membership through contains. These
     capabilities support bounded intersection search without requiring region sampling or trimming.
 
-    Native box, hull, planar, corner and analytical regions implement RegionQuery
+    Built-in Python box, hull, planar, corner and analytical regions implement RegionQuery
     directly. User adapters may instead provide these lower/upper and contains
     queries. This capability requires no sampling or trimming operations.
     """
@@ -74,7 +74,8 @@ class FamilyRegionQuery(Protocol):
 class ScoredFamilyRegionQuery(FamilyRegionQuery, Protocol):
     """Family adapter that additionally supplies its own geometric ranking score.
 
-    Add classify to the family membership contract. Its returned score preserves the adapter's own
+    Add classify to the family membership input and result rules. Its returned score preserves the
+    adapter's own
     geometric ranking instead of the fallback bounding-box score.
     """
 
@@ -179,7 +180,7 @@ def _candidate_matrix(value: object, dimension: int, name: str) -> FloatArray:
     """Return finite candidate designs with one design per row.
 
     Convert a one-dimensional design to one row and preserve an empty matrix with the required
-    width. Reject mismatched widths or nonfinite values so region operations use consistent
+    width. Reject mismatched widths or NaN or infinite values so region operations use consistent
     coordinates.
     """
     candidates = as_float_array(value, name=name)
@@ -243,7 +244,7 @@ def _constraint_values(value: object) -> FloatArray:
     Returns
     -------
     FloatArray
-        Flattened inequality channels followed by tolerance-adjusted absolute
+        Flattened inequality residuals followed by tolerance-adjusted absolute
         equality residuals, when supplied.
     """
     if isinstance(value, tuple):
@@ -262,7 +263,8 @@ def _constraint_values(value: object) -> FloatArray:
 def _region_bounds(region: CandidateRegion) -> tuple[FloatArray, FloatArray]:
     """Return finite ordered lower and upper region bounds.
 
-    Read lower_bounds and upper_bounds from family adapters, or bounds from native region-query
+    Read lower_bounds and upper_bounds from family adapters, or bounds from built-in Python
+    region-query
     objects. Require equal vector shapes so every coordinate has one valid interval.
     """
     candidate = region

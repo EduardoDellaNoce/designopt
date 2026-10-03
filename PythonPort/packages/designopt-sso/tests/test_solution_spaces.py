@@ -331,7 +331,8 @@ class WorkflowTests(unittest.TestCase):
             )
             assert record.evaluation is not None and record.labels is not None
             assert record.box_after_trim is not None
-            # This circle relation is the injected evaluator's analytic contract,
+            # This circle relation is the caller-supplied evaluator's analytic input and result
+            # rules,
             # independent of the optimizer's geometry and evidence bookkeeping.
             expected_deficit = np.sum(record.evaluated_samples**2, axis=1) - 0.5
             np.testing.assert_allclose(
@@ -426,10 +427,10 @@ class WorkflowTests(unittest.TestCase):
         np.testing.assert_allclose(output.performance_deficit[:, 0], [-0.5, -2.0])
 
     def test_multifidelity_decision_receives_design_sample(self) -> None:
-        """The decision callable sees the design sample.
+        """The decision function or object that can be called receives the design sample.
 
         The second row is selected from the design coordinate alone, which the
-        single-argument contract cannot express.
+        single-argument input and result rules cannot express.
         """
 
         class Fixed:
@@ -898,7 +899,7 @@ class UtilityTests(unittest.TestCase):
         """Oversized plans fail before submitting any rows to the evaluator."""
 
         def reject_submission(samples: np.ndarray) -> DesignEvaluation:
-            """Fail loudly if rejected projection work reaches the collaborator."""
+            """Fail loudly if rejected projection work reaches the supplied function or object."""
             self.fail("preflight submitted evaluator rows")
 
         limits = XRayResourceLimits(

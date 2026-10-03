@@ -25,7 +25,7 @@ class PlottingTests(unittest.TestCase):
     """Check the public behavior provided by this package."""
 
     def setUp(self) -> None:
-        """Retain figures owned by the caller or another fixture."""
+        """Retain figures owned by the caller or another controlled test example."""
         self.original_figures = set(plt.get_fignums())
 
     def tearDown(self) -> None:

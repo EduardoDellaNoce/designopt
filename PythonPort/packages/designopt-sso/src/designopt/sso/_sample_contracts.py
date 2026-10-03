@@ -35,7 +35,7 @@ def _points(value: object, dimension: int, name: str = "samples") -> FloatArray:
     Raises
     ------
     ValueError
-        If points are nonfinite, nonreal, or have incompatible axes.
+        If points are NaN or infinite, nonreal, or have incompatible axes.
     """
     points = as_samples(value, name=name)
     if points.ndim != 2 or points.shape[1] != dimension or np.any(~np.isfinite(points)):
@@ -75,7 +75,7 @@ def _binary_labels(value: object, count: int, name: str = "is_inside") -> BoolAr
 def _trim_inputs(
     samples: object, mask: object, order: object, dimension: int | None, mask_name: str
 ) -> tuple[FloatArray, BoolArray, np.ndarray]:
-    """Validate sample, binary-label, and zero-based trimming-index contracts.
+    """Validate sample, binary-label, and zero-based trimming-index input and result rules.
 
     Parameters
     ----------

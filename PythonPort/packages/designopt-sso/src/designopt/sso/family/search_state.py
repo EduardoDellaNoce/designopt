@@ -30,8 +30,8 @@ def _configuration_key(value: object) -> object:
     Encode complete array values, data types, and shapes rather than shortened display text. Cache
     problem keys can therefore detect changes in represented numerical configuration.
 
-    Callback identity is retained by the cache owner; callback-internal state
-    requires an explicit cache reset after mutation.
+    Configured function identity is retained by the cache owner; configured function-internal state
+    requires an explicit cache reset after changes.
     """
     if isinstance(value, np.ndarray):
         return value.dtype.str, value.shape, value.tobytes()
@@ -109,7 +109,7 @@ class CommonDesignResult(ImmutableArrayRecord):
         """Validate outcome consistency and normalize the returned design and bounds.
 
         Require a design for a feasible outcome and require both bound vectors together. Copy array
-        fields through the immutable record base so caller mutations cannot change stored evidence.
+        fields through the read-only record base so caller changes cannot change stored evidence.
         """
         if self.evaluations < 0:
             raise ValueError("evaluations must be nonnegative")
@@ -178,7 +178,7 @@ class OptimizationResult(ImmutableArrayRecord):
     """One continuous bounded-optimization result.
 
     An unavailable design carries infinite cost so it cannot outrank a finite feasible candidate.
-    Backend output remains opaque diagnostic data.
+    Solver output remains implementation-specific diagnostic data.
 
     Attributes
     ----------
@@ -200,7 +200,7 @@ class OptimizationResult(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Normalize the design and reject a cost containing NaN.
 
-        If the design is unavailable, set cost to infinity. Immutable array storage keeps retained
+        If the design is unavailable, set cost to infinity. Read-only array storage keeps retained
         results independent of caller-owned design arrays.
         """
         design = None if self.design is None else as_vector(self.design, name="design")
@@ -283,6 +283,10 @@ class SearchCache:
     Certified-infeasible pattern keys are retained in minimal form, allowing
     any later superset to be rejected without another geometric search.
     Bounded search misses are not reusable proof and are never cached here.
+    A cache stores verified answers for later reuse. Keys identify variant groups or assignment
+    subproblems.
+    Changing the problem requires discarding old answers because their feasibility and cost may no
+    longer apply.
 
     Attributes
     ----------
@@ -309,8 +313,8 @@ class SearchCache:
         """Invalidate retained answers when the solver problem or policy changes.
 
         Successful answers are final only for the same problem and solver
-        budget. Call ``reset`` after changing state captured by a callback.
-        Callback objects themselves remain caller-owned.
+        budget. Call ``reset`` after changing state captured by a configured function.
+        Configured function objects themselves remain caller-owned.
         """
         if self._problem is not None and self._problem != problem:
             self.reset()
@@ -458,7 +462,7 @@ class SearchCache:
         assignment : AssignmentScheme
             Canonical scheme used as the cache key.
         result : OptimizationResult
-            Optimized continuous design, objective cost, and optional backend
+            Optimized continuous design, objective cost, and optional solver
             output to cache for the canonical assignment.
         """
 
@@ -603,7 +607,7 @@ class MetaheuristicFamilyResult:
         Returns
         -------
         MutableMapping[PatternKey, OptimizationResult]
-            Mutable continuous-result cache keyed by canonical assignment labels.
+            Changeable continuous-result cache keyed by canonical assignment labels.
         """
 
         return self.cache.subproblem_optimizations
@@ -617,7 +621,7 @@ class MetaheuristicFamilyResult:
         Returns
         -------
         MutableMapping[PatternKey, CommonDesignResult]
-            Mutable common-design cache keyed by sorted region-index tuples.
+            Changeable common-design cache keyed by sorted region-index tuples.
         """
 
         return self.cache.common_designs

@@ -73,7 +73,7 @@ def growth_rate_adaptation_volume(
     Returns
     -------
     float
-        Multiplicative growth-rate adjustment.  A nonfinite added-volume
+        Multiplicative growth-rate adjustment.  A NaN or infinite added-volume
         fraction selects the dimension-independent fallback.
     """
 
@@ -113,7 +113,7 @@ def growth_rate_adaptation_volume_conservative(
     Returns
     -------
     float
-        Multiplicative growth-rate adjustment.  A nonfinite added-volume
+        Multiplicative growth-rate adjustment.  A NaN or infinite added-volume
         fraction selects the dimension-independent fallback.
     """
 
@@ -157,10 +157,10 @@ def _adapt_growth(
 
 
 def _require_trimmer_budget(trimmer: Callable[..., object], maximum_passes: int | None) -> None:
-    """Reject a capped collaborator without an explicit pass-budget parameter.
+    """Reject a capped supplied function or object without an explicit pass-budget parameter.
 
     A custom strategy must declare ``maximum_passes`` and return completed-pass
-    and completion evidence. Signature failure is an owned configuration error;
+    and completion evidence. A missing parameter is a configuration error;
     Run this validation before generating or evaluating samples.
     """
     if maximum_passes is None:
@@ -177,7 +177,7 @@ def _require_trimmer_budget(trimmer: Callable[..., object], maximum_passes: int 
 
 
 def _trimming_pass_limit(trimmer: Callable[..., object], maximum_passes: int | None) -> int | None:
-    """Combine bound native pass settings with the outer hard cap by minimum."""
+    """Combine configured built-in pass settings with the outer hard cap by minimum."""
     if maximum_passes is None:
         return None
     current = trimmer

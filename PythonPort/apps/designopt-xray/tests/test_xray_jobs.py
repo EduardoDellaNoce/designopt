@@ -1,6 +1,6 @@
 """Check background X-Ray jobs and controller result commitment.
 
-Control callback completion and deadline events with synchronization signals.
+Control configured function completion and deadline events with synchronization signals.
 Verify that isolated work leaves the live session unchanged until its controller commits the result.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
@@ -40,7 +40,7 @@ from designopt.xray._jobs import (
 
 
 class _DeficitEvaluator:
-    """Return a deterministic radial performance deficit."""
+    """Return a repeatable radial performance deficit."""
 
     def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
         """Evaluate one design batch with one sample per row."""
@@ -73,7 +73,7 @@ class _BlockingEvaluator(_DeficitEvaluator):
 
 
 class _FailingEvaluator:
-    """Raise a deterministic worker exception."""
+    """Raise a repeatable worker exception."""
 
     def evaluate(self, _samples: np.ndarray) -> DesignEvaluation:
         """Raise the configured model failure."""
@@ -81,7 +81,7 @@ class _FailingEvaluator:
 
 
 class _ControlledTimer:
-    """Deadline scheduler whose callback runs only when the test requests it."""
+    """Timer whose scheduled function runs only when the test requests it."""
 
     def __init__(
         self,
@@ -89,7 +89,9 @@ class _ControlledTimer:
         callback: Callable[..., None],
         args: tuple[object, ...],
     ) -> None:
-        """Store one callback while retaining the Timer interface used by the service."""
+        """Store one scheduled function and provide the start and cancel methods required by the
+        service.
+        """
         self.interval = interval
         self.callback = callback
         self.args = args
@@ -106,7 +108,7 @@ class _ControlledTimer:
         self.cancelled = True
 
     def fire(self) -> None:
-        """Run the scheduled callback synchronously."""
+        """Run the scheduled function synchronously."""
         assert self.started
         self.callback(*self.args)
 
@@ -206,7 +208,7 @@ def test_projection_job_delivers_progress_without_exposing_partial_results() -> 
 
 
 def test_projection_job_cancellation_is_terminal_and_transactional() -> None:
-    """Cancellation discards snapshot results and emits no success message."""
+    """Cancellation discards copied-session results and emits no success message."""
     evaluator = _BlockingEvaluator()
     session = _session(evaluator)
     service = XRayJobService()
@@ -253,7 +255,7 @@ def test_optimization_cancellation_discards_the_isolated_proposal() -> None:
 
 
 def test_job_failure_and_optimization_results_are_handed_off_as_data() -> None:
-    """Worker failures and optimization proposals never mutate live state."""
+    """Worker failures and optimization proposals never change live state."""
     failed_session = _session(_FailingEvaluator(), dimensions=2)
     service = XRayJobService()
     try:
@@ -352,7 +354,9 @@ def test_controller_commits_worker_result_only_during_owner_thread_poll() -> Non
         errors: list[Exception] = []
 
         def _wrong_thread_poll() -> None:
-            """Capture controller ownership enforcement from another thread."""
+            """Capture rejection when a thread other than the controller thread tries to apply a
+            result.
+            """
             try:
                 controller.poll_jobs()
             except Exception as error:
@@ -397,7 +401,7 @@ def test_controller_optimization_handoff_chains_a_projection_job() -> None:
 
 
 def test_controller_close_cancels_and_joins_its_active_worker() -> None:
-    """Controller close performs deterministic service shutdown before returning."""
+    """Controller close performs repeatable service shutdown before returning."""
     evaluator = _BlockingEvaluator(block_after=1)
     session = _session(evaluator, dimensions=2)
     controller = create_xray_gui(session.domain, session, show=False)

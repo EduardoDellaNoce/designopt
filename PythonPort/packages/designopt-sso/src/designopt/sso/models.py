@@ -1,12 +1,17 @@
-"""Define options, callback contracts, and records for solution-space optimization (SSO).
+"""Define options, configured function input and result rules, and records for solution-space
+optimization (SSO).
 
 Box and component workflows exchange these option objects, iteration records, and processed metric
 series.
 Unless stated otherwise, design arrays have shape ``(n_samples, n_variables)``, with one sample per
 row.
 Per-sample arrays have shape ``(n_samples,)``.
-Frozen records copy NumPy arrays and make them read-only. This prevents later array edits from
+Read-only records copy NumPy arrays and make them read-only. This prevents later array edits from
 changing saved traces.
+A required interface specifies required methods and properties without requiring a particular base
+class.
+An enum defines a fixed set of named choices. A mask contains true or false for each sample.
+A seed initializes a random generator; its state identifies the current point in its draw sequence.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -59,7 +64,9 @@ def _coerce_enum[EnumT: StrEnum](
     *,
     aliases: Mapping[str, EnumT] | None = None,
 ) -> EnumT:
-    """Coerce enum instances and case-insensitive string spellings.
+    """Convert a named option choice or its case-insensitive string spelling.
+
+    An enum is a fixed set of named choices.
 
     Hyphens and underscores are treated equivalently.  ``aliases`` supports
     legacy names whose semantics are verified by their caller.
@@ -80,7 +87,7 @@ def _coerce_enum[EnumT: StrEnum](
 
 
 class GrowthAdaptationStrategy(Protocol):
-    """Protocol for computing a multiplicative exploration-growth factor."""
+    """Required interface for computing a multiplicative exploration-growth factor."""
 
     def __call__(
         self,
@@ -216,7 +223,7 @@ def coerce_box(value: object) -> Box:
 class ProjectionEvaluation(ImmutableArrayRecord):
     """Evaluated samples, deficits, and labels for one two-variable projection.
 
-    ``samples`` is sample major; deficit matrices share its row count and label
+    ``samples`` is arranged with one sample per row; deficit matrices share its row count and label
     arrays have shape ``(n_samples,)``.
 
     Attributes
@@ -540,7 +547,7 @@ class ComponentIterationRecord(SsoIterationRecord):
     number_reused_samples : int
         Prior evaluated rows used again as evidence without new model work.
     trimming_candidates_proposed, trimming_candidates_completed : int
-        Proposed opaque cut payloads and completed candidate-cut work.
+        Proposed cut descriptions and completed candidate-cut work.
     trimming_diagnostics_generated : int
         Main trimming diagnostic count before optional history truncation.
     """
@@ -584,9 +591,9 @@ class SsoOptimizationResult(ImmutableArrayRecord):
     options : CommonSsoOptions
         Validated or pending scoped workflow options.
     initial_rng_state : Mapping[str, Any]
-        Random-state input used to make stochastic operations reproducible.
+        Random-state input used to make operations that draw random samples reproducible.
     iterations : tuple[SsoIterationRecord, ...]
-        Chronological immutable optimization iteration records.
+        Chronological read-only optimization iteration records.
     model_work : ModelWorkSummary
         Actual underlying-model row totals for the operation, separately from logical
         evaluated-design counts and optional retained evaluator output.
@@ -620,7 +627,7 @@ class BoxOptimizationResult(SsoOptimizationResult):
     candidate_box : Box
         Axis-aligned lower and upper limits in design-variable order.
     iterations : tuple[BoxIterationRecord, ...]
-        Chronological immutable optimization iteration records.
+        Chronological read-only optimization iteration records.
     termination_reason : SsoTerminationReason
         Observed stopping condition, separate from sampled feasibility.
     final_measure : float | None
@@ -646,7 +653,7 @@ class ComponentOptimizationResult(SsoOptimizationResult):
         Zero-based design-variable indices for each candidate region, in the
         same component order as ``candidate_regions``.
     iterations : tuple[ComponentIterationRecord, ...]
-        Chronological immutable optimization iteration records.
+        Chronological read-only optimization iteration records.
     termination_reason : SsoTerminationReason
         Observed stopping condition, separate from sampled feasibility.
     final_measure : float | None
@@ -666,6 +673,11 @@ class ComponentOptimizationResult(SsoOptimizationResult):
 @dataclass(frozen=True, kw_only=True, slots=True)
 class CommonSsoOptions:
     """Options common to box and component stochastic optimization.
+    Stochastic optimization draws random samples. Exploration grows regions; consolidation refines
+    them without growth.
+    Purity is the fraction of acceptable evaluated rows. A budget specifies the maximum evaluated
+    sample rows.
+    Leanness removes geometry unsupported by retained useful samples.
 
     Parameters
     ----------
@@ -700,11 +712,11 @@ class CommonSsoOptions:
     maximum_trimming_passes : int, optional
         Hard cap on completed order/anchor passes. Direct trimming results
         expose incomplete search independently of residual rejected samples.
-        Configured built-ins may tighten this cap. Custom callbacks must
+        Configured built-ins may tighten this cap. Custom configured functions must
         declare ``maximum_passes`` and return completed-work evidence.
     performance_scoring, physical_scoring : DeficitScoringPolicy
-        Immutable channel ranking policies. Satisfaction labels are derived
-        directly from deficits, independently of callback score signs.
+        Read-only performance and physical-deficit ranking policies. Satisfaction labels are derived
+        directly from deficits, independently of configured function score signs.
     model_work : ModelWorkPolicy
         Hard operation-total actual underlying-model row policy. Logical design
         budgets remain separate; the unrestricted default is preserved.
@@ -781,7 +793,7 @@ class CommonSsoOptions:
     logging_level: str | int = "info"
 
     def __post_init__(self) -> None:
-        """Validate constructor fields, normalize their values, and copy mutable data."""
+        """Validate constructor fields, normalize their values, and copy changeable data."""
         for name in ("performance_scoring", "physical_scoring"):
             if not isinstance(getattr(self, name), DeficitScoringPolicy):
                 raise TypeError(f"{name} must be DeficitScoringPolicy")
@@ -1097,7 +1109,7 @@ class BoxSsoOptions(CommonSsoOptions):
     save_candidate_box_after_trim: bool = False
 
     def __post_init__(self) -> None:
-        """Validate constructor fields, normalize their values, and copy mutable data."""
+        """Validate constructor fields, normalize their values, and copy changeable data."""
         super(BoxSsoOptions, self).__post_init__()
         object.__setattr__(
             self,
@@ -1124,6 +1136,10 @@ class ComponentSsoOptions(CommonSsoOptions):
     labelled useful independently in exploration and consolidation.  Region
     snapshots are ``None`` unless their retention flags (or ``save_spaces``)
     are enabled.
+    Padding rows supplement region construction without new model evaluations. Shape rows describe
+    component boundaries.
+    A factory is a function that creates a configured candidate-region object from its local design
+    bounds.
 
     Attributes
     ----------
@@ -1182,13 +1198,15 @@ class ComponentSsoOptions(CommonSsoOptions):
     optimal_choice : OptimalComponentChoiceStrategy | None
         Optional strategy for choosing among eligible trimming candidates.
     cut_cost : CutCostStrategy | None
-        Optional callable assigning a cost to each proposed component cut.
+        Optional function or object that can be called assigning a cost to each proposed component
+        cut.
     component_choice : ComponentChoiceStrategy | None
-        Optional callable that ranks the best cut proposed for each component;
+        Optional function or object that can be called that ranks the best cut proposed for each
+        component;
         ``None`` selects balanced component choice.
     geometry_work : GeometryWorkPolicy
         Scoped geometric comparison cell limit used for convergence,
-        deterministic trimming ties, and custom-result containment.
+        repeatable trimming ties, and custom-result containment.
     save_trimming_diagnostics : bool, default=False
         Retain cut history up to ``resources.maximum_diagnostics``. Small
         work/completion counters remain available when history is omitted.
@@ -1224,7 +1242,7 @@ class ComponentSsoOptions(CommonSsoOptions):
     save_trimming_diagnostics: bool = False
 
     def __post_init__(self) -> None:
-        """Validate constructor fields, normalize their values, and copy mutable data."""
+        """Validate constructor fields, normalize their values, and copy changeable data."""
         super(ComponentSsoOptions, self).__post_init__()
         if not isinstance(self.geometry_work, GeometryWorkPolicy):
             raise TypeError("geometry_work must be GeometryWorkPolicy")
@@ -1387,7 +1405,7 @@ class BoxRunMetrics(ImmutableArrayRecord):
     """Aligned one-dimensional time series derived from a box result.
 
     Every array has ``n_iterations`` rows.  Measures use the measure
-    callback's units, normalized measures and change ratios are
+    configured function's units, normalized measures and change ratios are
     dimensionless, and all time series are in seconds.  Per-design-variable
     series have shape ``(n_iterations, n_variables)``.
 
@@ -1411,7 +1429,7 @@ class BoxRunMetrics(ImmutableArrayRecord):
         Candidate-box measure after trimming at each recorded iteration.
     normalized_measure : FloatArray
         Post-trim candidate-box measure normalized by the design-space
-        measure, both evaluated with the configured measure callback.
+        measure, both evaluated with the configured measure function.
     growth_rate : FloatArray
         Growth rate applied at each recorded iteration.
     cumulative_time : FloatArray

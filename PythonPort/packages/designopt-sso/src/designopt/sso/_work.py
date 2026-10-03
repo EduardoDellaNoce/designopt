@@ -4,6 +4,8 @@ Each operation owns its counters. Nested evaluators share the same counter for u
 rows.
 Logical design-row budgets remain separate from actual model-row counts.
 Allocation checks estimate dense arrays before the operation creates them.
+A logical row is one design requested by the optimizer.
+One such row can cause several underlying model evaluations in a composite evaluator.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -47,15 +49,19 @@ class ModelWorkPolicy:
 
 @dataclass(frozen=True, slots=True)
 class ModelWorkSummary:
-    """Compact actual leaf-model row counts independent of retained metadata.
+    """Count actual rows evaluated by the underlying models independently of retained supporting
+    data.
+    Evaluation categories divide counts into low-fidelity, high-fidelity, and ordinary model
+    evaluations.
+    Low fidelity uses an approximate model; high fidelity uses the more detailed model.
 
     Attributes
     ----------
     total_rows : int
         All attempted rows evaluated by the underlying model. Rejected work never increments counts.
     low_rows, high_rows, base_rows : int
-        Rows assigned to multifidelity low/high or ordinary/base channels.
-        These disjoint channels sum to ``total_rows``.
+        Rows assigned to low-fidelity, high-fidelity, or ordinary model-evaluation categories.
+        These separate categories sum to ``total_rows``.
     """
 
     total_rows: int = 0
@@ -77,7 +83,7 @@ class ModelWorkLimitError(RuntimeError):
     """Signal a rejected model call with the actual completed-work summary."""
 
     def __init__(self, summary: ModelWorkSummary) -> None:
-        """Retain immutable completed-work evidence for the rejected call.
+        """Retain read-only completed-work evidence for the rejected call.
 
         Parameters
         ----------
@@ -90,13 +96,13 @@ class ModelWorkLimitError(RuntimeError):
 
 @dataclass(slots=True)
 class _ModelWorkBudget:
-    """Mutable counters owned by one operation; never shared globally."""
+    """Changeable counters owned by one operation; never shared globally."""
 
     policy: ModelWorkPolicy
     counts: dict[str, int] = field(default_factory=lambda: {"low": 0, "high": 0, "base": 0})
 
     def summary(self) -> ModelWorkSummary:
-        """Return an immutable snapshot of actual model row counts."""
+        """Return a read-only snapshot of actual model row counts."""
         return ModelWorkSummary(
             sum(self.counts.values()), self.counts["low"], self.counts["high"], self.counts["base"]
         )
@@ -150,7 +156,7 @@ class SsoResourcePolicy:
         omitted while small work counters remain available.
     maximum_memory_bytes : int
         Conservative dense sample/label allocation estimate enforced before
-        owned concatenation. Custom collaborators own their internal allocation.
+        owned concatenation. Custom supplied functions and objects own their internal allocation.
     """
 
     maximum_sample_rows: int = 2_000_000
@@ -223,6 +229,7 @@ class SsoResourcePolicy:
     def require_allocation(self, rows: int, dimension: int) -> None:
         """Check simultaneous sample and label allocations before work starts. Use Python integer
         arithmetic.
+        A label channel is a Boolean array containing one classification per sample.
 
         Parameters
         ----------

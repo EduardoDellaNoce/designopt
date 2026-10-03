@@ -130,7 +130,7 @@ class _Sheet:
 
 
 def _write_mock_reader_xlsx(path: Path) -> None:
-    """Write valid metadata/relationships for the injected styled-cell reader."""
+    """Write valid metadata/relationships for the caller-supplied styled-cell reader."""
     titles = (
         "Design Variables",
         "Constant Parameters",
@@ -174,7 +174,7 @@ class _Cell:
 
 
 def _mutable_domain() -> XRayDomain:
-    """Build independent variables, requirements and parameters for mutation tests."""
+    """Build independent variables, requirements and parameters for changes tests."""
     return XRayDomain(
         lambda samples, *parameters: np.zeros((len(samples), 2)),
         _variables(),

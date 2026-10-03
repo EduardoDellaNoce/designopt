@@ -49,7 +49,7 @@ from designopt.sso.family import (
 
 @dataclass(frozen=True)
 class BoxRegion:
-    """Small test region implementing the candidate-region protocol."""
+    """Small test region implementing the candidate-region required interface."""
 
     lower_bounds: NDArray[np.float64]
     upper_bounds: NDArray[np.float64]
@@ -100,7 +100,7 @@ def midpoint_optimizer(
     upper_bounds: NDArray[np.float64],
     constraint: Callable[[NDArray[np.float64]], NDArray[np.float64]] | None,
 ) -> OptimizationResult:
-    """Return the supplied midpoint while exercising the injected contracts."""
+    """Return the supplied midpoint while exercising the caller-supplied input and result rules."""
 
     del lower_bounds, upper_bounds
     if constraint is not None and np.any(constraint(initial_design) > 0.0):
@@ -117,7 +117,9 @@ class ProductFamilyTests(unittest.TestCase):
         self.assertEqual(len(all_assignment_schemes(4)), 15)
 
     def test_lazy_enumerators_match_eager_order_and_support_prefixes(self) -> None:
-        """Streaming APIs preserve exact order without precomputing total spaces."""
+        """Functions that produce results one at a time preserve exact order without precomputing
+        total spaces.
+        """
 
         for order in ("by_groups", "rgs"):
             self.assertEqual(
@@ -172,7 +174,9 @@ class ProductFamilyTests(unittest.TestCase):
             next(iter_commonality_patterns(8, maximum_elements=7))
 
     def test_lazy_prefixes_respect_restricted_singleton_groups(self) -> None:
-        """Lazy prefixes and restricted covers retain their requested membership."""
+        """Partially consumed result sequences and restricted covers retain their requested
+        membership.
+        """
 
         width = 8
         for order in ("rgs", "by_groups"):
@@ -213,7 +217,7 @@ class ProductFamilyTests(unittest.TestCase):
         self.assertEqual(wide_pattern.shape, (allocation_width,))
 
     def test_eager_enumeration_limits_reject_over_budget_requests(self) -> None:
-        """Public eager-enumeration budgets reject excessive result sets."""
+        """Public limits on complete enumeration reject excessive result sets."""
 
         with self.assertRaises(OverflowError):
             all_assignment_schemes(5, maximum_schemes=10)
@@ -230,7 +234,9 @@ class ProductFamilyTests(unittest.TestCase):
             restricted_assignment_schemes(complete, maximum_schemes=14)
 
     def test_public_family_workflows_preflight_automatic_enumeration(self) -> None:
-        """Box and component exhaustive APIs reject Bell growth before optimizers run."""
+        """Box and component exhaustive programming interfaces reject Bell growth before optimizers
+        run.
+        """
 
         optimizer_calls = 0
 
@@ -360,7 +366,7 @@ class ProductFamilyTests(unittest.TestCase):
         self.assertEqual(result.evaluations, 1)
 
     def test_common_design_binds_optimizer_score_and_constraint_options(self) -> None:
-        """Injected callbacks receive keyword options and the best sample start."""
+        """Supplied functions receive keyword options and start from the best sample."""
 
         regions = (
             analytical_interval_region(
@@ -417,7 +423,7 @@ class ProductFamilyTests(unittest.TestCase):
 
 
 class ProductFamilyOptimizationTests(unittest.TestCase):
-    """Verify exhaustive optimality, injection, pruning, reuse, and fallback."""
+    """Verify exhaustive optimality, caller-supplied functions, pruning, reuse, and fallback."""
 
     def test_box_exhaustive_selects_global_assignment_optimum(self) -> None:
         boxes = np.array([[[0.0, 0.0]], [[2.0, 2.0]]])
@@ -526,7 +532,7 @@ class ProductFamilyOptimizationTests(unittest.TestCase):
             allow_optimization = False
 
     def test_native_assignment_ga_is_default_and_returns_complete_trace(self) -> None:
-        """The public nested workflow works without an injected outer solver."""
+        """The public nested workflow works without a caller-supplied outer solver."""
 
         regions = tuple(BoxRegion(np.array([0.0]), np.array([2.0])) for _ in range(3))
 
@@ -585,7 +591,7 @@ class ProductFamilyOptimizationTests(unittest.TestCase):
         np.testing.assert_allclose(output.best_cost_history, [7.0], atol=1e-12)
 
     def test_native_assignment_ga_reports_observed_objective_work(self) -> None:
-        """The public evaluation count equals work performed by the injected objective."""
+        """The public evaluation count equals work performed by the caller-supplied objective."""
         observed = 0
 
         def objective(values: NDArray[np.int64]) -> float:
@@ -702,7 +708,7 @@ class ProductFamilyOptimizationTests(unittest.TestCase):
         self.assertAlmostEqual(subproblems[(0, 0, 1)].cost, 23.25)
 
     def test_box_optimizer_forwards_optimizer_and_constraint_options(self) -> None:
-        """Box exhaustive optimization expands both callback option mappings."""
+        """Box exhaustive optimization expands both configured function option mappings."""
 
         observed_tokens: set[int] = set()
 
@@ -737,7 +743,7 @@ class ProductFamilyOptimizationTests(unittest.TestCase):
         self.assertAlmostEqual(best.cost, 1.5)
 
     def test_box_exhaustive_accepts_precomputed_assignment_bounds(self) -> None:
-        """Precomputed assignment bounds reach the optimizer with the forwarded options."""
+        """Prepared box bounds keep the exhaustive solver input and result rules."""
 
         def optimizer(
             objective: Callable[[NDArray[np.float64]], float],

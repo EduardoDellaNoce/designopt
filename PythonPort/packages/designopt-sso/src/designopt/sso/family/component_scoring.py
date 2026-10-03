@@ -75,7 +75,7 @@ def score_compatible_groups(
     """Group compatible variants using a selected score-guided algorithm.
 
     Dispatch to the selected grouping algorithm. Each accepted group has a common-design witness;
-    the method controls subset selection rather than the feasibility contract.
+    the method controls subset selection rather than the feasibility input and result rules.
 
     The default checks subsets exhaustively. Select
     :attr:`ScoreGroupingMethod.WORST_INCOMPATIBLE_REMOVAL` for the heuristic that
@@ -91,7 +91,7 @@ def score_compatible_groups(
         Optional function that searches for a design inside every selected region and returns its
         feasibility status.
     common_design_options : CommonDesignOptions | None
-        Native common-design search configuration; mutually exclusive with
+        Built-in Python common-design search configuration; mutually exclusive with
         ``common_design_finder``.
     score_function_factory : Callable[[tuple[int, ...]], ScoreFunction] | None
         Optional function that receives group member indices and returns that group's design-scoring
@@ -161,7 +161,7 @@ def exhaustive_score_compatible_groups(
         Optional function that searches for a design inside every selected region and returns its
         feasibility status.
     common_design_options : CommonDesignOptions | None
-        Native common-design search configuration; mutually exclusive with
+        Built-in Python common-design search configuration; mutually exclusive with
         ``common_design_finder``.
     score_function_factory : Callable[[tuple[int, ...]], ScoreFunction] | None
         Optional function that receives group member indices and returns that group's design-scoring
@@ -254,7 +254,7 @@ def worst_incompatible_score_groups(
     cache: SearchCache | None = None,
     rng: np.random.Generator | None = None,
 ) -> CliqueGroupingResult:
-    """Run the worst-member score heuristic with explicit native options.
+    """Run the score heuristic with explicit built-in Python options.
 
     Attempt a common design for the remaining variants. If the attempt fails, remove the variant
     with the worst score at the returned design and retry. This heuristic can discard a useful
@@ -279,7 +279,7 @@ def worst_incompatible_score_groups(
         Optional function that searches for a design inside every selected region and returns its
         feasibility status.
     common_design_options : CommonDesignOptions | None
-        Native common-design search configuration; mutually exclusive with
+        Built-in Python common-design search configuration; mutually exclusive with
         ``common_design_finder``.
     score_function_factory : Callable[[tuple[int, ...]], ScoreFunction] | None
         Optional function that receives group member indices and returns that group's design-scoring
@@ -388,7 +388,7 @@ def validate_component_commonality(
         Optional function that searches for a design inside every selected region and returns its
         feasibility status.
     common_design_options : CommonDesignOptions | None
-        Native common-design search configuration; mutually exclusive with
+        Built-in Python common-design search configuration; mutually exclusive with
         ``common_design_finder``.
     score_function_factory : Callable[[tuple[int, ...]], ScoreFunction] | None
         Optional function that receives group member indices and returns that group's design-scoring

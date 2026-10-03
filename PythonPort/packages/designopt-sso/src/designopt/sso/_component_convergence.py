@@ -34,6 +34,8 @@ def _component_converged(
     and small normalized bounded-set change. Consolidation convergence uses
     its configured purity threshold. Fixed-iteration modes suppress both
     early-stop policies.
+    Purity is the fraction of evaluated designs labeled acceptable.
+    Exploration grows candidate regions; consolidation refines them without growth.
     """
     if phase is OptimizationPhase.EXPLORATION:
         return (

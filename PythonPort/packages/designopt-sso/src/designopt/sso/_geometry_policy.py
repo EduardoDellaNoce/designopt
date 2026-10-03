@@ -1,6 +1,6 @@
 """Limit the cells examined during geometric comparison.
 
-Immutable policies carry a positive integer limit for each comparison.
+Read-only policies carry a positive integer limit for each comparison.
 The comparison checks this limit before enumerating geometry cells.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
@@ -13,6 +13,8 @@ from dataclasses import dataclass
 @dataclass(frozen=True, slots=True)
 class GeometryWorkPolicy:
     """Bound cells examined when comparing candidate-region geometry.
+    Geometry cells are coordinate intervals and their multidimensional combinations used to compare
+    region membership.
 
     Parameters
     ----------

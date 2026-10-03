@@ -69,7 +69,7 @@ class CountingThresholdEvaluator:
 
 
 class FixedComponentSampler:
-    """Return deterministic evaluated and padding designs."""
+    """Return repeatable evaluated and padding designs."""
 
     def __init__(self, *, padding: np.ndarray | None = None) -> None:
         """Store an optional fixed padding array."""
@@ -228,14 +228,14 @@ class BoxBehaviorTests(unittest.TestCase):
         )
 
     def test_sampling_order_and_trimming_callbacks_are_used(self) -> None:
-        """Route the box iteration through each configured strategy callback."""
+        """Route the box iteration through each configured strategy function."""
 
         def sampler(
             box: Box,
             number_samples: int,
             rng: np.random.Generator,
         ) -> np.ndarray:
-            """Return a deterministic mixed-performance sample."""
+            """Return a repeatable mixed-performance sample."""
 
             del box, number_samples, rng
             return np.array([[0.2], [0.8]])
@@ -406,7 +406,7 @@ class ComponentBehaviorTests(unittest.TestCase):
         np.testing.assert_allclose(metrics.padding_ratio, [0.6])
 
     def test_component_adaptive_growth_and_early_convergence_are_active(self) -> None:
-        """Use the configured growth callback and exploration stop tolerance."""
+        """Use the configured growth function and exploration stop tolerance."""
 
         adaptation_calls: list[float] = []
 
@@ -416,7 +416,7 @@ class ComponentBehaviorTests(unittest.TestCase):
             dimension: int,
             acceptable_fraction: float,
         ) -> float:
-            """Return a deterministic growth factor and record the purity."""
+            """Return a repeatable growth factor and record the purity."""
 
             del target, dimension, acceptable_fraction
             adaptation_calls.append(purity)
@@ -499,7 +499,7 @@ class ComponentBehaviorTests(unittest.TestCase):
             shape_type: ShapeType,
             rng: np.random.Generator,
         ) -> np.ndarray:
-            """Return one deterministic shape-defining design."""
+            """Return one repeatable shape-defining design."""
 
             del regions, layout, sampling_box, shape_type, rng
             return np.array([[0.4, 0.4]])
@@ -715,7 +715,7 @@ class ComponentBehaviorTests(unittest.TestCase):
         """Discard low-purity growth and retain the factory's configured seed geometry."""
 
         class EnvelopeRegion(PlanarRegion):
-            """Initialize a seed with an explicit envelope for the rollback fixture."""
+            """Initialize a starting region with explicit bounds for the rollback test."""
 
             def initialize_from_box(self, initial_box: Box) -> PlanarRegion:
                 """Use a fixed feasible seed envelope around the input point."""
@@ -827,7 +827,7 @@ class LowLevelTrimmingOptionTests(unittest.TestCase):
     """Verify the standalone trimming methods and selection-criteria surfaces."""
 
     def test_planar_and_corner_methods_consume_every_strategy_option(self) -> None:
-        """Reference, normalization, slack, corner, tolerance, and backend flags work."""
+        """Reference, normalization, slack, corner, tolerance, and calculation-method flags work."""
 
         points = np.array([[0.0, 0.0], [0.5, 0.5], [1.0, 1.0], [0.0, 1.0], [1.0, 0.0]])
         keep = np.array([False, False, True, True, True])

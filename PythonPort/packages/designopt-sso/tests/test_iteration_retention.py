@@ -90,7 +90,7 @@ def test_retention_flags_select_only_requested_observations(
 
 
 def test_record_constructor_snapshots_selected_observations() -> None:
-    """One constructor snapshot protects retained samples against caller mutation."""
+    """One constructor snapshot protects retained samples against caller changes."""
     samples = np.array([[0.2], [0.8]])
     evaluation = DesignEvaluation(np.array([[-0.1], [0.3]]), np.empty((2, 0)))
     labels = DesignLabels(

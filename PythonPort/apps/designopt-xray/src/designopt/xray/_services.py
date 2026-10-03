@@ -18,7 +18,9 @@ _INVALID_FILENAME_CHARACTERS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
 
 def _filename_component(name: str) -> str:
-    """Return one portable filename component from a variable name.
+    """Return one portable filename part from a variable name.
+
+    A filename part cannot contain a directory separator.
 
     Replace invalid path characters with underscores. Remove surrounding spaces and periods, then
     limit the name to 80 characters.
@@ -31,7 +33,8 @@ def _filename_component(name: str) -> str:
 def _import_evaluator(reference: str) -> Callable[..., Any]:
     """Import the evaluator identified by ``module:attribute``.
 
-    Require a callable or an object with evaluate or response. Importing the module executes its
+    Require a function, an object with a __call__ method, or an object with evaluate or response.
+    These methods provide the accepted evaluator interface. Importing the module executes its
     Python code.
     Invalid references and missing attributes raise ValueError.
     """

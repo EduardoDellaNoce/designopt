@@ -97,6 +97,10 @@ def evaluate_projection_batches(
     cancellation before each batch.
     Call admit_channels with each validated numeric schema before retaining its arrays.
     Return one aligned DesignEvaluation.
+    A channel is a named output array, such as raw performance, physical measures, or normalization
+    factors.
+    Its schema specifies column count and element data type. Every channel must align with sample
+    rows.
 
     Notes
     -----
@@ -105,7 +109,7 @@ def evaluate_projection_batches(
     Concatenate numeric channels in sample order. Preserve arbitrary mapping outputs as a
     tuple associated with chunk lengths.
     If only one batch is evaluated, retain its metadata representation. Batch-dependent
-    evaluator arithmetic is outside the row-wise contract.
+    evaluator arithmetic is outside the input and result rules for one design per row.
     """
     pieces: list[DesignEvaluation] = []
     raw: dict[str, list[np.ndarray | None]] = {name: [] for name in KNOWN_NUMERIC_CHANNELS}

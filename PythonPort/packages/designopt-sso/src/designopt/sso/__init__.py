@@ -2,6 +2,8 @@
 
 The package provides box and component searches, evaluation adapters, and plotting functions.
 Solution-space searches use sampled requirement deficits to grow and trim acceptable design regions.
+Solution Space Optimization (SSO) searches for sets of acceptable designs, rather than one optimum.
+A deficit at or below zero satisfies a requirement; a positive deficit violates it.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

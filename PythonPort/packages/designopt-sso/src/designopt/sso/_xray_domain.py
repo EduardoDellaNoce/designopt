@@ -1,6 +1,6 @@
 """Validate Box X-Ray configuration and estimate projection work.
 
-Define mutable domain configuration, validated records, option conversion, and
+Define changeable domain configuration, validated records, option conversion, and
 workload checks.
 
 Notes
@@ -95,11 +95,14 @@ class XRayDomain:
 
     Update configuration through methods that validate proposed records before storing
     them. Keep record order aligned with design and evaluator columns.
+    Mapping[str, object] means options stored by string key, as in a dictionary.
+    Zero-based indices start at 0; the workbook's monitor number starts at 1.
 
     Attributes
     ----------
     evaluator : Evaluator | None
-        Evaluator or callable that maps one design per row to deficits or measures.
+        Evaluator or function or object that can be called that maps one design per row to deficits
+        or measures.
     variables : tuple[DesignVariable, ...]
         Design variables in their configured model column order.
     quantities_of_interest : tuple[QuantityOfInterest, ...]
@@ -158,15 +161,16 @@ class XRayDomain:
         domain raw-measure controls.
     physical_lower, physical_upper : scalar or vector
         Inclusive physical measure limits for raw mappings; defaults are
-        ``(-inf, 0]``. Configure both limits together for atomic interval edits.
+        ``(-inf, 0]``. Configure both limits together so both endpoints validate before the interval
+        changes.
         Quantity of interest limits remain editable requirements owned by the domain.
 
     Notes
     -----
     A domain identity distinguishes separate model configurations. A revision counter
     tracks changes to computation inputs.
-    Together, they link retained results to the inputs that produced them. Callback
-    objects can contain mutable state outside this tracking.
+    Together, they link retained results to the inputs that produced them. Configured function
+    objects can contain changeable state outside this tracking.
     """
 
     evaluator: Evaluator | None = None
@@ -222,12 +226,12 @@ class XRayDomain:
         """Copy the configuration and preserve its result identity.
 
         Return a validated copy with the same identity and revision. Keep evaluator and
-        sampler callbacks shared with the caller.
+        sampler configured functions shared with the caller.
 
         Notes
         -----
-        Value records and option payloads are copied through construction. Hidden callback
-        state cannot be certified immutable; session records state this limitation.
+        Value records and option values are copied through construction. Hidden configured function
+        state cannot be certified read-only; session records state this limitation.
         """
         snapshot = replace(self)
         object.__setattr__(snapshot, "_identity", self.identity)
@@ -244,20 +248,20 @@ class XRayDomain:
         Notes
         -----
         Retained results compare this counter and the domain identity to detect later input
-        changes. Hidden callback mutations remain outside that comparison.
+        changes. Hidden configured function changes remain outside that comparison.
         """
         return self._revision
 
     def __setattr__(self, name: str, value: object) -> None:
         """Store a field replacement and track relevant input changes.
 
-        Normalize selected option payloads before storing them. Increment the revision for
+        Normalize selected option values before storing them. Increment the revision for
         assignments that affect computation inputs.
 
         Notes
         -----
         Quantity replacements compare names, limits, and active flags. Display metadata does
-        not change their input revision. Callback objects remain shared.
+        not change their input revision. Configured function objects remain shared.
         """
         semantic_change = True
         if name == "quantities_of_interest" and hasattr(self, name):
@@ -311,7 +315,7 @@ class XRayDomain:
 
         Notes
         -----
-        Record conversion fixes order and types. Copied option payloads prevent later caller
+        Record conversion fixes order and types. Copied option values prevent later caller
         edits from changing accepted numeric configuration.
         """
         if not isinstance(self.resource_limits, XRayResourceLimits):
@@ -373,18 +377,21 @@ class XRayDomain:
     def system_evaluation(self, value: Evaluator | None) -> None:
         """Validate and store the evaluator for this domain.
 
-        Accept a callable or an object with ``evaluate`` or ``response``. ``None`` removes the
+        Accept a function or object that can be called or an object with
+        ``evaluate`` or ``response``. ``None`` removes the
         configured evaluator.
 
         Parameters
         ----------
         value : Evaluator | None
-            Callable evaluator or object providing ``evaluate`` or ``response``;
-            ``None`` leaves the domain without an evaluation backend.
+            Function or object that can be called evaluator or object providing
+            ``evaluate`` or ``response``;
+            ``None`` leaves the domain without an evaluation function or model.
 
         Notes
         -----
-        Protocol validation checks the available interface. Assigning the evaluator also
+        Interface validation checks for a function, __call__, evaluate, or response method.
+        Assigning the evaluator also
         updates the tracked input revision.
         """
         self.evaluator = _validated_evaluator(value)
@@ -475,7 +482,7 @@ class XRayDomain:
         ----------
         options : Mapping[str, object] | None
             Base property values keyed by Python field names or public CamelCase
-            names. Every value is validated before the domain is mutated.
+            names. Every value is validated before the domain is changed.
         **kwargs : object
             Call-site property overrides. Names are canonicalized after
             ``options``, so duplicate properties take these values.
@@ -519,7 +526,7 @@ class XRayDomain:
 
         Notes
         -----
-        Normalize immutable variable records first. Validate the replacement work plan before
+        Normalize read-only variable records first. Validate the replacement work plan before
         storing either variables or pairs.
         """
 
@@ -572,7 +579,7 @@ class XRayDomain:
 
         Notes
         -----
-        Normalization creates immutable parameter records and rejects duplicate names before
+        Normalization creates read-only parameter records and rejects duplicate names before
         the replacement becomes visible.
         """
 
@@ -631,7 +638,7 @@ class XRayDomain:
         Returns
         -------
         tuple of DesignVariable
-            Validated variable records ready for an atomic domain update.
+            Validated variable records ready for a domain update after all records validate.
 
         Notes
         -----
@@ -921,7 +928,7 @@ class XRayDomain:
 
         Notes
         -----
-        Normalize the flags to the selection length and require Boolean dtype. Replacing
+        Normalize the flags to the selection length and require Boolean element data type. Replacing
         complete records preserves alignment with evaluator columns.
         """
 
@@ -1419,6 +1426,8 @@ class XRayDomain:
 
         Reject an unavailable evaluator. Adapt raw-measure mappings and functions; wrap
         normalized-deficit evaluators with the active quantity mask.
+        A raw measure is an original model quantity. A deficit expresses its violation relative to
+        configured limits.
 
         Returns
         -------
@@ -1497,8 +1506,8 @@ class XRayDomain:
 
         Notes
         -----
-        Normalize aliases, mapping keys, and plotting names where needed. Copy mutable option
-        payloads before they become accepted configuration.
+        Normalize aliases, mapping keys, and plotting names where needed. Copy changeable option
+        values before they become accepted configuration.
         """
         if name == "evaluator":
             return _validated_evaluator(value)
@@ -1780,7 +1789,7 @@ def _normalize_variables(
 
     Notes
     -----
-    Keep existing immutable records and construct records from mappings. Check name
+    Keep existing read-only records and construct records from mappings. Check name
     uniqueness before returning the tuple.
     """
     result = tuple(
@@ -1801,7 +1810,7 @@ def _normalize_quantities(
 
     Notes
     -----
-    Keep existing immutable records and construct records from mappings. Check name
+    Keep existing read-only records and construct records from mappings. Check name
     uniqueness before returning the tuple.
     """
     result = tuple(
@@ -1822,7 +1831,7 @@ def _normalize_parameters(
 
     Notes
     -----
-    Keep existing immutable records and construct records from mappings. Check name
+    Keep existing read-only records and construct records from mappings. Check name
     uniqueness before returning the tuple.
     """
     result = tuple(
@@ -1991,7 +2000,7 @@ def _parameter_from_mapping(value: Mapping[str, object]) -> DesignParameter:
     Notes
     -----
     Normalized field lookup accepts Python and workbook names. The record validates the
-    required parameter contract.
+    required parameter input and result rules.
     """
     return DesignParameter(
         _text(_mapping_value(value, "name", "VariableName")),
@@ -2024,7 +2033,7 @@ def _indices_or_none(indices: object | None, size: int, kind: str) -> tuple[int,
 
     Notes
     -----
-    Flatten the selector and require integer dtype. Reject indices outside the available
+    Flatten the selector and require integer element data type. Reject indices outside the available
     size rather than applying Python negative indexing.
     """
     if indices is None:
@@ -2136,7 +2145,7 @@ def _finite_float(value: object, name: str) -> float:
 
     Notes
     -----
-    Check the real-number protocol and finiteness before conversion.
+    Check the accepted real-number types and finiteness before conversion.
     """
     if isinstance(value, bool) or not isinstance(value, Real) or not np.isfinite(float(value)):
         raise ValueError(f"{name} must be a finite real scalar")
@@ -2187,14 +2196,14 @@ def _optional_text(value: object) -> str | None:
 
 
 def _name_value_mapping(value: object, name: str) -> Mapping[str, object]:
-    """Return a copied mapping from an option payload.
+    """Return copied options as a dictionary-like collection indexed by name.
 
     Accept a mapping, two-element name-value rows, or an alternating name-value sequence.
     Reject other layouts.
 
     Notes
     -----
-    Convert keys to strings and snapshot the payload. Later duplicate names replace
+    Convert keys to strings and copy the option values. Later duplicate names replace
     earlier values, as in a Python dictionary.
     """
     if isinstance(value, Mapping):

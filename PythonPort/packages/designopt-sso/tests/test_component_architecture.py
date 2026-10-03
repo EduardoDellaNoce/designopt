@@ -17,7 +17,7 @@ from designopt.sso.models import Box, ComponentSsoOptions, OptimizationPhase
 
 
 def test_component_facade_preserves_public_symbols_and_pickle_references() -> None:
-    """The package and interface expose unchanged callable and record objects."""
+    """The package and interface expose the same function and record objects."""
     region = BoundingBoxRegion(Box([0], [1]), Box([0.2], [0.8]))
     result = facade.ComponentTrimResult(
         (region,),

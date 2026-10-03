@@ -1,4 +1,4 @@
-"""Define immutable Box X-Ray records and resource limits.
+"""Define read-only Box X-Ray records and resource limits.
 
 Store design data, projection and optimization work estimates, and workbook and output
 limits.
@@ -37,7 +37,7 @@ _SPREADSHEET_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r", "\n")
 class XRayEvaluationCancelledError(RuntimeError):
     """Report a requested cancellation observed during projection evaluation.
 
-    Raise this RuntimeError subtype when a cancellation callback returns True.
+    Raise this RuntimeError subtype when a cancellation configured function returns True.
 
     Notes
     -----
@@ -48,10 +48,12 @@ class XRayEvaluationCancelledError(RuntimeError):
 
 @dataclass(frozen=True, slots=True)
 class XRayWorkPlan:
-    """Store an immutable estimate for one projection workload.
+    """Store a read-only estimate for one projection workload.
 
     Describe pairs, sample and evaluator rows, display panels, numeric memory, and
     combined table and archive output.
+    A numeric channel is a named output array, such as raw measures or normalized deficits.
+    Its schema records column count and element data type; dtype bytes are bytes per array element.
 
     Attributes
     ----------
@@ -107,7 +109,7 @@ class XRayWorkPlan:
         """Validate work plan consistency without allocating sample arrays.
 
         Require nonnegative counts, a positive sample count per pair, valid pair indices, and
-        valid numeric channel descriptions.
+        valid named numeric-output descriptions.
 
         Notes
         -----
@@ -263,11 +265,12 @@ class XRayWorkPlan:
         Returns
         -------
         collections.abc.Mapping
-            Stable plan field names and immutable scalar/tuple values.
+            Stable plan field names and read-only scalar/tuple values.
 
         Notes
         -----
-        Convert the dataclass to a dictionary and wrap it with MappingProxyType. Callers
+        Convert the field-based Python record to a dictionary. Wrap it with MappingProxyType to
+        prevent entry changes. Callers
         cannot assign new mapping entries.
         """
         return MappingProxyType(asdict(self))
@@ -286,7 +289,7 @@ class XRayWorkPlan:
         Returns
         -------
         XRayWorkPlan
-            This immutable plan, for convenient validated chaining.
+            This read-only plan, for convenient validated chaining.
 
         Notes
         -----
@@ -335,7 +338,7 @@ class XRayWorkPlan:
 
 @dataclass(frozen=True, slots=True)
 class XRayOptimizationWorkPlan:
-    """Store an immutable workload estimate for box solution space optimization.
+    """Store a read-only workload estimate for box solution space optimization.
 
     Include exploration and consolidation iterations, total evaluator rows, largest batch,
     estimated memory, and deadline capability.
@@ -414,7 +417,7 @@ class XRayOptimizationWorkPlan:
         Returns
         -------
         int
-            Evaluator rows admitted by the optimization preflight.
+            Evaluator rows admitted by the optimization initial check.
 
         Notes
         -----
@@ -449,8 +452,8 @@ class XRayOptimizationWorkPlan:
 
         Notes
         -----
-        Convert the dataclass to a dictionary and wrap it with MappingProxyType to prevent
-        entry assignment.
+        Convert the field-based Python record to a dictionary. Wrap it with MappingProxyType to
+        prevent entry changes.
         """
         return MappingProxyType(asdict(self))
 
@@ -468,7 +471,7 @@ class XRayOptimizationWorkPlan:
         Returns
         -------
         XRayOptimizationWorkPlan
-            This immutable validated plan.
+            This read-only validated plan.
 
         Notes
         -----
@@ -509,13 +512,14 @@ def _spreadsheet_safe_text(value: str) -> str:
 def _validated_evaluator(value: object | None) -> Evaluator | None:
     """Return an evaluator that satisfies the accepted interface check.
 
-    Accept None, callables, or objects with evaluate or response attributes. Reject other
+    Accept None, functions or objects that can be called, or objects with evaluate or response
+    attributes. Reject other
     values.
 
     Notes
     -----
     This is a structural interface check. It does not invoke the evaluator or verify its
-    eventual output schema.
+    eventual output column layout.
     """
     if value is None:
         return None
@@ -571,7 +575,7 @@ class DesignVariable:
 
     Notes
     -----
-    An immutable record keeps each variable name, display metadata, and accepted bounds
+    A read-only record keeps each variable name, display metadata, and accepted bounds
     together. Missing display names default to the required name.
     """
 
@@ -587,7 +591,7 @@ class DesignVariable:
     def __post_init__(self) -> None:
         """Validate the variable name and four bounds at construction.
 
-        Convert real numeric scalar bounds to float. Reject nonfinite bounds, reversed
+        Convert real numeric scalar bounds to float. Reject NaN or infinite bounds, reversed
         intervals, or a solution interval outside the design space.
 
         Notes
@@ -646,7 +650,7 @@ class QuantityOfInterest:
 
     Notes
     -----
-    An immutable record keeps requirement order aligned with evaluator columns. Validate
+    A read-only record keeps requirement order aligned with evaluator columns. Validate
     the Boolean active flag and red-green-blue (RGB) violation color.
     """
 
@@ -668,7 +672,7 @@ class QuantityOfInterest:
 
         Notes
         -----
-        Store numeric limits as floats and the color as an immutable tuple. Set a missing
+        Store numeric limits as floats and the color as a read-only tuple. Set a missing
         display name to the required name.
         """
         _nonempty_name(self.name, "quantity-of-interest")
@@ -711,7 +715,7 @@ class DesignParameter:
 
     Notes
     -----
-    Immutable parameter records preserve function argument order. A missing display name
+    Read-only parameter records preserve function argument order. A missing display name
     defaults to the parameter name.
     """
 
@@ -767,7 +771,7 @@ class XRayResourceLimits:
     maximum_output_bytes : int
         Maximum conservatively estimated bytes written by one export.
     maximum_memory_estimate_bytes : int
-        Maximum deterministic X-Ray-owned allocation estimate.
+        Maximum repeatable X-Ray-owned allocation estimate.
     maximum_wall_time_seconds : float
         Supervising wall-time limit used by application background jobs.
     maximum_sheets : int
@@ -987,11 +991,11 @@ class XRayResourceLimits:
         Returns
         -------
         XRayResourceLimits
-            New immutable limits carrying the reviewed override evidence.
+            New read-only limits carrying the reviewed override evidence.
 
         Notes
         -----
-        Resolve the destination and construct a new immutable policy. Its constructor still
+        Resolve the destination and construct a new read-only policy. Its constructor still
         enforces finite positive values and mandatory absolute caps.
         """
         if confirmation != self.TRUSTED_ADVANCED_CONFIRMATION:

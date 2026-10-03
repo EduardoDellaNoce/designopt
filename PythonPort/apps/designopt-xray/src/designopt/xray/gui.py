@@ -5,8 +5,9 @@ activate requirements, and inspect samples.
 Export current projection and optimization evidence with the figures.
 The engine retains model configuration and numeric evidence. XRayViewState retains windows and
 controls.
-A backend without a display supports tests, batch rendering, and embedded use.
-Recorded evidence cannot capture hidden state inside custom model callbacks.
+A rendering implementation without a display supports tests, batch rendering, and use inside another
+application.
+Recorded evidence cannot capture hidden state inside custom model functions.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -61,16 +62,19 @@ type SelectionCallback = Callable[[np.ndarray], None]
 class XRayController:
     """Coordinate an X-Ray domain, session, and Matplotlib graphical user interface (GUI).
 
-    An interactive backend supports sliders, draggable bounds, sample selection, requirement
+    An interactive rendering implementation supports sliders, draggable bounds, sample selection,
+    requirement
     activation, optimization, and export.
-    The Agg backend supports evaluation and image export without a display server.
+    Matplotlib's Agg implementation renders pixels and exports images without a window system.
     Quantities of interest (QoIs) are model outputs with configured acceptance limits.
     The controller stores view handles separately from engine evidence.
+    Synchronous work finishes before its method returns. Asynchronous work continues after return.
+    A seed initializes a random generator. Its state records the position in its sequence of draws.
 
     Parameters
     ----------
     domain : XRayDomain
-        Mutable domain configuration containing variables, quantities of
+        Changeable domain configuration containing variables, quantities of
         interest, solution/design boxes, and display options.
     runtime : XRaySession
         Evaluation and optimization state associated with ``domain``.
@@ -167,7 +171,7 @@ class XRayController:
     def sliders(self) -> tuple[RangeSlider, ...]:
         """Return the solution-bound sliders on the current variable page.
 
-        The view state retains the widgets and their callbacks.
+        The view state retains the widgets and their configured functions.
         """
         return self.view.sliders
 
@@ -322,6 +326,8 @@ class XRayController:
         Optimization changes the session's solution box. Store failures in last_error and show them
         in the status area.
         Catching these failures keeps the graphical user interface (GUI) available for correction.
+        Exploration grows the box before sampling; consolidation samples its current bounds.
+        Trimming uses sampled requirement violations, so unsampled feasibility remains unproved.
         """
 
         self._set_status("Optimizing…")
@@ -464,7 +470,7 @@ class XRayController:
         Notes
         -----
         Distance is normalized by each plotted design-space length, preventing
-        a large-unit variable from dominating selection. Registered callbacks
+        a large-unit variable from dominating selection. Registered configured functions
         each receive their own copy of the selected row.
         """
 
@@ -703,13 +709,13 @@ class XRayController:
             )
 
     def show(self, *, block: bool | None = None) -> None:
-        """Display the controller figure with the active Matplotlib backend.
+        """Display the controller figure with the active Matplotlib rendering implementation.
 
         Parameters
         ----------
         block : bool or None, optional
             Value forwarded to :func:`matplotlib.pyplot.show`. ``None`` lets
-            Matplotlib choose from the current interactive mode and backend.
+            Matplotlib choose from the current interactive mode and rendering implementation.
         """
 
         plt.show(block=block)
@@ -717,9 +723,10 @@ class XRayController:
     def close(self, *, wait: bool | None = None) -> None:
         """Request cancellation and close the controller's main and editor windows.
 
-        By default, wait for ordinary worker jobs. Do not wait for a callback that already exceeded
+        By default, wait for ordinary worker jobs. Do not wait for a configured function that
+        already exceeded
         its deadline.
-        That callback can continue, but its isolated result remains discarded.
+        That configured function can continue, but its isolated result remains discarded.
         Use wait to override the worker-waiting rule.
         """
         if self._closed:
@@ -755,7 +762,7 @@ class XRayController:
         self.view._drag_axes = None
 
     def _on_close_event(self, _event: Event) -> None:
-        """Release an already-closing window without waiting on user callbacks."""
+        """Release an already-closing window without waiting on user functions."""
         self.close(wait=False)
 
     def cancel_background_job(self) -> bool:
@@ -775,7 +782,11 @@ class XRayController:
         return cancelled
 
     def _worker_rng(self) -> np.random.Generator:
-        """Reserve a deterministic child generator for one worker job."""
+        """Create a repeatable random generator for one worker job.
+
+        Draw its seed from the controller generator, then let the worker advance only its own
+        generator.
+        """
         seed = int(self.rng.integers(0, np.iinfo(np.int64).max))
         return np.random.default_rng(seed)
 
@@ -833,6 +844,8 @@ class XRayController:
         Ignore events for other jobs. Discard completed results if the domain identity or revision
         changed.
         Store failures in last_error and restore controls after a completion event.
+        A revision counts changes to model inputs. Comparing revisions prevents accepting outdated
+        results.
         """
         if get_ident() != self._ui_thread_identifier:
             raise RuntimeError("X-Ray job events must be applied on the controller thread")
@@ -876,7 +889,7 @@ class XRayController:
         self,
         result: XRayProjectionJobResult | XRayOptimizationJobResult,
     ) -> None:
-        """Commit a validated worker result and redraw on the graphical user interface (GUI) thread.
+        """Store a validated worker result and redraw on the graphical user interface (GUI) thread.
 
         Projection results redraw cached samples. Optimization results update sliders, then queue
         fresh projection evaluation.
@@ -899,10 +912,10 @@ class XRayController:
             self.view.qoi_checkboxes.active = active
 
     def _build_figure(self) -> None:
-        """Create projection axes, status text, controls, and input-event callbacks.
+        """Create projection axes, status text, controls, and input-event configured functions.
 
         Use domain.desired_pairs and the maximum plots per row to size the grid. Hide unused cells.
-        Check the render plan before figure creation. Store every figure and axes handle in
+        Check the render plan before figure creation. Store every figure and axes reference in
         XRayViewState.
         """
 
@@ -973,9 +986,11 @@ class XRayController:
         return self.last_render_plan
 
     def _place_on_monitor(self, manager: object) -> None:
-        """Move the window to the configured monitor when the backend exposes screen information.
+        """Move the window to the configured monitor when the rendering implementation exposes
+        screen information.
 
-        Use available screen geometry. If the backend lacks that interface or positioning fails,
+        Use available screen geometry. If the rendering implementation lacks that interface or
+        positioning fails,
         leave the window in place.
         """
 
@@ -998,7 +1013,7 @@ class XRayController:
         checkboxes.
 
         Show at most six variables and six requirements on their current pages.
-        Bind each widget to the controller callback that updates domain state.
+        Bind each widget to the controller configured function that updates domain state.
 
         Parameters
         ----------
@@ -1442,7 +1457,7 @@ class XRayController:
             self._start_projection_job()
 
     def _sync_sliders(self) -> None:
-        """Copy domain solution bounds into sliders without recursive callbacks."""
+        """Copy domain solution bounds into sliders without recursive configured functions."""
 
         self.view._slider_callback_enabled = False
         try:
@@ -1662,7 +1677,8 @@ class XRayController:
         )
         figure.canvas.draw_idle()
         # Window managers show editor windows even when pyplot's
-        # interactive mode is off. Backends without a graphical interface have no native window.
+        # interactive mode is off. Rendering implementations without a graphical interface have no
+        # desktop window.
         manager = figure.canvas.manager
         if manager is not None and figure.canvas.required_interactive_framework is not None:
             manager.show()
@@ -1798,6 +1814,9 @@ def create_xray_gui(
     The default follows show: visible windows start work asynchronously; undisplayed windows
     complete it before returning.
     Domain validation prevents the controller from using invalid model or box configuration.
+    Synchronous work completes before return; asynchronous work completes later through worker
+    messages.
+    A rendering buffer stores image pixels. The controller creates and closes its figure windows.
 
     Parameters
     ----------
@@ -1806,7 +1825,7 @@ def create_xray_gui(
         visualization options for the session.
     gui_runtime_state : XRaySession, optional
         Existing session to reuse. If omitted, a new session is constructed for
-        ``domain_configuration``. An injected session is rebound to the supplied
+        ``domain_configuration``. A caller-supplied session is rebound to the supplied
         domain before controller construction.
     show : bool, default=True
         Display the figure while initial work runs. Set false for tests, rendering without a
@@ -1868,6 +1887,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     Use :func:`~designopt.sso.xray.parse_xray_workbook` to configure variables and requirements.
     Import the evaluator selected by ``--evaluator`` from the running environment.
     Unless ``--seed`` is supplied, create an unseeded projection generator.
+    A seed sets the initial random-generator state. Reusing it reproduces sampling for unchanged
+    inputs.
+    Sequence[str] means an ordered collection of command-line strings.
 
     Parameters
     ----------

@@ -128,7 +128,7 @@ def interval_commonality(
     patterns : BoolArray | None
         Boolean sharing rows with one column per variant; ``None`` enumerates all.
     maximum_patterns : int | None, default=100000
-        Maximum eager pattern work count; ``None`` explicitly disables the guard.
+        Maximum pattern count for the complete result; ``None`` explicitly disables the guard.
 
     Returns
     -------
@@ -179,6 +179,7 @@ def group_intervals(intervals: FloatArray) -> IntervalGrouping:
     Select the largest remaining lower endpoint and group all remaining intervals that contain it.
     Repeating this endpoint rule gives a minimum interval grouping with a shared stabbing point in
     each group.
+    A stabbing point is a scalar contained in every interval assigned to its group.
 
     Parameters
     ----------
@@ -305,7 +306,7 @@ def box_commonality(
     patterns : BoolArray | None
         Boolean sharing rows with one column per variant; ``None`` enumerates all.
     maximum_patterns : int | None, default=100000
-        Maximum eager pattern work count; ``None`` explicitly disables the guard.
+        Maximum pattern count for the complete result; ``None`` explicitly disables the guard.
 
     Returns
     -------
@@ -404,7 +405,8 @@ def optimize_box_product_family_exhaustive(
         disables the guard.
     evaluation_budget, result_budget : int | None
         Hard total assignment work and retained-result caps across components.
-        Either cap enables lazy partial execution with truthful completion fields.
+        Either cap enables partial execution that generates assignments only as needed with truthful
+        completion fields.
     cancellation_function : callable | None
         Checked between assignments. Partial output does not provide durable resume.
 
@@ -637,7 +639,7 @@ def _box_constraint(
     constraint_function: VariantConstraint | None,
     constraint_options: Mapping[str, object] | None,
 ) -> Callable[[FloatArray], FloatArray] | None:
-    """Build a constraint callback for the assignment's design blocks.
+    """Build a constraint configured function for the assignment's design blocks.
 
     If no user constraint is supplied, return None. Otherwise split each design into one block per
     group and concatenate normalized user residuals. Each group receives the same constraint

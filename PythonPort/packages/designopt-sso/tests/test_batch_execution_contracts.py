@@ -65,7 +65,7 @@ def test_invalid_later_case_options_fail_before_factory_with_case_identity() -> 
     """Validate all options and identify the invalid case before model evaluation."""
 
     class ControlledEvaluator:
-        """Provide the required model protocol without allowing expensive execution."""
+        """Provide the required model interface without allowing expensive execution."""
 
         def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
             """Fail if invalid options reach model work."""
@@ -120,7 +120,7 @@ def test_all_exports_stay_in_original_root_including_parent_fixture(
 
 
 def test_final_measure_is_an_explicit_denominator() -> None:
-    """A returned measure of5 differs from the last sampled measure of20."""
+    """A returned measure of 5 differs from the last sampled measure of 20."""
     cases = (BatchCase("base", "", {}),)
     box = BoxRunMetrics(**metrics(final_measure=5.0))
     component = ComponentRunMetrics(**metrics())
@@ -233,7 +233,9 @@ def test_evolution_partial_policy_reports_missing_evidence() -> None:
 
 
 def test_evolution_renderer_failure_closes_owned_figures_and_preserves_caller() -> None:
-    """An injected formatter failure releases new resources while caller graphics remain usable."""
+    """A caller-supplied formatter failure releases new resources while caller graphics remain
+    usable.
+    """
     caller, axes = plt.subplots()
     axes.plot([0, 1], [2, 3])
     previous = set(plt.get_fignums())

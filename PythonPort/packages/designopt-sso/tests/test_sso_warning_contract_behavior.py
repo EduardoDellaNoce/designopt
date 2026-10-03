@@ -22,7 +22,7 @@ from designopt.sso import (
 
 
 class AllBadEvaluator:
-    """Reject every sample: an all-bad stub evaluator."""
+    """Reject every sample: a controlled all-bad evaluator."""
 
     def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
         """Return a strictly positive deficit for every supplied sample."""

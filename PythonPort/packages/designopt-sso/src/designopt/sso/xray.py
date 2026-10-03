@@ -1,7 +1,7 @@
 """Expose Box X-Ray configuration, computation, and export through one public module.
 
-Separate modules validate configuration, maintain runtime sessions, read workbooks, and serialize
-exports.
+Separate modules validate configuration, maintain runtime sessions, read workbooks, and convert
+retained results into file formats.
 This module re-exports their public names so existing import paths resolve to the same
 implementations.
 

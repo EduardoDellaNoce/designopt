@@ -4,6 +4,9 @@ Exploration grows component regions before sampling. Consolidation samples their
 Evaluated labels guide trimming of the Cartesian product. Shape and padding rows support its
 construction.
 Retained records preserve selected arrays and timing data for later analysis.
+The Cartesian product combines one local design from every component into a full design.
+Shape rows define region boundaries. Padding rows supplement geometry construction without new model
+evaluation.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -480,6 +483,10 @@ def optimize_components(
 ) -> ComponentOptimizationResult:
     """Approximate a Cartesian component solution space with stochastic solution-space optimization
     (SSO).
+    Stochastic means the method draws random samples to estimate acceptable regions.
+    The Cartesian product contains every combination of the component designs.
+    Shape rows describe boundaries; padding rows supplement construction without new model
+    evaluations.
 
     Parameters
     ----------
@@ -489,7 +496,7 @@ def optimize_components(
         Initial full-design point/box or one initialized/uninitialized region
         per component.  A bound array uses shape ``(2, n_variables)``.
     design_space : Box
-        Immutable full-design exploration bounds.
+        Read-only full-design exploration bounds.
     component_layout : ComponentLayout
         Complete zero-based partition mapping local component coordinates into
         full designs.

@@ -4,6 +4,8 @@ Removal masks describe which sample rows each proposed cut excludes. Ordered cri
 and complete passes.
 Leanness removes unsupported geometry while preserving every kept sample.
 The Cartesian product requires a row to lie inside every component region.
+Leanness means removing geometry unsupported by kept evaluated samples.
+A removal mask contains true for each row that a proposed cut would remove.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -55,14 +57,14 @@ class ComponentTrimResult(ImmutableArrayRecord):
     passes_completed : int | None
         Number of order/anchor passes actually evaluated, or unavailable.
     search_complete : bool | None
-        Whether all requested passes were evaluated, or unavailable for a callback.
+        Whether all requested passes were evaluated, or unavailable for a configured function.
     residual_exclusions : int | None
         Requested excluded rows still inside the selected product region.
     final_viable_inside, final_nonexcluded_inside : int | None
         Full-product population counts after the selected pass, including
         no-cut searches. Required by the built-in optimal result chooser.
     candidates_proposed, candidates_completed : int
-        Opaque candidate payloads produced and candidate cuts actually considered,
+        Candidate descriptions produced and candidate cuts actually considered,
         respectively. Their difference is unprocessed proposed work.
     diagnostics_generated : int
         Selected-cut diagnostics across examined passes, before optional
@@ -145,14 +147,14 @@ class ComponentChoiceStrategy(Protocol):
 
 
 class OptimalComponentChoiceStrategy(Protocol):
-    """Return true when a candidate pass should replace the incumbent pass."""
+    """Return true when a candidate pass should replace the best pass selected so far."""
 
     def __call__(
         self,
         incumbent: ComponentTrimResult | None,
         candidate: ComponentTrimResult,
     ) -> bool:
-        """Return whether a candidate trimming pass should replace the incumbent."""
+        """Return whether a candidate trimming pass should replace the best result so far."""
         ...
 
 
@@ -197,6 +199,8 @@ def preserve_viable_cut_cost(
     selection_criteria: Sequence[SelectionCriterion] | None = None,
 ) -> tuple[float, ...]:
     """Rank cuts lexicographically while prioritizing viable samples.
+    Lexicographic ranking compares criteria in order. The first unequal criterion determines which
+    cut wins.
 
     Parameters
     ----------
@@ -239,6 +243,8 @@ def balanced_component_choice(
     removal, then component-local removal and retention counts.
     ``selection_criteria`` follows
     :func:`preserve_viable_cut_cost`.
+    Lexicographic ranking compares criteria in order. The first unequal criterion determines which
+    cut wins.
 
     Parameters
     ----------
@@ -280,10 +286,12 @@ def choose_component_trim_result(
         "NumberInsideNotExclude",
     ),
 ) -> bool:
-    """Choose whether a complete trimming pass replaces the incumbent.
+    """Choose whether a complete trimming pass replaces the best result so far.
 
     ``incumbent=None`` always accepts the candidate. Otherwise final full-product
     counts are ranked lexicographically; cut-history length never adds weight.
+    The incumbent is the selected result before this comparison.
+    Lexicographic ranking compares entries in order and uses the first unequal entry.
 
     Returns
     -------
@@ -295,7 +303,7 @@ def choose_component_trim_result(
     incumbent : ComponentTrimResult | None
         Currently selected trimming result, or ``None`` before the first candidate.
     candidate : ComponentTrimResult
-        Candidate result being compared with the incumbent.
+        Candidate result being compared with the best result so far.
     selection_criteria : Sequence[SelectionCriterion]
         Ordered named criteria or custom functions that return scalar costs.
     """
@@ -349,7 +357,10 @@ def _strategy_ranking(
     diagnostic: CutDiagnostics,
     name: str,
 ) -> tuple[float, ...]:
-    """Validate a strategy's nonempty finite lexicographic ranking."""
+    """Validate a strategy's nonempty finite lexicographic ranking.
+    Lexicographic comparison uses the first unequal entry, after comparing entries in their listed
+    order.
+    """
     ranking = strategy(diagnostic)
     if not ranking or any(not np.isfinite(value) for value in ranking):
         raise ValueError(f"{name} must return a nonempty finite tuple")
@@ -380,7 +391,10 @@ def _candidate_selection(
     criteria: Sequence[SelectionCriterion],
     cost: Callable[[SelectionCriterion, np.ndarray], FloatArray],
 ) -> int | None:
-    """Select the lowest lexicographic cost among eligible candidates."""
+    """Select the lowest lexicographic cost among eligible candidates.
+    Lexicographic comparison uses the first unequal cost, after comparing costs in their listed
+    order.
+    """
     if candidate_count == 0:
         return None
     unavailable = (
@@ -535,7 +549,7 @@ def component_trimming_cost(
         Parameters
         ----------
         criterion : SelectionCriterion
-            Name or callable that selects the criterion.
+            Name or function or object that can be called that selects the criterion.
         active : np.ndarray
             One-dimensional zero-based indices of candidates still tied under
             preceding criteria.
@@ -640,7 +654,7 @@ def component_trimming_component_choice(
         Parameters
         ----------
         criterion : SelectionCriterion
-            Name or callable that selects the criterion.
+            Name or function or object that can be called that selects the criterion.
         active : np.ndarray
             One-dimensional zero-based indices of candidates still tied under
             preceding criteria.
@@ -737,7 +751,7 @@ def component_trimming_optimal_choice(
         Parameters
         ----------
         criterion : SelectionCriterion
-            Name or callable that selects the criterion.
+            Name or function or object that can be called that selects the criterion.
         active : np.ndarray
             One-dimensional zero-based indices of candidates still tied under
             preceding criteria.
@@ -822,7 +836,7 @@ def _refresh_region_evidence(
 ) -> tuple[CandidateRegion, ...]:
     """Update region data before ranking. Preserve each supplied row's initial membership.
 
-    An empty-payload update is accepted only when its geometry is representable,
+    An update with empty supporting data is accepted only when its geometry is representable,
     its outer domain is unchanged, and it preserves every supplied row's initial
     membership. Subsequent proposals and rankings use these refreshed objects.
     """
@@ -867,7 +881,10 @@ def _component_trim_pass(
     component_choice: ComponentChoiceStrategy,
     work: _TrimWork,
 ) -> tuple[ComponentTrimResult, tuple[int, int, float], BoolArray]:
-    """Run one greedy order/anchor pass and return its ranking and mask."""
+    """Run one greedy order/anchor pass and return its ranking and mask.
+    Greedy selection chooses the best current cut before considering the next rejected sample.
+    An anchor is a viable sample used to protect the retained geometry during that pass.
+    """
     current = list(regions)
     exclude = np.zeros(points.shape[0], dtype=bool)
     exclude[column] = True
@@ -1044,6 +1061,9 @@ def trim_components(
     retain_diagnostics: bool = True,
 ) -> ComponentTrimResult:
     """Greedily trim a Cartesian product of component regions.
+    A Cartesian product contains all combinations of local component designs.
+    Each anchor pass protects a selected viable row while processing the removal order.
+    Lexicographic policies compare criteria in order and select by the first unequal value.
 
     Parameters
     ----------
@@ -1058,7 +1078,7 @@ def trim_components(
     layout : ComponentLayout
         Disjoint full-design variable mapping.
     cut_cost, component_choice, optimal_choice : callable
-        Injectable lexicographic selection policies. Each region proposes and
+        Caller-configurable lexicographic selection policies. Each region proposes and
         applies its own trimming geometry using its stored configuration.
     passes : TrimmingPasses, default=TrimmingPasses.REDUCED
         Single, reduced-anchor, or full-anchor pass policy.
@@ -1076,7 +1096,7 @@ def trim_components(
     Returns
     -------
     ComponentTrimResult
-        Best immutable region tuple, measures, cuts, and cut diagnostics.
+        Best read-only region tuple, measures, cuts, and cut diagnostics.
     """
 
     if geometry_work is not None and not isinstance(geometry_work, GeometryWorkPolicy):
@@ -1435,8 +1455,8 @@ def _component_leanness_pass(
                 or np.any(inside_all_keep & ~combined_membership)
                 or combined_membership[remove_index]
             ):
-                # Individually safe opaque payloads need not be safe when combined.
-                # A deterministic safe trial still makes progress without losing kept evidence.
+                # Individually safe proposal descriptions need not be safe when combined.
+                # A repeatable safe trial still makes progress without losing kept evidence.
                 performed = performed[:1]
                 updated = performed[0][1]
             assert updated is not None

@@ -122,7 +122,7 @@ def test_extreme_cut_ratios_keep_a_finite_geometric_direction(normal: float, sca
 
 @pytest.mark.parametrize("kind", ["planar", "corner"])
 def test_cut_collections_are_independent_geometry_snapshots(kind: str) -> None:
-    """Mutating the caller list cannot alter membership or a cached envelope."""
+    """Changing the caller list cannot alter membership or a cached envelope."""
     bounds = Box([0], [1])
     if kind == "planar":
         cuts = [PlanarCut([0.5], [1], [1])]
@@ -257,7 +257,7 @@ def test_canonical_group_labels_keep_witnesses_with_their_variants(group: object
 
 
 def test_family_and_region_query_protocols_accept_concrete_boxes() -> None:
-    """Built-in regions satisfy the documented shared membership query contract."""
+    """Built-in regions satisfy the documented shared membership query input and result rules."""
     region = _family_fixture()[0]
     assert isinstance(region, RegionQuery)
     assert not isinstance(region, FamilyRegionQuery)
@@ -274,7 +274,7 @@ def test_clique_search_caps_actual_finder_work_and_reports_unresolved_variants()
     observed: list[int] = []
 
     def finder(regions: Sequence[RegionQuery]) -> CommonDesignResult:
-        """Record actual callback searches while supplying valid interval evidence."""
+        """Record actual configured function searches while supplying valid interval evidence."""
         observed.append(len(regions))
         return _intersection_finder(regions)
 
@@ -486,7 +486,7 @@ def test_numeric_component_initial_tuples_use_the_box_contract(value: object) ->
 
 @pytest.mark.parametrize("sample", [sample_individual_feasible, sample_set_hit_and_run])
 def test_empty_sampling_validates_component_width_and_options(sample: object) -> None:
-    """Zero requested rows retain schema and validation without invoking a sampler."""
+    """Zero requested rows retain their column layout and validation without invoking a sampler."""
     layout = ComponentLayout((np.array([0, 1]),), 2)
     with pytest.raises(ValueError, match="dimension"):
         sample([BoundingBoxRegion(Box([0], [1]))], layout, 0, np.random.default_rng(1))
@@ -505,7 +505,7 @@ def test_empty_sampling_validates_component_width_and_options(sample: object) ->
 
 
 def test_sampling_resource_policy_caps_actual_proposals_and_cancels() -> None:
-    """A scoped sampling policy limits generated rows before collaborator work."""
+    """Sampling settings limit generated rows before a supplied function performs work."""
     region = BoundingBoxRegion(Box([0], [1]))
     layout = ComponentLayout((np.array([0]),), 1)
     policy = ResourceBudgetPolicy(maximum_evaluations=2)
@@ -536,7 +536,7 @@ def test_region_equality_uses_exact_sample_shape_and_content() -> None:
 
 
 def test_hull_pickle_retains_independent_read_only_geometry() -> None:
-    """Hull vertices and facets remain owning snapshots after serialization."""
+    """Hull vertices and facets remain independent copies after saving and restoring the region."""
     points = np.array([[0, 0], [1, 0], [1, 1], [0, 1]], dtype=float)
     region = ConvexHullRegion.fit(Box([0, 0], [1, 1]), points, [1, 1, 1, 1])
     points[:] = 0.5
@@ -563,7 +563,7 @@ def test_common_design_score_budget_returns_a_search_miss_without_a_certificate(
 
 
 def test_common_design_budget_retains_a_verified_feasible_incumbent() -> None:
-    """A bounded injected search preserves its feasible evaluated witness."""
+    """A bounded caller-supplied search preserves its feasible evaluated witness."""
 
     def optimizer(objective: object, *args: object, **kwargs: object) -> object:
         """Evaluate a feasible point before requesting another score row."""
@@ -599,7 +599,7 @@ def test_custom_geometry_capability_receives_the_effective_override() -> None:
     """Typed custom proofs honor a direct cap override through the shared policy."""
 
     class Geometry:
-        """Minimal custom bounded-comparison fixture with a three-cell proof."""
+        """Minimal custom bounded-comparison controlled test example with a three-cell proof."""
 
         bounds = Box([0], [1])
 

@@ -1,4 +1,4 @@
-"""Test candidate geometry, trimming, and optimization workflow contracts.
+"""Test candidate geometry, trimming, and optimization workflow input and result rules.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -53,7 +53,7 @@ def _good(points: np.ndarray) -> DesignEvaluation:
 
 
 def _fixed_sampler(points: object) -> Callable[[Box, int, np.random.Generator], np.ndarray]:
-    """Create a box sampler for a controlled literal fixture."""
+    """Create a box sampler for a controlled example with literal values."""
     values = np.asarray(points, dtype=float)
     return lambda box, count, rng: values.copy()
 
@@ -152,7 +152,7 @@ def test_planar_hull_and_fixed_slice_have_literal_measure() -> None:
 
 
 def test_explicit_measure_estimates_preserve_cached_meaning() -> None:
-    """A refinement exposes work/provenance without changing cached scalar meaning."""
+    """Refinement records work, inputs, and source; it preserves stored scalar meaning."""
     region = PlanarRegion(Box([0, 0], [1, 1]), measure_samples=100).generated(
         [[0, 0], [1, 1]], [PlanarCut([0, 0], [1, -1], [1, 1])]
     )
@@ -256,7 +256,7 @@ def test_failed_exploration_never_claims_convergence() -> None:
 
 @pytest.mark.parametrize("bad", [np.nan, np.inf, -1.0, [1.0], 1j, None, "invalid"])
 def test_initial_measure_rejects_invalid_callback_results(bad: object) -> None:
-    """Even a zero-iteration run validates its measure collaborator."""
+    """Even a zero-iteration run validates its measure function."""
     with pytest.raises(ValueError, match="measure"):
         optimize_box(
             _good,
@@ -809,7 +809,7 @@ def test_sampler_rejects_outside_and_nonreal_rows_before_evaluation(
     """Extension samples must be real and contained in the active candidate."""
 
     def evaluator(points: np.ndarray) -> DesignEvaluation:
-        """Make premature evaluator work fail loudly for this boundary fixture."""
+        """Make premature evaluator work fail loudly for this boundary controlled test example."""
         raise AssertionError("invalid sample reached evaluator")
 
     common = dict(
@@ -887,7 +887,7 @@ def test_box_measures_reject_invalid_exponents_and_divisors(
     measure: Callable[..., float],
     weight: float,
 ) -> None:
-    """Both public weight contracts reject nonpositive or nonfinite values."""
+    """Both public weight input and result rules reject nonpositive or NaN or infinite values."""
     with pytest.raises(ValueError, match="weight"):
         measure(Box([0, 0], [2, 3]), weight=weight)
 
@@ -956,7 +956,7 @@ def test_geometry_subset_guard_checks_convex_and_corner_sets() -> None:
 
 @pytest.mark.parametrize("component", [False, True])
 def test_custom_trim_unknown_work_facts_remain_unavailable(component: bool) -> None:
-    """A callback can return geometry without falsely reporting a completed search."""
+    """A configured function can return geometry without falsely reporting a completed search."""
 
     def evaluator(points: np.ndarray) -> DesignEvaluation:
         """The upper evaluated row is a requested exclusion."""
@@ -1011,7 +1011,7 @@ def test_custom_trim_unknown_work_facts_remain_unavailable(component: bool) -> N
 
 @pytest.mark.parametrize("component", [False, True])
 def test_adaptation_uses_the_actual_pre_growth_measure(component: bool) -> None:
-    """The .04 to .16 growth and .09 trim fixture yields rate .120742."""
+    """The .04 to .16 growth and .09 trim controlled test example yields rate .120742."""
     points = np.array([[0.4, 0.4], [0.6, 0.4], [0.4, 0.6], [0.6, 0.6]])
     domain, initial, trimmed = (
         Box([0, 0], [1, 1]),

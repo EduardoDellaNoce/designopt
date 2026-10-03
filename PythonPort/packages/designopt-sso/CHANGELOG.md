@@ -4,26 +4,26 @@
 
 - Let blank batch cells inherit the fixed policy. Preserve literal limits and reject missing identifiers.
   Read comma-separated values (CSV) and Excel workbook (XLSX) data under one row-and-cell limit, including headers.
-  Check workbooks through their public APIs before reading their contents.
-- Preserve configured callback signatures. Apply the smaller of bound callback limits and caller limits.
-  Retain diagnostic history only when requested. Copy generic batch records into immutable values.
+  Check workbooks through their public programming interfaces before reading their contents.
+- Preserve configured functions' parameter lists. Apply the smaller of configured function limits and caller limits.
+  Retain diagnostic history only when requested. Copy generic batch records into read-only values.
 - Compute projection margins from active requirements and give inactive requirements neutral values.
   Share scoring and work checks. Limit axes and embedded slice designs. Classify slice rows in bounded batches.
   If figure processing fails, close the full metric figure set created by the operation.
 - Reject contradictory padding schedules before work starts. Enforce their maximum values.
-  Use Python integer arithmetic for phase budgets and preserve consistent stopping reasons.
-- Share immutable deficit scoring across solution-space optimization (SSO) workflows and threshold decisions.
+  Use Python integer arithmetic for maximum evaluation counts for each phase and preserve consistent stopping reasons.
+- Share read-only deficit-scoring settings across solution-space optimization (SSO) workflows and threshold decisions.
   Keep deficit-derived labels independent of ranking scores.
-- Preserve trimming limits for configured native callbacks. Rank component results by final population counts.
+- Preserve trimming limits for configured built-in Python functions. Rank component results by final population counts.
   Limit candidate work and optional history. Keep compact work summaries when history is omitted.
-- Limit actual model rows in composite evaluators independently of logical design-row budgets.
-  Copy FastForward numeric configuration. Preserve compensation domain and requirement-schema contracts.
-  Reuse deterministic evaluations within the operation that owns them.
+- Limit actual model rows in composite evaluators independently of logical design-row limits.
+  Copy FastForward numeric configuration. Preserve compensation domain and requirement column-layout rules.
+  Reuse repeatable model evaluations within the operation that owns them.
 - Store projection records independently of plotting.
-  Box X-Ray copies option and scalar state and checks numeric memory plans for each channel before work starts.
+  Box X-Ray copies option and scalar state and checks numeric memory plans for each named output array before work starts.
   Expose raw conversion and physical limits.
-  Record channel freshness, optimizer options, outcomes, random number generator (RNG) state, and work plans.
+  Record whether each result array still matches its producing inputs, optimizer options, outcomes, random number generator (RNG) state, and work plans.
 - Restore independent distribution with the current implementation and tests.
 - Establish `designopt.sso`, including product-family design and the reusable X-Ray engine.
 - Split `designopt.sso.regions` into modules for individual region types.
-  Keep entry points, options, and results at the package root.
+  Keep public functions, options, and results at the package root.

@@ -2,6 +2,7 @@
 
 Estimate pixel storage from physical dimensions and resolution. Apply these limits separately from
 numeric engine limits.
+A raster buffer stores image pixels in memory before display or file export.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -20,6 +21,7 @@ class XRayRenderPolicy:
     Check the panel count and physical canvas size before drawing or exporting.
     Resolution is measured in dots per inch (DPI). Pixel estimates include temporary rendering
     copies.
+    Raster memory stores image pixels. Alpha is each pixel's opacity, from transparent to opaque.
 
     Parameters
     ----------
@@ -37,7 +39,7 @@ class XRayRenderPolicy:
     -----
     Estimates cover red, green, blue, and alpha (RGBA) pixel buffers and conservative rendering
     copies.
-    Backend internals, native windows and callback allocations are excluded.
+    Internal rendering code, desktop windows, and configured-function allocations are excluded.
     """
 
     maximum_panels: int = 64
@@ -82,6 +84,7 @@ class XRayRenderPolicy:
         The peak estimate includes three raster buffers and any existing canvas buffer.
         Reject a plan that exceeds either the application policy or the supplied domain memory
         limit.
+        A raster buffer stores the image pixels before display or export.
 
         Parameters
         ----------

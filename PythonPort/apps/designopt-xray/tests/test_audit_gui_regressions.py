@@ -1,6 +1,6 @@
 """Check X-Ray window closure, asynchronous startup, and requirement controls.
 
-Use controlled model callbacks and input events to verify visible controller behavior.
+Use controlled model functions and input events to verify visible controller behavior.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -120,7 +120,7 @@ def test_paired_limit_failure_preserves_prior_interval() -> None:
 
 
 def test_nested_option_data_is_isolated_from_caller_mutation() -> None:
-    """Domain configuration copies nested mutable sampler options to isolate caller changes."""
+    """Domain configuration copies nested changeable sampler options to isolate caller changes."""
     domain = _domain()
     offsets = [0.4, 0.6]
     domain.configure(sampling_options={"offsets": offsets})

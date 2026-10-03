@@ -18,7 +18,8 @@ from dataclasses import dataclass
 class GroupingWorkPlan:
     """Store exact pair counts and conservative subset and memory estimates.
 
-    The plan describes possible operation counts and owned memory estimates before search. Callback
+    The plan describes possible operation counts and owned memory estimates before search.
+    Configured function
     and caller-region allocations remain outside these estimates.
 
     Attributes
@@ -35,7 +36,7 @@ class GroupingWorkPlan:
     maximum_sample_rows, maximum_classification_cells : int
         Random grouping proposal rows and row-by-region classification cells.
     peak_work_bytes : int
-        Estimated owned random-batch intermediates; callback allocations excluded.
+        Estimated owned random-batch intermediates; configured function allocations excluded.
     """
 
     number_variants: int

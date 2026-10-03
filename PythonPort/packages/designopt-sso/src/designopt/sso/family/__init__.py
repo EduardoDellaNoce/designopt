@@ -1,6 +1,6 @@
 """Group product variants that can share one verified component design.
 
-Accept native bounded regions through RegionQuery. Family adapters can instead expose
+Accept built-in Python bounded regions through RegionQuery. Family adapters can instead expose
 FamilyRegionQuery bounds and contains queries.
 A witness is a design that belongs to every variant region in its assignment group.
 For three variants::
@@ -32,9 +32,12 @@ backtracking.
 Repeat search tests remaining compatible subsets from largest to smallest.
 Depth-level search retains the greedy clique's seed while testing its subsets.
 Pure backtracking repeatedly removes the greedy clique's last member.
-These deterministic strategies do not guarantee a globally minimum cover.
+These repeatable strategies do not guarantee a globally minimum cover.
 Pattern-query and finder-call budgets count separate operations. Cooperative cancellation stops work
 at the next operation boundary.
+A cover groups every product variant into a verified sharing group.
+Backtracking returns to an earlier partial group to try another membership choice.
+Pattern budgets limit subset queries; finder budgets limit actual common-design searches.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

@@ -3,14 +3,16 @@
 This application displays and edits Box X-Ray projections in an interactive Matplotlib window.
 A projection shows two selected design variables and sampled requirement results.
 The `designopt.sso.xray` engine configures the domain, computes projections, stores session state, and reads Excel workbooks.
-The application provides the controller, figures, widgets, and background-job interface.
+The application provides figures, controls, and background model calculations.
+The controller coordinates window actions with engine state.
+Widgets are controls such as sliders, buttons, and text fields.
 
 From `PythonPort`, run `uv sync --locked --package designopt-xray --no-dev`.
 This installs the application, workbook support, and the Solution Space Optimization (SSO) engine.
 Before these projects are published to an index, install all three local projects together with pip:
 `./packages/designopt-core`, `./packages/designopt-sso`, and `./apps/designopt-xray`.
 The `designopt` distribution also includes this application.
-Before installing by package name from an index, verify the registry owner and published files.
+Before installing by package name from an index, verify the account that published the package and inspect its published files.
 The application can be released separately from the engine.
 
 ```python
@@ -20,6 +22,7 @@ from designopt.xray import create_xray_gui
 Installation provides the `designopt-xray` console command, equivalent to `python -m designopt.xray`.
 It reads a Box X-Ray workbook, loads the evaluator selected by `--evaluator`, and opens the window.
 The evaluator reference has the form `MODULE:ATTRIBUTE` and must be importable in the running environment.
+`MODULE` identifies the Python module. `ATTRIBUTE` names its evaluator function or object.
 
 ```shell
 designopt-xray XRayInputCarCrash.xlsx --evaluator my_models:car_crash_evaluator
@@ -31,22 +34,25 @@ If you omit it, the application creates an unseeded random generator, as the lib
 ## Evaluation and background jobs
 
 By default, `create_xray_gui(..., show=True)` submits initial work to a background worker.
-With `show=False`, it computes the initial projections synchronously.
+With `show=False`, it computes the initial projections synchronously, completing them before the function returns.
 Use `synchronous_initial` to override this choice.
 Inspect `controller.ready`, `active_job`, and `last_error` for completion and failure information.
 Interactive canvases poll jobs automatically.
-For asynchronous use without a display, call `controller.poll_jobs()`.
+Asynchronous calculations continue after the function returns.
+A worker thread executes model code independently within the same Python process.
+For asynchronous use without a display, call `controller.poll_jobs()` to read worker messages and apply complete results.
 
 Synchronous sampling advances the supplied random number generator (RNG).
 Background submission advances it once to reserve a child seed.
 The worker then uses a separate generator, which isolates its draws from later controller work.
+A seed initializes a generator; its state records the current position in the sequence of random draws.
 
 `designopt.sso.xray.XRayResourceLimits` sets workbook limits and validates projection work before allocation.
 `XRayWorkPlan` estimates projection pairs, evaluations, figures, memory, and output size.
 `XRayOptimizationWorkPlan` estimates phase schedules, evaluator rows, and optimizer memory.
 Worker deadlines discard results that arrive too late.
-They cannot stop arbitrary Python callback code.
-If a callback exceeds its deadline, new jobs are rejected until that callback returns.
+They cannot stop arbitrary Python functions supplied by the caller.
+If a model function exceeds its deadline, new jobs are rejected until that function returns.
 
 The `--evaluator` target imports and executes Python with the current process's permissions.
 Use a trusted workbook and evaluator module.
@@ -91,25 +97,28 @@ The application distribution does not include those scripts or workbooks.
 The controller stores its figures, widgets, and editor navigation in `XRayViewState`.
 Pass `XRayRenderPolicy` to `create_xray_gui` to validate rendering work before drawing or saving.
 The policy limits panel count, physical size, dpi, and raster-buffer memory.
+A raster buffer stores image pixels before display or export.
 These limits apply alongside the domain's numerical resource limits.
 
 ## Engine results and recorded evidence
 
-The engine provides `compute_projections`, `compute_optimization`, `commit_result`, and a serializable `session_record` without the application.
+The engine provides `compute_projections`, `compute_optimization`, `commit_result`, and a `session_record` that can be converted to a portable file representation without the application.
 Results identify their domain and revision.
 Changing the bound domain clears old samples so they cannot be used with a different domain.
-Before aggregation, projection chunks validate every raw-output and deficit channel.
+Before combining results, projection batches validate every raw-output and deficit channel.
+A channel is a named output array, such as raw performance measures or normalized deficits.
+Its column count and element type must agree across batches. Each row belongs to one design sample.
 Limits for one evaluator call remain separate from total-work and evidence-storage limits.
 
 General projection rendering can retain only projected coordinates, labels, and scores.
 In that mode, raw arrays are explicitly unavailable.
 Session NPZ exports preserve raw measures, deficits, normalization and range metadata, and a versioned JavaScript Object Notation (JSON) record.
-The record separates resolved operation inputs, completion details, effective work plans, and initial RNG states from domain defaults.
+The record separates resolved operation inputs, completion details, effective work plans, and initial random number generator (RNG) states from domain defaults.
 This records part of the execution evidence.
-It cannot verify hidden state inside user callbacks.
+It cannot verify hidden state inside caller-supplied model functions.
 
-`controller.job_service.worker_diagnostics()` reports running callbacks and callbacks that exceeded their deadlines.
-These reports are separate from supervisory job completion.
-Closing a window can leave a Python callback running and delay interpreter exit.
+`controller.job_service.worker_diagnostics()` reports running model functions and functions that exceeded their deadlines.
+These reports are separate from a job-completion message issued when its deadline expires.
+Closing a window can leave a Python function running and delay Python process exit.
 The controller discards its late result and clears the diagnostics when it finishes.
-The thread worker does not provide a process that can be forcibly terminated.
+The worker shares the Python process; the application cannot forcibly terminate only that worker thread.

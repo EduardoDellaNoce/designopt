@@ -1,4 +1,4 @@
-"""Test strict immutable candidate-region value objects.
+"""Test strict read-only candidate-region value objects.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -29,7 +29,7 @@ class StateValidationRemediationTests(unittest.TestCase):
             ComponentLayout((np.array([0]),), 2)
 
     def test_component_layout_stores_read_only_snapshots(self) -> None:
-        """Caller aliases and returned arrays cannot mutate a frozen layout."""
+        """Caller aliases and returned arrays cannot change a read-only layout."""
 
         source = np.array([0, 1])
         layout = ComponentLayout((source,), 2)

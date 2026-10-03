@@ -1,4 +1,4 @@
-"""Test bounded projection evidence and row-wise chunk association.
+"""Test bounded projection evidence and association of result batches with sample rows.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -19,7 +19,9 @@ from designopt.sso.plotting import evaluate_selective_projection, plot_selective
 
 
 def _analytic(samples: np.ndarray) -> DesignEvaluation:
-    """Return affine deficits and distinct raw values for every sample."""
+    """Return deficits from a weighted sum plus a constant, with distinct raw values for each
+    sample.
+    """
     raw = 2 * samples[:, :1] + 3
     return DesignEvaluation(
         samples[:, :1] - 0.5, np.empty((len(samples), 0)), {"performance_measure": raw}
@@ -28,7 +30,9 @@ def _analytic(samples: np.ndarray) -> DesignEvaluation:
 
 @pytest.mark.parametrize("batch_size", [1, 2, 7])
 def test_affine_channels_are_chunk_invariant(batch_size: int) -> None:
-    """Aligned raw evaluation channels and deficits satisfy their analytic relation."""
+    """Raw output arrays and deficits preserve their weighted-sum relation for different batch
+    sizes.
+    """
     (projection,) = evaluate_selective_projection(
         _analytic,
         Box([0, 0], [1, 1]),
@@ -182,7 +186,7 @@ def test_projection_formatter_failure_preserves_borrowed_figure() -> None:
     figure = plt.figure()
 
     def formatter(target: Figure) -> None:
-        """Raise after rendering into the injected figure."""
+        """Raise after rendering into the caller-supplied figure."""
         raise RuntimeError("controlled formatter failure")
 
     try:

@@ -175,13 +175,14 @@ def optimize_component_product_family_exhaustive(
     caching or comparison.
 
     The continuous cost solver and commonality-search solver have independent
-    callbacks and option mappings.  The two cache mappings can likewise be
+    configured functions and option mappings.  The two cache mappings can likewise be
     supplied independently for reuse across related searches.
 
     Parameters
     ----------
     cost_function : FamilyCostFunction
-        Callable that scores each continuous design and discrete assignment.
+        Function or object that can be called that scores each continuous design and discrete
+        assignment.
     regions : Sequence[CandidateRegion]
         Candidate regions in component order.
     optimizer : BoundedOptimizer | Callable[..., OptimizationResult]
@@ -201,9 +202,10 @@ def optimize_component_product_family_exhaustive(
     use_variant_score : bool | None
         Whether to use the standard variant-score transform; ``None`` selects the default.
     common_design_finder : CommonDesignFinder | None
-        Optional callable that finds a design shared by selected regions.
+        Optional function or object that can be called that finds a design shared by selected
+        regions.
     common_design_options : CommonDesignOptions | None
-        Native common-design search settings used to validate assignments.
+        Built-in Python common-design search settings used to validate assignments.
     commonality_optimizer : Callable[..., OptimizationResult] | None
         Optional continuous optimizer used only for common-design searches.
     commonality_optimizer_options : Mapping[str, object] | None
@@ -211,7 +213,7 @@ def optimize_component_product_family_exhaustive(
     cache : SearchCache | None
         Search cache shared across compatible subproblems.
     subproblem_optimization_cache : MutableMapping[tuple[int, ...], OptimizationResult] | None
-        Mutable cache of verified continuous optimization results, keyed by the subproblem
+        Changeable cache of verified continuous optimization results, keyed by the subproblem
         assignment.
     partial_commonality_pattern_cache : MutableMapping[tuple[int, ...], CommonDesignResult] | None
         Reusable common-design results keyed by sorted region-index tuples.
@@ -375,19 +377,24 @@ def optimize_component_product_family_metaheuristic(
 
     With no outer solver supplied, an elitist integer genetic algorithm (GA) is used with the
     defaults of ten candidates and one hundred generations.
-    Injected three-argument metaheuristics remain fully supported; a mapping
+    Caller-supplied three-argument metaheuristics remain fully supported; a mapping
     in ``metaheuristic_options`` is expanded as keyword arguments for them.
+    A metaheuristic searches assignments through repeated candidate variation and selection.
+    It can find useful assignments within finite work, but it does not certify the globally best
+    assignment.
 
     Parameters
     ----------
     cost_function : FamilyCostFunction
-        Callable that scores each continuous design and discrete assignment.
+        Function or object that can be called that scores each continuous design and discrete
+        assignment.
     regions : Sequence[CandidateRegion]
         Candidate regions in component order.
     metaheuristic : object
-        Assignment-search object or callable used to explore discrete schemes.
+        Assignment-search object or function or object that can be called used to explore discrete
+        schemes.
     metaheuristic_options : AssignmentGeneticOptions | Mapping[str, object] | None
-        Native genetic options or keywords for an injected assignment solver.
+        Built-in Python genetic options or keywords for a caller-supplied assignment solver.
     optimizer : BoundedOptimizer | Callable[..., OptimizationResult]
         Bounded continuous optimization strategy.
     optimizer_options : Mapping[str, object] | None
@@ -399,9 +406,10 @@ def optimize_component_product_family_metaheuristic(
     use_variant_score : bool | None
         Whether to use the standard variant-score transform; ``None`` selects the default.
     common_design_finder : CommonDesignFinder | None
-        Optional callable that finds a design shared by selected regions.
+        Optional function or object that can be called that finds a design shared by selected
+        regions.
     common_design_options : CommonDesignOptions | None
-        Native common-design search settings used to validate assignments.
+        Built-in Python common-design search settings used to validate assignments.
     commonality_optimizer : Callable[..., OptimizationResult] | None
         Optional continuous optimizer used only for common-design searches.
     commonality_optimizer_options : Mapping[str, object] | None
@@ -409,7 +417,7 @@ def optimize_component_product_family_metaheuristic(
     cache : SearchCache | None
         Search cache shared across compatible subproblems.
     subproblem_optimization_cache : MutableMapping[tuple[int, ...], OptimizationResult] | None
-        Mutable cache of verified continuous optimization results, keyed by the subproblem
+        Changeable cache of verified continuous optimization results, keyed by the subproblem
         assignment.
     partial_commonality_pattern_cache : MutableMapping[tuple[int, ...], CommonDesignResult] | None
         Reusable common-design results keyed by sorted region-index tuples.
@@ -707,7 +715,7 @@ def _component_constraint(
     constraint_options: Mapping[str, object] | None,
     use_variant_score: bool,
 ) -> Callable[[FloatArray], FloatArray]:
-    """Build a constraint callback for each assignment-group design block.
+    """Build a constraint configured function for each assignment-group design block.
 
     For every group, append the cumulative region score and optional user residuals. Nonpositive
     values satisfy the resulting constraint. The block order follows canonical assignment labels.
@@ -756,7 +764,7 @@ def _validated_optimization_result(
 ) -> OptimizationResult:
     """Return an independently checked optimization proposal.
 
-    If the design is unavailable, preserve backend output and set its cost to infinity. Otherwise
+    If the design is unavailable, preserve solver output and set its cost to infinity. Otherwise
     validate design width, bounds, finite cost, and constraint residuals before reuse.
     """
     if result.design is None:

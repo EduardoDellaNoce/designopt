@@ -1,6 +1,7 @@
 """Expose component product-family operations through one public module.
 
-Separate modules provide region contracts, feasibility checks, cached search state, grouping, and
+Separate modules provide region input and result rules, feasibility checks, cached search state,
+grouping, and
 optimization.
 Their public names remain available from :mod:`designopt.sso.family.components`.
 

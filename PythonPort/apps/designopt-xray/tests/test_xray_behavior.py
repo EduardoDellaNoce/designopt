@@ -1,4 +1,4 @@
-"""Check X-Ray behavior against the interaction contracts.
+"""Check X-Ray behavior against the interaction input and result rules.
 
 Verify text wrapping, controls, bound dragging, selection copies, exports, and command-line startup.
 
@@ -47,7 +47,7 @@ def _variables() -> tuple[DesignVariable, ...]:
 
 
 def _write_mock_reader_xlsx(path: Path) -> None:
-    """Write valid metadata/relationships for the injected styled-cell reader."""
+    """Write valid metadata/relationships for the caller-supplied styled-cell reader."""
     titles = (
         "Design Variables",
         "Constant Parameters",
@@ -370,7 +370,7 @@ def test_controller_setters_preserve_valid_state_after_rejected_edits(tmp_path: 
 
 
 def test_controller_selection_callback_cannot_mutate_retained_selection(tmp_path: Path) -> None:
-    """A callback receives a writable copy independent of retained selection data."""
+    """A configured function receives a writable copy independent of retained selection data."""
     controller = _editing_controller(tmp_path)
     runtime = controller.runtime
     selected_values: list[np.ndarray] = []
@@ -525,7 +525,7 @@ def test_command_line_entry_point_binds_workbook_evaluator_and_seed(tmp_path: Pa
         captured.update(domain=domain, session=session, rng=rng)
 
         class Controller:
-            """Capture observable console lifecycle without opening a window."""
+            """Capture console creation and closure without opening a window."""
 
             def show(self, *, block: bool | None = None) -> None:
                 captured["shown"] = True

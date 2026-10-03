@@ -51,6 +51,8 @@ class PlanarCut(ImmutableArrayRecord):
     ``direction = inward_normal / normalization``.  All vectors have shape
     ``(dimension,)``; zero normalization entries are replaced by one. Ratios
     outside floating-point range use a positive rescaling of the same direction.
+    A half-space includes a plane and all points on one side. Its normal is perpendicular to that
+    plane.
 
     Attributes
     ----------
@@ -67,7 +69,7 @@ class PlanarCut(ImmutableArrayRecord):
     normalization: FloatArray
 
     def __post_init__(self) -> None:
-        """Validate constructor fields, normalize their values, and copy mutable data."""
+        """Validate constructor fields, normalize their values, and copy changeable data."""
         anchor = as_vector(self.anchor, name="anchor")
         normal = as_vector(self.inward_normal, name="inward_normal")
         normalization = as_vector(self.normalization, name="normalization")
@@ -262,15 +264,18 @@ class PlanarRegion(ImmutableArrayRecord):
 
     The region is the intersection of ``bounds``, retained-definition bounds,
     and every :class:`PlanarCut`.  ``definition=None`` denotes an uninitialized
-    region.  ``measure`` is a deterministic Monte Carlo estimate (local seed
+    region.  ``measure`` is a repeatable Monte Carlo estimate (local seed
     zero), not an analytic polytope volume.  Redundancy options control cheap
-    parallel pruning and periodic detailed projection checks during immutable
-    update/growth operations.
+    parallel pruning and periodic detailed projection checks while constructing read-only
+    replacement regions during update/growth operations.
+    A half-space contains one side of a plane. Their intersection forms a convex polytope.
+    Monte Carlo volume multiplies sampling-box volume by the observed inside fraction using a fixed
+    random seed.
 
     Attributes
     ----------
     bounds : Box
-        Immutable outer design bounds.
+        Read-only outer design bounds.
     cuts : tuple[PlanarCut, ...]
         Selected or accumulated planar/corner cuts in component order.
     definition : RegionDefinition | None
@@ -319,7 +324,7 @@ class PlanarRegion(ImmutableArrayRecord):
     redundancy_check_count : int
         Number of completed growth or update checks since the detailed-check cadence restarted.
     trimming_options : PlanarTrimmingOptions
-        Immutable validated removal-proposal settings owned by this region.
+        Read-only validated removal-proposal settings owned by this region.
     """
 
     bounds: Box
@@ -355,7 +360,7 @@ class PlanarRegion(ImmutableArrayRecord):
     _sampling_cache: Box | None = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
-        """Validate constructor fields, normalize their values, and copy mutable data."""
+        """Validate constructor fields, normalize their values, and copy changeable data."""
         _validate_design_bounds(self.bounds)
         if not isinstance(self.trimming_options, PlanarTrimmingOptions):
             raise TypeError("trimming_options must be PlanarTrimmingOptions")
@@ -476,7 +481,7 @@ class PlanarRegion(ImmutableArrayRecord):
             Geometric measure. If unavailable, return ``None``.
 
         The Monte Carlo estimate uses a local generator seeded with
-        :data:`MEASURE_ESTIMATION_SEED` rather than an injected one, so
+        :data:`MEASURE_ESTIMATION_SEED` rather than a caller-supplied one, so
         querying the property is repeatable and free of side effects on any
         caller-supplied generator.
         """
@@ -498,7 +503,7 @@ class PlanarRegion(ImmutableArrayRecord):
     ) -> MeasureEstimate:
         """Return a bounded estimate with count, cache and sampling uncertainty.
 
-        Each immutable geometry owns its cache. Changing the requested sample
+        Each read-only geometry owns its cache. Changing the requested sample
         count or seed refines independently without changing the scalar
         ``measure`` property's configured estimate. No caller random number generator (RNG) is
         consumed.
@@ -582,7 +587,7 @@ class PlanarRegion(ImmutableArrayRecord):
         samples: object,
         trimming_information: Sequence[PlanarCut] | None = None,
     ) -> PlanarRegion:
-        """Replace cuts and definition evidence in a new immutable region.
+        """Replace cuts and definition evidence in a new read-only region.
 
         Prior cuts and evidence are discarded. Cut anchors contribute shape
         evidence to the new definition; redundancy-check cadence restarts.
@@ -640,7 +645,7 @@ class PlanarRegion(ImmutableArrayRecord):
         is_inside: object | None = None,
         trimming_information: Sequence[PlanarCut] | None = None,
     ) -> PlanarRegion:
-        """Update samples and cuts while preserving the immutable lifecycle.
+        """Return a new read-only region with updated samples and cuts.
 
         Parameters
         ----------
@@ -655,7 +660,7 @@ class PlanarRegion(ImmutableArrayRecord):
         Returns
         -------
         PlanarRegion
-            New immutable region containing the supplied cuts and sample evidence.
+            New read-only region containing the supplied cuts and sample evidence.
         """
 
         points = _points(samples, self.bounds.dimension)
@@ -695,7 +700,7 @@ class PlanarRegion(ImmutableArrayRecord):
         Returns
         -------
         PlanarRegion
-            Immutable region containing the retained cuts and merged evidence.
+            Read-only region containing the retained cuts and merged evidence.
         """
         combined = self.cuts + tuple(cuts)
         new_points = (
@@ -783,7 +788,7 @@ class PlanarRegion(ImmutableArrayRecord):
         Returns
         -------
         tuple of numpy.ndarray and tuple
-            Removal-mask columns and corresponding geometry payloads.
+            Removal-mask columns and corresponding geometry description.
         """
         from .trimming import planar_trimming_candidates
 
@@ -825,7 +830,7 @@ class PlanarRegion(ImmutableArrayRecord):
         return self.update_candidate_space(samples, is_inside, cuts)
 
     def expanded(self, growth_rate: float) -> PlanarRegion:
-        """Move cuts and evidence outward within the immutable design bounds.
+        """Move cuts and evidence outward within the read-only design bounds.
 
         Parameters
         ----------
@@ -835,7 +840,7 @@ class PlanarRegion(ImmutableArrayRecord):
         Returns
         -------
         PlanarRegion
-            New immutable region expanded within its design bounds.
+            New read-only region expanded within its design bounds.
         """
         if not np.isfinite(growth_rate) or growth_rate < 0:
             raise ValueError("growth_rate must be nonnegative and finite")

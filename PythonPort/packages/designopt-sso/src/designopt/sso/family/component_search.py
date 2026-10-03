@@ -50,7 +50,8 @@ def _common_problem_key(
     """Return a snapshot key for region geometry and common-design policy.
 
     Include region identity, revision, bounds, retained definitions, cuts, and scoring
-    configuration. Keep callback identity in the key. If callback-internal state changes, reset the
+    configuration. Keep configured function identity in the key. If configured function-internal
+    state changes, reset the
     cache explicitly.
     """
     settings = getattr(finder, "common_design_options", None)
@@ -79,7 +80,8 @@ def _bind_common_cache(
 ) -> None:
     """Bind cached answers to the complete common-design problem.
 
-    Reset answers when the geometry or policy snapshot changes. Retain region and callback
+    Reset answers when the geometry or policy snapshot changes. Retain region and configured
+    function
     references so their identities remain valid while the cache owns the key.
     """
     cache.bind_problem(_common_problem_key(regions, finder, score_factory))
@@ -118,9 +120,10 @@ def _configured_subproblem_finder(
     use_variant_score: bool,
     rng: np.random.Generator,
 ) -> CommonDesignFinder | None:
-    """Return an injected finder or a finder bound to the selected search settings.
+    """Return a caller-supplied finder or a finder bound to the selected search settings.
 
-    Reject conflicting finder and commonality-optimizer inputs. Otherwise combine native settings
+    Reject conflicting finder and commonality-optimizer inputs. Otherwise combine built-in Python
+    settings
     with the workflow's constraint, score, and generator policy before binding the finder.
     """
     if finder is not None:

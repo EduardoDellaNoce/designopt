@@ -81,7 +81,7 @@ def _constant(samples: np.ndarray) -> DesignEvaluation:
 
 
 def _compensation(base: Callable = _constant, **options: object) -> CompensationEvaluator:
-    """Construct one A/one B fixture with a single literal initial B design."""
+    """Construct one A/one B controlled test example with a single literal initial B design."""
     return CompensationEvaluator(
         base,
         [True, False],
@@ -132,7 +132,7 @@ def test_compensation_empty_schema_is_known_or_explicitly_unavailable() -> None:
 
 
 def test_fast_forward_numeric_config_is_snapshotted_and_pickle_remains_read_only() -> None:
-    """Mutation of caller arrays cannot alter the frozen evaluator's effective deficits."""
+    """Changes to caller arrays cannot alter the read-only evaluator's effective deficits."""
     default = np.array([-2.0])
     lower = np.array([-3.0])
     evaluator = FastForwardEvaluator(performance_lower=lower, performance_default_deficit=default)
@@ -239,7 +239,7 @@ def test_threshold_decision_uses_the_configured_channel_scoring(channel: str) ->
 def test_native_trimmer_selection_and_bound_options_preserve_outer_cap(
     component: bool, bound: bool
 ) -> None:
-    """Explicit and partially configured native trimmers cannot waive the workflow cap."""
+    """Explicit and partially configured built-in Python trimmers cannot waive the workflow cap."""
     points = np.array([[0.2], [0.8]])
 
     def evaluator(samples: np.ndarray) -> DesignEvaluation:
@@ -290,10 +290,10 @@ def test_native_trimmer_selection_and_bound_options_preserve_outer_cap(
 
 
 def test_unsupported_custom_trimmer_cap_rejects_before_evaluation() -> None:
-    """A custom callback without a declared maximum_passes cannot silently accept a cap."""
+    """A function without a declared maximum_passes cannot silently accept a pass limit."""
 
     def unsupported(*args: object, **kwargs: object) -> object:
-        """Represent an arbitrary strategy without a pass-budget contract."""
+        """Represent an arbitrary strategy without a pass-budget input and result rules."""
         raise AssertionError("unsupported callback was invoked")
 
     with pytest.raises(TypeError, match="maximum_passes"):
@@ -306,7 +306,7 @@ def test_unsupported_custom_trimmer_cap_rejects_before_evaluation() -> None:
 
 
 def test_component_chooser_uses_final_counts_independently_of_cut_history() -> None:
-    """Repeated overlapping diagnostics cannot outweigh the incumbent's final population."""
+    """Repeated overlapping diagnostics cannot outweigh the best final population."""
     region = (PlanarRegion(Box([0], [1])),)
     diagnostic = CutDiagnostics(0, None, 2, 0, 1, 2, 1, 1)
     incumbent = ComponentTrimResult(
@@ -407,10 +407,10 @@ def test_compensation_reuses_known_successful_solver_design_without_new_model_wo
 
 
 def test_plain_evaluation_model_work_cap_precedes_leaf_model_call() -> None:
-    """A leaf batch exceeding its model-row allowance is rejected without work."""
+    """An underlying-model batch exceeding its model-row allowance is rejected without work."""
 
     def unexpected(samples: np.ndarray) -> DesignEvaluation:
-        """Fail if an inadmissible leaf batch reaches its model."""
+        """Fail if an inadmissible underlying-model batch reaches its model."""
         raise AssertionError("unexpected leaf work")
 
     with pytest.raises(ModelWorkLimitError) as caught:
@@ -524,7 +524,7 @@ def test_allocation_admission_rejects_large_batch_before_sampling_or_model(compo
     """A requested batch beyond the scoped row cap performs no generated or evaluated work."""
 
     def unexpected(*args: object, **kwargs: object) -> object:
-        """Fail if initial validation calls either collaborator."""
+        """Fail if initial validation calls either supplied function or object."""
         raise AssertionError("unexpected allocation or model work")
 
     common = dict(
@@ -567,7 +567,7 @@ def test_retained_cut_history_is_bounded_independently_of_generated_diagnostics(
 
 
 def test_array_record_equality_compares_numeric_content_and_shape() -> None:
-    """Frozen numeric evaluator options have exact, unambiguous value equality."""
+    """Read-only numeric evaluator options have exact, unambiguous value equality."""
     policy = MeasureDeficitOptions(normalization_factor=1.0)
     config = dict(performance_deficit_options=policy, physical_deficit_options=policy)
     left = FastForwardEvaluator(performance_default_deficit=np.array([-1, -2]), **config)
@@ -587,7 +587,7 @@ def test_shared_binary_contract_rejects_false_membership_evidence(labels: object
 
 
 def test_shared_point_contract_rejects_nonfinite_design_coordinates() -> None:
-    """A nonfinite coordinate is rejected at the common sample boundary."""
+    """A NaN or infinite coordinate is rejected at the common sample boundary."""
     with pytest.raises(ValueError, match="samples"):
         _points([[np.inf]], 1)
 
@@ -600,7 +600,7 @@ def test_shared_trim_contract_rejects_unusable_removal_indices(order: object) ->
 
 
 def test_shared_growth_policy_clips_custom_factor_to_configured_range() -> None:
-    """A configured growth callback stays within factor and rate bounds."""
+    """A configured growth function stays within factor and rate bounds."""
     options = BoxSsoOptions(growth_adaptation=lambda purity, target, dimension, fraction: 2.0)
     actual = _adapt_growth(0.1, 0.5, 2.0, 1.0, 1, options)
     assert actual == pytest.approx(0.15, abs=1e-12)
@@ -608,7 +608,7 @@ def test_shared_growth_policy_clips_custom_factor_to_configured_range() -> None:
 
 @pytest.mark.parametrize("component", [False, True])
 def test_bound_native_trimmer_can_tighten_the_workflow_pass_cap(component: bool) -> None:
-    """A one-pass native binding is preserved inside an eight-pass outer allowance."""
+    """A one-pass built-in Python binding is preserved inside an eight-pass outer allowance."""
     points = np.array([[0.2], [0.8]])
 
     def evaluator(samples: np.ndarray) -> DesignEvaluation:

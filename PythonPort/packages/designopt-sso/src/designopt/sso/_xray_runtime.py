@@ -58,19 +58,20 @@ class XRayProjectionResult(ImmutableArrayRecord):
         Evaluation records aligned with ``projections``.
     work_plan : XRayWorkPlan
         Base estimate admitted before sampling, refined to account for known
-        response schemas before retaining or aggregating evaluator channels.
+        response column layouts before retaining or combining evaluator output arrays.
     domain_identity, domain_revision : str, int
         Identity and revision of the inputs that produced this result. Commitment checks both
         values.
     initial_rng_state : Mapping[str, object]
-        Owning generator state before projection sampling began.
+        Independent saved state of the generator used for projection sampling,
+        recorded before its first draw.
     evaluation_options : Mapping[str, object]
         Resolved sample count, chunk size and requirement space used by this
         operation, independently of configured defaults.
 
     Notes
     -----
-    Immutable numeric records separate computation from session updates. Identity and
+    Read-only numeric records separate computation from session updates. Identity and
     revision checks prevent a later configuration from accepting earlier results.
     """
 
@@ -104,7 +105,7 @@ class XRayOptimizationResult(ImmutableArrayRecord):
     Notes
     -----
     The result remains separate from accepted domain bounds until commitment validates
-    ownership and applies the candidate box.
+    which domain produced the result and applies the candidate box.
     """
 
     optimization: BoxOptimizationResult
@@ -120,6 +121,10 @@ class XRaySession:
 
     Evaluate projections or optimize a solution box from accepted domain inputs. Keep
     result records and their producing configuration identifiers.
+    Committing means checking the producing configuration and accepting complete results into this
+    session.
+    It creates no partial result updates, which lets background calculations preserve the previous
+    accepted results.
 
     Attributes
     ----------
@@ -227,7 +232,8 @@ class XRaySession:
     def discard_optimization(self) -> None:
         """Remove retained optimization results without changing accepted bounds or projections.
 
-        Clear optimization ownership and its work plan. Keep manual edits and projection
+        Clear the recorded domain identity for optimization and its work plan. Keep manual edits and
+        projection
         revisions.
 
         Notes
@@ -261,14 +267,15 @@ class XRaySession:
             Positive sample count for each selected variable pair. ``None``
             uses the domain setting and then a 3,000-sample fallback.
         maximum_evaluation_batch_size : int, default=10000
-            Maximum rows sent to a row-wise evaluator per call, independently
+            Maximum rows sent to an evaluator that processes one design per row per call,
+            independently
             of the total-work cap in the domain resource policy.
         requirement_space : RequirementSpace
             Policy used to combine performance and feasibility labels.
         rng : np.random.Generator | None
-            Random generator whose state is advanced by stochastic operations.
+            Random generator whose state is advanced by operations that draw random samples.
         cancel_requested : callable, optional
-            Zero-argument callback checked before and after every projection
+            Zero-argument configured function checked before and after every projection
             evaluation. Returning true aborts without replacing retained session
             results.
         progress_callback : callable, optional
@@ -313,6 +320,10 @@ class XRaySession:
         aligned channels, and return a configuration-bound result.
         Use the requested count or domain count, then 3,000. Check cancellation around
         projections and batches; report completed pairs through progress_callback.
+        A channel is a named array of measures, deficits, normalization factors, or other numeric
+        output.
+        Its schema specifies columns and element data type. All channels preserve one row per
+        sample.
 
         Notes
         -----
@@ -324,8 +335,9 @@ class XRaySession:
         the worst violated requirement as a one-based index.
         The result records the initial random number generator state, effective options,
         identity, and revision.
-        commit_result rejects a different or edited domain. Arbitrary callback allocations and
-        hidden mutable state remain caller owned.
+        commit_result rejects a different or edited domain. Arbitrary configured function
+        allocations and
+        hidden changeable state remain caller owned.
         """
         domain = self.domain.snapshot()
         count = domain.number_samples_per_plot if number_samples is None else number_samples
@@ -354,15 +366,16 @@ class XRaySession:
         channel_schema: dict[str, tuple[int, int]] | None = None
 
         def admit_channels(schema: Mapping[str, tuple[int, int]]) -> None:
-            """Validate numeric channel retention before copying or combining batches.
+            """Validate storage of numeric output arrays before copying or combining batches.
 
-            Require every later batch schema to match the first. Refine work_plan using widths,
+            Require every later batch column layout to match the first. Refine work_plan using
+            widths,
             element sizes, and existing retained arrays.
 
             Notes
             -----
             Conservative multipliers cover coexisting chunk results, combined arrays, and
-            immutable copies. Revalidate the enlarged plan before retention.
+            read-only copies. Revalidate the enlarged plan before retention.
             """
             nonlocal work_plan, channel_schema
             if channel_schema is not None:
@@ -371,7 +384,7 @@ class XRaySession:
                 return
             channel_schema = dict(schema)
             numeric_per_row = sum(width * itemsize for width, itemsize in schema.values())
-            # Batch results, combined arrays, and immutable deficit copies can coexist.
+            # Batch results, combined arrays, and read-only deficit copies can coexist.
             # Count four full numeric sets and two returned batches to conservatively
             # bound library-owned copies across all projection pairs.
             numeric_bytes = numeric_per_row * work_plan.sample_count
@@ -496,7 +509,7 @@ class XRaySession:
             Box solution space optimization controls. ``None`` reuses the domain's
             configured ``BoxSsoOptions`` or converts its option mapping.
         rng : np.random.Generator | None
-            Random generator whose state is advanced by stochastic operations.
+            Random generator whose state is advanced by operations that draw random samples.
 
         Returns
         -------
@@ -549,13 +562,17 @@ class XRaySession:
 
         Reject unsupported results, changed domain identities or revisions, and work plans
         that exceed current limits. Call this method on the session owner's thread.
+        Committing means accepting a validated result into the session.
+        The caller must coordinate threads; this method does not create locks or other
+        thread-coordination tools.
 
         Notes
         -----
         Projection commitment replaces aligned results and operation metadata. Optimization
         commitment validates and installs candidate bounds before recording the result.
-        All freshness checks run before mutation. Background callers separately enforce thread
-        ownership; this method does not create synchronization primitives.
+        All freshness checks run before changes. Background callers separately require the
+        controller
+        thread; this method does not create thread-coordination tools.
         """
         if not isinstance(result, (XRayProjectionResult, XRayOptimizationResult)):
             raise TypeError("result must be an XRay engine result")
@@ -605,7 +622,7 @@ class XRaySession:
         Raises
         ------
         ValueError
-            If arbitrary evaluation metadata retention prevents deterministic
+            If arbitrary evaluation metadata retention prevents repeatable
             memory accounting or a calculated limit is exceeded.
 
         Notes
@@ -613,7 +630,7 @@ class XRaySession:
         Expand phase sample schedules by repeating their final entry when needed. Sum phase
         evaluations and bound the largest batch.
         Account for selected retained samples, labels, scores, and interval diagnostics.
-        Evaluator-internal allocation remains outside library ownership.
+        Memory allocated inside the evaluator remains outside the library estimate.
         The plan reports no enforced hard deadline because in-process workers cannot terminate
         arbitrary evaluator code.
         """
@@ -762,7 +779,8 @@ class XRaySession:
         Raises
         ------
         ValueError
-            If a consumed channel is stale or retained projection rows exceed policy.
+            If an output array used for export no longer matches its producing inputs or retained
+            projection rows exceed policy.
 
         Notes
         -----
@@ -776,13 +794,14 @@ class XRaySession:
     def session_record(self) -> dict[str, object]:
         """Return a portable configuration and completion record.
 
-        Include producing-input status, native results, effective options, and unavailable
-        channels.
+        Include producing-input status, built-in Python results, effective options, and unavailable
+        output arrays.
 
         Notes
         -----
-        Tagged values distinguish absence from nonfinite numbers. Callback references describe
-        names but cannot reproduce hidden mutable state.
+        Tagged values distinguish absence from NaN or infinite numbers. Configured function
+        references describe
+        names but cannot reproduce hidden changeable state.
         """
         from ._xray_export import _session_record
 
@@ -879,14 +898,16 @@ def _retained_projection_numeric_bytes(
     Returns
     -------
     int
-        Array bytes, counting duplicate array objects once. Opaque callback
+        Array bytes, counting duplicate array objects once. Implementation-specific configured
+        function
         metadata and nonnumeric frontend state remain outside this estimate.
 
     Notes
     -----
     Object identity avoids counting the same array object twice. Shared storage through
     distinct views may still be counted conservatively.
-    Arbitrary callback metadata and nonnumeric display state remain outside this estimate.
+    Arbitrary configured function metadata and nonnumeric display state remain outside this
+    estimate.
     """
     arrays: list[np.ndarray] = []
     for projection in projections:

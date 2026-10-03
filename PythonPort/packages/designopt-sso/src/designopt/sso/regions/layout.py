@@ -42,7 +42,7 @@ class ComponentLayout(ImmutableArrayRecord):
     require_complete: bool = True
 
     def __post_init__(self) -> None:
-        """Validate constructor fields, normalize their values, and copy mutable data."""
+        """Validate constructor fields, normalize their values, and copy changeable data."""
         dimension = np.asarray(self.dimension)
         if (
             dimension.ndim != 0

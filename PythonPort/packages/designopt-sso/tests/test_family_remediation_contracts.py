@@ -45,7 +45,7 @@ def _return_initial(
     constraint: Callable | None,
     **options: object,
 ) -> OptimizationResult:
-    """Return a deterministic initial witness with its evaluated cost."""
+    """Return a repeatable initial witness with its evaluated cost."""
     return OptimizationResult(initial, objective(initial))
 
 
@@ -97,7 +97,7 @@ def test_typed_assignment_rejects_values_before_conversion(value: object) -> Non
 
 
 def test_typed_assignment_snapshot_survives_caller_mutation() -> None:
-    """Assignment values are an independent immutable snapshot."""
+    """Assignment values are an independent read-only snapshot."""
     original = np.array([0], dtype=np.int64)
     result = AssignmentMetaheuristicResult(original)
     original[0] = 1

@@ -1,4 +1,4 @@
-"""Test Box X-Ray configuration ownership and retained evaluation evidence.
+"""Test Box X-Ray independent configuration copies and retained evaluation evidence.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -42,7 +42,7 @@ def _domain(**options: object) -> XRayDomain:
 @pytest.mark.parametrize("form", ["mapping", "pairs", "alternating"])
 @pytest.mark.parametrize("option", ["sampling_options", "optimization_options"])
 def test_every_option_input_form_owns_nested_values(form: str, option: str) -> None:
-    """Caller mutations and public in-place changes cannot rewrite model inputs."""
+    """Caller changes and public in-place changes cannot rewrite model inputs."""
     source = {"nested": {"position": np.array([0.2, 0.4]), "schedule": [1, 2]}}
     value = (
         source
@@ -87,7 +87,7 @@ def test_replacing_sampler_options_rejects_result_from_previous_configuration() 
     "bound, expected", [("lower", 0.0), ("upper", 1.0), ("box_lower", 0.2), ("box_upper", 0.8)]
 )
 def test_variable_scalar_buffers_cannot_change_geometry(bound: str, expected: float) -> None:
-    """Accepted zero-dimensional bounds become owning immutable Python numbers."""
+    """Accepted zero-dimensional bounds become owning read-only Python numbers."""
     source = np.array(expected)
     values = {"lower": 0.0, "upper": 1.0, "box_lower": 0.2, "box_upper": 0.8, bound: source}
     record = DesignVariable("x", **values)
@@ -97,7 +97,7 @@ def test_variable_scalar_buffers_cannot_change_geometry(bound: str, expected: fl
 
 @pytest.mark.parametrize("bound", ["lower", "upper"])
 def test_qoi_scalar_buffers_cannot_change_requirement_limits(bound: str) -> None:
-    """Accepted scalar buffers cannot change future labels behind a frozen record."""
+    """Accepted scalar buffers cannot change future labels behind a read-only record."""
     source = np.array(0.5)
     record = QuantityOfInterest("q", **{bound: source})
     source[...] = 9.0
@@ -109,10 +109,12 @@ def test_qoi_scalar_buffers_cannot_change_requirement_limits(bound: str) -> None
 
 
 def test_wide_known_raw_channels_fail_before_retaining_a_result() -> None:
-    """Matching deficit schemas do not exempt wide supported metadata channels."""
+    """Matching deficit column layouts do not exempt wider numeric supporting-data arrays from
+    memory limits.
+    """
 
     class WideRaw:
-        """Return a small deficit channel with wider supported numeric evidence."""
+        """Return a small deficit array with wider supported numeric evidence."""
 
         def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
             """Supply known raw and normalization matrices aligned with each chunk."""
@@ -263,7 +265,7 @@ def test_raw_mapping_conversion_policies_and_physical_limits_are_domain_owned() 
 
 
 def test_retained_numeric_counter_counts_shared_known_buffers_once() -> None:
-    """Atomic replacement admission counts existing arrays without duplicate aliases."""
+    """Replacement checks count each existing array once, even when several fields reference it."""
     from designopt.sso._xray_runtime import _retained_projection_numeric_bytes
     from designopt.sso.models import Box, ProjectionEvaluation
 
@@ -281,11 +283,11 @@ def test_retained_numeric_counter_counts_shared_known_buffers_once() -> None:
 
 
 def test_known_raw_numeric_evidence_owns_returned_callback_buffers() -> None:
-    """Later callback-buffer mutation cannot rewrite retained raw measure evidence."""
+    """Later configured function-buffer changes cannot rewrite retained raw measure evidence."""
     source = np.array([[0.2], [0.4]])
 
     class RawBuffer:
-        """Return valid deficits with an otherwise borrowed raw metadata buffer."""
+        """Return valid deficits with an otherwise caller-supplied raw metadata buffer."""
 
         def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
             """Associate the controlled raw buffer with this two-row sample batch."""

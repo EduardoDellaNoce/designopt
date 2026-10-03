@@ -6,6 +6,9 @@ Python snake-case names and public CamelCase names map to typed solution-space o
 (SSO) options.
 Each case receives a separate random generator with the same initial state.
 This shared initial state supports controlled comparisons and sensitivity studies.
+Snake-case names join lowercase words with underscores. CamelCase names join words with capital
+letters.
+A typed options object stores validated named fields instead of unrestricted option keys.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -94,7 +97,7 @@ class BatchCase(ImmutableArrayRecord):
     options: Mapping[str, object]
 
     def __post_init__(self) -> None:
-        """Validate constructor fields, normalize their values, and copy mutable data."""
+        """Validate constructor fields, normalize their values, and copy changeable data."""
         if not isinstance(self.id, str) or not self.id.strip():
             raise ValueError("batch case ID must not be empty")
         if not isinstance(self.reference_id, str):
@@ -360,7 +363,7 @@ def read_batch_cases(
 
 
 def _validate_batch_cases(cases: object) -> tuple[BatchCase, ...]:
-    """Materialize and validate a batch-case sequence before any run starts."""
+    """Construct and validate a batch-case sequence before any run starts."""
 
     if isinstance(cases, (str, bytes)) or not isinstance(cases, Sequence):
         raise TypeError("cases must be a sequence of BatchCase instances")
@@ -435,7 +438,7 @@ def run_batch(
         Optional factory that creates an evaluator per case. It can accept no arguments or the
         current case.
     seed : int | None
-        Random-state input used to make stochastic operations reproducible.
+        Random-state input used to make operations that draw random samples reproducible.
     """
 
     processed = _validate_batch_cases(cases)
@@ -590,7 +593,7 @@ def _snake_case(name: str) -> str:
 
 
 def _enum_value(name: str, value: object) -> object:
-    """Coerce known string-valued public options to their enum contracts."""
+    """Coerce known string-valued public options to their enum input and result rules."""
     if (
         name
         in {
@@ -627,7 +630,7 @@ def _build_options[OptionsT: (BoxSsoOptions, ComponentSsoOptions)](
     fixed: Mapping[str, object],
     specific: Mapping[str, object],
 ) -> OptionsT:
-    """Merge, normalize, bind callbacks, and validate one typed option object."""
+    """Merge, normalize, bind configured functions, and validate one typed option object."""
     accepted = {field.name for field in fields(option_type) if field.init}
     inherited_names = {_snake_case(name) for name in fixed}
     combined = {
@@ -759,11 +762,14 @@ def sso_stochastic_options(
     style.
 
     Python field names and public CamelCase names are both accepted.
-    Callback ``...Options`` payloads are bound into closures, keeping the
-    resulting algorithm API idiomatic and avoiding ignored option cells.
+    Configured function ``...Options`` values are saved in closures, keeping the
+    algorithm interface consistent with Python calling conventions and avoiding ignored option
+    cells.
     ``CandidateSpaceFactories`` accepts a domain-to-region factory or a tuple
     of component factories. Bind geometric configuration on those factories;
     each returned candidate owns its initialization and trimming methods.
+    A closure is a nested function that retains configuration from its enclosing function.
+    It applies saved options each time the algorithm calls the configured function.
 
     Parameters
     ----------
@@ -777,7 +783,7 @@ def sso_stochastic_options(
     Returns
     -------
     BoxSsoOptions or ComponentSsoOptions
-        Fully validated option object with callback options captured in
+        Fully validated option object with configured function options captured in
         closures.
     """
 
@@ -795,24 +801,24 @@ def _callback_keywords(
     *,
     callback_name: str = "callback",
 ) -> dict[str, object] | None:
-    """Normalize a mapping or a name/value sequence callback payload."""
+    """Normalize a mapping or a name/value sequence of options for a configured function."""
 
     def item(name: object, value: object) -> tuple[str, object]:
-        """Normalize one callback option name/value pair.
+        """Normalize one configured function option name/value pair.
 
         Parameters
         ----------
         name : object
-            Stable programmatic name used for lookup and serialization.
+            Stable programmatic name used for lookup and saved records.
         value : object
             Option value paired with ``name``. Supported enum spellings and
-            the infinite maximum-evaluation sentinel are converted for the
-            callback's Python interface.
+            infinity used to mark an unrestricted evaluation limit are converted for the
+            configured function's Python interface.
 
         Returns
         -------
         tuple[str, object]
-            Normalized snake-case option name and its converted callback value.
+            Normalized snake-case option name and its converted configured function value.
         """
         normalized = _snake_case(str(name))
         normalized = _CALLBACK_OPTION_ALIASES.get(normalized, normalized)
@@ -845,7 +851,7 @@ def _configure_callback(
     *,
     callback_name: str = "callback",
 ) -> object:
-    """Bind batch option payloads into an idiomatic callback closure."""
+    """Create a nested function that retains table option values for later calls."""
 
     if raw_options is None or (
         isinstance(raw_options, Sequence)
@@ -872,19 +878,20 @@ def _configure_callback(
         Parameters
         ----------
         args : tuple[object, ...]
-            Positional arguments forwarded to the configured callback.
+            Positional arguments forwarded to the configured function.
         kwargs : dict[str, object]
             Call-site keyword arguments. Configured options override duplicate
             ordinary names; hard pass/resource limits use the tighter bound and
             diagnostic retention requires both caller and configured opt-in.
         configured : Mapping[str, object]
-            Normalized bound callback options; entries matching supplied
+            Normalized bound configured function options; entries matching supplied
             positional parameters replace those positional values.
 
         Returns
         -------
         object
-            Value returned by the callback after merging configured and call-site arguments.
+            Value returned by the configured function after merging configured and call-site
+            arguments.
         """
         merged = {**kwargs, **configured}
         caller = dict(kwargs)
@@ -925,17 +932,18 @@ def _configure_callback(
         return configured_callback(*positional, **merged)
 
     def bind_nested(mapping: dict[str, object]) -> dict[str, object]:
-        """Recursively bind option payloads for callbacks owned by callbacks.
+        """Recursively bind option values for configured functions owned by configured functions.
 
         Parameters
         ----------
         mapping : dict[str, object]
-            Option mapping in which a nested callback and its keyword options are bound.
+            Option mapping in which a nested configured function and its keyword options are bound.
 
         Returns
         -------
         dict[str, object]
-            Callback wrapper with nested callable options bound recursively.
+            Configured function wrapper with nested function or object that can be called options
+            bound recursively.
         """
         for options_name, target_name in _NESTED_CALLBACK_OPTIONS.items():
             if options_name not in mapping:
@@ -958,7 +966,7 @@ def _configure_callback(
 
         @wraps(configured_callback)
         def configured_keywords(*args: object, **kwargs: object) -> object:
-            """Invoke the callback with normalized bound keyword options."""
+            """Invoke the configured function with normalized bound keyword options."""
             return invoke(args, kwargs, keywords)
 
         return configured_keywords
@@ -967,19 +975,19 @@ def _configure_callback(
 
         @wraps(configured_callback)
         def configured_positional(*args: object, **kwargs: object) -> object:
-            """Append an explicitly positional callback option sequence.
+            """Append an explicitly positional configured function option sequence.
 
             Parameters
             ----------
             *args : object
                 Positional arguments supplied by the batch algorithm at call time.
             **kwargs : object
-                Keywords forwarded unchanged to the configured callback.
+                Keywords forwarded unchanged to the configured function.
 
             Returns
             -------
             object
-                Value returned by the configured callback after appending ``options``.
+                Value returned by the configured function after appending ``options``.
             """
             return configured_callback(*args, *options, **kwargs)
 
@@ -1027,7 +1035,7 @@ def batch_sso_stochastic_analysis(
     Parameters
     ----------
     cases : sequence of BatchCase or path-like
-        Materialized cases or a batch table accepted by :func:`read_batch_cases`.
+        Constructed cases or a batch table accepted by :func:`read_batch_cases`.
     evaluator : DesignEvaluator
         Shared evaluator; ``evaluator_factory`` can create isolated instances.
     initial_design : object

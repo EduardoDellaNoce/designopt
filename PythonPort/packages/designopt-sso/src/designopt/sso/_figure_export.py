@@ -35,6 +35,7 @@ def _retain_figure(
     suffixes, or a single suffix string) requesting more than one saved
     file per figure. It defaults
     to ``("png",)`` and is not forwarded to :meth:`Figure.savefig`.
+    An iterable is a collection whose entries Python can read one at a time.
     """
     if not any(item is figure for item in figures):
         figures.append(figure)

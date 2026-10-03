@@ -260,6 +260,8 @@ def _validate_workbook_sheet_count(
 
     Reject a sheet count above the configured limit or malformed workbook metadata.
     Require the defensive parser dependency.
+    A namespace prefix identifies the XML vocabulary attached to an element name.
+    The sheet counter compares the element's local name after removing that prefix.
 
     Notes
     -----
@@ -326,7 +328,8 @@ def _validate_workbook_sheet_count(
 
             Notes
             -----
-            Match the local element name after removing any namespace prefix. Count each streamed
+            Match the local element name after removing the XML prefix before a colon. Count each
+            streamed
             declaration independently.
             """
             del attributes
@@ -367,7 +370,7 @@ class _WorksheetData:
 
     Notes
     -----
-    The immutable wrapper lets row parsers read values and fill styles from the same row
+    The read-only wrapper lets row parsers read values and fill styles from the same row
     without reopening the workbook.
     """
 
@@ -384,10 +387,13 @@ def _read_workbook(
 
     Require the optional workbook reader dependency and every required sheet. Return
     normalized worksheet data keyed by sheet name.
+    A formula cache stores the most recent numeric result saved by Excel. This reader does not
+    recalculate formulas.
 
     Notes
     -----
-    Preflight worksheet dimensions, open the workbook read-only, and use cached formula
+    Check worksheet dimensions before reading data, open the workbook read-only, and use cached
+    formula
     values. Always close it after row extraction.
     """
     try:
@@ -729,6 +735,8 @@ def _options_from_rows(
 
     Require description and value columns. Ignore rows without descriptions and reject
     duplicate normalized option names.
+    A literal is text representing a stored value, such as a number, list, or dictionary.
+    Literal parsing reads that value without executing arbitrary Python expressions.
 
     Notes
     -----
@@ -788,7 +796,7 @@ def _numeric_entry(value: object) -> float:
     Notes
     -----
     Replace commas with decimal points before text conversion. Callers interpret NaN
-    according to each column's missing-value contract.
+    according to each column's missing-value input and result rules.
     """
     if _is_empty(value):
         return np.nan

@@ -1,4 +1,4 @@
-"""Compare candidate geometry and construct deterministic keys for ties.
+"""Compare candidate geometry and construct repeatable keys for ties.
 
 Coordinates are normalized to their declared design domains. Convex comparisons use boundary
 vertices and bounded optimization.
@@ -132,7 +132,7 @@ def _corner_faces(region: CandidateRegion, maximum_cells: int) -> FloatArray:
                     ]
                 )
     # Cell interiors do not represent isolated boundary sets. Include maximal
-    # retained lower-dimensional strata; immediate containing strata identify
+    # retained faces, edges, and points; pieces that immediately contain them identify
     # pieces already represented by full-dimensional exposed faces.
     strata_indices = list(product(*(range(size) for size in strata_shape)))
     strata_points = np.asarray(
@@ -337,6 +337,11 @@ def geometry_change(
     compare canonical exposed faces; changed face topology conservatively
     returns one, otherwise maximum face endpoint movement is used. Unsupported
     analytical/custom geometry raises rather than certifying convergence.
+    L-infinity distance uses the largest absolute coordinate difference.
+    Hausdorff distance takes the largest distance from either set to its nearest point in the other
+    set.
+    Face topology describes how boundary faces connect; changed connections use the conservative
+    value one.
     """
     from .bounding_box import BoundingBoxRegion
     from .corner import CornerRemovalRegion
@@ -381,12 +386,13 @@ def geometry_is_subset(
     policy: GeometryWorkPolicy = _DEFAULT_GEOMETRY_WORK,
     maximum_cells: int | None = None,
 ) -> bool:
-    """Prove callback containment for convex or same-kind corner candidates.
+    """Prove configured function containment for convex or same-kind corner candidates.
 
     Convex comparisons allow the normalized linear programming (LP) feasibility tolerance of 1e-9.
     Corner comparisons check every cell and face in the common axis partition,
     within the explicit point-work cap. Mixed corner/convex containment is an
-    unsupported callback contract rather than an unproved containment claim.
+    unsupported configured function input and result rules rather than an unproved containment
+    claim.
     """
     from .corner import CornerRemovalRegion
 
