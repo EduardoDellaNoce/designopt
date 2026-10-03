@@ -280,9 +280,8 @@ def component_physical_feasibility(
     KeyError
         If ``component`` is not one of the supported component names.
     ValueError
-        If designs have the wrong width or contain nonpositive values, NaN (not a
-        number) (not a
-        number), or infinity.
+        If designs have the wrong width or contain nonpositive values,
+        not-a-number (NaN) values, or infinity.
     FileNotFoundError
         If the selected component catalogue is absent from ``data_folder``.
     ValueError
@@ -381,6 +380,9 @@ def quadrotor_uav_model(
 
     Payload mass is the mass of the carried load, expressed in grams. It excludes the
     listed aircraft component masses.
+    NumPy applies this shared scalar to every design row through broadcasting, which
+    expands compatible length-one or missing array axes during arithmetic.
+    Vectorization evaluates the complete design batch through array operations.
     """
 
     samples = _component_samples(designs, 13, "quadrotor designs")
@@ -635,6 +637,10 @@ def _load_hull(component: ComponentName, resolved_folder: str) -> tuple[FloatArr
     A facet is a flat hull boundary face, and its normal is a perpendicular vector.
     A cache retains loaded data for reuse; the key identifies which component and
     directory produced those arrays.
+    Reusing a function result for the same arguments is memoization.
+    The cache holds at most ten component/directory pairs. When full, it evicts the
+    least recently used (LRU) pair. File changes at the same path do not change the key;
+    call refresh_component_catalogues to reload that data.
     """
 
     filename, properties = _COMPONENT_FILES[component]
@@ -697,9 +703,8 @@ def _component_samples(value: object, width: int, name: str) -> FloatArray:
     Raises
     ------
     ValueError
-        If the value has the wrong shape or any entry is nonpositive, NaN (not a number)
-        (not a
-        number), or infinite.
+        If the value has the wrong shape or any entry is nonpositive,
+        not-a-number (NaN), or infinite.
 
     Notes
     -----

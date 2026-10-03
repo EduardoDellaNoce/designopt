@@ -42,6 +42,10 @@ class WorkspaceProject:
 
     Notes
     -----
+    A dataclass generates initialization for the declared fields.
+    Its frozen setting prevents field reassignment; slots reserve declared attribute storage.
+    Freezing fields alone does not make referenced containers immutable.
+    Discovery also stores dependency sequences as tuples and extras in a read-only mapping.
     A distribution is an installable project with its own metadata and version. Import
     roots are its top-level Python import names.
     An umbrella project selects component dependencies without providing its own

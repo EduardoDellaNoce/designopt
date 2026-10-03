@@ -48,8 +48,13 @@ def run() -> dict[str, OptimizationResult]:
     Covariance matrix adaptation evolution strategy (CMA-ES) uses a local seeded (using
     a specified random-generator initial value) generator.
     Limited-memory Broyden-Fletcher-Goldfarb-Shanno (L-BFGS) retains curvature
-    information through
-    vector pairs.
+    information through vector pairs: design steps and their gradient changes.
+    Curvature describes how the gradient changes as the design moves.
+    A residual is the predicted line value minus its observed value.
+    The Jacobian stores each residual's first derivative with respect to each parameter.
+    NumPy pairs every parameter row with every observation through broadcasting,
+    which expands compatible length-one array axes. This vectorized residual callback
+    computes a complete batch through array arithmetic.
 
     Returns
     -------

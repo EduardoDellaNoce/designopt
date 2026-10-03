@@ -67,6 +67,8 @@ The differential-evolution adapter supports serial sample-major callbacks and
 rejects `vectorized=True` or `workers != 1` before model evaluation. `SolverSpec`
 loads only the selected implementation and options type and can describe a small
 caller-provided adapter without editing a process-wide stored list of solver implementations.
+An adapter presents one implementation through the solver's expected interface.
+Dispatch selects and invokes that implementation; lazy loading imports it only when selected.
 
 ::: designopt.point.problem
     options:

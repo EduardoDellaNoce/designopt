@@ -30,7 +30,8 @@ class StageProcessOwner(Protocol):
     """Define how a stage starts, cleans, and terminates its process and child processes.
 
     A Python Protocol specifies required methods without requiring inheritance from a
-    common implementation.
+    common implementation. Acceptance by matching method signatures is structural typing.
+    An injected owner can therefore provide process control through its own implementation.
     """
 
     def start(

@@ -874,6 +874,8 @@ def types(session: nox.Session) -> None:
 
     mypy checks declared value types without running the program. A protocol specifies
     required methods and attributes.
+    Checking compatibility by these declared interfaces is structural typing;
+    implementations need not inherit from one shared class.
 
     A Nox session runs named commands in an isolated Python environment.
     """

@@ -37,6 +37,13 @@ def euclidean_distance(designs: FloatArray, target: FloatArray) -> FloatArray:
         One Euclidean distance (L2 norm) per design. The retained singleton column
         satisfies the
         bottom-up mapping interface for one performance measure.
+
+    Notes
+    -----
+    NumPy treats the target vector as having a length-one row axis and expands it
+    across all design rows. This compatible-axis expansion is broadcasting.
+    Array subtraction and norms evaluate the batch together; this is vectorization.
+    keepdims retains a length-one response axis, called a singleton dimension.
     """
     return np.linalg.norm(designs - target, axis=1, keepdims=True)
 

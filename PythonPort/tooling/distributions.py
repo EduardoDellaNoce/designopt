@@ -27,10 +27,10 @@ from tooling.workspace import discover_workspace
 class Distribution:
     """Store one release project, its Nox session target, and its behavioral test selection.
 
-    A distribution is an installable project with its own metadata and version. A Nox
-    session is a named isolated command run.
-
+    A distribution is an installable project with its own metadata and version.
     A Nox session runs named commands in an isolated Python environment.
+    A dataclass generates initialization for these fields. Its frozen setting prevents
+    field reassignment; the stored sequences are immutable tuples.
     """
 
     name: str

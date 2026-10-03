@@ -49,6 +49,8 @@ def _car_crash_5d_evaluator(samples: np.ndarray, parameters: np.ndarray) -> np.n
     XRayDomain calls plain mappings as evaluator(samples, parameter_vector), while the
     crash model
     accepts scalar speed.
+    This function is an adapter: it converts the domain's call interface into the
+    crash model's accepted inputs.
     """
 
     return car_crash_5d(samples, float(np.asarray(parameters)[0]))
@@ -57,6 +59,10 @@ def _car_crash_5d_evaluator(samples: np.ndarray, parameters: np.ndarray) -> np.n
 @dataclass(slots=True)
 class XRaySessionResult:
     """Parsed domain, evaluated session, and export folder for one run.
+
+    A dataclass generates initialization for these named fields.
+    Slots reserve declared attribute storage, but the fields and session remain mutable.
+    Mutable state can change after construction.
 
     Attributes
     ----------

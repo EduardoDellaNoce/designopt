@@ -11,11 +11,15 @@ Public application programming interfaces (APIs) use snake_case, complete type h
 Snake_case separates lowercase words with underscores. Type hints declare intended input and result types.
 A dataclass stores named settings or result fields.
 Type hints describe these fields. Validation checks their values.
+Protocols specify required method interfaces. Structural typing accepts matching interfaces without requiring inheritance from a shared implementation.
 Sample-major arrays store one design per row and one variable per column.
 Pass an explicit `numpy.random.Generator` to stochastic functions, whose results can vary with random sampling.
 Do not change global random state.
 For each behavior change, add focused tests to the owning package.
 Put tests of cross-package workflows in `examples/tests`.
+Use fixtures, controlled inputs and resources prepared for tests, to isolate each test's state.
+Register cleanup when allocating resources. This cleanup phase is teardown.
+Teardown must restore changed state and release owned resources after success or failure.
 
 Document modules and callables with PEP 257 docstrings in the NumPy style used
 by the API reference. A callable is a function or object that can be called.

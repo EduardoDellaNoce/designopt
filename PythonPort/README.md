@@ -85,6 +85,7 @@ This lets separate wheels contribute `designopt.*` packages without sharing sour
 - Public APIs use typed dataclasses and protocols.
   A dataclass stores named settings or result fields.
   A protocol specifies required methods and attributes without requiring inheritance from one class.
+  This interface-based compatibility is structural typing.
 - Missing or unprocessed data remains `None`; it is not converted to zero.
 - Names follow Python conventions. `designopt.point.solve` dispatch selects and calls
   a solver by name; see [docs/point-optimization.md](docs/point-optimization.md).

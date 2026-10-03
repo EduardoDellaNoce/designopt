@@ -43,12 +43,16 @@ estimates belong in retained run evidence.
 
 ### Immutable records
 
-Frozen public records are value snapshots: saved copies that cannot be changed.
-NumPy arrays must own read-only copies of their data.
-Recursively snapshot nested mappings, sequences, and sets. Pickle round trips must restore the same immutability. Mutable
-working state belongs in an explicitly mutable service or transaction object,
-not behind a frozen dataclass annotation.
 A dataclass declares named fields; its frozen setting prevents replacing those fields.
+This restriction is shallow immutability: referenced mutable objects can still change.
+For supported value fields, frozen public records retain independent, read-only snapshots.
+NumPy arrays must own read-only copies of their data.
+Recursively snapshot supported nested mappings, sequences, and sets.
+Pickle round trips must restore these protections.
+Explicitly opaque fields retain caller ownership. Here, opaque means data that the snapshot helper leaves unchanged.
+Unsupported objects also retain their identity.
+Keep other mutable working state in an explicitly mutable service or transaction object.
+The frozen dataclass setting alone does not protect that state.
 
 ### Archive paths and commits
 

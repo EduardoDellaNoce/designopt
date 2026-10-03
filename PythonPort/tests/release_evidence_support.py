@@ -1,8 +1,8 @@
-"""Create retained release-evidence controlled test inputs for publication tests.
+"""Create retained release-evidence fixtures for publication tests.
 
-Write controlled archive bytes, logs, and primary outputs, then use the real report
-writer to
-bind their hashes.
+Fixtures are controlled inputs and resources prepared for a test.
+Write controlled archive bytes, logs, and primary outputs, then use the real report writer
+to bind their hashes. These archive files contain synthetic bytes, not installable packages.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

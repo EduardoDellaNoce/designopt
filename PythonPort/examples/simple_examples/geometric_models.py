@@ -108,6 +108,11 @@ def distance_to_centers(designs: object, centers: object | None = None) -> Float
 
     Notes
     -----
+    Insert a length-one axis, called a singleton dimension, in each input matrix.
+    NumPy expands these compatible axes to pair every design with every center.
+    This array-shape rule is broadcasting. The differences have shape
+    ``(n_samples, n_centers, n_variables)`` before taking each coordinate-vector norm.
+    Computing these pairs through array operations is vectorization.
     Applying lower and upper limits to a distance column creates spherical or
     hollow-spherical requirement regions.
     """

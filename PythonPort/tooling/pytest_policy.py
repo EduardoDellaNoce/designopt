@@ -6,6 +6,8 @@ into a failure.
 
 Collection discovers test modules and test functions before execution. A pytest plugin
 adds behavior through named functions called by pytest.
+These hook functions are callbacks: supplied functions invoked when the matching test event occurs.
+Selecting registered hooks for each event is dispatch.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

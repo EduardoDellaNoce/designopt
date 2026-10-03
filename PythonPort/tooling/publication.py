@@ -45,7 +45,11 @@ ATTESTATION_SCHEMA = "https://designopt.dev/release-attestation/v1"
 
 @dataclass(frozen=True)
 class VerifiedRelease:
-    """Store the verified report, archive paths, file hashes, and protected evidence inputs."""
+    """Store the verified report, archive paths, file hashes, and protected evidence inputs.
+
+    A dataclass generates initialization for these fields.
+    Its frozen setting prevents field reassignment, but does not freeze referenced mappings.
+    Publication checks the retained file hashes again before uploading the archives."""
 
     report: Mapping[str, Any]
     report_path: Path

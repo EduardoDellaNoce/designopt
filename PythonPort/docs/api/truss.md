@@ -49,8 +49,10 @@ supports are known, preparation also qualifies material-independent rigidity.
 Independent supported subsystems use the same column-normalized compatibility
 QR factorization threshold, `eps * max(block.shape)`.
 QR factorization separates the compatibility matrix into orthogonal and triangular factors to detect independent constraints. Mechanisms and numerically unresolved
-geometry fail explicitly. High stiffness conditioning alone does not reject a
-verified equilibrium. The condition diagnostic is deterministic.
+geometry fail explicitly. A mechanism is a free motion that does not stretch the bars.
+An ill-conditioned stiffness matrix can amplify small input or arithmetic errors in the displacement solution.
+Large stiffness differences can cause ill-conditioning even when the geometry is rigid.
+High stiffness conditioning alone does not reject a verified equilibrium. The condition diagnostic is deterministic.
 For at most 32 free coordinates, it uses the exact inverse one-norm.
 For larger systems, it uses lower estimates from evaluated vectors.
 It does not change global random state.

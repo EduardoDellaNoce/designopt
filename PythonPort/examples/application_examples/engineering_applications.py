@@ -96,6 +96,7 @@ class BrachistochroneSolution(ImmutableArrayRecord):
         -----
         The cycloid is parameterized on a dense angular grid and inverted with
         shape-preserving cubic interpolation.
+        This is piecewise cubic Hermite interpolation (PCHIP).
 
         Shape-preserving interpolation constructs a smooth curve without introducing
         extra extrema between monotone data points.
@@ -451,6 +452,9 @@ def _car_crash_outputs(
     The other columns are acceleration from the second force and the first-minus-second
     force
     difference.
+    NumPy applies a scalar speed to every design through broadcasting, which expands
+    compatible length-one or missing array axes during arithmetic.
+    Array operations evaluate all design rows together; this is vectorization.
     """
 
     energy = 0.5 * mass * speed**2 - (force_1 * displacement_1 + force_2 * displacement_2)
@@ -501,9 +505,8 @@ def _samples(
 def _vector(value: object, *, size: int, name: str) -> FloatArray:
     """Convert input to a finite vector with the specified number of entries.
 
-    Use the shared vector validator, then reject an incorrect length or NaN (not a
-    number) (not a
-    number) or infinite value.
+    Use the shared vector validator, then reject an incorrect length, not-a-number (NaN)
+    value, or infinite value.
     """
 
     vector = as_vector(value, name=name)

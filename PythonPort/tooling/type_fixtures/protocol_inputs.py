@@ -9,6 +9,9 @@ Positional-only parameters accept values by argument order and reject those valu
 passed by parameter name.
 A protocol specifies required methods and attributes. Type-check fixtures are controlled
 examples checked without executing them.
+The adapters match the protocols' method signatures without inheriting from those protocols.
+This is structural typing: an object's declared interface determines compatibility.
+An adapter supplies the required interface around a concrete implementation.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

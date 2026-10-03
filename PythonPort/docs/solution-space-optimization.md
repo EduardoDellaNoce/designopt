@@ -7,7 +7,10 @@ See [Box X-Ray](xray.md) for its workflow.
 
 Each optimizer consumes the `DesignEvaluator` protocol.
 A protocol specifies the methods and input/result rules that an evaluator must provide.
-`MappingEvaluator` adapts a `designopt.core` mapping and requirement space to that protocol. Three further adapters share the same contract:
+`MappingEvaluator` adapts a `designopt.core` mapping and requirement space to that protocol.
+An adapter presents an existing implementation through another interface.
+Structural typing accepts any evaluator with the required interface, without requiring inheritance from a shared implementation.
+Three further adapters share the same contract:
 
 - `FastForwardEvaluator` substitutes a trained surrogate for the mapping;
 - `MultiFidelityEvaluator` runs a fast evaluator and sends uncertain samples to an expensive evaluator.
@@ -45,8 +48,8 @@ compensation batches perform no model work and preserve declared
 `requirement_widths=(performance_width, physical_width)` or widths observed on
 a prior nonempty call; an unknown response-column layout raises `ValueError` naming
 `requirement_widths`. Deterministic compensation calls produce repeatable results for the same inputs.
-They reuse their saved evaluations
-of identical B designs during solver work and final verification. Set
+They reuse their saved evaluations of identical B designs during solver work and final verification.
+This is memoization: the evaluator caches a result for reuse when the same B design is requested again. Set
 `noisy_repeats=True` explicitly to request fresh repeated work.
 
 `FastForwardEvaluator` snapshots numeric limits, defaults, and option arrays,

@@ -80,6 +80,9 @@ def weighted_paraboloid(points: FloatArray) -> FloatArray:
 
     Positive weights make the objective nonnegative. It reaches zero only at the
     documented center.
+    NumPy applies the same center and weight vectors to every sample row through
+    broadcasting, which expands compatible length-one or missing array axes.
+    Array arithmetic evaluates the complete batch together; this is vectorization.
 
     Parameters
     ----------
@@ -131,6 +134,7 @@ def make_problem(family: ProblemFamily) -> OptimizationProblem:
 
     Notes
     -----
+    A callback is a caller-supplied function invoked by another operation.
     Inequality callbacks follow the DesignOpt convention ``c(x) <= 0``.
     Consequently the constrained Rosenbrock problem requires ``x[0] <= 0.5``;
     the constrained Himmelblau problem requires ``x[0] <= 0`` and

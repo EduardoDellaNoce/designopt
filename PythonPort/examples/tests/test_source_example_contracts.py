@@ -157,7 +157,9 @@ def test_loaded_catalogue_facets_require_real_values(
     field: str,
     imaginary: float,
 ) -> None:
-    """Component feasibility rejects complex points or normals in a catalogue file."""
+    """Verify that component feasibility rejects complex points or normals in a catalogue file.
+
+    A complex value, even one with zero imaginary part, is not a real catalogue value."""
     properties = ("kv", "peak_current_a", "mass_g")
     header = [f"point_{name}" for name in properties] + [f"normal_{name}" for name in properties]
     values = ["1.0"] * len(header)
@@ -226,8 +228,10 @@ def test_one_level_statistics_use_midpoint_but_surface_requires_two_levels() -> 
 
 
 def test_mapping_lesson_returns_analytic_distances() -> None:
-    """Simple teaching controlled test inputs expose hand-computed distances in one response
-    column."""
+    """Verify hand-computed distances from the mapping lesson's teaching fixtures.
+
+    These fixtures are controlled designs with known expected distances.
+    The result retains one response column."""
     assert_allclose(mapping_lesson(), [[np.sqrt(3.0)], [0.0], [1.0]], atol=1e-12)
 
 

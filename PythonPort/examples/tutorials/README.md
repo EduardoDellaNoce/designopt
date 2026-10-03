@@ -32,7 +32,9 @@ The example returns one distance per design in a single mapping call.
 
 Design arrays have shape `(n_samples, n_dimensions)`.
 Each row contains one design, and each column contains one variable.
-Vectorized evaluation processes the rows together.
+Vectorized evaluation processes the rows together through array operations.
+NumPy expands the shared target across all design rows during subtraction; this is broadcasting.
+The returned response axis has length one, called a singleton dimension.
 `CallableMapping` wraps a system function in the mapping interface of the library.
 
 **Prerequisites:** None.

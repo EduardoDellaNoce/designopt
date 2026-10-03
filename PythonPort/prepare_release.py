@@ -65,6 +65,9 @@ class ReleasePlan:
     -----
     A transaction applies planned changes together. The saved inputs detect changes made
     by another writer before replacement.
+    A dataclass generates initialization for the recorded inputs. Its frozen setting
+    prevents field reassignment; tuples and bytes also prevent mutation of the stored values.
+    This makes the plan an immutable snapshot of its consulted inputs.
     """
 
     inputs: tuple[tuple[Path, bytes | None], ...]

@@ -137,11 +137,12 @@ class _StageDefinition:
 
 
 class StageExecutor(Protocol):
-    """Define an caller-supplied executor for one declared qualification stage.
+    """Define a caller-supplied executor for one declared qualification stage.
 
     An executor is a caller-supplied function or object that runs a stage.
-    A Python Protocol specifies its required call interface without requiring
-    inheritance.
+    A Python Protocol specifies its required call interface without requiring inheritance.
+    Compatibility through matching signatures is structural typing.
+    The qualification coordinator invokes the supplied executor as a callback.
     """
 
     def __call__(
@@ -549,9 +550,11 @@ def qualification_environment(
 
     Notes
     -----
-    Copy the input environment before applying private cache paths and qualification
+    Make a shallow copy of the input mapping, then set private cache paths and qualification
     settings.
-    This isolates subprocess configuration without changing the caller environment.
+    A shallow copy creates a new mapping while retaining references to its values.
+    Environment values are strings, so these assignments leave the caller's mapping unchanged.
+    A cache retains downloaded or generated files for later reuse.
     """
 
     environment = dict(os.environ if source is None else source)
@@ -700,9 +703,9 @@ def _atomic_json(path: Path, payload: object) -> None:
     """Replace the report after writing the complete JavaScript Object Notation (JSON)
     document.
 
-    Flush staged bytes before the same-directory replacement so readers receive a
-    complete
-    document.
+    Convert the payload into JSON file bytes; this conversion is serialization.
+    Flush staged bytes before replacing the destination in the same directory.
+    Atomic replacement makes the complete new document visible in one filesystem operation.
     """
 
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -895,6 +898,8 @@ class _EvidenceSnapshot:
         metadata and version) records from captured evidence.
 
         Reuse the captured content fingerprints rather than reading each file again.
+        Retaining computed values for reuse is caching. Each fingerprint stores the file's
+        size, filesystem timestamps, and content hash.
         """
         return [
             {

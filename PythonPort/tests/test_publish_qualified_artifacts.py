@@ -29,8 +29,10 @@ def _approved_attestation(
     *,
     target: str = "pypi",
 ) -> Path:
-    """Write a valid two-party attestation (a record of approval decisions and release content
-    hashes) for a qualified controlled test input."""
+    """Write a valid two-party attestation for a qualified release fixture.
+
+    An attestation records approval decisions and release content hashes.
+    A fixture supplies controlled evidence for a test; these approval identities are synthetic."""
 
     release = publish_qualified_artifacts.verify_release(report_file)
     attestation = publish_qualified_artifacts.attestation_template(release)

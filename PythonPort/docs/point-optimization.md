@@ -51,7 +51,9 @@ linear programming (LP) and quadratic programming (QP) models remain the precise
 
 ## Normalized dispatch
 
-Use `solve(problem, solver, options=...)`. Supported names are:
+Use `solve(problem, solver, options=...)`.
+Dispatch selects the implementation identified by the solver name and calls its accepted interface.
+Supported names are:
 
 - `steepest-descent`, `conjugate-gradient`, `quasi-newton`, and
   `modified-newton`;
@@ -94,6 +96,10 @@ exploration updates and model trainers. SLP, SQP, MMA and penalty options accept
 one `DerivativePolicy` for numerical gradient/Jacobian/Hessian steps and
 `StationarityOptions` for final verification, active-set thresholds and the
 verification LP. Final verification retains the selected analytic providers.
+Stationarity tests whether a feasible first-order direction can improve the objective.
+The Karush–Kuhn–Tucker (KKT) conditions combine feasibility, gradient balance, and inequality multiplier conditions.
+Complementarity requires each inequality's multiplier times its residual to be zero at a KKT solution.
+An inactive inequality therefore has zero multiplier. Numerical checks apply the declared tolerances.
 Modified Newton and trust region expose `hessian_step`; quasi-Newton and SQP
 expose the independent relative Broyden–Fletcher–Goldfarb–Shanno (BFGS) `curvature_tolerance`, defaulting to 1e-12.
 
@@ -104,7 +110,9 @@ sharing one callback with multiple option sets is useful.
 ## Least-squares problems
 
 Gauss–Newton and Levenberg–Marquardt exploit the residual vector, rather than
-numerically differentiating a precomputed scalar sum of squares. Define a
+numerically differentiating a precomputed scalar sum of squares.
+A residual is a model value minus its target value.
+The Jacobian contains each residual's first derivatives with respect to the design variables. Define a
 `LeastSquaresProblem(residual=..., initial_design=..., jacobian=...)`. The
 residual callback takes `(n_samples, n_variables)` and returns
 `(n_samples, n_residuals)`; the optional Jacobian takes one design vector and
@@ -380,7 +388,10 @@ The native convex active-set QP scales coordinate movement and affine row units
 before solving KKT systems and feasibility repair. Its final lower-bound check
 uses positive curvature for unrestricted coordinates and finite box support for
 null-space residuals. This supports both bounded semidefinite descent and
-unbounded-coordinate positive-definite optima. Positive semidefinite (PSD) validation balances positive diagonal units.
+unbounded-coordinate positive-definite optima.
+Positive definite curvature is positive in every nonzero direction.
+Positive semidefinite (PSD) curvature permits zero-curvature directions but no negative-curvature direction.
+PSD validation balances positive diagonal units.
 It rejects negative diagonal values or incompatible curvature in zero-diagonal rows.
 Only matrix roundoff is tolerated. Symmetric averaging preserves representable
 subnormal coefficients while avoiding overflow in large finite sums. Zero-diagonal

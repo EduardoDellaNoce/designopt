@@ -80,8 +80,7 @@ class _ProbeDefinition:
 def _budget_for(name: str) -> _ProbeBudget:
     """Return the qualification budget for a registered workload.
 
-    Use the execution stored named list so workload selection and budget selection
-    remain consistent.
+    Use the registered workload definitions so workload and budget selections remain consistent.
     """
     return next(probe.budget for probe in _probe_definitions() if probe.name == name)
 
@@ -689,10 +688,12 @@ def _probe_definitions() -> tuple[_ProbeDefinition, ...]:
         candidates_examined = 0
 
         def criterion(values: np.ndarray) -> np.ndarray:
-            """Count candidate rows and select candidates for deterministic (reproducible for the
-            same
-            inputs) rejection-sampling
-            evidence.
+            """Count candidate rows and accept those with first coordinate no greater than 0.25.
+
+            Rejection sampling draws candidates, retains those passing a criterion, and
+            discards the others. This criterion is the callback supplied to the sampler.
+            A callback is a supplied function invoked by another operation.
+            The fixed random seed makes the performance evidence reproducible.
             """
 
             nonlocal candidates_examined

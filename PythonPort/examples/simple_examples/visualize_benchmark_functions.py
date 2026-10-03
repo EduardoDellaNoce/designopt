@@ -234,9 +234,8 @@ def compute_benchmark_statistics(
     Raises
     ------
     ValueError
-        Any configured count is zero, negative, fractional, Boolean or NaN (not a
-        number) (not a
-        number) or infinite.
+        Any configured count is zero, negative, fractional, Boolean, not-a-number (NaN), or
+        infinite.
 
     Notes
     -----

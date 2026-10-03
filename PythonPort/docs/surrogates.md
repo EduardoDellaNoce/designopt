@@ -77,8 +77,8 @@ positive-for-True `decision_function`, and `support_vectors_` in original design
 coordinates, including models fitted through a standardizing Pipeline. These
 adapters work directly with the public classifier boundary/training-data plots.
 
-`train_svm_active` supports continued training and broadcasts scalar requirement
-limits over every measured output. It fills the maximum requested batch from
+`train_svm_active` supports continued training and broadcasts scalar requirement limits over every measured output.
+Broadcasting expands compatible length-one or missing array axes, so one scalar limit applies to every response column. It fills the maximum requested batch from
 ranked distinct candidates when available. `snapshot_policy` uses the shared
 `ActiveLearningSnapshotPolicy`; the default metrics-only policy does not copy live models. `retain_candidates=False` omits candidate arrays and `trace_sink`
 receives iteration records as they are produced.

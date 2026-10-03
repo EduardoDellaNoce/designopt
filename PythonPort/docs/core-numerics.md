@@ -4,6 +4,9 @@ Core numerical routines use sample-major inputs: one design per row and one vari
 Returned tensors, arrays with several axes, put output axes before derivative directions.
 `gradient` returns `(samples, outputs, dimensions)`.
 `hessian` adds a second dimension axis and also retains `gradient_values`.
+For one output, the gradient contains first derivatives with respect to the design coordinates.
+For several outputs, these derivatives form a Jacobian, with one derivative row per output.
+Each output's Hessian contains its second derivatives with respect to pairs of coordinates.
 Empty batches with known output width retain these axes.
 A callback is a caller-supplied function. Its contract states the accepted inputs and expected results.
 A channel groups returned response columns.

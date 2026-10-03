@@ -102,6 +102,9 @@ def _classify(measure: np.ndarray, lower: np.ndarray, upper: np.ndarray) -> np.n
     """Return whether every measure in each row lies within its inclusive limits.
 
     Combine lower and upper comparisons across output columns with logical AND.
+    NumPy applies each limit vector to every measure row through broadcasting,
+    which expands compatible length-one or missing array axes during arithmetic.
+    The comparisons process the complete batch through vectorized array operations.
     """
 
     return np.all((measure >= lower) & (measure <= upper), axis=1)

@@ -11,9 +11,12 @@ Stochastic examples use random sampling. Each creates its own NumPy generator an
 Each row represents one design.
 Each column represents one variable. Tutorial 01 maps three
 dimensionless designs to distance from `[1, 1, 1]`. Its three outputs are
-`sqrt(3)`, zero, and one. The singleton response column matters: evaluators
-expect `(n_samples, n_measures)`, even with only one measure. A shared target
-is passed with `parameter_mode="single"`.
+`sqrt(3)`, zero, and one.
+The response axis has length one, called a singleton dimension.
+Evaluators expect `(n_samples, n_measures)`, even with only one measure.
+A shared target is passed with `parameter_mode="single"`.
+NumPy expands that target's implicit length-one row axis across the designs; this is broadcasting.
+Array operations process the complete batch together, called vectorization.
 
 <!-- example-source: tutorials/tutorial_01_system_mapping.py -->
 

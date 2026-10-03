@@ -4,7 +4,9 @@
 
 A surrogate approximates a system response from training data.
 The API exposes fitted predictions and training controls through shared method interfaces.
-A protocol names methods and attributes a model must provide. A re-export makes the same definition available from another module.
+A protocol names methods and attributes a model must provide.
+Structural typing accepts models whose interfaces match, without requiring inheritance from a particular model class.
+A re-export makes the same definition available from another module.
 
 ::: designopt.surrogate
     options:

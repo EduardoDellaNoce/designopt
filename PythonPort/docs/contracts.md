@@ -22,7 +22,9 @@ A `(0, n_outputs)` matrix preserves the known output width of an empty batch.
 Numeric mapping adapters consume numeric matrices.
 `FunctionalDesignMapping` consumes a sequence of tuples of interpolation functions.
 Evaluator and mapping protocols accept the input batch positionally.
-A protocol specifies required methods and attributes. Positional input passes the batch without naming the parameter.
+A protocol specifies required methods and attributes.
+Structural typing checks compatibility through that interface, without requiring inheritance from a shared implementation.
+Positional input passes the batch without naming the parameter.
 This lets caller-supplied objects use different parameter names without requiring interchangeable keyword names.
 
 An empty per-row `evaluate_samples` call requires an explicit `output_shape`;
@@ -143,6 +145,8 @@ Identify memory allocated inside supplied functions because it is outside the co
 Public immutable records hold independent read-only copies of arrays and nested data, including after saving and loading.
 Immutable values cannot be changed. Mutable sessions/services can be changed and are explicit.
 `snapshot_value` provides this recursive container contract for other consumers.
+Recursively copying owned containers and their array data is deep copying.
+Opaque fields retain their external object references, as described below.
 Ordinary equality compares exact array shapes and contents and nested value
 containers for the same concrete record type; it has no numerical tolerance.
 Corresponding NaNs compare equal as unavailable markers; finite values still

@@ -22,6 +22,7 @@ The `designopt.core` package root also exports the reusable `snapshot_value` hel
 
 Evaluators and mappings across all packages implement these structural protocols.
 A protocol specifies required methods and attributes without requiring inheritance from one class.
+Accepting objects by their matching interface is structural typing.
 The public module exposes definitions from their implementation modules.
 Input batches are positional-only: pass the batch directly, without its parameter name.
 Functional-design consumers use `FunctionalDesignMapping` rather than the numeric `BottomUpMapping` contract.

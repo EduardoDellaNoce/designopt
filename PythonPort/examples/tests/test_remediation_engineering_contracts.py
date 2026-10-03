@@ -89,7 +89,9 @@ def test_micro_actuator_rejects_nonpositive_physical_inputs(points: list[float])
 
 
 def test_micro_actuator_positive_fixture_has_analytic_pull_in_response() -> None:
-    """The independent micrometer controlled test input resolves gap and voltage in stated
-    units."""
+    """Verify pull-in gap and voltage with an independent micrometer fixture.
+
+    This fixture supplies controlled physical inputs with a formula-based expected result.
+    Preserve the stated units when comparing both responses."""
     actual = electrostatic_parallel_plate_micro_actuator_model(np.array([[3, 1000, 1]]))
     np.testing.assert_allclose(actual, [[1, 30.0587300779393]], rtol=1e-12, atol=1e-12)

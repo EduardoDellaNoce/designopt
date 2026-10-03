@@ -25,9 +25,9 @@ class RepositoryContext:
 
     Notes
     -----
-    Keep the owning repository and inspected subtree together so Git queries use a
-    consistent
-    scope.
+    Keep the owning repository and inspected subtree together so Git queries use a consistent scope.
+    A dataclass generates initialization for the two path fields.
+    Its frozen setting prevents field reassignment; slots reserve declared attribute storage.
     """
 
     root: Path

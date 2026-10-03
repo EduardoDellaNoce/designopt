@@ -124,6 +124,9 @@ def _compensation_evaluator_modes(
     ModeA uses one cached candidate and no optimization cap. ModeB uses the full cache
     and caps
     optimization attempts at three.
+    The cache stores previously evaluated designs so nearby A-space inputs can reuse
+    candidate B-space starts. These starts guide new searches; they are not certificates
+    that the new A-space sample is feasible.
 
     Parameters
     ----------

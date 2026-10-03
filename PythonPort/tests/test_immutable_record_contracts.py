@@ -39,9 +39,10 @@ from designopt.surrogate.gaussian_process import GaussianProcessSurrogate
 def _objective(points: FloatArray) -> FloatArray:
     """Return the first design coordinate from a batch.
 
-    Keep the controlled test function at module scope so optimization problems can be
-    serialized with
-    pickle (Python's object serialization format).
+    Keep this callable fixture, a controlled function supplied to a test, at module scope.
+    Pickle can then serialize optimization problems by referring to the function's importable name.
+    Serialization converts object state into saved data; pickle is Python's object serialization
+    format.
     """
 
     return points[:, 0]

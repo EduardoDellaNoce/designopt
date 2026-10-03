@@ -2,6 +2,9 @@
 
 Read the maintained Python files so downloads and displayed source excerpts use the same
 source.
+MkDocs invokes the named event functions as callbacks during the build.
+A callback is a supplied function that another operation calls.
+Selecting callbacks for a build event is event dispatch.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -60,6 +63,8 @@ def on_page_markdown(markdown: str, page: Page, config: MkDocsConfig, files: Fil
     Reject unknown sources or downloads outside the prepared download directory. Read
     the source prepared for downloading to
     keep both outputs consistent.
+    The regular-expression engine invokes the local replacement function for each match.
+    That supplied replacement function is a callback.
     """
     workspace = Path(config.config_file_path or "mkdocs.yml").resolve().parent
     sources = _sources(workspace)
