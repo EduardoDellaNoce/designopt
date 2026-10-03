@@ -1,7 +1,9 @@
 """Count objective and constraint callback rows and batches for each solver call.
 
 Include nested solver work and enforce optional callback row limits.
-Count user callback work at its call boundary; coefficient arithmetic does not invoke a user model.
+Count user callback work at its call boundary; coefficient arithmetic does not invoke a user
+model. A callback is a supplied callable that the solver invokes. A callable is a function or
+object that supports function-call syntax.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -82,7 +84,8 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
 ) -> Callable[Concatenate[OptimizationProblem, P], R]:
     """Count actual callback batches and rows across one complete solver invocation.
 
-    Return a wrapped solver with separate objective and constraint counters.
+    Return a wrapped solver with separate objective and constraint counters. A function that wraps
+    another function this way is a decorator.
     Count rows before each callback invocation and reject a batch that exceeds its configured row
     limit.
 

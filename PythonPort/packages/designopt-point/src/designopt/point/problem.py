@@ -28,7 +28,9 @@ def _as_real_scalar(value: object, *, name: str) -> float:
     """Validate a real scalar before conversion, leaving rules for NaN and infinity markers to
     callers.
 
-    Return one real numeric value converted to float.
+    Return one real numeric value converted to float. This conversion to the required numeric type
+    is coercion. Validate first so complex values cannot lose their imaginary component during
+    conversion.
     The caller decides whether NaN or infinity is meaningful for its specific option.
     """
     array = _as_real_array(value, name=name)
@@ -63,8 +65,10 @@ class ObjectiveFunction(Protocol):
     Accept design samples in rows and return scalar or per-row objective values.
     The consuming evaluator determines whether objective columns need scalarization.
 
-    Vectorized evaluation accepts several design rows in one call, instead of requiring one call per
-    design.
+    Vectorized evaluation accepts several design rows in one call, instead of requiring one call
+    per design. This batch computation is vectorization. The evaluator invokes the supplied
+    function or object through function-call syntax. This callable serves as its evaluation
+    callback.
     """
 
     def __call__(self, points: FloatArray, /) -> FloatArray | float: ...
@@ -74,13 +78,13 @@ class ObjectiveFunction(Protocol):
 class ConstraintFunction(Protocol):
     """A scalar or vectorized constraint function.
 
-    Accept design samples in rows and return one residual output group.
-    The consuming constraint container determines whether that output group represents inequalities
-    or
-    equalities.
+    Accept design samples in rows and return one residual output group. The consuming constraint
+    container determines whether that output group represents inequalities or equalities.
 
-    A residual output group contains related values, such as all inequality residuals.
-    Vectorized evaluation processes several design rows in one call.
+    A residual output group contains related values, such as all inequality residuals. Processing
+    several design rows in one call is vectorization. The constraint container invokes the
+    supplied function or object through function-call syntax. This callable serves as its
+    evaluation callback.
     """
 
     def __call__(self, points: FloatArray, /) -> FloatArray | float: ...
@@ -91,7 +95,9 @@ class CombinedConstraintFunction(Protocol):
     """A callback returning inequality and equality residuals.
 
     Return separate inequality and equality groups for the same design rows.
-    One combined call shares model work while preserving both feasibility conventions.
+    One combined call shares model work while preserving both feasibility conventions. The
+    evaluator invokes this supplied function or callable object as a callback. A callable supports
+    function-call syntax.
     """
 
     def __call__(self, points: FloatArray, /) -> tuple[FloatArray | float, FloatArray | float]: ...
@@ -144,7 +150,7 @@ def as_float_array(value: object, *, ndim: int | None = None, name: str = "value
     requirement afterward.
 
     The array rank is its number of dimensions: zero for a scalar, one for a vector, and two for a
-    matrix.
+    matrix. Conversion to the required float element type is numeric coercion.
 
     Parameters
     ----------
@@ -174,6 +180,7 @@ def as_points(value: object, *, dimension: int | None = None, name: str = "point
 
     Return finite real design samples as a two-dimensional matrix.
     Convert a vector to one design row so downstream callbacks use consistent sample orientation.
+    This row has a singleton sample dimension, meaning the sample axis has length one.
 
     Parameters
     ----------
@@ -294,8 +301,10 @@ class Bounds(ImmutableArrayRecord):
         tolerance.
         A row belongs to the box only when all coordinate comparisons pass.
 
-        Slack here is the extra tolerance outside a bound, rather than a change to the stored bound
-        itself.
+        Slack here is the extra tolerance outside a bound, rather than a change to the stored
+        bound itself. NumPy pairs each per-coordinate bound vector with every design row by
+        broadcasting. An omitted leading sample axis acts as a singleton dimension, whose length
+        is one.
 
         Parameters
         ----------
@@ -323,8 +332,8 @@ class Bounds(ImmutableArrayRecord):
         Positive directions use upper bounds and negative directions use lower bounds.
         Return zero for an all-zero direction, and never return a negative step.
 
-        Broadcasting applies one supplied direction row to every design row without
-        requiring repeated input rows.
+        If either input has one row, reuse it across the other input rows. Its length-one sample
+        axis is a singleton dimension. This repetition implements row broadcasting.
 
         Parameters
         ----------
@@ -369,7 +378,8 @@ class ConstraintValues(ImmutableArrayRecord):
     Keeping source tolerances prevents combined residual groups from weakening the acceptance rules
     of another group.
 
-    Broadcasting a tolerance applies one supplied value to every residual column.
+    Apply one supplied tolerance value to every residual column. Reusing the scalar across columns
+    is broadcasting.
 
     Attributes
     ----------

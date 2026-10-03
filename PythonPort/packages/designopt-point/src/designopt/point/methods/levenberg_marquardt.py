@@ -23,7 +23,8 @@ Isotropic damping applies one scale to all coordinates, so callers must choose
 suitable variable units.
 
 Rank deficiency means fewer independent rows or columns than the smaller matrix dimension.
-Normal equations multiply by J.T and can worsen numerical conditioning.
+Normal equations multiply by J.T and can worsen numerical conditioning. Ill-conditioning means
+small input errors can cause large solution changes.
 Isotropic damping uses the same added curvature in every coordinate.
 
 Examples
@@ -144,7 +145,8 @@ def levenberg_marquardt(
     records.
     A sufficiently small residual gradient is required for convergence.
 
-    Damping adds a penalty on squared step length to the linear residual model.
+    Damping adds a penalty on squared step length to the linear residual model. This stabilization
+    by an added penalty is regularization.
     The added identity rows produce that penalty without multiplying J.T by J.
     Larger damping therefore restricts movement more strongly.
 

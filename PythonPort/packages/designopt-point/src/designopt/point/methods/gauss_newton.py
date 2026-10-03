@@ -22,7 +22,8 @@ and accepted endpoint.
 
 A minimum-norm solution has the shortest Euclidean step among equally good least-squares solutions.
 Rank deficiency means fewer independent rows or columns than the smaller matrix dimension.
-Normal equations multiply by J.T and can worsen numerical conditioning.
+Normal equations multiply by J.T and can worsen numerical conditioning. Ill-conditioning means
+small input errors can cause large solution changes.
 
 Examples
 --------

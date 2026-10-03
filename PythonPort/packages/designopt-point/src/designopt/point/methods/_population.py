@@ -208,8 +208,9 @@ def _initialize_population(
 
     Keep supplied initial rows and sample only the missing rows, then project all designs to the
     problem domain. Reject NaN or infinite bounds or malformed sampled arrays. Projection applies
-    both box
-    bounds and integer-coordinate restrictions.
+    both box bounds and integer-coordinate restrictions. When rows are missing, a supplied
+    sampling_function replaces default uniform sampling. Passing the sampler through an argument
+    is dependency injection.
     """
     if not np.all(np.isfinite(problem.bounds.lower)) or not np.all(
         np.isfinite(problem.bounds.upper)
@@ -267,7 +268,8 @@ def _population_has_converged(
 
     Use current objective range when no convergence callback is supplied. Otherwise select the
     eight-state or compact callback layout from its parameter list. Pass array copies so callback
-    mutation cannot alter solver state.
+    mutation cannot alter solver state. Mutation means changing existing array values or object
+    state.
     """
     if convergence_function is None:
         return _population_converged(values, tolerance)
@@ -294,8 +296,9 @@ def _accepts_full_convergence_state(function: PopulationConvergence) -> bool:
     """Recognize eight-state convergence callbacks without invoking them twice.
 
     Recognize callbacks with at least eight positional parameters or an optimum_candidate parameter.
-    If parameter inspection fails, select the compact callback layout. Inspecting the signature
-    avoids invoking a convergence callback twice.
+    If parameter inspection fails, select the compact callback layout. The callable signature
+    describes its accepted parameters. Inspecting that signature avoids invoking a convergence
+    callback twice.
     """
 
     try:

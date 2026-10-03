@@ -59,7 +59,8 @@ def plot_create_gif_video_slider(
     """Create an animation and configure its slider and exports.
 
     Artists are drawable Matplotlib objects, such as lines and markers.
-    The update callback returns an ordered collection, such as a list or tuple, of these objects.
+    The controller invokes a supplied function to update each frame; this function is a callback.
+    It returns an ordered collection, such as a list or tuple, of drawable objects.
     A writer encodes frames into an animation file.
     Option mappings pair names with values, as dictionaries do.
 

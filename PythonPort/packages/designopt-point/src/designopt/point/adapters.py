@@ -2,7 +2,8 @@
 
 Translate bounds, constraints, termination codes, and derivative counts at the solver
 interface.
-Keep solver diagnostics separate so unavailable callback evidence remains explicit.
+Keep solver diagnostics separate so unavailable callback evidence remains explicit. Converting
+inputs and results between these interfaces makes each wrapper an adapter.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -36,7 +37,8 @@ class _IntermediateResult(Protocol):
     result class. The adapter reads these fields from any compatible callback result object.
 
     This Protocol describes the required x and fun attributes. Compatible result classes can
-    supply them without inheritance.
+    supply them without inheritance. Compatibility based on required attributes is structural
+    typing.
     """
 
     x: FloatArray
@@ -273,7 +275,8 @@ def scipy_differential_evolution(
     Serial callbacks run one call at a time.
     Vectorized mode combines evaluations differently, while workers distribute calls across
     processes.
-    The counters require the supported row-oriented interface.
+    The counters require the supported row-oriented interface. This function converts problem
+    inputs and result fields between SciPy and DesignOpt; it is an adapter.
 
     Parameters
     ----------
@@ -416,6 +419,7 @@ def _real_derivative(
     Reject complex, nonnumeric, and NaN or infinite derivative outputs before the solver
     implementation converts them.
     Early validation prevents a solver cast from discarding invalid imaginary components.
+    Converting raw values to the required numeric type is coercion; validation must precede it.
     """
     values = _as_real_array(callback(point), name=name)
     if not np.all(np.isfinite(values)):

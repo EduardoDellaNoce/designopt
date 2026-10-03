@@ -83,9 +83,11 @@ class FunctionEvaluation(ImmutableArrayRecord):
     metadata.
     Tuple values preserve separate output groups for coefficient recovery.
 
-    The numerical values use independent read-only copies.
-    Metadata remains the supplied object, so this record does not copy or freeze its
-    application-specific contents.
+    The numerical values use independent read-only copies. Metadata remains the supplied object,
+    so this record does not copy or freeze its application-specific contents. These numerical
+    values cannot be changed through array assignment; they are immutable snapshots. Metadata that
+    records input sources and probe settings supplies provenance, the record of how values were
+    produced.
 
     Parameters
     ----------

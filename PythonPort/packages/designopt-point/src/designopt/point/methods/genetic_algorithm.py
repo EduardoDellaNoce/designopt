@@ -708,7 +708,9 @@ def arithmetic_crossover(
     its weights sum to one.
 
     A convex average uses nonnegative weights that sum to one.
-    This keeps each coordinate between the corresponding parental values.
+    This keeps each coordinate between the corresponding parental values. Each factor has one
+    column, a singleton dimension. NumPy broadcasting reuses that factor across every coordinate
+    in the paired row.
 
     Parameters
     ----------
@@ -859,8 +861,8 @@ def _callback_arguments(value: Mapping[str, object] | None, name: str) -> dict[s
 
     If value is None, return an empty dictionary.
     Otherwise, require a mapping with string keys.
-    The copy prevents callback option preparation from changing the caller's
-    mapping.
+    Adding or replacing dictionary entries leaves the caller's mapping unchanged. Nested option
+    objects remain shared. Copying entries while sharing nested objects is a shallow copy.
     """
     if value is None:
         return {}
@@ -902,8 +904,8 @@ def _accepts_keyword(function: Callable[..., object], name: str) -> bool:
 
     Return true for an explicit non-positional-only parameter or a variable-keyword
     parameter.
-    If its parameter list cannot be inspected, return false without invoking the
-    callable.
+    If its parameter list cannot be inspected, return false without invoking the callable. This
+    accepted parameter list is the callable signature.
 
     Positional-only parameters cannot receive arguments by name.
     A variable-keyword parameter accepts additional named arguments, as Python **kwargs does.

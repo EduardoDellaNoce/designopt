@@ -6,7 +6,8 @@ implementation.
 
 A Protocol describes required methods and fields without requiring inheritance from one concrete
 class.
-Response output groups separate performance from physical-feasibility values.
+Response output groups separate performance from physical-feasibility values. Matching required
+methods and fields instead of a concrete class is structural typing.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -38,7 +39,8 @@ class ResponseMapping(Protocol):
     Objective and constraint mappers select the response output groups they need.
 
     This Protocol requires a response method with the stated inputs and outputs.
-    An implementation can use its own class when that method follows these rules.
+    An implementation can use its own class when that method follows these rules. This
+    compatibility by available methods is structural typing.
     """
 
     def response(self, samples: FloatArray) -> object:
@@ -71,7 +73,8 @@ class DeficitEvaluator(Protocol):
     The workflow uses deficit signs to distinguish satisfied requirements from violations.
 
     This Protocol requires an evaluate method with the stated inputs and outputs.
-    An implementation can use its own class when that method follows these rules.
+    An implementation can use its own class when that method follows these rules. This
+    compatibility by available methods is structural typing.
     """
 
     def evaluate(self, samples: FloatArray) -> object:
@@ -99,7 +102,7 @@ class _DeficitResponse(Protocol):
 
     Expose deficit fields and optional metadata through required named fields.
     Field presence lets workflows read an evaluator response without requiring a specific concrete
-    class.
+    class. This compatibility by available fields is structural typing, described by a Protocol.
     """
 
     performance_deficit: object
@@ -112,7 +115,8 @@ class _MeasureResponse(Protocol):
     """Store normalized performance-measure and physical-feasibility arrays.
 
     Expose performance and physical measure fields with optional metadata.
-    Using required named fields allows mapping implementations to retain their own response classes.
+    Using required named fields allows mapping implementations to retain their own response
+    classes. This compatibility by available fields is structural typing, described by a Protocol.
     """
 
     performance_measure: object

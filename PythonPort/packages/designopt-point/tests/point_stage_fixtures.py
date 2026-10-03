@@ -1,7 +1,8 @@
 """Build literal optimization records for isolated drawing routine tests.
 
 Two controlled transitions include distinct proposals and survivor masks.
-The controlled test data separate rendering behavior from solver execution.
+These controlled records are test fixtures. They separate rendering behavior from solver
+execution.
 The controlled prediction model returns a known Gaussian predictive mean and standard deviation.
 
 Copyright 2026 Eduardo Rodrigues Della Noce

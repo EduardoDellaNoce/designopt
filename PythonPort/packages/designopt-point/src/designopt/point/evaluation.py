@@ -39,7 +39,8 @@ def evaluate_optimization_constraint(
 ) -> tuple[FloatArray, FloatArray, bool]:
     """Evaluate a one- or two-output constraint callback exactly once.
 
-    Invoke the callback once for the normalized design matrix.
+    Invoke the supplied function once for the normalized design matrix. A supplied function
+    invoked by this evaluator is a callback.
     Keep inequality and equality groups separate because they use different feasibility conditions.
 
     A single returned array is interpreted as inequality residuals.  A
@@ -100,6 +101,7 @@ class ScalarizationOptions(ImmutableArrayRecord):
     Configure weights, normalization divisors, nominal targets, and lower and upper objective
     targets.
     These output targets determine scalarization terms; they do not constrain design coordinates.
+    Expanding one supplied weight across all objective columns is scalar broadcasting.
 
     Attributes
     ----------

@@ -37,7 +37,8 @@ def _matrix(value: object | None, columns: int, name: str) -> FloatArray:
 
     Return an empty matrix for an absent coefficient group, or a finite matrix with the required
     column count.
-    Each column corresponds to one design variable.
+    Each column corresponds to one design variable. Converting accepted numeric inputs to float
+    storage is numeric coercion. Separate shape checks enforce the required matrix layout.
     """
     if value is None:
         return np.empty((0, columns), dtype=np.float64)
@@ -57,7 +58,8 @@ def _rhs(value: object | None, rows: int, name: str) -> FloatArray:
     """Coerce a right-hand-side vector and validate its row count.
 
     Flatten and validate one finite right-hand-side vector with the required row count.
-    Each constraint row needs one corresponding limit or target.
+    Each constraint row needs one corresponding limit or target. Converting accepted numeric
+    inputs to float storage is numeric coercion.
     """
     if value is None:
         array = np.empty(0, dtype=np.float64)
@@ -98,6 +100,7 @@ class LinearProgram(ImmutableArrayRecord):
     Store linear objective coefficients, bounds, and affine (linear terms plus a constant)
     constraint rows.
     The coefficient model lets solvers evaluate the objective and residuals with array arithmetic.
+    Each linear combination of coordinates plus a constant is an affine map.
 
     Attributes
     ----------

@@ -44,7 +44,8 @@ class LeastSquaresProblem(ImmutableArrayRecord):
     The methods minimize half the squared residual norm rather than treating residual columns as
     separate objectives.
 
-    The residual callback is a function, or an object that supports a function call.
+    The evaluator invokes the supplied residual function or object through function-call syntax.
+    Such an object is callable; the evaluator invokes it as a callback.
     An analytic Jacobian comes from a formula.
     Finite differences estimate it from perturbed residual evaluations.
 
@@ -114,8 +115,8 @@ class LeastSquaresProblem(ImmutableArrayRecord):
         """Adapt to the common scalar problem with explicitly infinite bounds.
 
         Return the equivalent scalar objective problem with unbounded coordinates.
-        The adapter supports common result inspection while residual solvers retain the original
-        residual structure.
+        This conversion between residual and scalar problem interfaces is an adapter. It supports
+        common result inspection while residual solvers retain the original residual structure.
         """
         dimension = self.initial_design.size
         return OptimizationProblem.from_bounds(

@@ -6,7 +6,8 @@ each objective.
 A one-dimensional input represents one design. Mathematical benchmarks validate finite inputs and
 required coordinate counts.
 Their formulas evaluate the supplied coordinates directly; registered design bounds are separate
-metadata.
+metadata. Metadata describe the benchmark rather than its evaluated response. The named collection
+of benchmarks is a registry. Evaluating several design rows in one call is vectorization.
 The engineering model also validates positive physical inputs.
 
 Copyright 2026 Eduardo Rodrigues Della Noce

@@ -95,7 +95,7 @@ def close_test_figures() -> Iterator[None]:
     This automatic pytest fixture runs setup and cleanup around each test.
     Agg draws images without opening windows.
     Cleanup closes new figures and restores the previous drawing implementation, including after
-    failures.
+    failures. This cleanup after a test is fixture teardown.
     """
     previous_backend = matplotlib.get_backend()
     previous = set(plt.get_fignums())

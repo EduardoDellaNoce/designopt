@@ -2,6 +2,7 @@
 
 Modify caller arrays after record construction to detect shared writable storage.
 Attempt writes through returned arrays to verify that retained numerical evidence remains stable.
+These protected array copies are immutable snapshots.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

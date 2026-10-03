@@ -4,7 +4,9 @@ Retain method-specific design transitions and termination evidence for later ins
 Separate completed work from retained history so discarding records does not change reported work.
 
 Read-only records prevent field reassignment and retain independent numerical array copies.
-These copies preserve recorded results when callers later change their input arrays.
+These copies preserve recorded results when callers later change their input arrays. The protected
+fields and numerical copies are immutable snapshots. Supported nested containers are copied
+recursively; unsupported objects can remain shared.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -32,7 +34,8 @@ class _NumberedIteration(Protocol):
     """Read-only iteration number required by history retention.
 
     Expose an iteration number for retention decisions.
-    The history filter needs this value without depending on a concrete record class.
+    The history filter needs this value without depending on a concrete record class. Requiring
+    the named property instead of class inheritance is structural typing, expressed by a Protocol.
     """
 
     @property

@@ -422,7 +422,8 @@ def __getattr__(name: str) -> object:
     """Load a public numerical or plotting export only when requested.
 
     Import the owning module for a requested public export and cache the exported value.
-    This imports modules only when needed. Later requests reuse the same public binding.
+    Importing modules only when needed is lazy loading. Later requests reuse the same public
+    binding.
 
     The cache stores the imported value for later requests.
     A public binding is the package name referring to that value.
@@ -438,7 +439,8 @@ def __getattr__(name: str) -> object:
 def __dir__() -> list[str]:
     """Include public names that load only when requested in interactive discovery.
 
-    Combine already loaded names with export names that load only when requested.
+    Combine already loaded names with export names that load only when requested. This deferred
+    importing is lazy loading.
     Interactive discovery can therefore show public names before their modules are imported.
 
     Interactive discovery means listing available names, for example with Python dir().

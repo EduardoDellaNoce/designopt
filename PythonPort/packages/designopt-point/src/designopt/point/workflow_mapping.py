@@ -3,6 +3,7 @@
 Restore fixed design coordinates before calling the mapping and reuse the most recent identical
 response.
 The shared response cache avoids duplicate model work across objective and constraint requests.
+Storing a response for reuse is caching; here, only the most recent identical request is reused.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -64,7 +65,8 @@ def optimize_quantities_of_interest(
     cache.
 
     Bottom-up mapping calculates model responses from design coordinates.
-    The cache stores the last input and response so identical requests can reuse model work.
+    The cache stores the last input and response so identical requests can reuse model work. This
+    saved-result reuse is caching, limited here to the most recent input.
 
     Parameters
     ----------
@@ -390,7 +392,8 @@ class _ResponseCache:
         """Evaluate a full mapped response, reusing an exact last-call cache.
 
         Return the cached response for an identical free-coordinate matrix, or evaluate and
-        normalize a new full response.
+        normalize a new full response. This saved-result reuse is caching, limited here to the
+        most recent input.
         Count only uncached model rows and retain records under none, metrics, or all policy.
         Metrics keeps the first and most recent records; a finite all-mode cap discards older
         records.

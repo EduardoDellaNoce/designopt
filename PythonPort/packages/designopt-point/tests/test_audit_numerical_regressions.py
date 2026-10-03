@@ -1,7 +1,7 @@
 """Check bounded optimization results against analytic solutions and numerical invariants.
 
-Controlled problems exercise active bounds, integer projection, derivative domains, and coefficient
-independent result storage.
+Controlled problems exercise active bounds, integer projection, derivative domains, and
+independent coefficient storage.
 Linear and quadratic programs include degenerate constraints and directions with zero curvature.
 Retention checks compare result values and callback observations independently of stored history
 size.

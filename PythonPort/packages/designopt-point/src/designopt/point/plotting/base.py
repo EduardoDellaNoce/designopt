@@ -152,7 +152,7 @@ class AnimationOptions(ImmutableArrayRecord):
     frame_save_options : Mapping[str, object] | None
         Dictionary-like named options forwarded to ``Figure.savefig`` for individual images.
         A supplied ``dpi`` replaces the configured resolution.
-        Ordinary containers are copied. supplied Matplotlib objects remain shared.
+        Ordinary containers are copied. Supplied Matplotlib objects remain shared.
     writer : str | AbstractMovieWriter | None
         Matplotlib animation writer name or writer instance; defaults to
         ``"pillow"`` for GIF output when unset.
@@ -172,6 +172,7 @@ class AnimationOptions(ImmutableArrayRecord):
     Selected indices control individual images. The combined animation includes all frames.
     Ordinary option containers are copied into read-only storage.
     Writer objects remain shared because Matplotlib uses writer state that changes during export.
+    Such changeable state is mutable; copied read-only option containers are immutable.
     """
 
     frames_per_second: float = 5.0
@@ -217,7 +218,7 @@ class ProgressStyleOptions(ImmutableArrayRecord):
     """Algorithm-specific Matplotlib artist option mappings.
 
     Use function arguments to control plot behavior.
-    These mappings contain Matplotlib Matplotlib keyword options for artist styles.
+    These mappings contain Matplotlib keyword options for artist styles.
 
     A mapping is a dictionary-like collection of option names and values.
     An artist is a drawable Matplotlib object, such as a line, marker collection, or text label.

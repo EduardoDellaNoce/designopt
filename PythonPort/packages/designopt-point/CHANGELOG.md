@@ -26,6 +26,7 @@
 - Add optional callback row limits covering the full solve, with structured row-limit termination and captured best-design evidence.
   Add initial feasibility recovery from a supplied random seed and accurate SciPy derivative counts.
   Add read-only solver descriptions that import implementations only when selected.
+  Importing only on request is lazy loading; the protected description fields are immutable.
   Reject unsupported SciPy differential evolution parallel-worker and combined-batch evaluation modes before model evaluation.
   Use explicit exact equality for value records that contain arrays.
 - Require positive violation normalization divisors and ordered output targets.
@@ -36,7 +37,7 @@
   Add Nelder-Mead, covariance matrix adaptation evolution strategy (CMA-ES), and augmented Lagrangian methods.
   Add Gauss-Newton and Levenberg-Marquardt methods for residual least-squares problems.
   Each method has its own options, retained decisions, executable explanations, and numerical tests with formula-based references.
-  Solver selection checks that the problem belongs to the required family.
+  Solver selection checks that the problem belongs to the required family. This selection is dispatch.
 
 - Place each optimizer in its own `methods` module with options, iteration records, mathematical explanations, and executable examples.
   Remove old forwarding modules. Update workspace imports, examples, and application programming interface (API) references.

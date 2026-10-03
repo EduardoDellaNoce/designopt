@@ -1,6 +1,7 @@
 """Select a named or custom solver and call it with a validated problem and matching options.
 
-Resolve bundled implementations only when used.
+Resolve bundled implementations only when used. Selecting an implementation from a name or
+supplied function is dispatch.
 Explicit problem families and call styles prevent passing scalar objectives to residual or Pareto
 solver rules.
 
@@ -36,9 +37,9 @@ class SolverSpec:
     Load the implementation only when selected. This avoids importing every solver or changing a
     shared solver collection.
 
-    Lazy loading imports a solver only when selected.
-    A dataclass is a Python data record class. This frozen dataclass prevents callers from
-    reassigning its fields after construction.
+    Lazy loading imports a solver only when selected. A dataclass is a Python data record class.
+    This frozen dataclass prevents callers from reassigning its fields after construction. These
+    declared fields are immutable.
 
     Parameters
     ----------
@@ -269,7 +270,8 @@ def solve(
 ) -> SolverResult:
     """Solve a problem through a common interface that selects the requested solver.
 
-    Return a common scalar or Pareto result from a named solver, specification, or custom callback.
+    Return a common scalar or Pareto result from a named solver, specification, or custom
+    callback. Selecting and invoking the matching solver is dispatch.
     Check problem family and options type before dispatch.
     Residual solvers require LeastSquaresProblem because scalar objective columns do not define
     residual equations.
@@ -462,7 +464,7 @@ def _mapping_options(value: SolverOptions | None) -> dict[str, object] | None:
     Return None or a new dictionary with the supplied mapping entries.
     Adding or replacing entries leaves the supplied mapping unchanged.
     Nested option objects remain shared because dict(value) copies entry references, not the
-    objects themselves.
+    objects themselves. Copying entries while sharing nested objects is a shallow copy.
     """
     if value is None:
         return None

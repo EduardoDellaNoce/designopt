@@ -9,10 +9,12 @@ See the [workspace documentation](../../README.md) for development and release p
 
 Use real numerical inputs and callback outputs. This requirement includes residuals, derivatives, scalarizers, and policy controls.
 A scalarizer combines objective columns into one score for minimization.
+A callback is a supplied function that the solver invokes to evaluate a model or observe a step.
 The validators reject complex arrays before conversion, including complex values inside object arrays and values with zero imaginary parts.
 They accept real numeric object arrays.
 Design bounds can use outward infinite limits. Missing targets and barrier values keep their documented NaN and infinity rules.
 Validation occurs before conversion because a numeric cast can otherwise discard an invalid imaginary component.
+Converting values to the required numeric type is coercion.
 
 ## Read the algorithms
 
@@ -71,8 +73,9 @@ A basis selects variables determined by the constraint equations. A pivot exchan
 Compare `augmented_lagrangian` with `penalty_barrier` to inspect the effect of multiplier updates.
 The augmented Lagrangian outer records retain the inner solve, original objective, multiplier changes, and three residual checks.
 These checks measure feasibility, stationarity, and complementarity. All three must pass for success.
-Stationarity measures the first-order optimality residual. Complementarity measures consistency between inequality activity and its multiplier.
-Their product must vanish at a complementary solution.
+Projected stationarity uses the updated Lagrangian gradient to test descent directions allowed by the box.
+This first-order check does not prove a local minimum.
+Complementarity requires each inequality residual times its multiplier to vanish.
 
 `gauss_newton` and `levenberg_marquardt` require [`LeastSquaresProblem`](src/designopt/point/least_squares.py).
 Supply residual samples in matrix rows, one initial design, and an optional Jacobian for one design.
@@ -88,6 +91,7 @@ Use `from designopt.point import conjugate_gradient` in short examples.
 Internal code imports definitions from their owning module, such as `designopt.point.methods.conjugate_gradient`.
 The previous organization has no forwarding modules.
 Method-specific options and records stay beside their solver. `options` and `results` contain shared definitions only.
+The `solve` workflow selects and invokes a solver from its name or a supplied function. This selection is dispatch.
 
 ## Read iteration records
 
@@ -119,11 +123,14 @@ Genetic fitness belongs to the parent population; the stored population follows 
 Bayesian acquisition scores use the model before candidate evaluation; the stored surrogate is the refitted model.
 A surrogate predicts objectives from observations. An acquisition score uses predicted improvement and uncertainty to choose another evaluation.
 Retained history can be shorter than the completed iteration count.
+Records prevent field reassignment and retain independent, read-only numerical copies.
+These protected values are immutable snapshots. Unsupported supplied objects can remain shared.
 
 ## Shared definitions
 
 - [`problem.py`](src/designopt/point/problem.py) defines design bounds, objectives, and `c(x) <= 0`, `h(x) = 0` constraints.
-  Design batches use rows for samples and columns for variables.
+  Design batches use rows for samples and columns for variables. This layout is sample-major.
+  Evaluating several design rows in one call is vectorization.
 - [`least_squares.py`](src/designopt/point/least_squares.py) defines residual problems, common residual evaluation, and least-squares results.
 - [`evaluation.py`](src/designopt/point/evaluation.py) defines scalarization and constraint merit terms.
   Methods using `ObjectiveEvaluator` differentiate and report its configured scalar, which can differ from the raw objective.

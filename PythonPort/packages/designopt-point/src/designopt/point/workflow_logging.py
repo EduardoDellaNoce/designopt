@@ -149,6 +149,7 @@ class ObjectiveLogger:
 
         A tuple keeps its entry references fixed.
         Independent array copies also protect numeric values from later changes to the logger.
+        These retained arrays and fixed tuple entries form an immutable snapshot.
 
         Returns
         -------
@@ -289,6 +290,7 @@ class ConstraintLogger:
 
         A tuple keeps its entry references fixed.
         Independent residual copies protect numeric evidence from later changes to the logger.
+        These retained arrays and fixed tuple entries form an immutable snapshot.
 
         Returns
         -------

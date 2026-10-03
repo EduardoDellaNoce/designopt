@@ -49,7 +49,7 @@ def owned_figures() -> Iterator[None]:
 
     This pytest fixture supplies test setup and cleanup.
     Its cleanup closes new figures even when a test fails, while preserving figures that existed
-    before it.
+    before it. This cleanup after a test is fixture teardown.
     """
     existing = set(plt.get_fignums())
     try:

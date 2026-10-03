@@ -4,7 +4,7 @@ Both entry points solve the same scalar quadratic.
 Its known minimum verifies that dispatch and the owning workflow preserve observable solver
 behavior.
 
-Dispatch selects a solver from the supplied name.
+Selecting a solver from the supplied name is dispatch.
 The direct entry point calls the same solver function without that selection step.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
