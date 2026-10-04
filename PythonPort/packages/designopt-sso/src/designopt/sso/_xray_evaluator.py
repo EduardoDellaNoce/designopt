@@ -48,7 +48,8 @@ class QoiMaskEvaluator(ImmutableArrayRecord):
     Notes
     -----
     Columns correspond to declared quantities by position. Setting inactive deficits to
-    negative infinity removes their requirement violations.
+    negative infinity removes their ordinary requirement violations. Preserve positive
+    infinity because it rejects an invalid model row independently of activation.
     The underlying evaluator remains caller owned. This adapter does not infer or change
     measure limits.
     """
@@ -64,8 +65,9 @@ class QoiMaskEvaluator(ImmutableArrayRecord):
 
         Notes
         -----
-        Copy performance deficits and set inactive positions to negative infinity. Appended
-        model validity columns remain outside the declared activation mask.
+        Copy performance deficits and set inactive finite positions to negative infinity.
+        Preserve positive-infinity rejection signals. Appended model validity columns remain
+        outside the declared activation mask.
         """
         result = evaluate(self.evaluator, samples)
         if self.active.size == 0:
@@ -82,7 +84,9 @@ class QoiMaskEvaluator(ImmutableArrayRecord):
         ):
             raise ValueError("QOI schema must match evaluator performance deficit columns")
         performance = result.performance_deficit.copy()
+        rejected_entries = np.isposinf(performance)
         performance[:, np.flatnonzero(~self.active)] = -np.inf
+        performance[rejected_entries] = np.inf
         return DesignEvaluation(performance, result.physical_feasibility_deficit, result.metadata)
 
 

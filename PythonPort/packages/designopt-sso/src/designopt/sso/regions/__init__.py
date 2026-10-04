@@ -38,8 +38,11 @@ from .corner import (
     prune_corner_cuts,
 )
 from .geometry import (
+    GeometryEvidence,
+    GeometryUnavailableError,
     GeometryWorkPolicy,
     geometry_change,
+    geometry_change_evidence,
     geometry_is_subset,
     geometry_key,
     validate_geometry_comparable,
@@ -47,6 +50,7 @@ from .geometry import (
 from .layout import ComponentLayout
 from .planar import (
     PlanarCut,
+    PlanarHullEvidence,
     PlanarRegion,
     prune_planar_cuts,
 )
@@ -70,9 +74,12 @@ __all__ = [
     "CornerRemovalRegion",
     "CornerTrimmingOptions",
     "GeometryComparable",
+    "GeometryEvidence",
+    "GeometryUnavailableError",
     "GeometryWorkPolicy",
     "MeasureEstimate",
     "PlanarCut",
+    "PlanarHullEvidence",
     "PlanarRegion",
     "PlanarTrimmingOptions",
     "RegionClassification",
@@ -85,6 +92,7 @@ __all__ = [
     "TrimmingWorkPlan",
     "all_corner_directions",
     "geometry_change",
+    "geometry_change_evidence",
     "geometry_is_subset",
     "geometry_key",
     "prune_corner_cuts",

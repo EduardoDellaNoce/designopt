@@ -660,11 +660,12 @@ def evaluate_selective_projection(
     performance_active : object | None
         Boolean vector selecting performance-deficit columns for acceptable
         labels and violation indices; ``None`` selects every column.
+        Explicit positive-infinity rejection remains active regardless of this mask.
     performance_scoring, physical_scoring : DeficitScoringPolicy or None
         Independent ranking policies; disabled requirements are neutral negative infinity.
     physical_feasibility_active : object | None
         Boolean vector selecting physical-deficit columns for feasibility
-        labels; ``None`` selects every column.
+        labels; ``None`` selects every column. Explicit positive-infinity rejection remains active.
     performance_measure_lower_limit : float | FloatArray | None
         One lower limit or an array that broadcasts to the data shape.
     performance_measure_upper_limit : float | FloatArray | None
@@ -831,9 +832,14 @@ def evaluate_selective_projection(
             "physical_feasibility_active",
         )
         active_performance = performance.copy()
-        active_performance[:, ~performance_mask] = -np.inf
+        active_performance[(~performance_mask) & (performance != np.inf)] = -np.inf
         active_physical = physical.copy()
-        active_physical[:, ~physical_mask] = -np.inf
+        active_physical[(~physical_mask) & (physical != np.inf)] = -np.inf
+        model_rejected = evaluation.model_rejected.copy()
+        for deficits, raw in ((performance, raw_performance), (physical, raw_physical)):
+            if raw is not None:
+                raw_width = np.asarray(raw).shape[1]
+                model_rejected |= np.any(deficits[:, raw_width:] > 0.0, axis=1)
         labels = label_evaluation(
             DesignEvaluation(active_performance, active_physical),
             requirement_space,
@@ -853,6 +859,7 @@ def evaluate_selective_projection(
                 for index in bad_indices:
                     violated = np.flatnonzero(active_performance[index] > 0.0)
                     requirement_violated[index] = int(generator.choice(violated)) + 1
+        requirement_violated[model_rejected] = 0
         output.append(
             ProjectionEvaluation(
                 pair,
@@ -871,6 +878,7 @@ def evaluate_selective_projection(
                 performance_mask,
                 physical_mask,
                 not retain_full_evidence,
+                model_rejected,
             )
         )
     return tuple(output)
@@ -940,8 +948,13 @@ def plot_projection(
 
     x, y = projection.dimensions
     sample_x, sample_y = (0, 1) if projection.samples_are_projected else (x, y)
-    infeasible = ~projection.is_feasible
-    good = projection.is_good & projection.is_feasible
+    rejected = (
+        np.zeros(len(projection.samples), dtype=bool)
+        if projection.model_rejected is None
+        else projection.model_rejected
+    )
+    infeasible = ~projection.is_feasible | rejected
+    good = projection.is_good & projection.is_feasible & ~rejected
     artists: list[PathCollection] = []
     infeasible_style = {"c": "0.6", "s": 24, "marker": "o", "label": "infeasible"}
     infeasible_style.update({} if infeasible_options is None else infeasible_options)

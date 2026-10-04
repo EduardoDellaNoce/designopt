@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Normalize planar reconstruction and preserve small domains and extreme finite coordinates.
+  Remove box-redundant cuts before counting intersections.
+  Keep unavailable geometry separate from a completed empty region and from convergence evidence.
+- Preserve explicit model rejection through inactive projection masks and family solver adapters.
+  Retain separate rejection flags and ordinary requirement categories.
+- Detect changes in declared X-Ray model configuration through producing-input snapshots.
+  Report verified, unverifiable, changed, and missing input evidence separately.
+- Preserve declared multifidelity requirement widths before row selection, including high-only validity roles and empty batches.
+  Keep neutral `-Inf` padding and combined raw deficits separate from model-validity requirements.
+  Treat unavailable calibration thresholds through explicit conservative or empirical policies.
 - Let blank batch cells inherit the fixed policy. Preserve literal limits and reject missing identifiers.
   Read comma-separated values (CSV) and Excel workbook (XLSX) data under one row-and-cell limit, including headers.
   Check workbooks through their public programming interfaces before reading their contents.

@@ -21,6 +21,8 @@ from scipy.spatial import ConvexHull
 
 from designopt.core.arrays import FloatArray, as_float_array
 
+from .._geometry_policy import GeometryEvidence as GeometryEvidence
+from .._geometry_policy import GeometryUnavailableError as GeometryUnavailableError
 from .._geometry_policy import GeometryWorkPolicy as GeometryWorkPolicy
 from .base import CandidateRegion, GeometryComparable, _positive_integer
 
@@ -76,17 +78,21 @@ def _corner_faces(region: CandidateRegion, maximum_cells: int) -> FloatArray:
     """
     box = region.sampling_box
     domain = region.bounds
-    lower = (box.lower - domain.lower) / domain.lengths
-    upper = (box.upper - domain.lower) / domain.lengths
+    lower, upper = domain.unit_coordinates(box.as_array())
     cuts = region.cuts  # type: ignore[attr-defined]
+    cut_coordinates = (
+        domain.unit_coordinates(np.vstack([cut.anchor for cut in cuts]))
+        if cuts
+        else np.empty((0, domain.dimension))
+    )
     axes = tuple(
         np.unique(
             np.r_[
                 lower[d],
                 upper[d],
                 [
-                    (cut.anchor[d] - domain.lower[d]) / domain.lengths[d]
-                    for cut in cuts
+                    cut_coordinates[index, d]
+                    for index, cut in enumerate(cuts)
                     if box.lower[d] < cut.anchor[d] < box.upper[d]
                 ],
             ]
@@ -101,7 +107,7 @@ def _corner_faces(region: CandidateRegion, maximum_cells: int) -> FloatArray:
     strata_shape = tuple(axis.size for axis in strata_axes)
     strata_count = int(np.prod(strata_shape, dtype=object))
     if count + strata_count > maximum_cells:
-        raise ValueError("geometry exceeds maximum_cells")
+        raise GeometryUnavailableError("geometry exceeds maximum_cells", status="work-limit")
     indices = list(product(*(range(size) for size in shape)))
     centers = np.asarray(
         [
@@ -109,7 +115,7 @@ def _corner_faces(region: CandidateRegion, maximum_cells: int) -> FloatArray:
             for index in indices
         ]
     )
-    physical = domain.lower + centers * domain.lengths
+    physical = domain.interpolate(centers)
     occupied = region.classify(physical).is_inside.reshape(shape)
     faces: list[np.ndarray] = []
     for index in indices:
@@ -138,9 +144,9 @@ def _corner_faces(region: CandidateRegion, maximum_cells: int) -> FloatArray:
     strata_points = np.asarray(
         [[strata_axes[d][i] for d, i in enumerate(index)] for index in strata_indices]
     )
-    strata_inside = region.classify(
-        domain.lower + strata_points * domain.lengths
-    ).is_inside.reshape(strata_shape)
+    strata_inside = region.classify(domain.interpolate(strata_points)).is_inside.reshape(
+        strata_shape
+    )
     for index in strata_indices:
         fixed = [d for d, i in enumerate(index) if i % 2 == 0]
         if not fixed or not strata_inside[index]:
@@ -205,7 +211,7 @@ def _convex_vertices(region: CandidateRegion, maximum_cells: int) -> FloatArray:
     if isinstance(region, BoundingBoxRegion):
         box = region.box or region.bounds
         if 2**box.dimension > maximum_cells:
-            raise ValueError("geometry exceeds maximum_cells")
+            raise GeometryUnavailableError("geometry exceeds maximum_cells", status="work-limit")
         points = np.asarray(list(product(*zip(box.lower, box.upper, strict=True))))
     elif isinstance(region, ConvexHullRegion):
         vertices = region.vertices
@@ -224,7 +230,11 @@ def _convex_vertices(region: CandidateRegion, maximum_cells: int) -> FloatArray:
         points, _, _ = region.convex_hull(maximum_candidates=maximum_cells)
     else:
         raise ValueError("unsupported candidate geometry comparison")
-    normalized = (points - region.bounds.lower) / region.bounds.lengths
+    normalized = region.bounds.unit_coordinates(points)
+    if np.any(~np.isfinite(normalized)):
+        raise GeometryUnavailableError(
+            "normalized candidate geometry is unavailable", status="arithmetic-unavailable"
+        )
     if normalized.shape[0] > normalized.shape[1] and normalized.shape[1] > 1:
         span = np.ptp(normalized, axis=0)
         active = span > 1e-12
@@ -319,7 +329,9 @@ def _directed_convex_distance(source: FloatArray, target: FloatArray) -> float:
             options={"primal_feasibility_tolerance": 1e-9, "dual_feasibility_tolerance": 1e-9},
         )
         if not result.success:
-            raise ValueError("candidate geometry distance failed")
+            raise GeometryUnavailableError(
+                "candidate geometry distance failed", status="arithmetic-unavailable"
+            )
         distance = max(distance, float(result.fun))
     return distance
 
@@ -360,11 +372,8 @@ def geometry_change(
         return float(
             np.max(
                 np.abs(
-                    (
-                        (prior.box or prior.bounds).as_array()
-                        - (current.box or current.bounds).as_array()
-                    )
-                    / prior.bounds.lengths
+                    prior.bounds.unit_coordinates((prior.box or prior.bounds).as_array())
+                    - prior.bounds.unit_coordinates((current.box or current.bounds).as_array())
                 )
             )
         )
@@ -377,6 +386,26 @@ def geometry_change(
         raise ValueError("unsupported mixed candidate geometry comparison")
     first, second = _convex_vertices(prior, maximum_cells), _convex_vertices(current, maximum_cells)
     return max(_directed_convex_distance(first, second), _directed_convex_distance(second, first))
+
+
+def geometry_change_evidence(
+    prior: CandidateRegion,
+    current: CandidateRegion,
+    *,
+    policy: GeometryWorkPolicy = _DEFAULT_GEOMETRY_WORK,
+) -> GeometryEvidence:
+    """Return a complete change or an explicit unavailable comparison.
+
+    Work limits and unsupported numerical calculations produce ``None`` change.
+    They cannot certify convergence. Invalid inputs and unsupported custom
+    geometry still raise their validation errors. Candidate regions stay usable
+    for membership and subsequent sampling.
+    """
+    try:
+        change = geometry_change(prior, current, policy=policy)
+    except GeometryUnavailableError as error:
+        return GeometryEvidence(None, False, error.status)
+    return GeometryEvidence(change, True, "complete")
 
 
 def geometry_is_subset(
@@ -422,9 +451,11 @@ def geometry_is_subset(
                     ],
                 ]
             )
-            axes.append(np.sort(np.r_[knots, (knots[:-1] + knots[1:]) / 2]))
+            axes.append(np.sort(np.r_[knots, knots[:-1] / 2.0 + knots[1:] / 2.0]))
         if int(np.prod([axis.size for axis in axes], dtype=object)) > maximum_cells:
-            raise ValueError("trimmer geometry exceeds maximum_cells")
+            raise GeometryUnavailableError(
+                "trimmer geometry exceeds maximum_cells", status="work-limit"
+            )
         points = np.asarray(list(product(*axes)))
         return not bool(
             np.any(proposed.classify(points).is_inside & ~container.classify(points).is_inside)

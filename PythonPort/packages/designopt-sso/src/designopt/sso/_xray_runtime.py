@@ -22,6 +22,11 @@ from typing import cast
 import numpy as np
 
 from designopt.core.arrays import ImmutableArrayRecord, snapshot_value
+from designopt.core.configuration import (
+    ConfigurationCapture,
+    capture_configuration,
+    configuration_status,
+)
 
 from ._xray_domain import XRayDomain, _positive_integer
 from ._xray_evaluator import KNOWN_NUMERIC_CHANNELS, evaluate_projection_batches
@@ -71,6 +76,9 @@ class XRayProjectionResult(ImmutableArrayRecord):
     evaluation_options : Mapping[str, object]
         Resolved sample count, chunk size and requirement space used by this
         operation, independently of configured defaults.
+    producing_configuration : ConfigurationCapture
+        Declared model and domain inputs plus their verification confidence. Hidden
+        collaborator state remains unverifiable.
 
     Notes
     -----
@@ -85,6 +93,7 @@ class XRayProjectionResult(ImmutableArrayRecord):
     domain_revision: int
     initial_rng_state: Mapping[str, object]
     evaluation_options: Mapping[str, object]
+    producing_configuration: ConfigurationCapture
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -104,6 +113,8 @@ class XRayOptimizationResult(ImmutableArrayRecord):
     domain_identity, domain_revision : str, int
         Identity and revision of the inputs that produced this result. Commitment checks both
         values.
+    producing_configuration : ConfigurationCapture
+        Captured domain and declared model inputs used by optimization.
 
     Notes
     -----
@@ -116,6 +127,7 @@ class XRayOptimizationResult(ImmutableArrayRecord):
     work_plan: XRayOptimizationWorkPlan
     domain_identity: str
     domain_revision: int
+    producing_configuration: ConfigurationCapture
 
 
 @dataclass(slots=True)
@@ -153,6 +165,11 @@ class XRaySession:
         Generator state captured before the committed projection operation.
     projection_evaluation_options : Mapping[str, object] | None
         Resolved inputs of the committed projection operation.
+    projection_configuration, optimization_configuration : ConfigurationCapture | None
+        Captured inputs associated with retained evidence. Optimization configuration
+        includes its accepted returned bounds so its own update does not make it stale.
+    optimization_input_configuration : ConfigurationCapture | None
+        Original inputs passed to optimization, before accepting its returned bounds.
 
     Notes
     -----
@@ -180,6 +197,9 @@ class XRaySession:
     optimization_revision: int | None = None
     projection_domain_identity: str | None = None
     optimization_domain_identity: str | None = None
+    projection_configuration: ConfigurationCapture | None = None
+    optimization_configuration: ConfigurationCapture | None = None
+    optimization_input_configuration: ConfigurationCapture | None = None
 
     def bind_domain(self, domain: XRayDomain) -> None:
         """Bind the requested domain to this session.
@@ -225,6 +245,9 @@ class XRaySession:
         self.optimization_revision = None
         self.projection_domain_identity = None
         self.optimization_domain_identity = None
+        self.projection_configuration = None
+        self.optimization_configuration = None
+        self.optimization_input_configuration = None
         self.last_work_plan = None
         self.last_optimization_work_plan = None
         self.projection_rng_state = None
@@ -248,6 +271,8 @@ class XRaySession:
         self.optimization_revision = None
         self.optimization_domain_identity = None
         self.last_optimization_work_plan = None
+        self.optimization_configuration = None
+        self.optimization_input_configuration = None
 
     def evaluate_projections(
         self,
@@ -343,6 +368,7 @@ class XRaySession:
         hidden changeable state remain caller owned.
         """
         domain = self.domain.snapshot()
+        producing_configuration = capture_configuration(domain)
         count = domain.number_samples_per_plot if number_samples is None else number_samples
         if count is None:
             count = 3_000
@@ -429,12 +455,22 @@ class XRaySession:
             if cancel_requested is not None and cancel_requested():
                 raise XRayEvaluationCancelledError("Box X-Ray projection evaluation was cancelled")
             labels = label_evaluation(evaluation, requirement_space)
+            model_rejected = evaluation.model_rejected.copy()
+            for name in ("performance_prediction_range_valid", "physical_prediction_range_valid"):
+                valid = (
+                    evaluation.metadata.get(name)
+                    if isinstance(evaluation.metadata, Mapping)
+                    else getattr(evaluation.metadata, name, None)
+                )
+                if valid is not None:
+                    model_rejected |= ~np.all(np.asarray(valid, dtype=bool), axis=1)
             requirement_violated = np.zeros(count, dtype=np.int64)
             bad = np.flatnonzero(~labels.is_good_performance)
             if bad.size:
                 requirement_violated[bad] = (
                     np.argmax(evaluation.performance_deficit[bad], axis=1) + 1
                 )
+            requirement_violated[model_rejected] = 0
             output.append(
                 ProjectionEvaluation(
                     pair,
@@ -445,11 +481,16 @@ class XRaySession:
                     requirement_violated,
                     design_space,
                     solution_box,
+                    model_rejected=model_rejected,
                 )
             )
             evaluations.append(evaluation)
             if progress_callback is not None:
                 progress_callback(pair_index + 1, total_pairs)
+        if configuration_status(capture_configuration(domain), producing_configuration)[
+            "inputs_changed"
+        ]:
+            raise ValueError("stale XRay result: declared inputs changed during evaluation")
         return XRayProjectionResult(
             tuple(output),
             tuple(evaluations),
@@ -467,6 +508,7 @@ class XRaySession:
                     }
                 ),
             ),
+            producing_configuration,
         )
 
     def plan_projection_evaluation(
@@ -546,6 +588,7 @@ class XRaySession:
         stale work before it changes the accepted session.
         """
         domain = self.domain.snapshot()
+        producing_configuration = capture_configuration(domain)
         selected_options = self._selected_optimization_options(options)
         work_plan = self.plan_optimization(selected_options)
         optimization = optimize_box(
@@ -556,15 +599,24 @@ class XRaySession:
             rng=rng,
         )
         domain._solution_variables(optimization.candidate_box)
+        if configuration_status(capture_configuration(domain), producing_configuration)[
+            "inputs_changed"
+        ]:
+            raise ValueError("stale XRay result: declared inputs changed during optimization")
         return XRayOptimizationResult(
-            optimization, optimization.candidate_box, work_plan, domain.identity, domain.revision
+            optimization,
+            optimization.candidate_box,
+            work_plan,
+            domain.identity,
+            domain.revision,
+            producing_configuration,
         )
 
     def commit_result(self, result: XRayProjectionResult | XRayOptimizationResult) -> None:
         """Apply a complete projection or optimization result to the session.
 
-        Reject unsupported results, changed domain identities or revisions, and work plans
-        that exceed current limits. Call this method on the session owner's thread.
+        Reject unsupported results, changed identities, revisions, declared model inputs,
+        and work plans that exceed current limits. Call this method on the session owner's thread.
         Committing means accepting a validated result into the session.
         The caller must coordinate threads; this method does not create locks or other
         thread-coordination tools.
@@ -584,6 +636,11 @@ class XRaySession:
             self.domain.revision,
         ):
             raise ValueError("stale XRay result: domain identity or revision changed")
+        status = configuration_status(
+            capture_configuration(self.domain), result.producing_configuration
+        )
+        if status["inputs_changed"]:
+            raise ValueError("stale XRay result: declared model configuration changed")
         result.work_plan.validate(self.domain.resource_limits)
         if isinstance(result, XRayProjectionResult):
             self.projections = result.projections
@@ -593,12 +650,43 @@ class XRaySession:
             self.projection_domain_identity = self.domain.identity
             self.projection_rng_state = result.initial_rng_state
             self.projection_evaluation_options = result.evaluation_options
+            self.projection_configuration = result.producing_configuration
         else:
             self.domain.set_solution_box(result.solution_box)
             self.optimization = result.optimization
             self.last_optimization_work_plan = result.work_plan
             self.optimization_revision = self.domain.revision
             self.optimization_domain_identity = self.domain.identity
+            self.optimization_input_configuration = result.producing_configuration
+            self.optimization_configuration = capture_configuration(self.domain)
+
+    def result_configuration_status(self, kind: str = "projection") -> dict[str, bool | str]:
+        """Report captured-input freshness for retained projection or optimization results.
+
+        Parameters
+        ----------
+        kind : {"projection", "optimization"}
+            Result group whose producing configuration should be compared.
+
+        Returns
+        -------
+        dict[str, bool | str]
+            Known input changes, matching descriptions, verification confidence, and
+            producing-input availability.
+
+        Notes
+        -----
+        Opaque model references remain unverifiable. Updating their counters does not
+        establish an input change. Explicit model declarations detect coefficient edits.
+        """
+        if kind not in {"projection", "optimization"}:
+            raise ValueError("kind must be projection or optimization")
+        producing = (
+            self.projection_configuration
+            if kind == "projection"
+            else self.optimization_configuration
+        )
+        return configuration_status(capture_configuration(self.domain), producing)
 
     def plan_optimization(
         self,
@@ -921,6 +1009,8 @@ def _retained_projection_numeric_bytes(
             np.asarray(getattr(projection, name))
             for name in ("samples", "score", "is_good", "is_feasible", "requirement_violated")
         )
+        if projection.model_rejected is not None:
+            arrays.append(np.asarray(projection.model_rejected))
     for evaluation in evaluations:
         for name in ("performance_deficit", "physical_feasibility_deficit"):
             value = getattr(evaluation, name, None)

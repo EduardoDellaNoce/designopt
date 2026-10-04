@@ -239,6 +239,7 @@ class XRayController:
             and bool(self.runtime.projections)
             and self.runtime.projection_domain_identity == self.domain.identity
             and self.runtime.projection_revision == self.domain.revision
+            and bool(self.runtime.result_configuration_status("projection")["inputs_match"])
         )
 
     def refresh(self, *, evaluate: bool = True) -> tuple[ProjectionEvaluation, ...]:
@@ -310,7 +311,10 @@ class XRayController:
             index: tuple(lines) for index, lines in horizontal.items()
         }
         if self.view.last_error is None:
-            if projections and self.runtime.projection_revision != self.domain.revision:
+            if projections and (
+                self.runtime.projection_revision != self.domain.revision
+                or self.runtime.result_configuration_status("projection")["inputs_changed"]
+            ):
                 self._set_status("Cached projections are stale; refresh before saving")
             else:
                 self._set_status(f"{len(projections)} projections ready")
@@ -1149,13 +1153,18 @@ class XRayController:
         """
 
         x, y = projection.dimensions
-        infeasible = ~projection.is_feasible
-        bad = projection.is_feasible & ~projection.is_good
-        good = projection.is_feasible & projection.is_good
+        rejected = (
+            np.zeros(projection.samples.shape[0], dtype=bool)
+            if projection.model_rejected is None
+            else projection.model_rejected
+        )
+        infeasible = ~projection.is_feasible | rejected
+        bad = projection.is_feasible & ~projection.is_good & ~rejected
+        good = projection.is_feasible & projection.is_good & ~rejected
         base_styles = (
             (
                 infeasible,
-                {"c": "0.55", "s": 9, "label": "physically infeasible"},
+                {"c": "0.55", "s": 9, "label": "physically infeasible or model rejected"},
                 self.domain.plot_options_physically_infeasible,
             ),
             (good, {"c": "C2", "s": 9, "label": "good"}, self.domain.plot_options_good),

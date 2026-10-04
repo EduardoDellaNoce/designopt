@@ -17,12 +17,20 @@ from math import comb
 
 import numpy as np
 from scipy.optimize import linprog
-from scipy.spatial import ConvexHull
+from scipy.spatial import ConvexHull, QhullError
 
 from designopt.core import deficit_to_label_score
 from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, IntArray, as_vector
 from designopt.core.geometry import Box, grow_box
 
+from .._geometry_policy import GeometryUnavailableError
+from ._planar_geometry import (
+    cut_restricts_box,
+    displacement_directions,
+    normalized_halfspaces,
+    planar_deficits,
+    unit_directions,
+)
 from .base import (
     MEASURE_ESTIMATION_SEED,
     MeasureEstimate,
@@ -41,6 +49,30 @@ from .base import (
     _validate_initial_box,
 )
 from .trimming import PlanarTrimmingOptions
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class PlanarHullEvidence(ImmutableArrayRecord):
+    """Store reconstructed geometry or an explicit reason it is unavailable.
+
+    Attributes
+    ----------
+    vertices, simplices : numpy.ndarray | None
+        Free-coordinate vertices and facet indices. ``None`` means unavailable.
+        Empty arrays describe a completed reconstruction of an empty region.
+    measure : float | None
+        Slice measure, or ``None`` when reconstruction is unavailable.
+    complete : bool
+        Whether reconstruction completed within the work and arithmetic limits.
+    status : str
+        ``complete``, ``undefined``, ``work-limit``, or ``arithmetic-unavailable``.
+    """
+
+    vertices: FloatArray | None
+    simplices: IntArray | None
+    measure: float | None
+    complete: bool
+    status: str
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -162,7 +194,7 @@ def prune_planar_cuts(
     bounds : Box
         Bounded domain used by the redundancy linear programs.
     parallel_tolerance, redundancy_tolerance : float
-        Nonnegative numerical tolerances.
+        Nonnegative tolerances in unit-box projection coordinates.
     detailed : bool, default=True
         Enable bounded geometric redundancy checks after parallel pruning.
     digit_rounding : int, optional
@@ -182,9 +214,19 @@ def prune_planar_cuts(
         raise ValueError("redundancy tolerances must be nonnegative")
     selected: list[PlanarCut] = []
     normalized: list[tuple[FloatArray, float]] = []
+    active = np.flatnonzero(bounds.lower < bounds.upper)
     for cut in cuts:
-        unit = _unit_cut_direction(cut)
-        threshold = float(cut.anchor @ unit)
+        matrix, values, empty = normalized_halfspaces(
+            (cut,), bounds, bounds.lower, active, 0.0, bounds
+        )
+        if empty:
+            # This cut alone excludes the entire bounded domain.
+            return (cut,)
+        if not matrix.shape[0]:
+            continue
+        norm = np.linalg.norm(matrix[0])
+        unit = matrix[0] / norm
+        threshold = float(values[0] / norm)
         parallel_index = next(
             (
                 index
@@ -220,7 +262,7 @@ def prune_planar_cuts(
             unit,
             A_ub=a_ub,
             b_ub=b_ub,
-            bounds=list(zip(bounds.lower, bounds.upper, strict=True)),
+            bounds=[(0.0, 1.0)] * active.size,
             method="highs",
         )
         if result.success and float(result.fun) >= threshold - redundancy_tolerance:
@@ -237,8 +279,7 @@ def _classify_planar_geometry(
 
     inside = bounds.classify(points)[0]
     if cuts:
-        deficits = np.column_stack([cut.threshold - points @ cut.direction for cut in cuts])
-        inside &= np.all(deficits <= 10 * np.finfo(float).eps, axis=1)
+        inside &= np.all(planar_deficits(cuts, points, None) <= 0.0, axis=1)
     return inside
 
 
@@ -443,18 +484,47 @@ class PlanarRegion(ImmutableArrayRecord):
         )
         if not self.cuts:
             return envelope
-        matrix = -np.vstack([cut.direction for cut in self.cuts])
-        thresholds = -np.asarray([cut.threshold for cut in self.cuts])
-        lower, upper = envelope.lower.copy(), envelope.upper.copy()
-        for axis in range(self.bounds.dimension):
-            objective = np.eye(self.bounds.dimension)[axis]
-            limits = list(zip(envelope.lower, envelope.upper, strict=True))
-            low = linprog(objective, A_ub=matrix, b_ub=thresholds, bounds=limits, method="highs")
-            high = linprog(-objective, A_ub=matrix, b_ub=thresholds, bounds=limits, method="highs")
+        if all(np.count_nonzero(cut.direction) == 1 for cut in self.cuts):
+            lower, upper = envelope.lower.copy(), envelope.upper.copy()
+            for cut in self.cuts:
+                cut_axis = int(np.flatnonzero(cut.direction)[0])
+                if cut.direction[cut_axis] > 0.0:
+                    lower[cut_axis] = max(lower[cut_axis], cut.anchor[cut_axis])
+                else:
+                    upper[cut_axis] = min(upper[cut_axis], cut.anchor[cut_axis])
+            if np.any(lower > upper):
+                return envelope
+            value = Box(lower, upper)
+            object.__setattr__(self, "_sampling_cache", value)
+            return value
+        active = np.flatnonzero(envelope.lower < envelope.upper)
+        try:
+            matrix, thresholds, empty = normalized_halfspaces(
+                self.cuts, envelope, envelope.lower, active, 0.0, self.bounds
+            )
+        except GeometryUnavailableError:
+            return envelope
+        if empty or not active.size or not matrix.shape[0]:
+            return envelope
+        lower_unit, upper_unit = np.zeros(self.bounds.dimension), np.ones(self.bounds.dimension)
+        for column, axis in enumerate(active):
+            objective = np.eye(active.size)[column]
+            limits = [(0.0, 1.0)] * active.size
+            low = linprog(objective, A_ub=-matrix, b_ub=-thresholds, bounds=limits, method="highs")
+            high = linprog(
+                -objective, A_ub=-matrix, b_ub=-thresholds, bounds=limits, method="highs"
+            )
             if not low.success or not high.success:
                 return envelope
-            lower[axis], upper[axis] = max(lower[axis], low.fun), min(upper[axis], -high.fun)
-        value = Box(lower, upper)
+            # Expand the numerical envelope by rounding allowance. The cuts
+            # still determine membership; LP rounding cannot exclude a boundary.
+            rounding = 10.0 * np.finfo(float).eps
+            lower_unit[axis], upper_unit[axis] = (
+                np.clip(low.fun - rounding, 0.0, 1.0),
+                np.clip(-high.fun + rounding, 0.0, 1.0),
+            )
+        physical_limits = envelope.interpolate(np.vstack((lower_unit, upper_unit)))
+        value = Box(physical_limits[0], physical_limits[1])
         object.__setattr__(self, "_sampling_cache", value)
         return value
 
@@ -525,7 +595,9 @@ class PlanarRegion(ImmutableArrayRecord):
 
         ``distance_to_plane_tolerance`` is a nonnegative additive tolerance in
         projected plane coordinates.  If omitted, the configured tolerance or
-        a scale-aware floating-point tolerance is used.
+        a floating-point tolerance for each point-plane pair is used. The
+        default uses product magnitudes from that pair. Domain widths and other
+        query rows do not set its scale.
 
         Each cut compares a point's dot product with a plane threshold. Such an inequality defines a
         half-space; retained points satisfy every half-space.
@@ -549,7 +621,7 @@ class PlanarRegion(ImmutableArrayRecord):
         include_bounding_box = _strict_logical(include_bounding_box, "include_bounding_box")
         if self.definition is None and not self.cuts:
             return RegionClassification(*self.sampling_box.classify(points))
-        tolerance: float | FloatArray
+        tolerance: float | None
         if distance_to_plane_tolerance is not None:
             tolerance = float(distance_to_plane_tolerance)
             if not np.isfinite(tolerance) or tolerance < 0:
@@ -557,27 +629,14 @@ class PlanarRegion(ImmutableArrayRecord):
         elif self.tolerance is not None:
             tolerance = self.tolerance
         else:
-            # The cut's declared normalization fixes the arithmetic scale.
-            tolerance = (
-                np.asarray(
-                    [
-                        10 * np.finfo(float).eps * float(np.sum(np.abs(cut.direction)))
-                        for cut in self.cuts
-                    ]
-                )
-                if self.cuts
-                else np.empty(0)
-            )
+            tolerance = None
         definition_box = self.sampling_box
         if not self.cuts:
             inside, score = (definition_box if include_bounding_box else self.bounds).classify(
                 points
             )
             return RegionClassification(inside, score)
-        distances = (
-            np.column_stack([(cut.anchor - points) @ cut.direction for cut in self.cuts])
-            - tolerance
-        )
+        distances = planar_deficits(self.cuts, points, tolerance)
         if self.compute_variant_score:
             inside, score = deficit_to_label_score(distances)
         else:
@@ -858,53 +917,45 @@ class PlanarRegion(ImmutableArrayRecord):
             # Numeric box and point seeds have a real, expandable envelope.
             return replace(self, sampling_bounds=grown_envelope)
         active = self.active_design
-        center = (
-            np.mean(active, axis=0)
+        center_unit = (
+            np.mean(self.bounds.unit_coordinates(active), axis=0)
             if active.shape[0]
-            else (self.bounds.lower + self.bounds.upper) / 2
+            else np.full(self.bounds.dimension, 0.5)
         )
-        scale = (
-            np.where(self.bounds.lengths > np.finfo(float).eps, self.bounds.lengths, 1.0)
-            if self.normalize_growth_direction
-            else np.ones(self.bounds.dimension)
+        center = self.bounds.interpolate(center_unit[None, :])[0]
+        retained = tuple(cut for cut in self.cuts if cut_restricts_box(cut, self.bounds))
+        anchor_points = (
+            np.vstack([cut.anchor for cut in retained])
+            if retained
+            else np.empty((0, self.bounds.dimension))
+        )
+        anchor_unit = self.bounds.unit_coordinates(anchor_points)
+        if np.any(~np.isfinite(anchor_unit)):
+            raise GeometryUnavailableError(
+                "planar growth coordinates are unavailable", status="arithmetic-unavailable"
+            )
+        if self.growth_direction_type == "plane-direction":
+            anchor_direction = unit_directions(
+                np.vstack([-cut.inward_normal for cut in retained])
+                if retained
+                else np.empty((0, self.bounds.dimension))
+            )
+        elif self.normalize_growth_direction:
+            anchor_direction = unit_directions(anchor_unit - center_unit)
+        else:
+            anchor_direction = displacement_directions(anchor_points, center)
+        moved_anchors = self.bounds.interpolate(
+            np.clip(anchor_unit + growth_rate * anchor_direction, 0.0, 1.0)
         )
         grown_all = tuple(
             PlanarCut(
-                np.clip(
-                    cut.anchor
-                    + growth_rate
-                    * self.bounds.lengths
-                    * (
-                        (
-                            -cut.inward_normal
-                            if self.growth_direction_type == "plane-direction"
-                            else (cut.anchor - center) / scale
-                        )
-                        / max(
-                            np.linalg.norm(
-                                -cut.inward_normal
-                                if self.growth_direction_type == "plane-direction"
-                                else (cut.anchor - center) / scale
-                            ),
-                            np.finfo(float).eps,
-                        )
-                    ),
-                    self.bounds.lower,
-                    self.bounds.upper,
-                ),
+                moved_anchors[index],
                 cut.inward_normal,
                 cut.normalization,
             )
-            for cut in self.cuts
+            for index, cut in enumerate(retained)
         )
-        grown = tuple(
-            cut
-            for cut in grown_all
-            if float(
-                np.where(cut.direction >= 0, self.bounds.lower, self.bounds.upper) @ cut.direction
-            )
-            < cut.threshold
-        )
+        grown = tuple(cut for cut in grown_all if cut_restricts_box(cut, self.bounds))
         if self.check_redundant_trimming_growth:
             grown = prune_planar_cuts(
                 grown,
@@ -920,19 +971,13 @@ class PlanarRegion(ImmutableArrayRecord):
                     use_only_anchors=self.use_only_other_anchors_in_redundancy_check,
                     batch_size=self.redundancy_batch_size,
                 )
-        direction = (self.definition.samples - center) / scale
-        norms = np.linalg.norm(direction, axis=1)
-        unit = np.divide(
-            direction,
-            norms[:, None],
-            out=np.zeros_like(direction),
-            where=norms[:, None] > np.finfo(float).eps,
+        sample_unit = self.bounds.unit_coordinates(self.definition.samples)
+        unit = (
+            unit_directions(sample_unit - center_unit)
+            if self.normalize_growth_direction
+            else displacement_directions(self.definition.samples, center)
         )
-        moved = np.clip(
-            self.definition.samples + growth_rate * self.bounds.lengths * unit,
-            self.bounds.lower,
-            self.bounds.upper,
-        )
+        moved = self.bounds.interpolate(np.clip(sample_unit + growth_rate * unit, 0.0, 1.0))
         evidence = np.vstack(
             (
                 self.definition.samples,
@@ -964,16 +1009,26 @@ class PlanarRegion(ImmutableArrayRecord):
         Parameters
         ----------
         tolerance : float
-            Nonnegative numerical tolerance. If ``None``, use a default based on the numeric scale.
+            Nonnegative dimensionless plane tolerance after unit-box normalization.
+            Box boundaries use a separate machine-precision tolerance.
         fixed_variables : object | None
-            Optional variable values used to lift a lower-dimensional hull.
+            One value per coordinate. NaN selects a free coordinate. Returned
+            vertices contain only free coordinates.
         maximum_candidates : int | None
             Limit on plane intersections examined; ``None`` disables the guard.
 
         Returns
         -------
         tuple[FloatArray, IntArray, float | None]
-            Convex hull of retained evidence, or ``None`` when it is undefined.
+            Free-coordinate vertices, facet indices, and slice measure. An empty
+            region has empty arrays and zero measure. Undefined geometry has
+            ``None`` measure. Resource or arithmetic limits raise
+            :class:`GeometryUnavailableError`; :meth:`convex_hull_evidence`
+            reports these limits without discarding the candidate.
+
+        Reconstruction solves plane intersections in unit-box coordinates.
+        Cuts satisfied throughout the proposal box are removed before counting
+        intersections. Thus physical units do not determine rank or feasibility.
         """
 
         if self.definition is None:
@@ -984,6 +1039,12 @@ class PlanarRegion(ImmutableArrayRecord):
             )
         if not np.isfinite(tolerance) or tolerance < 0:
             raise ValueError("tolerance must be finite and nonnegative")
+        if maximum_candidates is not None and (
+            isinstance(maximum_candidates, bool)
+            or not isinstance(maximum_candidates, int)
+            or maximum_candidates < 1
+        ):
+            raise ValueError("maximum_candidates must be a positive integer or None")
         fixed = (
             np.full(self.bounds.dimension, np.nan)
             if fixed_variables is None
@@ -997,62 +1058,109 @@ class PlanarRegion(ImmutableArrayRecord):
         ):
             raise ValueError("fixed variables must lie inside candidate-region bounds")
         free = np.flatnonzero(~fixed_mask)
-        effective_bounds = self.sampling_box
-        normals = [cut.direction for cut in self.cuts]
-        thresholds = [cut.threshold for cut in self.cuts]
-        normals.extend(np.eye(self.bounds.dimension))
-        thresholds.extend(effective_bounds.lower)
-        normals.extend(-np.eye(self.bounds.dimension))
-        thresholds.extend(-effective_bounds.upper)
-        matrix = np.asarray(normals, dtype=float)
-        values = np.asarray(thresholds, dtype=float)
-        if np.any(fixed_mask):
-            values = values - matrix[:, fixed_mask] @ fixed[fixed_mask]
-        reduced = matrix[:, free]
-        if free.size == 0:
-            feasible = np.all(values <= tolerance)
-            points = np.empty((1 if feasible else 0, 0), dtype=float)
-            return points, np.empty((0, 0), dtype=int), 1.0 if feasible else 0.0
+        effective_bounds = (
+            self.sampling_bounds
+            if self.sampling_bounds is not None
+            else _definition_boxes(self.definition, self.bounds)[0]
+        )
+        empty_points = np.empty((0, free.size), dtype=float)
+        empty_facets = np.empty((0, free.size), dtype=int)
+        if np.any(fixed[fixed_mask] < effective_bounds.lower[fixed_mask]) or np.any(
+            fixed[fixed_mask] > effective_bounds.upper[fixed_mask]
+        ):
+            return empty_points, empty_facets, 0.0
+        origin = effective_bounds.lower.copy()
+        origin[fixed_mask] = fixed[fixed_mask]
+        active = np.flatnonzero(~fixed_mask & (effective_bounds.lower < effective_bounds.upper))
+        reduced, values, empty = normalized_halfspaces(
+            self.cuts, effective_bounds, origin, active, tolerance, self.bounds
+        )
+        if empty:
+            return empty_points, empty_facets, 0.0
+        if active.size == 0:
+            return origin[free][None, :], empty_facets, 1.0 if free.size == 0 else 0.0
+        number_planes = reduced.shape[0]
+        matrix = np.vstack((reduced, np.eye(active.size), -np.eye(active.size)))
+        rhs = np.r_[values, np.zeros(active.size), -np.ones(active.size)]
         vertices: list[FloatArray] = []
         from itertools import combinations
 
-        if maximum_candidates is not None:
-            if (
-                isinstance(maximum_candidates, bool)
-                or not isinstance(maximum_candidates, int)
-                or maximum_candidates < 1
-            ):
-                raise ValueError("maximum_candidates must be a positive integer or None")
-            if comb(reduced.shape[0], free.size) > maximum_candidates:
-                raise ValueError("convex hull exceeds maximum_candidates")
-        for selected in combinations(range(reduced.shape[0]), free.size):
-            equality = reduced[np.asarray(selected)]
-            if np.linalg.matrix_rank(equality, tol=tolerance) < free.size:
-                continue
-            point = np.linalg.solve(equality, values[np.asarray(selected)])
-            if np.all(reduced @ point >= values - tolerance):
-                vertices.append(np.asarray(point, dtype=float))
-        if not vertices:
-            return (
-                np.empty((0, free.size), dtype=float),
-                np.empty((0, free.size), dtype=int),
-                0.0,
+        if (
+            maximum_candidates is not None
+            and comb(matrix.shape[0], active.size) > maximum_candidates
+        ):
+            raise GeometryUnavailableError(
+                "convex hull exceeds maximum_candidates", status="work-limit"
             )
-        points = np.unique(np.vstack(vertices), axis=0)
-        if free.size == 1:
-            points = np.sort(points, axis=0)
+        bound_tolerance = 10.0 * np.finfo(float).eps
+        for selected in combinations(range(matrix.shape[0]), active.size):
+            equality = matrix[np.asarray(selected)]
+            if np.linalg.matrix_rank(equality) < active.size:
+                continue
+            point = np.linalg.solve(equality, rhs[np.asarray(selected)])
+            if np.any(~np.isfinite(point)):
+                raise GeometryUnavailableError(
+                    "planar intersection arithmetic is unavailable", status="arithmetic-unavailable"
+                )
+            if (
+                np.all(point >= -bound_tolerance)
+                and np.all(point <= 1.0 + bound_tolerance)
+                and np.all(matrix[:number_planes] @ point >= values - tolerance)
+            ):
+                vertices.append(np.clip(point, 0.0, 1.0))
+        if not vertices:
+            return empty_points, empty_facets, 0.0
+        unit = np.unique(np.vstack(vertices), axis=0)
+        full_unit = np.zeros((unit.shape[0], self.bounds.dimension))
+        full_unit[:, active] = unit
+        physical = effective_bounds.interpolate(full_unit)
+        physical[:, fixed_mask] = fixed[fixed_mask]
+        points = physical[:, free]
+        if active.size == 1:
+            order = np.argsort(unit[:, 0])
+            points, unit = points[order], unit[order]
             index = np.arange(points.shape[0], dtype=int).reshape(-1, 1)
-            return points, index, float(points[-1, 0] - points[0, 0])
-        span = np.ptp(points, axis=0)
-        scaled = (points - points[0]) / np.where(span > 0, span, 1.0)
-        if points.shape[0] <= free.size or np.linalg.matrix_rank(scaled) < free.size:
-            return points, np.empty((0, free.size), dtype=int), 0.0
-        hull = ConvexHull(scaled)
+            length = Box(points[0], points[-1]).measure if free.size == 1 else 0.0
+            return points, index, length
+        if unit.shape[0] <= active.size or np.linalg.matrix_rank(unit - unit[0]) < active.size:
+            return points, empty_facets, 0.0
+        try:
+            hull = ConvexHull(unit)
+        except QhullError as error:
+            raise GeometryUnavailableError(
+                "planar hull arithmetic is unavailable", status="arithmetic-unavailable"
+            ) from error
         used = np.unique(hull.simplices)
         hull_points = points[used]
         remap = np.empty(points.shape[0], dtype=int)
         remap[used] = np.arange(used.size)
-        return hull_points, remap[hull.simplices], float(hull.volume * np.prod(span))
+        measure = float(
+            hull.volume * Box(effective_bounds.lower[free], effective_bounds.upper[free]).measure
+        )
+        return hull_points, remap[hull.simplices], measure
+
+    def convex_hull_evidence(
+        self,
+        tolerance: float = 1e-9,
+        fixed_variables: object | None = None,
+        *,
+        maximum_candidates: int | None = 100_000,
+    ) -> PlanarHullEvidence:
+        """Return geometry and completion status while retaining this candidate.
+
+        Parameters match :meth:`convex_hull`. Completed empty regions have zero
+        measure. Limits produce ``None`` vertices, facets, and measure, with an
+        explicit status. Invalid arguments still raise validation errors.
+        """
+        if self.definition is None:
+            return PlanarHullEvidence(None, None, None, False, "undefined")
+        try:
+            vertices, simplices, measure = self.convex_hull(
+                tolerance, fixed_variables, maximum_candidates=maximum_candidates
+            )
+        except GeometryUnavailableError as error:
+            return PlanarHullEvidence(None, None, None, False, error.status)
+        return PlanarHullEvidence(vertices, simplices, measure, True, "complete")
 
     def get_convex_hull(
         self,
@@ -1064,7 +1172,7 @@ class PlanarRegion(ImmutableArrayRecord):
         Parameters
         ----------
         tolerance : float
-            Nonnegative numerical tolerance. If ``None``, use a default based on the numeric scale.
+            Nonnegative dimensionless plane tolerance after unit-box normalization.
         fixed_variables : object | None
             Optional variable values used to lift a lower-dimensional hull.
 

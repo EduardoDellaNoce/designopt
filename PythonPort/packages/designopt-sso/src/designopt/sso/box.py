@@ -98,8 +98,7 @@ def _measure_value(measure: BoxMeasure, box: Box, fraction: float) -> float:
 
 def _box_geometry_key(box: Box, domain: Box) -> tuple[float, ...]:
     """Compare normalized endpoints in declared-variable order on exact ties."""
-    scale = np.where(domain.lengths > 0, domain.lengths, 1.0)
-    return tuple(np.round(((box.as_array() - domain.lower) / scale).T.ravel(), 12))
+    return tuple(np.round(domain.unit_coordinates(box.as_array()).T.ravel(), 12))
 
 
 def box_measure_volume(box: Box, fraction_useful: float = 1.0, *, weight: object = 1.0) -> float:
@@ -216,7 +215,8 @@ def trimming_order(
     is_exclude : array-like of bool, shape (n_samples,)
         Mask selecting samples that may be removed.
     score : array-like of float, shape (n_samples,)
-        Ranking score aligned with ``is_exclude``.
+        Ranking score aligned with ``is_exclude``. Positive infinity represents
+        explicit requirement rejection and sorts after finite scores ascending.
     mode : TrimmingOrderMode, default=TrimmingOrderMode.BOTH
         Ascending, descending, both, or random ordering policy.
     rng : numpy.random.Generator, optional
@@ -236,14 +236,18 @@ def trimming_order(
     Raises
     ------
     ValueError
-        If the masks are not aligned one-dimensional arrays or a score is not
-        finite.
+        If masks and scores are not aligned one-dimensional arrays, or a score
+        contains NaN or negative infinity.
     """
 
     exclude = np.asarray(is_exclude, dtype=bool)
     scores = np.asarray(score, dtype=float)
-    if exclude.ndim != 1 or scores.shape != exclude.shape or np.any(~np.isfinite(scores)):
-        raise ValueError("is_exclude and finite score must be equal one-dimensional arrays")
+    if (
+        exclude.ndim != 1
+        or scores.shape != exclude.shape
+        or np.any(np.isnan(scores) | np.isneginf(scores))
+    ):
+        raise ValueError("is_exclude and score must be aligned; score cannot contain NaN or -Inf")
     indices = np.flatnonzero(exclude)
     if indices.size == 0:
         return np.empty((0, 0), dtype=int)
@@ -691,8 +695,14 @@ def _box_iteration_converged(
     if phase is OptimizationPhase.EXPLORATION:
         if options.fixed_exploration_iterations:
             return False
-        scale = np.where(domain.lengths > 0, domain.lengths, 1.0)
-        change = float(np.max(np.abs(prior.as_array() - current.as_array()) / scale))
+        change = float(
+            np.max(
+                np.abs(
+                    domain.unit_coordinates(prior.as_array())
+                    - domain.unit_coordinates(current.as_array())
+                )
+            )
+        )
         return (
             successful
             and purity >= options.exploration_purity

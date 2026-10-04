@@ -26,6 +26,8 @@ from typing import Any, Protocol, cast
 
 import numpy as np
 
+from designopt.core.configuration import ConfigurationCapture
+
 from ._xray_domain import XRayDomain
 from ._xray_types import XRayOptimizationWorkPlan, XRayWorkPlan, _spreadsheet_safe_text
 from .models import BoxOptimizationResult, BoxSsoOptions, DesignEvaluation, ProjectionEvaluation
@@ -58,6 +60,13 @@ class _ExportSession(Protocol):
     last_optimization_work_plan: XRayOptimizationWorkPlan | None
     projection_rng_state: Mapping[str, object] | None
     projection_evaluation_options: Mapping[str, object] | None
+    projection_configuration: ConfigurationCapture | None
+    optimization_configuration: ConfigurationCapture | None
+    optimization_input_configuration: ConfigurationCapture | None
+
+    def result_configuration_status(self, kind: str = "projection") -> dict[str, bool | str]:
+        """Compare current captured inputs with one retained producing configuration."""
+        ...
 
     def session_record(self) -> dict[str, object]:
         """Return session evidence compatible with JavaScript Object Notation (JSON).
@@ -94,12 +103,15 @@ def _session_record(session: _ExportSession) -> dict[str, object]:
     from dataclasses import asdict, fields
 
     domain = session.domain
+    projection_freshness = session.result_configuration_status("projection")
+    optimization_freshness = session.result_configuration_status("optimization")
     projection_current = (
         session.projection_domain_identity == domain.identity
         and session.projection_revision == domain.revision
+        and not projection_freshness["inputs_changed"]
     )
     return {
-        "schema": "designopt.xray.session.v1",
+        "schema": "designopt.xray.session.v2",
         "domain_identity": domain.identity,
         "domain_revision": domain.revision,
         "variables": _portable_value([asdict(item) for item in domain.variables]),
@@ -156,9 +168,21 @@ def _session_record(session: _ExportSession) -> dict[str, object]:
             "current"
             if session.optimization_domain_identity == domain.identity
             and session.optimization_revision == domain.revision
+            and not optimization_freshness["inputs_changed"]
             else "stale"
         ),
-        "callback_provenance": "unverifiable_hidden_state",
+        "projection_freshness": projection_freshness,
+        "optimization_freshness": optimization_freshness,
+        "projection_configuration": _portable_value(session.projection_configuration),
+        "optimization_input_configuration": _portable_value(
+            session.optimization_input_configuration
+        ),
+        "optimization_result_configuration": _portable_value(session.optimization_configuration),
+        "callback_provenance": (
+            "declared_configuration"
+            if projection_freshness["provenance_verifiable"]
+            else "unverifiable_hidden_state"
+        ),
         "hard_deadline_enforced": False,
         "raw_measures_available": [
             _metadata_channel(item, "performance_measure") is not None
@@ -292,6 +316,8 @@ def _export_npz(session: _ExportSession, filename: str | Path) -> Path:
         data[f"projection_{index}_is_good"] = projection.is_good
         data[f"projection_{index}_is_feasible"] = projection.is_feasible
         data[f"projection_{index}_requirement_violated"] = projection.requirement_violated
+        if projection.model_rejected is not None:
+            data[f"projection_{index}_model_rejected"] = projection.model_rejected
         if index < len(session.evaluation_data):
             evaluation = session.evaluation_data[index]
             performance = getattr(evaluation, "performance_deficit", None)
@@ -496,6 +522,7 @@ def _validate_export_rows(
     if session.projections and (
         session.projection_revision != session.domain.revision
         or session.projection_domain_identity != session.domain.identity
+        or session.result_configuration_status("projection")["inputs_changed"]
     ):
         raise ValueError("stale projection results: refresh before export")
     if (
@@ -504,6 +531,7 @@ def _validate_export_rows(
         and (
             session.optimization_revision != session.domain.revision
             or session.optimization_domain_identity != session.domain.identity
+            or session.result_configuration_status("optimization")["inputs_changed"]
         )
     ):
         raise ValueError("stale optimization results: optimize again before export")
@@ -586,6 +614,7 @@ def _csv_header(session: _ExportSession) -> list[str]:
         "is_good_performance",
         "is_physically_feasible",
         "is_good_and_feasible",
+        "model_rejected",
     ]
     # Give every heading a unique name, comparing names without letter case.
     used: set[str] = set()
@@ -634,6 +663,9 @@ def _iter_csv_rows(session: _ExportSession) -> Iterator[list[object]]:
                 bool(projection.is_good[row_index]),
                 bool(projection.is_feasible[row_index]),
                 bool(projection.is_good[row_index] and projection.is_feasible[row_index]),
+                None
+                if projection.model_rejected is None
+                else bool(projection.model_rejected[row_index]),
             ]
 
 

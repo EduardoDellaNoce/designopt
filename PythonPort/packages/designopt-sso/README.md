@@ -12,6 +12,28 @@ For the complete package family, including X-Ray and optional workbook and palet
 
 See the [workspace documentation](../../README.md) for development and release procedures.
 
+## Multifidelity layouts and calibration decisions
+
+`MultiFidelityEvaluator` reconciles known child requirement layouts before selecting expensive model rows.
+`EvaluationSchema` declares effective performance and physical widths, including any final prediction-validity column.
+Indices are zero-based. `None` means an unknown declaration; zero means a known absent response group.
+`FastForwardEvaluator.get_channel_schema()` reads model training widths without predicting query rows.
+For opaque callables, pass `low_schema` and `high_schema` explicitly.
+
+If only one child has a validity column, the other receives a neutral `-Inf` column.
+This keeps column meanings stable for low-only, high-only, mixed, and known empty batches.
+An empty declared batch requires no model or decision callback work.
+Observed widths and explicit metadata roles must agree with known declarations.
+Combined metadata retains ordinary raw deficits separately from validity requirements.
+Unused high-fidelity metadata remains `None`.
+
+Pass calibration statuses to `score_threshold_decision` through `performance_calibration_status` and `physical_calibration_status`.
+An unavailable threshold without a status disables that group.
+`NoErrorsObserved` uses the conservative policy by default and selects every row for high-fidelity evaluation.
+An empirical no-error policy requires a separately chosen explicit score interval.
+`InsufficientEvidence` also selects every row. `ObservedErrors` requires its calibrated interval.
+No observed error does not establish accuracy for untested designs.
+
 ## Shared-design searches and work limits
 
 Grouping functions bind `SearchCache` to the region geometry, finder, score, solver, and constraints.
@@ -62,6 +84,26 @@ Analytical regions support controlled test examples using a caller-supplied scor
 A read-only outer domain bounds all supported candidate growth.
 Retained labels and geometry determine membership within that domain.
 
+Planar membership uses one rounding tolerance for each query row and each plane.
+It derives this tolerance from that projection's products.
+Changing physical units or adding a distant query row cannot relax another row's plane test.
+An explicit `distance_to_plane_tolerance` still uses projected plane coordinates.
+
+`PlanarRegion.convex_hull` reconstructs vertices in unit-box coordinates.
+Its `tolerance` applies to normalized planes. Box boundaries use a separate machine-precision tolerance.
+`fixed_variables` contains one value per coordinate; NaN marks free coordinates.
+Returned vertices contain only those free coordinates.
+Before enumerating intersections, reconstruction removes cuts satisfied throughout the proposal box.
+This proof prevents irrelevant cuts from exhausting the intersection allowance.
+Scaled arithmetic supports finite bounds whose physical width overflows.
+If arithmetic cannot preserve a projection, reconstruction reports that limitation.
+
+Use `convex_hull_evidence` to obtain vertices, facets, measure, `complete`, and `status` together.
+A completed empty region has empty arrays and zero measure.
+Unavailable geometry has `None` arrays and measure, with `work-limit` or `arithmetic-unavailable` status.
+Direct `convex_hull` queries raise `GeometryUnavailableError` for these limits.
+Argument validation errors remain errors in both methods.
+
 ## Trimming and candidate selection
 
 Default component cut ranking first preserves full-product designs that are both acceptable and useful.
@@ -73,8 +115,12 @@ For an exact ranking tie, compare normalized geometry in declared variable order
 The comparison key starts with interleaved lower and upper endpoints.
 It then uses sorted distinct convex vertices or merged exposed faces aligned with coordinate axes.
 Equivalent redundant descriptions produce the same key. Separators distinguish component boundary descriptions.
+If a geometry limit prevents resolving an exact ranking tie, retain the first equally ranked candidate.
+`ComponentTrimResult.geometry_tie_evidence` records the unavailable comparison reason.
 Box trimming maximizes its configured finite measure and uses the same endpoint rule for exact measure ties.
 Ascending and descending score orders preserve input order when scores are equal.
+Positive-infinity requirement-rejection scores sort after finite scores ascending and before them descending.
+NaN and negative-infinity ordinary ranking scores remain invalid.
 
 Consolidation accepts a sufficiently pure candidate before trimming.
 Useful shape rows support intermediate construction.
@@ -95,6 +141,10 @@ Corner geometry compares normalized exposed faces.
 If their connections or arrangement change, the comparison conservatively reports change as one.
 Coordinates in the comparison representation are rounded to twelve decimals.
 Geometry construction defaults to a limit of 100000 candidate cells or vertices.
+An unavailable exploration comparison cannot certify convergence.
+The optimizer retains its candidate and records `geometry_evidence` in component iteration records.
+It can continue sampling within the remaining iteration and evaluation allowances.
+Box-to-box comparison uses analytical endpoint differences and requires no vertex enumeration.
 Unsupported analytical or custom comparisons raise an error.
 
 `maximum_function_evaluations` limits evaluated sample rows across exploration and consolidation.
@@ -122,6 +172,9 @@ Termination reasons and sampled purity describe observed work and stopping.
 They do not prove feasibility at unsampled designs.
 `final_measure` measures the returned geometry after final leanness, independently of the sampled before-and-after history.
 Unknown final geometry remains unavailable.
+`final_geometry_evidence` separately reports each returned component's boundary reconstruction status.
+An unavailable boundary reconstruction can coexist with an available Monte Carlo measure estimate.
+Neither a missing comparison nor a missing measure is replaced by numeric zero.
 Undefined normalization is `NaN`.
 Consolidation growth is `None` in iteration records and `NaN` in numeric metric series.
 
@@ -148,4 +201,9 @@ Containment checks between corner and convex results from custom functions are u
 Default shape rows come from retained region definitions.
 A caller-supplied shape sampler can also run on the first enabled iteration.
 It must respect the active proposal bounds and shape-row limit.
-Ranking scores must be finite. Negative infinity cannot serve as a special marker for an unavailable ranking score.
+Ordinary ranking scores must be finite. Positive infinity explicitly rejects a model result.
+Negative infinity cannot serve as a special marker for an unavailable ranking score.
+Projection masks disable ordinary requirements but preserve explicit model rejection.
+Projection results retain `model_rejected` flags even when full numeric evidence is omitted.
+Rejected rows use the infeasible plot style and have no ordinary requirement violation category.
+This keeps unavailable model results separate from finite requirement violations.

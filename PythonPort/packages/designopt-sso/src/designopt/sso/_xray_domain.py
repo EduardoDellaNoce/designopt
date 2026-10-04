@@ -26,6 +26,7 @@ import numpy as np
 
 from designopt.core import CallableMapping
 from designopt.core.arrays import as_float_array, snapshot_value
+from designopt.core.configuration import clone_configuration
 
 from ._xray_types import (
     DesignParameter,
@@ -170,7 +171,8 @@ class XRayDomain:
     A domain identity distinguishes separate model configurations. A revision counter
     tracks changes to computation inputs.
     Together, they link retained results to the inputs that produced them. Configured function
-    objects can contain changeable state outside this tracking.
+    objects can contain changeable state outside revision tracking. Optional explicit
+    configuration declarations identify model inputs for result freshness checks.
     """
 
     evaluator: Evaluator | None = None
@@ -222,21 +224,64 @@ class XRayDomain:
         """
         return self._identity
 
+    def configuration_snapshot(self) -> tuple[Mapping[str, object], bool]:
+        """Declare computation inputs independently of runtime counters and display state.
+
+        Returns
+        -------
+        tuple[Mapping[str, object], bool]
+            Bounds, requirements, parameters, collaborators, and computation options.
+            Subclasses must declare their additional inputs to claim completeness.
+
+        Notes
+        -----
+        Domain identity and revision detect domain replacements and tracked edits.
+        Nested collaborator declarations also identify coefficient changes without a
+        domain-field assignment. Unknown callable state remains unverifiable.
+        """
+        return {
+            "identity": self.identity,
+            "revision": self.revision,
+            "variables": tuple(
+                (item.name, item.lower, item.upper, item.box_lower, item.box_upper)
+                for item in self.variables
+            ),
+            "quantities": tuple(
+                (item.name, item.lower, item.upper, item.active)
+                for item in self.quantities_of_interest
+            ),
+            "parameters": tuple((item.name, item.value) for item in self.parameters),
+            "desired_pairs": self.desired_pairs,
+            "evaluator": self.evaluator,
+            "sampling_method": self.sampling_method,
+            "sampling_options": self.sampling_options,
+            "number_samples_per_plot": self.number_samples_per_plot,
+            "optimization_options": self.optimization_options,
+            "performance_deficit_options": self.performance_deficit_options,
+            "physical_deficit_options": self.physical_deficit_options,
+            "physical_lower": self.physical_lower,
+            "physical_upper": self.physical_upper,
+        }, type(self) is XRayDomain
+
     def snapshot(self) -> XRayDomain:
         """Copy the configuration and preserve its result identity.
 
-        Return a validated copy with the same identity and revision. Keep evaluator and
-        sampler configured functions shared with the caller.
+        Return a validated copy with the same identity and revision. Clone explicitly
+        configured evaluator and sampler objects through their clone_configuration methods.
 
         Supported nested option values are copied recursively, a deep copy of that supported data.
-        Evaluator and sampler objects remain shared references.
+        Unknown evaluator and sampler objects remain shared references.
 
         Notes
         -----
         Value records and option values are copied through construction. Hidden configured function
         state cannot be certified read-only; session records state this limitation.
         """
-        snapshot = replace(self)
+        snapshot = replace(
+            self,
+            evaluator=clone_configuration(self.evaluator),
+            sampling_method=clone_configuration(self.sampling_method),
+        )
         object.__setattr__(snapshot, "_identity", self.identity)
         object.__setattr__(snapshot, "_revision", self.revision)
         return snapshot

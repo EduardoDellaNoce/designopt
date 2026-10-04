@@ -38,7 +38,7 @@ from designopt.core.arrays import ImmutableArrayRecord
 from designopt.core.arrays import IntArray as IntArray
 from designopt.core.geometry import Box as Box
 
-from ._geometry_policy import GeometryWorkPolicy
+from ._geometry_policy import GeometryEvidence, GeometryWorkPolicy
 from ._work import ModelWorkPolicy, ModelWorkSummary, SsoResourcePolicy
 
 if TYPE_CHECKING:
@@ -252,6 +252,9 @@ class ProjectionEvaluation(ImmutableArrayRecord):
         Lower and upper bounds for each design coordinate.
     solution_box : Box
         Axis-aligned lower and upper limits in design-variable order.
+    model_rejected : np.ndarray of bool or None
+        Explicit model rejection for each row. None means this evidence is unavailable.
+        Rejected rows have no ordinary violation category, even when requirements are inactive.
     """
 
     dimensions: tuple[int, int]
@@ -270,6 +273,7 @@ class ProjectionEvaluation(ImmutableArrayRecord):
     performance_active: np.ndarray | None = None
     physical_feasibility_active: np.ndarray | None = None
     samples_are_projected: bool = False
+    model_rejected: np.ndarray | None = None
 
 
 class OptimizationPhase(StrEnum):
@@ -557,6 +561,11 @@ class ComponentIterationRecord(SsoIterationRecord):
         Proposed cut descriptions and completed candidate-cut work.
     trimming_diagnostics_generated : int
         Main trimming diagnostic count before optional history truncation.
+    geometry_evidence : tuple[GeometryEvidence, ...]
+        Boundary comparisons in component order. Empty means not processed.
+        Unavailable changes are ``None`` and cannot certify convergence.
+    geometry_tie_evidence : tuple[GeometryEvidence, ...]
+        Reasons exact ranking ties could not use a canonical geometry key.
     """
 
     component_measure_before_trim: FloatArray = field(
@@ -580,6 +589,8 @@ class ComponentIterationRecord(SsoIterationRecord):
     trimming_candidates_proposed: int = 0
     trimming_candidates_completed: int = 0
     trimming_diagnostics_generated: int = 0
+    geometry_evidence: tuple[GeometryEvidence, ...] = ()
+    geometry_tie_evidence: tuple[GeometryEvidence, ...] = ()
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -667,6 +678,10 @@ class ComponentOptimizationResult(SsoOptimizationResult):
         Product measure of returned regions after final leanness, when known.
     final_component_measure : FloatArray | None
         Returned component measures in layout order, when all are available.
+    final_geometry_evidence : tuple[GeometryEvidence, ...]
+        Boundary reconstruction status of each returned component. This is
+        separate from a repeatable Monte Carlo measure estimate. Incomplete
+        boundary work preserves the region and its available measure estimate.
     """
 
     candidate_regions: tuple[object, ...]
@@ -675,6 +690,7 @@ class ComponentOptimizationResult(SsoOptimizationResult):
     termination_reason: SsoTerminationReason = SsoTerminationReason.ITERATION_LIMIT
     final_measure: float | None = None
     final_component_measure: FloatArray | None = None
+    final_geometry_evidence: tuple[GeometryEvidence, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)

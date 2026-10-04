@@ -23,7 +23,7 @@ from time import perf_counter
 
 import numpy as np
 
-from ._component_convergence import _component_converged
+from ._component_convergence import _component_converged, _component_geometry_evidence
 from ._component_regions import (
     _combined_sampling_box,
     _component_measures,
@@ -39,6 +39,7 @@ from ._component_trimming import (
     preserve_viable_cut_cost,
     trim_components,
 )
+from ._geometry_policy import GeometryEvidence
 from ._iteration import _change_ratio, _common_metric_fields, _retained_fields, _stage_times
 from ._sample_contracts import _points, _trim_inputs
 from ._work import ModelWorkLimitError, _ModelWorkBudget
@@ -78,7 +79,7 @@ from .regions import (
     SamplingResult,
     sample_individual_feasible,
 )
-from .regions.geometry import geometry_is_subset
+from .regions.geometry import geometry_change_evidence, geometry_is_subset
 
 _LOGGER = logging.getLogger("designopt.sso.component")
 
@@ -253,6 +254,7 @@ def _component_iteration_record(
     sampler_proposals: int = 0,
     sampler_batches: int = 0,
     reused_samples: int = 0,
+    geometry_evidence: tuple[GeometryEvidence, ...] = (),
 ) -> ComponentIterationRecord:
     """Build one retained component trace record from an executed iteration."""
 
@@ -298,6 +300,8 @@ def _component_iteration_record(
         number_padding_samples_used=padding_used.shape[0],
         number_shape_samples_used=shape_samples.shape[0],
         trimming_search_complete=(trimming_result.search_complete if trimming_result else None),
+        geometry_evidence=geometry_evidence,
+        geometry_tie_evidence=(trimming_result.geometry_tie_evidence if trimming_result else ()),
         trimming_passes_completed=(trimming_result.passes_completed if trimming_result else None),
         residual_exclusions=(trimming_result.residual_exclusions if trimming_result else None),
         sampler_proposals=sampler_proposals,
@@ -878,6 +882,15 @@ def optimize_components(
             before_box = sampling_box_before
             after_box = _combined_sampling_box(after_regions, component_layout)
             start = perf_counter()
+            geometry_evidence = (
+                _component_geometry_evidence(regions, after_regions, config)
+                if phase is OptimizationPhase.EXPLORATION
+                and not config.fixed_exploration_iterations
+                and performed_trim
+                and (trim is None or trim.search_complete is not False)
+                and purity >= config.exploration_purity
+                else ()
+            )
             converged = _component_converged(
                 phase=phase,
                 performed_trim=performed_trim
@@ -887,6 +900,7 @@ def optimize_components(
                 purity=purity,
                 purity_satisfied=purity_satisfied,
                 options=config,
+                geometry_evidence=geometry_evidence,
             )
             convergence_time = perf_counter() - start
             records.append(
@@ -929,6 +943,7 @@ def optimize_components(
                     ),
                     options=config,
                     trimming_result=trim,
+                    geometry_evidence=geometry_evidence,
                     sampler_proposals=sampled.attempted_count,
                     sampler_batches=sampled.batches,
                     reused_samples=(
@@ -1003,6 +1018,8 @@ def optimize_components(
             trimming_candidates_completed=final_lean_work.completed,
             trimming_diagnostics_generated=final_lean_work.diagnostics_generated,
             trimming_diagnostics=last_record.trimming_diagnostics + final_lean_diagnostics,
+            geometry_tie_evidence=last_record.geometry_tie_evidence
+            + tuple(final_lean_work.geometry_ties),
             trimming_search_complete=(
                 False if final_lean_work.exhausted else last_record.trimming_search_complete
             ),
@@ -1041,6 +1058,10 @@ def optimize_components(
         termination_reason=termination_reason,
         final_component_measure=final_components,
         final_measure=None if final_components is None else float(np.prod(final_components)),
+        final_geometry_evidence=tuple(
+            geometry_change_evidence(region, region, policy=config.geometry_work)
+            for region in regions
+        ),
     )
 
 

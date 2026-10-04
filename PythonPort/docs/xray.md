@@ -32,6 +32,20 @@ Their public mappings and nested containers are read-only, so callers cannot cha
 Use `configure(sampling_options=...)` or
 `configure(optimization_options=...)` to replace them. A replacement increments
 the domain revision, a counter for configuration changes.
+
+Model objects can optionally declare configuration through
+`configuration_snapshot() -> (inputs, is_complete)` and
+`clone_configuration() -> model`.
+The declaration includes coefficients, thresholds, and other result-affecting inputs.
+It excludes counters and caches that only record evaluation work.
+The clone must preserve the exact model class and its evaluation behavior.
+Unknown collaborators remain borrowed references and their hidden state remains unverifiable.
+Box X-Ray does not inspect arbitrary public model properties to infer configuration.
+
+For `CallableMapping` and `MappingEvaluator`, exact base-class declarations include their
+callbacks, parameters, limits, and conversion options.
+Unhandled subclasses retain their original evaluation implementation.
+Their inherited declaration remains incomplete until they declare their additional inputs.
 Hidden state inside caller-supplied evaluator/sampler callbacks remains unverifiable.
 These borrowed objects remain under the caller's control.
 
@@ -91,6 +105,19 @@ quantities of interest to update the solution box.
 results while retaining the save directory. `bind_domain`
 clears evidence when the domain identity changes. Domain identity and revision
 bind a computed result to the configuration it describes. `export_npz` and `export_results_table` write evaluated projections and a per-sample results table without the GUI.
+
+Completed results also retain their declared producing inputs.
+Commitment and export reject changes to declared model coefficients even when the domain
+revision did not change.
+`session.result_configuration_status()` separates known input changes, matching verified
+inputs, matching unverifiable inputs, and unavailable producing input records.
+Runtime counter updates alone do not make results stale.
+The portable session record includes separate projection and optimization freshness fields.
+These fields distinguish unknown provenance from a known change.
+Projection results retain `model_rejected` flags separately from physical feasibility and ordinary QOI violations.
+An explicit positive-infinity deficit still rejects a sample when its ordinary QOI requirement is inactive.
+Rejected samples use the infeasible display style and have no ordinary violation category.
+CSV and NPZ exports preserve these flags, so rejected samples remain identifiable after export.
 The outputs use compressed NumPy archives (NPZ) and comma-separated values (CSV), respectively.
 Exports enforce exact retained row counts and conservative byte estimates
 before opening a destination, then write temporary CSV/NPZ files and atomically replace the destinations.

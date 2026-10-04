@@ -10,6 +10,42 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from dataclasses import dataclass
 
 
+class GeometryUnavailableError(ValueError):
+    """Report geometry that cannot be certified within the configured resources.
+
+    Parameters
+    ----------
+    message : str
+        Description of the unavailable operation.
+    status : str
+        ``work-limit`` or ``arithmetic-unavailable``. Invalid user inputs use
+        ordinary validation errors instead.
+    """
+
+    def __init__(self, message: str, *, status: str) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+@dataclass(frozen=True, slots=True)
+class GeometryEvidence:
+    """Store a geometric comparison without replacing unavailable work by zero.
+
+    Attributes
+    ----------
+    change : float | None
+        Normalized set change, or ``None`` when comparison was unavailable.
+    complete : bool
+        Whether the change was calculated and can support convergence.
+    status : str
+        ``complete``, ``work-limit``, or ``arithmetic-unavailable``.
+    """
+
+    change: float | None
+    complete: bool
+    status: str
+
+
 @dataclass(frozen=True, slots=True)
 class GeometryWorkPolicy:
     """Bound cells examined when comparing candidate-region geometry.

@@ -14,7 +14,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Protocol, cast
 
 import numpy as np
@@ -22,7 +22,7 @@ import numpy as np
 from designopt.core.arrays import ImmutableArrayRecord
 
 from ._component_regions import _numeric_region_measure, _require_trimming_capabilities
-from ._geometry_policy import GeometryWorkPolicy
+from ._geometry_policy import GeometryEvidence, GeometryUnavailableError, GeometryWorkPolicy
 from ._sample_contracts import _trim_inputs
 from ._work import SsoResourcePolicy
 from .models import BoolArray, FloatArray, TrimmingPasses
@@ -69,6 +69,9 @@ class ComponentTrimResult(ImmutableArrayRecord):
     diagnostics_generated : int
         Selected-cut diagnostics across examined passes, before optional
         history truncation. This count is independent of retained history.
+    geometry_tie_evidence : tuple[GeometryEvidence, ...]
+        Unavailable canonical geometry comparisons during exact ranking ties.
+        Such ties retain the first candidate with the same primary ranking.
     """
 
     regions: tuple[CandidateRegion, ...]
@@ -83,6 +86,7 @@ class ComponentTrimResult(ImmutableArrayRecord):
     candidates_proposed: int = 0
     candidates_completed: int = 0
     diagnostics_generated: int = 0
+    geometry_tie_evidence: tuple[GeometryEvidence, ...] = ()
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -870,6 +874,29 @@ class _TrimWork:
     completed: int = 0
     diagnostics_generated: int = 0
     exhausted: bool = False
+    geometry_ties: list[GeometryEvidence] = field(default_factory=list)
+
+
+def _prefer_geometry(
+    candidate: Sequence[CandidateRegion],
+    incumbent: Sequence[CandidateRegion],
+    layout: ComponentLayout,
+    work: _TrimWork,
+) -> bool:
+    """Resolve an exact primary-ranking tie, retaining unavailable evidence.
+
+    Complete canonical keys select the smaller key. If resource or arithmetic
+    limits prevent either key, retain the first equally ranked candidate.
+    Record each unavailable reason once to keep diagnostics bounded.
+    """
+    try:
+        return _product_geometry_key(candidate, layout, work.geometry) < _product_geometry_key(
+            incumbent, layout, work.geometry
+        )
+    except GeometryUnavailableError as error:
+        if not any(item.status == error.status for item in work.geometry_ties):
+            work.geometry_ties.append(GeometryEvidence(None, False, error.status))
+        return False
 
 
 def _component_trim_pass(
@@ -969,8 +996,18 @@ def _component_trim_pass(
                     or (
                         ranking == proposal_best
                         and proposal_region is not None
-                        and geometry_key(proposal, policy=work.geometry)
-                        < geometry_key(proposal_region, policy=work.geometry)
+                        and _prefer_geometry(
+                            tuple(
+                                proposal if i == component else region
+                                for i, region in enumerate(current)
+                            ),
+                            tuple(
+                                proposal_region if i == component else region
+                                for i, region in enumerate(current)
+                            ),
+                            layout,
+                            work,
+                        )
                     )
                 ):
                     proposal_best = ranking
@@ -993,26 +1030,25 @@ def _component_trim_pass(
                     )
                 )
         if component_proposals:
-            chosen = min(
-                component_proposals,
-                key=lambda item: (
-                    tuple(
-                        -value
-                        for value in _strategy_ranking(
-                            component_choice,
-                            item[3],
-                            "component_choice",
-                        )
-                    ),
-                    _product_geometry_key(
+            chosen = component_proposals[0]
+            chosen_ranking = _strategy_ranking(component_choice, chosen[3], "component_choice")
+            for item in component_proposals[1:]:
+                ranking = _strategy_ranking(component_choice, item[3], "component_choice")
+                if ranking > chosen_ranking or (
+                    ranking == chosen_ranking
+                    and _prefer_geometry(
                         tuple(
                             item[0] if i == item[1] else region for i, region in enumerate(current)
                         ),
+                        tuple(
+                            chosen[0] if i == chosen[1] else region
+                            for i, region in enumerate(current)
+                        ),
                         layout,
-                        work.geometry,
-                    ),
-                ),
-            )
+                        work,
+                    )
+                ):
+                    chosen, chosen_ranking = item, ranking
             (
                 proposal_region,
                 proposal_component,
@@ -1044,6 +1080,7 @@ def _component_trim_pass(
         tuple(selected_diagnostics),
         final_viable_inside=int(np.count_nonzero(combined_inside & viable)),
         final_nonexcluded_inside=int(np.count_nonzero(combined_inside & ~exclude)),
+        geometry_tie_evidence=tuple(work.geometry_ties),
     )
     return candidate, ranking, combined_inside
 
@@ -1197,8 +1234,7 @@ def trim_components(
                     ranking > best_score
                     or (
                         ranking == best_score
-                        and _product_geometry_key(candidate_result.regions, layout, work.geometry)
-                        < _product_geometry_key(best_regions, layout, work.geometry)
+                        and _prefer_geometry(candidate_result.regions, best_regions, layout, work)
                     )
                 )
                 if optimal_choice is None
@@ -1252,6 +1288,7 @@ def trim_components(
         work.proposed,
         work.completed,
         work.diagnostics_generated,
+        tuple(work.geometry_ties),
     )
 
 
