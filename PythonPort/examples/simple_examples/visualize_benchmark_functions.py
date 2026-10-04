@@ -22,7 +22,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -80,15 +80,21 @@ class BenchmarkStatistics(ImmutableArrayRecord):
     display_name : str
         Human-readable benchmark name.
     design_samples : ndarray of shape (n_samples, n_dimensions)
-        Design points used to evaluate the benchmark, with one sample per row.
+        Retained designs, with one sample per row. Bounded retention can omit evaluated rows.
     output_values : ndarray of shape (n_samples, n_outputs)
         Benchmark outputs at ``design_samples``.
     is_within_desired_limits : ndarray of shape (n_samples,)
         Whether every output of a sample satisfies its desired limits.
     per_output : tuple of OutputStatistics
-        One entry per output column.
+        One entry per output column, calculated from every evaluation.
     percentage_good : float
-        Percentage of samples within every desired output limit.
+        Percentage of all evaluated samples within every desired output limit.
+    number_evaluations, number_samples_requested : int
+        Actual reference rows and requested rows. Regular grids use every requested level.
+    number_good : int
+        Good rows among all evaluations, including rows omitted from retained plot data.
+    grid_shape : tuple of int, optional
+        Coordinate level counts for a regular grid; absent for random designs.
     """
 
     benchmark_key: str
@@ -98,6 +104,10 @@ class BenchmarkStatistics(ImmutableArrayRecord):
     is_within_desired_limits: np.ndarray
     per_output: tuple[OutputStatistics, ...]
     percentage_good: float
+    number_evaluations: int | None = None
+    number_samples_requested: int | None = None
+    number_good: int | None = None
+    grid_shape: tuple[int, ...] | None = None
 
     def __post_init__(self) -> None:
         """Check sample dimensions against the benchmark before copying its arrays into the result.
@@ -119,6 +129,26 @@ class BenchmarkStatistics(ImmutableArrayRecord):
             raise ValueError("is_within_desired_limits must contain one Boolean per sample")
         if len(self.per_output) != outputs.shape[1]:
             raise ValueError("per_output must describe each output column")
+        evaluations = len(samples) if self.number_evaluations is None else self.number_evaluations
+        requested = (
+            evaluations if self.number_samples_requested is None else self.number_samples_requested
+        )
+        good = int(np.count_nonzero(labels)) if self.number_good is None else self.number_good
+        _positive_count(evaluations, "number_evaluations")
+        _positive_count(requested, "number_samples_requested")
+        if requested < evaluations or evaluations < len(samples):
+            raise ValueError(
+                "evaluation counts must include retained designs and stay within the request"
+            )
+        if (
+            isinstance(good, (bool, np.bool_))
+            or not isinstance(good, (int, np.integer))
+            or not 0 <= good <= evaluations
+        ):
+            raise ValueError("number_good must be an integer within number_evaluations")
+        object.__setattr__(self, "number_evaluations", evaluations)
+        object.__setattr__(self, "number_samples_requested", requested)
+        object.__setattr__(self, "number_good", good)
         object.__setattr__(self, "design_samples", samples)
         object.__setattr__(self, "output_values", outputs)
         object.__setattr__(self, "is_within_desired_limits", labels)
@@ -150,19 +180,19 @@ def _plot_entry(statistics: BenchmarkStatistics, dimensions: int) -> BenchmarkDe
     return entry
 
 
-def _sample_design_space(
+def _sample_design_batches(
     entry: BenchmarkDefinition,
     *,
     n_samples_1d: int,
     n_levels_2d: int,
     n_samples_high_d: int,
+    batch_size: int,
     rng: np.random.Generator,
-) -> np.ndarray:
-    """Return a regular grid for one or two variables, or uniform random samples for more
-    variables.
+) -> Iterator[tuple[int, np.ndarray]]:
+    """Yield bounded regular-grid or uniform batches with their starting row identities.
 
-    Regular grids can be reshaped into curves and surfaces. A single level uses the
-    midpoint.
+    Generate Cartesian coordinates from row identities without allocating mesh grids.
+    A single coordinate level uses its midpoint.
     For more variables, random sampling avoids the growth in Cartesian grid
     combinations.
     """
@@ -170,26 +200,23 @@ def _sample_design_space(
     lower = entry.design_space_lower_bound
     upper = entry.design_space_upper_bound
     dimensions = lower.shape[0]
-    if dimensions == 1:
-        return (
-            ((lower + upper) / 2.0)[None, :]
-            if n_samples_1d == 1
-            else np.linspace(lower[0], upper[0], n_samples_1d)[:, None]
-        )
-    if dimensions == 2:
-        x1 = (
-            np.array([(lower[0] + upper[0]) / 2.0])
-            if n_levels_2d == 1
-            else np.linspace(lower[0], upper[0], n_levels_2d)
-        )
-        x2 = (
-            np.array([(lower[1] + upper[1]) / 2.0])
-            if n_levels_2d == 1
-            else np.linspace(lower[1], upper[1], n_levels_2d)
-        )
-        grid1, grid2 = np.meshgrid(x1, x2, indexing="ij")
-        return np.column_stack((grid1.ravel(), grid2.ravel()))
-    return rng.uniform(lower, upper, size=(n_samples_high_d, dimensions))
+    count = (
+        n_samples_1d if dimensions == 1 else n_levels_2d**2 if dimensions == 2 else n_samples_high_d
+    )
+    for start in range(0, count, batch_size):
+        stop = min(count, start + batch_size)
+        indices = np.arange(start, stop)
+        if dimensions > 2:
+            designs = rng.uniform(lower, upper, size=(stop - start, dimensions))
+        elif (n_samples_1d if dimensions == 1 else n_levels_2d) == 1:
+            designs = np.broadcast_to(lower / 2.0 + upper / 2.0, (stop - start, dimensions)).copy()
+        elif dimensions == 1:
+            unit = indices[:, None] / (n_samples_1d - 1)
+            designs = lower + unit * (upper - lower)
+        else:
+            ranks = np.column_stack((indices // n_levels_2d, indices % n_levels_2d))
+            designs = lower + ranks / (n_levels_2d - 1) * (upper - lower)
+        yield start, designs
 
 
 def compute_benchmark_statistics(
@@ -198,11 +225,13 @@ def compute_benchmark_statistics(
     n_samples_1d: int = DEFAULT_N_SAMPLES_1D,
     n_levels_2d: int = DEFAULT_N_LEVELS_2D,
     n_samples_high_d: int = DEFAULT_N_SAMPLES_HIGH_D,
+    batch_size: int = 10_000,
+    maximum_projection_points: int | None = None,
     rng: np.random.Generator | None = None,
 ) -> BenchmarkStatistics:
     """Return sampled benchmark outputs, descriptive statistics, and accepted-sample labels.
 
-    Use a regular grid in one or two dimensions and random draws in higher dimensions.
+    Stream a complete regular grid in one or two dimensions and random draws in higher dimensions.
     Classify a sample as accepted only when every output satisfies its inclusive limits.
     Compute population standard deviation with ddof=0. The accepted percentage describes
     these
@@ -225,6 +254,12 @@ def compute_benchmark_statistics(
     rng : numpy.random.Generator, optional
         Generator used for higher-dimensional random sampling; a fresh
         default generator is created when omitted.
+    batch_size : int, default=10000
+        Maximum rows evaluated together. Batch boundaries preserve the sample set.
+    maximum_projection_points : int, optional
+        Maximum retained designs, outputs, and labels. Omitted retains every row.
+        Retained identities span the complete sample range rather than a prefix.
+        All evaluations contribute to statistics and good counts.
 
     Returns
     -------
@@ -242,26 +277,54 @@ def compute_benchmark_statistics(
     Population standard deviation divides squared deviations by the full observation
     count.
     The NumPy option ddof=0 selects that divisor without a sample-count correction.
+    Batching bounds design and evaluator storage. Exact medians still require all output
+    values temporarily; their storage scales with evaluation count and output width.
+    A reported minimum is a sampled minimum, not a certificate of the continuous minimum.
     """
 
     for name, value in (
         ("n_samples_1d", n_samples_1d),
         ("n_levels_2d", n_levels_2d),
         ("n_samples_high_d", n_samples_high_d),
+        ("batch_size", batch_size),
     ):
         _positive_count(value, name)
+    if maximum_projection_points is not None:
+        _positive_count(maximum_projection_points, "maximum_projection_points")
     entry = BENCHMARK_REGISTRY[key]
     generator = np.random.default_rng() if rng is None else rng
-    design_samples = _sample_design_space(
+    dimensions = len(entry.design_space_lower_bound)
+    count = (
+        n_samples_1d if dimensions == 1 else n_levels_2d**2 if dimensions == 2 else n_samples_high_d
+    )
+    retained_count = (
+        count if maximum_projection_points is None else min(count, maximum_projection_points)
+    )
+    retained_indices = (
+        np.array([count // 2])
+        if retained_count == 1
+        else np.rint(np.linspace(0, count - 1, retained_count)).astype(int)
+    )
+    design_samples = np.empty((retained_count, dimensions))
+    output_values = np.empty((count, len(entry.desired_output_lower_limit)))
+    for start, designs in _sample_design_batches(
         entry,
         n_samples_1d=n_samples_1d,
         n_levels_2d=n_levels_2d,
         n_samples_high_d=n_samples_high_d,
+        batch_size=batch_size,
         rng=generator,
-    )
-    output_values = as_float_array(entry.function(design_samples), name="benchmark output")
-    if output_values.ndim == 1:
-        output_values = output_values[:, None]
+    ):
+        batch_output = as_float_array(entry.function(designs), name="benchmark output")
+        if batch_output.ndim == 1:
+            batch_output = batch_output[:, None]
+        if batch_output.shape != (len(designs), len(entry.desired_output_lower_limit)):
+            raise ValueError("benchmark output must have one declared output row per design")
+        if not np.all(np.isfinite(batch_output)):
+            raise ValueError("benchmark output must contain finite values in every evaluated row")
+        output_values[start : start + len(designs)] = batch_output
+        selected = (retained_indices >= start) & (retained_indices < start + len(designs))
+        design_samples[selected] = designs[retained_indices[selected] - start]
 
     lower_limit = entry.desired_output_lower_limit
     upper_limit = entry.desired_output_upper_limit
@@ -283,10 +346,18 @@ def compute_benchmark_statistics(
         benchmark_key=key,
         display_name=entry.display_name,
         design_samples=design_samples,
-        output_values=output_values,
-        is_within_desired_limits=is_within,
+        output_values=output_values[retained_indices],
+        is_within_desired_limits=is_within[retained_indices],
         per_output=per_output,
         percentage_good=100.0 * float(np.mean(is_within)),
+        number_evaluations=count,
+        number_samples_requested=count,
+        number_good=int(np.count_nonzero(is_within)),
+        grid_shape=(n_samples_1d,)
+        if dimensions == 1
+        else (n_levels_2d, n_levels_2d)
+        if dimensions == 2
+        else None,
     )
 
 
@@ -405,6 +476,10 @@ def plot_benchmark_2d_surface(statistics: BenchmarkStatistics) -> Figure:
 
     entry = _plot_entry(statistics, 2)
     n_levels = round(float(np.sqrt(statistics.design_samples.shape[0])))
+    if statistics.number_evaluations != len(statistics.design_samples):
+        raise ValueError(
+            "surface requires every grid design; use the retained classification projection"
+        )
     if n_levels < 2 or n_levels**2 != len(statistics.design_samples):
         raise ValueError("surface requires a structured grid of at least two levels per axis")
     x1_grid = statistics.design_samples[:, 0].reshape(n_levels, n_levels)
@@ -543,6 +618,8 @@ def plot_benchmark(
     if dimensions == 1 and resolved_statistics.output_values.shape[1] == 1:
         return (plot_benchmark_1d(resolved_statistics),)
     if dimensions == 2 and resolved_statistics.output_values.shape[1] == 1:
+        if resolved_statistics.number_evaluations != len(resolved_statistics.design_samples):
+            return (plot_benchmark_2d_projection(resolved_statistics, rng=rng),)
         return (
             plot_benchmark_2d_surface(resolved_statistics),
             plot_benchmark_2d_projection(resolved_statistics, rng=rng),

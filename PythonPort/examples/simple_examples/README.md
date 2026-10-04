@@ -50,8 +50,52 @@ Save a returned Matplotlib figure with `figure.savefig(path)`.
 To display it, use an interactive session.
 Read the function docstrings, their help text, for other plotting entry points.
 
+`compute_benchmark_statistics` evaluates complete one- and two-dimensional grids in bounded batches.
+The two-dimensional setting remains levels per axis: `n_levels_2d=100` requests 10,000 evaluations.
+`batch_size` limits rows sent to the reference function together. It does not remove grid combinations.
+Higher-dimensional samples use a private NumPy random generator. Batch partitions preserve its sampled sequence.
+`maximum_projection_points` optionally limits retained designs, outputs, and labels across the full sample range.
+All evaluated rows still contribute to response statistics and good counts.
+`number_samples_requested`, `number_evaluations`, and `number_good` distinguish total work from retained plotting rows.
+Exact median calculation temporarily retains every output value. Its memory grows with row count and output width.
+Reported minima are observed sample minima, not certified continuous minima.
+
+Omitting the retention limit preserves the complete plot data.
+Complete two-dimensional grids support surface plots. Bounded subsets support classification projections instead.
+Plot helpers return caller-owned, unmanaged `Figure` objects. They do not open windows or create global pyplot figures.
+Save them with `figure.savefig(...)`. Release rendering data with `figure.clear()` after use.
+Automated tasks should keep these figures headless.
+Run the export and reload check separately from unit tests:
+
+```shell
+python -m examples.tests.run_benchmark_export_checks --save-directory ../artifacts/python-corrections/benchmark-export
+```
+
+```python
+from examples.simple_examples.visualize_benchmark_functions import (
+    compute_benchmark_statistics,
+    plot_benchmark,
+)
+
+statistics = compute_benchmark_statistics(
+    "Booth",
+    batch_size=500,
+    maximum_projection_points=2000,
+)
+figures = plot_benchmark("Booth", statistics=statistics)
+try:
+    for index, figure in enumerate(figures):
+        figure.savefig(f"booth-projection-{index}.png")
+finally:
+    for figure in figures:
+        figure.clear()
+```
+
 Each compensation repetition creates fresh evaluators, so cached candidates do not pass between repetitions.
 Surrogate comparisons use nested random sample sets and paired initial designs.
+Active-learning checkpoints report actual observed training rows and requested rows separately.
+If initialization returns no model, the benchmark study stops with the learner's termination reason.
+An early acquisition stop cannot appear to have reached every requested training count.
 A single seeded curve describes one run.
 A seed initializes the random number generator for repeatable sampling.
 For scientific comparisons, repeat across seeds and report uncertainty.
