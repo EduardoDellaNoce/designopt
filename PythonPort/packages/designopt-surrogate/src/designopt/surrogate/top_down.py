@@ -42,12 +42,14 @@ from designopt.surrogate.learning_boundaries import (
     BottomUpEvaluation,
     BoxSamplingFunction,
     _chosen_measure,
+    _eligible_evaluation_rows,
     _evaluate_bottom_up,
     _evaluation_limit,
     _existing_rows,
+    _initial_novel_sample,
     _stable_unique_rows,
     _use_performance,
-    _validate_box_sample,
+    _validated_evaluation_ledger,
 )
 from designopt.surrogate.learning_snapshots import (
     ActiveLearningSnapshotPolicy,
@@ -777,7 +779,7 @@ class TopDownIteration(ImmutableArrayRecord):
 class TopDownActiveLearningResult(ImmutableArrayRecord):
     """Trained model, full data, initialization data, options, and iterations."""
 
-    model: SurrogateModel
+    model: SurrogateModel | None
     design_samples: FloatArray
     measures: FloatArray
     lower_limits: FloatArray
@@ -801,6 +803,7 @@ class TopDownActiveLearningResult(ImmutableArrayRecord):
     model_fits: int = 0
     effective_options: LearningRunOptions | None = None
     work: LearningWorkEvidence = field(default_factory=LearningWorkEvidence)
+    evaluation_ledger: FloatArray | None = None
 
 
 def _measure(
@@ -856,6 +859,7 @@ def train_top_down(
     snapshot_policy: ActiveLearningSnapshotPolicy | None = None,
     rng: np.random.Generator | None = None,
     allow_repeated_evaluations: bool = False,
+    initial_evaluation_ledger: FloatArray | None = None,
     max_evaluations: int | None = None,
     maximum_model_fits: int | None = None,
     resource_policy: ResourceBudgetPolicy | None = None,
@@ -903,6 +907,10 @@ def train_top_down(
     allow_repeated_evaluations : bool, default=False
         Exclude already observed designs, including duplicate initial rows.
         Set True to collect repeated observations of noisy functions.
+    initial_evaluation_ledger : ndarray, optional
+        Previously evaluated design coordinates, independent of retained fit rows.
+        These coordinates carry no responses. Suppression applies before initialization.
+        Exhausted initial designs return model=None and no_novel_designs.
     max_evaluations : int, optional
         Limit new expensive evaluations, including initialization rows. Do not count
         resumed observations. Truncate the final batch to the remaining budget.
@@ -960,6 +968,9 @@ def train_top_down(
     fit_limit = _evaluation_limit(maximum_model_fits, name="maximum_model_fits")
     evaluated_rows, fits = 0, 0
     stop_reason = "iterations_completed"
+    known = _validated_evaluation_ledger(initial_evaluation_ledger, design_space)
+    generator = np.random.default_rng() if rng is None else rng
+    initial_rng_state = copy.deepcopy(generator.bit_generator.state)
     for name, cadence in (
         ("individual_limit_cadence", individual_limit_cadence),
         ("pure_exploration_cadence", pure_exploration_cadence),
@@ -971,14 +982,68 @@ def train_top_down(
             or (np.isfinite(cadence) and int(cadence) != cadence)
         ):
             raise ValueError(f"{name} must be positive or None")
+    limit_selector = LimitCandidateStrategy() if limit_strategy is None else limit_strategy
+    exploration_selector = (
+        ExplorationCandidateStrategy() if exploration_strategy is None else exploration_strategy
+    )
+    for enabled, selector in (
+        (individual_limit_cadence is not None, limit_selector),
+        (
+            pure_exploration_cadence is not None and np.isfinite(pure_exploration_cadence),
+            exploration_selector,
+        ),
+    ):
+        if enabled and isinstance(selector, (LimitCandidateStrategy, ExplorationCandidateStrategy)):
+            resource.require_at_most(
+                selector.number_candidates, "maximum_samples", "top-down candidate strategy"
+            )
+            resource.estimate_allocation(
+                selector.number_candidates,
+                4 * design_space.dimension + 8,
+                operation="top-down candidate strategy",
+            )
     if initial_model is None:
-        designs = _validate_candidates(initial_designs, design_space)
-        if not allow_repeated_evaluations:
-            designs = _stable_unique_rows(designs)
+        supplied = _real_numeric_array(initial_designs, "initial_designs")
+        designs = (
+            supplied
+            if supplied.shape == (0, design_space.dimension)
+            else _validate_candidates(supplied, design_space)
+        )
+        designs = _eligible_evaluation_rows(designs, known, allow_repeated_evaluations)
         if np.isfinite(limit):
             designs = designs[: int(limit)]
-        if not designs.shape[0] or fit_limit == 0:
+        if fit_limit == 0 or limit == 0:
             raise ValueError("initialization requires an evaluation and model fit")
+        if not designs.shape[0]:
+            columns = max(np.asarray(lower_limits).size, np.asarray(upper_limits).size, 1)
+            lower = _limits(lower_limits, columns, lower=True)
+            upper = _limits(upper_limits, columns, lower=False)
+            if np.any(lower > upper):
+                raise ValueError("lower_limits must not exceed upper_limits")
+            return TopDownActiveLearningResult(
+                None,
+                designs,
+                np.empty((0, columns)),
+                lower,
+                upper,
+                initial_rng_state,
+                (),
+                design_space,
+                designs.copy(),
+                stop_reason="no_novel_designs",
+                effective_options=LearningRunOptions(
+                    iterations,
+                    0,
+                    None if np.isinf(limit) else int(limit),
+                    None if np.isinf(fit_limit) else int(fit_limit),
+                    allow_repeated_evaluations,
+                    resource,
+                    ledger.policy,
+                    initial_rng_state,
+                ),
+                work=ledger.evidence(),
+                evaluation_ledger=known,
+            )
         resource.require_at_most(designs.shape[0], "maximum_samples", "top-down initialization")
         resource.estimate_allocation(
             designs.shape[0], designs.shape[1], copies=3, operation="top-down initialization"
@@ -1002,18 +1067,13 @@ def train_top_down(
         ):
             raise ValueError("initial_model measures must be a finite aligned matrix")
         model = initial_model
+    known = _stable_unique_rows(np.vstack((known, designs)))
     ledger.require_training(designs.shape[0])
     initial_design_data = designs.copy()
     lower = _limits(lower_limits, measures.shape[1], lower=True)
     upper = _limits(upper_limits, measures.shape[1], lower=False)
     if np.any(lower > upper):
         raise ValueError("lower_limits must not exceed upper_limits")
-    generator = np.random.default_rng() if rng is None else rng
-    initial_rng_state = copy.deepcopy(generator.bit_generator.state)
-    limit_selector = LimitCandidateStrategy() if limit_strategy is None else limit_strategy
-    exploration_selector = (
-        ExplorationCandidateStrategy() if exploration_strategy is None else exploration_strategy
-    )
     per_route_bytes = sum(
         strategy.number_candidates * (design_space.dimension + 1) * 8
         for strategy in (limit_selector, exploration_selector)
@@ -1189,11 +1249,12 @@ def train_top_down(
                 raise ValueError("candidate strategy returned out-of-bounds or wrong-width designs")
         proposed = np.vstack([selection.designs for selection in selections])
         acquisition = np.concatenate([selection.acquisition for selection in selections])
-        _, unique_indices = np.unique(proposed, axis=0, return_index=True)
-        unique_indices = np.sort(unique_indices)
-        proposed = proposed[unique_indices]
-        acquisition = acquisition[unique_indices]
-        existing = _existing_rows(proposed, designs)
+        if not allow_repeated_evaluations:
+            _, unique_indices = np.unique(proposed, axis=0, return_index=True)
+            unique_indices = np.sort(unique_indices)
+            proposed = proposed[unique_indices]
+            acquisition = acquisition[unique_indices]
+        existing = _existing_rows(proposed, known)
         repeated = int(np.count_nonzero(existing))
         if not allow_repeated_evaluations:
             proposed = proposed[~existing]
@@ -1216,6 +1277,7 @@ def train_top_down(
         )
         if proposed.shape[0]:
             selected_measures = _measure(measure_function, proposed, measures.shape[1])
+            known = _stable_unique_rows(np.vstack((known, proposed)))
             designs = np.vstack((designs, proposed))
             measures = np.vstack((measures, selected_measures))
             model = model.update(proposed, selected_measures)
@@ -1278,6 +1340,7 @@ def train_top_down(
             },
         ),
         work=ledger.evidence(),
+        evaluation_ledger=known,
     )
 
 
@@ -1373,7 +1436,7 @@ def train_top_down_mapping(
     upper_limits: object = None,
     *,
     model_type: str = "gaussian",
-    point_candidate_count: int = 1_000,
+    point_candidate_count: int | None = None,
     initial_model: SurrogateModel | None = None,
     model_factory: ConfigurableModelFactory | None = None,
     model_options: Mapping[str, object] | None = None,
@@ -1402,6 +1465,7 @@ def train_top_down_mapping(
     logger: logging.Logger | None = None,
     rng: np.random.Generator | None = None,
     allow_repeated_evaluations: bool = False,
+    initial_evaluation_ledger: FloatArray | None = None,
     max_evaluations: int | None = None,
     maximum_model_fits: int | None = None,
     resource_policy: ResourceBudgetPolicy | None = None,
@@ -1427,7 +1491,10 @@ def train_top_down_mapping(
         Finite design bounds.
     lower_limits, upper_limits : array_like, optional
         Limits for the selected measure columns.
-    point_candidate_count : int, default=1000
+    point_candidate_count : int or None, default=None
+        Omission requests 1000 random candidates and reduces that count to fit
+        both caps with twenty percent estimated-memory headroom. Explicit counts
+        must fit before physical initialization. Callback workspace is excluded.
         Default point-model candidates per route. Larger reviewed pools, including
         one million, require an explicit request. Acquisition state overrides it.
     model_type : {"gaussian", "point-prediction"}
@@ -1496,6 +1563,10 @@ def train_top_down_mapping(
     allow_repeated_evaluations : bool, default=False
         Exclude already observed designs, including duplicate initial rows.
         Set True to collect repeated observations of noisy functions.
+    initial_evaluation_ledger : ndarray, optional
+        Known evaluation coordinates without responses. Initial and later batches
+        suppress these rows unless repeats are enabled. Three exhausted initial
+        proposals return model=None with no_novel_designs and zero fits/evaluations.
     max_evaluations : int, optional
         Limit new expensive evaluations, including initialization rows. Do not count
         resumed observations. Truncate the final batch to the remaining budget.
@@ -1555,10 +1626,14 @@ def train_top_down_mapping(
     limit = _evaluation_limit(max_evaluations)
     if resource_policy is not None:
         limit = min(limit, resource.maximum_evaluations)
+    automatic_candidate_count = (
+        point_candidate_count is None and acquisition_parameters_initial is None
+    )
+    requested_point_count = 1_000 if point_candidate_count is None else point_candidate_count
     if (
-        isinstance(point_candidate_count, bool)
-        or not isinstance(point_candidate_count, int)
-        or point_candidate_count < 1
+        isinstance(requested_point_count, bool)
+        or not isinstance(requested_point_count, int)
+        or requested_point_count < 1
     ):
         raise ValueError("point_candidate_count must be a positive integer")
     normalized_model_type = model_type.casefold().replace("_", "-")
@@ -1574,12 +1649,58 @@ def train_top_down_mapping(
         default_factory = CascadeForwardSurrogate
         default_limit = sample_limit_random
         default_exploration = sample_exploration_random
-        default_parameters = point_candidate_count
+        default_parameters = requested_point_count
     else:
         raise ValueError("model_type must be 'gaussian' or 'point-prediction'")
 
     effective_candidate_count = 0
-    if normalized_model_type == "point-prediction":
+    candidate_budget: dict[str, object] | None = None
+    random_limit = (
+        limit_strategy is None
+        and individual_limit_cadence is not None
+        and (
+            (default_limit if sampling_limits_function is None else sampling_limits_function)
+            is sample_limit_random
+        )
+    )
+    random_exploration = (
+        exploration_strategy is None
+        and pure_exploration_cadence is not None
+        and np.isfinite(pure_exploration_cadence)
+        and (
+            (
+                default_exploration
+                if sampling_exploration_function is None
+                else sampling_exploration_function
+            )
+            is sample_exploration_random
+        )
+    )
+    common_options = {} if sampling_common_options is None else dict(sampling_common_options)
+    if resource_policy is not None:
+        common_options.setdefault("resource_policy", resource)
+    candidate_resource = resource
+    for enabled, route_options in (
+        (random_limit, sampling_limits_options),
+        (random_exploration, sampling_exploration_options),
+    ):
+        if enabled:
+            supplied_policy = {**common_options, **dict(route_options or {})}.get(
+                "resource_policy", resource
+            )
+            if not isinstance(supplied_policy, ResourceBudgetPolicy):
+                raise TypeError("random sampling resource_policy must be a ResourceBudgetPolicy")
+            candidate_resource = replace(
+                candidate_resource,
+                maximum_samples=min(
+                    candidate_resource.maximum_samples, supplied_policy.maximum_samples
+                ),
+                maximum_memory_estimate_bytes=min(
+                    candidate_resource.maximum_memory_estimate_bytes,
+                    supplied_policy.maximum_memory_estimate_bytes,
+                ),
+            )
+    if random_limit or random_exploration:
         candidate_parameters = (
             default_parameters
             if acquisition_parameters_initial is None
@@ -1592,12 +1713,41 @@ def train_top_down_mapping(
                 for name in ("NumberOfCandidates", "number_of_candidates")
             )
         ):
-            effective_candidate_count = _candidate_count(candidate_parameters, resource)
+            if automatic_candidate_count:
+                requested_count = requested_point_count
+                effective_candidate_count = min(
+                    requested_count,
+                    candidate_resource.maximum_samples,
+                    (candidate_resource.maximum_memory_estimate_bytes * 4 // 5)
+                    // (8 * (4 * design_space.dimension + 8)),
+                )
+                if effective_candidate_count < 1:
+                    raise OverflowError("automatic random candidate pool cannot fit one row")
+                default_parameters = effective_candidate_count
+            else:
+                effective_candidate_count = _candidate_count(
+                    candidate_parameters, candidate_resource
+                )
+                requested_count = effective_candidate_count
+            estimated_bytes = candidate_resource.estimate_allocation(
+                effective_candidate_count,
+                4 * design_space.dimension + 8,
+                operation="top-down random candidates",
+            )
+            candidate_budget = {
+                "requested_count": requested_count,
+                "effective_count": effective_candidate_count,
+                "estimated_bytes": estimated_bytes,
+                "automatic": automatic_candidate_count,
+            }
+        else:
+            _candidate_count(candidate_parameters, candidate_resource)
 
     level = _logging_level(logging_level)
     output_logger = logging.getLogger(__name__) if logger is None else logger
     generator = np.random.default_rng() if rng is None else rng
     initial_rng_state = copy.deepcopy(generator.bit_generator.state)
+    known = _validated_evaluation_ledger(initial_evaluation_ledger, design_space)
     options = {} if model_options is None else dict(model_options)
     factory_source = default_factory if model_factory is None else model_factory
 
@@ -1677,26 +1827,18 @@ def train_top_down_mapping(
         initial_options = {} if initial_sampling_options is None else dict(initial_sampling_options)
         if level is not None:
             output_logger.log(level, "Performing initial top-down sampling")
-        initial_designs = _real_numeric_array(
-            initial_sampling_function(
-                region,
-                number_initial_evaluations,
-                generator,
-                **initial_options,
-            ),
-            "initial_sampling_function",
+        initial_designs = _initial_novel_sample(
+            initial_sampling_function,
+            region,
+            number_initial_evaluations,
+            generator,
+            initial_options,
+            known,
+            allow_repeated_evaluations,
         )
-        initial_designs = _validate_box_sample(
-            initial_designs, region, expected_rows=number_initial_evaluations
-        )
-        if not allow_repeated_evaluations:
-            initial_designs = _stable_unique_rows(initial_designs)
     else:
         initial_designs = np.empty((0, design_space.dimension), dtype=np.float64)
 
-    common_options = {} if sampling_common_options is None else dict(sampling_common_options)
-    if resource_policy is not None:
-        common_options.setdefault("resource_policy", resource)
     if limit_strategy is None:
         limit_selector: CandidateStrategy = _configured_regional_strategy(
             default_limit if sampling_limits_function is None else sampling_limits_function,
@@ -1755,6 +1897,7 @@ def train_top_down_mapping(
         exploration_strategy=exploration_selector,
         individual_limit_cadence=individual_limit_cadence,
         allow_repeated_evaluations=allow_repeated_evaluations,
+        initial_evaluation_ledger=known,
         max_evaluations=max_evaluations,
         maximum_model_fits=maximum_model_fits,
         resource_policy=resource_policy,
@@ -1805,7 +1948,8 @@ def train_top_down_mapping(
         route_options={
             **dict(result.effective_options.route_options or {}),
             "model_type": normalized_model_type,
-            "point_candidate_count": point_candidate_count,
+            "point_candidate_count": requested_point_count,
+            "candidate_budget": candidate_budget,
             "model_options": options,
             "sampling_common_options": common_options,
             "sampling_limits_options": dict(sampling_limits_options or {}),

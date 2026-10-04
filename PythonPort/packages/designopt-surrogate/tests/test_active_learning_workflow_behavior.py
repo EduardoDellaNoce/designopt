@@ -754,7 +754,7 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
                 rng=np.random.default_rng(4),
             )
 
-    def test_uncertainty_score_search_samples_neighbors_and_records_multioutput(self) -> None:
+    def test_uncertainty_score_search_records_checked_multioutput(self) -> None:
         """Fully correct candidate classifications have no observed error threshold."""
 
         model = StubSurrogate(
@@ -780,9 +780,10 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
             np.array([0.6, 0.6]),
             sampling_function=sampler,
             number_candidate_samples=5,
-            number_neighbor_evaluations=1,
+            evaluation_batch_size=3,
         )
-        self.assertTrue(np.isinf(result.threshold))
+        self.assertIsNone(result.threshold)
+        self.assertEqual(result.status, "NoErrorsObserved")
         self.assertTrue(seen_boxes)
         for box in seen_boxes:
             np.testing.assert_allclose(box.as_array(), [[0.0], [1.0]], atol=1e-12)
@@ -1007,7 +1008,7 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
             sampling_function=sampler,
             sampling_options={"sample_token": 59},
             number_candidate_samples=5,
-            number_neighbor_evaluations=0,
+            evaluation_batch_size=1,
         )
         for expected in (
             ("model", 31),

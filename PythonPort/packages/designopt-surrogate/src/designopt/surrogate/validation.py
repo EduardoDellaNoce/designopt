@@ -18,6 +18,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from typing import Literal
 
 import numpy as np
 from numpy.typing import NDArray
@@ -114,9 +115,15 @@ class CrossValidationResult(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class UncertaintyThresholdResult(ImmutableArrayRecord):
-    """Observed surrogate classification reliability on a validation sample."""
+    """Observed classification errors and their finite-sample score envelope.
 
-    threshold: float
+    ``threshold`` is the largest absolute predicted score among observed errors.
+    It remains None with ``status='NoErrorsObserved'`` when all checked labels agree.
+    ``tested_rows``, ``error_count``, and ``tested_absolute_score_range`` describe
+    the checked sample. This evidence does not certify unchecked designs.
+    """
+
+    threshold: float | None
     validation_designs: FloatArray
     evaluated_measures: FloatArray
     predicted_measures: FloatArray
@@ -125,6 +132,10 @@ class UncertaintyThresholdResult(ImmutableArrayRecord):
     evaluated_label: NDArray[np.bool_]
     predicted_label: NDArray[np.bool_]
     is_misclassified: NDArray[np.bool_]
+    status: Literal["ObservedErrors", "NoErrorsObserved"]
+    tested_rows: int
+    error_count: int
+    tested_absolute_score_range: tuple[float, float]
     conversion_policy: DeficitConversionPolicy | None = None
     scoring_policy: DeficitScoringPolicy | None = None
 
@@ -152,9 +163,20 @@ class UncertaintyValidationIteration(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class UncertaintyScoreSearchResult(ImmutableArrayRecord):
-    """Uncertainty-score search result with a complete evaluation trace."""
+    """Bounded score-stratified evidence with an optional observed-error threshold.
 
-    threshold: float
+    ``threshold`` remains None when no error was observed. ``status`` distinguishes
+    ``NoErrorsObserved`` from ``InsufficientEvidence``, which means no row was checked.
+    ``tested_rows`` and ``error_count`` count completed observations. The absolute
+    predicted-score range describes checked rows, not a certified interval.
+
+    ``requested_evaluation_budget`` records the caller's physical-row cap.
+    ``evaluation_budget`` includes a smaller supplied resource-policy cap.
+    ``evaluation_batch_size`` bounds physical rows per mapping call. Candidate
+    prediction remains separate from expensive physical evaluation.
+    """
+
+    threshold: float | None
     sampling_box: Box
     candidate_designs: FloatArray
     predicted_deficit: FloatArray
@@ -163,6 +185,14 @@ class UncertaintyScoreSearchResult(ImmutableArrayRecord):
     evaluated_score: FloatArray
     evaluated_label: FloatArray
     iterations: tuple[UncertaintyValidationIteration, ...]
+    status: Literal["ObservedErrors", "NoErrorsObserved", "InsufficientEvidence"]
+    tested_rows: int
+    error_count: int
+    tested_absolute_score_range: tuple[float, float] | None
+    candidate_count: int
+    requested_evaluation_budget: int
+    evaluation_budget: int
+    evaluation_batch_size: int
     conversion_policy: DeficitConversionPolicy | None = None
     scoring_policy: DeficitScoringPolicy | None = None
     work: LearningWorkEvidence = field(default_factory=LearningWorkEvidence)
@@ -496,8 +526,10 @@ def validate_uncertainty_threshold(
     validation_designs : array_like
         Nonempty finite sample-major (one row per sample) design matrix.
     evaluated_measures : array_like
-        Finite bottom-up measures aligned with the validation rows. A vector is
-        promoted to one output column and must match prediction shape.
+        Real bottom-up measures without NaN, aligned with the validation rows.
+        Negative infinity satisfies upper-only requirements. Positive infinity
+        rejects the design even when its limits are disabled. A vector becomes
+        one output column and must match prediction shape. Predictions stay finite.
     lower_limits, upper_limits : array_like, optional
         Inclusive measure limits accepted by :func:`measure_to_deficit`; NaN
         retains its unavailable-limit marker semantics.
@@ -516,19 +548,21 @@ def validate_uncertainty_threshold(
     UncertaintyThresholdResult
         Copied validation data, predictions, evaluated/predicted labels and
         scores, the misclassification mask, and the maximum absolute predicted
-        score among errors. ``threshold`` is positive infinity when no error is
-        observed.
+        score among errors. ``threshold`` is None with ``status='NoErrorsObserved'``
+        when no error is observed. Counts and the checked absolute-score range
+        describe the supplied validation sample.
 
-    ``np.inf`` is returned when the supplied validation data contains no
-    classification errors, explicitly signaling that no finite uncertainty
-    boundary was observed. Treat abs(score) <= threshold as uncertain; this
-    observed-data envelope is not a certificate for unsampled designs.
+    A missing threshold means no error boundary was observed. It does not imply
+    that unchecked predictions are reliable. Use physical evaluation by default
+    when a caller requires a fidelity decision. For an observed threshold, treat
+    abs(score) <= threshold as uncertain. This envelope does not certify
+    unsampled designs.
 
     Notes
     -----
     Convert observed and predicted measures using one fixed normalization reference,
     then compare inclusive classifications. Take the largest absolute predicted score
-    among errors. No observed error leaves the threshold infinite.
+    among errors. No observed error leaves the threshold unavailable.
 
     Misclassification means observed and predicted responses produce different inside-
     or-outside labels.
@@ -546,9 +580,11 @@ def validate_uncertainty_threshold(
         or designs.shape[0] != evaluated.shape[0]
         or designs.shape[0] == 0
         or np.any(~np.isfinite(designs))
-        or np.any(~np.isfinite(evaluated))
+        or np.any(np.isnan(evaluated))
     ):
-        raise ValueError("validation designs and measures must be aligned finite matrices")
+        raise ValueError(
+            "validation_designs must be finite and evaluated_measures must be aligned without NaN"
+        )
     prediction = validate_prediction_batch(
         model.predict(designs), designs.shape[0], evaluated.shape[1]
     ).mean
@@ -563,24 +599,29 @@ def validate_uncertainty_threshold(
     scoring = scoring_policy or DeficitScoringPolicy()
     predicted_deficit, _ = conversion.convert(prediction)
     evaluated_deficit, _ = conversion.convert(evaluated)
+    evaluated_deficit[np.isposinf(evaluated)] = np.inf
     predicted_label, predicted_score = scoring.score(predicted_deficit)
     evaluated_label, evaluated_score = scoring.score(evaluated_deficit)
     misclassified = predicted_label != evaluated_label
-    threshold = (
-        float(np.max(np.abs(predicted_score[misclassified]))) if np.any(misclassified) else np.inf
-    )
+    error_count = int(np.count_nonzero(misclassified))
+    threshold = float(np.max(np.abs(predicted_score[misclassified]))) if error_count else None
+    absolute_score = np.abs(predicted_score)
     return UncertaintyThresholdResult(
-        threshold,
-        designs.copy(),
-        evaluated.copy(),
-        prediction.copy(),
-        evaluated_score,
-        predicted_score,
-        evaluated_label,
-        predicted_label,
-        misclassified,
-        conversion,
-        scoring,
+        threshold=threshold,
+        validation_designs=designs.copy(),
+        evaluated_measures=evaluated.copy(),
+        predicted_measures=prediction.copy(),
+        evaluated_score=evaluated_score,
+        predicted_score=predicted_score,
+        evaluated_label=evaluated_label,
+        predicted_label=predicted_label,
+        is_misclassified=misclassified,
+        status="ObservedErrors" if error_count else "NoErrorsObserved",
+        tested_rows=designs.shape[0],
+        error_count=error_count,
+        tested_absolute_score_range=(float(np.min(absolute_score)), float(np.max(absolute_score))),
+        conversion_policy=conversion,
+        scoring_policy=scoring,
     )
 
 
@@ -594,9 +635,9 @@ def find_uncertainty_score(
     sampling_function: BoxSamplingFunction = uniform_design_box_sampler,
     sampling_options: Mapping[str, object] | None = None,
     number_candidate_samples: int = 100_000,
-    number_neighbor_evaluations: int = 3,
+    evaluation_batch_size: int = 64,
     rng: np.random.Generator | None = None,
-    maximum_evaluations: int = 1000,
+    maximum_evaluations: int = 500,
     resource_policy: ResourceBudgetPolicy | None = None,
     conversion_policy: DeficitConversionPolicy | None = None,
     scoring_policy: DeficitScoringPolicy | None = None,
@@ -608,7 +649,9 @@ def find_uncertainty_score(
     Parameters
     ----------
     bottom_up_mapping : BottomUpMapping or callable
-        Evaluator used for a bounded score-stratified candidate subset.
+        Evaluator used for a bounded score-stratified candidate subset. Available
+        response groups must be real and contain no NaN. Signed infinities retain
+        their physical-response meaning; predictions and training data stay finite.
     model : SurrogateModel
         Fitted model retaining aligned training designs and measures.
     lower_limits, upper_limits : array_like
@@ -624,16 +667,17 @@ def find_uncertainty_score(
         Keyword arguments forwarded to ``sampling_function``.
     number_candidate_samples : int, default=100000
         Positive candidate-pool size.
-    number_neighbor_evaluations : int, default=3
-        Nonnegative batch-size parameter: each batch holds up to
-        2*number_neighbor_evaluations+1 evenly spaced score-rank selections.
+    evaluation_batch_size : int, default=64
+        Maximum physical rows per bottom-up mapping call. This controls batch
+        storage independently of the total physical-evaluation budget.
     rng : numpy.random.Generator, optional
         Random source for candidate sampling; a new default generator is created
         when omitted.
 
-    maximum_evaluations : int, default=1000
+    maximum_evaluations : int, default=500
         Hard expensive-row cap over the candidate pool; unchecked results are
-        NaN, and no observed misclassification returns an infinite threshold.
+        NaN. No observed misclassification returns threshold None and an explicit
+        status. The default is a work policy, not a statistical guarantee.
     resource_policy : ResourceBudgetPolicy, optional
         Bounds candidate arrays/counts and the expensive-row cap.
     conversion_policy : DeficitConversionPolicy, optional
@@ -650,16 +694,21 @@ def find_uncertainty_score(
     UncertaintyScoreSearchResult
         Sampling box, candidates sorted by absolute predicted score, predicted
         deficits/scores/labels, sparse evaluated scores and labels, search
-        threshold, and complete iteration trace. Unchecked entries in both
-        evaluated arrays remain NaN.
+        threshold, and complete iteration trace. Counts, checked absolute-score
+        range, and effective budgets describe completed coverage. Unchecked
+        entries in both evaluated arrays remain NaN. Zero checked rows report
+        ``InsufficientEvidence``; checked rows without errors report
+        ``NoErrorsObserved``. Both leave threshold unavailable.
 
     Candidates are sorted by absolute predicted score and up to
-    ``maximum_evaluations`` (default 1000) evenly spaced ranks are evaluated.
+    ``maximum_evaluations`` (default 500) evenly spaced ranks are evaluated.
     Every candidate is checked when the pool fits that budget. This makes no
     monotone-error assumption. The threshold is the maximum observed error
-    score, or infinity if none is observed, consistent with the standalone
-    validator. Unchecked NaN rows report coverage explicitly; this finite-sample
-    diagnostic is not a reliability certificate for unsampled designs.
+    score, or None if none is observed, consistent with the standalone validator.
+    An unavailable threshold must not imply trust: use physical evaluation by
+    default. Any empirical trust policy requires an explicit caller decision.
+    Unchecked NaN rows report coverage explicitly. This finite-sample diagnostic
+    does not certify unsampled designs.
 
     Notes
     -----
@@ -677,17 +726,17 @@ def find_uncertainty_score(
     already evaluated rows avoid another expensive evaluator call.
     """
 
-    for name, value, allow_zero in (
-        ("maximum_evaluations", maximum_evaluations, False),
-        ("number_candidate_samples", number_candidate_samples, False),
-        ("number_neighbor_evaluations", number_neighbor_evaluations, True),
+    for name, value in (
+        ("maximum_evaluations", maximum_evaluations),
+        ("number_candidate_samples", number_candidate_samples),
+        ("evaluation_batch_size", evaluation_batch_size),
     ):
-        if isinstance(value, bool) or not isinstance(value, int) or value < int(not allow_zero):
-            qualifier = "nonnegative" if allow_zero else "positive"
-            raise ValueError(f"{name} must be a {qualifier} integer")
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise ValueError(f"{name} must be a positive integer")
     resource = resource_policy or ResourceBudgetPolicy()
     ledger = LearningLedger(effective_work_policy(work_policy, resource))
     resource.require_at_most(number_candidate_samples, "maximum_samples", "uncertainty candidates")
+    requested_evaluation_budget = maximum_evaluations
     if resource_policy is not None:
         maximum_evaluations = min(maximum_evaluations, resource.maximum_evaluations)
     use_performance = _use_performance(measure_choice)
@@ -774,35 +823,28 @@ def find_uncertainty_score(
             dtype=np.int64,
         )
     )
-    batch_size = 2 * number_neighbor_evaluations + 1
-    for iteration, start in enumerate(range(0, coverage.size, batch_size), 1):
+    for iteration, start in enumerate(range(0, coverage.size, evaluation_batch_size), 1):
         if not ledger.begin_round():
             break
-        check = coverage[start : start + batch_size]
+        check = coverage[start : start + evaluation_batch_size]
         evaluate_indices = check
-        if evaluate_indices.size:
-            evaluation = _evaluate_bottom_up(bottom_up_mapping, candidates[evaluate_indices])
-            measures = _chosen_measure(evaluation, use_performance)
-            if measures.shape[1] != predicted_measures.shape[1]:
-                raise ValueError("evaluated and predicted measure widths must match")
-            deficit, _ = conversion.convert(measures)
-            label_batch, score_batch = scoring.score(deficit)
-            evaluated_label[evaluate_indices] = label_batch
-            evaluated_score[evaluate_indices] = score_batch
-            performance = evaluation.performance
-            physical = evaluation.physical_feasibility
-            metadata = evaluation.metadata
-        else:
-            # If every neighboring design is cached, reuse values without a callback.
-            performance = None
-            physical = None
-            metadata = None
+        evaluation = _evaluate_bottom_up(
+            bottom_up_mapping, candidates[evaluate_indices], allow_infinite=True
+        )
+        measures = _chosen_measure(evaluation, use_performance)
+        if measures.shape[1] != predicted_measures.shape[1]:
+            raise ValueError("evaluated and predicted measure widths must match")
+        deficit, _ = conversion.convert(measures)
+        deficit[np.isposinf(measures)] = np.inf
+        label_batch, score_batch = scoring.score(deficit)
+        evaluated_label[evaluate_indices] = label_batch
+        evaluated_score[evaluate_indices] = score_batch
         record = UncertaintyValidationIteration(
             iteration,
             candidates[evaluate_indices].copy(),
-            performance,
-            physical,
-            metadata,
+            evaluation.performance,
+            evaluation.physical_feasibility,
+            evaluation.metadata,
             predicted_deficit[evaluate_indices].copy(),
             predicted_score[evaluate_indices].copy(),
             predicted_label[evaluate_indices].copy(),
@@ -816,7 +858,18 @@ def find_uncertainty_score(
             records.append(record)
     observed = np.isfinite(evaluated_label)
     errors = observed & (predicted_label != evaluated_label)
-    threshold = float(np.max(np.abs(predicted_score[errors]))) if np.any(errors) else np.inf
+    tested_rows = int(np.count_nonzero(observed))
+    error_count = int(np.count_nonzero(errors))
+    threshold = float(np.max(np.abs(predicted_score[errors]))) if error_count else None
+    status: Literal["ObservedErrors", "NoErrorsObserved", "InsufficientEvidence"] = (
+        "ObservedErrors"
+        if error_count
+        else ("NoErrorsObserved" if tested_rows else "InsufficientEvidence")
+    )
+    absolute_score = np.abs(predicted_score[observed])
+    tested_absolute_score_range = (
+        (float(np.min(absolute_score)), float(np.max(absolute_score))) if tested_rows else None
+    )
 
     ledger.retain(
         (
@@ -829,16 +882,24 @@ def find_uncertainty_score(
         )
     )
     return UncertaintyScoreSearchResult(
-        threshold,
-        sampling_box,
-        candidates.copy(),
-        predicted_deficit.copy(),
-        predicted_score.copy(),
-        predicted_label.copy(),
-        evaluated_score.copy(),
-        evaluated_label.copy(),
-        tuple(records),
-        conversion,
-        scoring,
-        ledger.evidence(),
+        threshold=threshold,
+        sampling_box=sampling_box,
+        candidate_designs=candidates.copy(),
+        predicted_deficit=predicted_deficit.copy(),
+        predicted_score=predicted_score.copy(),
+        predicted_label=predicted_label.copy(),
+        evaluated_score=evaluated_score.copy(),
+        evaluated_label=evaluated_label.copy(),
+        iterations=tuple(records),
+        status=status,
+        tested_rows=tested_rows,
+        error_count=error_count,
+        tested_absolute_score_range=tested_absolute_score_range,
+        candidate_count=number_candidate_samples,
+        requested_evaluation_budget=requested_evaluation_budget,
+        evaluation_budget=maximum_evaluations,
+        evaluation_batch_size=evaluation_batch_size,
+        conversion_policy=conversion,
+        scoring_policy=scoring,
+        work=ledger.evidence(),
     )

@@ -40,13 +40,16 @@ from designopt.surrogate.learning_boundaries import (
     BottomUpEvaluation,
     BoxSamplingFunction,
     _chosen_measure,
+    _eligible_evaluation_rows,
     _evaluate_bottom_up,
     _evaluation_limit,
     _existing_rows,
+    _initial_novel_sample,
     _model_training_data,
     _stable_unique_rows,
     _use_performance,
     _validate_box_sample,
+    _validated_evaluation_ledger,
 )
 from designopt.surrogate.learning_snapshots import (
     ActiveLearningSnapshotPolicy,
@@ -517,7 +520,7 @@ class ActiveLearningResult(ImmutableArrayRecord):
     The selection trace is the sequence of saved records for completed training rounds.
     """
 
-    model: SurrogateModel
+    model: SurrogateModel | None
     design_samples: FloatArray
     measures: FloatArray
     iterations: tuple[ActiveLearningIteration, ...]
@@ -526,6 +529,7 @@ class ActiveLearningResult(ImmutableArrayRecord):
     model_fits: int = 0
     effective_options: LearningRunOptions | None = None
     work: LearningWorkEvidence = field(default_factory=LearningWorkEvidence)
+    evaluation_ledger: FloatArray | None = None
 
 
 def train_active(
@@ -545,6 +549,7 @@ def train_active(
     acquisition_function: AcquisitionFunction = gaussian_misclassification_acquisition,
     exploration_factor: float = 0.0,
     allow_repeated_evaluations: bool = False,
+    initial_evaluation_ledger: FloatArray | None = None,
     max_evaluations: int | None = None,
     maximum_model_fits: int | None = None,
     resource_policy: ResourceBudgetPolicy | None = None,
@@ -589,6 +594,9 @@ def train_active(
     allow_repeated_evaluations : bool, default=False
         Exclude already observed designs, including duplicate initial rows.
         Set True to collect repeated observations of noisy functions.
+    initial_evaluation_ledger : ndarray, optional
+        Prior evaluation coordinates, without responses. Exclude known rows before
+        initialization and return model=None with no_novel_designs when exhausted.
     max_evaluations : int, optional
         Limit new expensive evaluations, including initialization rows. Do not count
         resumed observations. Truncate the final batch to the remaining budget.
@@ -652,26 +660,51 @@ def train_active(
         raise ValueError("bounds must match the design dimension and be ordered")
     if np.any(~np.isfinite(x)) or np.any(x < lower) or np.any(x > upper):
         raise ValueError("initial_designs must be finite and in bounds")
+    known = _validated_evaluation_ledger(initial_evaluation_ledger, Box(lower, upper))
+    policy.estimate_allocation(
+        candidate_count, 4 * x.shape[1] + 8, operation="active-learning candidates"
+    )
     limit = _evaluation_limit(max_evaluations)
     if resource_policy is not None:
         limit = min(limit, policy.maximum_evaluations)
     fit_limit = _evaluation_limit(maximum_model_fits, name="maximum_model_fits")
-    if not allow_repeated_evaluations:
-        x = _stable_unique_rows(x)
+    x = _eligible_evaluation_rows(x, known, allow_repeated_evaluations)
     if np.isfinite(limit):
         x = x[: int(limit)]
     policy.require_at_most(x.shape[0], "maximum_samples", "initial training")
     policy.estimate_allocation(x.shape[0], x.shape[1], copies=3, operation="initial designs")
     ledger.require_training(x.shape[0])
-    if x.shape[0] == 0 or fit_limit == 0:
+    if fit_limit == 0 or limit == 0:
         raise ValueError("initialization requires an evaluation and model fit")
+    generator = rng if rng is not None else np.random.default_rng()
+    initial_rng_state = copy.deepcopy(generator.bit_generator.state)
+    if not x.shape[0]:
+        effective = LearningRunOptions(
+            iterations,
+            candidate_count,
+            None if np.isinf(limit) else int(limit),
+            None if np.isinf(fit_limit) else int(fit_limit),
+            allow_repeated_evaluations,
+            policy,
+            ledger.policy,
+            initial_rng_state,
+        )
+        return ActiveLearningResult(
+            None,
+            x,
+            np.empty((0, 0)),
+            (),
+            stop_reason="no_novel_designs",
+            effective_options=effective,
+            work=ledger.evidence(),
+            evaluation_ledger=known,
+        )
     y = _real_numeric_array(measure_function(x), name="measure_function")
     if y.ndim == 1:
         y = y[:, None]
     if y.ndim != 2 or y.shape[0] != x.shape[0] or np.any(~np.isfinite(y)):
         raise ValueError("measure_function returned an invalid number of rows")
-    generator = rng if rng is not None else np.random.default_rng()
-    initial_rng_state = copy.deepcopy(generator.bit_generator.state)
+    known = _stable_unique_rows(np.vstack((known, x)))
     policy.estimate_allocation(
         candidate_count,
         x.shape[1] + y.shape[1] + 2,
@@ -734,7 +767,7 @@ def train_active(
         if acquisition.shape != (candidates.shape[0],) or np.any(~np.isfinite(acquisition)):
             raise ValueError("acquisition_function returned invalid scores")
         if not allow_repeated_evaluations:
-            existing = _existing_rows(candidates, x)
+            existing = _existing_rows(candidates, known)
             if np.all(existing):
                 stop_reason = "no_novel_designs"
                 break
@@ -753,7 +786,7 @@ def train_active(
             selected_measure=measured[0],
             acquisition=float(acquisition[selected_index]),
             candidate_acquisition=acquisition if save_candidate_acquisition else None,
-            repeated_evaluations=int(np.count_nonzero(_existing_rows(selected, x))),
+            repeated_evaluations=int(np.count_nonzero(_existing_rows(selected, known))),
         )
         ledger.completed_rounds += 1
         if ledger.policy.retain_trace:
@@ -762,6 +795,7 @@ def train_active(
         if trace_sink is not None:
             trace_sink(record)
         x = np.vstack((x, selected))
+        known = _stable_unique_rows(np.vstack((known, selected)))
         y = np.vstack((y, measured))
         model = model_factory().fit(x, y)
         ledger.fit_completed(model)
@@ -778,7 +812,16 @@ def train_active(
         initial_rng_state,
     )
     return ActiveLearningResult(
-        model, x, y, tuple(records), evaluated_rows, stop_reason, fits, effective, ledger.evidence()
+        model,
+        x,
+        y,
+        tuple(records),
+        evaluated_rows,
+        stop_reason,
+        fits,
+        effective,
+        ledger.evidence(),
+        known,
     )
 
 
@@ -863,7 +906,7 @@ class BayesianUncertaintyResult(ImmutableArrayRecord):
     random source before training.
     """
 
-    model: SurrogateModel
+    model: SurrogateModel | None
     design_samples: FloatArray
     measures: FloatArray
     initial_designs: FloatArray
@@ -878,6 +921,7 @@ class BayesianUncertaintyResult(ImmutableArrayRecord):
     model_fits: int = 0
     effective_options: LearningRunOptions | None = None
     work: LearningWorkEvidence = field(default_factory=LearningWorkEvidence)
+    evaluation_ledger: FloatArray | None = None
 
 
 def train_bayesian_uncertainty(
@@ -905,6 +949,7 @@ def train_bayesian_uncertainty(
     logger: logging.Logger | None = None,
     rng: np.random.Generator | None = None,
     allow_repeated_evaluations: bool = False,
+    initial_evaluation_ledger: FloatArray | None = None,
     max_evaluations: int | None = None,
     maximum_model_fits: int | None = None,
     resource_policy: ResourceBudgetPolicy | None = None,
@@ -970,6 +1015,9 @@ def train_bayesian_uncertainty(
     allow_repeated_evaluations : bool, default=False
         Exclude already observed designs, including duplicate initial rows.
         Set True to collect repeated observations of noisy functions.
+    initial_evaluation_ledger : ndarray, optional
+        Prior evaluation coordinates, independent of retained training rows.
+        Three exhausted initial proposals return model=None with no_novel_designs.
     max_evaluations : int, optional
         Limit new expensive evaluations, including initialization rows. Do not count
         resumed observations. Truncate the final batch to the remaining budget.
@@ -993,7 +1041,7 @@ def train_bayesian_uncertainty(
     BayesianUncertaintyResult
         Final updated model, retained training data, initialization outputs,
         reproducibility state, and per-output optimization traces. Duplicate
-        proposals within an iteration are evaluated only once.
+        proposals are evaluated once unless repeated evaluations are enabled.
 
     Raises
     ------
@@ -1054,6 +1102,23 @@ def train_bayesian_uncertainty(
     fit_limit = _evaluation_limit(maximum_model_fits, name="maximum_model_fits")
     evaluated_rows, fits = 0, 0
     stop_reason = "iterations_completed"
+    known = _validated_evaluation_ledger(initial_evaluation_ledger, design_space)
+    effective = LearningRunOptions(
+        iterations,
+        batch_size,
+        None if np.isinf(limit) else int(limit),
+        None if np.isinf(fit_limit) else int(fit_limit),
+        allow_repeated_evaluations,
+        resource,
+        ledger.policy,
+        initial_rng_state,
+        {
+            "model_options": dict(model_options or {}),
+            "sampling_options": dict(sampling_options or {}),
+            "optimizer_options": dict(optimizer_options or {}),
+            "snapshot_policy": resolved_snapshot_policy,
+        },
+    )
     if initial_region is not None:
         if initial_region.dimension != design_space.dimension:
             raise ValueError("initial_region and design_space dimensions must match")
@@ -1077,18 +1142,32 @@ def train_bayesian_uncertainty(
             raise ValueError("initialization requires an evaluation and model fit")
         if level is not None:
             output_logger.log(level, "Performing initial random sampling...")
-        initial_designs = _validate_box_sample(
-            initial_sampling_function(
-                region,
-                int(initial_count),
-                generator,
-                **dict(initial_sampling_options or {}),
-            ),
+        initial_designs = _initial_novel_sample(
+            initial_sampling_function,
             region,
-            expected_rows=int(initial_count),
+            int(initial_count),
+            generator,
+            initial_sampling_options,
+            known,
+            allow_repeated_evaluations,
         )
-        if not allow_repeated_evaluations:
-            initial_designs = _stable_unique_rows(initial_designs)
+        if not initial_designs.shape[0]:
+            return BayesianUncertaintyResult(
+                None,
+                initial_designs,
+                np.empty((0, 0)),
+                initial_designs,
+                None,
+                None,
+                design_space,
+                options,
+                initial_rng_state,
+                (),
+                stop_reason="no_novel_designs",
+                effective_options=effective,
+                work=ledger.evidence(),
+                evaluation_ledger=known,
+            )
         initial_evaluation = _evaluate_bottom_up(bottom_up_mapping, initial_designs)
         measures = _chosen_measure(initial_evaluation, use_performance)
         model = model_factory(**dict(model_options or {})).fit(initial_designs, measures)
@@ -1100,6 +1179,7 @@ def train_bayesian_uncertainty(
         designs, measures = _model_training_data(model)
         if designs.shape[1] != design_space.dimension:
             raise ValueError("initial_model design dimension does not match design_space")
+    known = _stable_unique_rows(np.vstack((known, designs)))
 
     ledger.require_training(designs.shape[0])
     ledger.preflight_history(
@@ -1194,7 +1274,7 @@ def train_bayesian_uncertainty(
                 eligible = (
                     np.ones(optimized.shape[0], dtype=bool)
                     if allow_repeated_evaluations
-                    else ~_existing_rows(optimized, designs)
+                    else ~_existing_rows(optimized, known)
                 )
                 if np.any(eligible):
                     eligible_indices = np.flatnonzero(eligible)
@@ -1218,12 +1298,10 @@ def train_bayesian_uncertainty(
         except LearningBudgetExceededError:
             stop_reason = "predictor_row_budget"
             break
-        proposed = (
-            _stable_unique_rows(np.vstack(proposals))
-            if proposals
-            else np.empty((0, design_space.dimension))
-        )
-        existing = _existing_rows(proposed, designs)
+        proposed = np.vstack(proposals) if proposals else np.empty((0, design_space.dimension))
+        if not allow_repeated_evaluations:
+            proposed = _stable_unique_rows(proposed)
+        existing = _existing_rows(proposed, known)
         repeated = int(np.count_nonzero(existing))
         if not allow_repeated_evaluations:
             proposed = proposed[~existing]
@@ -1245,6 +1323,7 @@ def train_bayesian_uncertainty(
         if proposed.shape[0]:
             evaluation = _evaluate_bottom_up(bottom_up_mapping, proposed)
             evaluated_measure = _chosen_measure(evaluation, use_performance)
+            known = _stable_unique_rows(np.vstack((known, proposed)))
         else:
             evaluation = BottomUpEvaluation(None, None)
             evaluated_measure = np.empty((0, measures.shape[1]))
@@ -1319,4 +1398,5 @@ def train_bayesian_uncertainty(
             },
         ),
         ledger.evidence(),
+        known,
     )

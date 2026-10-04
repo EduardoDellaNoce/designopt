@@ -27,7 +27,9 @@ from designopt.core.arrays import FloatArray
 from designopt.surrogate.cascade_models import CascadeForwardSurrogate
 from designopt.surrogate.fitting import FitMetadataPolicy, observation_weights
 from designopt.surrogate.model_protocols import (
+    MeasureSelection,
     Prediction,
+    _measure_selection_indices,
     _real_numeric_array,
     validate_prediction_batch,
 )
@@ -360,19 +362,28 @@ class SklearnRegressorSurrogate:
             fit_metadata=self._fit_metadata.appended(new_metadata),
         )
 
-    def predict(self, design_samples: FloatArray) -> Prediction:
+    def predict(
+        self,
+        design_samples: FloatArray,
+        *,
+        measure_index: MeasureSelection = None,
+    ) -> Prediction:
         """Predict with each fitted regressor.
 
         Parameters
         ----------
         design_samples : ndarray of shape (n_samples, n_dimensions)
             Query designs matching the fitted input width.
+        measure_index : int, sequence of int, or Boolean vector, optional
+            Zero-based columns in requested order. None or an empty numeric
+            sequence selects all outputs. A Boolean vector selects true columns.
+            An all-false mask returns zero columns without querying estimators.
 
         Returns
         -------
         Prediction
-            Mean matrix of shape ``(n_samples, n_measures)`` and standard
-            deviations when every wrapped estimator supports ``return_std``.
+            Mean matrix of shape ``(n_samples, n_selected_measures)`` and standard
+            deviations when every selected estimator supports ``return_std``.
         """
         if not self._models:
             raise RuntimeError("the surrogate has not been fitted")
@@ -383,18 +394,23 @@ class SklearnRegressorSurrogate:
             raise ValueError("design dimension does not match the fitted data")
         if np.any(~np.isfinite(x)):
             raise ValueError("design_samples must be finite")
-        if x.shape[0] == 0:
-            mean = np.empty((0, len(self._models)))
-            return Prediction(mean, mean.copy() if all(self._uncertainty_support) else None)
-        if all(self._uncertainty_support):
-            predictions = [model.predict(x, return_std=True) for model in self._models]
+        selected = _measure_selection_indices(measure_index, len(self._models))
+        uncertainty_columns = selected if selected.size else range(len(self._models))
+        supports_uncertainty = all(
+            self._uncertainty_support[index] for index in uncertainty_columns
+        )
+        if x.shape[0] == 0 or selected.size == 0:
+            mean = np.empty((x.shape[0], selected.size))
+            return Prediction(mean, mean.copy() if supports_uncertainty else None)
+        if supports_uncertainty:
+            predictions = [self._models[index].predict(x, return_std=True) for index in selected]
             mean = np.column_stack([entry[0] for entry in predictions])
             standard_deviation = np.column_stack([entry[1] for entry in predictions])
         else:
-            mean = np.column_stack([model.predict(x) for model in self._models])
+            mean = np.column_stack([self._models[index].predict(x) for index in selected])
             standard_deviation = None
         return validate_prediction_batch(
-            Prediction(mean, standard_deviation), x.shape[0], len(self._models)
+            Prediction(mean, standard_deviation), x.shape[0], selected.size
         )
 
 

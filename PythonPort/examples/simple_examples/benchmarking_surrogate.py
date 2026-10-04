@@ -36,6 +36,7 @@ import numpy as np
 from designopt.core.arrays import ImmutableArrayRecord, as_float_array
 from designopt.point.benchmarks import BENCHMARK_REGISTRY
 from designopt.surrogate.active_learning import (
+    ActiveLearningResult,
     gaussian_misclassification_acquisition,
     train_active,
 )
@@ -64,10 +65,14 @@ class ConvergencePoint(ImmutableArrayRecord):
     error_rate : float
         Fraction of Monte Carlo test points misclassified relative to the
         benchmark's desired-output limits.
+    requested_training_samples : int, optional
+        Requested checkpoint count. Absent means the request equals the observed count.
+        Early stopping can leave fewer observed designs than requested designs.
     """
 
     n_training_samples: int
     error_rate: float
+    requested_training_samples: int | None = None
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -75,9 +80,8 @@ class BenchmarkSurrogateResult(ImmutableArrayRecord):
     """Store classification-error curves for random sampling and active learning on one
     benchmark.
 
-    Both policies use the same independent test set. Their training counts permit
-    comparison at
-    equal sample budgets.
+    Both policies use the same independent test set. Requested counts select checkpoints.
+    Observed counts show whether each policy reached those checkpoints.
 
     Attributes
     ----------
@@ -177,6 +181,7 @@ def _active_learning_curve(
     test_points: np.ndarray,
     test_labels: np.ndarray,
     rng: np.random.Generator,
+    training_function: Callable[..., ActiveLearningResult],
 ) -> tuple[ConvergencePoint, ...]:
     """Return classification errors along one active-learning sample sequence.
 
@@ -192,7 +197,7 @@ def _active_learning_curve(
     n_initial = min(budgets)
     initial_design = rng.uniform(lower_bounds, upper_bounds, size=(n_initial, lower_bounds.size))
     max_budget = max(budgets)
-    result = train_active(
+    result = training_function(
         lambda **_options: GaussianProcessSurrogate(),
         function,
         initial_design,
@@ -204,14 +209,17 @@ def _active_learning_curve(
         acquisition_function=gaussian_misclassification_acquisition,
         rng=rng,
     )
+    if result.model is None or len(result.design_samples) == 0:
+        raise ValueError(f"active learning model unavailable: {result.stop_reason}")
 
     points: list[ConvergencePoint] = []
     for budget in budgets:
-        x = result.design_samples[:budget]
-        y = result.measures[:budget]
+        observed = min(budget, len(result.design_samples))
+        x = result.design_samples[:observed]
+        y = result.measures[:observed]
         model = GaussianProcessSurrogate().fit(x, y)
         error = _error_rate(model, test_points, test_labels, lower_limits, upper_limits)
-        points.append(ConvergencePoint(budget, error))
+        points.append(ConvergencePoint(observed, error, budget))
     return tuple(points)
 
 
@@ -221,6 +229,7 @@ def run_surrogate_sweep(
     budgets: Sequence[int] = DEFAULT_BUDGETS,
     n_test_samples: int = 2_000,
     seed: int = 13,
+    active_learning_function: Callable[..., ActiveLearningResult] = train_active,
 ) -> tuple[BenchmarkSurrogateResult, ...]:
     """Return random-sampling and active-learning error curves for each benchmark.
 
@@ -244,6 +253,10 @@ def run_surrogate_sweep(
         error rate (the small default limits example work).
     seed : int, default=13
         Base random seed.
+    active_learning_function : callable, default=train_active
+        Active learner with the train_active interface. An unavailable model stops the
+        study with its termination reason. Early stopping records actual observations
+        separately from requested training counts.
 
     Returns
     -------
@@ -313,6 +326,7 @@ def run_surrogate_sweep(
             test_points=test_points,
             test_labels=test_labels,
             rng=np.random.default_rng(seed + 1),
+            training_function=active_learning_function,
         )
         results.append(
             BenchmarkSurrogateResult(key, entry.display_name, random_curve, active_curve)
@@ -331,13 +345,20 @@ def print_surrogate_summary(results: Sequence[BenchmarkSurrogateResult]) -> None
 
     for result in results:
         print(f"\n{result.display_name} ({result.benchmark_key})")
-        print(f"  {'n samples':>10s}  {'Random GP':>12s}  {'Active AL':>12s}")
+        print(
+            f"  {'Requested':>10s}  {'Random rows':>11s}  {'Active rows':>11s}"
+            f"  {'Random GP':>12s}  {'Active AL':>12s}"
+        )
         for random_point, active_point in zip(
             result.random_gp, result.active_learning, strict=True
         ):
-            assert random_point.n_training_samples == active_point.n_training_samples
+            requested = active_point.requested_training_samples
+            if requested is None:
+                requested = active_point.n_training_samples
             print(
-                f"  {random_point.n_training_samples:>10d}"
+                f"  {requested:>10d}"
+                f"  {random_point.n_training_samples:>11d}"
+                f"  {active_point.n_training_samples:>11d}"
                 f"  {random_point.error_rate:>11.3f}"
                 f"  {active_point.error_rate:>12.3f}"
             )

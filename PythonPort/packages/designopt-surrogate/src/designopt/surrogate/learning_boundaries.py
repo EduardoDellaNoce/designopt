@@ -1,8 +1,9 @@
 """Validate learning inputs and normalize mapping outputs without console output.
 
 Preserve absent channels as None and pair available response rows with design rows.
-Shared checks apply the same dimensions, finiteness, and box-membership rules across learning
-workflows.
+Shared checks apply the same dimensions and box-membership rules across learning workflows.
+Regression responses must be finite. Classification and calibration truth can retain signed
+infinite signals through an explicit scope option. NaN always raises an error.
 
 A response channel is one available response group, such as performance or physical
 feasibility.
@@ -14,7 +15,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -75,7 +76,9 @@ class BottomUpEvaluation(ImmutableArrayRecord):
     Parameters
     ----------
     performance, physical_feasibility : ndarray or None
-        Available finite response matrices, shaped (n_samples, n_outputs).
+        Available real response matrices, shaped (n_samples, n_outputs), without NaN.
+        Regression workflows also require finite values. Label and calibration
+        workflows can retain signed infinite physical-response signals.
         None preserves an unavailable channel; it does not mean a zero response.
     metadata : object, optional
         Collaborator evidence. Ordinary array/container evidence is snapshotted;
@@ -111,25 +114,37 @@ def _use_performance(measure_choice: str | int) -> bool:
     raise ValueError("measure_choice must be 'performance' or 'physical-feasibility'")
 
 
-def _as_optional_measure(value: object, rows: int, name: str) -> FloatArray | None:
+def _as_optional_measure(
+    value: object, rows: int, name: str, *, allow_infinite: bool = False
+) -> FloatArray | None:
     """Normalize an optional measure matrix while retaining ``None`` as unavailable.
 
     A response vector becomes a matrix with one output column. That added axis has
     length one, called a singleton dimension.
+    The default rejects every nonfinite value. The scoped truth mode retains signed
+    infinities while rejecting NaN because NaN cannot determine an engineering label.
     """
     if value is None:
         return None
     array = _real_numeric_array(value, name=name)
     if array.ndim == 1:
         array = array[:, None]
-    if array.ndim != 2 or array.shape[0] != rows or np.any(~np.isfinite(array)):
-        raise ValueError(f"{name} must be a finite sample-major matrix")
+    invalid_values = np.isnan(array) if allow_infinite else ~np.isfinite(array)
+    if array.ndim != 2 or array.shape[0] != rows or np.any(invalid_values):
+        requirement = (
+            "real sample-major matrix without NaN"
+            if allow_infinite
+            else "finite sample-major matrix"
+        )
+        raise ValueError(f"{name} must be a {requirement}")
     return array
 
 
 def _evaluate_bottom_up(
     mapping: BottomUpMapping | Callable[[FloatArray], object],
     designs: FloatArray,
+    *,
+    allow_infinite: bool = False,
 ) -> BottomUpEvaluation:
     """Normalize built-in mapping outputs and callable response batches.
 
@@ -140,17 +155,22 @@ def _evaluate_bottom_up(
         (performance, physical_feasibility[, metadata]) tuple, or performance only.
     designs : ndarray of shape (n_samples, n_dimensions)
         Finite designs already validated by the workflow.
+    allow_infinite : bool, default=False
+        Retain signed infinite physical responses for classification labels or
+        calibration truth. Regression-training callers keep the finite default.
 
     Returns
     -------
     BottomUpEvaluation
-        Finite sample-major (one row per sample) available channels with one row per design. Vector
-        responses become one column; None preserves an unavailable channel.
+        Sample-major available channels with one row per design. Values are finite
+        unless allow_infinite is true; NaN always raises an error. Vector responses
+        become one column; None preserves an unavailable channel.
 
     Raises
     ------
     ValueError
-        If tuple structure, numeric type, row alignment or finiteness is invalid.
+        If tuple structure, numeric type, row alignment, NaN, or the scoped
+        finiteness requirement is invalid.
 
     Notes
     -----
@@ -175,8 +195,12 @@ def _evaluate_bottom_up(
     else:
         performance_value, physical_value, metadata = raw, None, None
     return BottomUpEvaluation(
-        _as_optional_measure(performance_value, designs.shape[0], "performance"),
-        _as_optional_measure(physical_value, designs.shape[0], "physical_feasibility"),
+        _as_optional_measure(
+            performance_value, designs.shape[0], "performance", allow_infinite=allow_infinite
+        ),
+        _as_optional_measure(
+            physical_value, designs.shape[0], "physical_feasibility", allow_infinite=allow_infinite
+        ),
         metadata,
     )
 
@@ -261,6 +285,69 @@ def _stable_unique_rows(values: FloatArray) -> FloatArray:
     """
     _, indices = np.unique(values, axis=0, return_index=True)
     return values[np.sort(indices)]
+
+
+def _validated_evaluation_ledger(value: object, design_space: Box) -> FloatArray:
+    """Read prior evaluation coordinates without inventing response data.
+
+    None starts an empty ledger. Exact finite coordinate rows identify known designs;
+    nearby coordinates remain distinct. The ledger can retain rows removed by fitting.
+    """
+    if value is None:
+        return np.empty((0, design_space.dimension), dtype=np.float64)
+    rows = _real_numeric_array(value, "initial_evaluation_ledger")
+    if (
+        rows.ndim != 2
+        or rows.shape[1] != design_space.dimension
+        or np.any(~np.isfinite(rows))
+        or (rows.shape[0] and not np.all(design_space.classify(rows)[0]))
+    ):
+        raise ValueError("initial_evaluation_ledger must contain finite in-box design rows")
+    return _stable_unique_rows(rows)
+
+
+def _eligible_evaluation_rows(
+    proposed: FloatArray,
+    known: FloatArray,
+    allow_repeats: bool,
+) -> FloatArray:
+    """Keep eligible observations before expensive evaluation.
+
+    Suppress within-batch duplicates and known rows unless repeats are enabled.
+    Enabling repeats retains every proposed observation, including its ordering.
+    A coordinate ledger has no measurements and cannot supply a surrogate fit.
+    """
+    if allow_repeats:
+        return proposed.copy()
+    unique = _stable_unique_rows(proposed)
+    return np.asarray(unique[~_existing_rows(unique, known)], dtype=np.float64)
+
+
+def _initial_novel_sample(
+    sampler: BoxSamplingFunction,
+    region: Box,
+    count: int,
+    generator: np.random.Generator,
+    options: Mapping[str, object] | None,
+    known: FloatArray,
+    allow_repeats: bool,
+) -> FloatArray:
+    """Return the first eligible initial batch after at most three proposals.
+
+    Validate sampler rows before filtering. A partial novel batch is sufficient.
+    Return an empty sample matrix after exhaustion. Sampling performs no physical
+    evaluation; skipped coordinates consume no expensive-evaluation budget.
+    """
+    for _ in range(3):
+        proposals = _validate_box_sample(
+            sampler(region, count, generator, **dict(options or {})),
+            region,
+            expected_rows=count,
+        )
+        selected = _eligible_evaluation_rows(proposals, known, allow_repeats)
+        if selected.shape[0]:
+            return selected
+    return np.empty((0, region.dimension), dtype=np.float64)
 
 
 def _evaluation_limit(value: int | None, *, name: str = "max_evaluations") -> int | float:

@@ -38,11 +38,14 @@ from designopt.surrogate.learning_boundaries import (
     BottomUpEvaluation,
     BoxSamplingFunction,
     _chosen_measure,
+    _eligible_evaluation_rows,
     _evaluate_bottom_up,
     _evaluation_limit,
+    _initial_novel_sample,
     _stable_unique_rows,
     _use_performance,
     _validate_box_sample,
+    _validated_evaluation_ledger,
 )
 from designopt.surrogate.learning_snapshots import (
     ActiveLearningSnapshotPolicy,
@@ -500,10 +503,12 @@ class SvmActiveLearningResult(ImmutableArrayRecord):
     trace.
 
     The trace is the sequence of saved training-round records. Generator state records
-    the random source before training.
+    the random source before training. The model is None when initialization finds
+    no eligible design. The evaluation ledger retains previously evaluated coordinates
+    independently of classifier training data; it contains no response measurements.
     """
 
-    model: ClassificationModel
+    model: ClassificationModel | None
     design_samples: FloatArray
     labels: BoolArray
     performance_measures: FloatArray | None
@@ -520,6 +525,7 @@ class SvmActiveLearningResult(ImmutableArrayRecord):
     model_fits: int = 0
     effective_options: LearningRunOptions | None = None
     work: LearningWorkEvidence = field(default_factory=LearningWorkEvidence)
+    evaluation_ledger: FloatArray = field(default_factory=lambda: np.empty((0, 0)))
 
 
 def classify_designs(
@@ -532,7 +538,9 @@ def classify_designs(
     Parameters
     ----------
     measures : array-like, shape (n_sample, n_measure)
-        Finite response values; a vector is interpreted as one measure.
+        Real response values without NaN; a vector is interpreted as one measure.
+        Negative infinity can mark an inactive upper-bound response. Positive
+        infinity marks a rejected design independently of disabled bounds.
     lower_limits, upper_limits : scalar or array-like
         Broadcastable inclusive limits. ``NaN`` is an unavailable-bound
         marker and becomes ``-inf``/``+inf`` respectively.
@@ -545,7 +553,9 @@ def classify_designs(
     Notes
     -----
     Broadcast lower and upper limits across response rows. Require every output to
-    satisfy both inclusive bounds; absent bounds impose no restriction.
+    satisfy both inclusive bounds. Negative infinity satisfies an upper-only
+    requirement but violates a finite lower bound. Reject any row containing
+    positive infinity, including when all bounds are disabled.
 
     Broadcasting repeats scalar or per-output limits across rows.
     NaN means not a number; here it marks an unavailable bound rather than a failed
@@ -555,8 +565,8 @@ def classify_designs(
     values = _real_numeric_array(measures, "measures")
     if values.ndim == 1:
         values = values[:, None]
-    if values.ndim != 2 or np.any(~np.isfinite(values)):
-        raise ValueError("measures must be a finite sample-major matrix")
+    if values.ndim != 2 or np.any(np.isnan(values)):
+        raise ValueError("measures must be a real sample-major matrix without NaN")
     lower = np.broadcast_to(
         _real_numeric_array(lower_limits, "lower_limits"), (values.shape[1],)
     ).copy()
@@ -567,7 +577,10 @@ def classify_designs(
     upper[np.isnan(upper)] = np.inf
     if np.any(lower > upper):
         raise ValueError("lower_limits must not exceed upper_limits")
-    return np.asarray(np.all((values >= lower) & (values <= upper), axis=1), dtype=bool)
+    return np.asarray(
+        np.all((values >= lower) & (values <= upper) & ~np.isposinf(values), axis=1),
+        dtype=bool,
+    )
 
 
 def _append_optional(
@@ -578,14 +591,6 @@ def _append_optional(
     if current is None or new is None:
         return None
     return np.vstack((current, new))
-
-
-def _is_existing(candidates: FloatArray, training: FloatArray) -> BoolArray:
-    """Return exact-row duplicate flags for candidates already in training data."""
-    return np.asarray(
-        [np.any(np.all(training == candidate, axis=1)) for candidate in candidates],
-        dtype=bool,
-    )
 
 
 def train_svm_active(
@@ -617,6 +622,7 @@ def train_svm_active(
     retain_candidates: bool = True,
     trace_sink: Callable[[SvmActiveLearningIteration], None] | None = None,
     allow_repeated_evaluations: bool = False,
+    initial_evaluation_ledger: FloatArray | None = None,
     max_evaluations: int | None = None,
     maximum_model_fits: int | None = None,
     resource_policy: ResourceBudgetPolicy | None = None,
@@ -644,7 +650,8 @@ def train_svm_active(
         Positive number of candidates scored in each standard round.
     measure_choice : str or int, default="performance"
         Select performance/solution measures (``1``) or physical-feasibility
-        measures (``2``) for classification.
+        measures (``2``) for classification. Preserve both available response
+        groups and metadata. Only the selected group determines fitted labels.
     initial_model : ClassificationModel, optional
         Existing classifier/data; skips initial mapping evaluation.
     classifier_trainer : ClassificationTrainer
@@ -666,7 +673,8 @@ def train_svm_active(
         Keyword arguments forwarded to the corresponding sampling function.
     duplicate_retry_multiplier : int, default=10
         Positive factor multiplying ``candidate_count`` when the first selected
-        batch contains no design distinct from the training data.
+        batch contains no eligible design. Clamp the retry count to the row and
+        estimated-array byte caps. The initial candidate count remains a strict request.
     logging_level : int, str, or None, default="info"
         Standard logging level, ``"off"``, or ``None``.
     logger : logging.Logger, optional
@@ -676,7 +684,10 @@ def train_svm_active(
 
     allow_repeated_evaluations : bool, default=False
         Exclude already observed designs, including duplicate initial rows.
-        Set True to collect repeated observations of noisy functions.
+        Set True to retain repeated observations, including duplicates within a batch.
+    initial_evaluation_ledger : ndarray, shape (n_known, n_design), optional
+        Finite in-box coordinates of earlier physical evaluations. Exclude these
+        designs unless repeats are enabled. Coordinates do not supply training labels.
     max_evaluations : int, optional
         Limit new expensive evaluations, including initialization rows. Do not count
         resumed observations. Truncate the final batch to the remaining budget.
@@ -700,7 +711,10 @@ def train_svm_active(
     -------
     SvmActiveLearningResult
         Final classifier, all designs/labels/measures, and one trace record per
-        round.  The selection policy prefers smallest absolute decision score.
+        round. The selection policy prefers smallest absolute decision score.
+        If three initial proposal batches contain no eligible rows, return model
+        None, empty training data, and stop_reason="no_novel_designs". Return the
+        coordinate ledger even when initialization cannot produce a model.
 
     Raises
     ------
@@ -714,7 +728,17 @@ def train_svm_active(
     Rank candidate designs by the absolute decision score and select eligible rows
     nearest zero. Evaluate actual measures, classify them against inclusive limits, and
     refit. If every proposal is known, use the configured retry budget before no-
-    progress stopping.
+    progress stopping. Filter initialization before physical evaluation; an eligible
+    partial batch is sufficient. Skipped coordinates consume no evaluation budget.
+
+    Exact coordinates identify known designs. Nearby coordinates remain distinct.
+    A coordinate ledger records past evaluations without inventing missing labels.
+    Estimated byte limits cover known arrays, not custom sampler or model workspace.
+
+    Physical truth can contain signed-infinity requirement signals, but cannot
+    contain NaN. Negative infinity is neutral for an upper-only requirement.
+    Positive infinity in selected measures rejects that design even without bounds.
+    The classifier fits Boolean labels rather than infinite numerical responses.
 
     The trainer is a function supplied by the caller. A mapping stores option names and
     their values.
@@ -747,12 +771,36 @@ def train_svm_active(
     resource.estimate_allocation(
         candidate_count, design_space.dimension + 2, copies=3, operation="SVM candidates"
     )
+    retry_count = min(
+        candidate_count * duplicate_retry_multiplier,
+        resource.maximum_samples,
+        resource.maximum_memory_estimate_bytes // (8 * 3 * (design_space.dimension + 2)),
+    )
     evaluated_rows, fits = 0, 0
     stop_reason = "iterations_completed"
     level = _logging_level(logging_level)
     output_logger = logging.getLogger(__name__) if logger is None else logger
     generator = np.random.default_rng() if rng is None else rng
     initial_rng_state = copy.deepcopy(generator.bit_generator.state)
+    known = _validated_evaluation_ledger(initial_evaluation_ledger, design_space)
+    effective = LearningRunOptions(
+        iterations,
+        candidate_count,
+        None if np.isinf(limit) else int(limit),
+        None if np.isinf(fit_limit) else int(fit_limit),
+        allow_repeated_evaluations,
+        resource,
+        ledger.policy,
+        initial_rng_state,
+        {
+            "two_class_options": dict(two_class_options or {}),
+            "one_class_options": dict(one_class_options or {}),
+            "snapshot_policy": policy,
+            "retain_candidates": retain_candidates,
+            "duplicate_retry_multiplier": duplicate_retry_multiplier,
+            "retry_candidate_count": retry_count,
+        },
+    )
     use_performance = _use_performance(measure_choice)
     lower_limit_value = -np.inf if lower_limits is None else lower_limits
     upper_limit_value = 0.0 if upper_limits is None else upper_limits
@@ -760,6 +808,21 @@ def train_svm_active(
     initial_evaluation = BottomUpEvaluation(None, None)
     all_performance: FloatArray | None = None
     all_physical: FloatArray | None = None
+    requested_columns = max(
+        np.asarray(lower_limit_value).size,
+        np.asarray(upper_limit_value).size,
+        1,
+    )
+    lower = np.broadcast_to(
+        _real_numeric_array(lower_limit_value, "lower_limit_value"), requested_columns
+    ).copy()
+    upper = np.broadcast_to(
+        _real_numeric_array(upper_limit_value, "upper_limit_value"), requested_columns
+    ).copy()
+    lower[np.isnan(lower)] = -np.inf
+    upper[np.isnan(upper)] = np.inf
+    if np.any(lower > upper):
+        raise ValueError("lower_limits must not exceed upper_limits")
 
     if initial_model is None:
         initial_count = int(min(number_initial_evaluations, limit))
@@ -777,19 +840,37 @@ def train_svm_active(
             if initial_region is None
             else initial_region.grown(design_space, initial_region_growth)
         )
-        initial_designs = _validate_box_sample(
-            initial_sampling_function(
-                region,
-                initial_count,
-                generator,
-                **dict(initial_sampling_options or {}),
-            ),
+        initial_designs = _initial_novel_sample(
+            initial_sampling_function,
             region,
-            expected_rows=initial_count,
+            initial_count,
+            generator,
+            initial_sampling_options,
+            known,
+            allow_repeated_evaluations,
         )
-        if not allow_repeated_evaluations:
-            initial_designs = _stable_unique_rows(initial_designs)
-        initial_evaluation = _evaluate_bottom_up(bottom_up_mapping, initial_designs)
+        if not initial_designs.shape[0]:
+            return SvmActiveLearningResult(
+                None,
+                initial_designs,
+                np.empty(0, dtype=bool),
+                None,
+                None,
+                lower,
+                upper,
+                initial_designs,
+                initial_evaluation,
+                options,
+                initial_rng_state,
+                (),
+                stop_reason="no_novel_designs",
+                effective_options=effective,
+                work=ledger.evidence(),
+                evaluation_ledger=known,
+            )
+        initial_evaluation = _evaluate_bottom_up(
+            bottom_up_mapping, initial_designs, allow_infinite=True
+        )
         selected_measures = _chosen_measure(initial_evaluation, use_performance)
         lower = np.broadcast_to(
             _real_numeric_array(lower_limit_value, "lower_limit_value"), selected_measures.shape[1]
@@ -823,29 +904,15 @@ def train_svm_active(
             or np.any(~np.isfinite(designs))
         ):
             raise ValueError("initial_model must contain valid aligned training data")
-        requested_columns = max(
-            np.asarray(lower_limit_value).size,
-            np.asarray(upper_limit_value).size,
-            1,
-        )
-        lower = np.broadcast_to(
-            _real_numeric_array(lower_limit_value, "lower_limit_value"), requested_columns
-        )
-        upper = np.broadcast_to(
-            _real_numeric_array(upper_limit_value, "upper_limit_value"), requested_columns
-        )
-        lower = np.where(np.isnan(lower), -np.inf, lower).astype(float, copy=True)
-        upper = np.where(np.isnan(upper), np.inf, upper).astype(float, copy=True)
     if np.any(lower > upper):
         raise ValueError("lower_limits must not exceed upper_limits")
+    known = _stable_unique_rows(np.vstack((known, designs)))
 
     ledger.require_training(designs.shape[0])
     ledger.preflight_history(
         model,
         iterations,
-        candidate_count * duplicate_retry_multiplier * (design_space.dimension + 1) * 8
-        if retain_candidates
-        else 0,
+        retry_count * (design_space.dimension + 1) * 8 if retain_candidates else 0,
         number_new_samples_per_iteration,
         policy,
     )
@@ -880,9 +947,8 @@ def train_svm_active(
             ledger.completed_predictor_rows += candidates.shape[0]
             uncertainty = np.abs(prediction.boundary_distance)
             order = np.argsort(uncertainty, kind="stable")
-            ranked = _stable_unique_rows(candidates[order])
-            eligible = (
-                ranked if allow_repeated_evaluations else ranked[~_is_existing(ranked, designs)]
+            eligible = _eligible_evaluation_rows(
+                candidates[order], known, allow_repeated_evaluations
             )
             selected = eligible[:number_new_samples_per_iteration]
             used_retry = False
@@ -893,7 +959,6 @@ def train_svm_active(
                         level,
                         "  No new unique samples to evaluate. Trying with larger candidate pool...",
                     )
-                retry_count = candidate_count * duplicate_retry_multiplier
                 resource.require_at_most(retry_count, "maximum_samples", "SVM retry candidates")
                 resource.estimate_allocation(
                     retry_count,
@@ -917,8 +982,12 @@ def train_svm_active(
                 )
                 ledger.completed_predictor_rows += candidates.shape[0]
                 uncertainty = np.abs(prediction.boundary_distance)
-                ranked = _stable_unique_rows(candidates[np.argsort(uncertainty, kind="stable")])
-                selected = ranked[~_is_existing(ranked, designs)][:number_new_samples_per_iteration]
+                eligible = _eligible_evaluation_rows(
+                    candidates[np.argsort(uncertainty, kind="stable")],
+                    known,
+                    allow_repeated_evaluations,
+                )
+                selected = eligible[:number_new_samples_per_iteration]
                 if selected.shape[0] == 0 and level is not None:
                     output_logger.warning(
                         "No distinct replacement candidate in iteration %d", iteration
@@ -954,7 +1023,7 @@ def train_svm_active(
             selected = selected[: int(limit - evaluated_rows)]
         new_labels = np.empty(0, dtype=bool)
         if selected.shape[0]:
-            evaluation = _evaluate_bottom_up(bottom_up_mapping, selected)
+            evaluation = _evaluate_bottom_up(bottom_up_mapping, selected, allow_infinite=True)
             selected_measures = _chosen_measure(evaluation, use_performance)
             try:
                 lower = np.broadcast_to(lower, selected_measures.shape[1]).copy()
@@ -968,6 +1037,7 @@ def train_svm_active(
             labels = np.concatenate((labels, new_labels))
             all_performance = _append_optional(all_performance, evaluation.performance)
             all_physical = _append_optional(all_physical, evaluation.physical_feasibility)
+            known = _stable_unique_rows(np.vstack((known, selected)))
             model = classifier_trainer(
                 designs,
                 labels,
@@ -1021,22 +1091,7 @@ def train_svm_active(
         evaluated_rows,
         stop_reason,
         fits,
-        LearningRunOptions(
-            iterations,
-            candidate_count,
-            None if np.isinf(limit) else int(limit),
-            None if np.isinf(fit_limit) else int(fit_limit),
-            allow_repeated_evaluations,
-            resource,
-            ledger.policy,
-            initial_rng_state,
-            {
-                "two_class_options": dict(two_class_options or {}),
-                "one_class_options": dict(one_class_options or {}),
-                "snapshot_policy": policy,
-                "retain_candidates": retain_candidates,
-                "duplicate_retry_multiplier": duplicate_retry_multiplier,
-            },
-        ),
+        effective,
         ledger.evidence(),
+        known,
     )

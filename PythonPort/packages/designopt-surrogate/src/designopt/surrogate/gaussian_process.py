@@ -34,9 +34,11 @@ from scipy.spatial.distance import cdist
 from designopt.core.arrays import FloatArray, read_only_array
 from designopt.surrogate.model_protocols import (
     FitFailureKind,
+    MeasureSelection,
     Prediction,
     _column_mean_scale,
     _matrix,
+    _measure_selection_indices,
     _OptimizerConvergenceError,
     _positive_integer,
     _real_numeric_array,
@@ -81,6 +83,10 @@ _DEFAULT_GP_PREDICTION_WORKING_BYTES = 32 * 1024**2
 
 class _OptimizerConfigurationError(ValueError):
     """Identify optimizer configuration defects that must never trigger fallback."""
+
+
+class _GaussianProcessFittingError(RuntimeError):
+    """Identify a recognized fitting failure when numerical recovery is disabled."""
 
 
 @dataclass(slots=True)
@@ -384,7 +390,12 @@ class GaussianProcessSurrogate:
                     ).fit(x[training], y[training])
                     self.model_selection_fit_count += 1
                     predicted[validation] = candidate.predict(x[validation]).mean
-            except (ArithmeticError, RuntimeError):
+            except (
+                FloatingPointError,
+                OverflowError,
+                np.linalg.LinAlgError,
+                _GaussianProcessFittingError,
+            ):
                 score = np.inf
             else:
                 score = self.model_selection_policy.score(y, predicted)
@@ -779,6 +790,10 @@ class GaussianProcessSurrogate:
         prior predictions. The candidate begins as a shallow copy: its fields initially
         reference the same values. Fitting replaces candidate state before installing it
         on the original mutable model, whose fitted fields can change.
+        Recognized numerical failures and completed optimizer nonconvergence
+        permit one reduced fit on those same retained rows. Invalid options and
+        unrelated callback errors propagate. A failed reduced fit retains both
+        failures through Python's exception context.
 
         The mean basis describes the response trend. The kernel calculates covariance
         between designs.
@@ -836,9 +851,14 @@ class GaussianProcessSurrogate:
             fallback = (False,) * y.shape[1]
         except _OptimizerConfigurationError:
             raise
-        except (np.linalg.LinAlgError, _OptimizerConvergenceError, ArithmeticError) as error:
+        except (
+            np.linalg.LinAlgError,
+            _OptimizerConvergenceError,
+            FloatingPointError,
+            OverflowError,
+        ) as error:
             if self.fit_failure_action == "error":
-                raise RuntimeError("Gaussian-process fitting failed") from error
+                raise _GaussianProcessFittingError("Gaussian-process fitting failed") from error
             fitted_length = np.full(x.shape[1], max(np.sqrt(x.shape[1]), 1.0))
             fitted_noise = max(1e-8, initial_noise)
             fitted_kernel = "squared_exponential"
@@ -891,6 +911,7 @@ class GaussianProcessSurrogate:
         design_samples: FloatArray,
         *,
         uncertainty_kind: Literal["response", "latent"] | None = None,
+        measure_index: MeasureSelection = None,
     ) -> Prediction:
         """Predict Gaussian process (GP) posterior means and marginal standard deviations.
 
@@ -902,12 +923,16 @@ class GaussianProcessSurrogate:
             Response uncertainty includes fitted observation noise. The default
             is the model's ``uncertainty_kind`` (response). Noise is a variance
             in standardized response units, and predictions use response units.
+        measure_index : int, sequence of int, or Boolean vector, optional
+            Zero-based output columns in requested order. None or an empty numeric
+            sequence selects all outputs. A Boolean vector selects true entries.
+            An all-false mask returns zero columns without covariance calculations.
 
         Returns
         -------
         Prediction
             Mean and standard-deviation matrices of shape
-            ``(n_samples, n_measures)``.
+            ``(n_samples, n_selected_measures)``.
 
         Raises
         ------
@@ -956,12 +981,13 @@ class GaussianProcessSurrogate:
         x = _matrix(design_samples, "design_samples")
         if x.shape[1] != self.design_samples.shape[1]:
             raise ValueError("design dimension does not match the fitted model")
+        selected = _measure_selection_indices(measure_index, self._y_mean.size)
+        mean = np.empty((x.shape[0], selected.size), dtype=np.float64)
+        deviation = np.empty_like(mean)
+        if x.shape[0] == 0 or selected.size == 0:
+            return Prediction(mean, deviation, kind)
         train = (self.design_samples - self._x_mean) / self._x_scale
         query = (x - self._x_mean) / self._x_scale
-        mean = np.empty((query.shape[0], self._y_mean.size), dtype=np.float64)
-        deviation = np.empty_like(mean)
-        if query.shape[0] == 0:
-            return Prediction(mean, deviation, kind)
         chunk_rows = self._prediction_chunk_rows(train.shape[0])
         for start in range(0, query.shape[0], chunk_rows):
             stop = min(start + chunk_rows, query.shape[0])
@@ -973,8 +999,8 @@ class GaussianProcessSurrogate:
                 self._fitted_kernel,
             )
             normalized_mean = (
-                self._basis_matrix(query_block, fitted=True) @ self._basis_coefficients
-                + cross_covariance @ self._alpha
+                self._basis_matrix(query_block, fitted=True) @ self._basis_coefficients[:, selected]
+                + cross_covariance @ self._alpha[:, selected]
             )
             solved = cho_solve(self._factor, cross_covariance.T, check_finite=False)
             prior_variance = self._kernel_diagonal(
@@ -989,8 +1015,8 @@ class GaussianProcessSurrogate:
             if kind == "response":
                 assert self._fitted_noise is not None
                 variance += self._fitted_noise
-            mean[start:stop] = normalized_mean * self._y_scale + self._y_mean
-            deviation[start:stop] = np.sqrt(variance)[:, None] * self._y_scale[None, :]
+            mean[start:stop] = normalized_mean * self._y_scale[selected] + self._y_mean[selected]
+            deviation[start:stop] = np.sqrt(variance)[:, None] * self._y_scale[None, selected]
             del cross_covariance, solved
         return Prediction(mean, deviation, kind)
 

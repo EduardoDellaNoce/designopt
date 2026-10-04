@@ -162,7 +162,11 @@ validate every selected design's width, finiteness, and box membership before
 calling the expensive evaluator. `individual_limit_cadence=None` disables all
 limit sampling; infinity disables periodic splits while retaining supplemental
 limit sampling on exploration rounds. NaN cadence is invalid.
-The high-level point-prediction route defaults to `point_candidate_count=1000`.
+Omitting `point_candidate_count` in the high-level point-prediction route requests
+1000 random candidates. Automatic counts fit both resource caps with twenty percent
+estimated-memory headroom. Explicit counts retain strict preflight checks.
+The result's effective route options include `candidate_budget` with requested and
+effective counts and estimated bytes. Custom implementation workspace is excluded.
 Explicit larger pools and acquisition-state overrides remain available, subject
 to the selected resource/work policies. The effective candidate setting is
 retained in the result. Initial bottom-up channels remain paired with the rows
@@ -204,16 +208,27 @@ The final fit uses all rows and their aligned fitting inputs. Work controls
 check known fold/prediction totals before work. `regression_metrics` normalizes finite
 sample weights without overflow.
 `find_uncertainty_score` scans score-stratified candidates within
-`maximum_evaluations` (default 1000), evaluating all candidates when within that
-budget. The threshold is the maximum absolute predicted score of all observed
-classification errors, or infinity if no error was observed. Uncertainty includes
-the threshold itself (`abs(score) <= threshold`). Untested candidate responses remain
-NaN and recorded indices expose coverage. Neither this scan nor
+`maximum_evaluations` (default 500). `evaluation_batch_size` (default 64) limits
+physical rows per mapping call independently of the total physical-row budget.
+Every candidate is evaluated when the pool fits the budget.
+The threshold is the maximum absolute predicted score of observed classification errors.
+Uncertainty includes that observed boundary (`abs(score) <= threshold`).
+No observed errors return `threshold=None` and `status="NoErrorsObserved"`.
+Zero evaluated rows return `status="InsufficientEvidence"` with the same unavailable threshold.
+Neither status implies that predictions are reliable. Fidelity decisions should use physical evaluation by default.
+An empirical policy requires an explicit caller choice and score band.
+Results report `tested_rows`, `error_count`, `tested_absolute_score_range`, and the effective evaluation budget.
+The score range describes checked designs; it does not certify an interval.
+Untested candidate responses remain NaN and recorded indices expose coverage. Neither this scan nor
 `validate_uncertainty_threshold` certifies reliability outside evaluated data;
 classification errors need not increase or decrease consistently with predicted score.
 
 Both uncertainty validators accept the shared core `DeficitConversionPolicy`
-and `DeficitScoringPolicy`. Observed-measure normalization is inferred once and
+and `DeficitScoringPolicy`. Physical truth can contain signed infinities, but no NaN.
+Negative infinity satisfies an upper-only requirement and violates a finite lower limit.
+Positive infinity always marks rejected selected truth, including when its limits are disabled.
+Predictions and regression-training measures remain finite.
+Observed-measure normalization is inferred once and
 frozen for prediction and evaluation: standalone validation uses its evaluated
 measures, while search uses model training measures. `normalization_reference`
 selects a different observed reference explicitly. The result retains the

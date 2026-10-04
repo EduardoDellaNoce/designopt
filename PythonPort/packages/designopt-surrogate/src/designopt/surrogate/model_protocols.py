@@ -17,14 +17,15 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from inspect import signature
+from inspect import Parameter, signature
 from typing import Any, Literal, Protocol, Self, cast, runtime_checkable
 
 import numpy as np
 
-from designopt.core.arrays import FloatArray, ImmutableArrayRecord, IntArray
+from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, IntArray
 
 type FitFailureKind = Literal["convergence", "numerical"]
+type MeasureSelection = int | Sequence[int] | Sequence[bool] | IntArray | BoolArray | None
 
 
 class _OptimizerConvergenceError(RuntimeError):
@@ -160,9 +161,58 @@ class Prediction(ImmutableArrayRecord):
         ImmutableArrayRecord.__post_init__(self)
 
 
+def _measure_selection_indices(measure_index: MeasureSelection, output_width: int) -> IntArray:
+    """Resolve public output selection while keeping empty defaults distinct from masks.
+
+    Parameters
+    ----------
+    measure_index : int, sequence of int, Boolean vector, or None
+        Zero-based output selection. None and empty numeric sequences select all
+        outputs. A Boolean vector must have one entry per output.
+    output_width : int
+        Number of output columns available from the fitted predictor.
+
+    Returns
+    -------
+    ndarray of int
+        Selected columns. Numeric selections preserve order and repeats.
+        Boolean selections retain true entries; an all-false mask selects none.
+
+    Raises
+    ------
+    ValueError
+        If indices are not finite integers or a mask has the wrong dimensions.
+    IndexError
+        If a numeric index is outside the available output columns.
+
+    Notes
+    -----
+    Resolve public defaults before applying column selection. This keeps the
+    empty default distinct from a Boolean mask that explicitly requests no work.
+    """
+    if measure_index is None:
+        return np.arange(output_width, dtype=np.int64)
+    raw = np.asarray(measure_index)
+    if raw.dtype == np.bool_:
+        if raw.ndim != 1 or raw.size != output_width:
+            raise ValueError("measure_index Boolean mask must match the output width")
+        return np.flatnonzero(raw)
+    if (
+        np.iscomplexobj(raw)
+        or not np.issubdtype(raw.dtype, np.number)
+        or np.any(~np.isfinite(raw))
+        or np.any(raw != np.trunc(raw))
+    ):
+        raise ValueError("measure_index must contain finite integers or a Boolean vector")
+    if np.any(raw < 0) or np.any(raw >= output_width):
+        raise IndexError("measure_index contains an unavailable output column")
+    indices = np.asarray(raw, dtype=np.int64).reshape(-1)
+    return np.arange(output_width, dtype=np.int64) if indices.size == 0 else indices
+
+
 def select_prediction(
     prediction: Prediction,
-    measure_index: int | Sequence[int] | IntArray | None = None,
+    measure_index: MeasureSelection = None,
 ) -> Prediction:
     """Select zero-based output measures from a prediction.
 
@@ -174,9 +224,10 @@ def select_prediction(
     ----------
     prediction : Prediction
         Sample-major (one row per sample) predictive means and optional standard deviations.
-    measure_index : int or sequence of int, optional
-        Zero-based output columns to retain. ``None`` or an empty sequence
-        retains every output.
+    measure_index : int, sequence of int, or Boolean vector, optional
+        Zero-based output columns to retain. ``None`` or an empty numeric sequence
+        retains every output. A Boolean vector must match the output width;
+        its true entries select outputs. An all-false mask selects zero columns.
 
     Returns
     -------
@@ -200,22 +251,9 @@ def select_prediction(
 
     if measure_index is None:
         return prediction
-    raw = np.asarray(measure_index)
-    if (
-        raw.dtype == np.bool_
-        or np.iscomplexobj(raw)
-        or not np.issubdtype(raw.dtype, np.number)
-        or np.any(~np.isfinite(raw))
-        or np.any(raw != np.trunc(raw))
-    ):
-        raise ValueError("measure_index must contain finite integers")
-    if np.any(raw < 0) or np.any(raw >= prediction.mean.shape[1]):
-        raise IndexError("measure_index contains an unavailable output column")
-    indices = np.asarray(raw, dtype=np.int64).reshape(-1)
-    if indices.size == 0:
+    indices = _measure_selection_indices(measure_index, prediction.mean.shape[1])
+    if np.asarray(measure_index).size == 0:
         return prediction
-    if np.any(indices < 0) or np.any(indices >= prediction.mean.shape[1]):
-        raise IndexError("measure_index contains an unavailable output column")
     deviation = prediction.standard_deviation
     return Prediction(
         prediction.mean[:, indices],
@@ -262,7 +300,7 @@ def validate_prediction_batch(
 def predict_measures(
     model: PredictionModel,
     design_samples: FloatArray,
-    measure_index: int | Sequence[int] | IntArray | None = None,
+    measure_index: MeasureSelection = None,
 ) -> Prediction:
     """Predict all or selected zero-based (first index is 0) measures from any surrogate model.
 
@@ -272,17 +310,38 @@ def predict_measures(
         Fitted surrogate implementing the common prediction protocol.
     design_samples : ndarray of shape (n_samples, n_dimensions)
         Sample-major (one row per sample) query designs.
-    measure_index : int or sequence of int, optional
-        Zero-based output columns to retain. ``None`` selects all outputs.
+    measure_index : int, sequence of int, or Boolean vector, optional
+        Zero-based output columns to retain. ``None`` and empty numeric sequences
+        select all outputs. An all-false mask selects no outputs.
 
     Returns
     -------
     Prediction
         Selected mean and optional standard-deviation columns, each with
         ``n_samples`` rows.
+
+    Notes
+    -----
+    Models with an explicit ``measure_index`` keyword parameter receive the
+    selection directly. Built-in Gaussian-process and estimator adapters can
+    therefore bypass backend work for zero selected outputs. Other predictors
+    retain the minimal positional protocol; select their returned columns.
     """
 
     designs = _matrix(design_samples, "design_samples")
+    try:
+        selection_parameter = signature(model.predict).parameters.get("measure_index")
+    except (TypeError, ValueError):
+        selection_parameter = None
+    accepts_selection = selection_parameter is not None and selection_parameter.kind in (
+        Parameter.POSITIONAL_OR_KEYWORD,
+        Parameter.KEYWORD_ONLY,
+    )
+    if accepts_selection:
+        predictor = cast(Any, model).predict
+        return validate_prediction_batch(
+            predictor(designs, measure_index=measure_index), designs.shape[0]
+        )
     return select_prediction(
         validate_prediction_batch(model.predict(designs), designs.shape[0]), measure_index
     )

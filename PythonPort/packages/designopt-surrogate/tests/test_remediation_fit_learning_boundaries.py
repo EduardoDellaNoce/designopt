@@ -411,8 +411,8 @@ def test_svm_resume_selects_novel_ranked_rows_before_batch_truncation() -> None:
     assert result.stop_reason == "evaluation_budget"
 
 
-def test_svm_retry_budget_rejects_expansion_before_sampling_or_evaluation() -> None:
-    """A retry pool exceeding the sample policy fails before its allocation."""
+def test_svm_retry_pool_respects_the_sample_policy_without_repeating_evaluations() -> None:
+    """A duplicate retry stays within its row cap and leaves known rows unevaluated."""
     initial = ClassifierFixture(np.array([[0.5]]), np.array([True]))
 
     def sampler(box: Box, count: int, rng: np.random.Generator) -> np.ndarray:
@@ -423,19 +423,21 @@ def test_svm_retry_budget_rejects_expansion_before_sampling_or_evaluation() -> N
     def measure(x: np.ndarray) -> np.ndarray:
         raise AssertionError("duplicate rows reached evaluator")
 
-    with pytest.raises(OverflowError, match="maximum_samples"):
-        train_svm_active(
-            measure,
-            Box([0.0], [1.0]),
-            initial_model=initial,
-            classifier_trainer=classifier_fixture,
-            candidate_count=2,
-            sampling_function=sampler,
-            duplicate_retry_multiplier=3,
-            resource_policy=ResourceBudgetPolicy(maximum_samples=2),
-            iterations=1,
-            logging_level="off",
-        )
+    result = train_svm_active(
+        measure,
+        Box([0.0], [1.0]),
+        initial_model=initial,
+        classifier_trainer=classifier_fixture,
+        candidate_count=2,
+        sampling_function=sampler,
+        duplicate_retry_multiplier=3,
+        resource_policy=ResourceBudgetPolicy(maximum_samples=2),
+        iterations=1,
+        logging_level="off",
+    )
+    assert result.evaluated_rows == 0
+    assert result.iterations[0].used_duplicate_retry
+    assert result.iterations[0].evaluated_designs.shape == (0, 1)
 
 
 def test_gp_model_selection_rejects_fit_product_over_budget() -> None:

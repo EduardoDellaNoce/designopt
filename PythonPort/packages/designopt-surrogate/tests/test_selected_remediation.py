@@ -404,7 +404,10 @@ def test_no_observed_errors_keeps_conservative_unavailable_threshold() -> None:
     """A correct finite validation batch cannot certify unsampled designs."""
     model = LinearSurrogate().fit([[0.0], [1.0]], [-1.0, 1.0])
     result = validate_uncertainty_threshold(model, [[0.0], [1.0]], [-1.0, 1.0], upper_limits=0.0)
-    assert np.isposinf(result.threshold)
+    assert result.threshold is None
+    assert result.status == "NoErrorsObserved"
+    assert result.tested_rows == 2
+    assert result.error_count == 0
 
 
 def test_score_search_encloses_unequal_errors_across_separate_batches() -> None:
@@ -416,7 +419,7 @@ def test_score_search_encloses_unequal_errors_across_separate_batches() -> None:
         -np.inf,
         0.0,
         number_candidate_samples=4,
-        number_neighbor_evaluations=0,
+        evaluation_batch_size=1,
         sampling_function=lambda box, count, rng: np.array([[0.125], [0.375], [0.625], [0.875]]),
         conversion_policy=DeficitConversionPolicy(upper_limit=0.0, normalize_with_measure=True),
     )
