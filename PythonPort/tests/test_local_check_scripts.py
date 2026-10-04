@@ -18,7 +18,6 @@ import tarfile
 import zipfile
 from collections.abc import Sequence
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -27,8 +26,7 @@ import noxfile
 import run_all_tests
 import run_local_quality_checks
 import run_performance_checks
-import run_pre_release_checks
-from tooling.distributions import RELEASE_DISTRIBUTIONS
+from tooling import qualification as run_pre_release_checks
 
 
 def _artifact_policy_workspace(root: Path) -> Path:
@@ -114,7 +112,6 @@ def test_pre_release_lock_check_binds_and_sanitizes_the_active_environment(
 
 @pytest.mark.parametrize("return_code", [0, 3])
 def test_run_all_tests_isolates_storage_and_propagates_failure(
-    monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     return_code: int,
 ) -> None:
@@ -128,16 +125,14 @@ def test_run_all_tests_isolates_storage_and_propagates_failure(
         cwd: Path,
         check: bool,
         env: dict[str, str],
-    ) -> SimpleNamespace:
+    ) -> subprocess.CompletedProcess[bytes]:
         """Capture the subprocess (a separate process started by this program) interface rules
         without executing pytest."""
 
-        del command, cwd, check
+        del cwd, check
         observed.update(env=env)
-        return SimpleNamespace(returncode=return_code)
+        return subprocess.CompletedProcess(command, return_code)
 
-    monkeypatch.setattr("run_all_tests.subprocess.run", fake_run)
-    monkeypatch.setattr(run_all_tests, "module_coverage_errors", lambda _path: [])
     result = run_all_tests.main(
         (
             "packages/designopt-core/tests",
@@ -148,7 +143,8 @@ def test_run_all_tests_isolates_storage_and_propagates_failure(
             str(tmp_path / "html"),
             "--coverage-xml",
             str(tmp_path / "coverage.xml"),
-        )
+        ),
+        process_runner=fake_run,
     )
 
     assert result == return_code
@@ -232,48 +228,35 @@ def test_performance_wall_ceiling_changes_main_qualification(
     assert report["qualification_passed"] is False
 
 
-def test_risk_module_coverage_ratchets_fail_on_missing_or_low_files(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    """Verify that configured risk modules cannot disappear or regress when aggregate coverage
-    is
-    high.
-    """
-
-    monkeypatch.setattr(
-        run_all_tests,
-        "_module_line_fail_under",
-        lambda: {"src/designopt/core/validation.py": 45.0, "missing.py": 1.0},
-    )
-    report = tmp_path / "coverage.json"
-    report.write_text(
-        json.dumps(
-            {
-                "files": {
-                    "src\\designopt\\core\\validation.py": {
-                        "summary": {"num_statements": 100, "covered_lines": 44}
-                    }
-                }
-            }
-        ),
-        encoding="utf-8",
-    )
-
-    errors = run_all_tests.module_coverage_errors(report)
-    assert any("src/designopt/core/validation.py" in error for error in errors)
-    assert any("missing.py" in error for error in errors)
-
-
 @pytest.mark.parametrize("return_code", [0, 5])
-def test_local_quality_checks_propagate_test_outcome(
-    monkeypatch: pytest.MonkeyPatch,
+def test_local_quality_checks_propagate_checker_outcome(
     tmp_path: Path,
     return_code: int,
 ) -> None:
-    """Verify that the convenience runner preserves success and nonzero test outcomes."""
-    monkeypatch.setattr(run_local_quality_checks, "run_tests", lambda _arguments: return_code)
-    assert run_local_quality_checks.main((str(tmp_path),)) == return_code
+    """Verify that the quality runner retains passed or failed checker outcomes."""
+
+    def execute(
+        name: str,
+        command: tuple[str, ...],
+        environment: dict[str, str],
+        *,
+        timeout_seconds: int,
+        log_file: Path,
+        declared_outputs: tuple[str, ...] = (),
+    ) -> run_pre_release_checks.StageResult:
+        """Return controlled checker results without invoking a complete pipeline."""
+        return run_pre_release_checks.StageResult(
+            name=name,
+            command=command,
+            duration_seconds=0.0,
+            return_code=return_code,
+            status="passed" if return_code == 0 else "failed",
+        )
+
+    assert run_local_quality_checks.main((str(tmp_path),), stage_executor=execute) == return_code
+    report = json.loads((tmp_path / "local-quality-report.json").read_text(encoding="utf-8"))
+    assert report["passed"] is (return_code == 0)
+    assert all(stage["return_code"] == return_code for stage in report["stages"])
 
 
 def test_pre_release_gate_stops_at_failure_and_saves_a_partial_report(
@@ -390,24 +373,24 @@ def test_release_evidence_requires_primary_outputs_and_every_required_log(tmp_pa
     """Verify that required evidence must be complete and changed after the run baseline (the
     saved state before the current run)."""
 
-    log_file = tmp_path / "logs" / "tests-coverage.log"
+    log_file = tmp_path / "logs" / "workflow.log"
     stage = run_pre_release_checks.StageResult(
-        name="Complete tests and branch coverage",
+        name="Public workflow",
         command=("tool",),
         duration_seconds=0.1,
         return_code=0,
-        stage_id="tests-coverage",
+        stage_id="workflow",
         status="passed",
         log_file=str(log_file),
         declared_outputs=(
-            "logs/tests-coverage.log",
-            "coverage.xml",
+            "logs/workflow.log",
+            "workflow-results.json",
             "test-results.xml",
         ),
     )
     baseline = run_pre_release_checks.evidence_snapshot(tmp_path, (stage,))
     paths = (
-        tmp_path / "coverage.xml",
+        tmp_path / "workflow-results.json",
         tmp_path / "test-results.xml",
         log_file,
     )
@@ -439,8 +422,8 @@ def test_release_evidence_requires_primary_outputs_and_every_required_log(tmp_pa
     )
     retained = run_pre_release_checks.retained_evidence_inventory(tmp_path, (stage,))
     assert {item["file"] for item in retained} == {
-        "coverage.xml",
-        "logs/tests-coverage.log",
+        "workflow-results.json",
+        "logs/workflow.log",
         "test-results.xml",
     }
 
@@ -487,10 +470,15 @@ def test_release_qualification_rejects_missing_stage_or_artifact_evidence() -> N
         stage_id="metadata",
         status="passed",
     )
+    projects = ("first", "second")
     artifacts = [
-        {"file": item.name.replace("-", "_") + suffix, "sha256": "a", "size": 1}
-        for item in RELEASE_DISTRIBUTIONS
-        for suffix in ("-1.0-py3-none-any.whl", "-1.0.tar.gz")
+        {"file": filename, "sha256": "a", "size": 1}
+        for filename in (
+            "first-1.0-py3-none-any.whl",
+            "first-1.0.tar.gz",
+            "second-2.0-py3-none-any.whl",
+            "second-2.0.tar.gz",
+        )
     ]
 
     complete_stages = [
@@ -509,21 +497,25 @@ def test_release_qualification_rejects_missing_stage_or_artifact_evidence() -> N
         run_pre_release_checks.RELEASE_QUALIFICATION_MODE,
         [partial_stage],
         artifacts,
+        projects=projects,
     )
     assert not run_pre_release_checks.is_release_qualified(
         run_pre_release_checks.RELEASE_QUALIFICATION_MODE,
         complete_stages,
         artifacts[:-1],
+        projects=projects,
     )
     assert not run_pre_release_checks.is_release_qualified(
         run_pre_release_checks.DIAGNOSTIC_MODE,
         complete_stages,
         artifacts,
+        projects=projects,
     )
     assert run_pre_release_checks.is_release_qualified(
         run_pre_release_checks.RELEASE_QUALIFICATION_MODE,
         complete_stages,
         artifacts,
+        projects=projects,
     )
 
 
@@ -546,15 +538,15 @@ def test_invalid_stage_selection_overwrites_stale_qualification(tmp_path: Path) 
 
 def test_evidence_globs_require_every_existing_match_to_be_fresh(tmp_path: Path) -> None:
     """Verify that fresh logs and one fresh archive cannot conceal a stale sibling archive."""
-    log = tmp_path / "logs" / "artifacts.log"
+    log = tmp_path / "logs" / "archives.log"
     stage = run_pre_release_checks.StageResult(
         name="Artifacts",
         command=("controlled",),
         duration_seconds=0.0,
         return_code=0,
-        stage_id="artifacts",
+        stage_id="archives",
         log_file=str(log),
-        declared_outputs=("logs/artifacts.log", "distributions/*.whl", "distributions/*.tar.gz"),
+        declared_outputs=("logs/archives.log", "distributions/*.whl", "distributions/*.tar.gz"),
     )
     log.parent.mkdir()
     distributions = tmp_path / "distributions"

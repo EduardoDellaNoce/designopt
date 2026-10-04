@@ -4,7 +4,6 @@ The Python product installs and qualifies its distributions with its own code.
 Python dependencies provide its numerical capabilities.
 A contract states the accepted inputs, returned results, and conditions that affect behavior.
 Qualification completes the required local release checks; a lane is one selected check group.
-Optional external result comparisons use a separate evidence lane.
 
 ## Arrays, evaluators and unavailable information
 
@@ -193,9 +192,10 @@ The library uses its own solver families, zero-based indexing, NumPy arrays,
 Matplotlib objects, independently versioned packages, and explicit random generators.
 Ordinary installation, tests, documentation and release qualification need only this
 checkout and its declared dependencies.
+Tests check behavior with independently justified expectations.
 
 Results distinguish unavailable data, undefined statistics, invalid arithmetic, infeasibility, convergence, useful completion, and incomplete work.
-Every complete qualification binds exact source, options, commands, and artifact hashes.
+Package qualification records the tested source, environment, commands, and artifact hashes.
 An artifact is a generated file. Its hash is a fingerprint calculated from its bytes.
 Local technical qualification does not authorize publication or resolve rights or registry ownership.
 The [destination register](project-destinations.md) lists public destinations that the owner must still select.
@@ -221,3 +221,6 @@ empty_label, empty_score = deficit_to_label_score(np.empty((2, 0)))
 bad_label, bad_score = deficit_to_label_score([[6e200, 8e200]])
 ```
 
+The core behavior suite checks these score cases directly.
+It compares results with the stated calculations and numerical invariants.
+See `packages/designopt-core/tests` for the controlled inputs and expected outputs.

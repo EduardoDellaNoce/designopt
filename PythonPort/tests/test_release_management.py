@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 
 import prepare_release
-import run_pre_release_checks
+from tooling import qualification as run_pre_release_checks
 
 
 def _write_project(root: Path, name: str, version: str, notes: str = "- Pending change.\n") -> Path:
@@ -73,7 +73,7 @@ def test_development_release_changes_only_the_selected_distribution(tmp_path: Pa
         date(2026, 8, 23),
     )
 
-    assert set(changes) == {selected / "pyproject.toml", tmp_path / "CITATION.cff"}
+    assert set(changes) == {selected / "pyproject.toml"}
     assert 'version = "1.3.0.dev0"' in changes[selected / "pyproject.toml"][1]
     assert 'version = "7.0.0"' in (other / "pyproject.toml").read_text(encoding="utf-8")
 
@@ -101,6 +101,29 @@ def test_final_release_cuts_only_the_selected_changelog(tmp_path: Path) -> None:
     assert "- Added a control." in changelog
 
 
+@pytest.mark.parametrize(
+    "authored",
+    ['title: "Controlled software"\n', 'title: "Controlled software"\nversion: "0.9"\n'],
+)
+def test_citation_rendering_uses_candidate_version(authored: str) -> None:
+    """Verify that generated citation text uses the supplied package version.
+
+    Authored fields remain intact when packaging adds or replaces the generated field.
+    """
+
+    rendered = prepare_release.render_citation(authored, "2.1.0")
+    assert 'title: "Controlled software"' in rendered
+    assert 'version: "2.1.0"' in rendered
+    assert 'version: "0.9"' not in rendered
+
+
+def test_citation_rendering_rejects_ambiguous_version_fields() -> None:
+    """Verify that duplicate authored fields cannot produce an ambiguous release citation."""
+
+    with pytest.raises(ValueError, match="duplicate version"):
+        prepare_release.render_citation('version: "1.0"\nversion: "1.1"\n', "2.0")
+
+
 def test_metadata_validation_accepts_independent_versions(tmp_path: Path) -> None:
     """Verify that the required quality check lets the umbrella (the metadata-only project that
     selects component dependencies) and application versions differ."""
@@ -110,7 +133,7 @@ def test_metadata_validation_accepts_independent_versions(tmp_path: Path) -> Non
     for name in run_pre_release_checks.REQUIRED_METADATA_FILES:
         path = tmp_path / name
         if name == "CITATION.cff":
-            path.write_text('version: "3.0.0"\n', encoding="utf-8")
+            path.write_text('title: "Controlled software"\n', encoding="utf-8")
         elif name == "CHANGELOG.md":
             path.write_text("# Changelog\n\n## Unreleased\n", encoding="utf-8")
         else:
@@ -225,7 +248,6 @@ def test_apply_changes_validates_candidate_lock_before_committing(
 
         assert cwd != tmp_path
         assert 'version = "1.3.0.dev0"' in (cwd / "pyproject.toml").read_text(encoding="utf-8")
-        assert 'version: "1.3.0.dev0"' in (cwd / "CITATION.cff").read_text(encoding="utf-8")
         nonlocal validation_seen
         if "--check" in command:
             validation_seen = True
@@ -299,36 +321,35 @@ def test_release_preparation_rolls_back_injected_commit_failure(
     assert all(path.read_bytes() == content for path, content in originals.items())
 
 
-def test_real_final_release_requires_clean_source_before_locking(
+def test_final_release_preparation_preserves_uncommitted_source(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """Verify that dirty (containing uncommitted source changes) final-release preparation
-    fails before candidate generation or writes."""
+    """Verify that final-release metadata can be prepared while unrelated source edits remain.
+
+    Candidate lock generation isolates metadata changes from the source workspace.
+    """
 
     project = _write_project(tmp_path, "designopt", "1.2.0")
     citation = tmp_path / "CITATION.cff"
     citation.write_text('version: "1.2.0"\n', encoding="utf-8")
     lockfile = tmp_path / "uv.lock"
     lockfile.write_text("version = 1\n", encoding="utf-8")
-    originals = {
-        path: path.read_bytes() for path in (project / "pyproject.toml", citation, lockfile)
-    }
+    source = tmp_path / "source.py"
+    source.write_bytes(b"uncommitted source bytes\n")
     monkeypatch.setattr(prepare_release, "PYTHON_ROOT", tmp_path)
     monkeypatch.setattr(prepare_release, "_require_executable", lambda name: name)
     monkeypatch.setattr(
         prepare_release,
-        "_require_clean_source",
-        lambda _root: (_ for _ in ()).throw(RuntimeError("source tree is dirty")),
-    )
-    monkeypatch.setattr(
-        prepare_release,
         "_candidate_lock_bytes",
-        lambda *_args: (_ for _ in ()).throw(AssertionError("candidate must not run")),
+        lambda *_args: b"prepared candidate lock\n",
     )
 
-    assert prepare_release.main(("designopt", "1.3.0")) == 2
-    assert all(path.read_bytes() == content for path, content in originals.items())
+    assert prepare_release.main(("designopt", "1.3.0")) == 0
+    assert 'version = "1.3.0"' in (project / "pyproject.toml").read_text(encoding="utf-8")
+    assert source.read_bytes() == b"uncommitted source bytes\n"
+    assert citation.read_text(encoding="utf-8") == 'version: "1.2.0"\n'
+    assert lockfile.read_bytes() == b"prepared candidate lock\n"
 
 
 def test_missing_lock_tool_fails_before_writes(

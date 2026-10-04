@@ -138,11 +138,8 @@ def test_repository_identity_scopes_cleanliness_to_python_product(
     if combined:
         (tmp_path / "unrelated-parent.txt").write_text("unrelated product")
     assert repository_identity(workspace)["dirty"] is False
-    prepare_release._require_clean_source(workspace)
     (workspace / "source-change.txt").write_text("uncommitted product change")
     assert repository_identity(workspace)["dirty"] is True
-    with pytest.raises(RuntimeError, match="clean"):
-        prepare_release._require_clean_source(workspace)
 
 
 def test_workspace_discovery_separates_development_and_public_import_names(tmp_path: Path) -> None:
@@ -228,7 +225,7 @@ def test_release_plan_does_not_overwrite_a_concurrent_edit(tmp_path: Path) -> No
     assert (tmp_path / "uv.lock").read_bytes() == b"original lock"
 
 
-@pytest.mark.parametrize("input_kind", ["lock", "peer_metadata", "citation"])
+@pytest.mark.parametrize("input_kind", ["lock", "peer_metadata"])
 def test_release_plan_rejects_changed_candidate_inputs(tmp_path: Path, input_kind: str) -> None:
     """Verify that late changes to every consulted input block replacements and retain the
     edited
@@ -246,7 +243,6 @@ def test_release_plan_rejects_changed_candidate_inputs(tmp_path: Path, input_kin
     edited_input = {
         "lock": tmp_path / "uv.lock",
         "peer_metadata": tmp_path / "packages/peer/pyproject.toml",
-        "citation": tmp_path / "CITATION.cff",
     }[input_kind]
 
     def candidate(_changes: object, _root: object, _uv: object) -> bytes:

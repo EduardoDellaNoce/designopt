@@ -69,9 +69,10 @@ Never overwrite a collision silently.
 ### Public API and release boundary
 
 Only names intentionally exported through reviewed `__all__` lists are public.
-Constants and types are included in the documentation inventory. Current qualification evidence covers Windows only.
-Portable Operating System Interface (POSIX) support remains unclaimed until its qualification matrix runs.
-A matrix repeats the required checks across declared environments. Publication remains blocked until package-name ownership,
+Generated API references discover source modules, including their documented constants and types.
+Compatibility declarations belong to each owning `pyproject.toml`.
+Selected runtime and installation lanes provide evidence for the declared environments.
+A matrix repeats checks across selected environments. Publication remains blocked until package-name ownership,
 license/NOTICE interpretation, independent reviewer attestation, and
 repository-owner approval are recorded in the qualified evidence bundle.
 Public destinations have not been selected. The
@@ -129,21 +130,21 @@ Named people are repository-governance data and must be supplied by the
 repository owner before publication. A release attestation may not use the
 same identity for implementation owner and independent reviewer.
 
-## Sustained-maintenance cadence
+## Release review
 
-Before every candidate public release, the release maintainer runs the complete
-local qualification manifest, the declared list of required checks, and reviews its security, dependency, performance,
-coverage, artifact-content, and installed-behavior evidence. The XRay canary in
-`examples/tests/test_xray_session_example.py` must also pass against the committed
-`examples/application_examples/data/XRayInputCarCrash.xlsx`; it exercises parsing, projections,
-optimization, and the export bundle rather than a synthetic workbook alone.
-A canary is a selected end-to-end check that detects a workflow failure.
+Before a public release, review the local quality report and tested candidate packages.
+Run the applicable support, dependency-range, documentation, security, and performance lanes.
+Keep their evidence with the candidate's artifact folder.
+The [release guide](releasing.md) identifies the runner interfaces.
 
-The domain owners repeat the architecture and algorithmic-performance audit at
-least once per calendar quarter, and again after a major dependency upgrade,
-public-contract redesign, or cross-package extraction. Retain the audit date, scope, deviations, and accepted budget changes as engineering evidence.
-If a quarterly review is missed, block public release until the review is complete.
-Do not silently extend the previous evidence period.
+Representative X-Ray behavior belongs in `examples/tests/test_xray_session_example.py`.
+It checks parsing, projections, optimization, and export with controlled workflow inputs.
+This is an integration check: several components cooperate to produce observable results.
+Behavior tests do not require exhaustive API inventories, coverage floors, or historical audit hashes.
+
+Review architecture and performance after changes that can affect those properties.
+Use the calculated import graph and measured workloads to identify current problems.
+Historical audits retain earlier findings and decisions; their dates do not determine ordinary qualification.
 
 The [release guide](releasing.md) is the governing qualification and publication policy.
 An attestation records review and approval for exact release files. Hashes are checksums computed from file bytes.

@@ -49,12 +49,13 @@ from tooling.qualification import qualification_environment
         ),
         ("def test_case(): pass\n", True, False, 0),
         ("def test_case(): assert False\n", True, False, 1),
+        ('raise ModuleNotFoundError("controlled prerequisite")\n', True, False, 2),
     ],
 )
 def test_completeness_policy_preserves_test_outcomes(
     tmp_path: Path, source: str, strict: bool, qualification: bool, expected: int
 ) -> None:
-    """Verify that both strict activation routes reject skips while ordinary runs permit them."""
+    """Check strict skip rejection while preserving ordinary and collection-failure outcomes."""
     controlled = tmp_path / "test_controlled.py"
     controlled.write_text(source, encoding="utf-8")
     config = tmp_path / "pytest.ini"

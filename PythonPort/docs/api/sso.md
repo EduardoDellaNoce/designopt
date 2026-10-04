@@ -1,5 +1,8 @@
 # Solution-space optimization (SSO) application programming interface (API)
 
+Read the [generated module reference](../api.md) for signatures and source docstrings.
+The sections below explain domain behavior and its mechanisms.
+
 ## Solution-space optimization
 
 Batch tables use the exact `ID` and `ReferenceID` headers.
@@ -55,13 +58,6 @@ Preserve caller-supplied figures and axes.
 `close_after_saving` closes returned figures after successful saves.
 No plotter calls `show`.
 
-::: designopt.sso
-    options:
-      show_root_heading: true
-      members_order: source
-      filters:
-        - "!^DesignEvaluation$"
-
 ## Product-family design
 
 These models group boxes and components across a product family.
@@ -80,58 +76,3 @@ ranking. A plain `FamilyRegionQuery` uses its membership mask and bound-based
 scores. Bounds define an outer envelope.
 Family algorithms verify a common design against every grouped region.
 The envelope alone does not prove that arbitrary points lie in the intersection.
-
-::: designopt.sso.family.component_regions.CandidateRegion
-    options:
-      show_root_heading: true
-
-::: designopt.sso.family
-    options:
-      show_root_heading: true
-      members_order: source
-
-::: designopt.sso.batch
-    options:
-      show_root_heading: true
-      members_order: source
-      members:
-        - BatchEvaluatorFactory
-        - CaseEvaluatorFactory
-        - ZeroArgumentEvaluatorFactory
-
-::: designopt.sso.component
-    options:
-      show_root_heading: true
-      members_order: source
-      members:
-        - ComponentChoiceStrategy
-        - CutCostStrategy
-        - OptimalComponentChoiceStrategy
-        - choose_component_trim_result
-        - corner_cut_candidates
-
-::: designopt.sso.models
-    options:
-      show_root_heading: true
-      members_order: source
-      members:
-        - BoxIterationRecord
-        - BoxTrimmingStrategy
-        - CandidateRegionFactory
-        - ComponentIterationRecord
-        - ComponentSamplingStrategy
-        - ComponentShapeStrategy
-        - ComponentTrimmingStrategy
-        - GrowthAdaptationStrategy
-        - IterationTimings
-        - SsoIterationRecord
-        - TrimmingOrderStrategy
-
-::: designopt.sso.regions
-    options:
-      show_root_heading: true
-      members_order: source
-      members:
-        - SamplingMethod
-        - all_corner_directions
-

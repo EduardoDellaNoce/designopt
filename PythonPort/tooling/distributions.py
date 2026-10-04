@@ -84,14 +84,19 @@ def discover_distributions(workspace: Path) -> tuple[Distribution, ...]:
 RELEASE_DISTRIBUTIONS = discover_distributions(Path(__file__).resolve().parents[1])
 
 
-def artifact_identity(filename: str) -> tuple[str, str, Version]:
-    """Identify a supported wheel (a built Python installation archive) or source archive,
-    rejecting foreign projects.
+def artifact_identity(
+    filename: str,
+    *,
+    projects: Iterable[str] | None = None,
+) -> tuple[str, str, Version]:
+    """Identify a wheel or source archive, with an optional selected-project restriction.
 
     Parameters
     ----------
     filename : str
         Archive basename using the wheel or source-distribution convention.
+    projects : iterable of str or None, optional
+        Allowed normalized project names. None parses any valid archive name.
 
     Returns
     -------
@@ -107,8 +112,8 @@ def artifact_identity(filename: str) -> tuple[str, str, Version]:
     Notes
     -----
     Wheel and source-distribution filename parsers enforce archive naming rules. The
-    declared
-    release projects restrict which normalized names are accepted.
+    supplied project selection restricts which normalized names are accepted.
+    Roster-neutral parsing lets retained candidate inventories survive later workspace changes.
     """
     if filename.endswith(".whl"):
         name, version, _, _ = parse_wheel_filename(filename)
@@ -118,7 +123,7 @@ def artifact_identity(filename: str) -> tuple[str, str, Version]:
         kind = "sdist"
     else:
         raise ValueError(f"Unsupported artifact filename: {filename}")
-    if name not in {item.name for item in RELEASE_DISTRIBUTIONS}:
+    if projects is not None and name not in set(projects):
         raise ValueError(f"Unsupported artifact distribution: {name}")
     return str(name), kind, version
 
@@ -136,7 +141,7 @@ def matching_artifact_pairs(filenames: Iterable[str], projects: Iterable[str]) -
     """
     required_projects = set(projects)
     try:
-        identities = [artifact_identity(name) for name in filenames]
+        identities = [artifact_identity(name, projects=required_projects) for name in filenames]
     except ValueError:
         return False
     required = {(name, kind) for name in required_projects for kind in ("wheel", "sdist")}
@@ -151,11 +156,30 @@ def matching_artifact_pairs(filenames: Iterable[str], projects: Iterable[str]) -
     )
 
 
-def complete_artifact_set(filenames: Iterable[str]) -> bool:
+def complete_artifact_set(
+    filenames: Iterable[str],
+    *,
+    projects: Iterable[str] | None = None,
+) -> bool:
     """Return whether all supported projects have one matching wheel (a built Python
     installation archive) and source-distribution pair.
 
-    Use the complete release-project selection when checking archive identities and
-    versions.
+    Parameters
+    ----------
+    filenames : iterable of str
+        Candidate wheel and source-distribution archive names.
+    projects : iterable of str or None, optional
+        Selected normalized project names. None uses current buildable workspace projects.
+
+    Returns
+    -------
+    bool
+        True when every selected project has one matching archive pair.
+
+    Notes
+    -----
+    Use all discovered release projects by default. A supplied project selection lets
+    callers check a controlled candidate roster without consulting live workspace metadata.
     """
-    return matching_artifact_pairs(filenames, (item.name for item in RELEASE_DISTRIBUTIONS))
+    selected = (item.name for item in RELEASE_DISTRIBUTIONS) if projects is None else projects
+    return matching_artifact_pairs(filenames, selected)

@@ -1,17 +1,15 @@
 # Point application programming interface (API)
 
+Read the [generated module reference](../api.md) for signatures and source docstrings.
+The sections below explain domain behavior and its mechanisms.
+
 ## Public entry points
 
 `designopt.point` provides concise public imports.
-The implementation modules below own algorithms, options, and history records.
+The implementation modules own algorithms, options, and history records.
 Here, ownership identifies the module that defines each public name.
 A contract specifies input and result rules. A callback is a supplied function called during optimization.
 Examples and internal callers can import those definitions directly.
-
-::: designopt.point
-    options:
-      show_root_heading: true
-      members_order: source
 
 ## Shared problem and result contracts
 
@@ -82,189 +80,7 @@ caller-provided adapter without editing a process-wide stored list of solver imp
 An adapter presents one implementation through the solver's expected interface.
 Dispatch selects and invokes that implementation; lazy loading imports it only when selected.
 
-::: designopt.point.problem
-    options:
-      show_root_heading: true
-      members_order: source
-
-::: designopt.point.program_models
-    options:
-      show_root_heading: true
-      members_order: source
-
-::: designopt.point.options
-    options:
-      show_root_heading: true
-      members_order: source
-
-::: designopt.point.results
-    options:
-      show_root_heading: true
-      members_order: source
-
-
-::: designopt.point.least_squares
-    options:
-      show_root_heading: true
-      members_order: source
-
 ## Methods
 
-Each module starts with its mathematical interpretation and an executable example.
-
-::: designopt.point.methods.trust_region
-    options:
-      show_root_heading: true
-      members_order: source
-
-::: designopt.point.methods.limited_memory_bfgs
-    options:
-      show_root_heading: true
-      members_order: source
-
-::: designopt.point.methods.nelder_mead
-    options:
-      show_root_heading: true
-      members_order: source
-
-::: designopt.point.methods.covariance_matrix_adaptation
-    options:
-      show_root_heading: true
-      members_order: source
-
-::: designopt.point.methods.augmented_lagrangian
-    options:
-      show_root_heading: true
-      members_order: source
-
-::: designopt.point.methods.gauss_newton
-    options:
-      show_root_heading: true
-      members_order: source
-
-::: designopt.point.methods.levenberg_marquardt
-    options:
-      show_root_heading: true
-      members_order: source
-
-::: designopt.point.methods.steepest_descent
-    options:
-      show_root_heading: true
-      members_order: source
-
-::: designopt.point.methods.conjugate_gradient
-    options:
-      show_root_heading: true
-      members_order: source
-
-::: designopt.point.methods.quasi_newton
-    options:
-      show_root_heading: true
-      members_order: source
-
-::: designopt.point.methods.modified_newton
-    options:
-      show_root_heading: true
-      members_order: source
-
-::: designopt.point.methods.genetic_algorithm
-    options:
-      show_root_heading: true
-      members_order: source
-
-::: designopt.point.methods.differential_evolution
-    options:
-      show_root_heading: true
-      members_order: source
-
-::: designopt.point.methods.particle_swarm
-    options:
-      show_root_heading: true
-      members_order: source
-
-::: designopt.point.methods.pattern_search
-    options:
-      show_root_heading: true
-      members_order: source
-
-::: designopt.point.methods.sampling_optimization
-    options:
-      show_root_heading: true
-      members_order: source
-
-::: designopt.point.methods.pareto_search
-    options:
-      show_root_heading: true
-      members_order: source
-
-::: designopt.point.methods.bayesian_optimization
-    options:
-      show_root_heading: true
-      members_order: source
-
-::: designopt.point.methods.sequential_linear_programming
-    options:
-      show_root_heading: true
-      members_order: source
-
-::: designopt.point.methods.sequential_quadratic_programming
-    options:
-      show_root_heading: true
-      members_order: source
-
-::: designopt.point.methods.method_of_moving_asymptotes
-    options:
-      show_root_heading: true
-      members_order: source
-
-::: designopt.point.methods.penalty_barrier
-    options:
-      show_root_heading: true
-      members_order: source
-
-::: designopt.point.methods.simplex
-    options:
-      show_root_heading: true
-      members_order: source
-
-::: designopt.point.methods.active_set
-    options:
-      show_root_heading: true
-      members_order: source
-
-::: designopt.point.methods.linear_program
-    options:
-      show_root_heading: true
-      members_order: source
-
-## Workflow contracts and logging
-
-::: designopt.point.workflow_contracts
-    options:
-      show_root_heading: true
-      members_order: source
-
-::: designopt.point.workflow_dispatch
-    options:
-      show_root_heading: true
-      members_order: source
-
-::: designopt.point.programming
-    options:
-      show_root_heading: true
-      members_order: source
-
-::: designopt.point.workflow_mapping
-    options:
-      show_root_heading: true
-      members_order: source
-
-::: designopt.point.workflow_wrappers
-    options:
-      show_root_heading: true
-      members_order: source
-
-::: designopt.point.workflow_logging
-    options:
-      show_root_heading: true
-      members_order: source
+Method modules describe their mathematical interpretation and provide executable examples.
+See [point optimization](../point-optimization.md) for method selection, convergence, and retention controls.

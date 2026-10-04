@@ -1,22 +1,13 @@
 # Core application programming interface (API)
 
-## Core
-
-::: designopt.core
-    options:
-      show_root_heading: true
-      members_order: source
+Read the [generated module reference](../api.md) for signatures and source docstrings.
+The sections below explain domain behavior and its mechanisms.
 
 ## Core arrays
 
 Import shared array aliases and conversion helpers from `designopt.core.arrays`.
 A type alias is a reusable name for an expected array type.
 The `designopt.core` package root also exports the reusable `snapshot_value` helper.
-
-::: designopt.core.arrays
-    options:
-      show_root_heading: true
-      members_order: source
 
 ## Core protocols
 
@@ -26,11 +17,6 @@ Accepting objects by their matching interface is structural typing.
 The public module exposes definitions from their implementation modules.
 Input batches are positional-only: pass the batch directly, without its parameter name.
 Functional-design consumers use `FunctionalDesignMapping` rather than the numeric `BottomUpMapping` contract.
-
-::: designopt.core.protocols
-    options:
-      show_root_heading: true
-      members_order: source
 
 ### Functional design batches
 
@@ -42,68 +28,30 @@ its evaluation coordinates and returns a floating-point array.
 values; a `FunctionalDesignMapping` consumer evaluates the batch through
 `response(batch)`, with the batch supplied positionally.
 
-::: designopt.core.mapping.FunctionalDesignBatch
-    options:
-      show_root_heading: true
-
 ## Core sampling
 
 Design-of-experiments generators shared by every package that needs sample
 designs: full factorial, Latin hypercube, random, and hit-and-run.
-
-::: designopt.core.sampling
-    options:
-      show_root_heading: true
-      members_order: source
 
 ## Core validation
 
 Design array and label checks used by evaluators, mappings, and the
 solution-space packages.
 
-::: designopt.core.validation
-    options:
-      show_root_heading: true
-      members_order: source
-
 ## Core geometry
 
 Boxes, convex hulls, ellipsoids, and design-space region primitives, used by
 `designopt.sso` for candidate spaces and by the README's first example.
-
-::: designopt.core.geometry
-    options:
-      show_root_heading: true
-      members_order: source
-
-`designopt.core.geometry.convex_hull` also defines a `convex_hull()` function,
-which shares its name with the submodule that defines it; document it
-explicitly by its full module path so mkdocstrings does not resolve the name
-to the submodule instead:
-
-::: designopt.core.geometry.convex_hull.convex_hull
-    options:
-      show_root_heading: true
 
 ## Scalar design-space grids
 
 Structured grids use one explicit callback role and sample-major channel validation.
 A callback is a supplied function. Sample-major arrays have one design per row; channels are returned response groups.
 
-::: designopt.core.grid
-    options:
-      show_root_heading: true
-      members_order: source
-
 ## Core input and output (I/O)
 
 Spreadsheet-value parsing, run archiving, console logging, and workbook model
 data, used by the solution-space, surrogate, and X-Ray packages.
-
-::: designopt.core.io
-    options:
-      show_root_heading: true
-      members_order: source
 
 ## Numerical differentiation
 
@@ -112,46 +60,21 @@ A stencil specifies the offset points and weights used to estimate derivatives.
 See [core numerical controls](../core-numerics.md) for scale, resource,
 distance, grid and explicit geometry examples.
 
-::: designopt.core.numdiff
-    options:
-      show_root_heading: true
-      members_order: source
-
 ## Numerical integration
 
 Time integration routines and their retained solution records.
-
-::: designopt.core.integrate
-    options:
-      show_root_heading: true
-      members_order: source
 
 ## Signal analysis
 
 Sampling-frequency-aware signal transforms and analysis helpers.
 
-::: designopt.core.signal
-    options:
-      show_root_heading: true
-      members_order: source
-
 ## Resource policies
 
 Limits on memory allocation, retained data, and planned input work, checked before the operation starts.
 
-::: designopt.core.resources
-    options:
-      show_root_heading: true
-      members_order: source
-
 ## Core metrics
 
 Classification metrics shared by the surrogate and solution-space packages.
-
-::: designopt.core.metrics
-    options:
-      show_root_heading: true
-      members_order: source
 
 ## Core plotting
 
@@ -188,9 +111,3 @@ Paul Tol's nightfall and iridescent intermediate colors follow his
 [Figure 14 and Figure 20 definitions](https://sronpersonalpages.nl/~pault/).
 Palette values use one authoritative hexadecimal representation.
 The public palette function converts it to normalized red, green, and blue (RGB) rows.
-
-::: designopt.core.plotting
-    options:
-      show_root_heading: true
-      members_order: source
-

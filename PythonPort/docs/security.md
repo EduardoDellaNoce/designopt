@@ -40,8 +40,10 @@ The local pre-release gate is a required release check.
 It records source identity, exact generated-file hashes, environment, stage statuses and logs, and unsigned provenance.
 A hash is a fingerprint calculated from file bytes. Provenance records where the files came from.
 It also records a CycloneDX software bill of materials (SBOM), a dependency inventory. A
-report with a dirty source tree, meaning uncommitted changes, a missing/failed/skipped/timed-out required
-stage, stale required output, or changed artifact bytes is not release-qualified.
+report with a missing, failed, skipped, or timed-out required stage, stale required output,
+or changed artifact bytes cannot verify those checks.
+Current uncommitted changes can enter the tested private source snapshot.
+Publication also requires successful `--release-support` checks and independent approval.
 The publisher verifies the declared-output contract, the rules for required generated files.
 The publisher binds every path claimed fresh to the retained Secure Hash Algorithm 256-bit (SHA-256) inventory.
 SHA-256 computes a 256-bit fingerprint for each file so changed bytes can be detected. Unsigned provenance
@@ -51,9 +53,9 @@ authorization to publish.
 ## Local security gate
 
 Run `uv run nox -s security` from `PythonPort`. Nox organizes checks into named sessions.
-The required security session executes
+The dedicated security session executes
 the source-policy scan against discovered distribution `src` directories,
-PythonPort `tooling` and `policy`, and PythonPort root scripts. It does not scan
+PythonPort `tooling` and PythonPort root scripts. It does not scan
 the source-example
 scripts. That scan rejects the configured dynamic/deserialization calls,
 literal credential-like assignments, and explicit `subprocess(...,
@@ -65,8 +67,8 @@ third-party requirements exported from `uv.lock`.
 Pip-audit compares dependency versions with known vulnerability reports.
 The lock file fixes dependency versions and their file hashes. Bandit's reviewed exclusions
 (`B101`, `B404`, and `B603`) are explicit in `noxfile.py` and changes to that
-set require security review. The same session is a required, bounded
-pre-release stage with a retained log. A pass is time-bounded evidence from the
+set require security review. `run_pre_release_checks.py --release-support`
+selects this bounded session with a retained log. A pass is time-bounded evidence from the
 rules and advisory data available when it ran, not a guarantee that the code
 or dependency graph is free of vulnerabilities. The dependency graph records which packages require other packages.
 

@@ -1,5 +1,8 @@
 # X-Ray application programming interface (API)
 
+Read the [generated module reference](../api.md) for signatures and source docstrings.
+The sections below explain domain behavior and its mechanisms.
+
 ## Engine result records
 
 The engine in `designopt-sso` runs without a display.
@@ -7,18 +10,6 @@ The application validates these typed computation results before applying them t
 Typed records declare the fields and value types expected from the engine.
 Session state holds the current domain's evaluated projections and optimization results.
 
-::: designopt.sso.xray.XRayProjectionResult
-    options:
-      show_root_heading: true
 
-::: designopt.sso.xray.XRayOptimizationResult
-    options:
-      show_root_heading: true
-
-## Box X-Ray application
-
-::: designopt.xray
-    options:
-      show_root_heading: true
-      members_order: source
-
+The [Box X-Ray guide](../xray.md) explains session controls and headless workflows.
+The application uses the engine records to keep computed results consistent with the active domain.

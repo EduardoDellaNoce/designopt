@@ -21,7 +21,7 @@ lives under `apps/designopt-xray/`. Each component has its own `pyproject.toml`,
 The umbrella wheel contains metadata only. It depends on all five libraries,
 X-Ray, and all core extras. Each other wheel owns exactly one import subtree;
 its source archive also includes its own tests and release metadata. Workspace
-docs, policy tooling, examples, and generated artifacts remain outside them.
+documentation, development tooling, examples, and generated artifacts remain outside them.
 
 The shared namespace follows Python Enhancement Proposal (PEP) 420 and has no `designopt/__init__.py`.
 This lets component wheels coexist without overwriting one another's files.
@@ -60,7 +60,7 @@ The workspace lock records one tested development combination of exact dependenc
 - Parametric truss models belong in `designopt.truss.models`.
 - X-Ray state, parsing, and computation belong in `designopt.sso.xray`;
   interactive controls belong in `designopt.xray`.
-- No library module imports examples, policy tooling, documentation, or an app.
+- No library module imports examples, development tooling, documentation, or an app.
 
 Code should cross boundaries through public `designopt.*` imports. Each
 component owns tests under `packages/designopt-<component>/tests`. Tests that
@@ -79,4 +79,6 @@ Separating the engine from the UI lets future frontends reuse the computation wi
 Every distribution owns its own version and changelog. A component release
 updates only that component. Release the umbrella when its dependency ranges
 or metadata need to change; compatible component fixes need no umbrella version increase.
-The root `CITATION.cff` follows the umbrella version.
+Package preparation reads versions from each owning `pyproject.toml`.
+Candidate packaging generates the citation version from the umbrella metadata.
+Authored citation text remains separate from that repeated version field.

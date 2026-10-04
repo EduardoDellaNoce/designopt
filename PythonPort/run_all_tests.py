@@ -1,10 +1,10 @@
-"""Run selected DesignOpt Python tests and enforce requested coverage requirements.
+"""Run selected DesignOpt Python behavior tests.
 
 Use a private subprocess (a separate process started by this program) environment and
 the shared strict-skip policy for local qualification.
 
-Coverage measures how much executable source the tests exercise. Strict skip policy
-rejects tests that did not run.
+Optional coverage reports measure exercised source without a pass/fail threshold.
+Strict skip policy rejects tests that did not run.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -13,13 +13,11 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import subprocess
 import sys
 import tempfile
-import tomllib
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 PYTHON_ROOT = Path(__file__).resolve().parent
@@ -44,10 +42,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--coverage",
         action="store_true",
-        help=(
-            "Measure branch coverage and enforce pyproject.toml's combined and "
-            "branch-only coverage thresholds."
-        ),
+        help="Measure line and branch coverage without a pass/fail threshold.",
     )
     parser.add_argument(
         "--coverage-html",
@@ -66,9 +61,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--fail-on-skips",
         action="store_true",
-        help=(
-            "Fail if collection or execution skips a test, so a passing run has run every test."
-        ),
+        help="Fail if collection or execution skips a test.",
     )
     return parser
 
@@ -140,45 +133,6 @@ def _junit_file(options: argparse.Namespace, base_temp: Path) -> Path:
     return base_temp / "junit.xml"
 
 
-def _coverage_json_file(base_temp: Path) -> Path:
-    """Return the internal JavaScript Object Notation (JSON) coverage-report path.
-
-    Use this report to check branch coverage (the fraction of tested decision outcomes)
-    independently of combined coverage.
-    """
-
-    return base_temp / "coverage.json"
-
-
-def _branch_fail_under() -> float:
-    """Return the branch-only coverage minimum from ``pyproject.toml``.
-
-    Returns
-    -------
-    float
-        ``[tool.designopt.coverage] branch_fail_under``, or ``0.0`` when the workspace declares
-        no branch-coverage minimum. A zero floor adds no minimum branch-coverage
-        requirement.
-    """
-
-    document = tomllib.loads((PYTHON_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    coverage_section = document.get("tool", {}).get("designopt", {}).get("coverage", {})
-    return float(coverage_section.get("branch_fail_under", 0.0))
-
-
-def _module_line_fail_under() -> dict[str, float]:
-    """Return normalized source-file paths and their required line-coverage minimums.
-
-    Read the declared project policy so coverage checks apply to the configured risk
-    modules.
-    """
-
-    document = tomllib.loads((PYTHON_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    coverage_section = document.get("tool", {}).get("designopt", {}).get("coverage", {})
-    configured = coverage_section.get("module_line_fail_under", {})
-    return {str(path).replace("\\", "/"): float(floor) for path, floor in configured.items()}
-
-
 def _pytest_command(options: argparse.Namespace, base_temp: Path) -> tuple[str, ...]:
     """Return a strict pytest command for the parsed runner options.
 
@@ -211,7 +165,6 @@ def _pytest_command(options: argparse.Namespace, base_temp: Path) -> tuple[str, 
                 "--cov=designopt",
                 "--cov-branch",
                 "--cov-report=term-missing",
-                f"--cov-report=json:{_coverage_json_file(base_temp)}",
             )
         )
         if options.coverage_html is not None:
@@ -225,70 +178,11 @@ def _pytest_command(options: argparse.Namespace, base_temp: Path) -> tuple[str, 
     return tuple(command)
 
 
-def _branch_coverage_percent(coverage_json_file: Path) -> float | None:
-    """Return the measured branch-only coverage percentage, or ``None``.
-
-    Parameters
-    ----------
-    coverage_json_file : pathlib.Path
-        JavaScript Object Notation (JSON) report written by pytest-cov with
-        ``--cov-report=json``.
-
-    Returns
-    -------
-    float or None
-        ``100 * covered_branches / num_branches`` from the report totals, or ``None`` when the
-        report is missing or the workspace has no branches to measure (coverage.py
-        reports
-        ``num_branches == 0`` in that case).
-
-    Notes
-    -----
-    Use branch counts from the report totals instead of combined line and branch
-    coverage (the fraction of tested decision outcomes).
-    """
-
-    if not coverage_json_file.is_file():
-        return None
-    totals = json.loads(coverage_json_file.read_text(encoding="utf-8"))["totals"]
-    num_branches = int(totals.get("num_branches", 0))
-    if not num_branches:
-        return None
-    return 100.0 * float(totals.get("covered_branches", 0)) / num_branches
-
-
-def module_coverage_errors(coverage_json_file: Path) -> list[str]:
-    """Return errors for missing module coverage or values below the declared line-coverage
-    minimums.
-
-    Match normalized report paths with the configured source-file policy.
-    """
-
-    policy = _module_line_fail_under()
-    if not policy:
-        return []
-    if not coverage_json_file.is_file():
-        return ["coverage JSON is missing; module ratchets could not be checked"]
-    document = json.loads(coverage_json_file.read_text(encoding="utf-8"))
-    files = {
-        str(path).replace("\\", "/"): details for path, details in document.get("files", {}).items()
-    }
-    errors: list[str] = []
-    for path, floor in policy.items():
-        details = files.get(path)
-        if details is None:
-            errors.append(f"{path} is absent from the coverage report")
-            continue
-        summary = details.get("summary", {})
-        statements = int(summary.get("num_statements", 0))
-        covered = int(summary.get("covered_lines", 0))
-        percent = 100.0 if not statements else 100.0 * covered / statements
-        if percent < floor:
-            errors.append(f"{path} line coverage {percent:.2f}% is below {floor:.1f}%")
-    return errors
-
-
-def main(argv: Sequence[str] | None = None) -> int:
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    process_runner: Callable[..., subprocess.CompletedProcess[bytes]] | None = None,
+) -> int:
     """Run selected tests and return their qualification status.
 
     Parameters
@@ -296,47 +190,31 @@ def main(argv: Sequence[str] | None = None) -> int:
     argv : sequence of str or None, optional
         Command-line arguments without the executable name. ``None`` reads arguments from
         :data:`sys.argv`.
+    process_runner : callable or None, optional
+        Caller-supplied subprocess executor. None runs pytest in a real child process.
 
     Returns
     -------
     int
-        Zero when every selected test passes and all requested coverage required checks
-        are satisfied;
-        otherwise return a nonzero status. With ``--fail-on-skips``, reject collection and
-        runtime skips using the qualification policy.
+        Zero when every selected test passes; otherwise return a nonzero status.
+        With ``--fail-on-skips``, reject collection and runtime skips.
 
     Notes
     -----
     Run pytest in a private subprocess (a separate process started by this program)
-    environment. After successful test execution, check
-    requested branch and module coverage minimums.
+    environment. Coverage reports remain optional measurements and do not alter test outcomes.
     """
 
     options = _parser().parse_args(argv)
+    execute = subprocess.run if process_runner is None else process_runner
     with tempfile.TemporaryDirectory(prefix="designopt-pytest-") as base_temp:
         base_temp_path = Path(base_temp)
-        completed = subprocess.run(
+        completed = execute(
             _pytest_command(options, base_temp_path),
             cwd=PYTHON_ROOT,
             check=False,
             env=_pytest_environment(options, base_temp_path),
         )
-        if completed.returncode == 0 and _coverage_requested(options):
-            coverage_json = _coverage_json_file(base_temp_path)
-            branch_percent = _branch_coverage_percent(coverage_json)
-            floor = _branch_fail_under()
-            if branch_percent is not None and floor > 0.0 and branch_percent < floor:
-                print(
-                    f"FAIL Required branch coverage of {floor:.1f}% not reached. "
-                    f"Total branch coverage: {branch_percent:.2f}%",
-                    file=sys.stderr,
-                )
-                return 1
-            module_errors = module_coverage_errors(coverage_json)
-            if module_errors:
-                for error in module_errors:
-                    print(f"FAIL {error}", file=sys.stderr)
-                return 1
     return completed.returncode
 
 

@@ -29,6 +29,7 @@ nav:
       - Sso: api/sso.md
       - Truss: api/truss.md
       - Xray: api/xray.md
+      - Source modules: api/modules/index.md
 plugins:
   - search
   - mkdocstrings:
@@ -40,3 +41,4 @@ plugins:
 strict: true
 hooks:
   - tooling/docs_examples.py
+  - tooling/docs_api.py

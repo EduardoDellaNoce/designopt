@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from policy.repository_policy import metadata_errors
+from tooling.repository_policy import metadata_errors
 
 
 def test_missing_declared_build_input_is_diagnosed(tmp_path: Path) -> None:

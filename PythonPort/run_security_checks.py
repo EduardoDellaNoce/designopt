@@ -26,7 +26,6 @@ SOURCE_ROOTS = (
         if (project.root / "src").is_dir()
     ),
     PYTHON_ROOT / "tooling",
-    PYTHON_ROOT / "policy",
 )
 ROOT_SCRIPTS = tuple(path.name for path in sorted(PYTHON_ROOT.glob("*.py")))
 FORBIDDEN_CALLS = frozenset(

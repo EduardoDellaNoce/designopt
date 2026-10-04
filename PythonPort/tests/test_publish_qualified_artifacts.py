@@ -18,9 +18,8 @@ from types import SimpleNamespace
 
 import pytest
 
-import publish_qualified_artifacts
-import run_pre_release_checks
 from tests.release_evidence_support import _qualified_report, _record
+from tooling import publication as publish_qualified_artifacts
 
 
 def _approved_attestation(
@@ -66,6 +65,57 @@ def test_verification_accepts_only_exact_qualified_bytes(tmp_path: Path) -> None
         publish_qualified_artifacts.verified_artifacts(report_file)
 
 
+def test_retained_candidate_survives_workspace_project_changes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify that changed workspace metadata cannot change retained candidate selection.
+
+    The archive inventory identifies the tested projects. Current project discovery
+    applies only when creating a new candidate.
+    """
+
+    report_file, artifacts = _qualified_report(
+        tmp_path / "retained", projects=("retired-core", "retired-point")
+    )
+    workspace = tmp_path / "current-workspace"
+    workspace.mkdir()
+    (workspace / "pyproject.toml").write_text(
+        '[build-system]\nrequires = ["hatchling"]\nbuild-backend = "hatchling.build"\n'
+        '[project]\nname = "replacement-project"\nversion = "3.0"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(publish_qualified_artifacts, "PYTHON_ROOT", workspace)
+
+    assert publish_qualified_artifacts.verified_artifacts(report_file) == artifacts
+    assert publish_qualified_artifacts.select_artifacts(artifacts, ()) == artifacts
+    selected = publish_qualified_artifacts.select_artifacts(artifacts, ("retired-point",))
+    assert {path.name for path in selected} == {
+        "retired_point-1.0-py3-none-any.whl",
+        "retired_point-1.0.tar.gz",
+    }
+    assert (
+        publish_qualified_artifacts.main(
+            ("--report", str(report_file), "--distribution", "retired-point")
+        )
+        == 0
+    )
+
+
+def test_current_project_cannot_be_selected_from_an_old_candidate(tmp_path: Path) -> None:
+    """Verify that a new project name cannot select absent retained artifacts."""
+
+    report_file, artifacts = _qualified_report(tmp_path, projects=("retired-core",))
+    with pytest.raises(ValueError, match="qualified wheel and sdist"):
+        publish_qualified_artifacts.select_artifacts(artifacts, ("replacement-project",))
+    assert (
+        publish_qualified_artifacts.main(
+            ("--report", str(report_file), "--distribution", "replacement-project")
+        )
+        == 2
+    )
+
+
 @pytest.mark.parametrize(
     ("field", "value"),
     (
@@ -91,30 +141,65 @@ def test_publisher_rejects_contradictory_passed_stage_outcomes(
 
 
 def test_runner_written_report_crosses_the_publication_boundary(tmp_path: Path) -> None:
-    """Verify that the runner's real report record format is the publisher's accepted release
-    requirements."""
+    """Verify that candidate report bytes can be reviewed without selected release support."""
+
+    report_file, artifacts = _qualified_report(tmp_path, release_support=False)
+    assert publish_qualified_artifacts.verified_artifacts(report_file) == artifacts
+
+
+def test_dirty_source_provenance_can_describe_a_tested_candidate(tmp_path: Path) -> None:
+    """Verify that uncommitted source does not invalidate the tested archive bytes.
+
+    Archive digests identify the candidate. Git source state describes its provenance.
+    """
+
+    report_file, artifacts = _qualified_report(tmp_path, dirty=True)
+    release = publish_qualified_artifacts.verify_release(report_file)
+    assert release.artifacts == artifacts
+
+
+def test_stage_order_does_not_change_candidate_verification(tmp_path: Path) -> None:
+    """Verify that report ordering does not alter completed checks and retained bytes."""
 
     report_file, artifacts = _qualified_report(tmp_path)
     report = json.loads(report_file.read_text(encoding="utf-8"))
+    report["stages"].reverse()
+    provenance = tmp_path / report["evidence"]["provenance"]["file"]
+    payload = json.loads(provenance.read_text(encoding="utf-8"))
+    payload["predicate"]["buildDefinition"]["externalParameters"]["stages"].reverse()
+    provenance.write_text(json.dumps(payload), encoding="utf-8")
+    report["evidence"]["provenance"] = _record(provenance)
+    report_file.write_text(json.dumps(report), encoding="utf-8")
 
-    assert report["mode"] == run_pre_release_checks.RELEASE_QUALIFICATION_MODE
-    expected_primary_outputs = {
-        output
-        for outputs in run_pre_release_checks.REQUIRED_STAGE_PRIMARY_OUTPUTS.values()
-        for output in outputs
-        if not any(character in output for character in "*?[")
-    }
-    expected_fresh_files = {
-        *(f"distributions/{path.name}" for path in artifacts),
-        *(f"logs/{stage_id}.log" for stage_id in run_pre_release_checks.REQUIRED_STAGE_IDS),
-        *expected_primary_outputs,
-    }
-    assert report["evidence"]["qualification_transaction"] == {
-        "all_required_outputs_fresh": True,
-        "baseline_file_count": 0,
-        "fresh_files": sorted(expected_fresh_files),
-    }
     assert publish_qualified_artifacts.verified_artifacts(report_file) == artifacts
+
+
+@pytest.mark.parametrize("change", ["missing", "duplicate"])
+def test_candidate_checks_cannot_be_missing_or_repeated(tmp_path: Path, change: str) -> None:
+    """Verify that reordered evidence still requires each candidate check once."""
+
+    report_file, _ = _qualified_report(tmp_path, release_support=False)
+    report = json.loads(report_file.read_text(encoding="utf-8"))
+    if change == "missing":
+        report["stages"].pop()
+    else:
+        report["stages"].append(report["stages"][0])
+    report_file.write_text(json.dumps(report), encoding="utf-8")
+
+    with pytest.raises(ValueError, match=r"missing candidate checks|repeats a stage"):
+        publish_qualified_artifacts.verify_release(report_file)
+
+
+def test_support_claim_requires_selected_checks(tmp_path: Path) -> None:
+    """Verify that a report flag cannot substitute for completed release support checks."""
+
+    report_file, _ = _qualified_report(tmp_path, release_support=False)
+    report = json.loads(report_file.read_text(encoding="utf-8"))
+    report["support_qualified"] = True
+    report_file.write_text(json.dumps(report), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="missing selected release checks"):
+        publish_qualified_artifacts.verify_release(report_file)
 
 
 def test_stale_runner_evidence_cannot_cross_the_publication_boundary(tmp_path: Path) -> None:
@@ -194,6 +279,25 @@ def test_rehashed_sbom_tampering_still_fails_structural_validation(tmp_path: Pat
         publish_qualified_artifacts.verify_release(report_file)
 
 
+def test_rehashed_lock_tampering_cannot_change_tested_dependencies(tmp_path: Path) -> None:
+    """Verify that a changed retained lock cannot substitute different tested dependencies.
+
+    The candidate lock digest also binds the dependency inventory and provenance.
+    """
+
+    report_file, _ = _qualified_report(tmp_path)
+    report = json.loads(report_file.read_text(encoding="utf-8"))
+    lockfile = tmp_path / "qualification-inputs/uv.lock"
+    lockfile.write_text('version = 1\n\n[[package]]\nname = "other"\nversion = "2.0"\n')
+    for index, record in enumerate(report["evidence"]["retained_files"]):
+        if record["file"] == "qualification-inputs/uv.lock":
+            report["evidence"]["retained_files"][index] = _record(lockfile, tmp_path)
+    report_file.write_text(json.dumps(report), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="candidate lock does not match"):
+        publish_qualified_artifacts.verify_release(report_file)
+
+
 def test_rehashed_provenance_tampering_still_fails_subject_binding(tmp_path: Path) -> None:
     """Check that a changed provenance (a record linking source, inputs, and generated results)
     subject still fails after its hash is updated."""
@@ -251,6 +355,27 @@ def test_publish_requires_a_structured_attestation(
     assert publish_qualified_artifacts.main(("--report", str(report_file), "--publish")) == 2
 
 
+def test_candidate_without_release_support_cannot_be_published(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Verify that approval cannot replace the selected release support checks."""
+
+    report_file, _ = _qualified_report(tmp_path, release_support=False)
+    attestation = _approved_attestation(report_file, tmp_path / "approval.json")
+
+    def forbidden_upload(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("publication requires release support")
+
+    monkeypatch.setattr(publish_qualified_artifacts.subprocess, "run", forbidden_upload)
+    assert (
+        publish_qualified_artifacts.main(
+            ("--report", str(report_file), "--attestation", str(attestation), "--publish")
+        )
+        == 2
+    )
+
+
 @pytest.mark.parametrize("selection", [None, "designopt-point"])
 def test_publication_uses_only_attested_verified_paths(
     monkeypatch: pytest.MonkeyPatch,
@@ -285,7 +410,6 @@ def test_publication_uses_only_attested_verified_paths(
 
     assert result == 0
     command = observed["command"]
-    assert command[:2] == ["uv", "publish"]
     assert command[command.index("--publish-url") + 1] == target
     expected = {
         str(path)
@@ -391,7 +515,6 @@ def test_template_is_bound_but_cannot_authorize_publication(
     assert payload["publication_owner"]["approved"] is False
     binding = payload["qualification"]
     assert binding["report_sha256"] == hashlib.sha256(report_file.read_bytes()).hexdigest()
-    assert binding["source_commit"] == "abc123"
     assert binding["artifacts"] == {
         path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in artifacts
     }

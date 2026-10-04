@@ -1,5 +1,8 @@
 # Truss application programming interface (API)
 
+Read the [generated module reference](../api.md) for signatures and source docstrings.
+The sections below explain domain behavior and its mechanisms.
+
 Application evaluators first return one displacement column: `dot(force, displacement) / norm(force)`.
 This work-conjugate displacement measures movement in the applied load direction.
 Mass and element stress and buckling channels, each a group of output columns, follow it.
@@ -91,19 +94,3 @@ If plotting into caller-supplied axes fails, remove artists and colorbars create
 An artist is a Matplotlib drawing object, such as a line or patch.
 Restore the original limits and axes position.
 Caller-owned artists remain attached.
-
-## Trusses
-
-::: designopt.truss
-    options:
-      show_root_heading: true
-      members_order: source
-
-::: designopt.truss.plotting
-    options:
-      show_root_heading: true
-      members_order: source
-      members:
-        - plot_truss_deformation
-        - plot_truss_element_response
-

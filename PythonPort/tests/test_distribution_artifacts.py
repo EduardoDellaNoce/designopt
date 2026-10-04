@@ -10,6 +10,8 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+import runpy
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -17,7 +19,6 @@ from packaging.version import Version
 
 import noxfile
 from tooling.distributions import (
-    RELEASE_DISTRIBUTIONS,
     artifact_identity,
     complete_artifact_set,
     discover_distributions,
@@ -46,22 +47,23 @@ def test_artifact_identity_normalizes_supported_projects(
 def test_foreign_or_malformed_artifact_is_rejected(filename: str) -> None:
     """Verify that an archive cannot silently inherit the library's release policy."""
     with pytest.raises(ValueError):
-        artifact_identity(filename)
+        artifact_identity(filename, projects=("designopt",))
 
 
-def test_release_requires_a_wheel_and_sdist_for_each_project() -> None:
-    """Verify that duplicates, missing pairs, foreign archives and extras (named groups of
-    optional dependencies) fail completeness."""
-    complete = tuple(
-        item.name.replace("-", "_") + suffix
-        for item in RELEASE_DISTRIBUTIONS
-        for suffix in ("-1.0-py3-none-any.whl", "-1.0.tar.gz")
+def test_release_requires_a_matching_wheel_and_sdist_for_each_selected_project() -> None:
+    """Check that controlled candidate pairs reject duplicates, missing pairs, and foreign names."""
+    projects = ("first", "second")
+    complete = (
+        "first-1.0-py3-none-any.whl",
+        "first-1.0.tar.gz",
+        "second-2.0-py3-none-any.whl",
+        "second-2.0.tar.gz",
     )
-    assert complete_artifact_set(reversed(complete))
-    assert not complete_artifact_set(complete[:-1])
-    assert not complete_artifact_set((*complete[:-1], complete[0]))
-    assert not complete_artifact_set((*complete, "designopt-2.0.tar.gz"))
-    assert not complete_artifact_set((*complete[:-1], "other-1.0.tar.gz"))
+    assert complete_artifact_set(reversed(complete), projects=projects)
+    assert not complete_artifact_set(complete[:-1], projects=projects)
+    assert not complete_artifact_set((*complete[:-1], complete[0]), projects=projects)
+    assert not complete_artifact_set((*complete, "first-2.0.tar.gz"), projects=projects)
+    assert not complete_artifact_set((*complete[:-1], "foreign-1.0.tar.gz"), projects=projects)
 
 
 def test_discovery_and_install_closure_follow_project_dependencies(tmp_path: Path) -> None:
@@ -101,3 +103,27 @@ def test_discovery_and_install_closure_follow_project_dependencies(tmp_path: Pat
         "packages/designopt-point",
         "packages/designopt-core[io]",
     }
+
+
+def test_candidate_snapshot_uses_current_and_added_source(tmp_path: Path) -> None:
+    """Check that package candidates include modified and added working source.
+
+    Git selects source paths. The snapshot copies current bytes rather than staged bytes.
+    Evaluate copied functions so the test observes the candidate's usable behavior.
+    """
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    tracked = workspace / "calculation.py"
+    tracked.write_text("def calculate(): return 1 + 2\n", encoding="utf-8")
+    subprocess.run(("git", "init", str(workspace)), check=True, capture_output=True)
+    git = ("git", "-c", f"safe.directory={workspace.as_posix()}")
+    subprocess.run((*git, "add", "calculation.py"), cwd=workspace, check=True, capture_output=True)
+    tracked.write_text("def calculate(): return 2 + 3\n", encoding="utf-8")
+    added = workspace / "added.py"
+    added.write_text("def calculate(): return 4 * 2\n", encoding="utf-8")
+
+    snapshot = noxfile.snapshot_workspace(tmp_path / "candidate", workspace)
+    assert runpy.run_path(str(snapshot / "calculation.py"))["calculate"]() == 5
+    assert runpy.run_path(str(snapshot / "added.py"))["calculate"]() == 8
+    tracked.write_text("def calculate(): return 100\n", encoding="utf-8")
+    assert runpy.run_path(str(snapshot / "calculation.py"))["calculate"]() == 5

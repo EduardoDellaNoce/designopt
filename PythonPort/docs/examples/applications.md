@@ -40,7 +40,7 @@ The drone example uses the adjacent
 `examples/application_examples/data/quadrotor_catalogues`
 snapshots by default, or an explicit compatible `feasibility_data_folder`.
 Preserve that directory when copying the Python source examples. The snapshots retain the original
-catalogue values. They are source-example inputs,
+catalogue values from the original engineering example. They are source-example inputs,
 excluded from Python runtime distributions, and their redistribution rights
 remain unresolved. Public release is blocked as recorded in that directory's
 `provenance.json` data provenance record, which identifies the data source, the file hashes, and unresolved rights decisions.

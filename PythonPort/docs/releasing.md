@@ -50,47 +50,40 @@ a project name in this checkout is not evidence of a public release.
 For missing imports, array-shape diagnostics, exhausted budgets and headless
 figure exports, use [first-run troubleshooting](troubleshooting.md).
 
-## Declared and qualified environments
+## Declared and tested environments
 
-Metadata declares supported ranges.
-The required qualification lanes provide evidence for those declarations.
-A lane is a group of checks. Qualification means that all required checks pass for the release candidate.
-The locked matrix repeats checks across the required Python versions using the lock file.
-Dependency-edge lanes check the lowest or highest permitted dependency versions.
+Each distribution declares its Python and dependency ranges in its owning `pyproject.toml`.
+Independent distributions can declare different Python ranges.
+The workspace lock records one exact development environment.
+Do not infer tested support from metadata alone.
 
-| Area | Declared by metadata | Required qualification lanes |
+Dedicated lanes check selected environments:
+
+| Area | Authoritative declaration | Local evidence |
 | --- | --- | --- |
-| Python | CPython `>=3.12,<3.15` | Required locked library + X-Ray Nox matrix on 3.12, 3.13, and 3.14 |
-| Operating system | Windows qualification policy; no platform classifier | Windows only; Linux and macOS are not claimed |
-| Runtime dependencies | Each owning `pyproject.toml` declares its ranges, including NumPy, SciPy, Matplotlib, and scikit-learn where used | locked matrix plus lowest-direct resolution on 3.12 and highest-compatible resolution on 3.14 |
-| Graphics Interchange Format (GIF) export | Core directly declares Pillow `>=10.1,<13`; 10.1 supplies the adaptive palette enum and supports CPython 3.12 | core GIF behavior in the same minimum/latest dependency-edge lanes |
-| `io` extra | OpenPyXL `>=3.1,<4`; defusedxml `>=0.7.1,<1` | same locked/minimum/latest edge lanes |
-| `colors` extra | cmocean `>=4.0.3,<5` | same locked/minimum/latest edge lanes |
+| Python | Owning project's `requires-python` | `matrix` and isolated installation sessions on selected declared versions |
+| Operating system | Release support claim | Retained runtime and installation results for that operating system |
+| Runtime dependencies | Owning project's dependency ranges | Locked environment plus `dependencies-minimum` and `dependencies-latest` sessions |
+| Workbook and color extras | Owning project's optional dependencies | Installation and representative behavior with selected extras |
 
-The pre-release report qualifies a release only when all three CPython sessions pass.
-CPython 3.15+ remains unsupported until both metadata and the executed matrix change.
-The dependency-edge sessions run representative core, surrogate, SSO, and app
-behavior; they do not prove every intermediate transitive combination.
-A transitive dependency is required by another dependency, rather than directly by the project. A different operating system (OS) or additional dependency policy requires a separate report and explicit policy update.
-The report must reject qualification when any required check fails.
+A lane is a selected group of checks.
+Run applicable lanes when claiming release support.
+Reports identify the interpreters, operating systems, and dependency versions actually tested.
+Range-edge checks do not prove every intermediate transitive dependency combination.
+A transitive dependency is required by another dependency.
 
-## Coverage policy
+## Behavior tests and optional coverage
 
-`pyproject.toml` defines the combined line-plus-branch
-floor, the separate branch-only floor, and risk-module line ratchets.
-Line coverage measures executed statements. Branch coverage measures executed decision paths.
-A floor or ratchet is a required minimum coverage value.
-`run_all_tests.py --coverage` reads those values and fails if a configured
-module disappears from the report. Inspect `[tool.designopt.coverage]` and
-its `module_line_fail_under` table when changing coverage policy; avoid
-duplicating the live thresholds in prose.
+`run_all_tests.py` discovers behavior tests and supports focused paths and marker selections.
+Tests use controlled inputs and independently justified expectations.
+Analytic solutions, physical results, manual calculations, and invariants can establish those expectations.
+A tolerance permits arithmetic error appropriate to the calculation.
+A complete paired API or test inventory is not required.
 
-Root release tools are intentionally outside coverage.py's library-only
-`source = ["designopt"]` setting. The required `nox -s release_tools` lane runs
-their focused failure, tamper, and evidence tests with branch measurement and a
-separately configured combined floor. This independent ratchet prevents
-release-tooling regressions from being hidden by aggregate library coverage. Its Extensible Markup Language (XML)
-report is retained as `release-tools-coverage.xml` during qualification.
+Optional `--coverage`, `--coverage-html`, and `--coverage-xml` options measure executed statements and decision paths.
+They support investigation of untested behavior.
+Coverage does not determine pass or fail and has no maintained floors, ratchets, or exception lists.
+Correct results require independent behavior checks; executing a statement alone does not establish its correctness.
 
 ## `pyproject.toml` and `uv.lock`
 
@@ -152,7 +145,7 @@ with different contents.
 A library change requires a release of its owning distribution. Update and
 release a consumer only when its implementation or compatible dependency range
 changes. The umbrella's version describes its dependency selection; the root
-citation follows that version.
+generated candidate citation follows that version.
 
 ## Preparing a release locally
 
@@ -179,8 +172,7 @@ Use `designopt-xray` as the first argument for an app release. The command:
 4. creates an isolated candidate copy, applies the proposed metadata only
    there, runs both `uv lock` and `uv lock --check`, and validates the complete
    candidate before changing the checkout;
-5. changes only the selected distribution's version, cuts its dated notes, and
-   updates `CITATION.cff` only when the umbrella is selected;
+5. changes the selected distribution's authoritative version and cuts its dated notes;
 6. replaces validated metadata and lock bytes atomically per file, rolling
    touched files back byte-for-byte on handled replacement failures; and
 7. reports that it did not build, tag, push, or publish anything.
@@ -204,72 +196,85 @@ requires an intentional empty release. A normal dry run validates the isolated c
 SHA-256 calculates a fingerprint from file bytes. Identical bytes produce the same fingerprint.
 Repeated dry runs over identical bytes produce identical evidence without changing source.
 
-After preparation, run the complete local gate, the required release-check sequence:
+After preparation, run local quality once:
 
 ```shell
-uv run --locked --all-packages --group dev --group docs python run_pre_release_checks.py \
-  --artifact-root artifacts/pre-release/my-candidate-01 --fail-on-skips
+uv run python run_local_quality_checks.py
 ```
 
-Retained evidence and execution storage use separate roots.
-The gate allocates a fresh execution tree under the system temporary directory.
-It removes the tree on success, failure, or cancellation.
-Nox environments, temporary builds, temporary tests, and plotting caches use that tree.
-The report records their paths in stage commands and safe environment fields.
-To choose another local scratch parent, add `--environment-root <short-parent>`.
+The quality runner executes behavior tests once.
+It then runs Ruff, mypy, import-linter, calculated architecture, and repository static policy.
+Ruff checks source style and common coding errors.
+Mypy checks declared types; import-linter checks intentional dependency directions.
+`tooling/architecture.py` calculates current imports and rejects cycles.
+`tooling/repository_policy.py` checks static repository requirements.
+Source-local explanations justify exceptional analyzer suppressions.
+No central warning count or complete dependency-edge registry needs updating for normal additions.
 
-On Windows, limit the allocated root to 100 characters to leave space for native-library paths.
-The observed longest dynamic-link library (DLL) suffix uses 114 characters; the longest session suffix uses 21.
-This leaves 25 characters below the traditional Windows 260-character limit.
-If this check fails, choose a shorter parent.
-Nested gates inherit the original short parent through the sanitized child environment and allocate fresh sibling directories.
-This also applies when Nox changes `TEMP` for a session.
-An explicit `--environment-root` overrides the inherited parent.
-Reports, logs, and tested artifacts stay under `--artifact-root`.
-Scratch cleanup preserves sibling runs and the evidence bundle.
+Build and test the current candidate separately:
 
-The gate validates the umbrella and every component project's metadata, then uses
-`uv sync --locked --check --active` to fail closed unless the lockfile and the
-active interpreter environment match the complete workspace plus the `dev` and
-`docs` groups. Only after that required stage does it run direct source/import
-quality, performance, and final-coverage commands. Ordinary qualification uses
-the Python implementation and its controlled Python test data only.
-An external evaluator or a neutral result comparison is an optional,
-separately selected diagnostic lane, a check group for investigation. The required gate
-tests the repository source policy, runs Bandit and strict locked/hashed
-dependency auditing, enforces focused release-tool coverage, tests isolated
-installs, builds each project's wheel and source distribution from a clean Git export,
-checks every recursive archive member against that exact committed source,
-enforces the 3.12/3.13/3.14 CPython matrix, minimum/latest dependency-edge
-sessions, and bounded algorithmic performance checks, and runs numerical behavior
-plus the X-Ray command-line interface (CLI) against clean installs of each exact artifact set. Every
-stage has a timeout and records start/end timestamps, its declared outputs, a
-small allowlist of non-secret environment fields, and its retained log.
-An allowlist names the fields permitted in the report. The
-performance stage writes JSON and HTML evidence. Its version 4 policy requires two increasing work sizes for every numerical probe.
-Each probe is a controlled performance measurement.
-Each probe must provide deterministic estimated work units, an acceptable time-scaling ratio, reference and tolerance checks, and SHA-256 output checksums.
-A checksum detects changed output bytes. The time-scaling ratio compares run times as estimated work increases.
-Python-memory and wall-time measurements are also required.
-Wall time is elapsed real time. Traced bytes measure Python allocations tracked by the memory tracer.
-Missing or failed checks prevent qualification. The
-streaming family-enumeration probe additionally measures retained traced bytes
-after disposing its generator; no fixed materialization count is accepted as
-retention evidence. Large-case wall ceilings are calibrated from the measured
-small case and estimated-work ratio, bounded by conservative absolute probe
-ceilings whose total retains headroom inside the 300-second stage timeout.
-The tested archives are retained under
-`artifacts/pre-release/my-candidate-01/distributions` for the example invocation,
-and their SHA-256 hashes are recorded in
-the report. Required logs and declared outputs must be new or changed from the
-the transaction's pre-run fingerprint snapshot; the report binds every fresh path
-to the retained hash inventory. A snapshot records file fingerprints before execution. The same directory contains a lock-derived CycloneDX software bill of materials (SBOM), `qualification-sbom.cdx.json`.
-It also contains unsigned `qualification-provenance.intoto.json` evidence following in-toto and Supply-chain Levels for Software Artifacts (SLSA) conventions.
-Provenance records source, inputs, and build steps. In-toto defines a format for this record.
-SLSA defines software supply-chain evidence conventions. The SBOM lists dependencies.
-A focused run, dirty source tree, or any use of `--skip-stage` produces diagnostic evidence only.
-A dirty source tree contains uncommitted changes. Diagnostic evidence supports investigation and cannot approve a release.
-Such a report cannot qualify a release even when every executed command succeeds.
+```shell
+uv run python run_pre_release_checks.py \
+  --artifact-root artifacts/pre-release/my-candidate-01
+```
+
+This default run includes uncommitted source changes in one private snapshot.
+Package and support lanes use that same snapshot.
+The tested lock is retained under `qualification-inputs/uv.lock` in the artifact folder.
+It creates wheels and source distributions, installs them in isolation, and checks resources and representative public workflows.
+Package checks compare archive contents with the candidate source.
+Automatic candidate inventories and SHA-256 hashes identify the exact files tested.
+Candidate packaging generates repeated citation version metadata from the authoritative `pyproject.toml` version.
+Authored citation explanations remain intact.
+
+For public release support claims, add the applicable support lanes:
+
+```shell
+uv run python run_pre_release_checks.py \
+  --artifact-root artifacts/pre-release/my-release-01 --release-support
+```
+
+`--release-support` adds security, documentation, selected runtimes, and dependency-range checks.
+Run performance separately when the release can affect measured workloads.
+These lanes do not repeat the complete quality suite.
+Plain `uv run nox` selects `quality`.
+Individual Nox sessions support focused tests, lint, types, isolation, installation, packaging, examples, and support checks.
+
+Each pre-release stage records its result and retained log.
+Reports and tested distributions stay under `--artifact-root`.
+Choose a new artifact folder for every retained candidate.
+The report retains package hashes and generated output records.
+Where generated, a CycloneDX software bill of materials (SBOM) lists resolved dependencies.
+Unsigned provenance records source, inputs, and build steps for review.
+These calculated records identify the tested candidate; they do not require a hand-maintained source inventory.
+A focused or skipped-stage report remains diagnostic.
+Publication requires successful support evidence for the tested candidate and separate approval.
+
+Execution files use a fresh temporary tree, separate from retained reports.
+The runner removes its own tree after success, failure, or cancellation.
+Use `--environment-root <short-parent>` when a shorter local scratch parent is needed.
+This is useful on Windows, where long native-library paths can exceed filesystem limits.
+Reports, logs, and tested packages remain under `--artifact-root`.
+Cleanup preserves other runs and retained evidence.
+
+## Dedicated performance checks
+
+Run `uv run python run_performance_checks.py` for measured performance evidence.
+This lane writes JSON and HTML reports for controlled workloads.
+JSON is a structured data format; HTML is a browser-readable document format.
+Performance probes remain outside unit tests and default package qualification.
+
+Increasing work sizes show how runtime and estimated operations scale with input size.
+Each probe checks its output against an independent numerical reference or invariant with an appropriate tolerance.
+It records output checksums, traced Python memory, and elapsed time.
+The streaming-family probe also measures retained memory after disposing its generator.
+Disposal releases the generator's owned state, so retained bytes expose unexpected retained allocations.
+
+The reviewed performance policy defines applicable scaling, memory, and elapsed-time limits.
+Inspect failed correctness checks before interpreting timing results.
+Measurements describe the tested workloads and environment; they do not establish performance for every input or machine.
+
+## Candidate verification and publication
 
 Publication is a later manual process.
 Select the qualified archive bytes by their recorded hashes.
@@ -282,26 +287,23 @@ Verify the retained bytes without publishing:
 
 ```shell
 uv run python publish_qualified_artifacts.py \
-  --report artifacts/pre-release/my-candidate-01/pre-release-report.json
+  --report artifacts/pre-release/my-release-01/pre-release-report.json
 ```
 
-`publish_qualified_artifacts.py` fails closed, rejecting verification unless every required condition holds.
-It accepts a report only when the report is
-release-qualified under the current policy, identifies a clean commit, contains
-the exact required stage and declared-output manifest, carries a complete
-freshness transaction, lists a wheel and source distribution for every project,
-and every archive, log, declared output, SBOM, and provenance
-size and SHA-256 digest matches. It also validates CycloneDX structure and
-binds the unsigned in-toto statement back to the source commit, `uv.lock`,
-stage records, and a wheel/source pair for every distribution.
-The declared-output manifest is a stored inventory of required output files.
+`publish_qualified_artifacts.py` verifies completed candidate checks and the tested artifact set.
+A base candidate report can be verified or used to create an approval template.
+The verifier checks archive, log, retained lock, SBOM, and provenance hashes against the report.
+It uses the tested `qualification-inputs/uv.lock`, rather than later live-checkout lock bytes.
+The stage specification defines required evidence; stage ordering is not a qualification rule.
+Automatic output records identify the files actually created by the run.
+They do not require manual inventory updates for normal source additions.
 
 After verification, create a byte-bound template without publishing:
 
 ```shell
 uv run python publish_qualified_artifacts.py \
-  --report artifacts/pre-release/my-candidate-01/pre-release-report.json \
-  --write-attestation-template artifacts/pre-release/my-candidate-01/release-attestation.json
+  --report artifacts/pre-release/my-release-01/pre-release-report.json \
+  --write-attestation-template artifacts/pre-release/my-release-01/release-attestation.json
 ```
 
 An independent technical reviewer and a separate publication owner must complete the template.
@@ -311,12 +313,12 @@ Record timezone-aware approval timestamps later than qualification.
 The default template denies both decisions. It is valid only for the report,
 commit, artifact hashes, and evidence hashes from which it was generated. Once
 the two people have reviewed and approved that exact release, the publication
-owner may explicitly invoke:
+owner may explicitly invoke `--publish` after successful `--release-support` checks:
 
 ```shell
 uv run python publish_qualified_artifacts.py \
-  --report artifacts/pre-release/my-candidate-01/pre-release-report.json \
-  --attestation artifacts/pre-release/my-candidate-01/release-attestation.json --publish
+  --report artifacts/pre-release/my-release-01/pre-release-report.json \
+  --attestation artifacts/pre-release/my-release-01/release-attestation.json --publish
 ```
 
 Use a matching `--publish-url URL` both when approving a non-PyPI target and
@@ -326,15 +328,15 @@ review, and publication-owner authorization are three distinct decisions.
 The unsigned provenance is not a signing identity, and neither qualification
 nor template generation authorizes publication automatically.
 
-The local gate records platform/interpreter details, commit identity, dirty
-state, stage results, artifact hashes, and a lock-derived SBOM. It is the
+The local candidate report records platform and interpreter details, source state,
+stage results, and tested artifact hashes. It is the
 auditable substitute for the Python workspace's intentionally absent hosted
 continuous integration (CI) job.
 Each language implementation uses its dedicated local quality assurance (QA) runner. The
 Python gate qualifies Python artifacts; uploading those bytes requires the
 separate publication authorization above. A local gate cannot enforce branch
 protection by itself. A release reviewer must reject
-dirty-source reports, diagnostic reports, missing/failed/skipped stages, and
+diagnostic reports, missing or failed required support checks, and
 artifacts whose hashes differ from the retained report.
 
 For a focused local security check, run `uv run nox -s security`. It composes
@@ -371,22 +373,20 @@ the archive link-defense tests require symlink capability; an unavailable
 prerequisite fails qualification and remains visible in JUnit, the structured test-result report format. Ordinary local
 test runs may retain explicit skips for diagnostics.
 
-Required integration runs select slow scenarios explicitly. Qualification clears
-ambient pytest selectors and plugin controls, and retains resolved commands in
-stage evidence. A starting commit and lock digest are retained alongside final
-identity; dirty starts and any detected identity drift prevent qualification.
-Identity drift means the source revision or lock fingerprint changed during the run.
-The live-checkout checks detect drift at stage boundaries, so maintainers must
-still run qualification exclusively without concurrent source edits.
+Dedicated integration sessions select slow scenarios explicitly.
+The report records resolved commands, available Git identity, and candidate snapshot digests.
+Uncommitted work is part of the tested snapshot rather than an automatic failure.
+Package and support stages read the same snapshot, so later live edits cannot mix source bytes between those stages.
+Retained hashes identify candidate bytes, not historical audit records.
 
 Default runs use a timestamped artifact directory. The walkthrough instead
-chooses `artifacts/pre-release/my-candidate-01` before qualification and passes
+chooses `artifacts/pre-release/my-release-01` before qualification and passes
 that exact bundle's report to every verifier, template, and publisher command.
 Choose a new directory for each invocation.
 Do not reuse a completed bundle.
 Stage log paths are relative to the bundle, and JSON reports are replaced
 atomically per file. Archive validation compares copied source/data bytes with
-the export, excluding metadata generated by the build tool. Library source distributions (sdists) include only
+the tested snapshot, excluding metadata generated by the build tool. Library source distributions (sdists) include only
 the self-contained domain tests: after installing `.[all]` plus pytest, run
 `python -m pytest tests -o addopts= --collect-only` in the extracted sdist, or
 omit `--collect-only` to execute them. Checkout release-tool tests are not shipped.
@@ -397,15 +397,16 @@ The release owner must separately authenticate reviewers and establish their ind
 
 ## Publishing one component
 
-The qualification gate still checks the whole workspace for compatibility.
+Candidate packaging checks the workspace artifact set.
+Applicable support lanes check the declared release compatibility.
 Build a single project with `uv build --package designopt-point`. For a public
 release, use the retained qualified archives and existing review attestation:
 
 ```shell
 uv run python publish_qualified_artifacts.py \
-  --report artifacts/pre-release/my-candidate-01/pre-release-report.json \
+  --report artifacts/pre-release/my-release-01/pre-release-report.json \
   --distribution designopt-point \
-  --attestation artifacts/pre-release/my-candidate-01/release-attestation.json --publish
+  --attestation artifacts/pre-release/my-release-01/release-attestation.json --publish
 ```
 
 Repeat `--distribution` to select multiple projects. Omitting it selects all

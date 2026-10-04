@@ -23,10 +23,10 @@ from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from packaging.utils import canonicalize_name
+
 from tooling.distributions import (
-    RELEASE_DISTRIBUTIONS,
     artifact_identity,
-    complete_artifact_set,
     matching_artifact_pairs,
 )
 from tooling.paths import contained_path
@@ -36,6 +36,7 @@ from tooling.qualification import (
     REQUIRED_STAGE_IDS,
     REQUIRED_STAGE_PRIMARY_OUTPUTS,
     SAFE_STAGE_ENVIRONMENT_KEYS,
+    SUPPORT_STAGE_IDS,
 )
 
 PYTHON_ROOT = Path(__file__).resolve().parents[1]
@@ -70,8 +71,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--distribution",
         action="append",
-        choices=[item.name for item in RELEASE_DISTRIBUTIONS],
-        help="Publish only this qualified distribution; repeat to select several.",
+        help="Select a distribution from the retained candidate; repeat to select several.",
     )
     parser.add_argument(
         "--attestation",
@@ -86,7 +86,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--publish",
         action="store_true",
-        help="Upload verified archives with 'uv publish'; otherwise only verify.",
+        help="Upload supported, approved candidate archives with 'uv publish'; otherwise verify.",
     )
     parser.add_argument(
         "--publish-url",
@@ -191,17 +191,24 @@ def _verify_file_record(
 def _verify_stages(report: Mapping[str, Any], root: Path) -> list[Mapping[str, Any]]:
     """Validate required stage outcomes and their retained logs.
 
-    Require the exact qualification stage requirements so missing or substituted stages
-    cannot
-    qualify a release.
+    Require each candidate check and every selected support check to pass.
+    Stage order does not affect qualification. Retained logs and outputs bind each
+    outcome to the checked candidate.
     """
 
     raw_stages = report.get("stages")
     if not isinstance(raw_stages, list):
         raise ValueError("qualified report stages must be a list")
     stages = [_object(stage, "stage") for stage in raw_stages]
-    if tuple(stage.get("stage_id") for stage in stages) != REQUIRED_STAGE_IDS:
-        raise ValueError("qualified report does not contain the exact required stage order")
+    stage_ids = [stage.get("stage_id") for stage in stages]
+    if (
+        not all(isinstance(stage_id, str) and stage_id for stage_id in stage_ids)
+        or len(set(stage_ids)) != len(stage_ids)
+        or not set(REQUIRED_STAGE_IDS).issubset(stage_ids)
+    ):
+        raise ValueError("qualified report is missing candidate checks or repeats a stage")
+    if report.get("support_qualified") is True and not set(SUPPORT_STAGE_IDS).issubset(stage_ids):
+        raise ValueError("support qualification is missing selected release checks")
     for stage in stages:
         stage_id = stage["stage_id"]
         return_code = stage.get("return_code")
@@ -223,9 +230,9 @@ def _verify_stages(report: Mapping[str, Any], root: Path) -> list[Mapping[str, A
             raise ValueError(f"stage {stage_id} has invalid declared outputs")
         expected_outputs = [
             f"logs/{stage_id}.log",
-            *REQUIRED_STAGE_PRIMARY_OUTPUTS[stage_id],
+            *REQUIRED_STAGE_PRIMARY_OUTPUTS.get(stage_id, ()),
         ]
-        if outputs != expected_outputs:
+        if not set(expected_outputs).issubset(outputs):
             raise ValueError(f"stage {stage_id} does not declare the required evidence")
         environment = _object(stage.get("environment"), f"stage {stage_id} environment")
         if not set(environment).issubset(SAFE_STAGE_ENVIRONMENT_KEYS) or not all(
@@ -347,7 +354,7 @@ def _verify_provenance(
     metadata = _object(run_details.get("metadata"), "provenance run metadata")
     if builder.get("id") != "designopt-local-pre-release" or metadata != {
         "finishedOn": report.get("finished_at"),
-        "sourceDirty": False,
+        "sourceDirty": source.get("dirty"),
         "qualificationPolicyVersion": QUALIFICATION_POLICY_VERSION,
     }:
         raise ValueError("provenance run details do not match qualification")
@@ -359,6 +366,9 @@ def verify_release(report_file: Path) -> VerifiedRelease:
     Reject incomplete reports, unsafe paths, mismatched hashes, or archives outside the
     declared
     release requirements.
+
+    Archive and lock digests identify the tested candidate. Git commit and working-tree
+    state describe its source provenance.
     """
 
     report_path = report_file.resolve(strict=True)
@@ -378,13 +388,11 @@ def verify_release(report_file: Path) -> VerifiedRelease:
     environment = _object(report.get("environment"), "environment")
     source = _object(environment.get("source"), "source")
     lock_digest = environment.get("uv_lock_sha256")
-    if not isinstance(source.get("commit"), str) or source.get("dirty") is not False:
-        raise ValueError("qualified report must identify a clean source commit")
-    if environment.get("source_unchanged") is not True or environment.get("initial_source") != {
-        **source,
-        "uv_lock_sha256": lock_digest,
-    }:
-        raise ValueError("qualified report must retain unchanged initial source identity")
+    commit = source.get("commit")
+    if (commit is not None and (not isinstance(commit, str) or not commit)) or not isinstance(
+        source.get("dirty"), bool
+    ):
+        raise ValueError("qualified report must retain valid Git source provenance")
     if not isinstance(lock_digest, str) or len(lock_digest) != 64:
         raise ValueError("qualified report has no valid uv.lock digest")
     stages = _verify_stages(report, root)
@@ -403,7 +411,10 @@ def verify_release(report_file: Path) -> VerifiedRelease:
             raise ValueError("qualified artifact records contain duplicate names")
         artifact_digests[path.name] = digest
         artifacts.append(path)
-    if not complete_artifact_set(path.name for path in artifacts):
+    candidate_projects = {artifact_identity(path.name)[0] for path in artifacts}
+    if not candidate_projects or not matching_artifact_pairs(
+        (path.name for path in artifacts), candidate_projects
+    ):
         raise ValueError("qualified report must contain each distribution artifact pair")
 
     evidence = _object(report.get("evidence"), "evidence")
@@ -411,12 +422,7 @@ def verify_release(report_file: Path) -> VerifiedRelease:
         evidence.get("qualification_transaction"),
         "qualification transaction",
     )
-    if (
-        transaction.get("all_required_outputs_fresh") is not True
-        or isinstance(transaction.get("baseline_file_count"), bool)
-        or not isinstance(transaction.get("baseline_file_count"), int)
-        or transaction["baseline_file_count"] < 0
-    ):
+    if transaction.get("all_required_outputs_fresh") is not True:
         raise ValueError("qualified report is not bound to fresh stage evidence")
     raw_fresh_files = transaction.get("fresh_files")
     if (
@@ -441,6 +447,8 @@ def verify_release(report_file: Path) -> VerifiedRelease:
         if name in retained_digests:
             raise ValueError("retained evidence contains duplicate paths")
         retained_digests[name] = digest
+    if retained_digests.get("qualification-inputs/uv.lock") != lock_digest:
+        raise ValueError("retained candidate lock does not match its qualification digest")
     for stage in stages:
         log_name = _safe_name(stage["log_file"], "stage log")
         if log_name not in retained_digests:
@@ -645,8 +653,13 @@ def select_artifacts(artifacts: Sequence[Path], distributions: Sequence[str]) ->
     qualified
     evidence.
     """
-    requested = set(distributions) or {item.name for item in RELEASE_DISTRIBUTIONS}
-    selected = tuple(path for path in artifacts if artifact_identity(path.name)[0] in requested)
+    identities = [(path, artifact_identity(path.name)[0]) for path in artifacts]
+    requested = {str(canonicalize_name(name, validate=True)) for name in distributions} or {
+        name for _path, name in identities
+    }
+    selected = tuple(path for path, name in identities if name in requested)
+    if not requested:
+        raise ValueError("Selected distributions require one qualified wheel and sdist each")
     if not matching_artifact_pairs((path.name for path in selected), requested):
         raise ValueError("Selected distributions require one qualified wheel and sdist each")
     return selected
@@ -655,9 +668,8 @@ def select_artifacts(artifacts: Sequence[Path], distributions: Sequence[str]) ->
 def main(argv: Sequence[str] | None = None) -> int:
     """Verify retained release evidence and optionally publish its exact archives.
 
-    If publication is requested, require independent review and separate
-    publication-owner
-    approval bound to the same release bytes.
+    If publication is requested, require selected release support checks, independent
+    review, and publication-owner approval bound to the same release bytes.
     """
 
     options = _parser().parse_args(argv)
@@ -670,6 +682,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         if options.write_attestation_template is not None:
             write_attestation_template(release, options.write_attestation_template)
         if options.publish:
+            if release.report.get("support_qualified") is not True:
+                raise ValueError("publication requires the selected release support checks")
             if options.attestation is None:
                 raise ValueError("--publish requires --attestation")
             verify_attestation(options.attestation, release, options.publish_url)

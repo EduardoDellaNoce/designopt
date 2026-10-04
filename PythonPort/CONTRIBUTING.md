@@ -35,72 +35,66 @@ points require the same practical explanations, even when they are omitted
 from the public API reference. Verify every documented statement against the
 Python implementation.
 
-The Python workspace uses local verification scripts for continuous integration (CI) equivalent checks. From `PythonPort`, prepare the locked environment
-and run the relevant local test script while editing.
-The lock records exact dependency versions. `uv` installs and runs that selected environment:
+Run all quality assurance (QA) checks locally from `PythonPort`.
+The workspace uses no hosted continuous integration (CI) workflow.
+Prepare the locked environment and run focused behavior tests while editing:
 
 ```shell
 uv sync --locked --all-packages --group dev --group docs
 uv run python run_all_tests.py packages/designopt-core/tests
-uv run nox -s security
 ```
 
-The security session, a configured Nox check group, runs the repository source-policy scan, Bandit over the
-shipped Python and release tooling, and a strict `pip-audit` of exact hashed
-third-party requirements exported from `uv.lock`. Treat a clean result as
-time-bounded evidence, not a claim that the code or dependency graph is
-vulnerability-free.
+The lock records exact dependency versions; `uv` installs and runs that environment.
+Tests control inputs and check observable outputs, errors, or cleanup.
+Use analytic results, physical expectations, manual calculations, and meaningful invariants.
+Use numerical tolerances appropriate to the arithmetic.
+Do not assert source text, fixed totals, private call sequences, or exhaustive public-symbol inventories.
+These requirements can fail after behavior-preserving changes without detecting a product defect.
 
-Before requesting review, run `uv run python run_local_quality_checks.py` and
-inspect its JUnit and coverage output below `artifacts/`.
-JUnit is the test-result report format. Coverage records executed lines and decision branches.
-Before a release or
-important handoff, choose a fresh evidence bundle:
+Before review, run:
 
 ```shell
-uv run python run_pre_release_checks.py \
-  --artifact-root artifacts/pre-release/my-candidate-01 --fail-on-skips
+uv run python run_local_quality_checks.py
 ```
 
-The composed gate is the complete set of required local release checks.
-It checks source, types, dependencies, public API policy, documentation, isolation, installed archives, tests, and coverage.
-Installed archives include wheels and source distributions (sdists).
-A separate coverage floor, or minimum required coverage, applies to release tools.
-Optional external comparison is selected separately and cannot qualify a release.
-Skipped stages, focused test paths, and a dirty source tree produce diagnostic reports only.
-A dirty source tree has uncommitted changes. A diagnostic report describes a restricted or incomplete check.
-Each stage has a timeout, timestamps, declared outputs, safe environment fields, and a retained log.
-Qualification retains release-tool coverage as Extensible Markup Language (XML).
-It retains performance reports as JavaScript Object Notation (JSON) and Hypertext Markup Language (HTML).
-It also retains artifact hashes and unsigned provenance for independent review.
-An artifact is a generated report or package. A hash is a checksum computed from its bytes.
-Provenance records the source, inputs, and steps that produced the evidence; unsigned records have no digital signature.
-It also retains a CycloneDX software bill of materials (SBOM), a structured inventory of software dependencies. Nox sessions remain available for focused isolation checks,
-including `uv run nox -s release_tools`.
-Plain `uv run nox` selects Python-local sessions. The composed pre-release command
-above is the recommended complete local qualification runner.
+This command runs behavior tests once, then source style, types, import contracts, calculated architecture, and static repository policy.
+Routine checks accept uncommitted work.
+Inspect the generated reports below ignored `artifacts` folders.
+Coverage measurement is optional and does not determine pass or fail.
+Do not maintain coverage floors, warning counts, or test totals for normal additions.
+Explain justified local static-analysis exceptions beside the affected code.
 
-Each stage owns its parent process and all descendant workers.
-If the parent exits while descendants remain, the stage fails and its workers are terminated.
-Cancellation and infrastructure exceptions retain a final diagnostic report without requiring SBOM creation.
+Build and test candidate packages separately:
 
-The composed gate allocates and cleans a fresh execution tree under the system
-temporary directory. Select a short local parent with
-`--environment-root <short-parent>` when needed, especially on Windows.
-Nox environments and transient build/test files use that tree while reports,
-logs, tested distributions, and hashes remain under `--artifact-root`.
-Concurrent runs use separate execution trees; completed evidence bundles must
-still be unique.
+```shell
+uv run python run_pre_release_checks.py --artifact-root artifacts/pre-release/my-candidate-01
+```
 
-Performance JSON and HTML provide release qualification evidence.
-Every version 4 probe must pass paired-size operation scaling, correctness reference, tolerance, checksum, traced-memory, and calibrated wall-time checks.
-A probe is a controlled performance measurement. Paired sizes show how work increases with problem size.
-Traced memory is memory recorded by Python's allocation tracker; wall time is elapsed real time.
-The stream probe must also meet a measured retained-byte limit.
-If the performance runner returns a nonzero status, treat the release gate as failed. Full-history evidence requires
-public retained populations and aligned objectives. Streaming family evidence checks
-validity, order, uniqueness and a hand-computed initial prefix; it does not claim
-contiguity of every large consumed prefix.
+The default run accepts current uncommitted work.
+It builds wheels and source distributions, installs them in isolation, and checks resources and representative public workflows.
+Choose a new artifact folder for each retained candidate.
+Package and support lanes use one private source snapshot, including current uncommitted changes.
+Automatic package inventories and hashes identify the tested files.
+A hash is a fingerprint calculated from file bytes.
+
+For publication support claims, add the applicable support lanes:
+
+```shell
+uv run python run_pre_release_checks.py --artifact-root artifacts/pre-release/my-release-01 --release-support
+```
+
+The option adds security, documentation, selected runtimes, and dependency-range checks.
+These dedicated lanes do not repeat the complete quality run.
+Plain `uv run nox` selects `quality`; individual sessions remain available for focused checks.
+
+Run performance separately with `uv run python run_performance_checks.py`.
+Its controlled workloads check scaling, independent numerical expectations, memory, and elapsed time.
+Performance probes belong outside unit tests and ordinary qualification.
+
+Pre-release execution files use a fresh temporary tree.
+Use `--environment-root <short-parent>` when a shorter scratch parent is needed.
+The runner cleans its tree after success, failure, or cancellation.
+Reports, logs, tested distributions, and their hashes remain under `--artifact-root`.
 
 Record component changes under `## Unreleased` in the owning
 `packages/<distribution>/CHANGELOG.md`; app changes belong in
@@ -116,7 +110,7 @@ generation. It does not publish, tag, or push. The full policy
 and commands are documented in `docs/releasing.md`.
 
 By default, `publish_qualified_artifacts.py` verifies the exact archives and every retained evidence hash.
-Publication requires explicit `--publish` and a structured attestation bound to the qualified bytes.
+Publication requires explicit `--publish`, successful `--release-support` evidence, and an attestation bound to the tested bytes.
 An attestation records the independent review and publication approval for those exact files.
 The attestation requires an independent reviewer and a separate publication owner.
 Do not rebuild archives between qualification and upload.

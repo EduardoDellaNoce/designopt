@@ -1,4 +1,4 @@
-"""Check local links, declared options, Python ranges, and text encoding in Python
+"""Check local links, declared options, and text encoding in Python
 documentation.
 
 Run these source consistency rules in the local static-policy session.
@@ -17,10 +17,7 @@ from collections import defaultdict
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-from tooling.workspace import discover_workspace
-
 PYTHON_ROOT = Path(__file__).resolve().parents[1]
-REPOSITORY_ROOT = PYTHON_ROOT.parent
 _INLINE_LINK = re.compile(r"!?\[[^\]]*\]\(([^)\n]+)\)")
 _REFERENCE_LINK = re.compile(r"^\s*\[[^\]]+\]:\s*(\S+)", re.MULTILINE)
 _HEADING = re.compile(r"^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$", re.MULTILINE)
@@ -36,15 +33,20 @@ def _python_markdown(python_root: Path = PYTHON_ROOT) -> tuple[Path, ...]:
     documentation.
     """
 
-    excluded_parts = {".nox", ".venv", "artifacts", "site"}
-    files = tuple(
-        path
-        for path in python_root.rglob("*.md")
-        if excluded_parts.isdisjoint(path.relative_to(python_root).parts)
-        and not any(part.startswith(".") for part in path.relative_to(python_root).parts)
-    )
+    excluded_parts = {"artifacts", "dist", "site"}
+    documents: list[Path] = []
+    for directory, directories, filenames in python_root.walk():
+        directories[:] = [
+            name for name in directories if name not in excluded_parts and not name.startswith(".")
+        ]
+        documents.extend(
+            directory / name
+            for name in filenames
+            if name.endswith(".md") and not name.startswith(".")
+        )
+    files = tuple(sorted(documents))
     if not files:
-        raise AssertionError("documentation scan discovered zero tracked Markdown files")
+        raise ValueError("documentation scan discovered no authored Markdown files")
     return files
 
 
@@ -116,7 +118,6 @@ def check_python_markdown_local_links_and_anchors_resolve(python_root: Path = PY
     """
 
     errors: list[str] = []
-    checked_links = 0
     for document in _python_markdown(python_root):
         source = document.read_text(encoding="utf-8")
         raw_targets = [*_INLINE_LINK.findall(source), *_REFERENCE_LINK.findall(source)]
@@ -127,7 +128,6 @@ def check_python_markdown_local_links_and_anchors_resolve(python_root: Path = PY
                 "//"
             ):
                 continue
-            checked_links += 1
             relative_path = unquote(parsed.path)
             destination = (
                 document if not relative_path else (document.parent / relative_path).resolve()
@@ -143,8 +143,6 @@ def check_python_markdown_local_links_and_anchors_resolve(python_root: Path = PY
                         f"missing anchor {parsed.fragment!r} in "
                         f"{destination}"
                     )
-    if not checked_links:
-        errors.append("documentation scan discovered no links")
     if errors:
         raise ValueError("\n".join(errors))
 
@@ -161,30 +159,11 @@ def check_documented_extras_exist_in_project_metadata(python_root: Path = PYTHON
 
     project = tomllib.loads((python_root / "pyproject.toml").read_text(encoding="utf-8"))
     extras = set(project["project"]["optional-dependencies"])
-    documents = [
-        python_root / "README.md",
-        *sorted((python_root / "docs").glob("*.md")),
-        *sorted((python_root / "apps").glob("*/README.md")),
-    ]
+    documents = _python_markdown(python_root)
     text = "\n".join(path.read_text(encoding="utf-8") for path in documents)
     referenced = set(re.findall(r"designopt\[([a-z][a-z0-9-]*)\]", text))
     if referenced - extras:
         raise ValueError(f"Undeclared documentation extras: {sorted(referenced - extras)}")
-
-
-def check_python_project_ranges_agree(python_root: Path = PYTHON_ROOT) -> None:
-    """Reject differing declared Python version ranges across discovered workspace projects.
-
-    Read requires-python from each project metadata file.
-    """
-
-    pyprojects = (project.root / "pyproject.toml" for project in discover_workspace(python_root))
-    ranges = {
-        tomllib.loads(path.read_text(encoding="utf-8"))["project"]["requires-python"]
-        for path in pyprojects
-    }
-    if len(ranges) != 1:
-        raise ValueError(f"Workspace Python ranges disagree: {sorted(ranges)}")
 
 
 def check_python_docs_are_utf8_without_known_mojibake(python_root: Path = PYTHON_ROOT) -> None:

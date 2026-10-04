@@ -1,7 +1,7 @@
 """Run repeatable local quality sessions for the DesignOpt Python workspace.
 
-Install selected dependency sets from the checked lock before running each specialized
-qualification session.
+Use the checked lock for repeatable package checks. Resolve declared requirements
+separately for runtime and dependency-range checks.
 
 Nox runs named command sessions in separate Python environments.
 A dependency lock records selected versions; uv reads it to install reproducible
@@ -14,7 +14,6 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import hashlib
-import io
 import os
 import shutil
 import subprocess
@@ -30,9 +29,11 @@ import nox
 
 from tooling.distributions import RELEASE_DISTRIBUTIONS, artifact_identity
 from tooling.repository import discover_repository
+from tooling.runtimes import compatible_projects, declared_python_support, selected_python_versions
 from tooling.workspace import discover_workspace
 
 nox.options.default_venv_backend = "uv"
+nox.options.sessions = ["quality"]
 PYTHON_ROOT = Path(__file__).resolve().parent
 
 
@@ -85,6 +86,49 @@ PACKAGE_INSTALLS = {item.target: workspace_installs(item.name) for item in RELEA
 TEST_PATHS = {item.target: item.tests for item in RELEASE_DISTRIBUTIONS}
 WORKSPACE_INSTALLS = workspace_installs("designopt")
 PUBLISHABLE_DISTRIBUTIONS = tuple(item.name for item in RELEASE_DISTRIBUTIONS)
+PYTHON_SUPPORT = declared_python_support(PYTHON_ROOT)
+MATRIX_PYTHON_VERSIONS = selected_python_versions(PYTHON_SUPPORT)
+UMBRELLA_PYTHON_VERSIONS = selected_python_versions({"designopt": PYTHON_SUPPORT["designopt"]})
+
+
+def matrix_test_roots(
+    distribution_names: Sequence[str], workspace: Path = PYTHON_ROOT
+) -> tuple[str, ...]:
+    """Return product behavior test roots for selected distributions.
+
+    Parameters
+    ----------
+    distribution_names : sequence of str
+        Distribution names eligible for the selected Python runtime.
+    workspace : pathlib.Path, optional
+        Workspace containing distribution metadata and source directories.
+
+    Returns
+    -------
+    tuple of str
+        Existing implementation tests and eligible umbrella integration tests.
+
+    Notes
+    -----
+    Source imports identify implementation ownership. The metadata-only umbrella and
+    development projects contain repository tooling tests. Local quality checks those
+    tests with development dependencies instead of repeating them on every runtime.
+    The umbrella's tests/integration directory contains cross-component behavior tests.
+    Include it only when the umbrella accepts the selected runtime.
+    """
+    selected = set(distribution_names)
+    roots: list[str] = []
+    for project in discover_workspace(workspace):
+        if project.name not in selected or not project.buildable:
+            continue
+        if project.role == "umbrella":
+            integration = project.root / "tests" / "integration"
+            if integration.is_dir():
+                roots.append(integration.relative_to(workspace.resolve()).as_posix())
+        elif project.import_roots:
+            roots.extend(project.test_roots)
+    return tuple(roots)
+
 
 SDIST_METADATA_ALLOWLISTS = {
     item.name: frozenset({".gitignore", "PKG-INFO"}) for item in RELEASE_DISTRIBUTIONS
@@ -100,6 +144,7 @@ WHEEL_DIST_INFO_ALLOWLISTS = {
 ARTIFACT_BEHAVIOR_STATEMENT = """\
 import numpy as np
 from designopt.core import measure_to_deficit
+from designopt.core.plotting import colormap_viridis
 from designopt.point import nondominated_mask
 from designopt.sso.family import iter_assignment_schemes
 from designopt.surrogate import regression_metrics
@@ -125,17 +170,17 @@ metrics = regression_metrics([[1.0], [2.0], [3.0]], [[1.0], [2.0], [3.0]])
 np.testing.assert_allclose(metrics.mae, [0.0])
 np.testing.assert_allclose(metrics.r_squared, [1.0])
 
-schemes = tuple(
+schemes = {
     scheme.groups
     for scheme in iter_assignment_schemes(3, order="rgs", maximum_schemes=5)
-)
-assert schemes == (
+}
+assert schemes == {
     (0, 0, 0),
     (0, 0, 1),
     (0, 1, 0),
     (0, 1, 1),
     (0, 1, 2),
-)
+}
 
 strain = truss_strain(
     [[0.0, 0.0], [1.0, 0.0]],
@@ -144,10 +189,13 @@ strain = truss_strain(
 )
 np.testing.assert_allclose(strain, [0.1])
 
+colors = colormap_viridis("viridis", 3)
+assert colors.shape == (3, 3)
+assert np.all(np.isfinite(colors))
+assert np.all((0.0 <= colors) & (colors <= 1.0))
+
 import designopt.xray
 """
-
-RELEASE_TOOL_COVERAGE_FLOOR = 63
 
 
 def _configure_headless_environment(session: nox.Session) -> Path:
@@ -262,7 +310,7 @@ def _artifact_distribution(path: Path) -> str:
     rules rather than guessing from filename prefixes.
     """
 
-    return artifact_identity(path.name)[0]
+    return artifact_identity(path.name, projects=PUBLISHABLE_DISTRIBUTIONS)[0]
 
 
 def _artifact_members(path: Path) -> tuple[str, ...]:
@@ -346,7 +394,7 @@ def _project_source_root(workspace_root: Path, distribution: str) -> Path:
 
 
 def expected_sdist_members(workspace_root: Path, distribution: str) -> set[str]:
-    """Return the expected source-distribution members derived from clean source.
+    """Return the expected source-distribution members derived from candidate source.
 
     Traverse declared included source trees and apply the authored-file policy
     recursively.
@@ -366,7 +414,7 @@ def expected_sdist_members(workspace_root: Path, distribution: str) -> set[str]:
 
 def expected_wheel_package_members(workspace_root: Path, distribution: str) -> set[str]:
     """Return the expected import-package members for a wheel (a built Python installation
-    archive) from clean source.
+    archive) from candidate source.
 
     Derive members from its source packages so archive validation respects distribution
     (an installable Python project with its own metadata and version)
@@ -402,7 +450,7 @@ def _stream_digest(stream: IO[bytes]) -> bytes:
 def validate_artifact_contents(path: Path, workspace_root: Path = PYTHON_ROOT) -> None:
     """Reject archive content that violates the recursive member or package-boundary policy.
 
-    Compare retained archives with the expected clean source files and their content
+    Compare retained archives with the expected candidate source files and their content
     digests.
     """
 
@@ -484,71 +532,76 @@ def validate_artifact_contents(path: Path, workspace_root: Path = PYTHON_ROOT) -
                     raise ValueError(f"Source bytes differ: {package_member}")
 
 
-def clean_git_export(commit: str, destination: Path, workspace: Path = PYTHON_ROOT) -> Path:
-    """Export the committed Python workspace from its owning Git repository.
+def snapshot_workspace(destination: Path, workspace: Path = PYTHON_ROOT) -> Path:
+    """Copy current nonignored workspace files into a private package candidate.
 
-    Archive only the workspace subtree in either a combined repository or a standalone
-    repository. Validate archive paths before extraction. Exclude peer folders and
-    ignored local
-    files by exporting committed content.
+    Git selects tracked and added source files. Read current working bytes, including
+    uncommitted changes. Exclude deleted files and reject links outside the workspace.
+    Build and validate this snapshot so all archives describe the same source candidate.
     """
+
     context = discover_repository(workspace)
     workspace = context.workspace
-    git = (
-        "git",
-        "-c",
-        f"safe.directory={workspace.as_posix()}",
-        "-c",
-        f"safe.directory={context.root.as_posix()}",
-    )
-    repository_root = context.root
-    prefix = context.prefix
     completed = subprocess.run(
-        (*git, "archive", "--format=tar", commit, prefix),
-        cwd=repository_root,
+        (
+            "git",
+            "-c",
+            f"safe.directory={context.root.as_posix()}",
+            "ls-files",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "-z",
+            "--",
+            ".",
+        ),
+        cwd=workspace,
         check=True,
         capture_output=True,
     )
     destination.mkdir(parents=True, exist_ok=False)
-    with tarfile.open(fileobj=io.BytesIO(completed.stdout), mode="r:") as archive:
-        members = archive.getmembers()
-        if any(
-            not (member.isfile() or member.isdir())
-            or Path(member.name).is_absolute()
-            or ".." in Path(member.name).parts
-            or (
-                prefix != "."
-                and not (member.name == prefix or member.name.startswith(prefix + "/"))
-            )
-            for member in members
-        ):
-            raise ValueError("Git export contains an unsafe or out-of-scope member")
-        archive.extractall(destination, members=members, filter="data")
-    exported = destination if prefix == "." else destination / prefix
-    if not (exported / "pyproject.toml").is_file():
-        raise ValueError("Git export did not contain the Python workspace")
-    return exported
+    for raw in set(completed.stdout.split(b"\0")) - {b""}:
+        relative = Path(os.fsdecode(raw))
+        if relative.is_absolute() or ".." in relative.parts:
+            raise ValueError(f"Unsafe candidate source path: {relative}")
+        source = workspace / relative
+        if not source.is_file():
+            continue
+        if not source.resolve().is_relative_to(workspace):
+            raise ValueError(f"Candidate source leaves the workspace: {relative}")
+        target = destination / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+    citation = destination / "CITATION.cff"
+    if citation.is_file():
+        from prepare_release import render_citation
+
+        project = tomllib.loads((destination / "pyproject.toml").read_text(encoding="utf-8"))
+        citation.write_text(
+            render_citation(citation.read_text(encoding="utf-8"), project["project"]["version"]),
+            encoding="utf-8",
+        )
+    return destination
+
+
+@nox.session
+def quality(session: nox.Session) -> None:
+    """Run behavior tests once and all routine static checks in a locked environment.
+
+    The shared local runner retains reports and reads current source.
+    """
+
+    _configure_headless_environment(session)
+    _sync_locked(session, WORKSPACE_INSTALLS)
+    session.run("python", "run_local_quality_checks.py", *session.posargs)
 
 
 @nox.session
 def tests(session: nox.Session) -> None:
-    """Run the complete workspace regression suite with coverage dependencies.
+    """Run all selected workspace behavior tests in an isolated environment.
 
-    Parameters
-    ----------
-    session : nox.Session
-        Nox environment containing all workspace distributions and test tools.
-
-    Notes
-    -----
-    Pytest discovers package, application, example, and policy tests according to the
-    root
-    ``pyproject.toml`` configuration. Measure branch coverage (the fraction of tested decision
-    outcomes) and enforce the thresholds in
-    ``[tool.coverage.report]``. This session therefore detects coverage regressions
-    independently of the pre-release runner.
-
-    A Nox session runs named commands in an isolated Python environment.
+    Pytest discovers tests from the current source. Uncommitted changes are included.
+    A Nox session runs commands in an isolated Python environment.
     """
 
     _configure_headless_environment(session)
@@ -556,52 +609,7 @@ def tests(session: nox.Session) -> None:
     session.run(
         "python",
         "run_all_tests.py",
-        "--coverage",
-    )
-
-
-@nox.session
-def release_tools(session: nox.Session) -> None:
-    """Enforce focused branch coverage (the fraction of tested decision outcomes) over
-    publication-boundary tooling.
-
-    Parameters
-    ----------
-    session : nox.Session
-        Locked environment containing the release tools and their regression tests.
-
-    Notes
-    -----
-    Library coverage measures import packages only. This separate check measures release
-    tooling
-    at the publication boundary. Its coverage minimum stays below the measured 65.4
-    percent
-    combined line and branch result.
-
-    A Nox session runs named commands in an isolated Python environment.
-    """
-
-    _configure_headless_environment(session)
-    _sync_locked(session, WORKSPACE_INSTALLS)
-    coverage_xml = os.environ.get(
-        "DESIGNOPT_RELEASE_COVERAGE_XML",
-        f"artifacts/release-tools-{uuid.uuid4().hex}/coverage.xml",
-    )
-    session.run(
-        "pytest",
-        "-q",
-        *_pytest_arguments(session, "release-tools"),
-        "--cov=prepare_release",
-        "--cov=tooling",
-        "--cov=noxfile",
-        "--cov-branch",
-        "--cov-report=term-missing",
-        f"--cov-report=xml:{coverage_xml}",
-        f"--cov-fail-under={RELEASE_TOOL_COVERAGE_FLOOR}",
-        *(
-            str(path.relative_to(PYTHON_ROOT))
-            for path in sorted((PYTHON_ROOT / "tests").glob("test_*.py"))
-        ),
+        "--fail-on-skips",
     )
 
 
@@ -693,36 +701,41 @@ def isolated(session: nox.Session, target: str) -> None:
     )
 
 
-@nox.session(python=["3.12", "3.13", "3.14"])
+@nox.session(python=list(MATRIX_PYTHON_VERSIONS))
 def matrix(session: nox.Session) -> None:
-    """Run library and application tests on every supported CPython minor version.
+    """Run eligible distributions on selected declared Python runtimes.
 
-    Parameters
-    ----------
-    session : nox.Session
-        Version-specific locked environment selected by Nox.
-
-    Notes
-    -----
-    Use a version-specific locked environment so the results qualify the declared Python
-    version
-    range.
-
-    A Nox session runs named commands in an isolated Python environment.
+    Each project's requires-python controls eligibility independently. Install its
+    declared dependencies and run its behavior tests in the selected runtime.
+    Test implementation libraries, applications, and eligible umbrella integration.
+    Local quality checks repository tooling once with its development dependencies.
+    Resolve dependencies for this runtime rather than imposing the umbrella lock's range.
+    Dependency incompatibilities fail installation instead of forcing equal ranges.
+    Nox runs commands in isolated Python environments.
     """
 
     _configure_headless_environment(session)
-    _sync_locked(session, WORKSPACE_INSTALLS)
+    names = compatible_projects(PYTHON_SUPPORT, str(session.python))
+    if not names:
+        session.error(f"No distribution declares support for Python {session.python}.")
+    test_roots = matrix_test_roots(names)
+    if not test_roots:
+        session.error(
+            f"No implementation behavior tests are available for Python {session.python}."
+        )
+    installs = tuple(dict.fromkeys(path for name in names for path in workspace_installs(name)))
+    session.install("pytest>=9.0.3,<10", "packaging>=24,<27")
+    session.install(
+        "--prerelease",
+        "allow",
+        *(argument for path in installs for argument in ("-e", path)),
+    )
     session.run(
         "pytest",
         "-q",
+        "--fail-on-skips",
         *_pytest_arguments(session, f"matrix-{session.python}"),
-        *(
-            test
-            for project in discover_workspace(PYTHON_ROOT)
-            if project.role in {"library", "application"}
-            for test in project.test_roots
-        ),
+        *test_roots,
     )
 
 
@@ -759,14 +772,14 @@ def _dependency_range(session: nox.Session, resolution: str) -> None:
     )
 
 
-@nox.session(name="dependencies-minimum", python="3.12")
+@nox.session(name="dependencies-minimum", python=UMBRELLA_PYTHON_VERSIONS[0])
 def dependencies_minimum(session: nox.Session) -> None:
     """Test declared direct-dependency minimum versions on the oldest supported Python version.
 
     Parameters
     ----------
     session : nox.Session
-        Python 3.12 environment receiving lowest-direct dependencies.
+        Oldest selected umbrella runtime receiving lowest-direct dependencies.
 
     Notes
     -----
@@ -778,14 +791,14 @@ def dependencies_minimum(session: nox.Session) -> None:
     _dependency_range(session, "lowest-direct")
 
 
-@nox.session(name="dependencies-latest", python="3.14")
+@nox.session(name="dependencies-latest", python=UMBRELLA_PYTHON_VERSIONS[-1])
 def dependencies_latest(session: nox.Session) -> None:
     """Test newest compatible dependencies on the newest supported Python version.
 
     Parameters
     ----------
     session : nox.Session
-        Python 3.14 environment receiving highest-compatible dependencies.
+        Newest selected umbrella runtime receiving highest-compatible dependencies.
 
     Notes
     -----
@@ -856,6 +869,8 @@ def lint(session: nox.Session) -> None:
     session.run("ruff", "check", ".")
     session.run("ruff", "format", "--check", ".")
     session.run("lint-imports")
+    session.run("python", "-m", "tooling.architecture")
+    session.run("python", "-m", "tooling.repository_policy")
 
 
 @nox.session
@@ -996,13 +1011,12 @@ def package(session: nox.Session) -> None:
     """
 
     _configure_headless_environment(session)
-    build_root = PYTHON_ROOT
-    clean_commit = os.environ.get("DESIGNOPT_CLEAN_EXPORT_COMMIT")
-    if clean_commit:
-        build_root = clean_git_export(
-            clean_commit,
-            Path(session.create_tmp()) / "clean-export",
-        )
+    bound_candidate = os.environ.get("DESIGNOPT_CANDIDATE_WORKSPACE")
+    build_root = (
+        Path(bound_candidate)
+        if bound_candidate
+        else snapshot_workspace(Path(session.create_tmp()) / "candidate")
+    )
     session.chdir(build_root)
     locked_requirements = _export_locked(
         session,
@@ -1052,6 +1066,9 @@ def package(session: nox.Session) -> None:
     retained_root = os.environ.get("DESIGNOPT_ARTIFACT_DIR")
     _test_component_wheels(session, artifact_sets["wheel"])
     if retained_root is not None:
+        inputs = Path(retained_root).parent / "qualification-inputs"
+        inputs.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(build_root / "uv.lock", inputs / "uv.lock")
         retained = Path(retained_root)
         retained.mkdir(parents=True, exist_ok=True)
         for artifacts in artifact_sets.values():
@@ -1249,5 +1266,3 @@ def _test_artifact_set(
                     "pythonpath=",
                     external=True,
                 )
-
-

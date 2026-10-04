@@ -8,6 +8,7 @@ mathematical examples, and physical applications, or try the
 This directory contains DesignOpt, a Python library for solution space optimization (SSO).
 The implementation uses Python conventions and sample-major arrays: one design per row and one variable per column.
 Release qualification completes the required local checks.
+The tests check each behavior with independently justified expectations.
 
 The repository is a `uv` workspace with independently installable distributions.
 A workspace manages related Python projects together. `uv` installs and runs their selected dependency environment.
@@ -29,12 +30,13 @@ A wheel is an installable Python distribution archive.
 Components and the umbrella can have separate versions and releases.
 Import-linter checks their dependency boundaries: the rules stating which modules may import other modules.
 
-`examples/` is a development member. `docs/` is workspace
-tooling and is not published.
+`examples/` is a development member.
+`tooling/` and `docs/` support development and are not published as library modules.
 
 ## Installation and availability
 
-CPython, the standard Python implementation, at version 3.12, 3.13, or 3.14 is required. This checkout defines the intended
+Use a CPython version accepted by the selected distribution's `requires-python` metadata.
+CPython is the standard Python implementation. This checkout defines the intended
 package names; publication and registry ownership must be verified by the
 release owner. A registry or package index stores distributions for installation.
 After the packages have been published to your index:
@@ -119,117 +121,98 @@ the complete family.
 
 ## Local verification
 
-The Python workspace performs continuous integration (CI) equivalent checks with local verification scripts.
-Prepare the locked environment once:
+Run all quality assurance (QA) checks locally.
+The workspace uses no hosted continuous integration (CI) service.
+Prepare the locked environment from `PythonPort`:
 
 ```shell
 uv sync --locked --all-packages --group dev --group docs
 ```
 
-Run all tests or a focused component suite:
+Run all behavior tests or a focused component suite:
 
 ```shell
 uv run python run_all_tests.py
 uv run python run_all_tests.py packages/designopt-core/tests
 ```
 
-Create the local equivalents of hosted test artifacts with:
+The runner discovers tests and checks observable results, errors, and cleanup.
+Use analytic solutions, physical expectations, manual calculations, or meaningful invariants for expected values.
+Apply numerical tolerances appropriate to the arithmetic.
+
+Before review, run:
 
 ```shell
 uv run python run_local_quality_checks.py
 ```
 
-This enforces the configured combined and branch-coverage floors, or minimum required coverage levels.
-Coverage records which lines and decision branches tests execute.
-JUnit reports store test outcomes. Extensible Markup Language (XML) and Hypertext Markup Language (HTML) store machine-readable and browser-readable coverage reports.
-The generated reports go below `artifacts/`.
+This command runs behavior tests once, then Ruff, mypy, import-linter, calculated architecture, and repository static checks.
+Ruff checks source style and common coding errors.
+Mypy checks declared types; import-linter checks dependency direction contracts.
+`tooling/architecture.py` calculates the source graph and rejects cycles.
+Routine checks accept uncommitted work.
+Reports stay below ignored `artifacts` folders.
+There are no coverage pass/fail rules, central warning counts, or tracked verification totals.
 
-Before a release or important handoff, run:
+Optional `run_all_tests.py --coverage` measures executed statements and decision paths.
+`--coverage-html` and `--coverage-xml` select additional report formats.
+These measurements help investigate untested behavior and do not determine qualification.
+JUnit XML stores machine-readable test outcomes.
+Use `--junit-file PATH` to select its destination.
 
-```shell
-uv run --locked --all-packages --group dev --group docs python run_pre_release_checks.py --artifact-root artifacts/pre-release/my-candidate-01 --fail-on-skips
-```
-
-The composed gate, the complete required check set, first checks release metadata.
-The lockfile records exact package versions. The active environment is the interpreter and packages used by the run.
-It then runs `uv sync --locked --check --active`.
-This command must confirm that the lockfile and active environment match the complete workspace, including the `dev` and `docs` groups.
-If the check fails, qualification stops.
-
-The gate runs Ruff, strict mypy, dependency contracts, Python application programming interface (API) policy, repository policy, and documentation checks.
-Ruff checks source style and common coding errors. Mypy checks declared Python types.
-Dependency contracts specify allowed imports. Bandit checks source for selected security patterns.
-It also checks source policy, Bandit results, exact hashed dependencies, isolated installations, and release-tool coverage floors.
-Further stages test supported CPython versions, dependency-range edges, paired-size performance, installed behavior, tests, and library coverage.
-Wheel and source distribution (sdist) contents are checked recursively against archives built from a clean Git export.
-Each stage has a timeout, start and end timestamps, declared outputs, safe environment fields, and a retained log.
-
-The gate retains release-tool coverage XML, performance JSON and HTML, tested archives, and their Secure Hash Algorithm 256-bit (SHA-256) hashes.
-It also retains a CycloneDX software bill of materials (SBOM), a structured dependency inventory.
-Unsigned provenance records the source, inputs, and steps behind the outputs without a digital signature.
-The records follow the in-toto statement format and Supply-chain Levels for Software Artifacts (SLSA) conventions.
-All retained evidence stays below the selected artifact root.
-Required logs and outputs must be new or changed since the run began.
-Their paths are bound to the retained SHA-256 inventory.
-Runs with a dirty tree, `--skip-stage`, or focused test paths produce diagnostic reports only.
-A dirty tree has uncommitted changes. Diagnostic reports describe limited checks without establishing release qualification.
-They cannot qualify a release.
-Independent review and attestation remain required.
-An attestation records review and publication approval tied to the exact source, packages, and evidence files.
-Choose a fresh unused bundle for every run. Verification and attestation must
-receive its exact report path:
+Build and check a candidate package with:
 
 ```shell
-uv run python publish_qualified_artifacts.py --report artifacts/pre-release/my-candidate-01/pre-release-report.json
+uv run python run_pre_release_checks.py --artifact-root artifacts/pre-release/my-candidate-01
 ```
 
-Execution storage is separate from the retained evidence bundle. Each gate owns
-a fresh temporary directory for Nox environments, native-library installations,
-build files, test files, and plotting caches, then removes it on success, failure,
-or cancellation. The stage commands and safe environment fields record those
-paths. The default parent is the system temporary directory; use
-`--environment-root <short-parent>` to select another local scratch parent.
-On Windows, the allocated execution root is limited to 100 characters.
-This leaves path space for the current dependency wheels' native libraries.
-If the path check fails, choose a shorter parent.
-Long report paths do not lengthen native-library paths.
-Cleanup preserves existing sibling scratch directories and retained reports.
+The default pre-release run snapshots current source, including uncommitted changes.
+Package and support lanes use the same private snapshot.
+The tested lock is retained at `qualification-inputs/uv.lock` inside the artifact folder.
+It checks isolated installations, packaged resources, and representative public workflows.
+A wheel is an installable archive; a source distribution (sdist) contains buildable source.
+The report retains candidate archives, checksums, stage results, and logs.
+Automatic inventories bind the evidence to the candidate actually tested.
+Choose a new artifact folder for each retained candidate.
 
-Each version 4 performance probe compares two work sizes.
-It records deterministic operation counts, scaling, and an independent reference or invariant with a numeric tolerance.
-Deterministic counts repeat for the same inputs. An invariant is a property that every valid result must satisfy.
-It also records an output SHA-256 checksum, traced peak memory, and wall time checked against the permitted limits.
-Streaming retention measures the change in traced bytes after generator disposal.
-Traced bytes come from Python's memory tracker. Wall time is elapsed real time.
-Missing evidence or failed correctness checks make the performance stage return a nonzero status.
-Excessive scaling, memory, retention, or wall time also fails the stage and prevents release qualification.
-Individual Nox sessions, named check groups, remain available, including `isolated`, `package`,
-`lint`, `types`, `security`, and `docs`. Run `uv run nox -s security` for the
-source-policy, static-analysis, and dependency-advisory checks alone. A clean
-advisory scan is time-bounded evidence from the databases available when it
-runs, not a claim that the dependency graph is vulnerability-free.
+Before publication, run local quality once and add the applicable release support lanes:
+
+```shell
+uv run python run_pre_release_checks.py --artifact-root artifacts/pre-release/my-release-01 --release-support
+```
+
+`--release-support` adds security, documentation, selected Python versions, and dependency-range checks.
+Publication requires support-qualified evidence for the tested candidate and separate approval.
+A focused or skipped-stage run remains diagnostic.
+The [release guide](docs/releasing.md) explains candidate verification and publication approval.
+
+Nox provides dedicated local sessions: `tests`, `lint`, `types`, `base_install`, `isolated`, `package`, and `examples`.
+Support sessions include `matrix`, `dependencies-minimum`, `dependencies-latest`, `security`, and `docs`.
+Plain `uv run nox` selects `quality`.
+
+Run performance separately with `uv run python run_performance_checks.py`.
+This lane measures controlled workloads, scaling, memory, and elapsed time.
+Independent references or invariants check the measured outputs.
+Performance checks do not run inside ordinary behavior tests or repeat complete qualification.
+
+Pre-release execution files use a fresh temporary tree.
+Use `--environment-root <short-parent>` to select another scratch parent when needed.
+The runner removes its tree after success, failure, or cancellation.
+Reports and tested packages remain under `--artifact-root`.
 
 ## Compatibility evidence
 
-Package metadata accepts CPython `>=3.12,<3.15`, NumPy `>=1.26,<3`,
-Matplotlib `>=3.8,<4`, and scikit-learn `>=1.4,<2` for surrogate models.
-SciPy ranges are component-specific: use the owning `pyproject.toml` as the
-source of truth, including the point solver's callback requirement. Optional
-core extras require OpenPyXL `>=3.1,<4`, defusedxml `>=0.7.1,<1`, and
-cmocean `>=4.0.3,<5`. These ranges are compatibility declarations,
-not evidence that every combination has been exercised.
+Each owning `pyproject.toml` declares its Python and dependency ranges.
+Independent distributions can declare different Python ranges.
+The workspace lock records one exact development dependency selection.
+Metadata is authoritative; repeated prose does not synchronize these ranges.
 
-The required pre-release matrix runs library and X-Ray behavior in locked Nox
-environments on CPython 3.12, 3.13, and 3.14. Python 3.15 and newer are not
-supported until metadata and that executed matrix are deliberately extended.
-The latest recorded complete audit ran on Windows 10 with CPython 3.13.5; the
-new matrix report is the release evidence for the other claimed minors.
-Windows is the currently qualified operating system (OS).
-Linux and macOS may work, but remain unclaimed until separate complete reports are retained. The gate also
-runs representative behavior with lowest direct dependency resolution on
-Python 3.12 and highest compatible resolution on Python 3.14. Those two edge
-lanes plus the locked matrix are the claimed dependency evidence; they do not
-prove every intermediate transitive combination, including dependencies required by other dependencies.
+Dedicated runtime sessions check selected declared CPython versions.
+The minimum and latest dependency sessions check representative behavior at selected range edges.
+Run the applicable installation and runtime lanes when making release support claims.
+Reports identify the actual interpreter, operating system, and dependency versions tested.
+These checks do not prove every intermediate transitive dependency combination.
+A transitive dependency is required by another dependency.
 
 ## Versions and releases
 
@@ -243,22 +226,23 @@ uv run python prepare_release.py designopt-point 0.1.1.dev0 --dry-run
 uv run python prepare_release.py designopt-point 0.1.1.dev0
 ```
 
-Use `designopt-xray` instead when preparing the app. The helper updates only
-the selected distribution's version and release notes and updates
-`CITATION.cff` for a `designopt` release. It rejects downgrades, validates a
-candidate lock in an isolated copy before replacing checkout files, requires clean source
-for real final-release preparation, and atomically installs the prevalidated
-metadata and `uv.lock`. It never builds, tags, pushes, or publishes.
+Use `designopt-xray` instead when preparing the app.
+The helper updates the selected distribution's authoritative version and release notes.
+It rejects downgrades and validates a candidate lock before replacing checkout files.
+Real final-release preparation requires clean source.
+Handled replacement failures restore the prior metadata and lock bytes.
+Candidate packaging generates the citation version from project metadata.
+Preparation does not build, tag, push, or publish.
 
 This point-version increase remains within the umbrella's `>=0.1.0.dev0,<0.2` selection.
 A release at `0.2` or above also requires updating and qualifying every affected
 consumer range, including the umbrella, before preparing its lock and artifacts.
 For first-run issues, see the [setup and workflow troubleshooting guide](docs/examples/tutorials.md#if-the-first-run-fails).
 
-After qualification from clean source, `publish_qualified_artifacts.py` verifies the report and declared stage outputs.
+After candidate checks, `publish_qualified_artifacts.py` verifies the report and tested stage outputs.
 It also checks output freshness, the SBOM, provenance, stage evidence, and retained hashes.
 By default, it performs verification only.
-Publication requires `--publish` and a structured attestation bound to the exact release bytes.
+Publication requires `--publish`, successful `--release-support` evidence, and an attestation bound to the exact release bytes.
 The attestation requires an independent reviewer and a separate publication owner.
 The tool uploads the qualified bytes directly without rebuilding them.
 

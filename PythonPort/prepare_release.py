@@ -7,7 +7,8 @@ Apply validated bytes with rollback protection. Building, tagging, and uploading
 separate
 release steps.
 
-Metadata includes project versions, dependency requirements, and citation records.
+Metadata includes project versions and dependency requirements.
+Packaging generates citation versions in its candidate copy.
 A transaction applies planned changes together; rollback restores the original bytes if
 replacement fails.
 
@@ -34,11 +35,9 @@ from pathlib import Path
 
 from packaging.version import InvalidVersion, Version
 
-from tooling.repository import repository_identity
 from tooling.workspace import discover_workspace
 
 PYTHON_ROOT = Path(__file__).resolve().parent
-FAMILY_DISTRIBUTION = "designopt"
 
 
 @dataclass(frozen=True)
@@ -93,7 +92,6 @@ def _release_plan(changes: dict[Path, tuple[str, str]], python_root: Path) -> Re
     paths = {
         *changes,
         python_root / "uv.lock",
-        python_root / "CITATION.cff",
         *(project.root / "pyproject.toml" for project in discover_workspace(python_root)),
     }
     return ReleasePlan(
@@ -275,44 +273,40 @@ def update_changelog(
     return text[: heading.end()] + release_block + "\n" + text[section_end:].lstrip("\n")
 
 
-def update_citation(text: str, version: str) -> str:
-    """Replace the whole-family citation version with the umbrella (the metadata-only project
-    that selects component dependencies) distribution (an installable Python project
-    with its own metadata and version) version.
+def render_citation(text: str, version: str) -> str:
+    """Return citation text with the package version supplied by project metadata.
 
     Parameters
     ----------
     text : str
         Complete ``CITATION.cff`` text.
     version : str
-        New metadata-only ``designopt`` umbrella version.
+        Version read from the metadata-only ``designopt`` project.
 
     Returns
     -------
     str
-        Citation metadata with exactly one version entry replaced.
+        Citation metadata with the supplied version. Add an entry when none exists.
 
     Raises
     ------
     ValueError
-        If no uniquely replaceable quoted version entry exists.
+        If the version is invalid or the citation contains duplicate version entries.
 
     Notes
     -----
-    The whole-family citation follows the umbrella release while component versions
-    remain
-    independent.
+    Packaging renders this text in its candidate copy. Authored citation text does not
+    need a synchronized version. Python Enhancement Proposal (PEP) 440 defines the
+    accepted package version forms.
     """
 
-    updated, count = re.subn(
-        r'(?m)^version:\s*"[^"]+"$',
-        f'version: "{version}"',
-        text,
-        count=1,
-    )
-    if count != 1:
-        raise ValueError("Could not locate the quoted CITATION.cff version entry.")
-    return updated
+    canonical = canonical_version(version)
+    pattern = r"(?m)^version:[^\n]*$"
+    entries = re.findall(pattern, text)
+    if len(entries) > 1:
+        raise ValueError("Citation metadata contains duplicate version entries.")
+    entry = f'version: "{canonical}"'
+    return re.sub(pattern, entry, text) if entries else text.rstrip() + "\n" + entry + "\n"
 
 
 def prepare_changes(
@@ -350,10 +344,9 @@ def prepare_changes(
 
     Notes
     -----
-    Update the selected project version and changelog. Update the whole-family citation
-    only for
-    the umbrella (the metadata-only project that selects component dependencies)
-    distribution. Reject downgrades and inconsistent equal-version edits.
+    Update the selected project version and changelog. Packaging generates citation
+    version metadata from the selected candidate. Reject downgrades and inconsistent
+    equal-version edits.
     """
 
     target_version = canonical_version(version)
@@ -387,14 +380,6 @@ def prepare_changes(
             allow_empty_changelog,
         ),
     }
-    if distribution == FAMILY_DISTRIBUTION:
-        citation = python_root / "CITATION.cff"
-        if not citation.is_file():
-            raise ValueError(f"Whole-family citation metadata is missing: {citation}")
-        citation_text = citation.read_text(encoding="utf-8")
-        originals[citation] = citation_text
-        updates[citation] = update_citation(citation_text, target_version)
-
     changes = {
         path: (originals[path], new_text)
         for path, new_text in updates.items()
@@ -472,23 +457,6 @@ def _require_executable(name: str) -> str:
     return executable
 
 
-def _require_clean_source(python_root: Path) -> None:
-    """Reject real release preparation when the owning workspace has uncommitted changes.
-
-    Use scoped repository identity so peer product changes do not alter this workspace
-    check.
-    """
-
-    identity = repository_identity(python_root)
-    if identity["error"] is not None:
-        raise RuntimeError(f"Could not inspect Git source state: {identity['error']}")
-    if identity["dirty"]:
-        raise RuntimeError(
-            "A non-development release must start from a clean Git source tree; "
-            "commit or remove every tracked and untracked change first."
-        )
-
-
 def _preflight_writable_targets(
     changes: dict[Path, tuple[str, str]],
     lockfile: Path | None,
@@ -563,7 +531,7 @@ def _candidate_ignore(_directory: str, names: list[str]) -> set[str]:
 
 
 def _validate_candidate_metadata(candidate_root: Path) -> None:
-    """Validate candidate project versions, citation metadata, and the generated dependency
+    """Validate candidate project versions and the generated dependency
     lock (a file recording selected dependency versions).
 
     Use the same canonical metadata rules that local release qualification applies.
@@ -572,13 +540,6 @@ def _validate_candidate_metadata(candidate_root: Path) -> None:
     projects = discover_projects(candidate_root)
     for project in projects.values():
         canonical_version(project.version)
-    family = projects.get(FAMILY_DISTRIBUTION)
-    if family is None:
-        raise RuntimeError("Candidate workspace is missing the designopt distribution.")
-    citation = candidate_root / "CITATION.cff"
-    match = re.search(r'(?m)^version:\s*"([^"]+)"$', citation.read_text(encoding="utf-8"))
-    if match is None or match.group(1) != family.version:
-        raise RuntimeError("Candidate CITATION.cff does not match the designopt version.")
     lockfile = candidate_root / "uv.lock"
     try:
         lock_data = tomllib.loads(lockfile.read_text(encoding="utf-8"))
@@ -868,14 +829,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             arguments.release_date,
             arguments.allow_empty_changelog,
         )
-        target_version = Version(canonical_version(arguments.version))
         if arguments.skip_lock and not arguments.dry_run:
             raise ValueError("--skip-lock is permitted only together with --dry-run")
         lock_enabled = not arguments.skip_lock
         uv_executable = _require_executable("uv") if lock_enabled else "uv"
-        if not target_version.is_devrelease and not arguments.dry_run:
-            _require_executable("git")
-            _require_clean_source(PYTHON_ROOT)
         lockfile = PYTHON_ROOT / "uv.lock" if lock_enabled else None
         _preflight_writable_targets(changes, lockfile)
         if arguments.dry_run:

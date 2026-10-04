@@ -80,16 +80,15 @@ from designopt.sso import BoxSsoOptions, optimize_box
 Start with the [architecture](architecture.md) to find the package that owns a task.
 Runnable workflows are listed in the [examples gallery](examples.md).
 
-The distribution names were not available from PyPI when these instructions
-were last verified on 2026-08-23. Use the source-checkout installation in the
-[distribution guide](releasing.md#installation-and-registry-status); do not
-assume a name-only `pip install` command identifies this project until a
-release owner records and verifies the published artifact.
+Use the source-checkout installation in the [distribution guide](releasing.md#installation-and-registry-status).
+Check registry ownership and published artifacts before relying on installation by name.
+A name in local metadata does not prove that the package has been published.
 
-The claimed runtime range is CPython 3.12 through 3.14 on Windows.
-The local release gate, the required check set, executes all three minor versions.
-Qualification records successful completion of those required checks.
-Support for Python 3.15+, Linux, and macOS remains unclaimed until metadata and retained qualification evidence are extended.
+Each distribution declares its Python support range in its owning `pyproject.toml`.
+Those ranges can differ between independently released components.
+Dedicated runtime and installation lanes check selected declared environments.
+The report identifies which Python versions, platforms, and dependency combinations actually ran.
+A declaration alone does not establish that every supported combination has been exercised.
 
 ## Recommended starting points
 
@@ -101,4 +100,4 @@ Support for Python 3.15+, Linux, and macOS remains unclaimed until metadata and 
 | Inspect a box interactively | [Box X-Ray](xray.md) |
 | Learn by running code | [Examples](examples.md) and `examples/tutorials/` |
 | Understand the package layout | [Architecture](architecture.md) |
-| Look up every public name | [API reference](api.md) |
+| Look up interfaces and source documentation | [API reference](api.md) |

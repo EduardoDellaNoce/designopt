@@ -22,9 +22,8 @@ from pathlib import Path
 import pytest
 
 import noxfile
-import run_pre_release_checks as checks
 from tests.release_evidence_support import _qualified_report
-from tooling.distributions import RELEASE_DISTRIBUTIONS
+from tooling import qualification as checks
 
 
 def test_execution_storage_is_exclusive_and_preserves_sibling_runs(tmp_path: Path) -> None:
@@ -71,7 +70,7 @@ def test_nested_execution_storage_reuses_the_bound_short_parent(tmp_path: Path) 
             {"DESIGNOPT_QUALIFICATION_STORAGE_PARENT": str(tmp_path / "ambient")},
             environment_root=outer,
         )
-        environment["TEMP"] = str(outer / "release_tools" / "tmp" / "pytest")
+        environment["TEMP"] = str(outer / "package" / "tmp" / "pytest")
         retained = outer / "other-stage.txt"
         retained.write_text("outer stage", encoding="utf-8")
         with checks.qualification_storage(source=environment, windows=False) as root:
@@ -237,7 +236,7 @@ def test_qualification_does_not_inherit_test_selection(tmp_path: Path) -> None:
 
 def test_publisher_accepts_relocated_evidence(tmp_path: Path) -> None:
     """Verify that retained reports and their logs remain verifiable after moving the bundle."""
-    from publish_qualified_artifacts import verified_artifacts
+    from tooling.publication import verified_artifacts
 
     report, artifacts = _qualified_report(tmp_path / "original")
     relocated_root = tmp_path / "relocated"
@@ -252,11 +251,17 @@ def test_publisher_accepts_relocated_evidence(tmp_path: Path) -> None:
         verified_artifacts(relocated_report)
 
 
-def test_source_drift_cannot_qualify(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Verify that a clean final commit cannot erase the identity captured at startup."""
+def test_source_drift_is_recorded_without_rejecting_tested_archives(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify that source changes remain recorded while tested archive hashes qualify."""
     report, _ = _qualified_report(tmp_path)
     payload = json.loads(report.read_text(encoding="utf-8"))
-    stages = [checks.StageResult(**stage) for stage in payload["stages"]]
+    stages = [
+        checks.StageResult(**{**stage, "log_file": str(tmp_path / stage["log_file"])})
+        for stage in payload["stages"]
+    ]
+    monkeypatch.setattr(checks, "PYTHON_ROOT", tmp_path / "source-inputs")
     monkeypatch.setattr(checks, "_repository_identity", lambda: {"commit": "new", "dirty": False})
     checks.write_report(
         report,
@@ -266,9 +271,11 @@ def test_source_drift_cannot_qualify(tmp_path: Path, monkeypatch: pytest.MonkeyP
         stages=stages,
         evidence_baseline={},
         initial_source=payload["environment"]["initial_source"],
+        candidate_root=report.parent / "source-inputs",
     )
     changed = json.loads(report.read_text(encoding="utf-8"))
-    assert changed["release_qualified"] is False
+    assert changed["release_qualified"] is True
+    assert changed["environment"]["source_unchanged"] is False
     assert changed["environment"]["initial_source"]["commit"] == "abc123"
 
 
@@ -292,8 +299,24 @@ def test_actual_stage_graph_can_qualify_with_controlled_stage_outputs(
 ) -> None:
     """Check that the real composed graph accepts complete successful evidence from its
     executor."""
+    source = tmp_path / "source-inputs"
+    source.mkdir()
+    projects = ("first", "second")
+    for relative, name in ((".", "first"), ("packages/second", "second")):
+        project = source / relative
+        project.mkdir(parents=True, exist_ok=True)
+        (project / "pyproject.toml").write_text(
+            '[build-system]\nrequires=[]\nbuild-backend="example"\n'
+            f'[project]\nname="{name}"\nversion="1.0"\nrequires-python=">=3.12,<3.15"\n',
+            encoding="utf-8",
+        )
+    (source / "uv.lock").write_text(
+        'version = 1\n[[package]]\nname = "controlled"\nversion = "1.0"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(checks, "PYTHON_ROOT", source)
     monkeypatch.setattr(
-        checks, "_repository_identity", lambda: {"commit": "controlled", "dirty": False}
+        checks, "_repository_identity", lambda: {"commit": "controlled", "dirty": True}
     )
 
     def execute(
@@ -311,14 +334,19 @@ def test_actual_stage_graph_can_qualify_with_controlled_stage_outputs(
         for output in declared_outputs:
             if "*" in output:
                 suffix = "-py3-none-any.whl" if output.endswith("*.whl") else ".tar.gz"
-                for package in (item.name.replace("-", "_") for item in RELEASE_DISTRIBUTIONS):
+                for package in projects:
                     path = tmp_path / "distributions" / (package + "-1.0" + suffix)
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.write_bytes(b"controlled artifact bytes")
             else:
                 path = tmp_path / output
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text("controlled evidence", encoding="utf-8")
+                content = (
+                    'version = 1\n[[package]]\nname = "controlled"\nversion = "1.0"\n'
+                    if output == "qualification-inputs/uv.lock"
+                    else "controlled evidence"
+                )
+                path.write_text(content, encoding="utf-8")
         return checks.StageResult(
             name=name,
             command=command,
@@ -331,6 +359,8 @@ def test_actual_stage_graph_can_qualify_with_controlled_stage_outputs(
     assert checks.main(["--artifact-root", str(tmp_path)], stage_executor=execute) == 0
     report = json.loads((tmp_path / "pre-release-report.json").read_text(encoding="utf-8"))
     assert report["release_qualified"] is True
+    assert report["support_qualified"] is False
+    assert report["environment"]["source"]["dirty"] is True
 
 
 def test_completed_evidence_is_not_overwritten(tmp_path: Path) -> None:

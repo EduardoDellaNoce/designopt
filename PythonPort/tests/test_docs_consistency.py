@@ -12,7 +12,14 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from policy.documentation_policy import _anchors, _link_target
+import pytest
+
+from tooling.documentation_policy import (
+    _anchors,
+    _link_target,
+    check_documented_extras_exist_in_project_metadata,
+    check_python_markdown_local_links_and_anchors_resolve,
+)
 
 
 def test_repeated_headings_get_distinct_anchors(tmp_path: Path) -> None:
@@ -25,3 +32,26 @@ def test_repeated_headings_get_distinct_anchors(tmp_path: Path) -> None:
 def test_angle_brackets_preserve_spaces_in_link_target() -> None:
     """Verify that a quoted title is excluded while a bracketed path retains its spaces."""
     assert _link_target('<My Guide.md> "Title"') == "My Guide.md"
+
+
+def test_missing_local_link_is_diagnosed(tmp_path: Path) -> None:
+    """Verify that a selected document reports its unresolved link destination."""
+    (tmp_path / "guide.md").write_text("[details](absent.md)\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"absent\.md"):
+        check_python_markdown_local_links_and_anchors_resolve(tmp_path)
+
+
+def test_document_without_links_is_valid(tmp_path: Path) -> None:
+    """Verify that a standalone document needs no unrelated link to pass link validation."""
+    (tmp_path / "guide.md").write_text("# Standalone guide\n", encoding="utf-8")
+    check_python_markdown_local_links_and_anchors_resolve(tmp_path)
+
+
+def test_undeclared_installation_extra_is_diagnosed(tmp_path: Path) -> None:
+    """Verify that installation guidance reports an extra absent from project metadata."""
+    (tmp_path / "pyproject.toml").write_text(
+        "[project.optional-dependencies]\nio=[]\n", encoding="utf-8"
+    )
+    (tmp_path / "guide.md").write_text("Install designopt[unknown].\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="unknown"):
+        check_documented_extras_exist_in_project_metadata(tmp_path)

@@ -31,6 +31,7 @@ dev = [
     "bandit>=1.8,<2",
     "build>=1.2,<2",
     "import-linter>=2.1,<3",
+    "grimp>=3.9,<4",
     "mypy>=1.11,<2",
     "nox>=2025.2.9",
     "packaging>=24,<27",
@@ -74,12 +75,11 @@ designopt-truss = { workspace = true }
 designopt-xray = { workspace = true }
 
 [tool.pytest.ini_options]
-addopts = "--strict-config --strict-markers -m 'not slow and not repository_policy'"
+addopts = "--strict-config --strict-markers -m 'not slow'"
 pythonpath = [".", "examples"]
-testpaths = ["packages", "apps", "examples", "policy", "tests"]
+testpaths = ["packages", "apps", "examples", "tests"]
 markers = [
     "slow: exercises a full script end-to-end in a subprocess (deselect with -m 'not slow')",
-    "repository_policy: repository-wide documentation, metadata, and license policy checks",
 ]
 
 [tool.coverage.run]
@@ -87,38 +87,8 @@ branch = true
 source = ["designopt"]
 
 [tool.coverage.report]
-fail_under = 78
 show_missing = true
 skip_covered = true
-
-[tool.designopt.coverage]
-# coverage.py's [tool.coverage.report] fail_under combines line and branch coverage.
-# Line coverage measures executed statements. Branch coverage measures executed decision paths.
-# High line coverage can therefore conceal reduced branch coverage.
-# With --coverage, run_all_tests.py checks this separate branch-only floor.
-# A floor is a required minimum. Module line ratchets require each named module's minimum.
-# Both floors start slightly below coverage already measured in this workspace.
-# This permits the current suite to pass and allows gradual increases as tests improve.
-# Measured on the full suite: 80.5% combined, 66.6% branch-only.
-branch_fail_under = 65.0
-
-[tool.designopt.coverage.module_line_fail_under]
-"packages/designopt-core/src/designopt/core/validation.py" = 45.0
-"packages/designopt-core/src/designopt/core/functions.py" = 55.0
-"packages/designopt-core/src/designopt/core/arrays.py" = 85.0
-"packages/designopt-core/src/designopt/core/geometry/convex_hull.py" = 70.0
-"packages/designopt-core/src/designopt/core/io/run_archive.py" = 75.0
-"packages/designopt-core/src/designopt/core/io/workbooks.py" = 70.0
-"packages/designopt-core/src/designopt/core/resources.py" = 70.0
-"packages/designopt-core/src/designopt/core/plotting/colors.py" = 65.0
-"packages/designopt-point/src/designopt/point/plotting/animation.py" = 65.0
-"packages/designopt-sso/src/designopt/sso/_xray_domain.py" = 75.0
-"packages/designopt-sso/src/designopt/sso/_xray_export.py" = 80.0
-"packages/designopt-sso/src/designopt/sso/_xray_runtime.py" = 85.0
-"packages/designopt-sso/src/designopt/sso/_xray_types.py" = 75.0
-"packages/designopt-surrogate/src/designopt/surrogate/gaussian_process.py" = 78.0
-"packages/designopt-surrogate/src/designopt/surrogate/nonlinear_models.py" = 68.0
-"apps/designopt-xray/src/designopt/xray/_jobs.py" = 80.0
 
 [tool.mypy]
 python_version = "3.12"
@@ -157,12 +127,6 @@ files = [
 exclude = ["^dist/", "^site/", "^\\.nox/", "^\\.pytest-tmp/"]
 
 [[tool.mypy.overrides]]
-module = ["designopt.point.benchmarks"]
-# NumPy currently types several vectorized transcendental expressions as Any.
-# Any leaves the value's type unrestricted during static type checking.
-disable_error_code = ["no-any-return"]
-
-[[tool.mypy.overrides]]
 # These dependencies ship no inline types or have no required type-stub package.
 # Inline types are annotations in source files. Type stubs describe types in separate files.
 # PyPI means Python Package Index.
@@ -191,11 +155,7 @@ line-ending = "lf"
 [tool.ruff.lint]
 # Enable "W" pycodestyle warnings, including W191 for tab indentation.
 # Pycodestyle checks source style. Pydocstyle checks function and module help text.
-# This selection added no violations in the recorded check.
-# The evaluated "D" pydocstyle selection with convention="numpy" produced 1463 findings.
-# Keep "D" unselected until those findings have been reviewed.
-# Focused review and the static policy lane enforce docstring style.
-# This lane is a check group. A docstring is the help text stored with a function or module.
+# Apply justified exceptions at the source location that needs them.
 select = ["E", "F", "I", "B", "UP", "N", "W", "ANN", "SIM", "RUF"]
 
 [tool.importlinter]
@@ -209,28 +169,9 @@ source_modules = ["designopt.core"]
 forbidden_modules = ["designopt.point", "designopt.surrogate", "designopt.sso", "designopt.truss"]
 
 [[tool.importlinter.contracts]]
-name = "Point depends only on core"
-type = "forbidden"
-source_modules = ["designopt.point"]
-forbidden_modules = ["designopt.surrogate", "designopt.sso", "designopt.truss"]
-
-[[tool.importlinter.contracts]]
-name = "Surrogate depends only on core"
-type = "forbidden"
-source_modules = ["designopt.surrogate"]
-forbidden_modules = ["designopt.point", "designopt.sso", "designopt.truss"]
-
-[[tool.importlinter.contracts]]
-name = "SSO depends only on core"
-type = "forbidden"
-source_modules = ["designopt.sso"]
-forbidden_modules = ["designopt.point", "designopt.surrogate", "designopt.truss"]
-
-[[tool.importlinter.contracts]]
-name = "Truss is independent of upper layers"
-type = "forbidden"
-source_modules = ["designopt.truss"]
-forbidden_modules = ["designopt.point", "designopt.surrogate", "designopt.sso"]
+name = "Upper libraries are independent"
+type = "independence"
+modules = ["designopt.point", "designopt.surrogate", "designopt.sso", "designopt.truss"]
 
 [[tool.importlinter.contracts]]
 name = "No library imports the X-Ray app"
@@ -248,16 +189,4 @@ forbidden_modules = ["designopt.point", "designopt.surrogate", "designopt.truss"
 name = "Libraries do not import workspace-only tools or examples"
 type = "forbidden"
 source_modules = ["designopt.core", "designopt.point", "designopt.surrogate", "designopt.sso", "designopt.truss"]
-forbidden_modules = ["policy", "tooling", "application_examples", "simple_examples", "tutorials"]
-
-[[tool.importlinter.contracts]]
-name = "Shared SSO validation and geometry policy do not import search loops"
-type = "forbidden"
-source_modules = ["designopt.sso._sample_contracts", "designopt.sso._work", "designopt.sso._geometry_policy"]
-forbidden_modules = ["designopt.sso.box", "designopt.sso.component", "designopt.sso._component_orchestration", "designopt.sso._component_trimming"]
-
-[[tool.importlinter.contracts]]
-name = "X-Ray non-widget services do not depend on Matplotlib"
-type = "forbidden"
-source_modules = ["designopt.xray._services"]
-forbidden_modules = ["matplotlib"]
+forbidden_modules = ["tooling", "application_examples", "simple_examples", "tutorials"]

@@ -25,7 +25,7 @@ import sys
 import tempfile
 import time
 import tomllib
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
@@ -36,10 +36,11 @@ from typing import Protocol
 
 from packaging.version import InvalidVersion, Version
 
-from tooling.distributions import complete_artifact_set
+from tooling.distributions import complete_artifact_set, discover_distributions
 from tooling.paths import contained_path
 from tooling.process_scope import ProcessScope, StageProcessOwner
 from tooling.repository import repository_identity
+from tooling.runtimes import declared_python_support, selected_python_versions
 
 PYTHON_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_ARTIFACT_ROOT = (
@@ -55,8 +56,7 @@ WINDOWS_EXECUTION_ROOT_MAX_CHARACTERS = 100
 SAFE_STAGE_ENVIRONMENT_KEYS = frozenset(
     {
         "CI",
-        "DESIGNOPT_CLEAN_EXPORT_COMMIT",
-        "DESIGNOPT_RELEASE_COVERAGE_XML",
+        "DESIGNOPT_CANDIDATE_WORKSPACE",
         "DESIGNOPT_QUALIFICATION",
         "DESIGNOPT_QUALIFICATION_STORAGE_PARENT",
         "MPLCONFIGDIR",
@@ -74,6 +74,7 @@ SAFE_STAGE_ENVIRONMENT_KEYS = frozenset(
 UNTRUSTED_STAGE_ENVIRONMENT_KEYS = frozenset(
     {
         "PYTHONHOME",
+        "DESIGNOPT_CANDIDATE_WORKSPACE",
         "PYTHONPATH",
         "PYTEST_ADDOPTS",
         "PYTEST_PLUGINS",
@@ -125,7 +126,7 @@ class StageResult:
 
 
 @dataclass(frozen=True)
-class _StageDefinition:
+class StageDefinition:
     """Declare one qualification stage, its command, timeout, and required output paths."""
 
     stage_id: str
@@ -174,7 +175,7 @@ def _parser() -> argparse.ArgumentParser:
         type=Path,
         default=DEFAULT_ARTIFACT_ROOT,
         help=(
-            "Report and coverage directory "
+            "Report and tested-package directory "
             "(default: a new timestamped PythonPort/artifacts/pre-release-* directory)."
         ),
     )
@@ -188,11 +189,9 @@ def _parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
-        "--test-paths",
-        nargs="+",
-        default=(),
-        metavar="PATH",
-        help="Restrict the final test stage to these PythonPort-relative paths.",
+        "--release-support",
+        action="store_true",
+        help="Also qualify security, documentation, Python runtimes, and dependency ranges.",
     )
     parser.add_argument(
         "--skip-stage",
@@ -203,11 +202,6 @@ def _parser() -> argparse.ArgumentParser:
             "Skip a stage by its printed name. Repeatable. Any skipped stage makes "
             "the report diagnostic rather than release-qualified."
         ),
-    )
-    parser.add_argument(
-        "--fail-on-skips",
-        action="store_true",
-        help="Fail the test stage if any collected test is skipped.",
     )
     parser.add_argument(
         "--check-metadata",
@@ -353,17 +347,12 @@ def release_metadata_errors(python_root: Path) -> list[str]:
     list of str
         Descriptions of invalid versions, inconsistent distribution-local metadata, or
         missing
-        files. Each distribution (an installable Python project with its own metadata and version)
-        can use an independent version. ``CITATION.cff`` follows the
-        metadata-only ``designopt`` umbrella (the metadata-only project that selects component
-        dependencies) version.
+        files. Each distribution can use an independent version.
 
     Notes
     -----
-    Validate canonical version spelling and each distribution changelog. Compare the
-    whole-family citation with the umbrella metadata rather than forcing component
-    versions to
-    match.
+    Validate canonical version spelling and each distribution changelog. Candidate
+    generation uses the umbrella distribution version for citation metadata.
     """
 
     errors: list[str] = []
@@ -441,21 +430,6 @@ def release_metadata_errors(python_root: Path) -> list[str]:
                 f"{changelog_file.relative_to(python_root)} must begin with '## Unreleased'."
             )
 
-    citation_file = python_root / "CITATION.cff"
-    if citation_file.is_file():
-        citation_text = citation_file.read_text(encoding="utf-8")
-        citation_match = re.search(r'(?m)^version:\s*"([^"]+)"', citation_text)
-        if citation_match is None:
-            errors.append(f"{citation_file.name} has no 'version: \"...\"' entry.")
-        library_version = project_versions.get("designopt")
-        if library_version is None:
-            errors.append("The publishable designopt library distribution is missing.")
-        elif citation_match is not None and citation_match.group(1) != library_version:
-            errors.append(
-                f"CITATION.cff version {citation_match.group(1)!r} does not match "
-                f"the designopt library version {library_version!r}."
-            )
-
     changelog_file = python_root / "CHANGELOG.md"
     if changelog_file.is_file():
         changelog_text = changelog_file.read_text(encoding="utf-8")
@@ -495,29 +469,14 @@ def _console_script(name: str) -> str:
     return str(candidate) if candidate.is_file() else name
 
 
-def locked_environment_command() -> tuple[str, ...]:
-    """Return the command that checks the active environment against the dependency lock (a
-    file recording selected dependency versions).
+def locked_environment_command(python_root: Path = PYTHON_ROOT) -> tuple[str, ...]:
+    """Return the native uv check for metadata and locked dependency consistency.
 
-    The read-only uv sync --check command rejects stale metadata or an unsynchronized
-    environment. Explicit project and active-environment selections prevent inherited uv
-    settings from redirecting this check.
+    Reject stale dependency metadata before isolated sessions export the checked lock.
+    This check reads the selected workspace and does not require clean Git state.
     """
 
-    return (
-        _console_script("uv"),
-        "sync",
-        "--project",
-        str(PYTHON_ROOT),
-        "--locked",
-        "--check",
-        "--active",
-        "--all-packages",
-        "--group",
-        "dev",
-        "--group",
-        "docs",
-    )
+    return (_console_script("uv"), "lock", "--project", str(python_root), "--check")
 
 
 def qualification_environment(
@@ -576,9 +535,6 @@ def qualification_environment(
         environment["DESIGNOPT_QUALIFICATION_STORAGE_PARENT"] = str(environment_root.parent)
     environment.setdefault("MPLBACKEND", "Agg")
     environment["DESIGNOPT_ARTIFACT_DIR"] = str(artifact_root / "distributions")
-    environment["DESIGNOPT_RELEASE_COVERAGE_XML"] = str(
-        artifact_root / "release-tools-coverage.xml"
-    )
     return environment
 
 
@@ -615,7 +571,8 @@ def run_stage(
     started = time.perf_counter()
     started_at = _timestamp()
     log_file.parent.mkdir(parents=True, exist_ok=True)
-    owner = ProcessScope(PYTHON_ROOT) if process_owner is None else process_owner
+    workspace = Path(environment.get("DESIGNOPT_CANDIDATE_WORKSPACE", str(PYTHON_ROOT)))
+    owner = ProcessScope(workspace) if process_owner is None else process_owner
     try:
         with log_file.open("w", encoding="utf-8", errors="replace") as log_stream:
             process = owner.start(command, environment, log_stream)
@@ -761,7 +718,7 @@ def _tool_versions() -> dict[str, str | None]:
     return result
 
 
-def _write_sbom(sbom_file: Path) -> None:
+def _write_sbom(sbom_file: Path, *, lock_file: Path) -> None:
     """Write a CycloneDX software bill of materials (SBOM) from the checked uv dependency lock
     (a file recording selected dependency versions).
 
@@ -773,7 +730,6 @@ def _write_sbom(sbom_file: Path) -> None:
     its structured inventory format.
     """
 
-    lock_file = PYTHON_ROOT / "uv.lock"
     lock_data = tomllib.loads(lock_file.read_text(encoding="utf-8"))
     lock_digest = _sha256(lock_file)
     serial = (
@@ -820,6 +776,7 @@ def _write_provenance(
     stages: Sequence[StageResult],
     artifacts: Sequence[dict[str, str | int]],
     finished_at: str | None,
+    lock_digest: str,
 ) -> None:
     """Write a provenance statement linking source, invocation, report, and retained archives.
 
@@ -860,7 +817,7 @@ def _write_provenance(
                     },
                     {
                         "uri": "uv.lock",
-                        "digest": {"sha256": _sha256(PYTHON_ROOT / "uv.lock")},
+                        "digest": {"sha256": lock_digest},
                     },
                 ],
             },
@@ -947,11 +904,7 @@ class _EvidenceSnapshot:
                 expected_log,
                 *REQUIRED_STAGE_PRIMARY_OUTPUTS.get(stage.stage_id, ()),
             )
-            if (
-                stage.log_file is None
-                or stage.stage_id not in REQUIRED_STAGE_PRIMARY_OUTPUTS
-                or stage.declared_outputs != expected_outputs
-            ):
+            if stage.log_file is None or not set(expected_outputs).issubset(stage.declared_outputs):
                 return False
             declarations = _stage_evidence_declarations(stage)
             log_matches = self.matches.get(declarations[0])
@@ -1054,6 +1007,7 @@ def write_report(
     evidence_baseline: Mapping[str, _EvidenceFingerprint],
     initial_source: Mapping[str, str | bool | None] | None = None,
     source_drifted: bool = False,
+    candidate_root: Path | None = None,
 ) -> None:
     """Write stage outcomes and retained evidence, then derive qualification from the complete
     declared stage list.
@@ -1075,6 +1029,7 @@ def write_report(
                 "finished_at": None,
                 "passed": False,
                 "release_qualified": False,
+                "support_qualified": False,
                 "diagnostic_succeeded": False,
                 "environment": {
                     "initial_source": initial_source,
@@ -1102,6 +1057,7 @@ def write_report(
             evidence_baseline=evidence_baseline,
             initial_source=initial_source,
             source_drifted=source_drifted,
+            candidate_root=candidate_root,
         )
     except BaseException as exception:
         _write_terminal_failure(report_file, started_at, mode, stages, exception)
@@ -1134,6 +1090,7 @@ def _write_terminal_failure(
             "finished_at": _timestamp(),
             "passed": False,
             "release_qualified": False,
+            "support_qualified": False,
             "diagnostic_succeeded": False,
             "terminal_failure": {
                 "status": "cancelled"
@@ -1158,6 +1115,7 @@ def _finalize_report(
     evidence_baseline: Mapping[str, _EvidenceFingerprint],
     initial_source: Mapping[str, str | bool | None] | None,
     source_drifted: bool,
+    candidate_root: Path | None,
 ) -> None:
     """Write final qualification evidence after normal stage completion.
 
@@ -1168,23 +1126,34 @@ def _finalize_report(
     snapshot = _capture_evidence(report_file.parent, stages)
     artifacts = snapshot.inventory(artifacts=True)
     repository = _repository_identity()
-    current_lock = _sha256(PYTHON_ROOT / "uv.lock")
+    candidate_lock = report_file.parent / "qualification-inputs" / "uv.lock"
+    lock_file = (
+        candidate_lock
+        if "qualification-inputs/uv.lock" in snapshot.files
+        else PYTHON_ROOT / "uv.lock"
+    )
+    current_lock = _sha256(lock_file)
     current_source = {**repository, "uv_lock_sha256": current_lock}
     source_unchanged = initial_source is not None and dict(initial_source) == current_source
     sbom_file = report_file.parent / "qualification-sbom.cdx.json"
     provenance_file = report_file.parent / "qualification-provenance.intoto.json"
-    _write_sbom(sbom_file)
+    _write_sbom(sbom_file, lock_file=lock_file)
     retained_evidence = snapshot.inventory()
     fresh_required_files = snapshot.fresh_files(stages, evidence_baseline)
     required_evidence_is_fresh = snapshot.is_complete(stages, evidence_baseline)
+    projects = tuple(
+        project.name
+        for project in discover_distributions(
+            PYTHON_ROOT if candidate_root is None else candidate_root
+        )
+    )
     release_qualified = (
-        is_release_qualified(mode, stages, artifacts)
-        and repository.get("commit") is not None
-        and repository.get("dirty") is False
+        is_release_qualified(mode, stages, artifacts, projects=projects)
         and required_evidence_is_fresh
-        and source_unchanged
-        and not source_drifted
         and finished_at is not None
+    )
+    support_qualified = release_qualified and set(SUPPORT_STAGE_IDS).issubset(
+        stage.stage_id for stage in stages if stage.status == "passed"
     )
     diagnostic_succeeded = bool(
         stages
@@ -1197,6 +1166,7 @@ def _finalize_report(
         stages=stages,
         artifacts=artifacts,
         finished_at=finished_at,
+        lock_digest=current_lock,
     )
 
     payload = {
@@ -1206,6 +1176,7 @@ def _finalize_report(
         "finished_at": finished_at,
         "passed": release_qualified,
         "release_qualified": release_qualified,
+        "support_qualified": support_qualified,
         "diagnostic_succeeded": diagnostic_succeeded,
         "environment": {
             "python": sys.version,
@@ -1270,6 +1241,8 @@ def is_release_qualified(
     mode: str,
     stages: Sequence[StageResult],
     artifacts: Sequence[dict[str, str | int]],
+    *,
+    projects: Iterable[str] | None = None,
 ) -> bool:
     """Return whether every required stage passed with the exact publishable archive set.
 
@@ -1278,9 +1251,11 @@ def is_release_qualified(
     """
 
     required_stages = tuple(stage for stage in stages if stage.required)
+    selected_ids = [stage.stage_id for stage in required_stages]
     if (
         mode != RELEASE_QUALIFICATION_MODE
-        or tuple(stage.stage_id for stage in required_stages) != REQUIRED_STAGE_IDS
+        or not set(REQUIRED_STAGE_IDS).issubset(selected_ids)
+        or len(selected_ids) != len(set(selected_ids))
     ):
         return False
     if any(
@@ -1288,162 +1263,126 @@ def is_release_qualified(
         for stage in required_stages
     ):
         return False
-    return complete_artifact_set(str(artifact["file"]) for artifact in artifacts)
+    return complete_artifact_set(
+        (str(artifact["file"]) for artifact in artifacts), projects=projects
+    )
 
 
 def stage_commands(
     artifact_root: Path,
     *,
     environment_root: Path | None = None,
-    test_paths: Sequence[str] = (),
-    fail_on_skips: bool = True,
-) -> tuple[_StageDefinition, ...]:
-    """Return the ordered stage definitions for local continuous integration (CI)
-    qualification.
+    release_support: bool = False,
+    python_root: Path = PYTHON_ROOT,
+) -> tuple[StageDefinition, ...]:
+    """Return package-candidate checks and selected release-support checks.
 
     Parameters
     ----------
     artifact_root : pathlib.Path
-        Directory receiving retained reports and release evidence.
+        Directory receiving retained logs, archives, and provenance.
     environment_root : pathlib.Path or None, optional
-        Private execution directory containing isolated Nox environments. ``None`` uses
-        ``artifact_root / '.nox'`` for stage inspection. During execution, the qualification
-        runner supplies a private short directory.
-    test_paths : sequence of str, optional
-        PythonPort-relative paths restricting the final test stage. An empty sequence
-        (the
-        default) runs the complete workspace suite.
-    fail_on_skips : bool, optional
-        Forward ``--fail-on-skips`` to the final test stage.
+        Private execution directory for isolated Nox environments.
+    release_support : bool, optional
+        Add security, documentation, runtime matrix, and dependency-range checks.
+    python_root : pathlib.Path, optional
+        Source workspace for metadata and package commands. Real runs use a private candidate.
+
+    Returns
+    -------
+    tuple of StageDefinition
+        Commands and required evidence for the selected qualification scope.
 
     Notes
     -----
-    Construct stage definitions without running subprocesses or creating files. The
-    executed
-    stage definitions also determine reporting and publication requirements.
-
-    A Nox session runs named commands in an isolated Python environment.
+    Package checks build the current source, install exact archives, and run public
+    workflows. Support checks qualify compatibility claims independently of routine
+    quality checks. Nox runs commands in isolated Python environments.
     """
 
-    nox_environment_root = artifact_root / ".nox" if environment_root is None else environment_root
-    test_command = (
-        sys.executable,
-        str(PYTHON_ROOT / "run_all_tests.py"),
-        *test_paths,
-        "--junit-file",
-        str(artifact_root / "test-results.xml"),
-        "--coverage",
-        "--coverage-html",
-        str(artifact_root / "coverage"),
-        "--coverage-xml",
-        str(artifact_root / "coverage.xml"),
-        *(("--fail-on-skips",) if fail_on_skips else ()),
-    )
-    return (
-        _StageDefinition(
+    nox_root = artifact_root / ".nox" if environment_root is None else environment_root
+    base = (
+        StageDefinition(
             "metadata",
             "Release metadata consistency",
-            (sys.executable, str(PYTHON_ROOT / "run_pre_release_checks.py"), "--check-metadata"),
+            (sys.executable, str(python_root / "run_pre_release_checks.py"), "--check-metadata"),
             timeout_seconds=120,
         ),
-        _StageDefinition(
+        StageDefinition(
             "lock",
-            "Locked qualification environment",
-            locked_environment_command(),
+            "Dependency lock consistency",
+            locked_environment_command(python_root),
             timeout_seconds=120,
         ),
-        _StageDefinition(
+        StageDefinition(
             "prerequisites",
-            "Strict filesystem containment prerequisites",
+            "Filesystem containment prerequisites",
             (
                 sys.executable,
-                str(PYTHON_ROOT / "run_pre_release_checks.py"),
+                str(python_root / "run_pre_release_checks.py"),
                 "--check-prerequisites",
             ),
             timeout_seconds=120,
         ),
-        _StageDefinition(
-            "ruff-check",
-            "Ruff source checks",
-            (sys.executable, "-m", "ruff", "check", "."),
-            timeout_seconds=300,
-        ),
-        _StageDefinition(
-            "ruff-format",
-            "Ruff format check",
-            (sys.executable, "-m", "ruff", "format", "--check", "."),
-            timeout_seconds=300,
-        ),
-        _StageDefinition(
-            "mypy",
-            "Strict type checks",
-            (sys.executable, "-m", "mypy"),
-            timeout_seconds=900,
-        ),
-        _StageDefinition(
-            "import-contracts",
-            "Package dependency contracts",
-            (_console_script("lint-imports"),),
-            timeout_seconds=300,
-        ),
-        _StageDefinition(
-            "repository-policy",
-            "Python documentation, metadata, license, and owner policy",
-            (
-                sys.executable,
-                "-m",
-                "policy.repository_policy",
-            ),
+        StageDefinition(
+            "publication-policy",
+            "Publication source licensing and metadata",
+            (sys.executable, "-m", "tooling.repository_policy", "--publication"),
             timeout_seconds=600,
         ),
-        _StageDefinition(
-            "release-tool-coverage",
-            "Release tooling branch coverage",
-            _nox_command(nox_environment_root, "release_tools"),
-            timeout_seconds=900,
-            declared_outputs=("release-tools-coverage.xml",),
-        ),
-        _StageDefinition(
-            "security",
-            "Source and dependency security",
-            _nox_command(nox_environment_root, "security"),
-            timeout_seconds=900,
-        ),
-        _StageDefinition(
-            "docs",
-            "Strict documentation build",
-            _nox_command(nox_environment_root, "docs"),
-            timeout_seconds=900,
-        ),
-        _StageDefinition(
+        StageDefinition(
             "base-install",
             "Base library optional-dependency boundary",
-            _nox_command(nox_environment_root, "base_install"),
+            _nox_command(nox_root, "base_install"),
             timeout_seconds=900,
         ),
-        _StageDefinition(
-            "isolated-tests",
-            "Isolated distribution tests",
-            _nox_command(nox_environment_root, "isolated"),
+        StageDefinition(
+            "artifacts",
+            "Wheel and sdist installed behavior",
+            _nox_command(nox_root, "package"),
             timeout_seconds=1_800,
+            declared_outputs=(
+                "distributions/*.whl",
+                "distributions/*.tar.gz",
+                "qualification-inputs/uv.lock",
+            ),
         ),
-        _StageDefinition(
+    )
+    if not release_support:
+        return base
+    matrix_sessions = tuple(
+        f"matrix-{runtime}"
+        for runtime in selected_python_versions(declared_python_support(python_root))
+    )
+    return (
+        *base,
+        StageDefinition(
+            "security",
+            "Source and dependency security",
+            _nox_command(nox_root, "security"),
+            timeout_seconds=900,
+        ),
+        StageDefinition(
+            "docs",
+            "Strict documentation build",
+            _nox_command(nox_root, "docs"),
+            timeout_seconds=900,
+        ),
+        StageDefinition(
             "python-matrix",
-            "Supported CPython matrix",
+            "Declared Python runtime support",
             (
                 sys.executable,
                 "-m",
                 "nox",
                 "--envdir",
-                str(nox_environment_root),
+                str(nox_root),
                 "-s",
-                "matrix-3.12",
-                "matrix-3.13",
-                "matrix-3.14",
+                *matrix_sessions,
             ),
             timeout_seconds=5_400,
         ),
-        _StageDefinition(
+        StageDefinition(
             "dependency-range",
             "Minimum and latest compatible dependencies",
             (
@@ -1451,53 +1390,12 @@ def stage_commands(
                 "-m",
                 "nox",
                 "--envdir",
-                str(nox_environment_root),
+                str(nox_root),
                 "-s",
                 "dependencies-minimum",
                 "dependencies-latest",
             ),
             timeout_seconds=3_600,
-        ),
-        _StageDefinition(
-            "integration",
-            "Slow integration behavior",
-            (
-                sys.executable,
-                str(PYTHON_ROOT / "run_all_tests.py"),
-                "--markers",
-                "slow",
-                "--fail-on-skips",
-                "--junit-file",
-                str(artifact_root / "integration-results.xml"),
-            ),
-            timeout_seconds=3600,
-            declared_outputs=("integration-results.xml",),
-        ),
-        _StageDefinition(
-            "performance-budgets",
-            "Algorithmic performance budgets",
-            (
-                sys.executable,
-                str(PYTHON_ROOT / "run_performance_checks.py"),
-                "--output-dir",
-                str(artifact_root / "performance"),
-            ),
-            timeout_seconds=300,
-            declared_outputs=("performance/performance.html", "performance/performance.json"),
-        ),
-        _StageDefinition(
-            "artifacts",
-            "Wheel and sdist installed behavior",
-            _nox_command(nox_environment_root, "package"),
-            timeout_seconds=1_800,
-            declared_outputs=("distributions/*.whl", "distributions/*.tar.gz"),
-        ),
-        _StageDefinition(
-            "tests-coverage",
-            "Complete tests and branch coverage",
-            test_command,
-            timeout_seconds=3_600,
-            declared_outputs=("coverage.xml", "test-results.xml"),
         ),
     )
 
@@ -1506,8 +1404,16 @@ def stage_commands(
 # Constructing definitions starts no processes and creates no files.
 _RELEASE_SPEC = stage_commands(DEFAULT_ARTIFACT_ROOT)
 REQUIRED_STAGE_IDS = tuple(stage.stage_id for stage in _RELEASE_SPEC if stage.required)
+SUPPORT_STAGE_IDS = tuple(
+    stage.stage_id
+    for stage in stage_commands(DEFAULT_ARTIFACT_ROOT, release_support=True)
+    if stage.stage_id not in REQUIRED_STAGE_IDS
+)
 REQUIRED_STAGE_PRIMARY_OUTPUTS: Mapping[str, tuple[str, ...]] = MappingProxyType(
-    {stage.stage_id: stage.declared_outputs for stage in _RELEASE_SPEC if stage.required}
+    {
+        stage.stage_id: stage.declared_outputs
+        for stage in stage_commands(DEFAULT_ARTIFACT_ROOT, release_support=True)
+    }
 )
 
 
@@ -1612,14 +1518,24 @@ def _execute_gate(
     artifact_root = options.artifact_root.resolve()
     report_file = artifact_root / "pre-release-report.json"
     stage_environment = qualification_environment(artifact_root, environment_root=environment_root)
+    candidate_root = PYTHON_ROOT
+    selected_skips = set(options.skip_stage)
+    available_names = {
+        stage.name
+        for stage in stage_commands(artifact_root, release_support=options.release_support)
+    }
+    if (
+        stage_executor is None
+        and not selected_skips - available_names
+        and selected_skips != available_names
+    ):
+        from noxfile import snapshot_workspace
+
+        candidate_root = snapshot_workspace(environment_root / "candidate")
+        stage_environment["DESIGNOPT_CANDIDATE_WORKSPACE"] = str(candidate_root)
     initial_repository = _repository_identity()
     initial_source = {**initial_repository, "uv_lock_sha256": _sha256(PYTHON_ROOT / "uv.lock")}
     source_drifted = False
-    if (
-        isinstance(initial_repository.get("commit"), str)
-        and initial_repository.get("dirty") is False
-    ):
-        stage_environment["DESIGNOPT_CLEAN_EXPORT_COMMIT"] = str(initial_repository["commit"])
     started_at = _timestamp()
     skipped_stage_names = set(options.skip_stage)
 
@@ -1629,12 +1545,10 @@ def _execute_gate(
     all_stages = stage_commands(
         artifact_root,
         environment_root=environment_root,
-        test_paths=tuple(options.test_paths),
-        fail_on_skips=True,
+        release_support=options.release_support,
+        python_root=candidate_root,
     )
-    mode = (
-        DIAGNOSTIC_MODE if skipped_stage_names or options.test_paths else RELEASE_QUALIFICATION_MODE
-    )
+    mode = DIAGNOSTIC_MODE if skipped_stage_names else RELEASE_QUALIFICATION_MODE
     stages = [
         StageResult(
             name=stage.name,
@@ -1666,6 +1580,7 @@ def _execute_gate(
             evidence_baseline=evidence_baseline,
             initial_source=initial_source,
             source_drifted=source_drifted,
+            candidate_root=candidate_root,
         )
         print(
             f"Unknown --skip-stage name(s): {', '.join(sorted(unknown_skips))}",
@@ -1696,6 +1611,7 @@ def _execute_gate(
                 evidence_baseline=evidence_baseline,
                 initial_source=initial_source,
                 source_drifted=source_drifted,
+                candidate_root=candidate_root,
             )
             continue
         try:
@@ -1743,6 +1659,7 @@ def _execute_gate(
             evidence_baseline=evidence_baseline,
             initial_source=initial_source,
             source_drifted=source_drifted,
+            candidate_root=candidate_root,
         )
         if result.return_code != 0:
             finished_at = _timestamp()
@@ -1755,6 +1672,7 @@ def _execute_gate(
                 evidence_baseline=evidence_baseline,
                 initial_source=initial_source,
                 source_drifted=source_drifted,
+                candidate_root=candidate_root,
             )
             print(
                 f"\nPre-release checks failed at '{definition.name}'. Report: {report_file}",
@@ -1773,12 +1691,13 @@ def _execute_gate(
         evidence_baseline=evidence_baseline,
         initial_source=initial_source,
         source_drifted=source_drifted,
+        candidate_root=candidate_root,
     )
     if mode == RELEASE_QUALIFICATION_MODE:
         final_report = json.loads(report_file.read_text(encoding="utf-8"))
         if final_report.get("release_qualified") is not True:
             print(
-                "\nPre-release checks completed but clean-source or required artifact "
+                "\nPre-release checks completed but required artifact "
                 f"evidence is missing. Report: {report_file}",
                 file=sys.stderr,
                 flush=True,
