@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- Preserve engineering infinity signals through evaluation and solver adapters.
+  Keep rejected model results separate from finite requirement violations and finite solver placeholders.
+- Qualify generated population starts and returned archives independently.
+  Keep Bayesian objective and constraints attached to the same observation.
+  Normalize small search directions before testing progress and report unrepresentable motion separately.
+- Reconstruct planar geometry in normalized coordinates and remove box-redundant cuts before counting work.
+  Preserve small domains, fixed slices, and extreme finite endpoints.
+  Unavailable geometry cannot certify component convergence or break otherwise equal trimming choices.
+- Capture explicit producing-input configuration in X-Ray results.
+  Detect changed declared model inputs without inspecting counters or caches.
+  Keep unverifiable and missing configuration evidence distinct.
+- Honor Boolean output masks, including zero selected columns, without calling prediction backends.
+  Preserve recognized Gaussian-process recovery and propagate unrelated callback failures.
+- Bound automatic candidate pools and retain independent physical-evaluation ledgers.
+  Exhausted initialization returns no model. Repeated observations remain available when explicitly enabled.
+- Separate uncertainty calibration coverage from physical batch size.
+  Missing error evidence leaves the threshold unavailable and defaults to physical evaluation.
+- Stream teaching benchmark evaluation in bounded batches.
+  Keep full statistics and report actual retained projection and training rows separately from requests.
 - Provide independently installable core, point, surrogate, solution-space optimization (SSO), truss, and
   X-Ray distributions, with `designopt` as the complete-family installer.
 - Align documented numerical definitions and selected defaults: inactive
