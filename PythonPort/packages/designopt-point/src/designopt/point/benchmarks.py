@@ -9,6 +9,8 @@ Their formulas evaluate the supplied coordinates directly; registered design bou
 metadata. Metadata describe the benchmark rather than its evaluated response. The named collection
 of benchmarks is a registry. Evaluating several design rows in one call is vectorization.
 The engineering model also validates positive physical inputs.
+Selected NumPy expressions need local casts to state their known float-array output types.
+A cast tells a static type checker the result type. It does not change the returned value.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -19,6 +21,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
+from typing import cast
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -158,8 +161,9 @@ def griewank(points: FloatArray) -> FloatArray:
 
     samples = _samples(points)
     indices = np.arange(1, samples.shape[1] + 1)
-    return (
-        1 + np.sum(samples**2, axis=1) / 4000 - np.prod(np.cos(samples / np.sqrt(indices)), axis=1)
+    return cast(
+        FloatArray,
+        1 + np.sum(samples**2, axis=1) / 4000 - np.prod(np.cos(samples / np.sqrt(indices)), axis=1),
     )
 
 
@@ -182,7 +186,10 @@ def schwefel(points: FloatArray) -> FloatArray:
     """
 
     samples = _samples(points)
-    return 418.9829 * samples.shape[1] - np.sum(samples * np.sin(np.sqrt(np.abs(samples))), axis=1)
+    return cast(
+        FloatArray,
+        418.9829 * samples.shape[1] - np.sum(samples * np.sin(np.sqrt(np.abs(samples))), axis=1),
+    )
 
 
 def levy(points: FloatArray) -> FloatArray:
@@ -205,10 +212,11 @@ def levy(points: FloatArray) -> FloatArray:
 
     samples = _samples(points)
     w = 1 + (samples - 1) / 4
-    return (
+    return cast(
+        FloatArray,
         np.sin(np.pi * w[:, 0]) ** 2
         + np.sum((w[:, :-1] - 1) ** 2 * (1 + 10 * np.sin(np.pi * w[:, :-1] + 1) ** 2), axis=1)
-        + (w[:, -1] - 1) ** 2 * (1 + np.sin(2 * np.pi * w[:, -1]) ** 2)
+        + (w[:, -1] - 1) ** 2 * (1 + np.sin(2 * np.pi * w[:, -1]) ** 2),
     )
 
 
@@ -441,8 +449,9 @@ def beale(points: FloatArray) -> FloatArray:
 
     samples = _samples(points, 2)
     x1, x2 = samples.T
-    return (
-        (1.5 - x1 + x1 * x2) ** 2 + (2.25 - x1 + x1 * x2**2) ** 2 + (2.625 - x1 + x1 * x2**3) ** 2
+    return cast(
+        FloatArray,
+        (1.5 - x1 + x1 * x2) ** 2 + (2.25 - x1 + x1 * x2**2) ** 2 + (2.625 - x1 + x1 * x2**3) ** 2,
     )
 
 
@@ -464,7 +473,7 @@ def booth(points: FloatArray) -> FloatArray:
     """
 
     x1, x2 = _samples(points, 2).T
-    return (x1 + 2 * x2 - 7) ** 2 + (2 * x1 + x2 - 5) ** 2
+    return cast(FloatArray, (x1 + 2 * x2 - 7) ** 2 + (2 * x1 + x2 - 5) ** 2)
 
 
 def matyas(points: FloatArray) -> FloatArray:
@@ -485,7 +494,7 @@ def matyas(points: FloatArray) -> FloatArray:
     """
 
     x1, x2 = _samples(points, 2).T
-    return 0.26 * (x1**2 + x2**2) - 0.48 * x1 * x2
+    return cast(FloatArray, 0.26 * (x1**2 + x2**2) - 0.48 * x1 * x2)
 
 
 def three_hump_camel(points: FloatArray) -> FloatArray:
@@ -507,7 +516,7 @@ def three_hump_camel(points: FloatArray) -> FloatArray:
     """
 
     x1, x2 = _samples(points, 2).T
-    return 2 * x1**2 - 1.05 * x1**4 + x1**6 / 6 + x1 * x2 + x2**2
+    return cast(FloatArray, 2 * x1**2 - 1.05 * x1**4 + x1**6 / 6 + x1 * x2 + x2**2)
 
 
 def six_hump_camel(points: FloatArray) -> FloatArray:
@@ -529,7 +538,9 @@ def six_hump_camel(points: FloatArray) -> FloatArray:
     """
 
     x1, x2 = _samples(points, 2).T
-    return (4 - 2.1 * x1**2 + x1**4 / 3) * x1**2 + x1 * x2 + (-4 + 4 * x2**2) * x2**2
+    return cast(
+        FloatArray, (4 - 2.1 * x1**2 + x1**4 / 3) * x1**2 + x1 * x2 + (-4 + 4 * x2**2) * x2**2
+    )
 
 
 def goldstein_price(points: FloatArray) -> FloatArray:
@@ -554,7 +565,7 @@ def goldstein_price(points: FloatArray) -> FloatArray:
     second = 30 + (2 * x1 - 3 * x2) ** 2 * (
         18 - 32 * x1 + 12 * x1**2 + 48 * x2 - 36 * x1 * x2 + 27 * x2**2
     )
-    return first * second
+    return cast(FloatArray, first * second)
 
 
 def branin(points: FloatArray) -> FloatArray:
@@ -575,10 +586,11 @@ def branin(points: FloatArray) -> FloatArray:
     """
 
     x1, x2 = _samples(points, 2).T
-    return (
+    return cast(
+        FloatArray,
         (x2 - 5.1 * x1**2 / (4 * np.pi**2) + 5 * x1 / np.pi - 6) ** 2
         + 10 * (1 - 1 / (8 * np.pi)) * np.cos(x1)
-        + 10
+        + 10,
     )
 
 
@@ -600,7 +612,7 @@ def mccormick(points: FloatArray) -> FloatArray:
     """
 
     x1, x2 = _samples(points, 2).T
-    return np.sin(x1 + x2) + (x1 - x2) ** 2 - 1.5 * x1 + 2.5 * x2 + 1
+    return cast(FloatArray, np.sin(x1 + x2) + (x1 - x2) ** 2 - 1.5 * x1 + 2.5 * x2 + 1)
 
 
 def easom(points: FloatArray) -> FloatArray:
@@ -621,7 +633,9 @@ def easom(points: FloatArray) -> FloatArray:
     """
 
     x1, x2 = _samples(points, 2).T
-    return -np.cos(x1) * np.cos(x2) * np.exp(-((x1 - np.pi) ** 2 + (x2 - np.pi) ** 2))
+    return cast(
+        FloatArray, -np.cos(x1) * np.cos(x2) * np.exp(-((x1 - np.pi) ** 2 + (x2 - np.pi) ** 2))
+    )
 
 
 def drop_wave(points: FloatArray) -> FloatArray:
@@ -644,7 +658,7 @@ def drop_wave(points: FloatArray) -> FloatArray:
 
     x1, x2 = _samples(points, 2).T
     radius = np.sqrt(x1**2 + x2**2)
-    return -(1 + np.cos(12 * radius)) / (0.5 * radius**2 + 2)
+    return cast(FloatArray, -(1 + np.cos(12 * radius)) / (0.5 * radius**2 + 2))
 
 
 def holder_table(points: FloatArray) -> FloatArray:
@@ -665,7 +679,10 @@ def holder_table(points: FloatArray) -> FloatArray:
     """
 
     x1, x2 = _samples(points, 2).T
-    return -np.abs(np.sin(x1) * np.cos(x2) * np.exp(np.abs(1 - np.sqrt(x1**2 + x2**2) / np.pi)))
+    return cast(
+        FloatArray,
+        -np.abs(np.sin(x1) * np.cos(x2) * np.exp(np.abs(1 - np.sqrt(x1**2 + x2**2) / np.pi))),
+    )
 
 
 def cross_in_tray(points: FloatArray) -> FloatArray:
@@ -688,7 +705,7 @@ def cross_in_tray(points: FloatArray) -> FloatArray:
 
     x1, x2 = _samples(points, 2).T
     exponential = np.exp(np.abs(100 - np.sqrt(x1**2 + x2**2) / np.pi))
-    return -1e-4 * (np.abs(np.sin(x1) * np.sin(x2) * exponential) + 1) ** 0.1
+    return cast(FloatArray, -1e-4 * (np.abs(np.sin(x1) * np.sin(x2) * exponential) + 1) ** 0.1)
 
 
 def schaffer_2(points: FloatArray) -> FloatArray:
@@ -710,7 +727,9 @@ def schaffer_2(points: FloatArray) -> FloatArray:
     """
 
     x1, x2 = _samples(points, 2).T
-    return 0.5 + (np.sin(x1**2 - x2**2) ** 2 - 0.5) / (1 + 0.001 * (x1**2 + x2**2)) ** 2
+    return cast(
+        FloatArray, 0.5 + (np.sin(x1**2 - x2**2) ** 2 - 0.5) / (1 + 0.001 * (x1**2 + x2**2)) ** 2
+    )
 
 
 def schaffer_4(points: FloatArray) -> FloatArray:
@@ -731,9 +750,10 @@ def schaffer_4(points: FloatArray) -> FloatArray:
     """
 
     x1, x2 = _samples(points, 2).T
-    return (
+    return cast(
+        FloatArray,
         0.5
-        + (np.cos(np.sin(np.abs(x1**2 - x2**2))) ** 2 - 0.5) / (1 + 0.001 * (x1**2 + x2**2)) ** 2
+        + (np.cos(np.sin(np.abs(x1**2 - x2**2))) ** 2 - 0.5) / (1 + 0.001 * (x1**2 + x2**2)) ** 2,
     )
 
 
@@ -755,7 +775,7 @@ def bukin_6(points: FloatArray) -> FloatArray:
     """
 
     x1, x2 = _samples(points, 2).T
-    return 100 * np.sqrt(np.abs(x2 - 0.01 * x1**2)) + 0.01 * np.abs(x1 + 10)
+    return cast(FloatArray, 100 * np.sqrt(np.abs(x2 - 0.01 * x1**2)) + 0.01 * np.abs(x1 + 10))
 
 
 def eggholder(points: FloatArray) -> FloatArray:
@@ -776,8 +796,10 @@ def eggholder(points: FloatArray) -> FloatArray:
     """
 
     x1, x2 = _samples(points, 2).T
-    return -(x2 + 47) * np.sin(np.sqrt(np.abs(x2 + x1 / 2 + 47))) - x1 * np.sin(
-        np.sqrt(np.abs(x1 - x2 - 47))
+    return cast(
+        FloatArray,
+        -(x2 + 47) * np.sin(np.sqrt(np.abs(x2 + x1 / 2 + 47)))
+        - x1 * np.sin(np.sqrt(np.abs(x1 - x2 - 47))),
     )
 
 
@@ -823,7 +845,10 @@ def bohachevsky_1(points: FloatArray) -> FloatArray:
     """
 
     x1, x2 = _samples(points, 2).T
-    return x1**2 + 2 * x2**2 - 0.3 * np.cos(3 * np.pi * x1) - 0.4 * np.cos(4 * np.pi * x2) + 0.7
+    return cast(
+        FloatArray,
+        x1**2 + 2 * x2**2 - 0.3 * np.cos(3 * np.pi * x1) - 0.4 * np.cos(4 * np.pi * x2) + 0.7,
+    )
 
 
 def bohachevsky_2(points: FloatArray) -> FloatArray:
@@ -845,7 +870,7 @@ def bohachevsky_2(points: FloatArray) -> FloatArray:
 
     x1, x2 = _samples(points, 2).T
     cosine_product = np.cos(3 * np.pi * x1) * np.cos(4 * np.pi * x2)
-    return x1**2 + 2 * x2**2 - 0.3 * cosine_product + 0.3
+    return cast(FloatArray, x1**2 + 2 * x2**2 - 0.3 * cosine_product + 0.3)
 
 
 def bohachevsky_3(points: FloatArray) -> FloatArray:
@@ -866,7 +891,7 @@ def bohachevsky_3(points: FloatArray) -> FloatArray:
     """
 
     x1, x2 = _samples(points, 2).T
-    return x1**2 + 2 * x2**2 - 0.3 * np.cos(3 * np.pi * x1 + 4 * np.pi * x2) + 0.3
+    return cast(FloatArray, x1**2 + 2 * x2**2 - 0.3 * np.cos(3 * np.pi * x1 + 4 * np.pi * x2) + 0.3)
 
 
 def levy_13(points: FloatArray) -> FloatArray:
@@ -887,10 +912,11 @@ def levy_13(points: FloatArray) -> FloatArray:
     """
 
     x1, x2 = _samples(points, 2).T
-    return (
+    return cast(
+        FloatArray,
         np.sin(3 * np.pi * x1) ** 2
         + (x1 - 1) ** 2 * (1 + np.sin(3 * np.pi * x2) ** 2)
-        + (x2 - 1) ** 2 * (1 + np.sin(2 * np.pi * x2) ** 2)
+        + (x2 - 1) ** 2 * (1 + np.sin(2 * np.pi * x2) ** 2),
     )
 
 
@@ -957,13 +983,14 @@ def colville(points: FloatArray) -> FloatArray:
     """
 
     x1, x2, x3, x4 = _samples(points, 4).T
-    return (
+    return cast(
+        FloatArray,
         100 * (x1**2 - x2) ** 2
         + (x1 - 1) ** 2
         + (x3 - 1) ** 2
         + 90 * (x3**2 - x4) ** 2
         + 10.1 * ((x2 - 1) ** 2 + (x4 - 1) ** 2)
-        + 19.8 * (x2 - 1) * (x4 - 1)
+        + 19.8 * (x2 - 1) * (x4 - 1),
     )
 
 
@@ -1200,10 +1227,11 @@ def peaks(points: FloatArray) -> FloatArray:
     """
 
     x1, x2 = _samples(points, 2).T
-    return (
+    return cast(
+        FloatArray,
         3 * (1 - x1) ** 2 * np.exp(-(x1**2) - (x2 + 1) ** 2)
         - 10 * (x1 / 5 - x1**3 - x2**5) * np.exp(-(x1**2) - x2**2)
-        - np.exp(-((x1 + 1) ** 2) - x2**2) / 3
+        - np.exp(-((x1 + 1) ** 2) - x2**2) / 3,
     )
 
 
