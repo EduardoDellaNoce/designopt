@@ -20,7 +20,7 @@ from numpy.typing import NDArray
 from scipy.optimize import differential_evolution
 
 from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
-from designopt.core.evaluation import deficit_to_label_score
+from designopt.core.evaluation import deficit_to_label_score, finite_solver_residuals
 from designopt.sso.family.component_regions import (
     CandidateRegion,
     _candidate_matrix,
@@ -30,7 +30,11 @@ from designopt.sso.family.component_regions import (
     _validate_regions,
     common_bounds,
 )
-from designopt.sso.family.search_adapters import BoundedOptimizer
+from designopt.sso.family.search_adapters import (
+    BoundedOptimizer,
+    _finite_solver_constraint,
+    _finite_solver_objective,
+)
 from designopt.sso.family.search_state import (
     CommonDesignResult,
     OptimizationResult,
@@ -153,7 +157,8 @@ class CommonDesignOptions(ImmutableArrayRecord):
     known_designs : FloatArray | None
         Optional previously evaluated full-design rows used before optimization.
     score_function : ScoreFunction | None
-        Optional function or object that can be called returning one finite score per design row.
+        Optional function returning one score per row. Positive infinity rejects that row;
+        negative infinity represents an inactive score. NaN remains an error.
     check_existing_samples : bool
         Whether ``known_designs`` are tested before continuous optimization.
     stop_when_existing_feasible : bool
@@ -275,6 +280,8 @@ def find_common_design(
         Optional previously evaluated full-design rows used before optimization.
     score_function : ScoreFunction | None
         Optional function that returns one ranking score per candidate design row.
+        Positive infinity rejects the row. Negative infinity is an inactive score.
+        NaN remains an error. Numerical solvers receive finite placeholders only.
     check_existing_samples : bool
         Check known and retained region samples before continuous optimization.
     stop_when_existing_feasible : bool
@@ -290,6 +297,8 @@ def find_common_design(
         Whether to convert per-region deficits to the standard variant score.
     constraint_function : Callable[..., object] | None
         Optional constraint function. Values at or below zero are feasible.
+        Negative infinity is inactive. Positive infinity rejects the design.
+        Numerical placeholders never replace the raw final qualification.
     constraint_options : Mapping[str, object] | None
         Keyword options forwarded only to ``constraint_function``.
     rng : np.random.Generator | None
@@ -400,8 +409,8 @@ def find_common_design(
             else as_float_array(score_function(matrix), name="score_function")
         )
         flattened = values.reshape(-1)
-        if flattened.size != 1 or not np.all(np.isfinite(flattened)):
-            raise ValueError("score_function must return one finite score per design")
+        if flattened.size != 1 or np.any(np.isnan(flattened)):
+            raise ValueError("score_function must return one score per design without NaN")
         score = float(flattened[0])
         feasible = bool(score <= 0 and feasibility(design)[0] and np.all(constraint(design) <= 0))
         incumbent_feasible = bool(
@@ -524,6 +533,7 @@ def find_common_design(
     initial_design = (
         (lower + upper) / 2 if best_design is None else np.clip(best_design, lower, upper)
     )
+    solver_objective = _finite_solver_objective(objective, allow_inactive_score=True)
 
     if score_optimizer is None:
         generator = np.random.default_rng() if rng is None else rng
@@ -545,10 +555,11 @@ def find_common_design(
             float
                 Objective plus a quadratic penalty for positive constraint violations.
             """
-            value = objective(design)
+            value = solver_objective(design)
             violations = constraint(design)
             if violations.size:
-                value += constraint_penalty.penalty(violations)
+                finite = finite_solver_residuals(violations[None, :])[0]
+                value += constraint_penalty.penalty(finite)
             return value
 
         try:
@@ -563,11 +574,11 @@ def find_common_design(
     else:
         try:
             optimization = score_optimizer(
-                objective,
+                solver_objective,
                 initial_design,
                 lower,
                 upper,
-                constraint if constraint_function is not None else None,
+                _finite_solver_constraint(constraint) if constraint_function is not None else None,
                 **dict(score_optimizer_options or {}),
             )
         except _CommonDesignLimitError as limit:
@@ -682,17 +693,17 @@ def _run_bounded_optimizer(
 ) -> OptimizationResult:
     """Invoke a bounded optimizer with the objective, initial design, bounds, and constraint.
 
-    Expand the options mapping as keyword arguments. The caller-supplied optimizer receives the same
-    design
-    and residual conventions as the default adapter.
+    Expand the options mapping as keyword arguments. Present explicit infinite rejection and
+    inactive signals as finite placeholders to the solver. Independently qualify its returned
+    proposal against raw values at the caller. Ordinary malformed NaN values remain errors.
     """
     configurable_optimizer = cast(Callable[..., OptimizationResult], optimizer)
     return configurable_optimizer(
-        objective,
+        _finite_solver_objective(objective),
         initial_design,
         lower_bounds,
         upper_bounds,
-        constraint,
+        _finite_solver_constraint(constraint),
         **dict(options or {}),
     )
 

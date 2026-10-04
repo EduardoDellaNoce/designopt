@@ -27,6 +27,7 @@ from designopt.core.arrays import (
     as_samples,
     as_vector,
 )
+from designopt.core.configuration import clone_configuration
 from designopt.core.geometry.box import Box
 from designopt.core.resources import ResourceBudgetPolicy
 
@@ -90,9 +91,10 @@ class MappingResult(ImmutableArrayRecord):
     Parameters
     ----------
     performance : array_like or None
-        Finite performance matrix with one design per row.
+        Real performance matrix without NaN, with one design per row. Signed infinities
+        retain explicit neutral or rejected-model response signals.
     physical_feasibility : array_like or None, optional
-        Finite feasibility matrix with one design per row with the same number of rows as
+        Real feasibility matrix without NaN, with one design per row with the same number of rows as
         ``performance`` when both are present.
     metadata : object, optional
         Additional model information retained for later functions. The record does not copy
@@ -113,7 +115,9 @@ class MappingResult(ImmutableArrayRecord):
             value = getattr(self, name)
             if value is None:
                 continue
-            array = as_samples(value, name=name)
+            array = as_samples(value, name=name, finite=False)
+            if np.any(np.isnan(array)):
+                raise ValueError(f"{name} must not contain NaN")
             if row_count is not None and array.shape[0] != row_count:
                 raise ValueError("mapping result arrays must have equal row counts")
             row_count = array.shape[0]
@@ -247,6 +251,56 @@ class CallableMapping:
                 "feasibility_parameter_mode",
             )
 
+    def configuration_snapshot(self) -> tuple[Mapping[str, object], bool]:
+        """Declare callback inputs separately from evaluation runtime state.
+
+        Returns
+        -------
+        tuple[Mapping[str, object], bool]
+            Callback settings and completeness for this exact adapter class. Subclasses
+            must override this declaration to identify additional result-affecting inputs.
+
+        Notes
+        -----
+        Nested callbacks can still have unverifiable hidden state. A complete declaration
+        identifies model inputs without treating evaluation counters or caches as inputs.
+        """
+        return {
+            "system_function": self.system_function,
+            "parameters": self.parameters,
+            "parameter_mode": self.parameter_mode,
+            "feasibility_function": self.feasibility_function,
+            "default_feasibility": self.default_feasibility,
+            "feasibility_parameters": self.feasibility_parameters,
+            "feasibility_parameter_mode": self.feasibility_parameter_mode,
+        }, type(self) is CallableMapping
+
+    def clone_configuration(self) -> CallableMapping:
+        """Copy base adapter inputs or preserve an undeclared subclass reference.
+
+        Returns
+        -------
+        CallableMapping
+            Independent base adapter or original subclass. Nested declared collaborators
+            use their clone methods; unsupported collaborators remain borrowed.
+
+        Notes
+        -----
+        A subclass can change response behavior. Keeping its reference preserves that
+        behavior until it provides its own configuration clone.
+        """
+        if type(self) is not CallableMapping:
+            return self
+        return CallableMapping(
+            clone_configuration(self.system_function),
+            parameters=clone_configuration(self.parameters),
+            parameter_mode=self.parameter_mode,
+            feasibility_function=clone_configuration(self.feasibility_function),
+            default_feasibility=clone_configuration(self.default_feasibility),
+            feasibility_parameters=clone_configuration(self.feasibility_parameters),
+            feasibility_parameter_mode=self.feasibility_parameter_mode,
+        )
+
     def response(self, design_sample: FloatArray) -> MappingResult:
         """Evaluate the configured system and supplied feasibility functions for each design batch.
 
@@ -352,7 +406,8 @@ def _coerce_feasibility_result(
     """Separate a supplied feasibility function result into measures and auxiliary output.
 
     A two-entry tuple contains the measure array followed by additional model information. A
-    single array has no additional information. Validate one finite measure row per design.
+    single array has no additional information. Validate one real measure row without NaN
+    per design.
     """
     if isinstance(value, tuple):
         if len(value) != 2:
@@ -361,12 +416,20 @@ def _coerce_feasibility_result(
     return _coerce_measure(value, n_sample, "physical_feasibility"), None
 
 
-def _repeat_default(value: object | None, n_sample: int, name: str) -> FloatArray | None:
-    """Repeat a finite default row for each sample. Preserve an absent default as ``None``."""
+def _repeat_default(
+    value: object | None, n_sample: int, name: str, *, finite: bool = False
+) -> FloatArray | None:
+    """Repeat a real default row without NaN. Preserve an absent default as ``None``.
+
+    When finite is true, require finite defaults, as required for surrogate responses.
+    Otherwise retain explicit signed-infinity response signals.
+    """
     if value is None or np.asarray(value).size == 0:
         return None
     row = as_float_array(value, name=name).reshape(1, -1)
-    if np.any(~np.isfinite(row)):
+    if np.any(np.isnan(row)):
+        raise ValueError(f"{name} must not contain NaN")
+    if finite and np.any(~np.isfinite(row)):
         raise ValueError(f"{name} must contain only finite values")
     return np.repeat(row, n_sample, axis=0)
 
@@ -425,8 +488,11 @@ def _coerce_optional_measure(value: object, n_sample: int, name: str) -> FloatAr
     return _coerce_measure(value, n_sample, name)
 
 
-def _coerce_measure(value: object, n_sample: int, name: str) -> FloatArray:
-    """Convert finite supplied function measures to a matrix with one sample per row.
+def _coerce_measure(value: object, n_sample: int, name: str, *, finite: bool = False) -> FloatArray:
+    """Convert supplied function measures to a real matrix without NaN, with one sample per row.
+
+    Retain signed-infinity response signals unless finite is true. Predictions require finite
+    values so an invalid numerical prediction cannot become a model-rejection signal.
 
     A scalar is valid only for one sample. A vector holds one measure per sample, or multiple
     measures when there is one sample. Validate row counts after reshaping so conversion cannot
@@ -447,7 +513,9 @@ def _coerce_measure(value: object, n_sample: int, name: str) -> FloatArray:
             array = array.reshape(1, -1)
         else:
             raise ValueError(f"{name} must contain one row per design sample")
-    result = as_samples(array, name=name)
+    result = as_samples(array, name=name, finite=finite)
+    if np.any(np.isnan(result)):
+        raise ValueError(f"{name} must not contain NaN")
     if result.shape[0] != n_sample:
         raise ValueError(f"{name} must contain one row per design sample")
     return result
@@ -561,8 +629,10 @@ class SurrogateMapping:
             mean_value = getattr(prediction, "mean", None)
             if mean_value is not None and not callable(mean_value):
                 prediction = mean_value
-            return _coerce_measure(prediction, samples.shape[0], name), prediction_output
-        return _repeat_default(default, samples.shape[0], f"default_{name}"), None
+            return _coerce_measure(
+                prediction, samples.shape[0], name, finite=True
+            ), prediction_output
+        return _repeat_default(default, samples.shape[0], f"default_{name}", finite=True), None
 
 
 @dataclass(frozen=True, slots=True, eq=False)

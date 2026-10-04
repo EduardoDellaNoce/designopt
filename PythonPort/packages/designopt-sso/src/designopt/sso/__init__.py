@@ -83,6 +83,7 @@ from designopt.sso.evaluation import (
     scipy_compensation_optimizer,
     score_threshold_decision,
 )
+from designopt.sso.evaluation_schema import EvaluationSchema
 from designopt.sso.models import (
     Box,
     BoxOptimizationResult,
@@ -195,6 +196,7 @@ __all__ = [
     "DesignLabels",
     "DesignParameter",
     "DesignVariable",
+    "EvaluationSchema",
     "FastForwardEvaluationOutput",
     "FastForwardEvaluator",
     "GeometryComparable",

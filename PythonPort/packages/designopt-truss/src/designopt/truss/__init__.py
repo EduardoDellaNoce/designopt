@@ -8,6 +8,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from designopt.truss.analysis import (
+    TrussDesignRejectedError,
     TrussGeometry,
     TrussModel,
     TrussResult,
@@ -35,6 +36,7 @@ __all__: list[str] = [
     "PreparedTrussApplication",
     "TrussApplicationDefinition",
     "TrussBarEvaluation",
+    "TrussDesignRejectedError",
     "TrussGeometry",
     "TrussModel",
     "TrussResult",

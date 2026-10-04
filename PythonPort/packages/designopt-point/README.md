@@ -166,6 +166,12 @@ Inspect `feasible`, `converged`, `budget_exhausted`, and the method-specific mea
 Sampling and Pareto methods can return useful feasible results at a budget limit without certifying convergence.
 Bayesian `success` and `converged` require a feasible objective threshold.
 `useful_completion` separately identifies a finite feasible incumbent after threshold, budget, or no-new-design termination.
+`selected_observation_index` associates the returned objective with its original
+constraint evidence, available through `selected_constraints`.
+Repeated noisy coordinates remain distinct observations. Final qualification
+uses this selected row with the effective `constraint_tolerance`.
+It does not perform a constraint-only fresh measurement.
+The retained `objective_threshold` records the target used for success.
 
 Population methods preserve supplied initial designs, including when callers supply a sampler or request zero generations.
 Integer starts are projected before callbacks. Wrapper phase and log copies retain structured metadata.

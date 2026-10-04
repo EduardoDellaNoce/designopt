@@ -227,9 +227,9 @@ def _evaluate_common_pattern(
         else:
             values = np.asarray(score(design[None, :]), dtype=np.float64).reshape(-1)
             if values.size != 1:
-                raise ValueError("score_function must return one finite score per design")
+                raise ValueError("score_function must return one score per design")
             actual_score = values[0]
-        if not np.isfinite(actual_score) or actual_score > 0:
+        if np.isnan(actual_score) or actual_score > 0:
             raise ValueError("common_design_finder returned an invalid feasible score")
         result = replace(
             result, score=float(actual_score), lower_bounds=bounds[0], upper_bounds=bounds[1]

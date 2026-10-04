@@ -122,7 +122,7 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
                 values = values.reshape(-1)
                 if not np.all(np.isfinite(values)):
                     return
-                feasible = problem.bounds.contains(points)
+                feasible = problem.domain_contains(points)
                 source = problem.constraints
                 if source is not None and isinstance(source.combined, _CombinedConstraints):
                     linear = source.combined.linear.evaluate(points)
@@ -221,11 +221,19 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
         result = solver(instrumented, *args, **kwargs)
         if isinstance(result, OptimizationResult):
             from designopt.point.evaluation import EvaluationOptions, ObjectiveEvaluator
+            from designopt.point.methods.bayesian_optimization import BayesianOptimizationResult
             from designopt.point.results import OptimizationStatus
 
-            feasible = bool(problem.bounds.contains(result.point)[0])
+            feasible = bool(problem.domain_contains(result.point)[0])
             captured_feasibility: bool | None = None
-            if problem.evaluation_budget is not None:
+            if isinstance(result, BayesianOptimizationResult):
+                # Select objective and constraint evidence by observation row.
+                # Fresh constraint-only measurements and coordinate matches can
+                # refer to different noisy observations at the same design.
+                captured_feasibility = bool(
+                    result.selected_constraints.feasible(result.constraint_tolerance)[0]
+                )
+            elif problem.evaluation_budget is not None:
                 if verified_evidence is not None:
                     points, flags = verified_evidence
                     matching = np.flatnonzero(np.all(points == result.point, axis=1))

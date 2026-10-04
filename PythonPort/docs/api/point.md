@@ -47,10 +47,22 @@ to multiple output columns. The full merit adds Lagrange and merit-weight terms;
 with penalty factor `c > 0`, it adds `c * barrier + penalty / c`. Increasing `c`
 strengthens barriers and weakens penalties, and zero disables both additions.
 
-`optimize_performance_score` retains inactive physical `-inf` deficits in response
-records and converts them to the finite satisfied solver residual `-1`. Active
-physical deficits retain their positive weighting. Ordinary nonlinear residual
-callbacks still require finite values; `NaN` and positive infinity are invalid.
+Mapped workflows retain raw `-inf` and `+inf` responses in their response records.
+`optimize_performance_score` replaces inactive physical `-inf` deficits with `-1`
+before applying the positive physical weight. A weight of two therefore gives `-2`.
+Rejected `+inf` residuals use weighted finite placeholders. A separate, unweighted
+positive inequality preserves rejection, even when a custom mapper omits that response.
+Rejected objectives use the finite placeholder one. Final qualification keeps raw
+rejection authoritative. Ordinary objective and nonlinear residual callbacks still
+require finite values; `NaN` is invalid at every response boundary.
+
+Quantity mappers receive only nonrejected rows. Multiple objective columns retain
+the selected solver's scalarization. Mappers must support `(0, k)` response batches to discover unknown
+output widths when the first batch is entirely rejected. Once a width is known,
+an entirely rejected batch does not invoke that mapper. Exact latest batches and
+uniquely matched subsets reuse their raw observation; duplicate coordinates prevent
+ambiguous subset reuse.
+The performance-score objective has a known width of one and needs no empty score query.
 
 `EvaluationBudget` optionally limits actual objective and constraint callback
 rows across initialization, numerical probes, nested work, preparation, and final

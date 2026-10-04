@@ -90,6 +90,7 @@ class OptimizationStatus(StrEnum):
     UNBOUNDED = "unbounded"
     NUMERICAL_ERROR = "numerical_error"
     NO_FEASIBLE_STEP = "no_feasible_step"
+    NO_REPRESENTABLE_PROGRESS = "no_representable_progress"
     STOPPED = "stopped"
 
 

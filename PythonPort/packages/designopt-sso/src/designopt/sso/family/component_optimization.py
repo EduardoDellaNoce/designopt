@@ -96,6 +96,8 @@ def component_product_family_constraints(
         Restricted-growth assignment selecting a region group for each variant.
     constraint_function : VariantConstraint | None
         Optional constraint function. Values at or below zero are feasible.
+        Negative infinity is inactive. Positive infinity rejects the design.
+        Solver-only finite placeholders do not change final raw qualification.
     constraint_options : Mapping[str, object] | None
         Keyword options forwarded only to ``constraint_function``.
     use_variant_score : bool
@@ -105,6 +107,8 @@ def component_product_family_constraints(
     -------
     FloatArray
         Nonpositive-feasible constraint matrix aligned with ``designs``.
+        Raw positive infinity rejects a design. Negative infinity is inactive.
+        Rejected region membership cannot be overridden by a negative ranking score.
     """
 
     values = np.asarray(designs, dtype=np.float64)
@@ -197,6 +201,8 @@ def optimize_component_product_family_exhaustive(
         Optional initial continuous design vector for each assignment scheme.
     constraint_function : VariantConstraint | None
         Optional constraint function. Values at or below zero are feasible.
+        Negative infinity is inactive. Positive infinity rejects the design.
+        Solver-only finite placeholders do not change final raw qualification.
     constraint_options : Mapping[str, object] | None
         Keyword options forwarded only to ``constraint_function``.
     use_variant_score : bool | None
@@ -401,6 +407,8 @@ def optimize_component_product_family_metaheuristic(
         Keyword options forwarded only to the continuous family optimizer.
     constraint_function : VariantConstraint | None
         Optional constraint function. Values at or below zero are feasible.
+        Negative infinity is inactive. Positive infinity rejects the design.
+        Solver-only finite placeholders do not change final raw qualification.
     constraint_options : Mapping[str, object] | None
         Keyword options forwarded only to ``constraint_function``.
     use_variant_score : bool | None
@@ -670,7 +678,8 @@ def _optimize_component_assignment(
         Returns
         -------
         float
-            Finite scalar objective or penalized cost for the candidate.
+            Raw family cost. Positive infinity rejects the candidate. Solver-only placeholders
+            do not replace this value during final qualification.
         """
         return float(cost_function(np.asarray(design, dtype=np.float64), assignment))
 

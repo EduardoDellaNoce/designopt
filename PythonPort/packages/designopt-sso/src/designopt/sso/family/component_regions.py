@@ -151,6 +151,8 @@ def _region_classification(
     Use classify when the region provides it. Otherwise use contains and a normalized bounding-box
     score. Force fallback scores nonpositive for inside rows and positive for outside rows. Validate
     that both arrays match the design row count.
+    Membership remains authoritative. A rejected membership with a satisfying score receives
+    positive infinity so downstream score aggregation cannot hide physical rejection.
     """
     candidate = region
     if isinstance(candidate, (RegionQuery, ScoredFamilyRegionQuery)):
@@ -176,7 +178,11 @@ def _region_classification(
         raise TypeError("candidate regions must expose contains() or classify()")
     if inside.shape != (designs.shape[0],) or score.shape != inside.shape:
         raise ValueError("candidate region returned invalid classification arrays")
-    return inside, score
+    if np.any(np.isnan(score)):
+        raise ValueError("region score must not contain NaN")
+    # Membership includes physical validity. A satisfying ranking value cannot override rejection.
+    score = np.where(~inside & (score <= 0.0), np.inf, score)
+    return inside & ~np.isposinf(score), score
 
 
 def _candidate_matrix(value: object, dimension: int, name: str) -> FloatArray:
@@ -233,11 +239,13 @@ def _region_existing_samples(region: CandidateRegion, dimension: int) -> FloatAr
 
 
 def _constraint_values(value: object) -> FloatArray:
-    """Normalize finite family constraints to residuals that are feasible at or below zero.
+    """Normalize signed family constraints to residuals that are feasible at or below zero.
 
     Plain arrays represent inequalities. A two-item tuple represents inequality
     and equality arrays; equality is feasible within absolute tolerance 1e-8.
     Both box and component family workflows use this boundary.
+    Negative-infinity inequalities are inactive. Positive infinity rejects a design.
+    Infinite equalities reject a design through their absolute residual. NaN remains an error.
 
     Parameters
     ----------
@@ -258,8 +266,8 @@ def _constraint_values(value: object) -> FloatArray:
         result = np.concatenate((inequality, np.abs(equality) - 1e-8))
     else:
         result = as_float_array(value, name="constraint_function").reshape(-1)
-    if np.any(~np.isfinite(result)):
-        raise ValueError("constraint_function must return finite values")
+    if np.any(np.isnan(result)):
+        raise ValueError("constraint_function must not contain NaN")
     return result
 
 

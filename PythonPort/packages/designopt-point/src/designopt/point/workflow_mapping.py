@@ -1,9 +1,9 @@
 """Optimize measures and scores derived from bottom-up mapping responses.
 
-Restore fixed design coordinates before calling the mapping and reuse the most recent identical
-response.
+Restore fixed design coordinates before calling the mapping and reuse its latest response.
 The shared response cache avoids duplicate model work across objective and constraint requests.
-Storing a response for reuse is caching; here, only the most recent identical request is reused.
+An identical request or a uniquely matched row subset reuses that response.
+Repeated coordinates with distinct observations do not permit ambiguous subset reuse.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -12,12 +12,18 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Literal
 
 import numpy as np
 
 from designopt.core.arrays import as_float_array
-from designopt.core.evaluation import ScoreFunction, ScoreOptions, deficit_to_label_score
+from designopt.core.evaluation import (
+    ScoreFunction,
+    ScoreOptions,
+    deficit_to_label_score,
+    finite_solver_residuals,
+)
 from designopt.point.problem import (
     Bounds,
     EvaluationBudget,
@@ -26,7 +32,11 @@ from designopt.point.problem import (
     OptimizationProblem,
     as_points,
 )
-from designopt.point.results import MultiobjectiveOptimizationResult
+from designopt.point.results import (
+    MultiobjectiveOptimizationResult,
+    OptimizationResult,
+    OptimizationStatus,
+)
 from designopt.point.workflow_contracts import (
     DeficitEvaluator,
     MappedOptimizationResult,
@@ -60,13 +70,20 @@ def optimize_quantities_of_interest(
 
     Return a full reconstructed candidate from a solver that varies only free design coordinates.
     Map objective and constraint values from performance and physical response arrays.
-    Reuse an identical last response across callback output groups; retain records independently of
-    that
-    cache.
+    Reuse an identical last response or its uniquely matched rows across callback output groups.
+    Retain records independently of that cache.
+    Retain raw infinite requirement signals. A positive-infinity response rejects its row.
+    Mappers receive only nonrejected rows. Multiple objective columns retain solver scalarization.
+    Supplied mappers must handle an empty batch to establish unknown output widths.
+    Once a width is known, an all-rejected batch does not call that mapper.
+    Rejected rows use finite objective placeholders and a permanent rejection inequality.
+    Inactive negative-infinity inequalities become finite satisfied solver residuals.
+    Ordinary mapper outputs remain finite; NaN always raises an error.
 
     Bottom-up mapping calculates model responses from design coordinates.
-    The cache stores the last input and response so identical requests can reuse model work. This
-    saved-result reuse is caching, limited here to the most recent input.
+    The cache stores the last input and response so identical requests can reuse model work.
+    A unique row match lets final qualification reuse the selected batch observation.
+    Duplicate coordinates prevent row-subset reuse because their observations can differ.
 
     Parameters
     ----------
@@ -94,7 +111,7 @@ def optimize_quantities_of_interest(
         solvers; solver defaults are used when omitted.
     response_retention : {"none", "metrics", "all"}, default="metrics"
         Retain no responses, first/final responses, or every uncached response.
-        This control is independent of solver history and exact-last-call caching.
+        This control is independent of solver history and latest-response caching.
     maximum_response_records : int or None
         Optional hard cap on retained records in ``all`` mode; keep the newest
         records when full. Actual evaluated rows are always counted.
@@ -109,9 +126,77 @@ def optimize_quantities_of_interest(
         retained mapping response records.
     """
 
+    return _optimize_mapped_quantities(
+        mapping,
+        initial_design,
+        lower,
+        upper,
+        objective,
+        inequality=inequality,
+        equality=equality,
+        fixed_variables=fixed_variables,
+        solver=solver,
+        options=options,
+        response_retention=response_retention,
+        maximum_response_records=maximum_response_records,
+        evaluation_budget=evaluation_budget,
+    )
+
+
+def _optimize_mapped_quantities(
+    mapping: ResponseMapping,
+    initial_design: object,
+    lower: object,
+    upper: object,
+    objective: Callable[[FloatArray, FloatArray], FloatArray | float],
+    *,
+    inequality: Callable[[FloatArray, FloatArray], FloatArray | float] | None = None,
+    equality: Callable[[FloatArray, FloatArray], FloatArray | float] | None = None,
+    fixed_variables: object | None = None,
+    solver: str | SolverFunction = "scipy-minimize",
+    options: SolverOptions | None = None,
+    response_retention: Literal["none", "metrics", "all"] = "metrics",
+    maximum_response_records: int | None = None,
+    evaluation_budget: EvaluationBudget | None = None,
+    objective_width: int | None = None,
+) -> MappedOptimizationResult:
+    """Run the shared mapped workflow with an optionally known objective width.
+
+    Retain quantity mapper columns for solver scalarization. The performance-score entry point
+    supplies width one, so entirely rejected rows never require its score callback.
+    An unknown mapper width requires one empty usable batch to establish its output shape.
+    Keep raw response evidence independent of the finite values supplied to solvers.
+
+    Parameters
+    ----------
+    mapping, initial_design, lower, upper, objective
+        Model response provider, full initial design, bounds, and response-to-objective mapper.
+    inequality, equality
+        Optional response-to-constraint mappers using one usable sample per row.
+    fixed_variables
+        Boolean mask selecting coordinates held at their initial values.
+    solver, options
+        Selected optimizer and its native typed controls.
+    response_retention, maximum_response_records
+        Raw response retention policy and optional retained-record limit.
+    evaluation_budget
+        Optional objective and constraint callback row limits.
+    objective_width
+        Known output columns or None when the quantity mapper must declare its width.
+
+    Returns
+    -------
+    MappedOptimizationResult
+        Full candidate, solver result, raw response evidence, and actual model row count.
+    """
     initial, bounds, fixed = _workflow_inputs(initial_design, lower, upper, fixed_variables)
     cache = _ResponseCache(
-        mapping.response, initial, fixed, response_retention, maximum_response_records
+        mapping.response,
+        initial,
+        fixed,
+        response_retention,
+        maximum_response_records,
+        objective_width=objective_width,
     )
 
     def mapped_objective(free_points: FloatArray) -> FloatArray | float:
@@ -134,7 +219,8 @@ def optimize_quantities_of_interest(
             cached performance and physical-feasibility response.
         """
         response = cache.evaluate(free_points)
-        return objective(response.performance, response.physical_feasibility)
+        values = _mapped_values(cache, response, objective, "objective")
+        return values[:, 0] if values.shape[1] == 1 else values
 
     constraints = _mapped_constraints(cache, inequality, equality)
     free_problem = OptimizationProblem(
@@ -147,6 +233,7 @@ def optimize_quantities_of_interest(
     optimization = solve(free_problem, solver, options=options)
     if isinstance(optimization, MultiobjectiveOptimizationResult):
         raise ValueError("mapped scalar optimization cannot use pareto-search.")
+    optimization = _qualify_rejection_evidence(cache, optimization)
     design = cache.expand(optimization.point.reshape(1, -1))[0]
     return MappedOptimizationResult(
         design=design,
@@ -310,12 +397,9 @@ def optimize_performance_score(
         ndarray of shape (n_samples, n_physical_constraints)
             Weighted physical-feasibility residuals.
         """
-        weights = _weights(physical_feasibility_weight, physical.shape[1])
-        # Keep inactive values in the response record.
-        # Supply finite satisfied residuals to the solver.
-        return np.where(np.isneginf(physical), -1.0, physical * weights)
+        return finite_solver_residuals(physical, physical_feasibility_weight)
 
-    return optimize_quantities_of_interest(
+    return _optimize_mapped_quantities(
         EvaluatorMapping(),
         initial_design,
         lower,
@@ -328,15 +412,16 @@ def optimize_performance_score(
         response_retention=response_retention,
         maximum_response_records=maximum_response_records,
         evaluation_budget=evaluation_budget,
+        objective_width=1,
     )
 
 
 class _ResponseCache:
-    """Exact-last-call cache shared by mapped objectives and constraints.
+    """Latest-response cache shared by mapped objectives and constraints.
 
     Retain the latest exact free-coordinate matrix and its reconstructed mapping response.
-    Identical requests reuse the cached record. Different requests evaluate the mapping and increase
-    model row counts.
+    Identical requests or unique row subsets reuse the cached response.
+    Ambiguous duplicate-row requests evaluate the mapping and increase model row counts.
     Retention policy controls saved records separately from the live cache.
     """
 
@@ -347,6 +432,8 @@ class _ResponseCache:
         fixed: np.ndarray,
         retention: Literal["none", "metrics", "all"],
         maximum_records: int | None,
+        *,
+        objective_width: int | None = None,
     ) -> None:
         if retention not in ("none", "metrics", "all"):
             raise ValueError("response_retention must be none, metrics, or all")
@@ -366,6 +453,11 @@ class _ResponseCache:
         self.maximum_records = maximum_records
         self.number_of_evaluations = 0
         self.responses_truncated = False
+        self.mapper_widths: dict[str, int] = (
+            {} if objective_width is None else {"objective": objective_width}
+        )
+        self.last_served_record: ResponseRecord | None = None
+        self.last_served_free: FloatArray | None = None
 
     def expand(self, free_points: object) -> FloatArray:
         """Restore fixed coordinates for each free design row.
@@ -389,11 +481,12 @@ class _ResponseCache:
         return full
 
     def evaluate(self, free_points: object) -> ResponseRecord:
-        """Evaluate a full mapped response, reusing an exact last-call cache.
+        """Evaluate a full mapped response, reusing the latest unambiguous evidence.
 
-        Return the cached response for an identical free-coordinate matrix, or evaluate and
-        normalize a new full response. This saved-result reuse is caching, limited here to the
-        most recent input.
+        Return the cached response for an identical free-coordinate matrix or uniquely matched rows.
+        Otherwise evaluate and normalize a new full response.
+        Duplicate coordinates in the cached batch prevent ambiguous row-subset reuse.
+        Keep optional opaque metadata unchanged when selecting rows.
         Count only uncached model rows and retain records under none, metrics, or all policy.
         Metrics keeps the first and most recent records; a finite all-mode cap discards older
         records.
@@ -412,12 +505,30 @@ class _ResponseCache:
         free = as_points(free_points, dimension=int(np.count_nonzero(~self.fixed)))
         if self.last_free is not None and np.array_equal(free, self.last_free):
             assert self.last_record is not None
+            self.last_served_record = self.last_record
+            self.last_served_free = free.copy()
             return self.last_record
+        if self.last_free is not None and free.shape[0] > 0:
+            matches = np.all(free[:, None, :] == self.last_free[None, :, :], axis=2)
+            if np.all(np.sum(matches, axis=1) == 1):
+                assert self.last_record is not None
+                selected = np.argmax(matches, axis=1)
+                record = ResponseRecord(
+                    self.last_record.designs[selected],
+                    self.last_record.performance[selected],
+                    self.last_record.physical_feasibility[selected],
+                    self.last_record.metadata,
+                )
+                self.last_served_record = record
+                self.last_served_free = free.copy()
+                return record
         designs = self.expand(free)
         performance, physical, metadata = _response_parts(self.response(designs), designs.shape[0])
         record = ResponseRecord(designs, performance, physical, metadata)
         self.last_free = free.copy()
         self.last_record = record
+        self.last_served_record = record
+        self.last_served_free = free.copy()
         self.number_of_evaluations += designs.shape[0]
         if self.retention == "all":
             self.history.append(record)
@@ -467,7 +578,7 @@ def _response_parts(
 def _response_array(value: object, sample_count: int, name: str) -> FloatArray:
     """Normalize a workflow response component to array with one sample per row form.
 
-    Return a finite real response matrix with one row per sample.
+    Return a real response matrix with one row per sample, preserving infinity signals.
     Treat None or an empty vector as a output group with zero columns and resolve a vector by sample
     count.
     Reject incompatible output shapes before an objective or constraint mapper consumes them.
@@ -486,8 +597,8 @@ def _response_array(value: object, sample_count: int, name: str) -> FloatArray:
             array = array.reshape(sample_count, 1)
     if array.ndim != 2 or array.shape[0] != sample_count:
         raise ValueError(f"{name} must return one row per design sample.")
-    if np.any(np.isnan(array)) or np.any(array == np.inf):
-        raise ValueError(f"{name} must not contain NaN or positive infinity.")
+    if np.any(np.isnan(array)):
+        raise ValueError(f"{name} must not contain NaN.")
     return array.copy()
 
 
@@ -495,15 +606,13 @@ def _mapped_constraints(
     cache: _ResponseCache,
     inequality: Callable[[FloatArray, FloatArray], FloatArray | float] | None,
     equality: Callable[[FloatArray, FloatArray], FloatArray | float] | None,
-) -> NonlinearConstraints | None:
+) -> NonlinearConstraints:
     """Map raw responses to inequality and equality constraint arrays.
 
-    Return None when both mapper callbacks are absent; otherwise create one combined nonlinear
-    constraint provider.
+    Always append a row-wide rejection inequality, even when no mapper applies.
+    Its positive value rejects raw positive infinity independently of mapper choices.
     The combined callback uses the same cached mapping response as the objective.
     """
-    if inequality is None and equality is None:
-        return None
 
     def combined(points: FloatArray) -> tuple[FloatArray | float, FloatArray | float]:
         """Evaluate and concatenate the configured constraint groups.
@@ -526,16 +635,116 @@ def _mapped_constraints(
         inequality_values: FloatArray | float = (
             np.empty((points.shape[0], 0))
             if inequality is None
-            else inequality(response.performance, response.physical_feasibility)
+            else _mapped_values(cache, response, inequality, "inequality")
         )
         equality_values: FloatArray | float = (
             np.empty((points.shape[0], 0))
             if equality is None
-            else equality(response.performance, response.physical_feasibility)
+            else _mapped_values(cache, response, equality, "equality")
         )
-        return inequality_values, equality_values
+        rejection = np.where(_rejected_rows(response), 1.0, -1.0).reshape(-1, 1)
+        return np.hstack((inequality_values, rejection)), equality_values
 
     return NonlinearConstraints(combined=combined)
+
+
+def _rejected_rows(response: ResponseRecord) -> np.ndarray:
+    """Identify explicit model rejection independently of derived mapper values.
+
+    Positive infinity in either raw channel rejects the design. Negative infinity remains
+    retained inactive requirement evidence and does not reject the row.
+    """
+    return np.any(np.isposinf(response.performance), axis=1) | np.any(
+        np.isposinf(response.physical_feasibility), axis=1
+    )
+
+
+def _mapped_values(
+    cache: _ResponseCache,
+    response: ResponseRecord,
+    mapper: Callable[[FloatArray, FloatArray], FloatArray | float],
+    channel: Literal["objective", "inequality", "equality"],
+) -> FloatArray:
+    """Derive finite solver values from nonrejected response rows.
+
+    Evaluate the mapper only on usable rows. The performance score has one output column.
+    Infer any mapper's unknown output width from an empty batch.
+    Rejected rows use objective/inequality placeholders of one
+    and equality placeholders of zero; the separate rejection inequality remains authoritative.
+    Allow inactive negative infinity only in inequalities. Any other nonfinite mapper result
+    is an error rather than a model rejection signal.
+    """
+    usable = ~_rejected_rows(response)
+    count = int(np.count_nonzero(usable))
+    width = cache.mapper_widths.get(channel)
+    if count == 0 and width is not None:
+        values = np.empty((0, width))
+    else:
+        values = as_float_array(
+            mapper(response.performance[usable], response.physical_feasibility[usable]),
+            name=f"mapped {channel}",
+        )
+        if values.ndim == 0 and count in (0, 1):
+            values = np.full((count, 1), float(values))
+        elif values.ndim == 1:
+            if count == 0 and values.size == 0:
+                values = values.reshape(0, 1) if channel == "objective" else values.reshape(0, 0)
+            elif count == 1:
+                values = values.reshape(1, -1)
+            elif values.size == count:
+                values = values.reshape(count, 1)
+        if values.ndim != 2 or values.shape[0] != count:
+            raise ValueError(f"mapped {channel} must return one row per usable design.")
+        if channel == "objective" and values.shape[1] == 0:
+            raise ValueError("mapped objective must contain at least one output column.")
+        if (
+            np.any(np.isnan(values))
+            or np.any(np.isposinf(values))
+            or (channel != "inequality" and np.any(np.isneginf(values)))
+        ):
+            raise ValueError(f"mapped {channel} must return finite values for usable designs.")
+        if width is not None and values.shape[1] != width:
+            raise ValueError(f"mapped {channel} must preserve its declared output width.")
+        cache.mapper_widths[channel] = values.shape[1]
+    if channel == "inequality":
+        values = finite_solver_residuals(values)
+    result = np.full((len(usable), values.shape[1]), 0.0 if channel == "equality" else 1.0)
+    result[usable] = values
+    return result
+
+
+def _qualify_rejection_evidence(
+    cache: _ResponseCache, result: OptimizationResult
+) -> OptimizationResult:
+    """Keep explicit rejection authoritative after callback-accounted solver qualification.
+
+    Ordinary routes already qualify their final domain and mapped constraints through callback
+    accounting. Bayesian routes reuse their selected observation's residuals. Inspect the
+    unweighted rejection column independently of a Bayesian tolerance override. Do not query a
+    noisy model again or combine a historical objective with a fresh constraint observation.
+    """
+    from designopt.point.methods.bayesian_optimization import BayesianOptimizationResult
+
+    rejected = False
+    if isinstance(result, BayesianOptimizationResult):
+        rejected = bool(result.selected_constraints.inequality[0, -1] > 0.0)
+    elif cache.last_served_free is not None and np.array_equal(
+        cache.last_served_free, result.point.reshape(1, -1)
+    ):
+        assert cache.last_served_record is not None
+        rejected = bool(_rejected_rows(cache.last_served_record)[0])
+    if not rejected:
+        return result
+    qualified = replace(
+        result,
+        feasible=False,
+        success=False,
+        status=OptimizationStatus.INFEASIBLE,
+        message="The selected model observation explicitly rejects the design.",
+    )
+    if isinstance(qualified, BayesianOptimizationResult):
+        qualified = replace(qualified, useful_completion=False)
+    return qualified
 
 
 def _workflow_inputs(

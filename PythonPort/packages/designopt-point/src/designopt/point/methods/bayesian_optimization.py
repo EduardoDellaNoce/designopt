@@ -26,6 +26,9 @@ SciPy sequential least squares programming (SLSQP) is the default acquisition
 optimizer.
 Direct constraint checks or surrogate constraint means restrict acquisition;
 actual residuals qualify the incumbent (best candidate so far).
+Retain the selected observation index and its original constraint residuals.
+Repeated coordinates remain distinct observations; final qualification does not
+combine a recorded objective with a fresh constraint-only measurement.
 Surrogate mean constraints do not provide a probabilistic feasibility
 guarantee.
 BayesianIteration uses the pre-evaluation model for its scores and the refitted
@@ -331,6 +334,8 @@ class BayesianOptimizationResult(OptimizationResult):
     acquisition-history thinning.
     Missing initial or model evidence remains None rather than an inferred empty
     observation.
+    selected_observation_index identifies one complete objective/constraint record.
+    Repeated coordinates do not identify interchangeable observations.
 
     Attributes
     ----------
@@ -348,6 +353,17 @@ class BayesianOptimizationResult(OptimizationResult):
         Observed scalar objectives aligned with all evaluated_points.
     evaluated_constraints : ConstraintValues
         Constraint residuals aligned with all evaluated_points.
+    selected_observation_index : int
+        Zero-based row containing the returned design, objective, and constraints.
+        Coordinate equality does not replace this observation identity.
+    selected_constraints : ConstraintValues
+        One-row constraint evidence from selected_observation_index, preserving
+        each source tolerance. This property does not invoke a model callback.
+    objective_threshold : float
+        Effective objective target used to certify success. A mapped wrapper can
+        withdraw threshold success when the selected raw observation rejects the design.
+    constraint_tolerance : float | None
+        Effective global feasibility override. None preserves source tolerances.
     surrogate : object
         Objective surrogate refitted using all accumulated observations.
     initial_surrogate : object | None
@@ -361,10 +377,49 @@ class BayesianOptimizationResult(OptimizationResult):
     evaluated_points: FloatArray
     evaluated_objectives: FloatArray
     evaluated_constraints: ConstraintValues
+    selected_observation_index: int
     surrogate: object
     initial_surrogate: object | None = None
     initial_points: FloatArray | None = None
     useful_completion: bool = False
+    objective_threshold: float = -np.inf
+    constraint_tolerance: float | None = None
+
+    def __post_init__(self) -> None:
+        """Validate and retain the selected complete observation as immutable evidence.
+
+        Require an existing observation row matching the returned design and
+        objective. Exact matching checks record identity rather than numerical
+        proximity; repeated noisy observations must remain distinguishable.
+        """
+        ImmutableArrayRecord.__post_init__(self)
+        index = self.selected_observation_index
+        _validate_integer(index, "selected_observation_index", 0)
+        if (
+            index >= len(self.evaluated_points)
+            or index >= len(self.evaluated_objectives)
+            or index >= self.evaluated_constraints.sample_count
+        ):
+            raise ValueError("selected_observation_index must identify an existing observation.")
+        if not np.array_equal(self.point, self.evaluated_points[index]) or (
+            self.objective_value != self.evaluated_objectives[index]
+        ):
+            raise ValueError("selected_observation_index must match the returned observation.")
+
+    @property
+    def selected_constraints(self) -> ConstraintValues:
+        """Return the selected observation's residuals with their source tolerances.
+
+        Preserve one-row sample-major inequality and equality groups. Reading
+        retained evidence avoids fresh noisy measurements and coordinate matching.
+        """
+        index = self.selected_observation_index
+        return ConstraintValues(
+            self.evaluated_constraints.inequality[index : index + 1],
+            self.evaluated_constraints.equality[index : index + 1],
+            inequality_tolerance=self.evaluated_constraints.inequality_tolerance,
+            equality_tolerance=self.evaluated_constraints.equality_tolerance,
+        )
 
     @property
     def converged(self) -> bool:
@@ -427,6 +482,8 @@ def bayesian_optimization(
     separate failure evidence.
     Actual constraint residuals qualify feasible threshold success; surrogate
     predictions alone cannot certify it.
+    Final feasibility uses the selected observation's original residuals.
+    A repeated coordinate cannot replace that observation's objective or constraints.
 
     A surrogate is a predictive model fitted to objective observations.
     An acquisition function scores where to evaluate next using predicted improvement and
@@ -735,9 +792,12 @@ def bayesian_optimization(
         evaluated_points=points,
         evaluated_objectives=objectives,
         evaluated_constraints=constraints,
+        selected_observation_index=best_index,
         surrogate=model,
         initial_surrogate=initial_model,
         initial_points=initial_points,
+        objective_threshold=options.objective_threshold,
+        constraint_tolerance=options.constraint_tolerance,
     )
 
 

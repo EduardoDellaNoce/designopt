@@ -159,6 +159,9 @@ def optimization_genetic_algorithm_wrapper(
     Run the Python genetic algorithm with optional logging, recovery, and integer coordinate
     metadata.
     Retain recovery evidence separately from the main population result.
+    An initial matrix with shape ``(0, n_variables)`` requests a generated population.
+    Such a request skips initial feasibility preparation and retains unavailable recovery evidence.
+    Independently qualify the returned design against the original problem restrictions.
     Population operators explore several candidates while the shared wrapper controls prepare and
     record the solve.
 
@@ -415,6 +418,8 @@ def optimization_pareto_search_wrapper(
 
     Run Python Pareto search with optional callback logs and initial feasibility recovery.
     When requested, check every initial point and recover a start if any point is infeasible.
+    An initial matrix with shape ``(0, n_variables)`` requests a generated population and skips
+    initial feasibility preparation. The generated archive is qualified before return.
     Preserve the returned nondominated archive because multiple objectives do not define one
     selected optimum.
 
@@ -680,6 +685,8 @@ def _find_feasible_initial(
         raise TypeError("feasible_start must be FeasibleStartOptions or None.")
     effective_generator = controls.generator if controls.generator is not None else generator
     controls = replace(controls, generator=effective_generator)
+    if problem.initial_design.shape[0] == 0:
+        return problem, None
     if problem.constraints is None:
         return problem, None
     initial_values = problem.constraints.evaluate(problem.initial_design)

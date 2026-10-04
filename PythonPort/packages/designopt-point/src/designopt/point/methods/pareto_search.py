@@ -176,6 +176,8 @@ def pareto_search(
     dominance, and evolve bounded offspring.
     Return the feasible nondominated archive, final population, residuals, counts,
     and generation history.
+    Recheck the returned archive against bounds, integer restrictions, and original residual
+    constraints. Remove rows failing this independent final check.
     A nonempty archive can report useful success at the iteration budget without
     proving completeness of the front.
 
@@ -318,6 +320,14 @@ def pareto_search(
             status = OptimizationStatus.CONVERGED
             message = "The nondominated archive remained within tolerance."
             break
+
+    if archive_designs.shape[0]:
+        archive_constraints = _constraint_values(problem, archive_designs)
+        if problem.constraints is not None:
+            constraint_count += archive_designs.shape[0]
+        qualified = problem.domain_contains(archive_designs) & archive_constraints.feasible()
+        archive_designs = archive_designs[qualified].copy()
+        archive_objectives = archive_objectives[qualified].copy()
 
     success = archive_designs.shape[0] > 0 and status is not OptimizationStatus.STOPPED
     if archive_designs.shape[0] == 0 and status is not OptimizationStatus.STOPPED:

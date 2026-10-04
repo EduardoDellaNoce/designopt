@@ -66,14 +66,12 @@ class MappingBoundaryBehaviorTests(unittest.TestCase):
             mapping.response(np.array([[1.0]]))
         self.assertEqual(calls, 1)
 
-    def test_callable_rejects_complex_and_nonfinite_boundaries(self) -> None:
-        """Reject complex values before conversion and reject nonfinite (NaN or infinite) supplied
-        function values.
-        """
+    def test_callable_rejects_complex_and_nan_boundaries(self) -> None:
+        """Reject complex values before conversion and reject malformed NaN callback values."""
 
         with self.assertRaisesRegex(ValueError, "real values"):
             CallableMapping(lambda sample: sample.astype(complex) + 1j).response(np.array([[1.0]]))
-        with self.assertRaisesRegex(ValueError, "finite"):
+        with self.assertRaisesRegex(ValueError, "NaN"):
             CallableMapping(lambda _sample: np.array([[np.nan]])).response(np.array([[1.0]]))
         with self.assertRaisesRegex(ValueError, "real values"):
             CallableMapping(

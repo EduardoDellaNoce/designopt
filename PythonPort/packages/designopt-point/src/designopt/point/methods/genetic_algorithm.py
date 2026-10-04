@@ -2,6 +2,7 @@
 mutation, and survivor selection.
 
 Preserve valid initial population rows and sample missing rows.
+An initial matrix with shape (0, n_variables) requests a fully generated population.
 Return the best observed design, initial/final populations, counts, stopping
 evidence, and generation history.
 Default operators are normalized_fitness, roulette_wheel_selection,

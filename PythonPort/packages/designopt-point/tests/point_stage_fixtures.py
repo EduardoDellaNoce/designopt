@@ -175,6 +175,7 @@ def bayesian_stage_result() -> BayesianOptimizationResult:
         evaluated_points=points,
         evaluated_objectives=objectives,
         evaluated_constraints=ConstraintValues.empty(5),
+        selected_observation_index=3,
         surrogate=model,
         initial_surrogate=model,
         initial_points=points[:3],

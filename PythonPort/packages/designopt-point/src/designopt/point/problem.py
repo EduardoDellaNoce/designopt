@@ -1045,6 +1045,36 @@ class OptimizationProblem(ImmutableArrayRecord):
             )
         return projected
 
+    def domain_contains(self, points: object) -> BoolArray:
+        """Check box bounds and declared integer restrictions without repairing designs.
+
+        Return one boolean per design row. A row is accepted only when every coordinate lies
+        inside its original bounds and every declared integer coordinate is an integer.
+        Nonlinear and linear residual constraints require separate evaluation.
+
+        Projection can make an inadmissible proposal admissible. Qualification must inspect the
+        supplied proposal instead. Integer checks use represented integer values because
+        :meth:`project` returns rounded coordinates exactly.
+
+        Parameters
+        ----------
+        points : object
+            Finite real design samples with one row per sample and one column per variable.
+            An empty matrix retains the declared design width.
+
+        Returns
+        -------
+        ndarray of shape (n_samples,)
+            True for rows satisfying both box bounds and integer-coordinate restrictions.
+        """
+
+        samples = as_points(points, dimension=self.bounds.dimension)
+        accepted = self.bounds.contains(samples)
+        if self.has_integer_variables:
+            indices = np.asarray(self.integer_variables, dtype=np.int64)
+            accepted &= np.all(samples[:, indices] == np.rint(samples[:, indices]), axis=1)
+        return accepted
+
     def require_continuous(self, solver_name: str) -> None:
         """Reject integer metadata for a solver that only handles continuous variables.
 

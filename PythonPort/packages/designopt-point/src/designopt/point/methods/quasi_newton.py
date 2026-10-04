@@ -18,6 +18,9 @@ iteration.
 
 The solver projects the direction at active bounds, optionally normalizes it, and applies bounded
 golden-section search.
+Normalization preserves finite nonzero directions independently of objective scale.
+An accepted step that cannot change stored coordinates reports no representable progress,
+without claiming convergence. A rejected zero step reports no feasible step.
 Gradients differentiate the ObjectiveEvaluator scalar, including configured constraint terms.
 Absolute objective change is the default stopping test.
 Each retained record describes the transition from starting_point to point.
@@ -68,6 +71,7 @@ from designopt.point.methods._gradient import (
     _default_line_search,
     _gradient,
     _has_converged,
+    _is_descent_direction,
     _normalize_if_requested,
     _project_direction,
     _single_initial_point,
@@ -164,6 +168,8 @@ def quasi_newton(
     previous_gradient: FloatArray | None = None
     previous_point: FloatArray | None = None
     history: list[QuasiNewtonIteration] = []
+    completed_iterations = 0
+    gradient_evaluations = 0
     status = OptimizationStatus.MAX_ITERATIONS
     message = "Maximum iterations reached."
     for iteration in range(1, options.max_iterations + 1):
@@ -171,6 +177,7 @@ def quasi_newton(
         gradient = _gradient(
             evaluator.scalar, current, options.gradient_step, gradient_function, problem.bounds
         )
+        gradient_evaluations += 1
         update_applied: bool | None = None
         if previous_gradient is not None and previous_point is not None:
             inverse_hessian, update_applied = bfgs_inverse_update(
@@ -180,13 +187,17 @@ def quasi_newton(
                 curvature_tolerance=options.curvature_tolerance,
             )
         direction = -(inverse_hessian @ gradient)
-        reset_to_identity = float(direction @ gradient) >= 0.0
+        reset_to_identity = not _is_descent_direction(direction, gradient)
         if reset_to_identity:
             inverse_hessian = np.eye(problem.bounds.dimension)
             direction = -gradient
         # Keep the search ray inside the box before selecting a step length.
         direction = _project_direction(direction, gradient, current, problem.bounds)
         direction = _normalize_if_requested(direction, options.normalize_direction)
+        if not np.any(direction):
+            status = OptimizationStatus.CONVERGED
+            message = "No bound-feasible first-order descent direction remains."
+            break
         maximum_step = float(problem.bounds.maximum_step(current, direction)[0])
         search = (
             _default_line_search(
@@ -199,6 +210,7 @@ def quasi_newton(
         next_point = problem.bounds.clip(current + search.step_size * direction)[0]
         next_values, records = evaluator.evaluate(next_point)
         next_value = float(next_values[0])
+        unchanged = np.array_equal(next_point, current)
         # Record both ends of the step before advancing the current iterate.
         history.append(
             QuasiNewtonIteration(
@@ -217,6 +229,7 @@ def quasi_newton(
             )
         )
         _retain_history(history, options.history_stride, options.history_limit)
+        completed_iterations = iteration
         # The default test measures objective change, not gradient stationarity.
         converged = _has_converged(
             current_value,
@@ -231,14 +244,13 @@ def quasi_newton(
             status = OptimizationStatus.STOPPED
             message = "Stopped by callback."
             break
-        if (
-            converged
-            and search.step_size == 0.0
-            and np.linalg.norm(_project_direction(-gradient, gradient, current, problem.bounds))
-            > options.objective_tolerance
-        ):
+        if unchanged and search.step_size == 0.0 and not search.converged:
             status = OptimizationStatus.NO_FEASIBLE_STEP
             message = "Line search failed to find an improving feasible step."
+            break
+        if unchanged:
+            status = OptimizationStatus.NO_REPRESENTABLE_PROGRESS
+            message = "The accepted nonstationary step cannot change stored coordinates."
             break
         if converged:
             status = OptimizationStatus.CONVERGED
@@ -257,11 +269,11 @@ def quasi_newton(
         status=status,
         success=status is OptimizationStatus.CONVERGED,
         message=message,
-        n_iterations=history[-1].iteration if history else 0,
+        n_iterations=completed_iterations,
         counts=EvaluationCounts(
             objective=evaluator.objective_evaluations,
             constraints=evaluator.constraint_evaluations,
-            gradient=history[-1].iteration if history else 0,
+            gradient=gradient_evaluations,
         ),
         initial_point=_single_initial_point(problem),
         initial_objective_value=initial_value,

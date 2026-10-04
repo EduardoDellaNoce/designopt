@@ -103,7 +103,12 @@ That extra storage and arrays created by supplied functions are outside these es
 Material products and quotients use binary exponent scaling to avoid intermediate overflow.
 Compliance is extension per unit axial force; stiffness is its reciprocal.
 Continuous compliance normalizes material profiles and the integration coordinate before combining material factors.
-Available response output groups must be finite: they cannot contain NaN or infinity.
+Available calculated response output groups must be finite: they cannot contain NaN or infinity.
+Movable-node evaluation preserves unavailable mass and buckling as negative infinity by default.
+These signals satisfy upper-only requirements and retain the fixed column layout.
+Known geometry or equilibrium failures return positive infinity in the affected design row.
+Other rows remain usable. Low-level analysis identifies these failures with `TrussDesignRejectedError`.
+Malformed inputs, resource limits, and numerical range failures remain diagnostic errors.
 Unrepresentable mass, stress, or stiffness raises a range error that names the affected quantity.
 
 For tube designs, specify radius and wall fraction with `thickness = radius * fraction` and `0 < fraction <= 1`.

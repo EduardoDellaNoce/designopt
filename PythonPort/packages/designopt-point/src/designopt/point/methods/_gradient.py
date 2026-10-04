@@ -99,14 +99,36 @@ def _single_initial_point(problem: OptimizationProblem) -> FloatArray:
 def _normalize_if_requested(direction: FloatArray, normalize: bool) -> FloatArray:
     """Normalize a direction when requested while preserving a zero vector.
 
-    If normalization is enabled, divide a nonzero direction by its Euclidean norm. Return a zero
-    direction unchanged in value. Normalization moves direction magnitude into the line-search
-    multiplier.
+    Scale by the largest absolute component before calculating the Euclidean norm.
+    This order preserves very small nonzero directions and avoids overflowing large finite norms.
+    Return a zero direction unchanged. Normalization moves direction magnitude into the
+    line-search multiplier.
     """
     if not normalize:
         return direction
-    norm = float(np.linalg.norm(direction))
-    return direction / norm if norm > 0.0 else np.zeros_like(direction)
+    if not np.all(np.isfinite(direction)):
+        raise ValueError("search direction must contain only finite values.")
+    scale = float(np.max(np.abs(direction)))
+    if scale == 0.0:
+        return np.zeros_like(direction)
+    scaled = direction / scale
+    return scaled / float(np.linalg.norm(scaled))
+
+
+def _is_descent_direction(direction: FloatArray, gradient: FloatArray) -> bool:
+    """Check the directional derivative sign without multiplying extreme raw scales.
+
+    Scale each vector by its largest absolute component before calculating the dot product.
+    Positive scaling preserves the derivative sign. A zero vector has no first-order descent.
+    This avoids overflowing large derivatives or underflowing small negative derivatives to zero.
+    """
+    if not np.all(np.isfinite(direction)) or not np.all(np.isfinite(gradient)):
+        raise ValueError("search direction and gradient must contain only finite values.")
+    direction_scale = float(np.max(np.abs(direction)))
+    gradient_scale = float(np.max(np.abs(gradient)))
+    if direction_scale == 0.0 or gradient_scale == 0.0:
+        return False
+    return float((direction / direction_scale) @ (gradient / gradient_scale)) < 0.0
 
 
 def _gradient(
@@ -168,7 +190,7 @@ def _project_direction(
         ((point <= bounds.lower) & (projected < 0.0))
         | ((point >= bounds.upper) & (projected > 0.0))
     ] = 0.0
-    if float(projected @ gradient) >= 0.0:
+    if not _is_descent_direction(projected, gradient):
         projected = -gradient.copy()
         projected[
             ((point <= bounds.lower) & (projected < 0.0))

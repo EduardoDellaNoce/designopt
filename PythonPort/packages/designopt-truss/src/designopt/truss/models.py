@@ -29,6 +29,7 @@ from designopt.core.arrays import (
 from designopt.core.mapping import MappingResult
 from designopt.truss._numerics import positive_product_quotient, require_available_values
 from designopt.truss.analysis import (
+    TrussDesignRejectedError,
     TrussGeometry,
     TrussModel,
     TrussWorkPolicy,
@@ -596,8 +597,7 @@ def evaluate_movable_node_truss(
     density, moments_of_inertia : array_like, optional
         Positive scalar or per-element values used for mass and Euler buckling.
     available_measures_only : bool, default=False
-        Omit unavailable mass and buckling columns, producing finite measures suitable for
-        ``CallableMapping`` and ``SurrogateMapping``. Use :func:`truss_performance_names`
+        Omit unavailable mass and buckling columns. Use :func:`truss_performance_names`
         with the same availability flags for column metadata. The default preserves explicit
         ``-inf`` markers for unavailable measures.
 
@@ -613,13 +613,22 @@ def evaluate_movable_node_truss(
         compression/buckling-load ratios. The first column is ``dot(force, displacement) /
         norm(force)`` over the complete load case and remains zero for zero load. Tension
         has zero buckling demand. Mass is ``-inf`` when density is absent; every buckling
-        value is ``-inf`` when inertia is absent.
+        value is ``-inf`` when inertia is absent. Known geometry or equilibrium failures
+        return positive infinity in the affected row. Other rows keep their responses.
+
+    Raises
+    ------
+    ValueError
+        If inputs are malformed or an available response exceeds the numerical range.
 
     Notes
     -----
     Fill NaN coordinate positions from each design row and prepare that geometry separately.
     Rebuild equilibrium for each design. Optional density and inertia determine whether mass and
     buckling output groups are available.
+    The default fixed column layout preserves unavailable properties as neutral upper-bound
+    signals. Convert known structural failures to rejection signals only. Arithmetic range and
+    resource failures still propagate, so they cannot masquerade as physical rejection.
     """
 
     base = as_samples(definition.node_positions, name="node_positions", finite=False)
@@ -659,7 +668,11 @@ def evaluate_movable_node_truss(
             definition.node_forces,
             definition.connectivity,
         )
-        result = analyze_truss(_model(current, areas, moduli), work_policy=policy)
+        try:
+            result = analyze_truss(_model(current, areas, moduli), work_policy=policy)
+        except TrussDesignRejectedError:
+            output[index] = np.inf
+            continue
         lengths = _element_lengths(current)
         total_mass = (
             -np.inf
@@ -678,20 +691,24 @@ def evaluate_movable_node_truss(
                 allow_zero=True,
             )
         )
-        output[index] = np.concatenate(
-            (
-                [_load_direction_displacement(result.displacements, definition.node_forces)],
-                [total_mass],
-                np.abs(result.stress),
-                buckling,
-            )
+        output[index] = require_available_values(
+            np.concatenate(
+                (
+                    [_load_direction_displacement(result.displacements, definition.node_forces)],
+                    [total_mass],
+                    np.abs(result.stress),
+                    buckling,
+                )
+            ),
+            name="performance",
+            allow_absent=True,
         )
     if available_measures_only:
         keep = np.ones(output.shape[1], dtype=np.bool_)
         keep[1] = density is not None
         keep[2 + number_elements :] = moments_of_inertia is not None
-        return require_available_values(output[:, keep], name="performance")
-    return require_available_values(output, name="performance", allow_absent=True)
+        return output[:, keep]
+    return output
 
 
 def truss_performance_names(

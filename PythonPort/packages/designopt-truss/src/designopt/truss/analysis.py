@@ -35,6 +35,22 @@ from designopt.core.resources import ResourceBudgetPolicy
 from designopt.truss._numerics import positive_product_quotient
 
 
+class TrussDesignRejectedError(ValueError):
+    """Report a known geometry or equilibrium failure for a truss design.
+
+    A zero-length element, a structural mechanism, or an unresolved equilibrium prevents a
+    usable model response. Application evaluators can reject that design without aborting other
+    rows. Malformed inputs, resource limits, and arithmetic range failures remain separate
+    errors and must not be converted into a rejection signal.
+
+    Notes
+    -----
+    The inherited ValueError constructor accepts positional diagnostic values.
+    Its standard args attribute retains those values. Analysis functions supply one message
+    identifying the unusable geometry or equilibrium. No custom constructor changes this behavior.
+    """
+
+
 @dataclass(frozen=True, slots=True, eq=False)
 class TrussModel(ImmutableArrayRecord):
     """Store validated truss geometry, materials, loads, and supports.
@@ -246,7 +262,9 @@ class TrussGeometry(ImmutableArrayRecord):
         )
         subtraction_tolerance = endpoint_spacing * (differences != 0.0)
         if np.any(lengths <= _row_norm(subtraction_tolerance)):
-            raise ValueError("every truss element must exceed the numerical length tolerance")
+            raise TrussDesignRejectedError(
+                "every truss element must exceed the numerical length tolerance"
+            )
         directions = differences / lengths[:, None]
         dofs = (connectivity[:, :, None] * dimension + np.arange(dimension)).reshape(
             -1, 2 * dimension
@@ -346,9 +364,11 @@ def analyze_truss(
 
     Raises
     ------
-    ValueError
+    TrussDesignRejectedError
         If an element is numerically zero length, the free stiffness is singular, or the
         equilibrium residual cannot be satisfied.
+    ValueError
+        If inputs or an available numerical response are outside their accepted domains.
 
     Notes
     -----
@@ -417,14 +437,14 @@ def analyze_truss(
             factor = splu(equilibrated.tocsc())
             solved = factor.solve(right_hand_side / scale) / scale
         except RuntimeError as error:
-            raise ValueError(
+            raise TrussDesignRejectedError(
                 "free-degree stiffness is singular; check supports and mechanisms"
             ) from error
         if not np.all(np.isfinite(solved)):
-            raise ValueError("free-degree stiffness is singular or produced a nonfinite solution")
+            raise ValueError("displacement numeric range is not representable")
         backward_error = _backward_error(equilibrated, solved * scale, right_hand_side / scale)
         if backward_error > 1e-8:
-            raise ValueError("stiffness solve did not satisfy equilibrium")
+            raise TrussDesignRejectedError("stiffness solve did not satisfy equilibrium")
         inverse = LinearOperator(
             free_stiffness.shape,
             matvec=lambda value: factor.solve(value.reshape(-1) / scale) / scale,
@@ -458,7 +478,7 @@ def analyze_truss(
         response_error = _relative_residual(internal[free] - force[free], denominator)
         backward_error = max(backward_error, response_error)
         if response_error > 1e-8:
-            raise ValueError("recovered axial forces did not satisfy equilibrium")
+            raise TrussDesignRejectedError("recovered axial forces did not satisfy equilibrium")
     if any(np.any(~np.isfinite(value)) for value in (reaction, axial, strain, stress)):
         raise ValueError("truss response numeric range is not representable")
     return TrussResult(
@@ -561,7 +581,7 @@ def _require_rigidity(compatibility: csr_matrix, policy: ResourceBudgetPolicy) -
     number_free = compatibility.shape[1]
     column_scale = np.sqrt(np.asarray(compatibility.power(2).sum(axis=0)).reshape(-1))
     if compatibility.shape[0] < number_free or np.any(column_scale == 0.0):
-        raise ValueError("free-degree stiffness is singular; truss has a mechanism")
+        raise TrussDesignRejectedError("free-degree stiffness is singular; truss has a mechanism")
     policy.estimate_allocation(
         int(number_free), int(number_free), copies=2, operation="rigidity structural workspace"
     )
@@ -574,7 +594,9 @@ def _require_rigidity(compatibility: csr_matrix, policy: ResourceBudgetPolicy) -
         block = compatibility[:, indices]
         block = block[np.asarray(abs(block).sum(axis=1)).reshape(-1) > 0]
         if block.shape[0] < block.shape[1]:
-            raise ValueError("free-degree stiffness is singular; truss has a mechanism")
+            raise TrussDesignRejectedError(
+                "free-degree stiffness is singular; truss has a mechanism"
+            )
         policy.estimate_allocation(
             int(block.shape[0]), int(block.shape[1]), copies=4, operation="rigidity QR workspace"
         )
@@ -582,7 +604,9 @@ def _require_rigidity(compatibility: csr_matrix, policy: ResourceBudgetPolicy) -
         _, triangular, _ = qr(normalized.toarray(), mode="economic", pivoting=True)
         tolerance = np.finfo(float).eps * max(normalized.shape)
         if np.any(np.abs(np.diag(triangular)) <= tolerance):
-            raise ValueError("free-degree stiffness is singular; truss has an unresolved mechanism")
+            raise TrussDesignRejectedError(
+                "free-degree stiffness is singular; truss has an unresolved mechanism"
+            )
 
 
 def _deterministic_inverse_norm(inverse: LinearOperator) -> float:

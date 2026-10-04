@@ -16,11 +16,17 @@ or the default for movable-node physical stresses.
 its geometric deformed-length measure. Use that standalone function explicitly
 when geometric elongation is the intended postprocessing quantity.
 
-Movable-node evaluation retains legacy negative-infinity placeholders for
-unavailable mass/buckling measures by default. For finite core mapping responses,
-set `available_measures_only=True`; unavailable columns are then omitted, and
+Movable-node evaluation retains negative-infinity signals for unavailable
+mass/buckling measures by default. `CallableMapping` preserves these signals.
+An upper-only requirement accepts them; a finite lower limit rejects them.
+Set `available_measures_only=True` to omit unavailable columns, and
 `truss_performance_names(..., include_mass=..., include_buckling=...)` describes
-the selected layout. Material-property results provide `.to_mapping_result()`.
+the selected layout. Known geometry or equilibrium failures return positive infinity
+in the affected movable-node design row. Other rows retain their responses.
+`TrussDesignRejectedError` identifies these failures in the low-level analysis.
+Malformed inputs, resource failures, and numerical range errors still raise diagnostic errors.
+Surrogate training and predictions require finite physical data.
+Material-property results provide `.to_mapping_result()`.
 For example, given an application `definition` and a compatible design row:
 
 ```python
@@ -70,8 +76,8 @@ using integer pre-allocation estimates. Wrappers expand at most `batch_size`
 rows at once; complete returned arrays still need to fit the policy. Results
 retain the effective policy and batch memory estimate. Sparse factor fill and
 allocations inside caller-supplied functions are outside these repeatable estimates. All
-available response channels must be finite; explicit absent mass/buckling
-placeholder values remain separate. Representable physical products use binary exponent
+available calculated response channels must be finite. Explicit absent mass/buckling
+signals and rejected movable-node design rows remain separate. Representable physical products use binary exponent
 scaling and continuous compliance uses normalized interpolation/integration.
 
 Sample tubes as radius plus wall fraction: `thickness = radius * wall_fraction`

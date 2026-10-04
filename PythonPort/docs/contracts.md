@@ -34,8 +34,20 @@ a scalar result and produces one output column.
 
 Deficits at or below zero satisfy requirements.
 Positive deficits violate requirements.
-Negative infinity marks an inactive requirement with no limit and is valid retained evaluation evidence.
-Not-a-number (NaN) values and positive infinity are invalid deficits.
+Negative infinity marks an automatically satisfied deficit and is valid retained evaluation evidence.
+For raw measures, negative infinity satisfies an upper-only requirement; a finite lower limit rejects it.
+Positive infinity explicitly rejects a model response in the affected requirement group.
+Scoring that group returns a false satisfaction label and positive-infinity score.
+Custom scorers do not receive rejected rows. Other scores must remain finite.
+`DesignEvaluation.model_rejected` combines positive-infinity rejection from both groups.
+`MappingEvaluator` preserves raw positive infinity even when its requirement limits are inactive.
+A physical-only rejection can retain a finite separate performance score.
+Not-a-number (NaN) responses and deficits are malformed data.
+Conversion skips inactive bounds before subtraction, so matching infinities cannot produce NaN.
+Nonfinite converted deficits, scores, and solver residuals from ordinary finite inputs remain diagnostic errors.
+`finite_solver_residuals` translates signed-infinity deficits into finite solver residuals.
+Solver adapters also retain an unweighted rejection inequality and qualify returned designs against raw evidence.
+Finite placeholders cannot certify model validity. Surrogate predictions and ordinary objective callbacks remain finite.
 For each sample, normalize geometric weights over finite active requirements only.
 Every built-in good scorer returns -1 for all-inactive rows and rows with no requirements.
 An active zero margin gives a default good score of zero.
@@ -87,6 +99,12 @@ threshold. Separate `useful_completion` identifies a finite feasible incumbent,
 including iteration-limit and no-new-design completion. A useful result does
 not imply threshold success or convergence. Disabling retained history does
 not change outcome fields, actual evaluations, iterations or termination reason.
+The returned `selected_observation_index` identifies its design, objective, and
+constraint evidence in the accumulated observations. Repeated noisy coordinates
+remain distinct records. Final qualification reads that row's residuals under
+the retained `constraint_tolerance`, preserving source tolerances when no override
+is supplied. It does not combine a historical objective with fresh constraint-only
+measurements. The retained `objective_threshold` identifies the success target.
 This D32 selection is recorded in the complete checkout's
 `docs/history/2026-10-01-audit-decision-addendum.md`; the original decision
 register is preserved as a historical snapshot.

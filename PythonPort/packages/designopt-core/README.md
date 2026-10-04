@@ -76,6 +76,13 @@ Samplers receive explicit NumPy random generators. Their algorithms and random v
 Each generator retains state that determines later draws. Reusing its initial state reproduces its draws.
 
 Requirement scoring treats negative-infinity deficits as inactive requirements.
+Raw negative infinity satisfies an upper-only requirement; a finite lower limit rejects it.
+Mapping results preserve signed infinity but reject NaN.
+Positive infinity explicitly rejects the affected requirement group and receives a false label and positive-infinity score.
+`DesignEvaluation.model_rejected` combines explicit rejection from both deficit groups.
+Surrogate predictions remain finite; numerical prediction failures cannot become structural rejection signals.
+`finite_solver_residuals` supplies a finite solver view while raw evaluations retain the original signals.
+Adapters must also keep an unweighted rejection inequality and independently qualify the returned raw model result.
 A deficit is a signed distance from the allowed measure limits: positive violates a limit; nonpositive satisfies it.
 Geometric weights are normalized over active requirements in each row.
 Every built-in good scorer returns `-1` when all requirements are inactive or the row has no requirements.

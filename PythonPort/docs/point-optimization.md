@@ -155,6 +155,23 @@ inconsistent data can leave a nonzero residual at a valid optimum.
 - `optimize_performance_score` minimizes the deficit score
   while treating physical deficits as inequalities.
 
+Mapped workflows keep inactive `-inf` and rejected `+inf` responses as raw evidence.
+They use finite solver values and append a separate inequality for raw rejection.
+Physical placeholders are multiplied by the positive physical weight; the rejection
+inequality remains unweighted. Final qualification always rejects a raw `+inf` row.
+Quantity mappers receive only usable rows. Multiple objective columns retain solver scalarization.
+Supplied quantity mappers must handle empty response batches to discover unknown
+output widths. After discovery, an entirely rejected batch skips those mappers.
+The performance score has a known width of one, so rejected batches skip its score callback immediately.
+The latest response also supplies uniquely matched final batch rows without new model work.
+Duplicate coordinates prevent ambiguous row-subset reuse.
+
+Quasi-Newton direction normalization scales components before computing their norm.
+This prevents finite tiny or large gradients from disappearing through norm arithmetic.
+If an accepted step cannot change the represented coordinates, the solver returns
+`NO_REPRESENTABLE_PROGRESS` with unsuccessful termination. A zero projected direction
+at an exact stationary or bounded minimum remains a successful stopping condition.
+
 Sampling accepts an injected sampler and sampler option mapping, preserves the
 feasibility-first/best-infeasible selection rule, and supports both
 threshold stopping and effective batch sizes independently of the threshold. The
@@ -340,8 +357,15 @@ termination. Sampling and Pareto retain their documented useful-result `success`
 meaning. Bayesian `success` and `converged` require a feasible objective-threshold
 certificate. Its separate `useful_completion` marks a finite feasible incumbent
 from threshold, iteration-limit or no-new-design completion. Harmless constraints
-do not change either classification; a failed final feasibility check clears both. Default Bayesian training deduplicates designs
-and never reevaluates known acquisition candidates; set
+do not change either classification. Final Bayesian qualification reads the
+selected observation's actual residuals, preserving source tolerances or the
+explicit `constraint_tolerance` override. `selected_observation_index` identifies
+that complete design/objective/constraint record; `selected_constraints` returns
+its one-row residual evidence. Equal coordinates can have different noisy
+observations. No constraint-only final measurement replaces this record.
+The result also retains its effective `objective_threshold`.
+Default Bayesian training deduplicates designs and never reevaluates known
+acquisition candidates; set
 `allow_repeated_evaluations=True` for explicitly noisy repeats. Counts include
 actual repeated rows. Predicted improvement records are finite nonnegative scores.
 Public point Gaussian process (GP) predictions default to response uncertainty, including observation noise variance.

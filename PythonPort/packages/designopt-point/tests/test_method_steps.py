@@ -183,8 +183,11 @@ def test_bfgs_history_explains_a_skipped_zero_curvature_update() -> None:
     assert_allclose(record.point, [1.5], atol=1e-12)
 
 
-def test_bfgs_history_distinguishes_an_applied_update_from_a_later_reset() -> None:
-    """At a stationary endpoint, an accepted curvature update can precede an identity reset."""
+def test_bfgs_stops_at_an_analytic_stationary_endpoint() -> None:
+    """A completed step reaches the quadratic minimum and stops successfully.
+
+    A zero gradient supplies no further descent direction at the analytic minimum.
+    """
     problem = OptimizationProblem.from_bounds(
         objective=lambda points: points[:, 0] ** 2,
         initial_design=[2.0],
@@ -201,11 +204,10 @@ def test_bfgs_history_distinguishes_an_applied_update_from_a_later_reset() -> No
             converged=True,
         ),
     )
-    record = result.history[1]
-    assert record.update_applied
-    assert record.reset_to_identity
-    assert_allclose(record.inverse_hessian, [[1.0]], atol=1e-12)
-    assert_allclose(record.point, [0.0], atol=1e-12)
+    assert_allclose(result.point, [0.0], atol=1e-12)
+    assert result.objective_value == pytest.approx(0.0, abs=1e-12)
+    assert result.success
+    assert result.converged
 
 
 @pytest.mark.parametrize(

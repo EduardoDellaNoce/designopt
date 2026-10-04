@@ -16,7 +16,6 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import cast
 
 import numpy as np
 
@@ -32,6 +31,7 @@ from designopt.sso.family.assignment_enumeration import (
     iter_assignment_schemes,
 )
 from designopt.sso.family.assignment_models import AssignmentScheme, _pattern_matrix
+from designopt.sso.family.component_feasibility import _run_bounded_optimizer
 from designopt.sso.family.component_regions import _constraint_values
 from designopt.sso.family.search_adapters import (
     BoundedOptimizer,
@@ -398,6 +398,8 @@ def optimize_box_product_family_exhaustive(
         Lower and upper bound pairs for each component assignment scheme, in the same order.
     constraint_function : VariantConstraint | None
         Optional constraint function. Values at or below zero are feasible.
+        Negative infinity is inactive. Positive infinity rejects the design.
+        Solver-only finite placeholders do not change final raw qualification.
     constraint_options : Mapping[str, object] | None
         Keyword options forwarded only to ``constraint_function``.
     maximum_schemes : int | None, default=100000
@@ -566,17 +568,14 @@ def optimize_box_product_family_exhaustive(
                     constraint_function,
                     constraint_options,
                 )
-                configurable_optimizer = cast(
-                    Callable[..., OptimizationResult],
+                optimization = _run_bounded_optimizer(
                     optimizer,
-                )
-                optimization = configurable_optimizer(
                     objective,
                     initial,
                     lower,
                     upper,
                     constraint,
-                    **dict(optimizer_options or {}),
+                    optimizer_options,
                 )
                 optimization = _validate_optimizer_candidate(
                     optimization,

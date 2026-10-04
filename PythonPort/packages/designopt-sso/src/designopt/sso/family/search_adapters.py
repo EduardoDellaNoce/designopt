@@ -16,11 +16,84 @@ from typing import Protocol
 import numpy as np
 from scipy.optimize import minimize
 
-from designopt.core.arrays import FloatArray, as_vector
+from designopt.core.arrays import FloatArray, as_float_array, as_vector
+from designopt.core.evaluation import finite_solver_residuals
 from designopt.sso.family.search_state import OptimizationResult
 
 type ScalarObjective = Callable[[FloatArray], float]
 type InequalityConstraint = Callable[[FloatArray], FloatArray]
+
+
+def _finite_solver_objective(
+    objective: ScalarObjective,
+    *,
+    allow_inactive_score: bool = False,
+) -> ScalarObjective:
+    """Adapt an explicit infinite signal only at the numerical solver boundary.
+
+    Keep finite values unchanged. Positive infinity receives the finite placeholder one.
+    Optional negative-infinity scores receive minus one. These placeholders guide numerical
+    work; the caller must qualify the raw objective, constraints, and membership afterward.
+    They are not engineering measurements or feasibility evidence.
+
+    Parameters
+    ----------
+    objective : callable
+        Raw scalar objective or common-design score.
+    allow_inactive_score : bool, default=False
+        Permit negative infinity as an inactive common-design score. Ordinary costs remain finite.
+
+    Returns
+    -------
+    callable
+        Scalar solver objective with finite placeholders for the permitted signals.
+    """
+
+    def evaluate(design: FloatArray) -> float:
+        """Return a finite solver value while keeping malformed results diagnostic."""
+        value = as_float_array(objective(design), name="optimizer objective")
+        if value.ndim or np.isnan(value):
+            raise ValueError("optimizer objective must be scalar and must not contain NaN")
+        if np.isposinf(value):
+            return 1.0
+        if np.isneginf(value):
+            if allow_inactive_score:
+                return -1.0
+            raise ValueError("ordinary optimizer objective must not be negative infinity")
+        return float(value)
+
+    return evaluate
+
+
+def _finite_solver_constraint(
+    constraint: InequalityConstraint | None,
+) -> InequalityConstraint | None:
+    """Append a rejection inequality to finite solver-only residual placeholders.
+
+    The final extra channel is positive one when any raw residual is positive infinity.
+    It is negative one otherwise. This channel keeps explicit rejection independent of
+    other residual magnitudes. The raw constraint still decides final qualification.
+
+    Parameters
+    ----------
+    constraint : callable or None
+        Raw nonpositive-feasible residual function. None means no constraint function.
+
+    Returns
+    -------
+    callable or None
+        Finite constraint function with a stable extra rejection channel, or None.
+    """
+    if constraint is None:
+        return None
+
+    def evaluate(design: FloatArray) -> FloatArray:
+        """Keep raw positive infinity rejected while presenting finite solver residuals."""
+        raw = as_float_array(constraint(design), name="optimizer constraint").reshape(-1)
+        finite = finite_solver_residuals(raw[None, :])[0]
+        return np.append(finite, 1.0 if np.any(np.isposinf(raw)) else -1.0)
+
+    return evaluate
 
 
 class BoundedOptimizer(Protocol):

@@ -786,12 +786,16 @@ class ProductFamilyOptimizationTests(unittest.TestCase):
         np.testing.assert_allclose(feasible.design, [1.0], atol=1e-12)
         self.assertAlmostEqual(feasible.cost, 11.0)
         self.assertEqual(feasible.output["sentinel"], 7)
-        np.testing.assert_allclose(feasible.output["constraint"], [-4.0], atol=1e-12)
+        residuals = feasible.output["constraint"]
+        self.assertTrue(np.all(residuals <= 0.0))
+        self.assertAlmostEqual(float(np.min(residuals)), -4.0)
         unavailable = candidates[(0, 1)]
         self.assertIsNone(unavailable.design)
         self.assertTrue(np.isposinf(unavailable.cost))
         self.assertEqual(unavailable.output["sentinel"], 7)
-        np.testing.assert_allclose(unavailable.output["constraint"], [-4.0, 6.0], atol=1e-12)
+        residuals = unavailable.output["constraint"]
+        self.assertAlmostEqual(float(np.min(residuals)), -4.0)
+        self.assertAlmostEqual(float(np.max(residuals)), 6.0)
 
     def test_failed_pattern_invalidates_shared_superset(self) -> None:
         """A certified empty intersection makes each containing group infeasible."""

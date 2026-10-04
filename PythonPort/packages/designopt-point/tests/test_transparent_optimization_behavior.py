@@ -326,9 +326,12 @@ class LoggingAndWorkflowTests(unittest.TestCase):
         self.assertAlmostEqual(result.objective, -1.5)
         self.assertTrue(result.optimization.success)
         assert_allclose(
-            result.optimization.evaluated_constraints.inequality,
-            [[-0.75], [-0.25], [0.25]],
+            result.optimization.evaluated_constraints.inequality[:, 0],
+            [-0.75, -0.25, 0.25],
             atol=1e-12,
+        )
+        np.testing.assert_array_equal(
+            result.optimization.evaluated_constraints.feasible(), [True, True, False]
         )
 
 
