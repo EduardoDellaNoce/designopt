@@ -29,7 +29,7 @@ from designopt.sso import (
     XRayDomain,
     XRaySession,
 )
-from designopt.xray import create_xray_gui
+from designopt.xray import XRayRenderPolicy, create_xray_gui
 from designopt.xray.gui import main, wrap_text_to_limit
 
 
@@ -288,7 +288,11 @@ def test_boundary_patches_honor_domain_patch_configuration(tmp_path: Path) -> No
 
 
 def test_save_sanitizes_and_disambiguates_axis_image_names(tmp_path: Path) -> None:
-    """Variable names cannot create paths or overwrite another axis export."""
+    """Variable names cannot create paths or overwrite another axis export.
+
+    Keep all six projection pairs. Export at 72 dots per inch (DPI), because filename safety
+    does not depend on image resolution.
+    """
 
     variables = (
         DesignVariable("a", 0, 1, 0.2, 0.8),
@@ -309,6 +313,7 @@ def test_save_sanitizes_and_disambiguates_axis_image_names(tmp_path: Path) -> No
         runtime,
         show=False,
         rng=np.random.default_rng(4),
+        render_policy=XRayRenderPolicy(export_dpi=72),
     )
     try:
         folder = controller.save(tmp_path)

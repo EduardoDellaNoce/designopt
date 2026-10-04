@@ -15,7 +15,7 @@ import numpy as np
 
 from designopt.sso.models import DesignEvaluation
 from designopt.sso.xray import DesignVariable, QuantityOfInterest, XRayDomain
-from designopt.xray import create_xray_gui
+from designopt.xray import XRayRenderPolicy, create_xray_gui
 
 
 def _domain() -> XRayDomain:
@@ -62,8 +62,18 @@ def test_cross_axes_motion_preserves_origin_interval() -> None:
 
 
 def test_exact_editor_accepts_disjoint_bounds_atomically_and_restores_rejection() -> None:
-    """Complete row edits accept a new geometry and rejected text resets visibly."""
-    controller = create_xray_gui(_domain(), show=False)
+    """Complete row edits accept a new geometry and rejected text resets visibly.
+
+    Use two variables and render at 72 dots per inch (DPI). Row validation and worker completion
+    do not depend on additional projection panels or pixel resolution.
+    """
+    domain = XRayDomain(
+        lambda samples: np.zeros((len(samples), 2)),
+        (DesignVariable("x", -1, 1, -0.5, 0.5), DesignVariable("y", 100, 200, 120, 180)),
+        (QuantityOfInterest("q0", upper=1), QuantityOfInterest("q1", upper=1)),
+        number_samples_per_plot=2,
+    )
+    controller = create_xray_gui(domain, show=False, render_policy=XRayRenderPolicy(render_dpi=72))
     try:
         controller.open_editor()
         for column, value in (
