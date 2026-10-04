@@ -22,8 +22,8 @@ representing the project publicly.
 ## Reporting and enforcement
 
 If the fork has a confidential way to report issues, report conduct concerns there.
-Otherwise, ask the hosting organization for a private maintainer contact. Do not publish
-personal or sensitive information.
+Otherwise, ask the hosting organization for a private maintainer contact.
+Keep personal and sensitive information private.
 
 Maintainers will review reports impartially and protect reporter privacy as far as
 possible. Their response will be proportionate to the behavior. They may edit or remove
