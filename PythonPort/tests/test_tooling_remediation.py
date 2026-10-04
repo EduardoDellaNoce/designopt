@@ -33,6 +33,7 @@ from designopt.point.results import PopulationOptimizationResult
 from tests.release_evidence_support import _qualified_report
 from tooling import publication, qualification
 from tooling.distributions import discover_distributions
+from tooling.process_scope import ProcessScope
 from tooling.repository import repository_identity
 from tooling.workspace import discover_workspace
 
@@ -346,3 +347,60 @@ def test_stage_rejects_and_cleans_a_surviving_descendant(tmp_path: Path) -> None
                 )
             else:
                 os.kill(child_id, 9)
+
+
+def test_process_scope_waits_for_running_members_and_preserves_unowned_processes(
+    tmp_path: Path,
+) -> None:
+    """Verify that termination removes owned processes before returning.
+
+    A pipe reports the child process identifier before its parent blocks.
+    This handshake establishes the owned tree without a delay-based readiness check.
+    An independent process must remain alive after the owned tree exits.
+    """
+    blocked = "import threading; threading.Event().wait()"
+    parent = (
+        "import signal,subprocess,sys,threading; "
+        f"p=subprocess.Popen([sys.executable,'-c',{blocked!r}]); "
+        "signal.signal(signal.SIGTERM,lambda *_:sys.exit(p.wait())); "
+        "print(p.pid,flush=True); threading.Event().wait()"
+    )
+    scope = ProcessScope(tmp_path)
+    independent = subprocess.Popen((sys.executable, "-c", blocked))
+    reader, writer = os.pipe()
+    try:
+        with os.fdopen(reader, "r", encoding="utf-8") as ready_stream:
+            with os.fdopen(writer, "w", encoding="utf-8") as log_stream:
+                process = scope.start((sys.executable, "-c", parent), dict(os.environ), log_stream)
+            try:
+                child_id = int(ready_stream.readline())
+                assert process.poll() is None
+                assert _alive(child_id)
+                scope.terminate(process)
+                assert not _alive(process.pid)
+                assert not _alive(child_id)
+                assert independent.poll() is None
+            finally:
+                scope.terminate(process)
+    finally:
+        independent.terminate()
+        independent.wait(timeout=5)
+
+
+def test_process_scope_accepts_completed_work_and_repeated_cleanup(tmp_path: Path) -> None:
+    """Verify that completed work reports no abandoned members and permits cleanup again.
+
+    The worker exits without descendants. An empty owned job requires no termination wait.
+    Repeated cleanup must not inspect or terminate the caller's enclosing job.
+    """
+    scope = ProcessScope(tmp_path)
+    with (tmp_path / "completed.log").open("w", encoding="utf-8") as log_stream:
+        process = scope.start((sys.executable, "-c", "pass"), dict(os.environ), log_stream)
+        try:
+            assert process.wait(timeout=5) == 0
+            assert not scope.finish(process)
+            scope.terminate(process)
+            assert not scope.finish(process)
+            assert process.returncode == 0
+        finally:
+            scope.terminate(process)

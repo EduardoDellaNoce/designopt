@@ -1,11 +1,10 @@
 """Start qualification workers and remove their remaining child processes.
 
 Use Windows job objects or Portable Operating System Interface (POSIX) process groups to
-own the
-complete process lifetime.
+own the complete process lifetime.
 
-A Windows job object groups processes so closing its configured handle terminates the
-entire group.
+A Windows job object groups processes for termination and exit checks.
+Keep its configured handle open until its member processes exit.
 A process group groups related processes for signaling on POSIX systems.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
@@ -106,14 +105,11 @@ class ProcessScope:
     Notes
     -----
     If child processes remain after the parent succeeds, report the stage as abandoned
-    work. On
-    Windows, a job object terminates its member processes when its handle closes. If the
-    worker
-    cannot join that job, startup fails. On Portable Operating System Interface (POSIX)
-    systems,
-    start a new session and clean its process group. Clean the group even when the group
-    leader
-    has already exited.
+    work. On Windows, terminate the job members and wait for their exit before closing
+    its handle. The kill-on-close limit also terminates members if cleanup fails.
+    If the worker cannot join that job, startup fails. On Portable Operating System
+    Interface (POSIX) systems, start a new session and clean its process group.
+    Clean the group even when the group leader has already exited.
     """
 
     def __init__(self, workspace: Path) -> None:
@@ -135,6 +131,7 @@ class ProcessScope:
                 wintypes.BOOL,
             ),
             ("AssignProcessToJobObject", [wintypes.HANDLE, wintypes.HANDLE], wintypes.BOOL),
+            ("TerminateJobObject", [wintypes.HANDLE, wintypes.UINT], wintypes.BOOL),
             ("OpenProcess", [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD], wintypes.HANDLE),
             (
                 "QueryInformationJobObject",
@@ -216,15 +213,49 @@ class ProcessScope:
             self._close_job()
             raise
 
-    def _close_job(self) -> None:
-        """Close the Windows job handle and terminate any remaining member processes.
+    def _active_job_processes(self) -> int:
+        """Return the number of processes still associated with the owned Windows job.
 
-        The configured kill-on-close limit performs the termination.
+        Return zero when this scope has no job handle. Never query the caller's job.
 
-        A handle is the operating-system reference to the job object. Its configured
-        close behavior ends remaining member processes.
+        Native accounting removes a terminated member after its exit completes.
+        A null job handle would instead query the calling process's job.
         """
-        if self._job is not None:
+        if self._job is None:
+            return 0
+        accounting = _Accounting()
+        if not self._kernel.QueryInformationJobObject(
+            self._job,
+            1,
+            ctypes.byref(accounting),
+            ctypes.sizeof(accounting),
+            None,
+        ):
+            raise cast(Any, ctypes).WinError(ctypes.get_last_error())
+        return int(accounting.active_processes)
+
+    def _close_job(self) -> None:
+        """Terminate Windows job members, wait for their exit, and close the handle.
+
+        Allow at most five seconds for the owned job to become empty.
+        If termination or its exit check fails, still close the handle.
+
+        Native termination requests can return before process exit completes.
+        Keep the job handle so its accounting can confirm that all members exited.
+        The configured kill-on-close limit provides cleanup if the exit check fails.
+        """
+        if self._job is None:
+            return
+        try:
+            if not self._kernel.TerminateJobObject(self._job, 1):
+                raise cast(Any, ctypes).WinError(ctypes.get_last_error())
+            deadline = time.monotonic() + 5.0
+            while self._active_job_processes():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("Windows job member termination did not complete.")
+                time.sleep(min(0.02, remaining))
+        finally:
             self._kernel.CloseHandle(self._job)
             self._job = None
 
@@ -243,22 +274,12 @@ class ProcessScope:
     def finish(self, process: subprocess.Popen[str], /) -> bool:
         """Remove remaining processes and return whether any survived the parent exit.
 
-        Query the Windows job or check the process group before terminating the
-        remaining
-        members.
+        Query the Windows job or check the process group before terminating members.
+        On Windows, wait until the owned job is empty before returning.
         """
         if os.name == "nt":
-            accounting = _Accounting()
             try:
-                if not self._kernel.QueryInformationJobObject(
-                    self._job,
-                    1,
-                    ctypes.byref(accounting),
-                    ctypes.sizeof(accounting),
-                    None,
-                ):
-                    raise cast(Any, ctypes).WinError(ctypes.get_last_error())
-                return bool(accounting.active_processes)
+                return bool(self._active_job_processes())
             finally:
                 self._close_job()
         surviving = self._group_exists(process.pid)
@@ -268,9 +289,9 @@ class ProcessScope:
     def terminate(self, process: subprocess.Popen[str], /) -> None:
         """Terminate the owned processes, including children whose parent has exited.
 
-        On Windows, close the job handle. Otherwise, request termination, then force
-        termination
-        after a bounded wait. Wait for a running parent process to exit.
+        On Windows, terminate the job and wait for its members to exit.
+        Otherwise, request termination, then force termination after a bounded wait.
+        Wait for a running parent process to exit.
         """
         if os.name == "nt":
             self._close_job()
