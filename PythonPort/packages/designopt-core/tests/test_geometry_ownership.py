@@ -100,7 +100,7 @@ class GeometryCompatibilityTests(unittest.TestCase):
         self.assertGreater(score[1], 0.0)
         lp_inside, lp_score = is_in_convex_hull_linear_programming(points, query)
         np.testing.assert_array_equal(lp_inside, inside)
-        np.testing.assert_array_equal(lp_score, [-1.0, 1.0])
+        np.testing.assert_allclose(lp_score, [-1.0, 1.0], rtol=1e-12, atol=1e-12)
 
     def test_facet_reference_preference_and_triangulation_boundary(self) -> None:
         """Reference points and free facets use stable indices starting at zero for the first
@@ -120,7 +120,7 @@ class GeometryCompatibilityTests(unittest.TestCase):
         np.testing.assert_array_equal(boundary, [0, 1, 2, 3])
 
     def test_ellipse_functions_construct_or_evaluate(self) -> None:
-        """The ellipse and circle factories also evaluate samples with a system-parameter vector."""
+        """The factories accept system-parameter vectors in the documented coordinate order."""
 
         geometry = ellipse_2d([0.0, 0.0], [2.0, 1.0])
         self.assertIsInstance(geometry, Ellipsoid)
@@ -338,7 +338,7 @@ class GeometryCompatibilityTests(unittest.TestCase):
         np.testing.assert_allclose(path, [0, 1, 3], atol=1e-12)
         single_order, single_path = sort_min_distance([[2.0]])
         np.testing.assert_array_equal(single_order, [0])
-        np.testing.assert_array_equal(single_path, [0.0])
+        np.testing.assert_allclose(single_path, [0.0], rtol=1e-12, atol=1e-12)
 
     def test_region_line_search_refines_the_analytic_boundary(self) -> None:
         """The inside/outside steps bracket x=0.6 within the requested tolerance."""
@@ -357,7 +357,7 @@ class GeometryCompatibilityTests(unittest.TestCase):
         self.assertGreaterEqual(outside[0], 0.4)
         self.assertLessEqual(outside[0] - inside[0], 1e-3 + 1e-12)
         zero, absent = region_limit_line_search(None, [[0.2]], [[0.0]], space)
-        np.testing.assert_array_equal(zero, [0.0])
+        np.testing.assert_allclose(zero, [0.0], rtol=1e-12, atol=1e-12)
         self.assertIsNone(absent)
         with self.assertRaisesRegex(ValueError, "positive and finite"):
             region_limit_line_search(None, [[0.2]], [[1.0]], space, tolerance=np.inf)

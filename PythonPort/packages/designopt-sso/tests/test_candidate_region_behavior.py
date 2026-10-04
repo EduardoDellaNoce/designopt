@@ -1,4 +1,4 @@
-"""Test candidate-region geometry and sampling behavior.
+"""Test candidate-region geometry, membership, growth, and sampling behavior.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -30,7 +30,7 @@ from designopt.sso import (
 
 
 class CandidateRegionGeometryBehaviorTests(unittest.TestCase):
-    """Verify candidate-space geometry behavior."""
+    """Check candidate geometry against analytic membership and measure expectations."""
 
     def test_ungenerated_regions_enforce_outer_bounds_and_unavailable_measure(self) -> None:
         """Preserve outer-domain membership and unavailable measure signals."""
@@ -51,7 +51,7 @@ class CandidateRegionGeometryBehaviorTests(unittest.TestCase):
         self.assertIsNone(corner.measure)
 
     def test_candidate_bounds_require_positive_width(self) -> None:
-        """Reject malformed and zero-width domains."""
+        """Reject malformed candidate domains and zero-width intervals."""
 
         invalid = Box(np.array([0.0, 1.0]), np.array([1.0, 1.0]))
         constructors = (
@@ -86,7 +86,7 @@ class CandidateRegionGeometryBehaviorTests(unittest.TestCase):
         np.testing.assert_allclose(strict.box.as_array(), [[0, 0], [2, 1]])
         np.testing.assert_allclose(strict.sampling_box.as_array(), [[0, 0], [2, 1]])
         np.testing.assert_allclose(relaxed.sampling_box.as_array(), [[-0.5, -1], [2.5, 3]])
-        self.assertEqual(strict.measure, 2.0)
+        self.assertAlmostEqual(strict.measure, 2.0, delta=1e-12)
         self.assertEqual(strict.definition.is_shape.shape, (6,))  # type: ignore[union-attr]
         replacement = BoundingBoxRegion(Box(np.array([-1.0]), np.array([4.0]))).generated(
             [[0.0], [1.0]]
@@ -158,7 +158,7 @@ class CandidateRegionGeometryBehaviorTests(unittest.TestCase):
                         self.assertGreater(classification.score[1], 0.0)
 
     def test_planar_generation_growth_update_measure_and_shape(self) -> None:
-        """Check planar construction, update, and growth, with their dependent state."""
+        """Planar cuts change interval membership, sampling bounds, and measure consistently."""
 
         samples = np.array([[-2.0], [-0.8], [0.0], [0.9], [2.0]])
         bounds = Box(np.array([-2.0]), np.array([2.0]))
@@ -175,7 +175,7 @@ class CandidateRegionGeometryBehaviorTests(unittest.TestCase):
             [True, True, False],
         )
         np.testing.assert_allclose(region.sampling_box.as_array(), [[-2.0], [0.0]])
-        self.assertEqual(region.measure, 2.0)
+        self.assertAlmostEqual(region.measure, 2.0, delta=1e-12)
         region = region.expanded(0.1)
         np.testing.assert_allclose(region.cuts[0].anchor, [0.4])
         np.testing.assert_allclose(region.sampling_box.as_array(), [[-2.0], [0.4]])
@@ -356,7 +356,9 @@ class CandidateRegionGeometryBehaviorTests(unittest.TestCase):
         )
         self.assertIsInstance(region, CandidateRegion)
         assert region.definition is not None
-        np.testing.assert_array_equal(region.definition.samples, [[0.25], [0.75]])
+        np.testing.assert_allclose(
+            region.definition.samples, [[0.25], [0.75]], rtol=1e-12, atol=1e-12
+        )
         np.testing.assert_array_equal(region.definition.is_inside, [True, False])
         np.testing.assert_array_equal(region.definition.is_shape, [True, True])
         for values in (

@@ -86,7 +86,7 @@ class ProductFamilyCommonalityCompletionTests(unittest.TestCase):
     """Verify multicomponent bounds, assignment grouping, and Bell-number results."""
 
     def test_bell_result_exposes_row_and_complete_stirling_table(self) -> None:
-        """The Bell number, its Stirling row, and the Stirling table share one typed result."""
+        """One typed result retains assignment bounds, component groups, and variant groups."""
 
         result = compute_bell_number(4)
         self.assertIsInstance(result, BellNumberResult)
@@ -99,7 +99,7 @@ class ProductFamilyCommonalityCompletionTests(unittest.TestCase):
         self.assertEqual(compute_bell_number(0).stirling_table, ((1,),))
 
     def test_restricted_assignments_support_independent_component_types(self) -> None:
-        """A sequence of matrices gives one independent result per component type."""
+        """A sequence of matrices supplies separate component inputs."""
 
         patterns = (
             np.array([[1, 1, 0], [0, 0, 1]], dtype=np.bool_),
@@ -251,7 +251,7 @@ class BatchFactoryCompletionTests(unittest.TestCase):
         return evaluator.marker
 
     def test_zero_argument_factory_is_supported_and_isolated(self) -> None:
-        """A zero-argument factory creates one evaluator per case."""
+        """A zero-input factory creates one evaluator per case."""
 
         calls = 0
 

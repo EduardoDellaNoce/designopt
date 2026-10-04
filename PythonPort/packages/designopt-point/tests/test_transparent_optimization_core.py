@@ -94,7 +94,7 @@ class ProblemModelTests(unittest.TestCase):
         self.assertEqual(evaluator.constraint_evaluations, 2)
 
     def test_objective_meta_terms_derive_limit_normalization(self) -> None:
-        """Only limit penalties are normalized, with the limit-span fallback order."""
+        """Only limit penalties are normalized using the available finite limit scale."""
 
         values = np.array([[2.0, 5.0], [4.0, 1.0]])
         options = ScalarizationOptions(

@@ -342,7 +342,7 @@ class ProductFamilyTests(unittest.TestCase):
         self.assertTrue(0.5 <= result.design[0] <= 1.0)
 
     def test_common_design_uses_active_samples_and_can_stop_before_optimization(self) -> None:
-        """The pooled minimax sample honors the early-stop option."""
+        """The pooled minimax search stops at the configured termination threshold."""
 
         regions = (
             analytical_interval_region(
@@ -437,7 +437,7 @@ class ProductFamilyOptimizationTests(unittest.TestCase):
             optimizer=midpoint_optimizer,
         )
         self.assertEqual(result.components[0].best.assignment.groups, (0, 0))
-        self.assertEqual(result.components[0].best.optimization.cost, 1.0)
+        self.assertAlmostEqual(result.components[0].best.optimization.cost, 1.0, delta=1e-12)
         self.assertEqual(len(result.components[0].candidates), 2)
 
     def test_component_exhaustive_rejects_infeasible_sharing(self) -> None:
@@ -457,7 +457,7 @@ class ProductFamilyOptimizationTests(unittest.TestCase):
         )
         self.assertTrue(np.isinf(result.candidates[0].optimization.cost))
         self.assertEqual(result.best.assignment.groups, (0, 1))
-        self.assertEqual(result.best.optimization.cost, 2.0)
+        self.assertAlmostEqual(result.best.optimization.cost, 2.0, delta=1e-12)
 
     def test_component_exhaustive_accepts_precomputed_bounds_and_initial_designs(self) -> None:
         """Prepared subproblem inputs bypass commonality discovery."""
@@ -482,8 +482,8 @@ class ProductFamilyOptimizationTests(unittest.TestCase):
         )
         np.testing.assert_allclose(result.candidates[0].optimization.design, starts[0])
         np.testing.assert_allclose(result.candidates[1].optimization.design, starts[1])
-        self.assertEqual(result.candidates[0].optimization.cost, 10.75)
-        self.assertEqual(result.candidates[1].optimization.cost, 21.5)
+        self.assertAlmostEqual(result.candidates[0].optimization.cost, 10.75, delta=1e-12)
+        self.assertAlmostEqual(result.candidates[1].optimization.cost, 21.5, delta=1e-12)
 
     def test_metaheuristic_is_injected_and_reuses_subproblem_cache(self) -> None:
         """Repeated compatible public calls retain the feasible assignment and true cost."""
@@ -562,7 +562,7 @@ class ProductFamilyOptimizationTests(unittest.TestCase):
             rng=np.random.default_rng(13),
         )
         self.assertEqual(result.candidate.assignment.groups, (0, 0, 0))
-        self.assertEqual(result.candidate.optimization.cost, 1.0)
+        self.assertAlmostEqual(result.candidate.optimization.cost, 1.0, delta=1e-12)
         self.assertIsInstance(result.metaheuristic_output, AssignmentGeneticOutput)
         output = result.metaheuristic_output
         assert isinstance(output, AssignmentGeneticOutput)
@@ -743,7 +743,7 @@ class ProductFamilyOptimizationTests(unittest.TestCase):
         self.assertAlmostEqual(best.cost, 1.5)
 
     def test_box_exhaustive_accepts_precomputed_assignment_bounds(self) -> None:
-        """Prepared box bounds keep the exhaustive solver input and result rules."""
+        """Prepared box bounds supply the exhaustive solver's group-specific domains."""
 
         def optimizer(
             objective: Callable[[NDArray[np.float64]], float],

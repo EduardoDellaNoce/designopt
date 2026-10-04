@@ -262,7 +262,9 @@ class LoggingAndWorkflowTests(unittest.TestCase):
         assert_allclose(constraints.history.inequality, np.array([[-1.0]]))
         assert_allclose(constraints.history.equality, np.array([[0.5]]))
 
-    def test_nonlinear_violation_adds_linear_inequality_and_weighted_squared_equality_terms(self) -> None:
+    def test_nonlinear_violation_combines_positive_inequalities_and_equality_residuals(
+        self,
+    ) -> None:
         """Positive inequality residuals contribute linear violations. Equality residuals contribute
         weighted squares.
         """
@@ -428,7 +430,7 @@ class PatternAndParetoSearchTests(unittest.TestCase):
 
 
 class VisualizationAndWrapperSurfaceTests(unittest.TestCase):
-    """Check plot functions and wrapper surfaces through observed results."""
+    """Check plot functions and named optimization wrappers through observed results."""
 
     def setUp(self) -> None:
         """Register cleanup for new test figures. Preserve existing figures."""
@@ -634,7 +636,7 @@ class VisualizationAndWrapperSurfaceTests(unittest.TestCase):
             controller.figure.canvas.draw()
 
     def test_public_wrapper_aliases_are_callable_end_to_end(self) -> None:
-        """Wrapper names are exported functions, not only dispatch strings."""
+        """Named wrappers execute their requested optimization methods through public functions."""
 
         scalar = OptimizationProblem.from_bounds(
             lambda points: (points[:, 0] - 0.2) ** 2,
@@ -900,7 +902,7 @@ class CompletionRegressionTests(unittest.TestCase):
     def test_penalty_factor_update_has_the_analytic_value(self) -> None:
         """Controlled penalty coefficients produce the documented update."""
 
-        self.assertEqual(penalty_factor_update(10.0, 5.0, 4), 2.5)
+        self.assertAlmostEqual(penalty_factor_update(10.0, 5.0, 4), 2.5, delta=1e-12)
 
     def test_population_convergence_distinguishes_stable_and_varying_objectives(self) -> None:
         """Population and optimum convergence predicates reject a materially varying state."""

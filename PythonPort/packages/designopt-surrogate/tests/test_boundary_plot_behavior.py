@@ -81,17 +81,15 @@ class LinearSurrogate:
 
 
 @dataclass(slots=True)
-class CountingMultiOutputSurrogate:
-    """Two-output model retaining the number of full-grid prediction calls."""
+class MultiOutputSurrogate:
+    """Model with coordinate-sum responses scaled by each output index."""
 
     design_samples: FloatArray
     measures: FloatArray | None = None
-    prediction_calls: int = 0
 
     def predict(self, design_samples: FloatArray) -> Prediction:
-        """Return scaled coordinate sums for every output and record the call."""
+        """Return scaled coordinate sums for every output."""
 
-        self.prediction_calls += 1
         total = np.sum(np.asarray(design_samples, dtype=float), axis=1)
         columns = 2 if self.measures is None else self.measures.shape[1]
         return Prediction(
@@ -100,7 +98,7 @@ class CountingMultiOutputSurrogate:
 
 
 class SurrogateBoundaryPlotTest(unittest.TestCase):
-    """The boundary plot exposes its ``y_value`` and isosurface branches.
+    """The boundary plot supports fixed vertical coordinates and three-dimensional isosurfaces.
 
     An isosurface contains points with the same predicted response or decision score.
     """
@@ -134,7 +132,7 @@ class SurrogateBoundaryPlotTest(unittest.TestCase):
         np.testing.assert_allclose(vertical, 2.5)
 
     def test_one_dimensional_boundary_defaults_to_zero(self) -> None:
-        """The default vertical coordinate of a one-dimensional boundary is zero."""
+        """The default vertical coordinate places one-dimensional crossing markers at zero."""
 
         model = LinearSurrogate(np.array([[0.0], [1.0]]))
         _, axes = plt.subplots()
@@ -192,7 +190,7 @@ class SurrogateBoundaryPlotTest(unittest.TestCase):
         assert_surface_projects_to_polygon(surfaces, _sum_plane_corners(1.25))
 
     def test_more_than_three_free_dimensions_are_rejected(self) -> None:
-        """Four free variables raise an unsupported-dimension error."""
+        """Four free variables exceed the supported plotting dimensions and raise an error."""
 
         model = LinearSurrogate(np.zeros((2, 4)))
         model.design_samples = np.array([[0.0, 0.0, 0.0, 0.0], [1.0, 1.0, 1.0, 1.0]])
@@ -250,13 +248,13 @@ class TopDownProgressPlotTest(unittest.TestCase):
     @staticmethod
     def _multi_output_result(
         dimension: int,
-    ) -> tuple[TopDownActiveLearningResult, tuple[CountingMultiOutputSurrogate, ...]]:
-        """Build a three-record, two-measure result with prediction counters."""
+    ) -> tuple[TopDownActiveLearningResult, tuple[MultiOutputSurrogate, ...]]:
+        """Build a three-record, two-measure result with distinct analytic responses."""
 
         train = np.vstack((np.zeros(dimension), np.ones(dimension)))
         selected = np.full((1, dimension), 0.5)
         selected_total = np.sum(selected, axis=1)
-        models = tuple(CountingMultiOutputSurrogate(train) for _ in range(3))
+        models = tuple(MultiOutputSurrogate(train) for _ in range(3))
         iterations = tuple(
             TopDownIteration(
                 iteration=index,
@@ -419,7 +417,7 @@ class TopDownProgressPlotTest(unittest.TestCase):
         train = np.array([[0.0, 0.0], [1.0, 1.0]])
         total = np.sum(train, axis=1)
         measures = np.column_stack((total, 2.0 * total, 3.0 * total))
-        model = CountingMultiOutputSurrogate(train, measures)
+        model = MultiOutputSurrogate(train, measures)
         figure = plot_surrogate_sections(
             model,
             interpolation_points=5,

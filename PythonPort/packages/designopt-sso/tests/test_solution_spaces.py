@@ -85,8 +85,8 @@ class SolutionSpaceModelTests(unittest.TestCase):
         box = Box(np.array([-1.0, 0.0]), np.array([1.0, 4.0]))
         self.assertEqual(box.dimension, 2)
         np.testing.assert_array_equal(box.classify([[0, 2], [2, 2]])[0], [True, False])
-        self.assertEqual(box_measure_volume(box), 8.0)
-        self.assertEqual(box_measure_minimum_length(box, weight=[2, 1]), 1.0)
+        self.assertAlmostEqual(box_measure_volume(box), 8.0, delta=1e-12)
+        self.assertAlmostEqual(box_measure_minimum_length(box, weight=[2, 1]), 1.0, delta=1e-12)
         with self.assertRaises(ValueError):
             Box(np.array([1.0]), np.array([0.0]))
 
@@ -427,10 +427,10 @@ class WorkflowTests(unittest.TestCase):
         np.testing.assert_allclose(output.performance_deficit[:, 0], [-0.5, -2.0])
 
     def test_multifidelity_decision_receives_design_sample(self) -> None:
-        """The decision function or object that can be called receives the design sample.
+        """The callable decision function receives the design sample.
 
-        The second row is selected from the design coordinate alone, which the
-        single-argument input and result rules cannot express.
+        The second row requests the high-fidelity result from its design coordinate.
+        Selection therefore depends on the design input, not only the low-fidelity response.
         """
 
         class Fixed:
@@ -1044,7 +1044,7 @@ class UtilityTests(unittest.TestCase):
         self.assertEqual(limits.maximum_variables, 3)
         self.assertEqual(limits.maximum_sheets, shared.maximum_sheets)
         self.assertEqual(limits.maximum_total_evaluations, 18)
-        self.assertEqual(limits.maximum_wall_time_seconds, 5.0)
+        self.assertAlmostEqual(limits.maximum_wall_time_seconds, 5.0, delta=1e-12)
         with self.assertRaisesRegex(ValueError, "trusted advanced override"):
             XRayResourceLimits(maximum_pairs=513)
         with self.assertRaisesRegex(ValueError, "confirmation text"):

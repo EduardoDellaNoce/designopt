@@ -121,7 +121,7 @@ class BenchmarkRegistryValueBehaviorTests(unittest.TestCase):
         # Use the rounded published optimum: https://www.sfu.ca/~ssurjano/hart6.html.
         # Input rounding limits precision. Compare the result to two decimal places.
         optimum = np.array([[0.20169, 0.150011, 0.476874, 0.275332, 0.311652, 0.6573]])
-        self.assertAlmostEqual(float(entry.function(optimum)[0]), -3.322368, places=2)
+        np.testing.assert_allclose(entry.function(optimum), [-3.322368], rtol=0.0, atol=1e-5)
 
     def test_easom_has_negative_unit_value_at_its_analytic_optimum(self) -> None:
         from designopt.point.benchmarks import easom

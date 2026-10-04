@@ -1,4 +1,4 @@
-"""Check X-Ray behavior against the interaction input and result rules.
+"""Check X-Ray interaction inputs, text wrapping, and result handling.
 
 Verify text wrapping, controls, bound dragging, selection copies, exports, and command-line startup.
 
@@ -83,7 +83,7 @@ def _write_mock_reader_xlsx(path: Path) -> None:
             )
 
 
-def test_wrap_text_to_limit_breaks_at_spaces_and_keeps_long_words() -> None:
+def test_wrap_text_to_limit_preserves_word_boundaries() -> None:
     """Text wraps at spaces, preserves long words, and validates the width."""
 
     assert wrap_text_to_limit("alpha beta gamma", 10) == "alpha beta\ngamma"

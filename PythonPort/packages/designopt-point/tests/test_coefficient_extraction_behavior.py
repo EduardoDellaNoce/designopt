@@ -61,7 +61,7 @@ class CoefficientTests(unittest.TestCase):
         self.assertEqual(quadratic.constant.shape, (0,))
 
     def test_standard_form_program_extraction_and_validation(self) -> None:
-        """Numeric probes recover the standard-form coefficients and validate the model."""
+        """Numeric callbacks yield coefficients in the standard quadratic-program form."""
 
         coefficients = extract_program_coefficients(
             lambda points: points[:, 0] ** 2 + points[:, 0] * points[:, 1] + 3.0,
@@ -73,7 +73,7 @@ class CoefficientTests(unittest.TestCase):
         assert coefficients.quadratic is not None
         assert_allclose(coefficients.quadratic, [[2.0, 1.0], [1.0, 0.0]])
         assert_allclose(coefficients.linear, [0.0, 0.0])
-        self.assertEqual(coefficients.constant, 3.0)
+        self.assertAlmostEqual(coefficients.constant, 3.0, delta=1e-12)
         assert_allclose(coefficients.inequality, [[1.0, 0.0], [0.0, -1.0]])
         assert_allclose(coefficients.inequality_bound, [2.0, 1.0])
         assert_allclose(coefficients.equality, [[1.0, 1.0]])

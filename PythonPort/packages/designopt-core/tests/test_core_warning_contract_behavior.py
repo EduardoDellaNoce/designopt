@@ -1,4 +1,4 @@
-"""Check the warning diagnostics of core numerical and graphics functions.
+"""Check numerical conditioning diagnostics, solver classifications, and graphics validation.
 
 Controlled stencils, solver results, and graphics inputs distinguish warning, result, and
 rejection paths.
@@ -21,7 +21,7 @@ from designopt.core.plotting import activate_graphics_object
 
 
 class FiniteDifferenceConditioningWarningTests(unittest.TestCase):
-    """Check the conditioning diagnostics of finite-difference coefficients."""
+    """Check conditioning diagnostics for finite-difference coefficient solves."""
 
     def test_ill_conditioned_stencil_warns(self) -> None:
         """A threshold of one and a wide stencil both report conditioning.
@@ -44,7 +44,7 @@ class FiniteDifferenceConditioningWarningTests(unittest.TestCase):
             )
 
     def test_disabled_conditioning_threshold_is_warning_free(self) -> None:
-        """A zero threshold silences the diagnostic."""
+        """A zero threshold silences the conditioning diagnostic."""
 
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
@@ -74,10 +74,10 @@ class ConvexHullSolverDiagnosticTests(unittest.TestCase):
 
 
 class GraphicsObjectActivationTests(unittest.TestCase):
-    """Check rejection of graphics objects that the figure helpers cannot use."""
+    """Check rejection of unsupported graphics objects."""
 
     def test_unsupported_graphics_object_is_rejected(self) -> None:
-        """An unsupported graphics object raises ``TypeError``."""
+        """An unsupported graphics object raises an input error."""
 
         figure = Figure()
         axes = figure.add_subplot()

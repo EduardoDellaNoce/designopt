@@ -67,7 +67,7 @@ class PlottingTests(unittest.TestCase):
         self.assertEqual([text.get_text() for text in legend.get_texts()], ["first", "second"])
 
     def test_figure_text_size_position_and_print_option_contracts(self) -> None:
-        """Figure text, size, position, and print options validate and format as documented."""
+        """Figure controls validate options and apply formatting to the selected figure."""
 
         figure, axes = plt.subplots()
         axes.plot([0, 1], [0, 1], label="series")

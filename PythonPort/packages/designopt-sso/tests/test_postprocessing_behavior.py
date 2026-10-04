@@ -261,7 +261,7 @@ def test_optimizer_trace_can_be_postprocessed() -> None:
 
 
 class LeanBoxDefaultCandidateTest(unittest.TestCase):
-    """``make_box_lean`` defaults its candidate box to the relaxed kept-sample bounding box."""
+    """``make_box_lean`` derives a candidate box from kept-sample bounds."""
 
     def test_default_candidate_box_matches_explicit_bounding_box(self) -> None:
         """Omitting the candidate box uses the relaxed kept-sample bounding box."""

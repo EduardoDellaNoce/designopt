@@ -121,7 +121,7 @@ class GeneticAlgorithmLeafOperatorTests(unittest.TestCase):
             fitness_one=fitness_one,
             fitness_two=fitness_two,
         )
-        assert_array_equal(heuristic_one, expected_better)
+        assert_allclose(heuristic_one, expected_better, atol=1e-12)
         ray_direction = expected_better - expected_worse
         ray_ratio = (heuristic_two - expected_better) / ray_direction
         assert_allclose(ray_ratio[:, 0], ray_ratio[:, 1])
@@ -230,7 +230,9 @@ class GeneticAlgorithmWorkflowBehaviorTests(unittest.TestCase):
         self.assertIsInstance(iteration, GeneticIteration)
         if not isinstance(iteration, GeneticIteration):
             self.fail("the GA must retain GeneticIteration records")
-        assert_array_equal(iteration.offspring[[0, 2]], np.array([[0.1], [0.2]]))
+        assert_allclose(
+            iteration.offspring[[0, 2]], np.array([[0.1], [0.2]]), rtol=1e-12, atol=1e-12
+        )
         assert_array_equal(iteration.crossover_is_offspring, np.ones(4, dtype=np.bool_))
         assert_array_equal(iteration.mutation_is_mutated, np.zeros(4, dtype=np.bool_))
         self.assertEqual(iteration.crossover_factors.shape, (2,))
@@ -304,14 +306,14 @@ class GeneticAlgorithmWorkflowBehaviorTests(unittest.TestCase):
             sampling_function=_fixed_sampler,
             convergence_function=_never_converged,
         )
-        self.assertEqual(observed["fitness"], 2.0)
+        self.assertAlmostEqual(observed["fitness"], 2.0, delta=1e-12)
         self.assertEqual(observed["selection"], 2)
-        self.assertEqual(observed["crossover"], 0.25)
-        self.assertEqual(observed["mutation"], 0.4)
+        self.assertAlmostEqual(observed["crossover"], 0.25, delta=1e-12)
+        self.assertAlmostEqual(observed["mutation"], 0.4, delta=1e-12)
         expected_fitness = normalized_fitness(result.initial_population_objectives, exponent=2.0)
-        assert_array_equal(observed["fitness_one"], expected_fitness[[0, 2]])
-        assert_array_equal(observed["fitness_two"], expected_fitness[[1, 3]])
-        assert_array_equal(result.history[0].mutated, np.full((4, 1), 0.4))
+        assert_allclose(observed["fitness_one"], expected_fitness[[0, 2]], atol=1e-12)
+        assert_allclose(observed["fitness_two"], expected_fitness[[1, 3]], atol=1e-12)
+        assert_allclose(result.history[0].mutated, np.full((4, 1), 0.4), rtol=1e-12, atol=1e-12)
 
     def test_legacy_three_argument_custom_crossover_remains_supported(self) -> None:
         """Three-argument crossover callbacks remain valid without a fitness-context argument."""
@@ -396,7 +398,7 @@ class GeneticAlgorithmWorkflowBehaviorTests(unittest.TestCase):
         for iteration in result.history:
             assert_array_equal(iteration.crossover_is_offspring, np.zeros(4, dtype=np.bool_))
             assert_array_equal(iteration.mutation_is_mutated, np.zeros(4, dtype=np.bool_))
-            assert_array_equal(iteration.population, result.initial_population)
+            assert_allclose(iteration.population, result.initial_population, atol=1e-12)
 
 
 if __name__ == "__main__":

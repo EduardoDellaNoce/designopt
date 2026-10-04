@@ -1,8 +1,9 @@
-"""Test trimming-order and leanness behavior.
+"""Test score-directed trimming order and kept-sample leanness guarantees.
 
-The tests cover two rules. The default trimming order is the two-direction score
-order: ascending score, then its reversal. Component leanness trimming never removes
-a kept sample; it applies no cut when no safe cut exists.
+The default score preference supplies ascending and descending removal orders.
+Component leanness keeps every retained sample. If no safe cut exists, it applies no cut.
+Opposite score directions explore different greedy removals.
+Both directions preserve the kept-sample guarantee.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -40,13 +41,13 @@ class ThresholdEvaluator:
 
 
 class TrimmingOrderDefaultTests(unittest.TestCase):
-    """Verify the ``OrderPreference='score'`` default order."""
+    """Verify the documented two-direction score preference."""
 
     def test_score_order_is_ascending_followed_by_its_reversal(self) -> None:
-        """Reproduce ``trimming_order`` columns for a hand-computed case."""
+        """Scores determine ascending and descending orders for only the excluded rows."""
 
         # Excluded rows 1, 2 and 4 carry scores 0.3, 0.1 and 0.7, so the
-        # ascending order is (2, 1, 4), and its flip follows as a second
+        # ascending order is (2, 1, 4). Its reversal supplies a second
         # greedy removal order.
         is_exclude = np.array([False, True, True, False, True])
         score = np.array([0.9, 0.3, 0.1, 0.5, 0.7])
@@ -64,7 +65,7 @@ class TrimmingOrderDefaultTests(unittest.TestCase):
         np.testing.assert_array_equal(trimming_order(is_exclude, score), order)
 
     def test_option_defaults_and_score_spellings_select_both_directions(self) -> None:
-        """Default box/component options request the two-direction order."""
+        """Default box and component options request both score directions."""
 
         self.assertIs(BoxSsoOptions().trimming_order, TrimmingOrderMode.BOTH)
         self.assertIs(ComponentSsoOptions().trimming_order, TrimmingOrderMode.BOTH)

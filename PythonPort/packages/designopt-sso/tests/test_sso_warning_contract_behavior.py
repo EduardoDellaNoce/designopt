@@ -1,4 +1,4 @@
-"""Test the warning branches of box and component solution space optimization.
+"""Test solution-space warnings for rejected samples and disabled logging.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -22,7 +22,7 @@ from designopt.sso import (
 
 
 class AllBadEvaluator:
-    """Reject every sample: a controlled all-bad evaluator."""
+    """Reject every supplied sample using a positive performance deficit."""
 
     def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
         """Return a strictly positive deficit for every supplied sample."""

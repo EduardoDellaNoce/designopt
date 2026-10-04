@@ -150,7 +150,7 @@ class TrussPlottingTests(unittest.TestCase):
             np.array([[[0.0, 0.0, 0.0], [1.0, 0.0, 1.0]], [[1.0, 0.0, 1.0], [1.0, 1.0, 2.0]]]),
         )
         np.testing.assert_allclose(collection.get_linewidths(), [1.0, 3.0])
-        np.testing.assert_array_equal(collection.get_array(), [-1.0, 1.0])
+        np.testing.assert_allclose(collection.get_array(), [-1.0, 1.0], rtol=1e-12, atol=1e-12)
         np.testing.assert_allclose(
             collection.get_colors()[:, :3], [[0.0, 0.0, 1.0], [1.0, 0.0, 0.0]]
         )

@@ -18,6 +18,18 @@ import pytest
 from designopt.surrogate.metrics import regression_metrics
 
 
+def test_zero_target_and_zero_mass_outlier_keep_manual_percentage_errors() -> None:
+    """Errors zero and minus one give mean square 0.5 and symmetric percentage error 100/3."""
+    result = regression_metrics([0.0, 1.0, 1e200], [0.0, 2.0, -1e200], sample_weights=[1, 1, 0])
+    # The zero target contributes zero error. The second row contributes 100% absolute
+    # percentage error and 200/3% symmetric percentage error. Average both effective rows.
+    np.testing.assert_allclose(result.mse, [0.5], rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(result.rmse, [np.sqrt(0.5)], rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(result.mape, [50.0], rtol=1e-12, atol=1e-11)
+    np.testing.assert_allclose(result.smape, [100.0 / 3.0], rtol=1e-12, atol=1e-11)
+    assert np.isnan(result.adjusted_r_squared[0])
+
+
 @pytest.mark.parametrize("outlier", [1e20, 1e200])
 def test_zero_mass_outlier_cannot_change_weighted_metrics(outlier: float) -> None:
     """The two effective observations have literal known errors."""

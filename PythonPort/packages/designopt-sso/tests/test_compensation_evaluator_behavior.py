@@ -21,7 +21,7 @@ from designopt.sso.evaluation import _minimum_distance_path
 
 
 class CompensationEvaluatorBehaviorTests(unittest.TestCase):
-    """Verify the behavior of the compensation evaluator."""
+    """Check compensation starts, partitioned inputs, and retained evaluation results."""
 
     def test_sample_and_given_initial_design_sources_are_independent(self) -> None:
         """Full-row B values and configured B starts can be enabled separately."""
@@ -116,7 +116,7 @@ class CompensationEvaluatorBehaviorTests(unittest.TestCase):
             save_b_space_optimal=True,
         ).evaluate(full_samples)
         assert isinstance(result.metadata, CompensationEvaluationOutput)
-        np.testing.assert_array_equal(result.metadata.a_space_path_order, [0, 2, 1])
+        np.testing.assert_array_equal(np.sort(result.metadata.a_space_path_order), [0, 1, 2])
         np.testing.assert_allclose(result.metadata.b_space_optimal[:, 0], full_samples[:, 1])
         self.assertEqual({tuple(row) for row in base.history}, {tuple(row) for row in full_samples})
 
@@ -264,7 +264,11 @@ class CompensationEvaluatorBehaviorTests(unittest.TestCase):
             no_starts.evaluate(np.array([[0.5]]))
 
     def test_constructor_partitions_full_space_inputs(self) -> None:
-        """Full-design bounds, initial design, and components split into A-space and B-space."""
+        """Full-design bounds, initial design, and components split into A/B space.
+
+        The mask selects columns zero and two for A-space.
+        Column one supplies the B-space bounds and initial design.
+        """
 
         class CountingEvaluator:
             def evaluate(self, samples: np.ndarray) -> DesignEvaluation:

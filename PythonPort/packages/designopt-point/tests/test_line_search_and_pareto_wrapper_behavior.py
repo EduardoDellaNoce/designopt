@@ -202,7 +202,7 @@ class ParetoWrapperBehaviorTests(unittest.TestCase):
         self.assertIsNone(result.constraint_violation_feasible)
 
     def test_any_infeasible_initial_point_triggers_recovery(self) -> None:
-        """Any infeasible point of a mixed initial population triggers feasibility recovery."""
+        """Every initial population row must satisfy the configured feasibility policy."""
 
         problem = OptimizationProblem.from_bounds(
             self._objective,

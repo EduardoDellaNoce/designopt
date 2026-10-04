@@ -1,6 +1,6 @@
 """Check differentiation, integration, filtering, and input/output (I/O) behavior.
 
-Literal numeric results and controlled filesystem fixtures verify the documented input
+Analytic numeric results and controlled filesystem fixtures verify public input
 and result rules and archive recovery. Fixtures are files and collaborators that set up
 the controlled test conditions.
 
@@ -216,7 +216,7 @@ class IntegrationTests(unittest.TestCase):
 
 
 class SignalFilteringTests(unittest.TestCase):
-    """Check signal filtering behavior, including rejection of invalid inputs."""
+    """Check polynomial preservation, filter step response, and rejection of invalid inputs."""
 
     def test_spencer_smoothing_preserves_cubic_signal(self) -> None:
         """Spencer's weights and the quadratic edge rule reproduce cubics."""

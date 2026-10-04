@@ -27,9 +27,9 @@ class ClassificationMetricTests(unittest.TestCase):
         self.assertEqual(matrix.true_positive_count, 1)
         self.assertEqual(matrix.true_negative_count, 1)
         metrics = classification_metrics(expected, predicted)
-        self.assertEqual(metrics.accuracy, 0.5)
-        self.assertEqual(metrics.f1_score, 0.5)
-        self.assertEqual(metrics.matthews_correlation, 0.0)
+        self.assertAlmostEqual(metrics.accuracy, 0.5, delta=1e-12)
+        self.assertAlmostEqual(metrics.f1_score, 0.5, delta=1e-12)
+        self.assertAlmostEqual(metrics.matthews_correlation, 0.0, delta=1e-12)
 
     def test_undefined_ratio_is_nan(self) -> None:
         metrics = classification_metrics([0, 0], [0, 0])
@@ -41,7 +41,7 @@ class ClassificationMetricTests(unittest.TestCase):
             confusion_matrix([0, 2], [0, 1])
 
     def test_confusion_matrix_preserves_shape_and_rejects_shape_mismatch(self) -> None:
-        """Label arrays keep their test columns and require identical shapes."""
+        """Label arrays retain test columns and require identical shapes."""
 
         expected = np.array([[1, 1, 0, 0], [0, 1, 1, 0]], dtype=bool)
         predicted = np.array([[1, 0, 1, 0], [0, 1, 0, 1]], dtype=bool)
@@ -54,7 +54,7 @@ class ClassificationMetricTests(unittest.TestCase):
             confusion_matrix(np.array([[1], [0]]), np.array([[1, 0]]))
 
     def test_evaluation_metrics_accept_counts_and_binary_test_columns(self) -> None:
-        """Four-count and membership-array routes give one metric value per test column."""
+        """Counts and membership arrays give the same classification ratios for each column."""
 
         count_metrics = classification_evaluation_metrics(2, 1, 3, 4)
         np.testing.assert_allclose(count_metrics, [0.7, 0.6, 0.75, 2 / 3, 2 / 3])

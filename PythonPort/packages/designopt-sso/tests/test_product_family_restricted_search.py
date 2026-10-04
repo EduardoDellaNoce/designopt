@@ -86,7 +86,7 @@ class RestrictedAssignmentSearchTest(unittest.TestCase):
                 )
 
     def test_normalization_and_infeasible_inputs(self) -> None:
-        """Empty and duplicate rows are ignored, and uncovered variants give no scheme."""
+        """Empty rows and duplicates are normalized. Uncovered variants cannot form assignments."""
 
         normalized = np.array([[1, 1, 0], [0, 0, 1]], dtype=np.bool_)
         redundant = np.array(

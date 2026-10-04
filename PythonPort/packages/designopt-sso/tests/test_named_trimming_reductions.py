@@ -48,7 +48,7 @@ def test_named_counts_use_each_candidates_component_membership(
     )
 
 
-def test_retained_volume_has_an_independent_interval_oracle() -> None:
+def test_retained_volume_matches_manual_interval_lengths() -> None:
     """Keeping [0,1] or [0,1,2] has one-dimensional measure one or two."""
     points = np.arange(4.0)[:, None]
     inside = np.ones(4, dtype=bool)

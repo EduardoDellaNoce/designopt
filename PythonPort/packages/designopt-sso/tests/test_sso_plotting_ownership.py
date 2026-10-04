@@ -63,9 +63,9 @@ class PlottingTests(unittest.TestCase):
         axes_2d = figure.add_subplot(132)
         (rectangle,) = plot_box(axes_2d, np.array([[1.0, 2.0], [4.0, 7.0]]))
         np.testing.assert_allclose(rectangle.get_xy(), [1.0, 2.0])
-        self.assertEqual(rectangle.get_width(), 3.0)
-        self.assertEqual(rectangle.get_height(), 5.0)
-        self.assertEqual(rectangle.get_facecolor()[-1], 0.0)
+        self.assertAlmostEqual(rectangle.get_width(), 3.0, delta=1e-12)
+        self.assertAlmostEqual(rectangle.get_height(), 5.0, delta=1e-12)
+        self.assertAlmostEqual(rectangle.get_facecolor()[-1], 0.0, delta=1e-12)
 
         axes_3d = figure.add_subplot(133, projection="3d")
         (collection,) = plot_box(

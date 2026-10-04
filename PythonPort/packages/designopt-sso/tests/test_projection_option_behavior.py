@@ -58,7 +58,7 @@ class ProjectionMapping:
 
 
 def test_custom_sampler_and_active_status_control_projection_labels() -> None:
-    """Custom sampler results and independent requirement masks set the projection labels."""
+    """Sampler results and independent requirement masks control projection labels."""
 
     def sampler(
         box: Box,
@@ -85,14 +85,14 @@ def test_custom_sampler_and_active_status_control_projection_labels() -> None:
         rng=np.random.default_rng(2),
     )
 
-    np.testing.assert_array_equal(projection.samples, 0.2)
+    np.testing.assert_allclose(projection.samples, 0.2, rtol=1e-12, atol=1e-12)
     np.testing.assert_array_equal(projection.is_good, False)
     np.testing.assert_array_equal(projection.is_feasible, True)
     np.testing.assert_array_equal(projection.requirement_violated, 2)
 
 
 def test_projection_plot_exposes_requirement_colors_intervals_and_navigation() -> None:
-    """Projection rendering exposes requirement-specific plot controls."""
+    """Projection rendering applies requirement-specific colors and supplied plot controls."""
 
     (projection,) = evaluate_selective_projection(
         ProjectionEvaluator(),
@@ -158,7 +158,7 @@ def test_selective_projection_preserves_shared_axes_labels_from_options() -> Non
 
 
 def test_selective_projection_slices_per_pair_axes_labels() -> None:
-    """A full design-variable label list is sliced per pair."""
+    """Each variable pair receives its corresponding design-variable labels."""
 
     figure, projections = plot_selective_projection(
         ProjectionEvaluator(),
@@ -200,7 +200,7 @@ def test_selective_projection_defaults_to_generic_labels_when_unset() -> None:
 
 
 def test_bottom_up_mapping_requires_and_applies_measure_limits() -> None:
-    """A direct bottom-up mapping input works without a manual adapter."""
+    """Direct mapping inputs apply supplied performance and physical measure limits."""
 
     solution = Box(np.full(2, -0.25), np.full(2, 0.25))
     design = Box(-np.ones(2), np.ones(2))

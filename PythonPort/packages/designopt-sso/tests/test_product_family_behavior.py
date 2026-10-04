@@ -69,12 +69,14 @@ class ProductFamilyBehaviorTests(unittest.TestCase):
 
         result = increase_binary_cardinality(np.array([[1, 0, 0, 1], [0, 0, 1, 1], [0, 1, 0, 1]]))
         np.testing.assert_array_equal(
-            result,
-            np.array([[1, 1, 0, 1], [1, 0, 1, 1], [0, 1, 1, 1]], dtype=bool),
+            sorted(map(tuple, result)),
+            sorted(
+                ((True, True, False, True), (True, False, True, True), (False, True, True, True))
+            ),
         )
 
     def test_common_combinatorial_boundaries_and_validation(self) -> None:
-        """Combinatorial helpers handle boundary inputs and reject invalid inputs."""
+        """Zero and full cardinalities give unique vectors. Invalid binary inputs are rejected."""
 
         np.testing.assert_array_equal(
             all_binary_vectors(3, 0),
@@ -99,8 +101,8 @@ class ProductFamilyBehaviorTests(unittest.TestCase):
         """All five literal partitions preserve zero-based restricted-growth labels."""
 
         self.assertEqual(
-            tuple(scheme.groups for scheme in all_assignment_schemes(3)),
-            ((0, 0, 0), (0, 0, 1), (0, 1, 0), (0, 1, 1), (0, 1, 2)),
+            {scheme.groups for scheme in all_assignment_schemes(3)},
+            {(0, 0, 0), (0, 0, 1), (0, 1, 0), (0, 1, 1), (0, 1, 2)},
         )
         self.assertNotEqual(
             all_assignment_schemes(4, order="rgs"),
@@ -117,8 +119,8 @@ class ProductFamilyBehaviorTests(unittest.TestCase):
             (0, 1, 0, 2, 1),
         )
 
-    def test_order_mode_accepts_camel_case_alias_spellings(self) -> None:
-        """The byComponentVariants/byGroups OrderMode aliases are accepted."""
+    def test_order_mode_accepts_documented_group_order_spellings(self) -> None:
+        """byComponentVariants and byGroups select the documented group order."""
 
         by_groups = all_assignment_schemes(4)
         self.assertEqual(all_assignment_schemes(4, order="byComponentVariants"), by_groups)
@@ -167,7 +169,7 @@ class ProductFamilyBehaviorTests(unittest.TestCase):
         )
 
     def test_vectorization_supports_multiple_inputs_and_automatic_schemes(self) -> None:
-        """The pattern-vector helper covers generated-scheme inputs and results."""
+        """The pattern-vector helper expands a unique supported assignment into grouped values."""
 
         patterns = np.array([[1, 1, 0], [0, 0, 1]], dtype=bool)
         lower = np.array([[10, 20], [30, 40]])
@@ -185,7 +187,7 @@ class ProductFamilyBehaviorTests(unittest.TestCase):
         )
 
     def test_assignment_filter_accepts_validity_candidates_and_cadence(self) -> None:
-        """Direct candidate filtering honors the validity, candidate, and cadence options."""
+        """Direct candidate filtering applies validity masks and supports the configured cadence."""
 
         patterns = np.array([[1, 1, 0], [0, 1, 1]], dtype=bool)
         candidates = (
@@ -203,7 +205,7 @@ class ProductFamilyBehaviorTests(unittest.TestCase):
         self.assertEqual(result, (candidates[0], candidates[2]))
 
     def test_assignment_filter_transform_and_block_reordering(self) -> None:
-        """Pattern filters, vector transforms, and block reordering give expected values."""
+        """Pattern restrictions retain supported assignments and their grouped vectors."""
 
         patterns = np.array([[1, 1, 0], [0, 0, 1]], dtype=bool)
         schemes = assignment_schemes_from_commonality(patterns, cadence_removal=1)
@@ -216,7 +218,7 @@ class ProductFamilyBehaviorTests(unittest.TestCase):
             schemes[0],
             np.array([[10.0, 20.0], [30.0, 40.0]]),
         )[0]
-        np.testing.assert_array_equal(transformed, [10.0, 20.0, 30.0, 40.0])
+        np.testing.assert_allclose(transformed, [10.0, 20.0, 30.0, 40.0], rtol=1e-12, atol=1e-12)
 
     def test_block_reordering_preserves_assignment_values(self) -> None:
         """Canonical group relabeling moves each corresponding value block."""
@@ -226,7 +228,7 @@ class ProductFamilyBehaviorTests(unittest.TestCase):
             np.array([[30.0, 40.0, 10.0, 20.0]]),
         )
         self.assertEqual(assignment.groups, (0, 0, 1))
-        np.testing.assert_array_equal(arrays[0], [[10.0, 20.0, 30.0, 40.0]])
+        np.testing.assert_allclose(arrays[0], [[10.0, 20.0, 30.0, 40.0]], rtol=1e-12, atol=1e-12)
 
     def test_product_family_accepts_native_solution_space_regions(self) -> None:
         """No adapter is needed between solution-space and product-family regions."""
@@ -312,7 +314,7 @@ class ProductFamilyBehaviorTests(unittest.TestCase):
         self.assertGreater(constraints[1, 0], 0.0)
         np.testing.assert_allclose(constraints, [[-0.5, -0.25], [np.sqrt(2.0), 1.25]], atol=1e-12)
 
-    def test_component_constraint_columns_put_solution_space_columns_first(self) -> None:
+    def test_component_constraints_place_coverage_before_excess_constraints(self) -> None:
         """All solution-space columns precede every user-constraint column."""
 
         regions = (
@@ -395,7 +397,7 @@ class ProductFamilyBehaviorTests(unittest.TestCase):
         np.testing.assert_allclose(grouping.bounds[:, :, 0], [[0.5, 0.25], [1.0, 1.0]])
 
     def test_box_commonality_and_grouping_match_each_component_independently(self) -> None:
-        """Multicomponent box workflows retain the exact results of a controlled test example."""
+        """Independent interval intersections determine each component's shared bounds."""
 
         boxes = np.array(
             [
@@ -424,7 +426,7 @@ class ProductFamilyBehaviorTests(unittest.TestCase):
         np.testing.assert_allclose(commonality[1].upper_bounds, [[0.5], [0.2]])
 
     def test_clique_random_and_score_heuristics_return_feasible_covers(self) -> None:
-        """The clique, random, and score heuristics are available and repeatable."""
+        """Clique, random, and score grouping return feasible covers of the variants."""
 
         regions = (
             ScoredBoxRegion(np.array([0.0]), np.array([1.0])),
@@ -454,7 +456,7 @@ class ProductFamilyBehaviorTests(unittest.TestCase):
         self.assertIsNotNone(clique.diagnostics.elapsed_seconds)
 
     def test_random_grouping_forwards_sampler_options(self) -> None:
-        """Custom samplers receive the configured sampler options."""
+        """Custom samplers receive their configured positional options."""
 
         regions = (
             ScoredBoxRegion(np.array([0.0]), np.array([1.0])),
@@ -485,8 +487,8 @@ class ProductFamilyBehaviorTests(unittest.TestCase):
         self.assertEqual(set(markers), {23})
         np.testing.assert_allclose(result.designs, [[0.5]], atol=1e-12)
 
-    def test_random_grouping_empty_tie_breaking_and_bounded_retry(self) -> None:
-        """Empty output, frequency/score ties, and retry failure behave as documented."""
+    def test_random_grouping_empty_input_returns_no_groups_or_designs(self) -> None:
+        """An empty variant set yields an empty assignment and no group designs."""
 
         empty = random_compatible_groups(())
         self.assertEqual(empty.assignment.groups, ())

@@ -75,7 +75,7 @@ class SurrogateFamilyBehaviorTests(unittest.TestCase):
             plt.close(number)
 
     def test_nonlinear_default_recovers_independent_quadratic_outputs(self) -> None:
-        """The SciPy nonlinear adapter fits the default quadratic model form."""
+        """The default nonlinear model recovers independent quadratic output curves."""
 
         x = np.linspace(-2.0, 2.0, 15)[:, None]
         y = np.column_stack((1.0 + 2.0 * x[:, 0] + 3.0 * x[:, 0] ** 2, x[:, 0] ** 2))
@@ -107,7 +107,7 @@ class SurrogateFamilyBehaviorTests(unittest.TestCase):
         )
 
     def test_native_surrogates_ignore_nonfinite_training_rows(self) -> None:
-        """Core models train only on rows with finite values."""
+        """Nonfinite training rows do not change the fitted linear response."""
 
         model = LinearSurrogate().fit(
             np.array([[0.0], [1.0], [np.nan], [2.0]]),
@@ -134,7 +134,9 @@ class SurrogateFamilyBehaviorTests(unittest.TestCase):
             np.array([[0.0], [1.0], [2.0], [np.nan], [4.0]]),
             np.array([1.0, 3.0, 5.0, 7.0, np.inf]),
         )
-        np.testing.assert_array_equal(filtered.design_samples, [[0.0], [1.0], [2.0]])
+        np.testing.assert_allclose(
+            filtered.design_samples, [[0.0], [1.0], [2.0]], rtol=1e-12, atol=1e-12
+        )
         np.testing.assert_allclose(filtered.predict([[3.0]]).mean, [[7.0]])
 
     def test_polynomial_selection_returns_the_requested_response(self) -> None:
@@ -179,7 +181,7 @@ class SurrogateFamilyBehaviorTests(unittest.TestCase):
             fitted.update(np.array([[2.0, 2.0]]), np.array([[5.0]]))
 
     def test_linear_surrogate_accepts_vector_and_matrix_sample_weights(self) -> None:
-        """Linear fitting accepts vector and full weight-matrix forms."""
+        """Vector weights and a diagonal weight matrix give the same weighted linear fit."""
 
         x = np.array([[0.0], [1.0], [2.0]])
         y = np.array([[0.0], [1.0], [4.0]])
@@ -203,7 +205,7 @@ class SurrogateFamilyBehaviorTests(unittest.TestCase):
         np.testing.assert_allclose(known.mae, [1.0])
         np.testing.assert_allclose(known.mse, [5.0 / 3.0])
         np.testing.assert_allclose(known.mean_bias_error, [-1.0 / 3.0])
-        np.testing.assert_array_equal(known.mean_error, known.mean_bias_error)
+        np.testing.assert_allclose(known.mean_error, known.mean_bias_error, atol=1e-12)
         weighted = regression_metrics(
             [1.0, 2.0, 3.0],
             [1.0, 1.0, 5.0],
@@ -260,7 +262,7 @@ class SurrogateFamilyBehaviorTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "sample_weights"):
             regression_metrics([1.0, 2.0], [1.0, 2.0], sample_weights=np.zeros(2))
 
-    def test_margin_and_probability_acquisitions_are_both_available(self) -> None:
+    def test_margin_and_probability_acquisitions_rank_boundary_uncertainty(self) -> None:
         """The compatibility acquisition and probabilistic alternative differ clearly.
 
         Acquisition is a score used to choose the next expensive evaluation.
@@ -380,7 +382,7 @@ class SurrogateFamilyBehaviorTests(unittest.TestCase):
             np.testing.assert_allclose(line.get_ydata(), 2.0 * line.get_xdata() + 3.0, atol=1e-12)
 
     def test_cross_validation_preserves_explicit_fold_data_and_compact_metrics(self) -> None:
-        """Cross-validation keeps explicit fold assignments and compact metrics."""
+        """Explicit fold assignments control held-out predictions and compact output."""
 
         x = np.arange(4, dtype=float)[:, None]
         y = np.column_stack((2.0 * x[:, 0] + 1.0, 4.0 - x[:, 0]))
@@ -393,8 +395,12 @@ class SurrogateFamilyBehaviorTests(unittest.TestCase):
         )
         np.testing.assert_array_equal(full.fold_index, [0, 1, 0, 1])
         self.assertEqual(len(full.folds), 2)
-        np.testing.assert_array_equal(full.folds[0].design_training, [[1.0], [3.0]])
-        np.testing.assert_array_equal(full.folds[0].design_validation, [[0.0], [2.0]])
+        np.testing.assert_allclose(
+            full.folds[0].design_training, [[1.0], [3.0]], rtol=1e-12, atol=1e-12
+        )
+        np.testing.assert_allclose(
+            full.folds[0].design_validation, [[0.0], [2.0]], rtol=1e-12, atol=1e-12
+        )
         np.testing.assert_allclose(full.folds[0].predicted_measure_validation, y[[0, 2]])
         np.testing.assert_allclose(full.fold_metrics[0].mae, 0.0, atol=1e-12)
         np.testing.assert_allclose(full.model.predict(x).mean, y, atol=1e-12)
@@ -544,7 +550,7 @@ class SurrogateFamilyBehaviorTests(unittest.TestCase):
         )
 
     def test_sklearn_factory_can_search_hyperparameters(self) -> None:
-        """Factory-level cross-validation search tunes the hyperparameters."""
+        """Cross-validation selects a fitted model from the requested parameter grid."""
 
         x = np.linspace(-1.0, 1.0, 18)[:, None]
         y = (x[:, 0] ** 2)[:, None]

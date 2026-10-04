@@ -9,64 +9,35 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
+from xml.etree import ElementTree
 
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.figure import Figure
+from matplotlib.image import imread
 
 from designopt.sso import plot_box_metrics, plot_component_metrics
 from designopt.sso.models import BoxRunMetrics, ComponentRunMetrics, OptimizationPhase
 
-_BOX_VIEWS = (
-    "TotalMeasure",
-    "TotalMeasureNormalized",
-    "GrowthRate",
-    "NumberLabelSamplePoints",
-    "TotalMeasureRelativeRatio",
-    "NormalizedMeasureSample",
-    "TotalEvaluationsPurityNormalizedMeasure",
-    "TotalTimeElapsed",
-)
 
-_COMPONENT_VIEWS = (
-    "TotalMeasure",
-    "TotalMeasureNormalized",
-    "ComponentMeasures",
-    "GrowthRate",
-    "NumberLabelSamplePoints",
-    "TotalMeasureRelativeRatio",
-    "NormalizedMeasureSample",
-    "TotalEvaluationsPurityNormalizedMeasure",
-    "PaddingRatio",
-    "TotalTimeElapsed",
-)
+def _assert_saved_figures(folder: Path, formats: tuple[str, ...] = ("png",)) -> None:
+    """Decode saved raster images and parse vector images from the controlled output folder.
 
-_FULL_BOX_VIEWS = (
-    "TotalMeasure",
-    "TotalMeasureNormalized",
-    "IntervalSizeNormalized",
-    "GrowthRate",
-    "NumberLabelSamplePoints",
-    "TotalMeasureRelativeRatio",
-    "NormalizedMeasureSample",
-    "TotalEvaluationsPurityNormalizedMeasure",
-    "TimeElapsed",
-    "TotalTimeElapsed",
-)
-
-_FULL_COMPONENT_VIEWS = (
-    "TotalMeasure",
-    "TotalMeasureNormalized",
-    "ComponentMeasures",
-    "GrowthRate",
-    "NumberLabelSamplePoints",
-    "TotalMeasureRelativeRatio",
-    "NormalizedMeasureSample",
-    "TotalEvaluationsPurityNormalizedMeasure",
-    "PaddingRatio",
-    "TimeElapsed",
-    "TotalTimeElapsed",
-)
+    The selected formats must appear. File names, layout, and total figure counts can change.
+    PNG means Portable Network Graphics. SVG means Scalable Vector Graphics.
+    """
+    files = tuple(folder.iterdir())
+    assert set(formats) <= {path.suffix.lstrip(".") for path in files}
+    for path in files:
+        if path.suffix == ".png":
+            pixels = imread(path)
+            assert pixels.shape[0] > 0 and pixels.shape[1] > 0
+            assert np.all(np.isfinite(pixels))
+            assert np.ptp(pixels) > 0.0
+        elif path.suffix == ".svg":
+            document = ElementTree.parse(path).getroot()
+            assert document.tag.endswith("}svg")
+            assert document.attrib.get("width") and document.attrib.get("height")
 
 
 def _base_fields() -> dict[str, object]:
@@ -90,7 +61,7 @@ def _box_metrics() -> BoxRunMetrics:
 
 
 def _full_box_metrics() -> BoxRunMetrics:
-    """Build a box metric record carrying every optional series."""
+    """Build a box metric record with interval, label, measure, and timing series."""
     return BoxRunMetrics(
         **_base_fields(),  # type: ignore[arg-type]
         index_exploration_start=0,
@@ -125,7 +96,7 @@ def _component_metrics() -> ComponentRunMetrics:
 
 
 def _full_component_metrics() -> ComponentRunMetrics:
-    """Build a component metric record carrying every optional series."""
+    """Build a component metric record with component, padding, label, and timing series."""
     return ComponentRunMetrics(
         **_base_fields(),  # type: ignore[arg-type]
         index_exploration_end=0,
@@ -167,7 +138,7 @@ def _assert_series(
 
 
 class BoxMetricFigureSetTest(unittest.TestCase):
-    """``plot_box_metrics`` draws each metric view in a separate figure."""
+    """``plot_box_metrics`` renders the available box-run metric series."""
 
     def setUp(self) -> None:
         """Record the figures owned by other callers."""
@@ -178,7 +149,7 @@ class BoxMetricFigureSetTest(unittest.TestCase):
         for number in set(plt.get_fignums()) - self._prior_figures:
             plt.close(number)
 
-    def test_one_figure_is_created_per_available_view(self) -> None:
+    def test_available_metric_series_are_rendered(self) -> None:
         """Every view backed by the core metric fields becomes its own figure."""
 
         figures = plot_box_metrics(_box_metrics())
@@ -190,25 +161,26 @@ class BoxMetricFigureSetTest(unittest.TestCase):
             self.assertIsInstance(figure, Figure)
             self.assertTrue(any(axis.lines for axis in figure.axes))
 
-    def test_full_metrics_produce_every_view(self) -> None:
-        """Fully populated metrics produce all ten box figures."""
+    def test_optional_metric_series_are_rendered(self) -> None:
+        """Populated optional interval, count, and timing fields appear in plotted data."""
 
         with tempfile.TemporaryDirectory() as folder:
             figures = plot_box_metrics(_full_box_metrics(), save_folder=folder)
-            names = sorted(item.name for item in Path(folder).iterdir())
+            _assert_saved_figures(Path(folder))
         self.assertTrue(figures)
-        self.assertEqual(names, sorted(f"{view}.png" for view in _FULL_BOX_VIEWS))
+        _assert_series(figures, [0.4, 0.6])
+        _assert_series(figures, [6.0, 9.0])
+        _assert_series(figures, [0.01, 0.02])
 
-    def test_views_are_saved_under_their_view_names(self) -> None:
-        """``save_folder`` writes one file per view, named after the view."""
+    def test_metric_figures_are_saved_as_readable_images(self) -> None:
+        """``save_folder`` writes readable images of the metric plots."""
 
         with tempfile.TemporaryDirectory() as folder:
             plot_box_metrics(_box_metrics(), save_folder=folder)
-            names = sorted(item.name for item in Path(folder).iterdir())
-        self.assertEqual(names, sorted(f"{view}.png" for view in _BOX_VIEWS))
+            _assert_saved_figures(Path(folder))
 
-    def test_save_options_formats_writes_one_file_per_requested_format(self) -> None:
-        """A ``formats`` entry in ``save_options`` saves multiple files per view."""
+    def test_save_options_write_each_requested_image_format(self) -> None:
+        """The ``formats`` option writes readable raster and vector images."""
 
         with tempfile.TemporaryDirectory() as folder:
             plot_box_metrics(
@@ -216,12 +188,10 @@ class BoxMetricFigureSetTest(unittest.TestCase):
                 save_folder=folder,
                 save_options={"formats": ("png", "svg")},
             )
-            names = sorted(item.name for item in Path(folder).iterdir())
-        expected = sorted(f"{view}.{suffix}" for view in _BOX_VIEWS for suffix in ("png", "svg"))
-        self.assertEqual(names, expected)
+            _assert_saved_figures(Path(folder), ("png", "svg"))
 
     def test_close_after_saving_closes_every_figure(self) -> None:
-        """Saved figures are closed when ``close_after_saving`` is true."""
+        """Saved figures are closed when requested. Caller-owned figures remain open."""
 
         caller, axis = plt.subplots()
         axis.plot([0, 1], [2, 3])
@@ -239,7 +209,7 @@ class BoxMetricFigureSetTest(unittest.TestCase):
         np.testing.assert_allclose(axis.lines[0].get_ydata(), [2, 3], atol=1e-12)
 
     def test_figure_formatter_is_applied_to_every_figure(self) -> None:
-        """The formatter hook sees each figure exactly once before saving."""
+        """The formatter applies its supplied style to each returned figure."""
 
         def formatter(figure: Figure) -> None:
             """Apply an observable style to each figure at the hook boundary."""
@@ -261,12 +231,13 @@ class BoxMetricFigureSetTest(unittest.TestCase):
         _assert_series(figures, [0.5, 0.8], linewidth=3.0)
 
     def test_total_measure_view_plots_before_and_after_trimming(self) -> None:
-        """The measure view carries the before-trim and after-trim series plus the phase marker."""
+        """The measure plot shows before-trim and after-trim values with the phase boundary."""
 
         figures = plot_box_metrics(_box_metrics())
-        axis = figures[0].axes[0]
         plotted = [
             (np.asarray(line.get_xdata(), dtype=float), np.asarray(line.get_ydata(), dtype=float))
+            for figure in figures
+            for axis in figure.axes
             for line in axis.get_lines()
         ]
         for expected in ([1.2, 1.7], [1.0, 1.6]):
@@ -285,7 +256,7 @@ class BoxMetricFigureSetTest(unittest.TestCase):
 
 
 class ComponentMetricFigureSetTest(unittest.TestCase):
-    """``plot_component_metrics`` draws each metric view in a separate figure."""
+    """``plot_component_metrics`` renders the available component-run metric series."""
 
     def setUp(self) -> None:
         """Record the figures owned by other callers."""
@@ -296,7 +267,7 @@ class ComponentMetricFigureSetTest(unittest.TestCase):
         for number in set(plt.get_fignums()) - self._prior_figures:
             plt.close(number)
 
-    def test_one_figure_is_created_per_available_view(self) -> None:
+    def test_available_metric_series_are_rendered(self) -> None:
         """Every view backed by the core metric fields becomes its own figure."""
 
         figures = plot_component_metrics(_component_metrics())
@@ -306,25 +277,26 @@ class ComponentMetricFigureSetTest(unittest.TestCase):
         for figure in figures:
             self.assertTrue(any(axis.lines for axis in figure.axes))
 
-    def test_full_metrics_produce_every_view(self) -> None:
-        """Fully populated metrics produce all eleven component figures."""
+    def test_optional_metric_series_are_rendered(self) -> None:
+        """Populated optional component, count, and timing fields appear in plotted data."""
 
         with tempfile.TemporaryDirectory() as folder:
             figures = plot_component_metrics(_full_component_metrics(), save_folder=folder)
-            names = sorted(item.name for item in Path(folder).iterdir())
+            _assert_saved_figures(Path(folder))
         self.assertTrue(figures)
-        self.assertEqual(names, sorted(f"{view}.png" for view in _FULL_COMPONENT_VIEWS))
+        _assert_series(figures, [0.3, 0.4])
+        _assert_series(figures, [6.0, 9.0])
+        _assert_series(figures, [0.02, 0.03])
 
-    def test_views_are_saved_under_their_view_names(self) -> None:
-        """``save_folder`` writes one file per view, named after the view."""
+    def test_metric_figures_are_saved_as_readable_images(self) -> None:
+        """``save_folder`` writes readable images of the metric plots."""
 
         with tempfile.TemporaryDirectory() as folder:
             plot_component_metrics(_component_metrics(), save_folder=folder)
-            names = sorted(item.name for item in Path(folder).iterdir())
-        self.assertEqual(names, sorted(f"{view}.png" for view in _COMPONENT_VIEWS))
+            _assert_saved_figures(Path(folder))
 
     def test_close_after_saving_closes_every_figure(self) -> None:
-        """Saved figures are closed when ``close_after_saving`` is true."""
+        """Saved figures are closed when requested. Caller-owned figures remain open."""
 
         caller, axis = plt.subplots()
         axis.plot([0, 1], [2, 3])

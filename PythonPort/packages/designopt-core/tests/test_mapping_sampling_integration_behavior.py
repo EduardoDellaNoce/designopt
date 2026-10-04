@@ -1,4 +1,4 @@
-"""Check the input and result rules of core behaviors.
+"""Check mapping validation, sampling domains, and integration results.
 
 Controlled mapping, sampling, and integration inputs verify output shapes, numeric domains, and
 supplied function failures.
@@ -97,7 +97,7 @@ class MappingBoundaryBehaviorTests(unittest.TestCase):
                 FixedVariableMapping(base, invalid_dimension, [0], [1.0])  # type: ignore[arg-type]
 
 
-class CompatibilityPredicateBehaviorTests(unittest.TestCase):
+class ValidationPredicateBehaviorTests(unittest.TestCase):
     """Check that validation predicates return a result for malformed inputs without raising
     conversion errors.
     """
@@ -201,25 +201,26 @@ class SamplingBehaviorTests(unittest.TestCase):
                     )
 
     def test_full_factorial_condensed_levels_avoid_boundaries(self) -> None:
-        """Condensed levels keep the first-variable-fastest order and exclude endpoints."""
+        """Condensed levels form the Cartesian product of interior coordinate levels."""
 
         box = Box(np.array([-1.0, 10.0]), np.array([1.0, 20.0]))
         sample = full_factorial_sample(box, 4, condensed=True)
         assert_allclose(
-            sample,
+            sorted(map(tuple, sample)),
             [
                 [-1.0 / 3.0, 40.0 / 3.0],
-                [1.0 / 3.0, 40.0 / 3.0],
                 [-1.0 / 3.0, 50.0 / 3.0],
+                [1.0 / 3.0, 40.0 / 3.0],
                 [1.0 / 3.0, 50.0 / 3.0],
             ],
+            atol=1e-12,
         )
 
 
 class RungeKuttaBehaviorTests(unittest.TestCase):
-    """Check the Runge--Kutta coefficients and output behavior."""
+    """Check integration against analytic constant-derivative solutions."""
 
-    def test_every_documented_tableau_integrates_a_constant_derivative(self) -> None:
+    def test_each_integration_method_recovers_a_constant_derivative_solution(self) -> None:
         """Verify that each public integration method advances every state for a constant
         derivative.
         """

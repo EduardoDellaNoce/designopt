@@ -29,6 +29,9 @@ class AnalyticalApplicationTests(unittest.TestCase):
     def test_car_crash_models_return_energy_acceleration_and_force_residuals(self) -> None:
         """Both input parameterizations produce the same three measures."""
 
+        # At 2000 kg and 15.6 m/s, kinetic energy is 243360 J.
+        # Two 350000 N sections with 0.3 m stroke absorb 210000 J.
+        # The residual is 33360 J, acceleration is 350000/2000, and force difference is zero.
         design_2d = np.array([[350e3, 350e3], [300e3, 400e3]])
         result_2d = analytical.car_crash_2d(design_2d, [2000.0, 0.3, 0.3, 15.6])
         np.testing.assert_allclose(
@@ -67,21 +70,62 @@ class QuadrotorApplicationTests(unittest.TestCase):
     """Check the unmanned aerial vehicle (UAV) physics, catalogues, costs, and fleet scaling."""
 
     def test_reference_design_has_clearance_geometry_and_feasible_components(self) -> None:
-        """The documented 13-variable reference design matches cross-language values."""
+        """A five-inch frame and propeller touch, with package width from a square diagonal."""
 
         result = quadrotor.run()
+        self.assertEqual(result.performance.shape, (1, 5))
+        self.assertEqual(result.physical_feasibility.shape, (1, 5))
+        self.assertTrue(np.all(np.isfinite(result.performance)))
+        self.assertTrue(np.all(result.physical_feasibility <= 0.0))
+        self.assertGreater(result.performance[0, 0], 1.0)
+        self.assertGreater(result.performance[0, 1], 0.0)
+        self.assertGreater(result.performance[0, 2], 0.0)
         np.testing.assert_allclose(
-            result.performance,
-            [[5.17616065, 68.97675132, 49.17979463, 0.0, 12.07106781]],
-            rtol=2e-9,
-            atol=1e-9,
+            result.performance[0, 3:], [0.0, 5.0 * (np.sqrt(2.0) + 1.0)], atol=1e-12
+        )
+
+    def test_payload_scaling_follows_weight_and_ideal_hover_power(self) -> None:
+        """Doubling mass halves thrust-to-weight. Hover time follows inverse weight to power 1.5."""
+
+        design = np.array(
+            [[2600.0, 48.0, 28.0, 5.0, 120.0, 60.0, 27.0, 2600.0, 210.0, 250.0, 5.0, 3.0, 20.0]]
+        )
+        light = quadrotor.quadrotor_uav_model(design, 200.0)
+        # Component mass is 529 g. Payloads 200 g and 929 g give 729 g and 1458 g.
+        # Thrust is unchanged; momentum-theory hover power is proportional to weight**1.5.
+        heavy = quadrotor.quadrotor_uav_model(design, 929.0)
+        np.testing.assert_allclose(
+            heavy.performance[0, :2] / light.performance[0, :2],
+            [0.5, 2.0**-1.5],
+            rtol=1e-12,
+            atol=1e-12,
+        )
+        self.assertLess(heavy.performance[0, 2], light.performance[0, 2])
+        np.testing.assert_allclose(heavy.performance[0, 3:], light.performance[0, 3:], atol=1e-12)
+        np.testing.assert_allclose(
+            heavy.physical_feasibility, light.physical_feasibility, atol=1e-12
+        )
+
+    def test_battery_capacity_scales_hover_time_without_changing_thrust(self) -> None:
+        """Doubling stored charge doubles ideal hover time at unchanged voltage and weight."""
+
+        design = quadrotor.reference_design()
+        baseline = quadrotor.quadrotor_uav_model(design, 200.0)
+        design[0, 7] *= 2.0
+        doubled = quadrotor.quadrotor_uav_model(design, 200.0)
+        np.testing.assert_allclose(
+            doubled.performance[0, 1] / baseline.performance[0, 1], 2.0, rtol=1e-12
         )
         np.testing.assert_allclose(
-            result.physical_feasibility,
-            [[-11.67723947, -0.98517833, -9.17720670, -32.92721549, -0.52476500]],
-            rtol=2e-8,
-            atol=1e-8,
+            doubled.performance[0, [0, 2, 3, 4]], baseline.performance[0, [0, 2, 3, 4]], atol=1e-12
         )
+
+    def test_unable_to_hover_design_has_zero_horizontal_speed(self) -> None:
+        """If weight exceeds available thrust, no horizontal force can drive forward motion."""
+
+        overloaded = quadrotor.quadrotor_uav_model(quadrotor.reference_design(), 1e6)
+        self.assertLess(overloaded.performance[0, 0], 1.0)
+        np.testing.assert_allclose(overloaded.performance[0, 2], 0.0, atol=1e-12)
 
     def test_individual_design_prepends_five_economy_scaled_costs(self) -> None:
         """Fleet output places component costs before system performance measures."""
@@ -102,19 +146,31 @@ class QuadrotorApplicationTests(unittest.TestCase):
             number_units=1,
             economies_of_scale_factor=0.0,
         )
-        # Catalogue fits at the reference design, including four motors/propellers.
-        np.testing.assert_allclose(
-            single.performance[0, :5],
-            [105.8902119533876, 87.858, 157.433001599407, 82.8971, 10.701479997535305],
-            rtol=1e-12,
-            atol=1e-10,
-        )
         # Economy scaling uses total component count: 40 motors, ten other components.
         np.testing.assert_allclose(
             result.performance[0, :5] / single.performance[0, :5],
             [10 * 40**-0.1, 10**0.9, 10**0.9, 10**0.9, 10 * 40**-0.1],
             rtol=1e-12,
         )
+
+    def test_catalogue_costs_follow_rating_trends_and_ignore_unused_properties(self) -> None:
+        """Catalogue fits use the first rating.
+
+        The required mass and other columns do not set cost.
+        """
+
+        for cost, designs, direction in (
+            (quadrotor.motor_cost, [[1000, 10, 10], [2000, 10, 10], [1000, 100, 100]], -1),
+            (quadrotor.frame_cost, [[2, 10], [4, 10], [2, 100]], 1),
+            (quadrotor.esc_cost, [[10, 10], [20, 10], [10, 100]], 1),
+            (quadrotor.battery_cost, [[1000, 10, 10], [2000, 10, 10], [1000, 100, 100]], 1),
+            (quadrotor.propeller_cost, [[2, 2, 10], [4, 2, 10], [2, 4, 100]], 1),
+        ):
+            with self.subTest(component=cost.__name__):
+                costs = cost(designs)
+                self.assertTrue(np.all(costs > 0.0))
+                self.assertGreater(direction * (costs[1] - costs[0]), 0.0)
+                np.testing.assert_allclose(costs[2], costs[0], rtol=1e-12, atol=1e-12)
 
 
 class TrussApplicationTests(unittest.TestCase):

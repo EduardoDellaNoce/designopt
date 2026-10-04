@@ -1,4 +1,4 @@
-"""Check point optimization outcomes in controlled boundary cases.
+"""Check point optimization sampling, solver boundaries, constraints, and plot results.
 
 Controlled sampling and Bayesian callbacks expose threshold, exploration, and infeasibility
 outcomes.
@@ -54,7 +54,7 @@ from designopt.point import (
 
 
 class SamplingAndBayesianBehaviorTests(unittest.TestCase):
-    """Check sampling and Bayesian threshold, exploration, and infeasibility outcomes."""
+    """Check sampling bounds, Bayesian observations, and termination signals."""
 
     def test_sampling_prefers_feasibility_and_stops_at_threshold(self) -> None:
         """A feasible threshold candidate stops evaluation after the configured batch."""
@@ -124,7 +124,7 @@ class SamplingAndBayesianBehaviorTests(unittest.TestCase):
         )
         assert_allclose(result.evaluated_points[:, 0], [2.0, 0.0])
         assert_allclose(result.point, [2.0])
-        self.assertEqual(result.objective_value, 0.0)
+        self.assertAlmostEqual(result.objective_value, 0.0, delta=1e-12)
 
     def test_bayesian_callbacks_update_exploration_and_report_infeasibility(self) -> None:
         """Controlled callbacks retain phases, exploration values and infeasible outcomes."""
@@ -205,7 +205,7 @@ class SamplingAndBayesianBehaviorTests(unittest.TestCase):
 
 
 class LocalAndPopulationBehaviorTests(unittest.TestCase):
-    """Check the boundary behavior of local and population methods."""
+    """Check local and population optimization at domain boundaries."""
 
     def test_objective_evaluator_empty_batch_has_no_records(self) -> None:
         """An empty requested batch returns no values or evaluation records."""
@@ -227,7 +227,9 @@ class LocalAndPopulationBehaviorTests(unittest.TestCase):
             fletcher_reeves_coefficient(np.array([2.0, 0.0]), np.array([1.0, 0.0])),
             4.0,
         )
-        self.assertEqual(fletcher_reeves_coefficient(np.ones(2), np.zeros(2)), 0.0)
+        self.assertAlmostEqual(
+            fletcher_reeves_coefficient(np.ones(2), np.zeros(2)), 0.0, delta=1e-12
+        )
 
     def test_bfgs_rejects_negative_curvature_without_changing_hessian(self) -> None:
         """A negative secant curvature leaves the supplied Hessian unchanged."""
@@ -311,7 +313,7 @@ class LocalAndPopulationBehaviorTests(unittest.TestCase):
             return float((point[0] - 1.0) ** 2)
 
         zero = golden_section_search(objective, np.array([0.0]), np.array([1.0]), 0.0)
-        self.assertEqual(zero.step_size, 0.0)
+        self.assertAlmostEqual(zero.step_size, 0.0, delta=1e-12)
         self.assertEqual(zero.iterations[0].search_type, "zero_length")
 
     def test_backtracking_rejects_a_non_descent_direction(self) -> None:
@@ -328,7 +330,7 @@ class LocalAndPopulationBehaviorTests(unittest.TestCase):
             1.0,
             gradient=np.array([-2.0]),
         )
-        self.assertEqual(rejected.step_size, 0.0)
+        self.assertAlmostEqual(rejected.step_size, 0.0, delta=1e-12)
         self.assertFalse(rejected.converged)
 
     def test_line_search_options_reject_invalid_domains(self) -> None:

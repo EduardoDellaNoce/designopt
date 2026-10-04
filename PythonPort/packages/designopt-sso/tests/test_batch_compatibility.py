@@ -86,7 +86,7 @@ class BatchCompatibilityTests(unittest.TestCase):
         self.assertEqual(case.options["Choice"], "alpha")
         self.assertIs(case.options["Enabled"], True)
 
-    def test_batch_sso_returns_solution_spaces_metrics_and_run_results(self) -> None:
+    def test_batch_sso_returns_best_design_and_run_results(self) -> None:
         """One call retains solution spaces, metrics, traces, and processed cases."""
 
         cases = (
@@ -161,7 +161,7 @@ class BatchCompatibilityTests(unittest.TestCase):
         self.assertIsInstance(options, BoxSsoOptions)
         assert isinstance(options, BoxSsoOptions)
         assert options.measure is not None
-        self.assertEqual(options.measure(Box(np.zeros(2), np.ones(2)), 0.5), 1.5)
+        self.assertAlmostEqual(options.measure(Box(np.zeros(2), np.ones(2)), 0.5), 1.5, delta=1e-12)
         self.assertTrue(options.save_design_score)
         self.assertFalse(options.save_is_useful)
         self.assertTrue(options.save_candidate_box_before_trim)
@@ -272,7 +272,7 @@ class BatchCompatibilityTests(unittest.TestCase):
         self.assertIsNotNone(record.candidate_regions_after_trim)
 
     def test_debug_logging_reports_label_evaluation_counts(self) -> None:
-        """Debug logging includes the per-label sample counts."""
+        """Debug logging includes the observed per-label sample counts."""
 
         options = BoxSsoOptions(
             number_samples=4,
