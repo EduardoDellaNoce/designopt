@@ -138,6 +138,8 @@ def test_run_all_tests_isolates_storage_and_propagates_failure(
             "packages/designopt-core/tests",
             "--junit-file",
             str(tmp_path / "junit.xml"),
+            "--timing-file",
+            str(tmp_path / "test-timing.json"),
             "--coverage",
             "--coverage-html",
             str(tmp_path / "html"),

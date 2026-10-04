@@ -2,6 +2,8 @@
 
 Retain test outcomes and checker logs under the selected artifacts directory.
 These checks use current source, so uncommitted changes are included.
+The final table separates checker duration from runner setup, reporting, and cleanup.
+The retained timing summary ends after cleanup, before final timing output.
 
 Import Linter checks intentional dependency directions. The calculated graph checks
 cycles from the imports present in the current source.
@@ -15,6 +17,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
 from collections.abc import Sequence
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -27,6 +30,7 @@ from tooling.qualification import (
     qualification_storage,
     run_stage,
 )
+from tooling.timing import TimingRecorder, print_timing_summary
 
 PYTHON_ROOT = Path(__file__).resolve().parent
 DEFAULT_ARTIFACT_ROOT = PYTHON_ROOT / "artifacts" / "local-quality"
@@ -66,6 +70,8 @@ def quality_commands(
                 "--fail-on-skips",
                 "--junit-file",
                 str(artifact_root / "test-results.xml"),
+                "--timing-file",
+                str(artifact_root / "test-timing.json"),
             ),
             timeout_seconds=3_600,
             declared_outputs=("test-results.xml",),
@@ -114,31 +120,89 @@ def main(argv: Sequence[str] | None = None, *, stage_executor: StageExecutor | N
     (JavaScript Object Notation) summary remain in the artifact directory.
     """
 
-    options = _parser().parse_args(argv)
-    artifact_root = options.artifact_root.resolve()
-    artifact_root.mkdir(parents=True, exist_ok=True)
+    timing = TimingRecorder()
+    with timing.measure("Argument and artifact setup"):
+        options = _parser().parse_args(argv)
+        artifact_root = options.artifact_root.resolve()
+        artifact_root.mkdir(parents=True, exist_ok=True)
     execute = run_stage if stage_executor is None else stage_executor
     results: list[StageResult] = []
-    return_code = 0
-    with qualification_storage() as environment_root:
-        environment = qualification_environment(artifact_root, environment_root=environment_root)
-        for definition in quality_commands(artifact_root, options.test_paths):
-            result = execute(
-                definition.name,
-                definition.command,
-                environment,
-                timeout_seconds=definition.timeout_seconds,
-                log_file=artifact_root / "logs" / f"{definition.stage_id}.log",
-                declared_outputs=definition.declared_outputs,
+    return_code = 1
+    terminal_failure: dict[str, str] | None = None
+    try:
+        with qualification_storage(timing=timing) as environment_root:
+            with timing.measure("Stage environment setup"):
+                environment = qualification_environment(
+                    artifact_root, environment_root=environment_root
+                )
+                definitions = quality_commands(artifact_root, options.test_paths)
+            for definition in definitions:
+                stage_started = time.perf_counter()
+                try:
+                    result = execute(
+                        definition.name,
+                        definition.command,
+                        environment,
+                        timeout_seconds=definition.timeout_seconds,
+                        log_file=artifact_root / "logs" / f"{definition.stage_id}.log",
+                        declared_outputs=definition.declared_outputs,
+                    )
+                except BaseException:
+                    timing.record(
+                        definition.name, time.perf_counter() - stage_started, status="failed"
+                    )
+                    raise
+                timing.record(
+                    definition.name,
+                    result.duration_seconds,
+                    status="timed_out"
+                    if result.status == "timed_out"
+                    else ("passed" if result.return_code == 0 else "failed"),
+                )
+                results.append(replace(result, stage_id=definition.stage_id))
+                if result.return_code != 0:
+                    return_code = result.return_code if result.return_code is not None else 1
+                    break
+            else:
+                return_code = 0
+    except BaseException as error:
+        terminal_failure = {"type": type(error).__name__, "error": str(error)}
+        raise
+    finally:
+        with timing.measure("Quality report serialization"):
+            report = {
+                "passed": return_code == 0,
+                "stages": [asdict(result) for result in results],
+                "timing_report_file": "local-quality-timing.json",
+                "test_timing_file": "test-timing.json",
+            }
+            if terminal_failure is not None:
+                report["terminal_failure"] = terminal_failure
+            (artifact_root / "local-quality-report.json").write_text(
+                json.dumps(report, indent=2) + "\n", encoding="utf-8"
             )
-            results.append(replace(result, stage_id=definition.stage_id))
-            if result.return_code != 0:
-                return_code = result.return_code if result.return_code is not None else 1
-                break
-    report = {"passed": return_code == 0, "stages": [asdict(result) for result in results]}
-    (artifact_root / "local-quality-report.json").write_text(
-        json.dumps(report, indent=2) + "\n", encoding="utf-8"
-    )
+        summary = timing.summary()
+        try:
+            (artifact_root / "local-quality-timing.json").write_text(
+                json.dumps(
+                    {
+                        **summary,
+                        "quality_report_file": "local-quality-report.json",
+                        "test_timing_file": "test-timing.json",
+                        "measurement_boundary": (
+                            "Through private execution-storage cleanup and quality reporting; "
+                            "final timing serialization and console output are excluded."
+                        ),
+                    },
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+        except OSError as error:
+            print(f"Timing report could not be saved: {error}", file=sys.stderr, flush=True)
+        print_timing_summary(summary, title="Python local quality timing")
+        print(f"Test timing details: {artifact_root / 'test-timing.json'}", flush=True)
     return return_code
 
 

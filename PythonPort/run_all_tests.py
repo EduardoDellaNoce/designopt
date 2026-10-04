@@ -13,14 +13,21 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
+from typing import cast
+
+from tooling.pytest_timing import PytestTimingSummary
+from tooling.timing import TimingRecorder, TimingSummary, print_timing_summary
 
 PYTHON_ROOT = Path(__file__).resolve().parent
+DEFAULT_TIMING_FILE = PYTHON_ROOT / "artifacts" / "test-timing.json"
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -38,6 +45,12 @@ def _parser() -> argparse.ArgumentParser:
         "--junit-file",
         type=Path,
         help="Write JUnit XML to this path.",
+    )
+    parser.add_argument(
+        "--timing-file",
+        type=Path,
+        default=DEFAULT_TIMING_FILE,
+        help="Write descriptive process, collection, file, and test timing JSON.",
     )
     parser.add_argument(
         "--coverage",
@@ -148,6 +161,9 @@ def _pytest_command(options: argparse.Namespace, base_temp: Path) -> tuple[str, 
         "-q",
         "-p",
         "tooling.pytest_policy",
+        "-p",
+        "tooling.pytest_timing",
+        f"--designopt-timing-file={base_temp / 'pytest-timing.json'}",
         f"--basetemp={base_temp}",
         "-o",
         f"cache_dir={base_temp / 'pytest-cache'}",
@@ -178,10 +194,120 @@ def _pytest_command(options: argparse.Namespace, base_temp: Path) -> tuple[str, 
     return tuple(command)
 
 
+def _read_pytest_timing(path: Path) -> tuple[PytestTimingSummary | None, str | None]:
+    """Read available child timing without changing test qualification status.
+
+    Failed startup or interrupted execution can prevent a child report. Preserve
+    that absence instead of treating missing collection and test durations as zero.
+    """
+
+    try:
+        return cast(PytestTimingSummary, json.loads(path.read_text(encoding="utf-8"))), None
+    except (OSError, ValueError) as error:
+        return None, str(error)
+
+
+def _seconds_text(seconds: float | None) -> str:
+    """Format an available duration or identify an unavailable measurement."""
+
+    return "unavailable" if seconds is None else f"{seconds:.3f}s"
+
+
+def _print_pytest_timing(summary: PytestTimingSummary) -> None:
+    """Print collection, fixture-inclusive phases, slow files, and slow tests.
+
+    Show cumulative phase duration beside the observed file wall span. The views
+    have different boundaries and do not add to the runner wall total.
+    """
+
+    print(
+        f"  Pytest session: {_seconds_text(summary['session_seconds'])}; "
+        f"collection: {_seconds_text(summary['collection_seconds'])}"
+    )
+    outcomes = ", ".join(f"{name}={count}" for name, count in summary["outcome_counts"].items())
+    print(
+        f"  Selected tests: {summary['collected_tests']}; reported outcomes: {outcomes or 'none'}"
+    )
+    subtests = ", ".join(
+        f"{name}={count}" for name, count in summary["subtest_outcome_counts"].items()
+    )
+    if subtests:
+        print(f"  Nested subtests: {subtests}; their time is included in enclosing calls")
+    print(
+        f"  Cumulative phases: {summary['reported_phase_seconds']:.3f}s "
+        f"(setup {summary['setup_seconds']:.3f}s, call {summary['call_seconds']:.3f}s, "
+        f"teardown {summary['teardown_seconds']:.3f}s)"
+    )
+    print("  Setup and teardown include fixtures and hooks; shared costs use the requesting test.")
+    print("  Slow files: cumulative phase seconds and observed first-to-last test wall spans")
+    print(f"  {'Phase':>9} {'Wall span':>12} {'Setup':>9} {'Call':>9} {'Teardown':>9}  File")
+    for row in summary["files"][:10]:
+        print(
+            f"  {row['phase_seconds']:9.3f} {_seconds_text(row['wall_span_seconds']):>12} "
+            f"{row['setup_seconds']:9.3f} {row['call_seconds']:9.3f} "
+            f"{row['teardown_seconds']:9.3f}  {row['file']}"
+        )
+    print("  Slow collection files (module and class report durations)")
+    collection_files = sorted(
+        (row for row in summary["files"] if row["collection_seconds"] is not None),
+        key=lambda row: row["collection_seconds"] or 0.0,
+        reverse=True,
+    )
+    for row in collection_files[:5]:
+        print(f"  {_seconds_text(row['collection_seconds']):>12}  {row['file']}")
+    print("  Slow tests (cumulative setup, call, and teardown report durations)")
+    for test in summary["tests"][:10]:
+        print(f"  {test['phase_seconds']:9.3f}s  {test['outcome']:8}  {test['nodeid']}")
+
+
+def _finish_timing(
+    output: Path,
+    runner: TimingSummary,
+    child: PytestTimingSummary | None,
+    child_error: str | None,
+    return_code: int | None,
+    process_error: str | None,
+) -> None:
+    """Persist and display available timing after private storage cleanup.
+
+    Process time includes child startup, session execution, final hooks, and exit.
+    The difference from session time is therefore child process overhead. Report
+    writing is descriptive and does not replace a test or process failure.
+    """
+
+    process_seconds = runner["stage_seconds"]
+    child_seconds = None if child is None else child["session_seconds"]
+    child_overhead = None if child_seconds is None else max(0.0, process_seconds - child_seconds)
+    report = {
+        "return_code": return_code,
+        "process_error": process_error,
+        "runner": runner,
+        "pytest": child,
+        "child_report_error": child_error,
+        "child_process_overhead_seconds": child_overhead,
+        "timing_boundary": (
+            "Runner entry after imports through cleanup; final report output excluded."
+        ),
+    }
+    try:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    except OSError as error:
+        print(f"Timing report unavailable: {error}")
+    print_timing_summary(runner, title="Python behavior test timing")
+    print(f"  Child startup, final hooks, and exit: {_seconds_text(child_overhead)}")
+    if child is None:
+        print(f"  Child collection and test timing unavailable: {child_error}")
+    else:
+        _print_pytest_timing(child)
+    print(f"  Timing report: {output}")
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
     process_runner: Callable[..., subprocess.CompletedProcess[bytes]] | None = None,
+    clock: Callable[[], float] = time.perf_counter,
 ) -> int:
     """Run selected tests and return their qualification status.
 
@@ -192,6 +318,8 @@ def main(
         :data:`sys.argv`.
     process_runner : callable or None, optional
         Caller-supplied subprocess executor. None runs pytest in a real child process.
+    clock : callable, optional
+        Monotonic clock for parent phases. Supply a controlled clock for tests.
 
     Returns
     -------
@@ -203,18 +331,46 @@ def main(
     -----
     Run pytest in a private subprocess (a separate process started by this program)
     environment. Coverage reports remain optional measurements and do not alter test outcomes.
+    Timing reports describe collection, test phases, and parent process overhead.
+    They do not impose pass/fail limits. Missing child timing remains unavailable.
     """
 
-    options = _parser().parse_args(argv)
+    timing = TimingRecorder(clock=clock)
+    with timing.measure("Argument and output preparation"):
+        options = _parser().parse_args(argv)
+        timing_output = _absolute_output(options.timing_file)
     execute = subprocess.run if process_runner is None else process_runner
-    with tempfile.TemporaryDirectory(prefix="designopt-pytest-") as base_temp:
-        base_temp_path = Path(base_temp)
-        completed = execute(
-            _pytest_command(options, base_temp_path),
-            cwd=PYTHON_ROOT,
-            check=False,
-            env=_pytest_environment(options, base_temp_path),
-        )
+    with timing.measure("Private storage preparation"):
+        storage = tempfile.TemporaryDirectory(prefix="designopt-pytest-")
+        base_temp_path = Path(storage.name)
+    child: PytestTimingSummary | None = None
+    child_error: str | None = None
+    return_code: int | None = None
+    process_error: str | None = None
+    try:
+        with timing.measure("Command and environment preparation"):
+            command = _pytest_command(options, base_temp_path)
+            environment = _pytest_environment(options, base_temp_path)
+        with timing.measure("Pytest process", category="stage"):
+            completed = execute(command, cwd=PYTHON_ROOT, check=False, env=environment)
+            return_code = completed.returncode
+        if return_code != 0:
+            timing.record("Pytest process", 0.0, category="stage", status="failed")
+    except BaseException as error:
+        process_error = f"{type(error).__name__}: {error}"
+        raise
+    finally:
+        try:
+            with timing.measure("Child timing report load"):
+                child, child_error = _read_pytest_timing(base_temp_path / "pytest-timing.json")
+        finally:
+            try:
+                with timing.measure("Private storage cleanup"):
+                    storage.cleanup()
+            finally:
+                _finish_timing(
+                    timing_output, timing.summary(), child, child_error, return_code, process_error
+                )
     return completed.returncode
 
 

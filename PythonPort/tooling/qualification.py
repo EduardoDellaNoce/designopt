@@ -7,6 +7,9 @@ publishable archive set.
 Qualification means every required local stage and its retained evidence passed the
 declared release requirements.
 A stage is one named group of commands and checks.
+The final timing table separates stage processes from preparation, evidence, and cleanup.
+Timing records describe cost and do not change qualification requirements.
+The retained timing summary ends after cleanup, before final timing output.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -26,7 +29,7 @@ import tempfile
 import time
 import tomllib
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager, suppress
+from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from importlib.metadata import PackageNotFoundError, version
@@ -41,6 +44,7 @@ from tooling.paths import contained_path
 from tooling.process_scope import ProcessScope, StageProcessOwner
 from tooling.repository import repository_identity
 from tooling.runtimes import declared_python_support, selected_python_versions
+from tooling.timing import TimingRecorder, print_timing_summary
 
 PYTHON_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_ARTIFACT_ROOT = (
@@ -218,6 +222,7 @@ def qualification_storage(
     *,
     windows: bool | None = None,
     source: Mapping[str, str] | None = None,
+    timing: TimingRecorder | None = None,
 ) -> Iterator[Path]:
     """Create a private execution directory and remove it on every exit path.
 
@@ -235,6 +240,8 @@ def qualification_storage(
         Environment containing an enclosing qualification's recorded execution-storage path.
         ``None`` reads
         :data:`os.environ` without changing it.
+    timing : TimingRecorder or None, optional
+        Record allocation and cleanup as runner overhead. None disables these measurements.
 
     Yields
     ------
@@ -252,25 +259,29 @@ def qualification_storage(
 
     Notes
     -----
-    A temporary-directory context guarantees cleanup after success or failure. A short
+    The context guarantees cleanup after success or failure. A short
     Windows
     root reserves space for installed compiled libraries and nested test environments.
 
     A context manager runs cleanup when its with block ends, including after exceptions.
     Execution storage is temporary; retained evidence is kept for later verification.
+    The final cleanup block removes only the directory allocated by this context.
 
     A Nox session runs named commands in an isolated Python environment.
     """
-    ambient = os.environ if source is None else source
-    if parent is None and ambient.get("DESIGNOPT_QUALIFICATION") == "1":
-        inherited = ambient.get("DESIGNOPT_QUALIFICATION_STORAGE_PARENT")
-        if inherited:
-            parent = Path(inherited)
-    if parent is not None:
-        parent = parent.resolve()
-        parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="", dir=parent) as folder:
-        root = Path(folder).resolve()
+    with _timing_measure(timing, "Private execution storage setup"):
+        ambient = os.environ if source is None else source
+        if parent is None and ambient.get("DESIGNOPT_QUALIFICATION") == "1":
+            inherited = ambient.get("DESIGNOPT_QUALIFICATION_STORAGE_PARENT")
+            if inherited:
+                parent = Path(inherited)
+        if parent is not None:
+            parent = parent.resolve()
+            parent.mkdir(parents=True, exist_ok=True)
+        temporary = tempfile.TemporaryDirectory(prefix="", dir=parent)
+    try:
+        with _timing_measure(timing, "Private execution storage setup"):
+            root = Path(temporary.name).resolve()
         if (os.name == "nt" if windows is None else windows) and (
             len(str(root)) > WINDOWS_EXECUTION_ROOT_MAX_CHARACTERS
         ):
@@ -281,6 +292,19 @@ def qualification_storage(
                 f"maximum is {WINDOWS_EXECUTION_ROOT_MAX_CHARACTERS}: {root}"
             )
         yield root
+    finally:
+        with _timing_measure(timing, "Private execution storage cleanup"):
+            temporary.cleanup()
+
+
+def _timing_measure(timing: TimingRecorder | None, name: str) -> AbstractContextManager[None]:
+    """Measure one optional overhead phase without nesting another measurement.
+
+    When no recorder is supplied, run the same operations without timing output.
+    Nonoverlapping phases make their durations additive in the final summary.
+    """
+
+    return nullcontext() if timing is None else timing.measure(name)
 
 
 def qualification_prerequisite_errors() -> list[str]:
@@ -1008,46 +1032,51 @@ def write_report(
     initial_source: Mapping[str, str | bool | None] | None = None,
     source_drifted: bool = False,
     candidate_root: Path | None = None,
+    timing: TimingRecorder | None = None,
 ) -> None:
     """Write stage outcomes and retained evidence, then derive qualification from the complete
     declared stage list.
 
     Accept a release only when required stages and their declared evidence satisfy the
     qualification interface rules.
+    If timing is supplied, record report cost and reference its separate descriptive summary.
     """
 
     if finished_at is None:
         # Progress alone does not qualify the release.
         # At transaction completion, hash archives and finalize the software bill
         # of materials (SBOM) and provenance evidence.
-        _atomic_json(
-            report_file,
-            {
-                "qualification_policy_version": QUALIFICATION_POLICY_VERSION,
-                "mode": mode,
-                "started_at": started_at,
-                "finished_at": None,
-                "passed": False,
-                "release_qualified": False,
-                "support_qualified": False,
-                "diagnostic_succeeded": False,
-                "environment": {
-                    "initial_source": initial_source,
-                    "source_unchanged": not source_drifted,
+        with _timing_measure(timing, "Progress report serialization"):
+            _atomic_json(
+                report_file,
+                {
+                    "qualification_policy_version": QUALIFICATION_POLICY_VERSION,
+                    "mode": mode,
+                    "started_at": started_at,
+                    "finished_at": None,
+                    "passed": False,
+                    "release_qualified": False,
+                    "support_qualified": False,
+                    "diagnostic_succeeded": False,
+                    "environment": {
+                        "initial_source": initial_source,
+                        "source_unchanged": not source_drifted,
+                    },
+                    "stages": [
+                        {
+                            **asdict(stage),
+                            "log_file": f"logs/{stage.stage_id}.log" if stage.log_file else None,
+                        }
+                        for stage in stages
+                    ],
+                    "evidence": {"finalized": False},
+                    **({"timing_report_file": "pre-release-timing.json"} if timing else {}),
                 },
-                "stages": [
-                    {
-                        **asdict(stage),
-                        "log_file": f"logs/{stage.stage_id}.log" if stage.log_file else None,
-                    }
-                    for stage in stages
-                ],
-                "evidence": {"finalized": False},
-            },
-        )
+            )
         return
 
     try:
+        _record_unrun_stages(timing, stages)
         _finalize_report(
             report_file,
             started_at=started_at,
@@ -1058,9 +1087,10 @@ def write_report(
             initial_source=initial_source,
             source_drifted=source_drifted,
             candidate_root=candidate_root,
+            timing=timing,
         )
     except BaseException as exception:
-        _write_terminal_failure(report_file, started_at, mode, stages, exception)
+        _write_terminal_failure(report_file, started_at, mode, stages, exception, timing=timing)
         raise
 
 
@@ -1070,6 +1100,8 @@ def _write_terminal_failure(
     mode: str,
     stages: Sequence[StageResult],
     exception: BaseException,
+    *,
+    timing: TimingRecorder | None = None,
 ) -> None:
     """Write terminal failure evidence without requiring dependency inventories.
 
@@ -1077,32 +1109,37 @@ def _write_terminal_failure(
     (SBOM)
     generation cannot complete.
     """
-    previous: dict[str, object] = {}
-    if report_file.is_file():
-        with suppress(OSError, json.JSONDecodeError):
-            previous = json.loads(report_file.read_text(encoding="utf-8"))
-    _atomic_json(
-        report_file,
-        {
-            "qualification_policy_version": QUALIFICATION_POLICY_VERSION,
-            "mode": mode,
-            "started_at": started_at,
-            "finished_at": _timestamp(),
-            "passed": False,
-            "release_qualified": False,
-            "support_qualified": False,
-            "diagnostic_succeeded": False,
-            "terminal_failure": {
-                "status": "cancelled"
-                if isinstance(exception, KeyboardInterrupt)
-                else "infrastructure_failed",
-                "type": type(exception).__name__,
-                "error": str(exception),
+    _record_unrun_stages(timing, stages)
+    with _timing_measure(timing, "Terminal failure report serialization"):
+        previous: dict[str, object] = {}
+        if report_file.is_file():
+            with suppress(OSError, json.JSONDecodeError):
+                previous = json.loads(report_file.read_text(encoding="utf-8"))
+        _atomic_json(
+            report_file,
+            {
+                "qualification_policy_version": QUALIFICATION_POLICY_VERSION,
+                "mode": mode,
+                "started_at": started_at,
+                "finished_at": _timestamp(),
+                "passed": False,
+                "release_qualified": False,
+                "support_qualified": False,
+                "diagnostic_succeeded": False,
+                "terminal_failure": {
+                    "status": "cancelled"
+                    if isinstance(exception, KeyboardInterrupt)
+                    else "infrastructure_failed",
+                    "type": type(exception).__name__,
+                    "error": str(exception),
+                },
+                "stages": [asdict(stage) for stage in stages]
+                if stages
+                else previous.get("stages", []),
+                "evidence": {"finalized": False},
+                **({"timing_report_file": "pre-release-timing.json"} if timing else {}),
             },
-            "stages": [asdict(stage) for stage in stages] if stages else previous.get("stages", []),
-            "evidence": {"finalized": False},
-        },
-    )
+        )
 
 
 def _finalize_report(
@@ -1116,6 +1153,7 @@ def _finalize_report(
     initial_source: Mapping[str, str | bool | None] | None,
     source_drifted: bool,
     candidate_root: Path | None,
+    timing: TimingRecorder | None = None,
 ) -> None:
     """Write final qualification evidence after normal stage completion.
 
@@ -1123,99 +1161,109 @@ def _finalize_report(
     results) generation until the transaction reaches its final
     state.
     """
-    snapshot = _capture_evidence(report_file.parent, stages)
-    artifacts = snapshot.inventory(artifacts=True)
-    repository = _repository_identity()
-    candidate_lock = report_file.parent / "qualification-inputs" / "uv.lock"
-    lock_file = (
-        candidate_lock
-        if "qualification-inputs/uv.lock" in snapshot.files
-        else PYTHON_ROOT / "uv.lock"
-    )
-    current_lock = _sha256(lock_file)
-    current_source = {**repository, "uv_lock_sha256": current_lock}
-    source_unchanged = initial_source is not None and dict(initial_source) == current_source
-    sbom_file = report_file.parent / "qualification-sbom.cdx.json"
-    provenance_file = report_file.parent / "qualification-provenance.intoto.json"
-    _write_sbom(sbom_file, lock_file=lock_file)
-    retained_evidence = snapshot.inventory()
-    fresh_required_files = snapshot.fresh_files(stages, evidence_baseline)
-    required_evidence_is_fresh = snapshot.is_complete(stages, evidence_baseline)
-    projects = tuple(
-        project.name
-        for project in discover_distributions(
-            PYTHON_ROOT if candidate_root is None else candidate_root
+    with _timing_measure(timing, "Retained evidence inventory and hashing"):
+        snapshot = _capture_evidence(report_file.parent, stages)
+        artifacts = snapshot.inventory(artifacts=True)
+    with _timing_measure(timing, "Source identity checks"):
+        repository = _repository_identity()
+    with _timing_measure(timing, "Retained lock and software bill of materials"):
+        candidate_lock = report_file.parent / "qualification-inputs" / "uv.lock"
+        lock_file = (
+            candidate_lock
+            if "qualification-inputs/uv.lock" in snapshot.files
+            else PYTHON_ROOT / "uv.lock"
         )
-    )
-    release_qualified = (
-        is_release_qualified(mode, stages, artifacts, projects=projects)
-        and required_evidence_is_fresh
-        and finished_at is not None
-    )
-    support_qualified = release_qualified and set(SUPPORT_STAGE_IDS).issubset(
-        stage.stage_id for stage in stages if stage.status == "passed"
-    )
-    diagnostic_succeeded = bool(
-        stages
-        and all(stage.status in {"passed", "skipped"} for stage in stages)
-        and any(stage.status == "passed" for stage in stages)
-    )
-    _write_provenance(
-        provenance_file,
-        repository=repository,
-        stages=stages,
-        artifacts=artifacts,
-        finished_at=finished_at,
-        lock_digest=current_lock,
-    )
+        current_lock = _sha256(lock_file)
+        current_source = {**repository, "uv_lock_sha256": current_lock}
+        source_unchanged = initial_source is not None and dict(initial_source) == current_source
+        sbom_file = report_file.parent / "qualification-sbom.cdx.json"
+        provenance_file = report_file.parent / "qualification-provenance.intoto.json"
+        _write_sbom(sbom_file, lock_file=lock_file)
+    with _timing_measure(timing, "Evidence freshness and qualification"):
+        retained_evidence = snapshot.inventory()
+        fresh_required_files = snapshot.fresh_files(stages, evidence_baseline)
+        required_evidence_is_fresh = snapshot.is_complete(stages, evidence_baseline)
+        projects = tuple(
+            project.name
+            for project in discover_distributions(
+                PYTHON_ROOT if candidate_root is None else candidate_root
+            )
+        )
+        release_qualified = (
+            is_release_qualified(mode, stages, artifacts, projects=projects)
+            and required_evidence_is_fresh
+            and finished_at is not None
+        )
+        support_qualified = release_qualified and set(SUPPORT_STAGE_IDS).issubset(
+            stage.stage_id for stage in stages if stage.status == "passed"
+        )
+        diagnostic_succeeded = bool(
+            stages
+            and all(stage.status in {"passed", "skipped"} for stage in stages)
+            and any(stage.status == "passed" for stage in stages)
+        )
+    with _timing_measure(timing, "Provenance generation"):
+        _write_provenance(
+            provenance_file,
+            repository=repository,
+            stages=stages,
+            artifacts=artifacts,
+            finished_at=finished_at,
+            lock_digest=current_lock,
+        )
 
-    payload = {
-        "qualification_policy_version": QUALIFICATION_POLICY_VERSION,
-        "mode": mode,
-        "started_at": started_at,
-        "finished_at": finished_at,
-        "passed": release_qualified,
-        "release_qualified": release_qualified,
-        "support_qualified": support_qualified,
-        "diagnostic_succeeded": diagnostic_succeeded,
-        "environment": {
-            "python": sys.version,
-            "python_executable": sys.executable,
-            "platform": platform.platform(),
-            "workspace": str(PYTHON_ROOT),
-            "source": repository,
-            "uv_lock_sha256": current_lock,
-            "initial_source": initial_source,
-            "source_unchanged": source_unchanged and not source_drifted,
-            "tools": _tool_versions(),
-        },
-        "stages": [
-            {**asdict(stage), "log_file": f"logs/{stage.stage_id}.log" if stage.log_file else None}
-            for stage in stages
-        ],
-        "artifacts": artifacts,
-        "evidence": {
-            "sbom": {
-                "file": sbom_file.name,
-                "sha256": _sha256(sbom_file),
-                "size": sbom_file.stat().st_size,
+    with _timing_measure(timing, "Final qualification report serialization"):
+        payload = {
+            "qualification_policy_version": QUALIFICATION_POLICY_VERSION,
+            "mode": mode,
+            "started_at": started_at,
+            "finished_at": finished_at,
+            "passed": release_qualified,
+            "release_qualified": release_qualified,
+            "support_qualified": support_qualified,
+            "diagnostic_succeeded": diagnostic_succeeded,
+            "environment": {
+                "python": sys.version,
+                "python_executable": sys.executable,
+                "platform": platform.platform(),
+                "workspace": str(PYTHON_ROOT),
+                "source": repository,
+                "uv_lock_sha256": current_lock,
+                "initial_source": initial_source,
+                "source_unchanged": source_unchanged and not source_drifted,
+                "tools": _tool_versions(),
             },
-            "provenance": {
-                "file": provenance_file.name,
-                "sha256": _sha256(provenance_file),
-                "size": provenance_file.stat().st_size,
+            "stages": [
+                {
+                    **asdict(stage),
+                    "log_file": f"logs/{stage.stage_id}.log" if stage.log_file else None,
+                }
+                for stage in stages
+            ],
+            "artifacts": artifacts,
+            "evidence": {
+                "sbom": {
+                    "file": sbom_file.name,
+                    "sha256": _sha256(sbom_file),
+                    "size": sbom_file.stat().st_size,
+                },
+                "provenance": {
+                    "file": provenance_file.name,
+                    "sha256": _sha256(provenance_file),
+                    "size": provenance_file.stat().st_size,
+                },
+                "retained_files": retained_evidence,
+                "qualification_transaction": {
+                    "all_required_outputs_fresh": required_evidence_is_fresh,
+                    "baseline_file_count": len(evidence_baseline),
+                    "fresh_files": fresh_required_files,
+                },
+                "review_attestation": "required outside this unsigned local statement",
             },
-            "retained_files": retained_evidence,
-            "qualification_transaction": {
-                "all_required_outputs_fresh": required_evidence_is_fresh,
-                "baseline_file_count": len(evidence_baseline),
-                "fresh_files": fresh_required_files,
-            },
-            "review_attestation": "required outside this unsigned local statement",
-        },
-    }
-    report_file.parent.mkdir(parents=True, exist_ok=True)
-    _atomic_json(report_file, payload)
+            **({"timing_report_file": "pre-release-timing.json"} if timing else {}),
+        }
+        report_file.parent.mkdir(parents=True, exist_ok=True)
+        _atomic_json(report_file, payload)
 
 
 def _nox_command(nox_environment_root: Path, session: str) -> tuple[str, ...]:
@@ -1440,7 +1488,9 @@ def main(argv: Sequence[str] | None = None, *, stage_executor: StageExecutor | N
     evidence before returning a failure status.
     """
 
-    options = _parser().parse_args(argv)
+    timing = TimingRecorder()
+    with timing.measure("Argument parsing"):
+        options = _parser().parse_args(argv)
     if options.check_metadata:
         return _run_metadata_check(PYTHON_ROOT)
     if options.check_prerequisites:
@@ -1449,23 +1499,32 @@ def main(argv: Sequence[str] | None = None, *, stage_executor: StageExecutor | N
             print(error, file=sys.stderr)
         return int(bool(errors))
 
-    artifact_root = options.artifact_root.resolve()
-    artifact_root.mkdir(parents=True, exist_ok=True)
+    with timing.measure("Artifact directory setup"):
+        artifact_root = options.artifact_root.resolve()
+        artifact_root.mkdir(parents=True, exist_ok=True)
     lock_file = artifact_root / ".qualification.lock"
+    retain_timing = False
     try:
-        lock = lock_file.open("x", encoding="utf-8")
-    except FileExistsError:
-        print(
-            f"Artifact root is in use; choose a fresh directory: {artifact_root}", file=sys.stderr
-        )
-        return 2
-    try:
-        with lock:
-            lock.write(str(os.getpid()))
-            lock.flush()
-            existing = artifact_root / "pre-release-report.json"
-            if existing.is_file():
-                previous = json.loads(existing.read_text(encoding="utf-8"))
+        try:
+            with timing.measure("Artifact ownership lock acquisition"):
+                lock = lock_file.open("x", encoding="utf-8")
+        except FileExistsError:
+            print(
+                f"Artifact root is in use; choose a fresh directory: {artifact_root}",
+                file=sys.stderr,
+            )
+            return 2
+        try:
+            with lock:
+                with timing.measure("Existing evidence check"):
+                    lock.write(str(os.getpid()))
+                    lock.flush()
+                    existing = artifact_root / "pre-release-report.json"
+                    previous = (
+                        json.loads(existing.read_text(encoding="utf-8"))
+                        if existing.is_file()
+                        else {}
+                    )
                 if previous.get("finished_at") is not None:
                     print(
                         "Completed evidence is immutable; choose a fresh directory: "
@@ -1473,32 +1532,73 @@ def main(argv: Sequence[str] | None = None, *, stage_executor: StageExecutor | N
                         file=sys.stderr,
                     )
                     return 2
-            try:
-                with qualification_storage(options.environment_root) as environment_root:
-                    return _execute_gate(
-                        options,
-                        environment_root=environment_root,
-                        stage_executor=stage_executor,
-                    )
-            except ExecutionPathError as error:
-                _write_terminal_failure(existing, _timestamp(), DIAGNOSTIC_MODE, (), error)
-                print(error, file=sys.stderr)
-                return 2
-            except BaseException as error:
-                previous = (
-                    json.loads(existing.read_text(encoding="utf-8")) if existing.is_file() else {}
-                )
-                if previous.get("finished_at") is None:
+                retain_timing = True
+                try:
+                    with qualification_storage(
+                        options.environment_root, timing=timing
+                    ) as environment_root:
+                        return _execute_gate(
+                            options,
+                            environment_root=environment_root,
+                            stage_executor=stage_executor,
+                            timing=timing,
+                        )
+                except ExecutionPathError as error:
                     _write_terminal_failure(
-                        existing,
-                        str(previous.get("started_at") or _timestamp()),
-                        str(previous.get("mode") or DIAGNOSTIC_MODE),
-                        (),
-                        error,
+                        existing, _timestamp(), DIAGNOSTIC_MODE, (), error, timing=timing
                     )
-                raise
+                    print(error, file=sys.stderr)
+                    return 2
+                except BaseException as error:
+                    with timing.measure("Terminal report state check"):
+                        previous = (
+                            json.loads(existing.read_text(encoding="utf-8"))
+                            if existing.is_file()
+                            else {}
+                        )
+                    if previous.get("finished_at") is None:
+                        _write_terminal_failure(
+                            existing,
+                            str(previous.get("started_at") or _timestamp()),
+                            str(previous.get("mode") or DIAGNOSTIC_MODE),
+                            (),
+                            error,
+                            timing=timing,
+                        )
+                    raise
+        finally:
+            with timing.measure("Artifact ownership lock cleanup"):
+                lock_file.unlink(missing_ok=True)
     finally:
-        lock_file.unlink(missing_ok=True)
+        summary = timing.summary()
+        if retain_timing:
+            try:
+                _atomic_json(
+                    artifact_root / "pre-release-timing.json",
+                    {
+                        **summary,
+                        "qualification_report_file": "pre-release-report.json",
+                        "measurement_boundary": (
+                            "Through execution-storage and ownership-lock cleanup; "
+                            "final timing serialization and console output are excluded."
+                        ),
+                    },
+                )
+            except OSError as error:
+                print(f"Timing report could not be saved: {error}", file=sys.stderr, flush=True)
+        print_timing_summary(summary, title="Python pre-release timing")
+
+
+def _record_unrun_stages(timing: TimingRecorder | None, stages: Sequence[StageResult]) -> None:
+    """Include pending stages in the final table without counting work that did not run.
+
+    A zero duration identifies an unexecuted stage. Its status distinguishes it from a passed stage.
+    """
+
+    if timing is not None:
+        for stage in stages:
+            if stage.status == "not_run":
+                timing.record(stage.name, stage.duration_seconds, status=stage.status)
 
 
 def _execute_gate(
@@ -1506,6 +1606,7 @@ def _execute_gate(
     *,
     environment_root: Path,
     stage_executor: StageExecutor | None = None,
+    timing: TimingRecorder | None = None,
 ) -> int:
     """Run one qualification transaction with exclusive ownership of its evidence directory.
 
@@ -1517,24 +1618,29 @@ def _execute_gate(
     execute = run_stage if stage_executor is None else stage_executor
     artifact_root = options.artifact_root.resolve()
     report_file = artifact_root / "pre-release-report.json"
-    stage_environment = qualification_environment(artifact_root, environment_root=environment_root)
-    candidate_root = PYTHON_ROOT
-    selected_skips = set(options.skip_stage)
-    available_names = {
-        stage.name
-        for stage in stage_commands(artifact_root, release_support=options.release_support)
-    }
+    with _timing_measure(timing, "Stage environment and graph preparation"):
+        stage_environment = qualification_environment(
+            artifact_root, environment_root=environment_root
+        )
+        candidate_root = PYTHON_ROOT
+        selected_skips = set(options.skip_stage)
+        available_names = {
+            stage.name
+            for stage in stage_commands(artifact_root, release_support=options.release_support)
+        }
     if (
         stage_executor is None
         and not selected_skips - available_names
         and selected_skips != available_names
     ):
-        from noxfile import snapshot_workspace
+        with _timing_measure(timing, "Candidate source copy"):
+            from noxfile import snapshot_workspace
 
-        candidate_root = snapshot_workspace(environment_root / "candidate")
-        stage_environment["DESIGNOPT_CANDIDATE_WORKSPACE"] = str(candidate_root)
-    initial_repository = _repository_identity()
-    initial_source = {**initial_repository, "uv_lock_sha256": _sha256(PYTHON_ROOT / "uv.lock")}
+            candidate_root = snapshot_workspace(environment_root / "candidate")
+            stage_environment["DESIGNOPT_CANDIDATE_WORKSPACE"] = str(candidate_root)
+    with _timing_measure(timing, "Source identity checks"):
+        initial_repository = _repository_identity()
+        initial_source = {**initial_repository, "uv_lock_sha256": _sha256(PYTHON_ROOT / "uv.lock")}
     source_drifted = False
     started_at = _timestamp()
     skipped_stage_names = set(options.skip_stage)
@@ -1542,32 +1648,34 @@ def _execute_gate(
     print("=== DesignOpt Python local pre-release checks ===", flush=True)
     print(f"Workspace: {PYTHON_ROOT}", flush=True)
     print(f"Started: {started_at}", flush=True)
-    all_stages = stage_commands(
-        artifact_root,
-        environment_root=environment_root,
-        release_support=options.release_support,
-        python_root=candidate_root,
-    )
-    mode = DIAGNOSTIC_MODE if skipped_stage_names else RELEASE_QUALIFICATION_MODE
-    stages = [
-        StageResult(
-            name=stage.name,
-            command=stage.command,
-            duration_seconds=0.0,
-            return_code=None,
-            stage_id=stage.stage_id,
-            required=stage.required,
-            status="not_run",
-            timeout_seconds=stage.timeout_seconds,
-            declared_outputs=(
-                f"logs/{stage.stage_id}.log",
-                *stage.declared_outputs,
-            ),
-            environment=_safe_stage_environment(stage_environment),
+    with _timing_measure(timing, "Stage environment and graph preparation"):
+        all_stages = stage_commands(
+            artifact_root,
+            environment_root=environment_root,
+            release_support=options.release_support,
+            python_root=candidate_root,
         )
-        for stage in all_stages
-    ]
-    evidence_baseline = evidence_snapshot(artifact_root, stages)
+        mode = DIAGNOSTIC_MODE if skipped_stage_names else RELEASE_QUALIFICATION_MODE
+        stages = [
+            StageResult(
+                name=stage.name,
+                command=stage.command,
+                duration_seconds=0.0,
+                return_code=None,
+                stage_id=stage.stage_id,
+                required=stage.required,
+                status="not_run",
+                timeout_seconds=stage.timeout_seconds,
+                declared_outputs=(
+                    f"logs/{stage.stage_id}.log",
+                    *stage.declared_outputs,
+                ),
+                environment=_safe_stage_environment(stage_environment),
+            )
+            for stage in all_stages
+        ]
+    with _timing_measure(timing, "Initial evidence snapshot"):
+        evidence_baseline = evidence_snapshot(artifact_root, stages)
     unknown_skips = skipped_stage_names - {stage.name for stage in all_stages}
     if unknown_skips:
         finished_at = _timestamp()
@@ -1581,6 +1689,7 @@ def _execute_gate(
             initial_source=initial_source,
             source_drifted=source_drifted,
             candidate_root=candidate_root,
+            timing=timing,
         )
         print(
             f"Unknown --skip-stage name(s): {', '.join(sorted(unknown_skips))}",
@@ -1588,10 +1697,11 @@ def _execute_gate(
         )
         return 2
     for index, definition in enumerate(all_stages):
-        current_source = {
-            **_repository_identity(),
-            "uv_lock_sha256": _sha256(PYTHON_ROOT / "uv.lock"),
-        }
+        with _timing_measure(timing, "Source identity checks"):
+            current_source = {
+                **_repository_identity(),
+                "uv_lock_sha256": _sha256(PYTHON_ROOT / "uv.lock"),
+            }
         source_drifted = source_drifted or current_source != initial_source
         if definition.name in skipped_stage_names:
             print(f"\n--- {definition.name} (skipped) ---", flush=True)
@@ -1602,6 +1712,8 @@ def _execute_gate(
                 started_at=skipped_at,
                 finished_at=skipped_at,
             )
+            if timing is not None:
+                timing.record(definition.name, 0.0, status="skipped")
             write_report(
                 report_file,
                 started_at=started_at,
@@ -1612,8 +1724,10 @@ def _execute_gate(
                 initial_source=initial_source,
                 source_drifted=source_drifted,
                 candidate_root=candidate_root,
+                timing=timing,
             )
             continue
+        stage_started = time.perf_counter()
         try:
             result = execute(
                 definition.name,
@@ -1626,13 +1740,20 @@ def _execute_gate(
         except BaseException as exception:
             stages[index] = replace(
                 stages[index],
+                duration_seconds=time.perf_counter() - stage_started,
                 finished_at=_timestamp(),
                 error=str(exception),
                 status="cancelled"
                 if isinstance(exception, KeyboardInterrupt)
                 else "infrastructure_failed",
             )
-            _write_terminal_failure(report_file, started_at, mode, stages, exception)
+            if timing is not None:
+                timing.record(
+                    definition.name,
+                    stages[index].duration_seconds,
+                    status=stages[index].status,
+                )
+            _write_terminal_failure(report_file, started_at, mode, stages, exception, timing=timing)
             raise
         result = replace(
             result,
@@ -1645,10 +1766,13 @@ def _execute_gate(
             ),
         )
         stages[index] = result
-        current_source = {
-            **_repository_identity(),
-            "uv_lock_sha256": _sha256(PYTHON_ROOT / "uv.lock"),
-        }
+        if timing is not None:
+            timing.record(definition.name, result.duration_seconds, status=result.status)
+        with _timing_measure(timing, "Source identity checks"):
+            current_source = {
+                **_repository_identity(),
+                "uv_lock_sha256": _sha256(PYTHON_ROOT / "uv.lock"),
+            }
         source_drifted = source_drifted or current_source != initial_source
         write_report(
             report_file,
@@ -1660,6 +1784,7 @@ def _execute_gate(
             initial_source=initial_source,
             source_drifted=source_drifted,
             candidate_root=candidate_root,
+            timing=timing,
         )
         if result.return_code != 0:
             finished_at = _timestamp()
@@ -1673,6 +1798,7 @@ def _execute_gate(
                 initial_source=initial_source,
                 source_drifted=source_drifted,
                 candidate_root=candidate_root,
+                timing=timing,
             )
             print(
                 f"\nPre-release checks failed at '{definition.name}'. Report: {report_file}",
@@ -1692,9 +1818,11 @@ def _execute_gate(
         initial_source=initial_source,
         source_drifted=source_drifted,
         candidate_root=candidate_root,
+        timing=timing,
     )
     if mode == RELEASE_QUALIFICATION_MODE:
-        final_report = json.loads(report_file.read_text(encoding="utf-8"))
+        with _timing_measure(timing, "Final qualification report read"):
+            final_report = json.loads(report_file.read_text(encoding="utf-8"))
         if final_report.get("release_qualified") is not True:
             print(
                 "\nPre-release checks completed but required artifact "
