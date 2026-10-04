@@ -12,7 +12,7 @@ Write in plain technical English, leaning toward Simplified Technical English (S
   Explain behavior first. Describe what happens, the inputs and outputs, and the conditions that affect the result.
   Then explain the theory. Describe why the behavior occurs, including the relevant principles, mechanisms, assumptions, and limitations.
   Connect the theory directly to the behavior it explains.
-- Make every report and question self-contained, with enough context for the user to understand it by itself without reading the code.
+- Make every report and question self-contained, with enough context for the user to understand it by itself. Additionally, always point to where the current subject of discussion is in the code.
 
 
 # Repository structure and helper functions
