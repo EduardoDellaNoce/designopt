@@ -17,7 +17,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from designopt.core.arrays import FloatArray, ImmutableArrayRecord, IntArray, as_float_array
-from designopt.core.geometry import Box
+from designopt.core.geometry import Box, region_limit_line_search
 from designopt.core.regions import select_max_distance
 from designopt.core.resources import ResourceBudgetPolicy
 
@@ -317,9 +317,9 @@ def sample_all_feasible(
         inside = np.ones(batch_size, dtype=bool)
         for region, indices in zip(regions, layout.indices, strict=True):
             inside &= region.classify(points[:, indices]).is_inside
-        take = min(need, int(np.count_nonzero(inside)))
+        take = int(np.count_nonzero(inside))
         if take:
-            accepted.append(points[inside][:take])
+            accepted.append(points[inside])
         if take:
             accepted_positions = np.flatnonzero(inside)
             cutoff = int(accepted_positions[take - 1]) + 1
@@ -505,9 +505,9 @@ def sample_individual_feasible(
             if points.shape != (batch_size, indices.size) or np.any(~np.isfinite(points)):
                 raise ValueError("sampler returned invalid component samples")
             inside = region.classify(points).is_inside
-            take = min(need, int(np.count_nonzero(inside)))
+            take = int(np.count_nonzero(inside))
             if take:
-                accepted.append(points[inside][:take])
+                accepted.append(points[inside])
                 accepted_positions = np.flatnonzero(inside)
                 cutoff = int(accepted_positions[take - 1]) + 1
             else:
@@ -893,6 +893,7 @@ def sample_set_hit_and_run(
                 raise RuntimeError("could not find a feasible hit-and-run seed")
         seed_indices = rng.integers(0, seeds.shape[0], chain_count)
         chains = seeds[seed_indices].copy()
+        free_coordinates = box.upper > box.lower
         for chain_index in range(chain_count):
             current = chains[chain_index]
             for _ in range(steps_per_sample):
@@ -916,10 +917,16 @@ def sample_set_hit_and_run(
                     ):
                         raise ValueError("direction_sampler returned invalid directions")
                     attempted += 1
-                    direction = direction_sample[0]
-                    norm = np.linalg.norm(direction)
-                    if norm <= np.finfo(float).eps:
+                    direction = direction_sample[0].copy()
+                    direction[~free_coordinates] = 0.0
+                    largest = float(np.max(np.abs(direction)))
+                    if largest == 0.0:
+                        if not np.any(free_coordinates) and np.any(direction_sample != 0.0):
+                            moved = True
+                            break
                         continue
+                    direction /= largest
+                    norm = np.linalg.norm(direction)
                     direction /= norm
                     chord_lower, chord_upper = locate_boundary(
                         region,
@@ -981,19 +988,13 @@ def _region_chord(
         raise ValueError("direction must be finite and nonzero")
     if np.any(current < box.lower) or np.any(current > box.upper):
         raise ValueError("current must lie within the chord box")
-    with np.errstate(divide="ignore", invalid="ignore"):
-        lower_t = np.where(
-            direction > 0,
-            (box.lower - current) / direction,
-            (box.upper - current) / direction,
-        )
-        upper_t = np.where(
-            direction > 0,
-            (box.upper - current) / direction,
-            (box.lower - current) / direction,
-        )
-    chord_lower = float(np.max(np.where(direction == 0, -np.inf, lower_t)))
-    chord_upper = float(np.min(np.where(direction == 0, np.inf, upper_t)))
+    limits, _ = region_limit_line_search(
+        None,
+        np.vstack((current, current)),
+        np.vstack((-direction, direction)),
+        box,
+    )
+    chord_lower, chord_upper = -float(limits[0]), float(limits[1])
 
     def inside_limit(limit: float) -> float:
         """Return the signed scalar limit used by a region chord search.
