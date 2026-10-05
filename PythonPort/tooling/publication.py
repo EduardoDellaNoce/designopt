@@ -14,6 +14,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -280,6 +281,41 @@ def _verify_sbom(path: Path, expected_lock: str) -> None:
         raise ValueError("SBOM has no component inventory")
 
 
+def _verify_source_inventory(path: Path, source: Mapping[str, Any]) -> None:
+    """Validate the retained current-source file inventory against its content identity.
+
+    Require safe relative paths and well-formed per-file hashes and sizes.
+    Sorted unique paths make the inventory a consistent description of source files.
+    The file digest binds this inventory to the source identity in the report.
+    """
+
+    inventory = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(inventory, list) or len(inventory) != source["file_count"]:
+        raise ValueError("source inventory does not match its declared file count")
+    names: list[str] = []
+    for raw_record in inventory:
+        record = _object(raw_record, "source inventory record")
+        name = _safe_name(record.get("file"), "source inventory file")
+        if name == "." or PurePosixPath(name).as_posix() != name or ":" in name:
+            raise ValueError("source inventory file is unsafe or not normalized")
+        digest = record.get("sha256")
+        size = record.get("size")
+        if (
+            not isinstance(digest, str)
+            or re.fullmatch(r"[0-9a-f]{64}", digest) is None
+            or not isinstance(size, int)
+            or isinstance(size, bool)
+            or size < 0
+        ):
+            raise ValueError("source inventory record contains an invalid hash or size")
+        names.append(name)
+    if names != sorted(set(names)):
+        raise ValueError("source inventory paths must be sorted and unique")
+    canonical = json.dumps(inventory, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    if hashlib.sha256(canonical).hexdigest() != source["sha256"]:
+        raise ValueError("source inventory does not use its declared identity scheme")
+
+
 def _verify_provenance(
     path: Path,
     report: Mapping[str, Any],
@@ -345,8 +381,8 @@ def _verify_provenance(
     }
     environment = _object(report.get("environment"), "environment")
     source = _object(environment.get("source"), "source")
-    if dependency_map.get("git+local", {}).get("gitCommit") != source.get("commit"):
-        raise ValueError("provenance source commit does not match")
+    if dependency_map.get("local-source", {}).get("sha256") != source.get("sha256"):
+        raise ValueError("provenance source digest does not match")
     if dependency_map.get("uv.lock", {}).get("sha256") != environment.get("uv_lock_sha256"):
         raise ValueError("provenance lock digest does not match")
     run_details = _object(predicate.get("runDetails"), "provenance runDetails")
@@ -354,7 +390,7 @@ def _verify_provenance(
     metadata = _object(run_details.get("metadata"), "provenance run metadata")
     if builder.get("id") != "designopt-local-pre-release" or metadata != {
         "finishedOn": report.get("finished_at"),
-        "sourceDirty": source.get("dirty"),
+        "sourceIdentityScheme": source.get("scheme"),
         "qualificationPolicyVersion": QUALIFICATION_POLICY_VERSION,
     }:
         raise ValueError("provenance run details do not match qualification")
@@ -367,8 +403,8 @@ def verify_release(report_file: Path) -> VerifiedRelease:
     declared
     release requirements.
 
-    Archive and lock digests identify the tested candidate. Git commit and working-tree
-    state describe its source provenance.
+    Source, archive, and lock digests identify the tested candidate. These content
+    hashes do not require version-control metadata or the current workspace.
     """
 
     report_path = report_file.resolve(strict=True)
@@ -388,11 +424,24 @@ def verify_release(report_file: Path) -> VerifiedRelease:
     environment = _object(report.get("environment"), "environment")
     source = _object(environment.get("source"), "source")
     lock_digest = environment.get("uv_lock_sha256")
-    commit = source.get("commit")
-    if (commit is not None and (not isinstance(commit, str) or not commit)) or not isinstance(
-        source.get("dirty"), bool
+    source_digest = source.get("sha256")
+    file_count = source.get("file_count")
+    if (
+        source.get("scheme") != "workspace-files-sha256-v1"
+        or not isinstance(source_digest, str)
+        or re.fullmatch(r"[0-9a-f]{64}", source_digest) is None
+        or not isinstance(file_count, int)
+        or isinstance(file_count, bool)
+        or file_count < 1
     ):
-        raise ValueError("qualified report must retain valid Git source provenance")
+        raise ValueError("qualified report must retain valid source content identity")
+    if environment.get("candidate_unchanged") is not True:
+        raise ValueError("qualified report must retain unchanged candidate source")
+    initial_candidate = _object(
+        environment.get("initial_candidate_source"), "initial candidate source"
+    )
+    if initial_candidate != source:
+        raise ValueError("qualified candidate source identities do not match")
     if not isinstance(lock_digest, str) or len(lock_digest) != 64:
         raise ValueError("qualified report has no valid uv.lock digest")
     stages = _verify_stages(report, root)
@@ -433,6 +482,12 @@ def verify_release(report_file: Path) -> VerifiedRelease:
         raise ValueError("qualified report has invalid fresh evidence paths")
     if evidence.get("review_attestation") != "required outside this unsigned local statement":
         raise ValueError("report does not preserve the independent-review boundary")
+    source_inventory_path, source_inventory_digest = _verify_file_record(
+        root, evidence.get("source_inventory"), label="source inventory"
+    )
+    if source_inventory_digest != source_digest:
+        raise ValueError("source inventory does not match its qualification digest")
+    _verify_source_inventory(source_inventory_path, source)
     sbom_path, sbom_digest = _verify_file_record(root, evidence.get("sbom"), label="SBOM")
     provenance_path, provenance_digest = _verify_file_record(
         root, evidence.get("provenance"), label="provenance"
@@ -480,6 +535,7 @@ def verify_release(report_file: Path) -> VerifiedRelease:
         artifacts=tuple(artifacts),
         artifact_digests=artifact_digests,
         evidence_digests={
+            "source_inventory": source_inventory_digest,
             "sbom": sbom_digest,
             "provenance": provenance_digest,
             **retained_digests,
@@ -488,6 +544,7 @@ def verify_release(report_file: Path) -> VerifiedRelease:
             {
                 report_path,
                 *artifacts,
+                source_inventory_path,
                 sbom_path,
                 provenance_path,
                 *(root / name for name in retained_digests),
@@ -572,7 +629,11 @@ def attestation_template(release: VerifiedRelease) -> dict[str, object]:
         "schema": ATTESTATION_SCHEMA,
         "qualification": {
             "report_sha256": release.report_sha256,
-            "source_commit": source["commit"],
+            "source_identity": {
+                "scheme": source["scheme"],
+                "sha256": source["sha256"],
+                "file_count": source["file_count"],
+            },
             "artifacts": dict(sorted(release.artifact_digests.items())),
             "evidence": dict(sorted(release.evidence_digests.items())),
         },

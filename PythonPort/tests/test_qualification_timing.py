@@ -19,14 +19,15 @@ from tooling import qualification
 from tooling.timing import TimingRecorder
 
 
-def test_quality_timing_combines_stage_durations_and_retains_child_report(tmp_path: Path) -> None:
-    """Aggregate two controlled checker durations and retain the nested test timing reference.
+def test_static_quality_timing_combines_checker_durations_and_retains_failure(
+    tmp_path: Path,
+) -> None:
+    """Aggregate controlled static checker durations and preserve a failed checker result.
 
     The second checker fails. Its status remains fatal while the timing summary stays descriptive.
     """
 
     outcomes = iter(((1.25, 0), (2.5, 8)))
-    observed_child: Path | None = None
 
     def execute(
         name: str,
@@ -37,11 +38,7 @@ def test_quality_timing_combines_stage_durations_and_retains_child_report(tmp_pa
         log_file: Path,
         declared_outputs: tuple[str, ...] = (),
     ) -> qualification.StageResult:
-        """Return literal checker costs and observe the requested nested timing destination."""
-
-        nonlocal observed_child
-        if "--timing-file" in command:
-            observed_child = Path(command[command.index("--timing-file") + 1])
+        """Return literal static checker costs without running external commands."""
         duration, return_code = next(outcomes)
         return qualification.StageResult(
             name=name,
@@ -57,7 +54,6 @@ def test_quality_timing_combines_stage_durations_and_retains_child_report(tmp_pa
     timing = json.loads((tmp_path / report["timing_report_file"]).read_text(encoding="utf-8"))
     assert timing["stage_seconds"] == pytest.approx(3.75)
     assert any(row["status"] == "failed" for row in timing["entries"])
-    assert observed_child == tmp_path / report["test_timing_file"]
     assert report["passed"] is False
 
 

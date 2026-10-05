@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Separate static quality checks from behavior tests. Run both commands before review.
+  Qualify current source without Git, using explicit file selection and content hashes.
 - Preserve engineering infinity signals through evaluation and solver adapters.
   Keep rejected model results separate from finite requirement violations and finite solver placeholders.
 - Qualify generated population starts and returned archives independently.

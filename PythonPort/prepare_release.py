@@ -35,6 +35,7 @@ from pathlib import Path
 
 from packaging.version import InvalidVersion, Version
 
+from tooling.repository import copy_workspace_source
 from tooling.workspace import discover_workspace
 
 PYTHON_ROOT = Path(__file__).resolve().parent
@@ -498,38 +499,6 @@ def _preflight_writable_targets(
                 Path(temporary_name).unlink(missing_ok=True)
 
 
-def _candidate_ignore(_directory: str, names: list[str]) -> set[str]:
-    """Exclude generated and local directories while copying an isolated candidate workspace.
-
-    Keep caches, environments, and retained artifacts (generated files, such as archives
-    or reports) out of lock generation inputs.
-    """
-
-    ignored_names = {
-        ".coverage",
-        ".git",
-        ".mypy_cache",
-        ".nox",
-        ".pytest_cache",
-        ".ruff_cache",
-        ".venv",
-        "artifacts",
-        "build",
-        "dist",
-        "site",
-        "__pycache__",
-    }
-    return {
-        name
-        for name in names
-        if name in ignored_names
-        or name.startswith(".nox")
-        or name.startswith(".pytest-")
-        or (name.startswith(".") and name != ".gitignore")
-        or name.endswith((".pyc", ".pyo"))
-    }
-
-
 def _validate_candidate_metadata(candidate_root: Path) -> None:
     """Validate candidate project versions and the generated dependency
     lock (a file recording selected dependency versions).
@@ -563,7 +532,7 @@ def _candidate_lock_bytes(
 
     with tempfile.TemporaryDirectory(prefix="designopt-prepare-release-") as temporary:
         candidate_root = Path(temporary) / "PythonPort"
-        shutil.copytree(python_root, candidate_root, ignore=_candidate_ignore)
+        copy_workspace_source(python_root, candidate_root)
         source_root = python_root.resolve()
         for path, (_old_text, new_text) in changes.items():
             relative = path.resolve().relative_to(source_root)

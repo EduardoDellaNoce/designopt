@@ -55,10 +55,18 @@ Before review, run:
 
 ```shell
 uv run python run_local_quality_checks.py
+uv run python run_all_tests.py --fail-on-skips --junit-file artifacts/test-results.xml
 ```
 
-This command runs behavior tests once, then source style, types, import contracts, calculated architecture, and static repository policy.
+Run both commands against the same source and require both to pass before review.
+The static quality command never calls the behavior test runner.
+It checks source style, types, import contracts, calculated architecture, and static repository policy.
+Run static checks first for earlier source diagnostics.
+The ordinary suite excludes tests marked `slow`; dedicated integration lanes select those scenarios explicitly.
+Focused tests establish behavior only for their selected scope.
 Routine checks accept uncommitted work.
+All three runners and default tests inspect files directly without Git or Git repository metadata.
+Documented source rules exclude generated output, caches, and environments.
 Inspect the generated reports below ignored `artifacts` folders.
 Coverage measurement is optional and does not determine pass or fail.
 Do not maintain coverage floors, warning counts, or test totals for normal additions.
@@ -72,6 +80,7 @@ uv run python run_pre_release_checks.py --artifact-root artifacts/pre-release/my
 
 The default run accepts current uncommitted work.
 It builds wheels and source distributions, installs them in isolation, and checks resources and representative public workflows.
+It does not repeat the complete ordinary test suite or static quality checks.
 Choose a new artifact folder for each retained candidate.
 Package and support lanes use one private source snapshot, including current uncommitted changes.
 Automatic package inventories and hashes identify the tested files.
@@ -85,7 +94,7 @@ uv run python run_pre_release_checks.py --artifact-root artifacts/pre-release/my
 
 The option adds security, documentation, selected runtimes, and dependency-range checks.
 These dedicated lanes do not repeat the complete quality run.
-Plain `uv run nox` selects `quality`; individual sessions remain available for focused checks.
+Plain `uv run nox` selects static-only `quality`. Run `tests` separately for behavior checks.
 
 Run performance separately with `uv run python run_performance_checks.py`.
 Its controlled workloads check scaling, independent numerical expectations, memory, and elapsed time.
@@ -103,9 +112,8 @@ metadata-only umbrella's dependency selection. This umbrella installs component 
 versioned and released. Use
 `prepare_release.py <distribution> <version> --dry-run` to inspect a proposed
 metadata update, then run it without `--dry-run` when ready. The helper updates
-metadata and `uv.lock` only after an isolated candidate lock passes; final
-release preparation also requires clean Python-product source in its owning Git
-tree. A preparation lock and byte snapshot reject edits made during candidate
+metadata and `uv.lock` only after an isolated candidate lock passes.
+A preparation lock and byte snapshot reject edits made during candidate
 generation. It does not publish, tag, or push. The full policy
 and commands are documented in `docs/releasing.md`.
 

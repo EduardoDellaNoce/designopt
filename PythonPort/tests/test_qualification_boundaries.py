@@ -24,6 +24,7 @@ import pytest
 import noxfile
 from tests.release_evidence_support import _qualified_report
 from tooling import qualification as checks
+from tooling.repository import repository_identity
 
 
 def test_execution_storage_is_exclusive_and_preserves_sibling_runs(tmp_path: Path) -> None:
@@ -261,8 +262,11 @@ def test_source_drift_is_recorded_without_rejecting_tested_archives(
         checks.StageResult(**{**stage, "log_file": str(tmp_path / stage["log_file"])})
         for stage in payload["stages"]
     ]
-    monkeypatch.setattr(checks, "PYTHON_ROOT", tmp_path / "source-inputs")
-    monkeypatch.setattr(checks, "_repository_identity", lambda: {"commit": "new", "dirty": False})
+    source = tmp_path / "source-inputs"
+    candidate = tmp_path / "candidate"
+    shutil.copytree(source, candidate)
+    (source / "pyproject.toml").write_text("changed live source\n", encoding="utf-8")
+    monkeypatch.setattr(checks, "PYTHON_ROOT", source)
     checks.write_report(
         report,
         started_at=payload["started_at"],
@@ -271,12 +275,81 @@ def test_source_drift_is_recorded_without_rejecting_tested_archives(
         stages=stages,
         evidence_baseline={},
         initial_source=payload["environment"]["initial_source"],
-        candidate_root=report.parent / "source-inputs",
+        candidate_root=candidate,
     )
     changed = json.loads(report.read_text(encoding="utf-8"))
     assert changed["release_qualified"] is True
     assert changed["environment"]["source_unchanged"] is False
-    assert changed["environment"]["initial_source"]["commit"] == "abc123"
+    assert changed["environment"]["source"] == repository_identity(candidate)
+    assert changed["environment"]["source"]["sha256"] != repository_identity(source)["sha256"]
+
+
+def test_candidate_source_changes_prevent_qualification(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reject a candidate whose bytes changed while preserving completed check evidence."""
+
+    report, _ = _qualified_report(tmp_path)
+    payload = json.loads(report.read_text(encoding="utf-8"))
+    stages = [
+        checks.StageResult(**{**stage, "log_file": str(tmp_path / stage["log_file"])})
+        for stage in payload["stages"]
+    ]
+    source = tmp_path / "source-inputs"
+    initial_candidate = repository_identity(source)
+    (source / "changed_module.py").write_text("VALUE = 2\n", encoding="utf-8")
+    monkeypatch.setattr(checks, "PYTHON_ROOT", source)
+    checks.write_report(
+        report,
+        started_at=payload["started_at"],
+        finished_at=payload["finished_at"],
+        mode="release",
+        stages=stages,
+        evidence_baseline={},
+        initial_source=payload["environment"]["initial_source"],
+        candidate_root=source,
+        initial_candidate_source=initial_candidate,
+    )
+    changed = json.loads(report.read_text(encoding="utf-8"))
+
+    assert changed["release_qualified"] is False
+    assert changed["environment"]["candidate_unchanged"] is False
+
+
+def test_restored_candidate_bytes_do_not_clear_observed_drift(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reject a candidate when prior checks observed changes despite restored final bytes."""
+
+    report, _ = _qualified_report(tmp_path)
+    payload = json.loads(report.read_text(encoding="utf-8"))
+    stages = [
+        checks.StageResult(**{**stage, "log_file": str(tmp_path / stage["log_file"])})
+        for stage in payload["stages"]
+    ]
+    source = tmp_path / "source-inputs"
+    initial_candidate = repository_identity(source)
+    changed_module = source / "transient_module.py"
+    changed_module.write_text("VALUE = 2\n", encoding="utf-8")
+    observed_drift = repository_identity(source) != initial_candidate
+    changed_module.unlink()
+    monkeypatch.setattr(checks, "PYTHON_ROOT", source)
+    checks.write_report(
+        report,
+        started_at=payload["started_at"],
+        finished_at=payload["finished_at"],
+        mode="release",
+        stages=stages,
+        evidence_baseline={},
+        initial_source=payload["environment"]["initial_source"],
+        candidate_root=source,
+        initial_candidate_source=initial_candidate,
+        candidate_drifted=observed_drift,
+    )
+    changed = json.loads(report.read_text(encoding="utf-8"))
+
+    assert changed["release_qualified"] is False
+    assert changed["environment"]["candidate_unchanged"] is False
 
 
 def test_wheel_source_bytes_must_match_export(tmp_path: Path) -> None:
@@ -315,9 +388,6 @@ def test_actual_stage_graph_can_qualify_with_controlled_stage_outputs(
         encoding="utf-8",
     )
     monkeypatch.setattr(checks, "PYTHON_ROOT", source)
-    monkeypatch.setattr(
-        checks, "_repository_identity", lambda: {"commit": "controlled", "dirty": True}
-    )
 
     def execute(
         name: str,
@@ -360,7 +430,7 @@ def test_actual_stage_graph_can_qualify_with_controlled_stage_outputs(
     report = json.loads((tmp_path / "pre-release-report.json").read_text(encoding="utf-8"))
     assert report["release_qualified"] is True
     assert report["support_qualified"] is False
-    assert report["environment"]["source"]["dirty"] is True
+    assert report["environment"]["source"] == repository_identity(source)
 
 
 def test_completed_evidence_is_not_overwritten(tmp_path: Path) -> None:

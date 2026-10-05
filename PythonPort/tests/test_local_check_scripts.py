@@ -258,6 +258,8 @@ def test_local_quality_checks_propagate_checker_outcome(
     assert run_local_quality_checks.main((str(tmp_path),), stage_executor=execute) == return_code
     report = json.loads((tmp_path / "local-quality-report.json").read_text(encoding="utf-8"))
     assert report["passed"] is (return_code == 0)
+    assert report["scope"] == "static-quality"
+    assert report["behavior_tests_run"] is False
     assert all(stage["return_code"] == return_code for stage in report["stages"])
 
 

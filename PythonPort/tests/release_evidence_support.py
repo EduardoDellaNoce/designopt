@@ -17,6 +17,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from tooling import qualification as run_pre_release_checks
+from tooling.repository import repository_identity
 
 
 def _record(path: Path, root: Path | None = None) -> dict[str, str | int]:
@@ -34,7 +35,6 @@ def _qualified_report(
     *,
     stale_evidence: bool = False,
     release_support: bool = True,
-    dirty: bool = False,
     projects: Sequence[str] = ("designopt", "designopt-point"),
 ) -> tuple[Path, tuple[Path, ...]]:
     """Create hash-bound candidate evidence using controlled stage and lock inputs.
@@ -99,11 +99,6 @@ def _qualified_report(
             )
         )
 
-    repository: dict[str, str | bool | None] = {
-        "commit": "abc123",
-        "dirty": dirty,
-        "root": str(root),
-    }
     source_root = root / "source-inputs"
     source_root.mkdir()
     for index, name in enumerate(projects):
@@ -116,13 +111,13 @@ def _qualified_report(
         )
     lockfile = source_root / "uv.lock"
     lockfile.write_text(lock_content, encoding="utf-8")
+    source_identity = repository_identity(source_root)
     report_file = root / "pre-release-report.json"
     evidence_baseline = (
         run_pre_release_checks.evidence_snapshot(root, stages) if stale_evidence else {}
     )
     with (
         patch.object(run_pre_release_checks, "PYTHON_ROOT", source_root),
-        patch.object(run_pre_release_checks, "_repository_identity", return_value=repository),
         patch.object(run_pre_release_checks, "_tool_versions", return_value={}),
     ):
         run_pre_release_checks.write_report(
@@ -133,7 +128,7 @@ def _qualified_report(
             stages=stages,
             evidence_baseline=evidence_baseline,
             initial_source={
-                **repository,
+                **source_identity,
                 "uv_lock_sha256": hashlib.sha256(lockfile.read_bytes()).hexdigest(),
             },
         )

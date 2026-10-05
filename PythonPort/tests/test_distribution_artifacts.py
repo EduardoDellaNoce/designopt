@@ -11,7 +11,6 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import runpy
-import subprocess
 import zipfile
 from pathlib import Path
 
@@ -109,25 +108,23 @@ def test_discovery_and_install_closure_follow_project_dependencies(tmp_path: Pat
 def test_candidate_snapshot_uses_current_and_added_source(tmp_path: Path) -> None:
     """Check that package candidates include modified and added working source.
 
-    Git selects source paths. The snapshot copies current bytes rather than staged bytes.
+    Filesystem selection copies current bytes without version-control metadata.
     Evaluate copied functions so the test observes the candidate's usable behavior.
     """
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    tracked = workspace / "calculation.py"
-    tracked.write_text("def calculate(): return 1 + 2\n", encoding="utf-8")
-    subprocess.run(("git", "init", str(workspace)), check=True, capture_output=True)
-    git = ("git", "-c", f"safe.directory={workspace.as_posix()}")
-    subprocess.run((*git, "add", "calculation.py"), cwd=workspace, check=True, capture_output=True)
-    tracked.write_text("def calculate(): return 2 + 3\n", encoding="utf-8")
+    current = workspace / "calculation.py"
+    current.write_text("def calculate(): return 1 + 2\n", encoding="utf-8")
+    current.write_text("def calculate(): return 2 + 3\n", encoding="utf-8")
     added = workspace / "added.py"
     added.write_text("def calculate(): return 4 * 2\n", encoding="utf-8")
 
     snapshot = noxfile.snapshot_workspace(tmp_path / "candidate", workspace)
     assert runpy.run_path(str(snapshot / "calculation.py"))["calculate"]() == 5
     assert runpy.run_path(str(snapshot / "added.py"))["calculate"]() == 8
-    tracked.write_text("def calculate(): return 100\n", encoding="utf-8")
+    current.write_text("def calculate(): return 100\n", encoding="utf-8")
     assert runpy.run_path(str(snapshot / "calculation.py"))["calculate"]() == 5
+
 
 def _metadata_workspace(root: Path, declarations: str = "") -> Path:
     """Create a controlled metadata-only candidate without implicit license files.

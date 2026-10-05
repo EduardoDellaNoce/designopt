@@ -107,6 +107,12 @@ and build metadata. The umbrella has no import files and includes only release
 metadata. The package gate is a required packaging check.
 It validates each archive against its owning source
 project and tests installations from both wheels and source archives.
+The wheel metadata check derives optional records from that project's `pyproject.toml`.
+Declared console commands, graphical commands, and plugin entry points require
+`entry_points.txt`. Declared license patterns determine files under `.dist-info/licenses/`.
+If `license-files` is absent, the check uses the Hatch build backend's default patterns.
+Adding commands or renaming declared license files requires no checker inventory update.
+The check still rejects missing metadata, unexpected members, and changed source bytes.
 
 Generate `uv.lock` with `uv lock` or `uv sync`.
 Do not edit it by hand.
@@ -167,15 +173,13 @@ Use `designopt-xray` as the first argument for an app release. The command:
 1. validates the distribution, canonical PEP 440 version, and increasing
    version direction, rejecting downgrades and duplicate release headings;
 2. verifies required tools and that every target can be replaced atomically;
-3. discovers the owning Git root and requires a clean Python product subtree for
-   a real non-development release preparation, in combined and standalone trees;
-4. creates an isolated candidate copy, applies the proposed metadata only
+3. creates an isolated candidate copy, applies the proposed metadata only
    there, runs both `uv lock` and `uv lock --check`, and validates the complete
    candidate before changing the checkout;
-5. changes the selected distribution's authoritative version and cuts its dated notes;
-6. replaces validated metadata and lock bytes atomically per file, rolling
+4. changes the selected distribution's authoritative version and cuts its dated notes;
+5. replaces validated metadata and lock bytes atomically per file, rolling
    touched files back byte-for-byte on handled replacement failures; and
-7. reports that it did not build, tag, push, or publish anything.
+6. reports that it did not build, tag, push, or publish anything.
 
 Atomic replacement makes each file's new bytes visible together.
 Preparation owns an exclusive workspace lock during planning, candidate generation, and replacement.
@@ -196,14 +200,21 @@ requires an intentional empty release. A normal dry run validates the isolated c
 SHA-256 calculates a fingerprint from file bytes. Identical bytes produce the same fingerprint.
 Repeated dry runs over identical bytes produce identical evidence without changing source.
 
-After preparation, run local quality once:
+After preparation, run both static checks and the ordinary behavior suite:
 
 ```shell
 uv run python run_local_quality_checks.py
+uv run python run_all_tests.py --fail-on-skips --junit-file artifacts/test-results.xml
 ```
 
-The quality runner executes behavior tests once.
-It then runs Ruff, mypy, import-linter, calculated architecture, and repository static policy.
+The two commands are independent. The quality runner never calls the behavior test runner.
+It runs Ruff, mypy, import-linter, calculated architecture, and repository static policy.
+Run static checks first to find source problems before the longer behavior suite.
+Both commands must pass against the source intended for review or release.
+If source changes after a check, repeat the affected checks.
+`--fail-on-skips` rejects runtime and collection skips with their reported causes.
+The ordinary suite excludes tests marked `slow`; dedicated integration lanes select those scenarios explicitly.
+Focused test paths establish behavior only for those selected tests.
 Ruff checks source style and common coding errors.
 Mypy checks declared types; import-linter checks intentional dependency directions.
 `tooling/architecture.py` calculates current imports and rejects cycles.
@@ -224,6 +235,17 @@ The tested lock is retained under `qualification-inputs/uv.lock` in the artifact
 It creates wheels and source distributions, installs them in isolation, and checks resources and representative public workflows.
 Package checks compare archive contents with the candidate source.
 Automatic candidate inventories and SHA-256 hashes identify the exact files tested.
+Qualification discovers source from disk using explicit inclusion and exclusion rules.
+Git installation and Git repository metadata are unnecessary for tests, static checks, and candidate qualification.
+Generated reports, environments, caches, and prior candidate packages are excluded from copied source.
+The candidate inventory includes current additions and omits deleted files.
+The filesystem source policy in `tooling/repository.py` defines exclusions and the source content identity.
+It preserves authored hidden configuration and archive resources.
+Project output folders and environments are excluded outside owned `src` and `tests` trees.
+Owned source namespaces named `build`, `env`, or `site` remain included.
+Cache and version-control metadata folders remain excluded throughout the tree.
+Selected links must stay inside the workspace. Directory links are rejected to prevent aliases and cycles.
+The pre-release runner does not repeat the complete ordinary suite or static quality checks.
 Candidate packaging generates repeated citation version metadata from the authoritative `pyproject.toml` version.
 Authored citation explanations remain intact.
 
@@ -237,7 +259,7 @@ uv run python run_pre_release_checks.py \
 `--release-support` adds security, documentation, selected runtimes, and dependency-range checks.
 Run performance separately when the release can affect measured workloads.
 These lanes do not repeat the complete quality suite.
-Plain `uv run nox` selects `quality`.
+Plain `uv run nox` selects static-only `quality`. Run `tests` separately for behavior checks.
 Individual Nox sessions support focused tests, lint, types, isolation, installation, packaging, examples, and support checks.
 
 Each pre-release stage records its result and retained log.
@@ -246,6 +268,10 @@ Choose a new artifact folder for every retained candidate.
 The report retains package hashes and generated output records.
 Where generated, a CycloneDX software bill of materials (SBOM) lists resolved dependencies.
 Unsigned provenance records source, inputs, and build steps for review.
+`qualification-source-inventory.json` records selected source paths, byte sizes, and SHA-256 hashes.
+The provenance binds that inventory and the candidate source identity to the retained package evidence.
+Source changes inside the candidate invalidate qualification.
+Live workspace changes are reported separately because stages use the private candidate.
 These calculated records identify the tested candidate; they do not require a hand-maintained source inventory.
 A focused or skipped-stage report remains diagnostic.
 Publication requires successful support evidence for the tested candidate and separate approval.
@@ -374,7 +400,7 @@ prerequisite fails qualification and remains visible in JUnit, the structured te
 test runs may retain explicit skips for diagnostics.
 
 Dedicated integration sessions select slow scenarios explicitly.
-The report records resolved commands, available Git identity, and candidate snapshot digests.
+The report records resolved commands, source file inventories, and candidate snapshot digests.
 Uncommitted work is part of the tested snapshot rather than an automatic failure.
 Package and support stages read the same snapshot, so later live edits cannot mix source bytes between those stages.
 Retained hashes identify candidate bytes, not historical audit records.

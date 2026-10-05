@@ -1,7 +1,7 @@
-"""Find the owning Git repository and report Python workspace source state.
+"""Select current workspace source and identify its contents without version control.
 
-Scope cleanliness checks to the product subtree, including when other products share the
-repository.
+Exclude local state and generated output. Hash sorted relative paths and file contents.
+This identifies the bytes checked, including source additions and deletions.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -9,129 +9,196 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-import subprocess
-from dataclasses import dataclass
+import hashlib
+import json
+import shutil
 from pathlib import Path
 
+SOURCE_IDENTITY_SCHEME = "workspace-files-sha256-v1"
+EXCLUDED_SOURCE_NAMES = frozenset(
+    {
+        ".cache",
+        ".git",
+        ".grimp_cache",
+        ".hg",
+        ".hypothesis",
+        ".import_linter_cache",
+        ".mypy_cache",
+        ".pytest_cache",
+        ".ruff_cache",
+        ".svn",
+        "__pycache__",
+    }
+)
+GENERATED_PROJECT_DIRECTORY_NAMES = frozenset(
+    {
+        ".coverage",
+        ".cursor",
+        ".env",
+        ".envrc",
+        ".idea",
+        ".isolated",
+        ".mpl-cache",
+        ".mplconfig",
+        ".nox",
+        ".pypirc",
+        ".pytest-tmp",
+        ".tox",
+        ".uv-cache",
+        ".venv",
+        ".vscode",
+        ".wheelcheck",
+        "__pypackages__",
+        "artifacts",
+        "build",
+        "coverage.xml",
+        "dist",
+        "env",
+        "ENV",
+        "htmlcov",
+        "node_modules",
+        "reports",
+        "RESULTS",
+        "site",
+        "venv",
+    }
+)
 
-@dataclass(frozen=True, slots=True)
-class RepositoryContext:
-    """Owning Git root and the product subtree whose cleanliness is inspected.
 
-    Parameters
-    ----------
-    root, workspace : pathlib.Path
-        Resolved Git root and contained Python product root.
+def excluded_source_name(name: str) -> bool:
+    """Return whether a name denotes a cache or version-control metadata.
 
-    Notes
-    -----
-    Keep the owning repository and inspected subtree together so Git queries use a consistent scope.
-    A dataclass generates initialization for the two path fields.
-    Its frozen setting prevents field reassignment; slots reserve declared attribute storage.
+    Authored hidden files and archive resources are included.
+    Exclude bytecode and installed package metadata at every depth.
+    Project-level output names are handled separately to preserve source namespaces.
     """
-
-    root: Path
-    workspace: Path
-
-    @property
-    def prefix(self) -> str:
-        """Return the workspace path relative to its Git root.
-
-        Return a dot when the workspace itself is the repository root.
-        """
-        return self.workspace.relative_to(self.root).as_posix()
-
-    def git(self, *arguments: str) -> subprocess.CompletedProcess[str]:
-        """Run a read-only Git query from the owning root and capture its text output.
-
-        Set safe.directory for this root without changing the user Git configuration.
-        """
-        return subprocess.run(
-            ("git", "-c", f"safe.directory={self.root.as_posix()}", *arguments),
-            cwd=self.root,
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-
-    def identity(self) -> dict[str, str | bool | None]:
-        """Return the source commit and workspace cleanliness evidence.
-
-        Restrict Git status to the product subtree. Record query failures as dirty
-        source state.
-
-        A commit identifies a saved Git revision. Dirty source contains uncommitted
-        changes in the inspected workspace.
-        """
-        commit = self.git("rev-parse", "HEAD")
-        status = self.git("status", "--porcelain", "--untracked-files=all", "--", self.prefix)
-        if commit.returncode or status.returncode:
-            return {
-                "commit": None,
-                "dirty": True,
-                "error": (commit.stderr or status.stderr).strip() or "Git identity failed",
-            }
-        return {
-            "commit": commit.stdout.strip(),
-            "dirty": bool(status.stdout.strip()),
-            "error": None,
-        }
+    return name in EXCLUDED_SOURCE_NAMES or name.endswith(
+        (".pyc", ".pyo", ".egg-info", ".dist-info")
+    )
 
 
-def discover_repository(workspace: Path) -> RepositoryContext:
-    """Find the nearest Git repository that contains the workspace.
+def workspace_source_files(workspace: Path) -> tuple[Path, ...]:
+    """Return selected current files beneath a complete workspace directory.
 
     Parameters
     ----------
     workspace : pathlib.Path
-        Existing Python product directory from which Git ownership is resolved.
+        Existing source root. Version-control metadata is unnecessary.
 
     Returns
     -------
-    RepositoryContext
-        Owning root and the product-relative cleanliness scope.
+    tuple of pathlib.Path
+        Source files in relative-path order.
 
     Raises
     ------
-    RuntimeError
-        If Git discovery fails or returns a root outside the workspace ancestry.
+    ValueError
+        If selected links leave the root or directory links can alias source.
 
     Notes
     -----
-    Ask Git for its top-level directory, then verify that the workspace lies inside that
-    directory.
+    Exclude names selected by excluded_source_name and docs/_build output.
+    Outside project src and tests trees, exclude named output directories and local settings.
+    Exclude root names starting .env., .coverage., .nox-, .pytest-, or .venv-.
+    Outside src and tests trees, a directory with pyvenv.cfg is an environment.
+    Ordinary source subpackages named build, env, or site remain included.
+    Reject directory links instead of following aliases or possible cycles.
+    Contained file links are copied and hashed as their current file bytes.
     """
-    product = workspace.resolve(strict=True)
-    result = subprocess.run(
-        (
-            "git",
-            "-c",
-            f"safe.directory={product.as_posix()}",
-            "-c",
-            f"safe.directory={product.parent.as_posix()}",
-            "rev-parse",
-            "--show-toplevel",
-        ),
-        cwd=product,
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    if result.returncode:
-        raise RuntimeError(result.stderr.strip() or "Git ownership discovery failed")
-    root = Path(result.stdout.strip()).resolve(strict=True)
-    if not product.is_relative_to(root):
-        raise RuntimeError("Git root does not own the Python workspace")
-    return RepositoryContext(root, product)
+    root = workspace.resolve(strict=True)
+    if not root.is_dir():
+        raise ValueError(f"Workspace source is not a directory: {root}")
+    selected: list[Path] = []
+
+    def visit(directory: Path, *, owned_source: bool = False) -> None:
+        """Walk one contained directory after applying local-state exclusions."""
+        project_root = directory == root or (directory / "pyproject.toml").is_file()
+        for entry in sorted(directory.iterdir()):
+            relative = entry.relative_to(root)
+            project_output = not owned_source and (
+                entry.name in GENERATED_PROJECT_DIRECTORY_NAMES
+                or entry.name.startswith((".env.", ".coverage.", ".nox-", ".pytest-", ".venv-"))
+            )
+            if (
+                excluded_source_name(entry.name)
+                or project_output
+                or relative.as_posix() == "docs/_build"
+            ):
+                continue
+            resolved = entry.resolve(strict=True)
+            if not resolved.is_relative_to(root):
+                raise ValueError(f"Candidate source leaves the workspace: {relative}")
+            if entry.is_dir():
+                if entry.is_symlink() or entry.is_junction():
+                    raise ValueError(f"Candidate source directory is linked: {relative}")
+                if owned_source or not (entry / "pyvenv.cfg").is_file():
+                    visit(
+                        entry,
+                        owned_source=owned_source
+                        or (project_root and entry.name in {"src", "tests"}),
+                    )
+            elif entry.is_file():
+                selected.append(entry)
+            else:
+                raise ValueError(f"Candidate source is not a regular file: {relative}")
+
+    visit(root)
+    return tuple(sorted(selected, key=lambda path: path.relative_to(root).as_posix()))
 
 
-def repository_identity(workspace: Path) -> dict[str, str | bool | None]:
-    """Return the commit and scoped source state for a workspace.
+def source_inventory(workspace: Path) -> list[dict[str, str | int]]:
+    """Return relative file paths, SHA-256 hashes, and byte sizes for selected source.
 
-    If repository discovery fails, retain the error and mark the source as dirty
-    (containing uncommitted source changes).
+    SHA-256 means Secure Hash Algorithm with a 256-bit digest.
+    Stream each file once so its digest and size describe the same read.
     """
-    try:
-        return discover_repository(workspace).identity()
-    except (OSError, RuntimeError) as error:
-        return {"commit": None, "dirty": True, "error": str(error)}
+    root = workspace.resolve(strict=True)
+    inventory: list[dict[str, str | int]] = []
+    for path in workspace_source_files(root):
+        digest = hashlib.sha256()
+        size = 0
+        with path.open("rb") as stream:
+            while block := stream.read(1024 * 1024):
+                digest.update(block)
+                size += len(block)
+        inventory.append(
+            {"file": path.relative_to(root).as_posix(), "sha256": digest.hexdigest(), "size": size}
+        )
+    return inventory
+
+
+def copy_workspace_source(workspace: Path, destination: Path) -> Path:
+    """Copy selected current bytes into a new source candidate outside the workspace.
+
+    Use the same scope as source identity. Preserve relative paths and file metadata.
+    Require a fresh destination so existing files cannot become untested candidate inputs.
+    """
+    root = workspace.resolve(strict=True)
+    sources = workspace_source_files(root)
+    if destination.resolve().is_relative_to(root):
+        raise ValueError("Candidate destination must be outside the source workspace")
+    destination.mkdir(parents=True, exist_ok=False)
+    for source in sources:
+        relative = source.relative_to(root)
+        if not source.resolve(strict=True).is_relative_to(root):
+            raise ValueError(f"Candidate source leaves the workspace: {relative}")
+        target = destination / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+    return destination
+
+
+def repository_identity(workspace: Path) -> dict[str, str | int]:
+    """Return a content identity for current selected source, independent of its location.
+
+    Hash the canonical sorted file inventory. Relative paths detect renames and deletions.
+    File digests detect edits. Excluded caches and reports do not change this identity.
+    The digest describes current source; it does not compare version-control history.
+    """
+    inventory = source_inventory(workspace)
+    encoded = json.dumps(inventory, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return {
+        "scheme": SOURCE_IDENTITY_SCHEME,
+        "sha256": hashlib.sha256(encoded).hexdigest(),
+        "file_count": len(inventory),
+    }

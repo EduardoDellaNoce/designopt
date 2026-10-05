@@ -42,7 +42,7 @@ from packaging.version import InvalidVersion, Version
 from tooling.distributions import complete_artifact_set, discover_distributions
 from tooling.paths import contained_path
 from tooling.process_scope import ProcessScope, StageProcessOwner
-from tooling.repository import repository_identity
+from tooling.repository import SOURCE_IDENTITY_SCHEME, repository_identity, source_inventory
 from tooling.runtimes import declared_python_support, selected_python_versions
 from tooling.timing import TimingRecorder, print_timing_summary
 
@@ -50,7 +50,7 @@ PYTHON_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_ARTIFACT_ROOT = (
     PYTHON_ROOT / "artifacts" / ("pre-release-" + datetime.now().strftime("%Y%m%d-%H%M%S-%f"))
 )
-QUALIFICATION_POLICY_VERSION = "5"
+QUALIFICATION_POLICY_VERSION = "6"
 RELEASE_QUALIFICATION_MODE = "release"
 DIAGNOSTIC_MODE = "diagnostic"
 # Reserve path space for dependency dynamic-link libraries (DLLs).
@@ -706,11 +706,10 @@ def _atomic_json(path: Path, payload: object) -> None:
             Path(temporary).unlink(missing_ok=True)
 
 
-def _repository_identity() -> dict[str, str | bool | None]:
-    """Return the source commit and scoped dirty (containing uncommitted source changes) state.
+def _repository_identity() -> dict[str, str | int]:
+    """Return the current workspace content identity without version control.
 
-    Use the owning Git repository without changing or relying on global safe.directory
-    settings.
+    Read selected current bytes. The digest includes added files and excludes deleted files.
     """
 
     return repository_identity(PYTHON_ROOT)
@@ -796,7 +795,7 @@ def _write_sbom(sbom_file: Path, *, lock_file: Path) -> None:
 def _write_provenance(
     provenance_file: Path,
     *,
-    repository: dict[str, str | bool | None],
+    repository: dict[str, str | int],
     stages: Sequence[StageResult],
     artifacts: Sequence[dict[str, str | int]],
     finished_at: str | None,
@@ -836,8 +835,8 @@ def _write_provenance(
                 },
                 "resolvedDependencies": [
                     {
-                        "uri": "git+local",
-                        "digest": {"gitCommit": repository.get("commit")},
+                        "uri": "local-source",
+                        "digest": {"sha256": repository.get("sha256")},
                     },
                     {
                         "uri": "uv.lock",
@@ -849,7 +848,7 @@ def _write_provenance(
                 "builder": {"id": "designopt-local-pre-release"},
                 "metadata": {
                     "finishedOn": finished_at,
-                    "sourceDirty": repository.get("dirty"),
+                    "sourceIdentityScheme": repository.get("scheme"),
                     "qualificationPolicyVersion": QUALIFICATION_POLICY_VERSION,
                 },
             },
@@ -1029,8 +1028,10 @@ def write_report(
     mode: str,
     stages: Sequence[StageResult],
     evidence_baseline: Mapping[str, _EvidenceFingerprint],
-    initial_source: Mapping[str, str | bool | None] | None = None,
+    initial_source: Mapping[str, str | int] | None = None,
+    initial_candidate_source: Mapping[str, str | int] | None = None,
     source_drifted: bool = False,
+    candidate_drifted: bool = False,
     candidate_root: Path | None = None,
     timing: TimingRecorder | None = None,
 ) -> None:
@@ -1060,7 +1061,9 @@ def write_report(
                     "diagnostic_succeeded": False,
                     "environment": {
                         "initial_source": initial_source,
+                        "initial_candidate_source": initial_candidate_source,
                         "source_unchanged": not source_drifted,
+                        "candidate_unchanged": not candidate_drifted,
                     },
                     "stages": [
                         {
@@ -1085,7 +1088,9 @@ def write_report(
             stages=stages,
             evidence_baseline=evidence_baseline,
             initial_source=initial_source,
+            initial_candidate_source=initial_candidate_source,
             source_drifted=source_drifted,
+            candidate_drifted=candidate_drifted,
             candidate_root=candidate_root,
             timing=timing,
         )
@@ -1150,8 +1155,10 @@ def _finalize_report(
     mode: str,
     stages: Sequence[StageResult],
     evidence_baseline: Mapping[str, _EvidenceFingerprint],
-    initial_source: Mapping[str, str | bool | None] | None,
+    initial_source: Mapping[str, str | int] | None,
+    initial_candidate_source: Mapping[str, str | int] | None,
     source_drifted: bool,
+    candidate_drifted: bool,
     candidate_root: Path | None,
     timing: TimingRecorder | None = None,
 ) -> None:
@@ -1165,7 +1172,23 @@ def _finalize_report(
         snapshot = _capture_evidence(report_file.parent, stages)
         artifacts = snapshot.inventory(artifacts=True)
     with _timing_measure(timing, "Source identity checks"):
-        repository = _repository_identity()
+        selected_source = PYTHON_ROOT if candidate_root is None else candidate_root
+        inventory = source_inventory(selected_source)
+        inventory_bytes = json.dumps(inventory, sort_keys=True, separators=(",", ":")).encode(
+            "utf-8"
+        )
+        source_inventory_file = report_file.parent / "qualification-source-inventory.json"
+        source_inventory_file.parent.mkdir(parents=True, exist_ok=True)
+        source_inventory_file.write_bytes(inventory_bytes)
+        repository: dict[str, str | int] = {
+            "scheme": SOURCE_IDENTITY_SCHEME,
+            "sha256": hashlib.sha256(inventory_bytes).hexdigest(),
+            "file_count": len(inventory),
+        }
+        candidate_unchanged = not candidate_drifted and (
+            initial_candidate_source is None or dict(initial_candidate_source) == repository
+        )
+        live_repository = _repository_identity()
     with _timing_measure(timing, "Retained lock and software bill of materials"):
         candidate_lock = report_file.parent / "qualification-inputs" / "uv.lock"
         lock_file = (
@@ -1174,7 +1197,7 @@ def _finalize_report(
             else PYTHON_ROOT / "uv.lock"
         )
         current_lock = _sha256(lock_file)
-        current_source = {**repository, "uv_lock_sha256": current_lock}
+        current_source = {**live_repository, "uv_lock_sha256": _sha256(PYTHON_ROOT / "uv.lock")}
         source_unchanged = initial_source is not None and dict(initial_source) == current_source
         sbom_file = report_file.parent / "qualification-sbom.cdx.json"
         provenance_file = report_file.parent / "qualification-provenance.intoto.json"
@@ -1193,6 +1216,7 @@ def _finalize_report(
             is_release_qualified(mode, stages, artifacts, projects=projects)
             and required_evidence_is_fresh
             and finished_at is not None
+            and candidate_unchanged
         )
         support_qualified = release_qualified and set(SUPPORT_STAGE_IDS).issubset(
             stage.stage_id for stage in stages if stage.status == "passed"
@@ -1230,6 +1254,13 @@ def _finalize_report(
                 "source": repository,
                 "uv_lock_sha256": current_lock,
                 "initial_source": initial_source,
+                "current_source": current_source,
+                "initial_candidate_source": (
+                    repository
+                    if initial_candidate_source is None
+                    else dict(initial_candidate_source)
+                ),
+                "candidate_unchanged": candidate_unchanged,
                 "source_unchanged": source_unchanged and not source_drifted,
                 "tools": _tool_versions(),
             },
@@ -1242,6 +1273,11 @@ def _finalize_report(
             ],
             "artifacts": artifacts,
             "evidence": {
+                "source_inventory": {
+                    "file": source_inventory_file.name,
+                    "sha256": _sha256(source_inventory_file),
+                    "size": source_inventory_file.stat().st_size,
+                },
                 "sbom": {
                     "file": sbom_file.name,
                     "sha256": _sha256(sbom_file),
@@ -1628,6 +1664,9 @@ def _execute_gate(
             stage.name
             for stage in stage_commands(artifact_root, release_support=options.release_support)
         }
+    with _timing_measure(timing, "Source identity checks"):
+        initial_repository = _repository_identity()
+        initial_source = {**initial_repository, "uv_lock_sha256": _sha256(PYTHON_ROOT / "uv.lock")}
     if (
         stage_executor is None
         and not selected_skips - available_names
@@ -1639,9 +1678,9 @@ def _execute_gate(
             candidate_root = snapshot_workspace(environment_root / "candidate")
             stage_environment["DESIGNOPT_CANDIDATE_WORKSPACE"] = str(candidate_root)
     with _timing_measure(timing, "Source identity checks"):
-        initial_repository = _repository_identity()
-        initial_source = {**initial_repository, "uv_lock_sha256": _sha256(PYTHON_ROOT / "uv.lock")}
-    source_drifted = False
+        initial_candidate_source = repository_identity(candidate_root)
+        source_drifted = _repository_identity() != initial_repository
+    candidate_drifted = False
     started_at = _timestamp()
     skipped_stage_names = set(options.skip_stage)
 
@@ -1687,7 +1726,9 @@ def _execute_gate(
             stages=stages,
             evidence_baseline=evidence_baseline,
             initial_source=initial_source,
+            initial_candidate_source=initial_candidate_source,
             source_drifted=source_drifted,
+            candidate_drifted=candidate_drifted,
             candidate_root=candidate_root,
             timing=timing,
         )
@@ -1702,7 +1743,11 @@ def _execute_gate(
                 **_repository_identity(),
                 "uv_lock_sha256": _sha256(PYTHON_ROOT / "uv.lock"),
             }
+            current_candidate_source = repository_identity(candidate_root)
         source_drifted = source_drifted or current_source != initial_source
+        candidate_drifted = (
+            candidate_drifted or current_candidate_source != initial_candidate_source
+        )
         if definition.name in skipped_stage_names:
             print(f"\n--- {definition.name} (skipped) ---", flush=True)
             skipped_at = _timestamp()
@@ -1722,7 +1767,9 @@ def _execute_gate(
                 stages=stages,
                 evidence_baseline=evidence_baseline,
                 initial_source=initial_source,
+                initial_candidate_source=initial_candidate_source,
                 source_drifted=source_drifted,
+                candidate_drifted=candidate_drifted,
                 candidate_root=candidate_root,
                 timing=timing,
             )
@@ -1773,7 +1820,11 @@ def _execute_gate(
                 **_repository_identity(),
                 "uv_lock_sha256": _sha256(PYTHON_ROOT / "uv.lock"),
             }
+            current_candidate_source = repository_identity(candidate_root)
         source_drifted = source_drifted or current_source != initial_source
+        candidate_drifted = (
+            candidate_drifted or current_candidate_source != initial_candidate_source
+        )
         write_report(
             report_file,
             started_at=started_at,
@@ -1782,7 +1833,9 @@ def _execute_gate(
             stages=stages,
             evidence_baseline=evidence_baseline,
             initial_source=initial_source,
+            initial_candidate_source=initial_candidate_source,
             source_drifted=source_drifted,
+            candidate_drifted=candidate_drifted,
             candidate_root=candidate_root,
             timing=timing,
         )
@@ -1796,7 +1849,9 @@ def _execute_gate(
                 stages=stages,
                 evidence_baseline=evidence_baseline,
                 initial_source=initial_source,
+                initial_candidate_source=initial_candidate_source,
                 source_drifted=source_drifted,
+                candidate_drifted=candidate_drifted,
                 candidate_root=candidate_root,
                 timing=timing,
             )
@@ -1816,7 +1871,9 @@ def _execute_gate(
         stages=stages,
         evidence_baseline=evidence_baseline,
         initial_source=initial_source,
+        initial_candidate_source=initial_candidate_source,
         source_drifted=source_drifted,
+        candidate_drifted=candidate_drifted,
         candidate_root=candidate_root,
         timing=timing,
     )

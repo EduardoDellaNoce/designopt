@@ -147,15 +147,57 @@ def test_runner_written_report_crosses_the_publication_boundary(tmp_path: Path) 
     assert publish_qualified_artifacts.verified_artifacts(report_file) == artifacts
 
 
-def test_dirty_source_provenance_can_describe_a_tested_candidate(tmp_path: Path) -> None:
-    """Verify that uncommitted source does not invalidate the tested archive bytes.
+def test_current_source_changes_do_not_invalidate_tested_archives(tmp_path: Path) -> None:
+    """Verify that retained candidate evidence remains valid after live source changes.
 
-    Archive digests identify the candidate. Git source state describes its provenance.
+    Content hashes identify the tested candidate without reading its current source.
     """
 
-    report_file, artifacts = _qualified_report(tmp_path, dirty=True)
+    report_file, artifacts = _qualified_report(tmp_path)
+    (tmp_path / "source-inputs" / "pyproject.toml").write_text(
+        "changed live source\n", encoding="utf-8"
+    )
     release = publish_qualified_artifacts.verify_release(report_file)
     assert release.artifacts == artifacts
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    (
+        ("scheme", "git-commit"),
+        ("sha256", "not-a-digest"),
+        ("sha256", "g" * 64),
+        ("file_count", True),
+        ("file_count", 0),
+        ("file_count", -1),
+    ),
+)
+def test_publisher_rejects_invalid_source_content_identity(
+    tmp_path: Path,
+    field: str,
+    value: object,
+) -> None:
+    """Reject unsupported source identity schemes and malformed digest records."""
+
+    report_file, _ = _qualified_report(tmp_path)
+    report = json.loads(report_file.read_text(encoding="utf-8"))
+    report["environment"]["source"][field] = value
+    report_file.write_text(json.dumps(report), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="source content identity"):
+        publish_qualified_artifacts.verify_release(report_file)
+
+
+def test_publisher_rejects_contradictory_candidate_source_identity(tmp_path: Path) -> None:
+    """Reject different recorded candidate identities despite an unchanged-source claim."""
+
+    report_file, _ = _qualified_report(tmp_path)
+    report = json.loads(report_file.read_text(encoding="utf-8"))
+    report["environment"]["initial_candidate_source"]["sha256"] = "0" * 64
+    report_file.write_text(json.dumps(report), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="candidate source identities do not match"):
+        publish_qualified_artifacts.verify_release(report_file)
 
 
 def test_stage_order_does_not_change_candidate_verification(tmp_path: Path) -> None:
@@ -245,6 +287,7 @@ def test_publisher_rejects_freshness_claim_not_bound_to_every_hash(tmp_path: Pat
 @pytest.mark.parametrize(
     "relative",
     [
+        "qualification-source-inventory.json",
         "qualification-sbom.cdx.json",
         "qualification-provenance.intoto.json",
         "logs/metadata.log",
@@ -312,6 +355,89 @@ def test_rehashed_provenance_tampering_still_fails_subject_binding(tmp_path: Pat
     report_file.write_text(json.dumps(report), encoding="utf-8")
 
     with pytest.raises(ValueError, match="subjects do not match"):
+        publish_qualified_artifacts.verify_release(report_file)
+
+
+@pytest.mark.parametrize("change", ["source_digest", "source_scheme"])
+def test_rehashed_provenance_must_match_source_content_identity(
+    tmp_path: Path, change: str
+) -> None:
+    """Reject changed source bindings although the provenance file hash is updated."""
+
+    report_file, _ = _qualified_report(tmp_path)
+    provenance = tmp_path / "qualification-provenance.intoto.json"
+    payload = json.loads(provenance.read_text(encoding="utf-8"))
+    predicate = payload["predicate"]
+    if change == "source_digest":
+        dependency = next(
+            item
+            for item in predicate["buildDefinition"]["resolvedDependencies"]
+            if item["uri"] == "local-source"
+        )
+        dependency["digest"]["sha256"] = "0" * 64
+    else:
+        predicate["runDetails"]["metadata"]["sourceIdentityScheme"] = "unsupported"
+    provenance.write_text(json.dumps(payload), encoding="utf-8")
+    report = json.loads(report_file.read_text(encoding="utf-8"))
+    report["evidence"]["provenance"] = _record(provenance)
+    report_file.write_text(json.dumps(report), encoding="utf-8")
+
+    with pytest.raises(ValueError, match=r"source digest|run details"):
+        publish_qualified_artifacts.verify_release(report_file)
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    (
+        ("file", "../escape.py", "source inventory file"),
+        ("file", "./module.py", "source inventory file"),
+        ("sha256", "g" * 64, "invalid hash or size"),
+        ("size", True, "invalid hash or size"),
+    ),
+)
+def test_rehashed_source_inventory_rejects_invalid_file_records(
+    tmp_path: Path, field: str, value: object, message: str
+) -> None:
+    """Reject unsafe or malformed source records after their outer digest is updated."""
+
+    report_file, _ = _qualified_report(tmp_path)
+    report = json.loads(report_file.read_text(encoding="utf-8"))
+    inventory = tmp_path / report["evidence"]["source_inventory"]["file"]
+    payload = json.loads(inventory.read_text(encoding="utf-8"))
+    payload[0][field] = value
+    inventory.write_text(json.dumps(payload, sort_keys=True, separators=(",", ":")))
+    report["evidence"]["source_inventory"] = _record(inventory)
+    report["environment"]["source"]["sha256"] = _record(inventory)["sha256"]
+    report["environment"]["initial_candidate_source"] = report["environment"]["source"].copy()
+    report_file.write_text(json.dumps(report), encoding="utf-8")
+
+    with pytest.raises(ValueError, match=message):
+        publish_qualified_artifacts.verify_release(report_file)
+
+
+@pytest.mark.parametrize("change", ["missing_file", "duplicate_path", "unsorted_paths"])
+def test_rehashed_source_inventory_retains_a_complete_unique_inventory(
+    tmp_path: Path, change: str
+) -> None:
+    """Reject dropped records, duplicate names, and noncanonical source ordering."""
+
+    report_file, _ = _qualified_report(tmp_path)
+    report = json.loads(report_file.read_text(encoding="utf-8"))
+    inventory = tmp_path / report["evidence"]["source_inventory"]["file"]
+    payload = json.loads(inventory.read_text(encoding="utf-8"))
+    if change == "missing_file":
+        payload.pop()
+    elif change == "duplicate_path":
+        payload[1]["file"] = payload[0]["file"]
+    else:
+        payload.reverse()
+    inventory.write_text(json.dumps(payload, sort_keys=True, separators=(",", ":")))
+    report["evidence"]["source_inventory"] = _record(inventory)
+    report["environment"]["source"]["sha256"] = _record(inventory)["sha256"]
+    report["environment"]["initial_candidate_source"] = report["environment"]["source"].copy()
+    report_file.write_text(json.dumps(report), encoding="utf-8")
+
+    with pytest.raises(ValueError, match=r"declared file count|sorted and unique"):
         publish_qualified_artifacts.verify_release(report_file)
 
 
@@ -491,6 +617,20 @@ def test_attestation_approvals_must_follow_qualification(tmp_path: Path) -> None
         publish_qualified_artifacts.verify_attestation(path, release, None)
 
 
+def test_attestation_cannot_approve_a_different_source_identity(tmp_path: Path) -> None:
+    """Reject approval that identifies source other than the tested candidate."""
+
+    report_file, _ = _qualified_report(tmp_path)
+    path = _approved_attestation(report_file, tmp_path / "approval.json")
+    release = publish_qualified_artifacts.verify_release(report_file)
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["qualification"]["source_identity"]["sha256"] = "0" * 64
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="exact qualified release"):
+        publish_qualified_artifacts.verify_attestation(path, release, None)
+
+
 def test_template_is_bound_but_cannot_authorize_publication(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -523,7 +663,7 @@ def test_template_is_bound_but_cannot_authorize_publication(
         entry["file"]: hashlib.sha256((tmp_path / entry["file"]).read_bytes()).hexdigest()
         for entry in report["evidence"]["retained_files"]
     }
-    for channel in ("sbom", "provenance"):
+    for channel in ("source_inventory", "sbom", "provenance"):
         entry = report["evidence"][channel]
         expected_evidence[channel] = hashlib.sha256(
             (tmp_path / entry["file"]).read_bytes()

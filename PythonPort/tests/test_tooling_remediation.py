@@ -34,7 +34,7 @@ from tests.release_evidence_support import _qualified_report
 from tooling import publication, qualification
 from tooling.distributions import discover_distributions
 from tooling.process_scope import ProcessScope
-from tooling.repository import repository_identity
+from tooling.repository import copy_workspace_source, repository_identity, workspace_source_files
 from tooling.workspace import discover_workspace
 
 
@@ -110,37 +110,99 @@ def test_publisher_rejects_linked_distribution_root_escape(tmp_path: Path) -> No
 
 
 @pytest.mark.parametrize("combined", [False, True])
-def test_repository_identity_scopes_cleanliness_to_python_product(
+def test_source_identity_scopes_current_bytes_to_python_product(
     tmp_path: Path,
     combined: bool,
 ) -> None:
-    """Verify that standalone and combined trees qualify the owning product and detect its
-    edits."""
-    workspace = tmp_path / "PythonPort" if combined else tmp_path
+    """Verify that source hashes detect product edits and ignore unrelated parent files."""
+    workspace = tmp_path / "PythonPort" if combined else tmp_path / "standalone"
     _project(workspace, "example-product")
-    git = ["git", "-c", f"safe.directory={tmp_path.as_posix()}"]
-    subprocess.run([*git, "init", str(tmp_path)], check=True, capture_output=True)
-    subprocess.run([*git, "add", "."], cwd=tmp_path, check=True, capture_output=True)
-    subprocess.run(
-        [
-            *git,
-            "-c",
-            "user.name=Fixture",
-            "-c",
-            "user.email=fixture@example.test",
-            "commit",
-            "-m",
-            "controlled source",
-        ],
-        cwd=tmp_path,
-        check=True,
-        capture_output=True,
+    initial = repository_identity(workspace)
+    (tmp_path / "unrelated-parent.txt").write_text("unrelated product", encoding="utf-8")
+    assert repository_identity(workspace) == initial
+    source = workspace / "source-change.txt"
+    source.write_text("new product input", encoding="utf-8")
+    added = repository_identity(workspace)
+    assert added["sha256"] != initial["sha256"]
+    source.write_text("modified product input", encoding="utf-8")
+    assert repository_identity(workspace)["sha256"] != added["sha256"]
+    source.unlink()
+    assert repository_identity(workspace) == initial
+
+
+def test_source_identity_ignores_local_outputs_and_detects_renames(tmp_path: Path) -> None:
+    """Verify that generated files do not affect identity while source renames do."""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    source = workspace / "input.txt"
+    source.write_text("source bytes", encoding="utf-8")
+    initial = repository_identity(workspace)
+    for directory in ("artifacts", "RESULTS", ".venv", ".git", "__pycache__"):
+        generated = workspace / directory
+        generated.mkdir()
+        (generated / "output.txt").write_text("local state", encoding="utf-8")
+    assert repository_identity(workspace) == initial
+    source.rename(workspace / "renamed.txt")
+    assert repository_identity(workspace)["sha256"] != initial["sha256"]
+
+
+def test_source_selection_preserves_authored_hidden_files_and_resources(tmp_path: Path) -> None:
+    """Verify that source namespaces and archive resources survive output-name exclusions."""
+    workspace = tmp_path / "workspace"
+    _project(workspace, "controlled")
+    resources = (
+        ".gitattributes",
+        ".python-version",
+        ".config/settings.toml",
+        "src/example/build/template.txt",
+        "src/example/env/settings.toml",
+        "src/example/site/style.css",
+        "tests/resources/fixture.tar.gz",
+        "tests/resources/example.whl",
+        "tests/resources/artifacts/value.txt",
     )
-    if combined:
-        (tmp_path / "unrelated-parent.txt").write_text("unrelated product")
-    assert repository_identity(workspace)["dirty"] is False
-    (workspace / "source-change.txt").write_text("uncommitted product change")
-    assert repository_identity(workspace)["dirty"] is True
+    for relative in resources:
+        path = workspace / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("authored input", encoding="utf-8")
+    selected = {
+        path.relative_to(workspace).as_posix() for path in workspace_source_files(workspace)
+    }
+    assert set(resources).issubset(selected)
+    copied = copy_workspace_source(workspace, tmp_path / "candidate")
+    assert repository_identity(copied) == repository_identity(workspace)
+
+
+def test_source_copy_rejects_destination_inside_workspace(tmp_path: Path) -> None:
+    """Verify that source copies cannot include their own growing output tree."""
+    with pytest.raises(ValueError, match="destination"):
+        copy_workspace_source(tmp_path, tmp_path / "candidate")
+
+
+def test_source_selection_rejects_directory_links(tmp_path: Path) -> None:
+    """Verify that linked directories cannot alias or escape selected source."""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "source.py").write_text("VALUE = 7\n", encoding="utf-8")
+    linked = workspace / "linked"
+    if os.name == "nt":
+        subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(linked), str(outside)],
+            check=True,
+            capture_output=True,
+        )
+    else:
+        linked.symlink_to(outside, target_is_directory=True)
+    try:
+        with pytest.raises(ValueError, match=r"linked|leaves"):
+            workspace_source_files(workspace)
+    finally:
+        if os.name == "nt":
+            linked.rmdir()
+        else:
+            linked.unlink()
 
 
 def test_workspace_discovery_separates_development_and_public_import_names(tmp_path: Path) -> None:

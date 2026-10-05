@@ -16,7 +16,6 @@ from __future__ import annotations
 import hashlib
 import os
 import shutil
-import subprocess
 import tarfile
 import tomllib
 import uuid
@@ -29,7 +28,7 @@ from typing import IO
 import nox
 
 from tooling.distributions import RELEASE_DISTRIBUTIONS, artifact_identity
-from tooling.repository import discover_repository
+from tooling.repository import copy_workspace_source
 from tooling.runtimes import compatible_projects, declared_python_support, selected_python_versions
 from tooling.workspace import discover_workspace
 
@@ -112,7 +111,7 @@ def matrix_test_roots(
     Notes
     -----
     Source imports identify implementation ownership. The metadata-only umbrella and
-    development projects contain repository tooling tests. Local quality checks those
+    development projects contain repository tooling tests. The behavior suite checks those
     tests with development dependencies instead of repeating them on every runtime.
     The umbrella's tests/integration directory contains cross-component behavior tests.
     Include it only when the umbrella accepts the selected runtime.
@@ -580,45 +579,14 @@ def validate_artifact_contents(path: Path, workspace_root: Path = PYTHON_ROOT) -
 
 
 def snapshot_workspace(destination: Path, workspace: Path = PYTHON_ROOT) -> Path:
-    """Copy current nonignored workspace files into a private package candidate.
+    """Copy current source files into a private package candidate without Git.
 
-    Git selects tracked and added source files. Read current working bytes, including
-    uncommitted changes. Exclude deleted files and reject links outside the workspace.
-    Build and validate this snapshot so all archives describe the same source candidate.
+    Discover current files with the shared workspace source policy. Exclude generated
+    output and local state. Include modified and added files; omit deleted files.
+    Reject source paths that leave the workspace and linked source directories.
+    Build and validate this snapshot so archives describe the same source candidate.
     """
-
-    context = discover_repository(workspace)
-    workspace = context.workspace
-    completed = subprocess.run(
-        (
-            "git",
-            "-c",
-            f"safe.directory={context.root.as_posix()}",
-            "ls-files",
-            "--cached",
-            "--others",
-            "--exclude-standard",
-            "-z",
-            "--",
-            ".",
-        ),
-        cwd=workspace,
-        check=True,
-        capture_output=True,
-    )
-    destination.mkdir(parents=True, exist_ok=False)
-    for raw in set(completed.stdout.split(b"\0")) - {b""}:
-        relative = Path(os.fsdecode(raw))
-        if relative.is_absolute() or ".." in relative.parts:
-            raise ValueError(f"Unsafe candidate source path: {relative}")
-        source = workspace / relative
-        if not source.is_file():
-            continue
-        if not source.resolve().is_relative_to(workspace):
-            raise ValueError(f"Candidate source leaves the workspace: {relative}")
-        target = destination / relative
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source, target)
+    copy_workspace_source(workspace, destination)
     citation = destination / "CITATION.cff"
     if citation.is_file():
         from prepare_release import render_citation
@@ -633,7 +601,9 @@ def snapshot_workspace(destination: Path, workspace: Path = PYTHON_ROOT) -> Path
 
 @nox.session
 def quality(session: nox.Session) -> None:
-    """Run behavior tests once and all routine static checks in a locked environment.
+    """Run routine static checks in a locked environment.
+
+    Run the separate tests session before review. Quality does not execute tests.
 
     The shared local runner retains reports and reads current source.
     """
@@ -656,6 +626,7 @@ def tests(session: nox.Session) -> None:
     session.run(
         "python",
         "run_all_tests.py",
+        *session.posargs,
         "--fail-on-skips",
     )
 
@@ -755,7 +726,7 @@ def matrix(session: nox.Session) -> None:
     Each project's requires-python controls eligibility independently. Install its
     declared dependencies and run its behavior tests in the selected runtime.
     Test implementation libraries, applications, and eligible umbrella integration.
-    Local quality checks repository tooling once with its development dependencies.
+    The behavior suite checks repository tooling with its development dependencies.
     Resolve dependencies for this runtime rather than imposing the umbrella lock's range.
     Dependency incompatibilities fail installation instead of forcing equal ranges.
     Nox runs commands in isolated Python environments.

@@ -140,18 +140,30 @@ The runner discovers tests and checks observable results, errors, and cleanup.
 Use analytic solutions, physical expectations, manual calculations, or meaningful invariants for expected values.
 Apply numerical tolerances appropriate to the arithmetic.
 
-Before review, run:
+Before review, run both commands from `PythonPort` against the same source:
 
 ```shell
 uv run python run_local_quality_checks.py
+uv run python run_all_tests.py --fail-on-skips --junit-file artifacts/test-results.xml
 ```
 
-This command runs behavior tests once, then Ruff, mypy, import-linter, calculated architecture, and repository static checks.
+`run_local_quality_checks.py` runs static checks only. It never calls the behavior test runner.
+It runs Ruff, mypy, import-linter, calculated architecture, and repository static checks.
+Run static checks first for earlier source diagnostics. Both commands must pass before review.
+`--fail-on-skips` rejects missing test prerequisites, including skips during test collection.
+The ordinary suite excludes tests marked `slow`; dedicated integration lanes select those scenarios explicitly.
+Focused paths establish behavior only for the selected tests.
 Ruff checks source style and common coding errors.
 Mypy checks declared types; import-linter checks dependency direction contracts.
 `tooling/architecture.py` calculates the source graph and rejects cycles.
 Routine checks accept uncommitted work.
+All three runners and their default tests require neither Git nor Git repository metadata.
+They inspect current files directly. Explicit source rules exclude generated output, caches, and environments.
+The [filesystem source policy](tooling/repository.py) defines those rules and preserves owned source and test resources.
+Candidate file inventories and hashes identify the actual source and archives tested.
 Reports stay below ignored `artifacts` folders.
+The static report states `scope=static-quality` and `behavior_tests_run=false`.
+A static pass establishes no behavior test result. Inspect the separate test outcomes too.
 There are no coverage pass/fail rules, central warning counts, or tracked verification totals.
 
 Optional `run_all_tests.py --coverage` measures executed statements and decision paths.
@@ -170,12 +182,13 @@ The default pre-release run snapshots current source, including uncommitted chan
 Package and support lanes use the same private snapshot.
 The tested lock is retained at `qualification-inputs/uv.lock` inside the artifact folder.
 It checks isolated installations, packaged resources, and representative public workflows.
+It does not repeat the complete ordinary behavior suite or static quality checks.
 A wheel is an installable archive; a source distribution (sdist) contains buildable source.
 The report retains candidate archives, checksums, stage results, and logs.
 Automatic inventories bind the evidence to the candidate actually tested.
 Choose a new artifact folder for each retained candidate.
 
-Before publication, run local quality once and add the applicable release support lanes:
+Before publication, require both ordinary tests and static checks to pass, then add the applicable release support lanes:
 
 ```shell
 uv run python run_pre_release_checks.py --artifact-root artifacts/pre-release/my-release-01 --release-support
@@ -188,7 +201,7 @@ The [release guide](docs/releasing.md) explains candidate verification and publi
 
 Nox provides dedicated local sessions: `tests`, `lint`, `types`, `base_install`, `isolated`, `package`, and `examples`.
 Support sessions include `matrix`, `dependencies-minimum`, `dependencies-latest`, `security`, and `docs`.
-Plain `uv run nox` selects `quality`.
+Plain `uv run nox` selects the static-only `quality` session. Run `tests` separately for behavior checks.
 
 Run performance separately with `uv run python run_performance_checks.py`.
 This lane measures controlled workloads, scaling, memory, and elapsed time.

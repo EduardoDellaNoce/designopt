@@ -1,6 +1,6 @@
-"""Run behavior tests once, then check style, types, and current dependencies.
+"""Check style, types, build inputs, documentation, and current dependencies.
 
-Retain test outcomes and checker logs under the selected artifacts directory.
+Retain static checker outcomes and logs under the selected artifacts directory.
 These checks use current source, so uncommitted changes are included.
 The final table separates checker duration from runner setup, reporting, and cleanup.
 The retained timing summary ends after cleanup, before final timing output.
@@ -39,43 +39,24 @@ DEFAULT_ARTIFACT_ROOT = PYTHON_ROOT / "artifacts" / "local-quality"
 def _parser() -> argparse.ArgumentParser:
     """Build the command-line parser for local quality checks and their reports."""
 
-    parser = argparse.ArgumentParser(description="Run DesignOpt behavior and static checks.")
-    parser.add_argument("artifact_root", nargs="?", type=Path, default=DEFAULT_ARTIFACT_ROOT)
-    parser.add_argument(
-        "--test-paths", nargs="+", default=(), metavar="PATH", help="Select behavior test paths."
+    parser = argparse.ArgumentParser(
+        description="Run DesignOpt static checks. Run run_all_tests.py separately."
     )
+    parser.add_argument("artifact_root", nargs="?", type=Path, default=DEFAULT_ARTIFACT_ROOT)
     return parser
 
 
-def quality_commands(
-    artifact_root: Path, test_paths: Sequence[str] = ()
-) -> tuple[StageDefinition, ...]:
-    """Return checks for behavior, source style, typing, and calculated architecture.
+def quality_commands() -> tuple[StageDefinition, ...]:
+    """Return static source checks, with inexpensive checks before type analysis.
 
-    Test selection changes the behavior stage only. Every static check still reads
-    the current workspace. Commands run through the same private process environment.
+    Every check reads its configured scope in the current workspace.
+    Behavior tests run only through run_all_tests.py or the Nox tests session.
     """
 
     console = Path(sys.executable).with_name(
         "lint-imports.exe" if sys.platform == "win32" else "lint-imports"
     )
     return (
-        StageDefinition(
-            "tests",
-            "Behavior tests",
-            (
-                sys.executable,
-                str(PYTHON_ROOT / "run_all_tests.py"),
-                *test_paths,
-                "--fail-on-skips",
-                "--junit-file",
-                str(artifact_root / "test-results.xml"),
-                "--timing-file",
-                str(artifact_root / "test-timing.json"),
-            ),
-            timeout_seconds=3_600,
-            declared_outputs=("test-results.xml",),
-        ),
         StageDefinition(
             "ruff-check", "Ruff source checks", (sys.executable, "-m", "ruff", "check", ".")
         ),
@@ -84,17 +65,17 @@ def quality_commands(
             "Ruff format check",
             (sys.executable, "-m", "ruff", "format", "--check", "."),
         ),
+        StageDefinition(
+            "repository-policy",
+            "Build and documentation policy",
+            (sys.executable, "-m", "tooling.repository_policy"),
+        ),
         StageDefinition("mypy", "Strict type checks", (sys.executable, "-m", "mypy")),
         StageDefinition("import-contracts", "Intentional dependency directions", (str(console),)),
         StageDefinition(
             "architecture",
             "Calculated dependency cycles",
             (sys.executable, "-m", "tooling.architecture"),
-        ),
-        StageDefinition(
-            "repository-policy",
-            "Build and documentation policy",
-            (sys.executable, "-m", "tooling.repository_policy"),
         ),
     )
 
@@ -135,7 +116,7 @@ def main(argv: Sequence[str] | None = None, *, stage_executor: StageExecutor | N
                 environment = qualification_environment(
                     artifact_root, environment_root=environment_root
                 )
-                definitions = quality_commands(artifact_root, options.test_paths)
+                definitions = quality_commands()
             for definition in definitions:
                 stage_started = time.perf_counter()
                 try:
@@ -174,7 +155,13 @@ def main(argv: Sequence[str] | None = None, *, stage_executor: StageExecutor | N
                 "passed": return_code == 0,
                 "stages": [asdict(result) for result in results],
                 "timing_report_file": "local-quality-timing.json",
-                "test_timing_file": "test-timing.json",
+                "scope": "static-quality",
+                "behavior_tests_run": False,
+                "workspace": str(PYTHON_ROOT),
+                "source_selection": "Each checker uses its current workspace configuration.",
+                "required_follow_up": (
+                    "Run run_all_tests.py --fail-on-skips separately before review."
+                ),
             }
             if terminal_failure is not None:
                 report["terminal_failure"] = terminal_failure
@@ -188,7 +175,6 @@ def main(argv: Sequence[str] | None = None, *, stage_executor: StageExecutor | N
                     {
                         **summary,
                         "quality_report_file": "local-quality-report.json",
-                        "test_timing_file": "test-timing.json",
                         "measurement_boundary": (
                             "Through private execution-storage cleanup and quality reporting; "
                             "final timing serialization and console output are excluded."
@@ -202,7 +188,8 @@ def main(argv: Sequence[str] | None = None, *, stage_executor: StageExecutor | N
         except OSError as error:
             print(f"Timing report could not be saved: {error}", file=sys.stderr, flush=True)
         print_timing_summary(summary, title="Python local quality timing")
-        print(f"Test timing details: {artifact_root / 'test-timing.json'}", flush=True)
+        print("Scope: static quality checks. Behavior tests were not run.", flush=True)
+        print("Before review, also run run_all_tests.py --fail-on-skips.", flush=True)
     return return_code
 
 
