@@ -754,6 +754,7 @@ class FastForwardEvaluator(ImmutableArrayRecord):
                 outside = _outside_prediction_range(
                     self.performance_model,
                     design_sample,
+                    raw_performance.shape[1],
                     self.performance_lower,
                     self.performance_upper,
                     self.empty_prediction_range_policy,
@@ -764,6 +765,7 @@ class FastForwardEvaluator(ImmutableArrayRecord):
                 outside = _outside_prediction_range(
                     self.physical_model,
                     design_sample,
+                    raw_physical.shape[1],
                     self.physical_lower,
                     self.physical_upper,
                     self.empty_prediction_range_policy,
@@ -771,7 +773,7 @@ class FastForwardEvaluator(ImmutableArrayRecord):
                 physical_valid = ~outside
                 physical = np.column_stack((physical, np.where(outside, 1.0, -np.inf)))
         metadata = cast(MappingEvaluationOutput, base.metadata)
-        return DesignEvaluation(
+        result = DesignEvaluation(
             performance,
             physical,
             FastForwardEvaluationOutput(
@@ -786,6 +788,8 @@ class FastForwardEvaluator(ImmutableArrayRecord):
                 physical_valid,
             ),
         )
+        observed_schema(result, self.get_channel_schema())
+        return result
 
 
 def _repeat_deficit_default(value: object | None, n_sample: int, name: str) -> FloatArray:
@@ -801,6 +805,7 @@ def _repeat_deficit_default(value: object | None, n_sample: int, name: str) -> F
 def _outside_prediction_range(
     model: object,
     samples: FloatArray,
+    prediction_width: int,
     lower: object,
     upper: object,
     empty_policy: Literal["error", "reject_all"] = "error",
@@ -819,7 +824,9 @@ def _outside_prediction_range(
         or training.shape[1] != samples.shape[1]
         or measures.ndim != 2
         or measures.shape[0] != training.shape[0]
+        or measures.shape[1] != prediction_width
         or not np.all(np.isfinite(training))
+        or not np.all(np.isfinite(measures))
     ):
         raise ValueError("prediction-range training rows and dimensions must be aligned")
     deficits, _ = measure_to_deficit(measures, lower, upper)
@@ -1892,8 +1899,9 @@ class CompensationEvaluator:
         explicitly permits unbounded retention. Repeatable mode deduplicates.
     requirement_widths : tuple[int, int] or None
         Declared performance/physical column counts, validated against each
-        nonempty result. Empty batches preserve these or previously observed
-        widths; unknown column layout is an error without base-model work.
+        result. An optional base ``get_channel_schema()`` supplies otherwise
+        unknown widths and final validity roles. Empty batches preserve declared
+        or previously observed widths without base-model work.
     model_work : ModelWorkPolicy
         Operation-total actual base rows across initial/solver/verification
         trials. The policy is independent of optional output retention.
@@ -2206,10 +2214,41 @@ class CompensationEvaluator:
         design[self._b_indices] = b_space
         return design
 
+    def get_channel_schema(self) -> EvaluationSchema:
+        """Declare compensation widths and preserve known base validity roles.
+
+        Returns
+        -------
+        EvaluationSchema
+            Explicit requirement widths, known base widths, or previously observed
+            widths, in that order. Unknown groups remain ``None``.
+
+        Notes
+        -----
+        Querying the base declaration performs no model evaluation. Validity roles
+        describe the same retained deficit columns as the base evaluator.
+        """
+        base = evaluator_schema(self.base_evaluator, None)
+        widths: list[int | None] = []
+        roles: list[int | None] = []
+        for index, name in enumerate(("performance", "physical")):
+            base_width = getattr(base, f"{name}_width")
+            width = (
+                self.requirement_widths[index]
+                if self.requirement_widths is not None
+                else base_width
+            )
+            if width is None and self._observed_requirement_widths is not None:
+                width = self._observed_requirement_widths[index]
+            widths.append(width)
+            roles.append(getattr(base, f"{name}_validity_column") if width == base_width else None)
+        return EvaluationSchema(widths[0], widths[1], roles[0], roles[1])
+
     def _evaluate_pair(self, a_space: FloatArray, b_space: FloatArray) -> DesignEvaluation:
         """Evaluate one assembled A/B pair as a single-row design batch."""
         full = self._full_design(a_space, b_space)[None, :]
         result = evaluate(self.base_evaluator, full)
+        observed_schema(result, self.get_channel_schema())
         widths = (result.performance_deficit.shape[1], result.physical_feasibility_deficit.shape[1])
         expected = self.requirement_widths or self._observed_requirement_widths
         if expected is not None and widths != expected:
@@ -2292,9 +2331,10 @@ class CompensationEvaluator:
         ):
             raise ValueError("A-space samples must lie within full-design bounds")
         if a_samples.shape[0] == 0:
-            widths = self.requirement_widths or self._observed_requirement_widths
-            if widths is None:
+            schema = self.get_channel_schema()
+            if schema.performance_width is None or schema.physical_width is None:
                 raise ValueError("empty compensation evaluation requires requirement_widths")
+            widths = (schema.performance_width, schema.physical_width)
             return DesignEvaluation(
                 np.empty((0, widths[0])),
                 np.empty((0, widths[1])),
@@ -2489,6 +2529,7 @@ class CompensationEvaluator:
                         if self.verify_optimizer_evaluation
                         else coerce_evaluation(optimized.evaluation, 1)
                     )
+                    observed_schema(normalized, self.get_channel_schema())
                     optimized = CompensationOptimizationStep(
                         optimized.design,
                         normalized,

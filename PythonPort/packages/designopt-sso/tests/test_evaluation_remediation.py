@@ -11,7 +11,7 @@ from collections.abc import Callable
 import numpy as np
 import pytest
 
-from designopt.sso import DesignEvaluation
+from designopt.sso import DesignEvaluation, EvaluationSchema
 from designopt.sso.batch import BatchCase, run_batch
 from designopt.sso.evaluation import (
     CompensationEvaluator,
@@ -294,6 +294,91 @@ class _Prediction:
     def predict(self, samples: np.ndarray) -> np.ndarray:
         """Return a finite negative measure for every requested row."""
         return np.full((len(samples), 1), -4.0)
+
+
+@pytest.mark.parametrize("channel", ["performance_model", "physical_model"])
+@pytest.mark.parametrize("check_range", [False, True])
+def test_fast_forward_rejects_prediction_width_that_disagrees_with_training(
+    channel: str, check_range: bool
+) -> None:
+    """Stored response columns must describe the returned quantity in either model group."""
+    predictor = _Prediction()
+    predictor.measures = np.array([[-4.0, -1.0], [-4.0, -1.0]])
+    evaluator = FastForwardEvaluator(
+        **{channel: predictor},
+        treat_designs_outside_prediction_range_as_bad=check_range,
+    )
+    with pytest.raises(ValueError, match=r"aligned|schema"):
+        evaluator.evaluate(np.array([[0.5]]))
+
+
+@pytest.mark.parametrize("channel", ["performance_model", "physical_model"])
+@pytest.mark.parametrize("nonfinite", [np.nan, np.inf, -np.inf])
+def test_fast_forward_range_rejects_nonfinite_training_measures(
+    channel: str, nonfinite: float
+) -> None:
+    """A trusted range needs finite training observations from the predicted response group."""
+    predictor = _Prediction()
+    predictor.measures = np.array([[-4.0], [nonfinite]])
+    evaluator = FastForwardEvaluator(
+        **{channel: predictor}, treat_designs_outside_prediction_range_as_bad=True
+    )
+    with pytest.raises(ValueError, match="aligned"):
+        evaluator.evaluate(np.array([[0.5]]))
+
+
+@pytest.mark.parametrize("widths", [(2, 1), (1, 2)])
+def test_compensation_base_declaration_controls_empty_and_nonempty_widths(
+    widths: tuple[int, int],
+) -> None:
+    """An empty query preserves base declarations; actual candidates must match those widths."""
+
+    class DeclaredEvaluator:
+        """Declare one incorrect group while returning one requirement in each group."""
+
+        def get_channel_schema(self) -> EvaluationSchema:
+            """Return the test-supplied response layout without evaluating the model."""
+            return EvaluationSchema(*widths)
+
+        def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
+            """Return two satisfied single-requirement response groups."""
+            return DesignEvaluation(-np.ones((len(samples), 1)), -np.ones((len(samples), 1)))
+
+    evaluator = _compensation(DeclaredEvaluator())
+    empty = evaluator.evaluate(np.empty((0, 1)))
+    assert empty.performance_deficit.shape == (0, widths[0])
+    assert empty.physical_feasibility_deficit.shape == (0, widths[1])
+    with pytest.raises(ValueError, match="schema"):
+        evaluator.evaluate(np.array([[0.5]]))
+
+
+def test_compensation_preserves_base_validity_roles_and_raw_fidelity_alignment() -> None:
+    """Compensation declarations retain a base final role for both requirement groups."""
+
+    class DeclaredEvaluator:
+        """Return a fixed margin and range-validity requirement for each design."""
+
+        def get_channel_schema(self) -> EvaluationSchema:
+            """Declare one raw requirement and a final validity role per response group."""
+            return EvaluationSchema(2, 2, 1, 1)
+
+        def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
+            """Return satisfied rows within the declared requirement layout."""
+            deficits = np.tile([-2.0, -np.inf], (len(samples), 1))
+            return DesignEvaluation(deficits, deficits)
+
+    evaluator = _compensation(DeclaredEvaluator())
+    high = _compensation(DeclaredEvaluator())
+    composite = MultiFidelityEvaluator(
+        evaluator, high, lambda samples, *unused: np.zeros(len(samples), dtype=bool)
+    )
+    result = composite.evaluate(np.array([[0.5]]))
+    np.testing.assert_allclose(result.metadata.raw_performance_deficit, [[-2.0]], atol=1e-12)
+    np.testing.assert_allclose(
+        result.metadata.raw_physical_feasibility_deficit, [[-2.0]], atol=1e-12
+    )
+    assert result.metadata.performance_validity_column == 1
+    assert result.metadata.physical_validity_column == 1
 
 
 def test_fast_forward_preserves_raw_deficits_and_separate_range_validity() -> None:
