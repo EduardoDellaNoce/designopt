@@ -108,7 +108,7 @@ def convergence_criterion_max_population_variance(
     )
     if values.size == 0 or not np.all(np.isfinite(values)):
         raise ValueError("objective_value_population must contain finite values.")
-    return float(np.max(values) - np.min(values)) <= tolerance
+    return bool(np.all(np.isfinite(values))) and float(np.max(values) - np.min(values)) <= tolerance
 
 
 def convergence_criterion_optimum_candidate_variance(

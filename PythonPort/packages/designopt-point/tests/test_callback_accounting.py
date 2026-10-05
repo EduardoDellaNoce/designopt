@@ -26,6 +26,7 @@ from designopt.point.methods.sequential_linear_programming import (
     SlpOptions,
     sequential_linear_programming,
 )
+from designopt.point.methods.steepest_descent import steepest_descent
 from designopt.point.results import OptimizationResult, OptimizationStatus
 
 
@@ -84,7 +85,7 @@ def test_barrier_rejects_finite_only_solver_before_model_work() -> None:
         NonlinearConstraints(inequality=lambda x: x[:, :1] - 0.8),
     )
     with pytest.raises(ValueError, match="base_optimizer"):
-        penalty_barrier(problem, barrier=True)
+        penalty_barrier(problem, barrier=True, base_optimizer=steepest_descent)
 
 
 def test_scalarization_snapshots_caller_weights() -> None:

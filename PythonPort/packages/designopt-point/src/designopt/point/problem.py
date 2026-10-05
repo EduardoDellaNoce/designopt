@@ -71,7 +71,39 @@ class ObjectiveFunction(Protocol):
     callback.
     """
 
-    def __call__(self, points: FloatArray, /) -> FloatArray | float: ...
+    def __call__(self, points: FloatArray, /) -> FloatArray | float | PenalizedObjectiveValues: ...
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class PenalizedObjectiveValues(ImmutableArrayRecord):
+    """Mark scalar solver values after validated penalty evaluation.
+
+    Store one real scalar per design, including positive infinity for barrier rejection.
+    Raw objective callbacks still require finite values.
+    Construct this result only after the raw objective and constraint values pass validation.
+    The explicit type preserves rejection across nested objective evaluators.
+    A barrier excludes its boundary and infeasible region from the finite objective domain.
+
+    Attributes
+    ----------
+    values : FloatArray
+        One-dimensional scalar values in design-row order.
+        NaN, negative infinity, and complex values are invalid.
+    """
+
+    values: FloatArray
+
+    def __post_init__(self) -> None:
+        """Validate scalar rejection scores and retain independent read-only storage.
+
+        Reject undefined arithmetic and preserve positive infinity as a barrier-domain marker.
+        Independent storage prevents callback buffers from changing accepted evaluation evidence.
+        """
+        values = _as_real_array(self.values, name="penalized objective")
+        if values.ndim != 1 or np.any(np.isnan(values)) or np.any(np.isneginf(values)):
+            raise ValueError("penalized objective must contain real scalars or positive infinity.")
+        object.__setattr__(self, "values", values)
+        ImmutableArrayRecord.__post_init__(self)
 
 
 @runtime_checkable

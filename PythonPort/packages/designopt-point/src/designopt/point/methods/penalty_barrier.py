@@ -9,8 +9,8 @@ Require small objective change and feasibility, then apply the optional final
 first-order stationarity check.
 This check searches linearized feasible directions for significant first-order objective decrease.
 Inner STOPPED and NUMERICAL_ERROR statuses propagate to the outer result.
-Barrier mode requires a solver declaring supports_infinite_objective=True
-before any model evaluation.
+Barrier mode accepts the default differential evolution solver and its partial configurations.
+Other solvers must declare supports_infinite_objective=True before any model evaluation.
 
 For c <= 0 and h = 0, penalty mode adds (sum(max(c, 0)**2) + sum(h**2))/factor.
 The default update halves factor, so squared violation penalties become
@@ -71,6 +71,7 @@ from designopt.point.problem import (
     FloatArray,
     NonlinearConstraints,
     OptimizationProblem,
+    PenalizedObjectiveValues,
     _as_real_array,
     _as_real_scalar,
     _normalize_real_fields,
@@ -215,7 +216,7 @@ def _penalized_values(
     constraints: NonlinearConstraints,
     factor: float,
     barrier: bool,
-) -> FloatArray:
+) -> FloatArray | PenalizedObjectiveValues:
     """Return scalar objectives for one fixed-factor penalty or barrier batch.
 
     Evaluate base objective rows and their inequality/equality residuals.
@@ -225,6 +226,8 @@ def _penalized_values(
     infinity at or beyond their boundary.
     Its equality penalties still divide by factor.
     Fixed factor state gives the inner solver one unchanged transformed objective.
+    Mark batches containing positive infinity with PenalizedObjectiveValues.
+    This marker preserves barrier rejection without allowing non-finite raw model outputs.
     """
 
     samples = _as_real_array(points, name="points")
@@ -241,7 +244,10 @@ def _penalized_values(
             np.sum(np.maximum(residuals.inequality, 0.0) ** 2, axis=1)
             + np.sum(residuals.equality**2, axis=1)
         ) / factor
-    return base + penalty
+    values = base + penalty
+    if np.any(np.isposinf(values)):
+        return PenalizedObjectiveValues(values)
+    return values
 
 
 @account_evaluations
@@ -280,7 +286,8 @@ def penalty_barrier(
     barrier : bool
         Use a logarithmic inequality barrier with squared equality penalties
         when true; otherwise use squared inequality and equality penalties.
-        For barrier mode, supply a solver declaring ``supports_infinite_objective=True``.
+        Differential evolution accepts explicitly marked barrier rejection values.
+        Other barrier solvers must declare ``supports_infinite_objective=True``.
         Reject a solver that requires finite objectives before model evaluation.
 
     gradient_function : GradientFunction | None
@@ -296,10 +303,17 @@ def penalty_barrier(
     """
 
     options = PenaltyOptions() if options is None else options
-    if barrier and not getattr(base_optimizer, "supports_infinite_objective", False):
+    barrier_optimizer = (
+        base_optimizer.func if isinstance(base_optimizer, partial) else base_optimizer
+    )
+    if (
+        barrier
+        and barrier_optimizer is not differential_evolution
+        and not getattr(barrier_optimizer, "supports_infinite_objective", False)
+    ):
         raise ValueError(
             "barrier requires a base_optimizer declaring supports_infinite_objective=True; "
-            "native finite-objective solvers are incompatible"
+            "finite-objective solvers are incompatible"
         )
     constraints = _required_constraints(problem)
     original_evaluator = ObjectiveEvaluator(problem)

@@ -19,6 +19,7 @@ from designopt.point.problem import (
     ConstraintValues,
     FloatArray,
     OptimizationProblem,
+    PenalizedObjectiveValues,
     _as_real_array,
     _normalize_constraint_output,
     _normalize_real_fields,
@@ -537,6 +538,8 @@ class ObjectiveEvaluator:
 
     Evaluate raw objectives, scalarize multiple columns, and add configured constraint terms.
     Optionally retain read-only records that explain the final merit value for each sample.
+    Raw callback outputs must be finite. PenalizedObjectiveValues explicitly preserves positive
+    infinity from validated barrier rejection across a nested evaluator.
     """
 
     def __init__(
@@ -582,7 +585,11 @@ class ObjectiveEvaluator:
         Skipping record allocation reduces storage without changing merit values.
         """
         samples = as_points(points, dimension=self.problem.bounds.dimension)
-        base = _as_real_array(self.problem.objective(samples), name="objective")
+        raw = self.problem.objective(samples)
+        penalized = isinstance(raw, PenalizedObjectiveValues)
+        base = _as_real_array(
+            raw.values if isinstance(raw, PenalizedObjectiveValues) else raw, name="objective"
+        )
         if base.ndim == 0:
             if samples.shape[0] != 1:
                 raise ValueError("objective returned one scalar for multiple samples.")
@@ -598,7 +605,7 @@ class ObjectiveEvaluator:
             raise ValueError("objective must return one row per sample.")
         if samples.shape[0] and base.shape[1] == 0:
             raise ValueError("objective must contain at least one column.")
-        if not np.all(np.isfinite(base)):
+        if not penalized and not np.all(np.isfinite(base)):
             raise ValueError("objective returned non-finite values.")
         self.objective_evaluations += samples.shape[0]
         if base.shape[1] == 1:
@@ -609,7 +616,8 @@ class ObjectiveEvaluator:
             unconstrained = _as_real_array(
                 self.options.scalarizer(base), name="scalarizer"
             ).reshape(-1)
-        if unconstrained.shape != (samples.shape[0],) or not np.all(np.isfinite(unconstrained)):
+        valid = np.isfinite(unconstrained) | (penalized & np.isposinf(unconstrained))
+        if unconstrained.shape != (samples.shape[0],) or not np.all(valid):
             raise ValueError("scalarizer must return one finite scalar per sample.")
 
         constraints = ConstraintValues.empty(samples.shape[0])
