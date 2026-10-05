@@ -22,6 +22,7 @@ import tomllib
 import uuid
 import zipfile
 from collections.abc import Sequence
+from glob import glob
 from pathlib import Path
 from typing import IO
 
@@ -132,13 +133,6 @@ def matrix_test_roots(
 
 SDIST_METADATA_ALLOWLISTS = {
     item.name: frozenset({".gitignore", "PKG-INFO"}) for item in RELEASE_DISTRIBUTIONS
-}
-WHEEL_DIST_INFO_ALLOWLISTS = {
-    item.name: frozenset(
-        {"METADATA", "RECORD", "WHEEL", "licenses/LICENSE-MIT", "licenses/LICENSE-APACHE", "licenses/NOTICE"}
-        | ({"entry_points.txt"} if item.name == "designopt-xray" else set())
-    )
-    for item in RELEASE_DISTRIBUTIONS
 }
 
 ARTIFACT_BEHAVIOR_STATEMENT = """\
@@ -436,6 +430,59 @@ def expected_wheel_package_members(workspace_root: Path, distribution: str) -> s
     return {name.removeprefix("src/") for name in source_members}
 
 
+def expected_wheel_dist_info_members(workspace_root: Path, distribution: str) -> set[str]:
+    """Return wheel metadata members derived from the owning project's declarations.
+
+    Parameters
+    ----------
+    workspace_root : pathlib.Path
+        Candidate workspace containing each project's source and build metadata.
+    distribution : str
+        Normalized name of the installable project that owns the wheel.
+
+    Returns
+    -------
+    set of str
+        Required members relative to the wheel's ``.dist-info`` metadata directory.
+        Include entry-point metadata when commands or plugins are declared.
+        Resolve license patterns to files and preserve their project-relative paths.
+
+    Raises
+    ------
+    ValueError
+        If a declared license pattern has no matching file.
+
+    Notes
+    -----
+    A wheel is a built Python installation archive. Its required metadata files are
+    METADATA, RECORD, and WHEEL. Commands and plugins use entry_points.txt.
+    Hatch, the workspace build backend, places license files under licenses/.
+    If license-files is absent, use Hatch's default license patterns.
+    Project declarations determine optional members without a separate file inventory.
+    """
+    project_root = _project_source_root(workspace_root, distribution)
+    metadata = tomllib.loads((project_root / "pyproject.toml").read_text(encoding="utf-8"))
+    project = metadata.get("project", {})
+    expected = {"METADATA", "RECORD", "WHEEL"}
+    if (
+        project.get("scripts")
+        or project.get("gui-scripts")
+        or any(project.get("entry-points", {}).values())
+    ):
+        expected.add("entry_points.txt")
+    patterns = project.get("license-files", ("LICEN[CS]E*", "COPYING*", "NOTICE*", "AUTHORS*"))
+    for pattern in patterns:
+        matches = [
+            project_root / relative
+            for relative in glob(pattern, root_dir=project_root)
+            if (project_root / relative).is_file()
+        ]
+        if not matches and "license-files" in project:
+            raise ValueError(f"No license file matches declared pattern: {pattern}")
+        expected.update(f"licenses/{path.relative_to(project_root).as_posix()}" for path in matches)
+    return expected
+
+
 def _stream_digest(stream: IO[bytes]) -> bytes:
     """Return a content hash for a binary archive or source stream.
 
@@ -514,7 +561,7 @@ def validate_artifact_contents(path: Path, workspace_root: Path = PYTHON_ROOT) -
         for name in members
         if name.startswith(f"{dist_info_root}/")
     }
-    expected_dist_info = WHEEL_DIST_INFO_ALLOWLISTS[distribution]
+    expected_dist_info = expected_wheel_dist_info_members(workspace_root, distribution)
     if actual_dist_info != expected_dist_info:
         raise ValueError(
             f"{path.name} dist-info members differ from policy; "

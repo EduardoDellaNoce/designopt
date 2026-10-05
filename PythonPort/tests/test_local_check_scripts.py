@@ -58,7 +58,7 @@ def test_exact_recursive_wheel_policy_rejects_nested_tampering(tmp_path: Path) -
     with zipfile.ZipFile(wheel, "w") as archive:
         for member in sorted(expected):
             archive.writestr(member, (workspace / "src" / member).read_bytes())
-        for member in sorted(noxfile.WHEEL_DIST_INFO_ALLOWLISTS["designopt"]):
+        for member in ("METADATA", "RECORD", "WHEEL"):
             archive.writestr(f"{dist_info}/{member}", b"metadata")
     noxfile.validate_artifact_contents(wheel, workspace)
 

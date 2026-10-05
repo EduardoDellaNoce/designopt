@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import runpy
 import subprocess
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -127,3 +128,177 @@ def test_candidate_snapshot_uses_current_and_added_source(tmp_path: Path) -> Non
     assert runpy.run_path(str(snapshot / "added.py"))["calculate"]() == 8
     tracked.write_text("def calculate(): return 100\n", encoding="utf-8")
     assert runpy.run_path(str(snapshot / "calculation.py"))["calculate"]() == 5
+
+def _metadata_workspace(root: Path, declarations: str = "") -> Path:
+    """Create a controlled metadata-only candidate without implicit license files.
+
+    Bypass import-package selection so archive tests isolate generated metadata policy.
+    """
+    root.mkdir()
+    (root / "pyproject.toml").write_text(
+        '[project]\nname="designopt"\nversion="1.0"\nlicense-files=[]\n'
+        "[tool.hatch.build.targets.wheel]\nbypass-selection=true\n" + declarations,
+        encoding="utf-8",
+    )
+    return root
+
+
+def _metadata_wheel(root: Path, members: set[str]) -> Path:
+    """Create a wheel with independently specified metadata member names.
+
+    Placeholder bytes suffice because these tests exercise optional metadata membership.
+    Package source-byte validation has a separate controlled archive test.
+    """
+    wheel = root / "designopt-1.0-py3-none-any.whl"
+    with zipfile.ZipFile(wheel, "w") as archive:
+        for member in members:
+            archive.writestr(f"designopt-1.0.dist-info/{member}", b"metadata")
+    return wheel
+
+
+@pytest.mark.parametrize(
+    "declarations",
+    (
+        '[project.scripts]\ncalculate="designopt:calculate"\n',
+        '[project.gui-scripts]\nview="designopt:view"\n',
+        '[project.entry-points."designopt.plugins"]\nsolver="designopt:solve"\n',
+    ),
+)
+def test_wheel_accepts_entry_point_metadata_for_declared_commands_and_plugins(
+    tmp_path: Path, declarations: str
+) -> None:
+    """Accept entry-point records for each standard project declaration.
+
+    The same wheel member stores console commands, graphical commands, and plugins.
+    Project metadata identifies this requirement without a distribution-specific list.
+    """
+    workspace = _metadata_workspace(tmp_path / "workspace", declarations)
+    wheel = _metadata_wheel(tmp_path, {"METADATA", "RECORD", "WHEEL", "entry_points.txt"})
+    noxfile.validate_artifact_contents(wheel, workspace)
+
+
+def test_wheel_rejects_missing_declared_entry_point_metadata(tmp_path: Path) -> None:
+    """Reject a wheel that drops declared command installation metadata.
+
+    Package source can pass its tests while the installed command remains unavailable.
+    """
+    workspace = _metadata_workspace(
+        tmp_path / "workspace", '[project.scripts]\ncalculate="designopt:calculate"\n'
+    )
+    wheel = _metadata_wheel(tmp_path, {"METADATA", "RECORD", "WHEEL"})
+    with pytest.raises(ValueError, match=r"missing=.*entry_points\.txt"):
+        noxfile.validate_artifact_contents(wheel, workspace)
+
+
+@pytest.mark.parametrize(
+    "declarations",
+    ("", "[project.scripts]\n", '[project.entry-points."designopt.plugins"]\n'),
+)
+def test_wheel_rejects_entry_point_metadata_without_declared_entries(
+    tmp_path: Path, declarations: str
+) -> None:
+    """Reject unexpected command metadata for absent or empty declarations.
+
+    Empty entry-point tables do not request generated entry-point records.
+    """
+    workspace = _metadata_workspace(tmp_path / "workspace", declarations)
+    wheel = _metadata_wheel(tmp_path, {"METADATA", "RECORD", "WHEEL"})
+    noxfile.validate_artifact_contents(wheel, workspace)
+    wheel = _metadata_wheel(tmp_path, {"METADATA", "RECORD", "WHEEL", "entry_points.txt"})
+    with pytest.raises(ValueError, match=r"unexpected=.*entry_points\.txt"):
+        noxfile.validate_artifact_contents(wheel, workspace)
+
+
+def test_wheel_accepts_renamed_and_nested_license_files_from_declared_patterns(
+    tmp_path: Path,
+) -> None:
+    """Accept exact license member paths selected by project-relative glob patterns.
+
+    Glob patterns select authored legal notices. Their directory structure remains
+    below the wheel's licenses directory, so unrelated filenames need no checker edit.
+    """
+    workspace = _metadata_workspace(tmp_path / "workspace")
+    (workspace / "pyproject.toml").write_text(
+        '[project]\nname="designopt"\nversion="1.0"\n'
+        'license-files=["legal/*.txt", "NOTICE-renamed"]\n'
+        "[tool.hatch.build.targets.wheel]\nbypass-selection=true\n",
+        encoding="utf-8",
+    )
+    legal = workspace / "legal"
+    legal.mkdir()
+    (legal / "terms.txt").write_text("Terms\n", encoding="utf-8")
+    (legal / "third-party.txt").write_text("Third-party terms\n", encoding="utf-8")
+    (legal / "working-copy.md").write_text("Draft\n", encoding="utf-8")
+    (legal / ".draft.txt").write_text("Private draft\n", encoding="utf-8")
+    (workspace / "NOTICE-renamed").write_text("Notice\n", encoding="utf-8")
+    members = {
+        "METADATA",
+        "RECORD",
+        "WHEEL",
+        "licenses/legal/terms.txt",
+        "licenses/legal/third-party.txt",
+        "licenses/NOTICE-renamed",
+    }
+    wheel = _metadata_wheel(tmp_path, members)
+    noxfile.validate_artifact_contents(wheel, workspace)
+    wheel = _metadata_wheel(tmp_path, members - {"licenses/legal/third-party.txt"})
+    with pytest.raises(ValueError, match=r"missing=.*legal/third-party\.txt"):
+        noxfile.validate_artifact_contents(wheel, workspace)
+
+
+def test_expected_wheel_metadata_uses_backend_license_defaults_when_unspecified(
+    tmp_path: Path,
+) -> None:
+    """Resolve backend license defaults when project metadata omits license-files.
+
+    Hatch discovers standard license names automatically. The checker must accept those
+    records while excluding a filename that does not match a default pattern.
+    """
+    (tmp_path / "pyproject.toml").write_text('[project]\nname="designopt"\n', encoding="utf-8")
+    for name in ("LICENSE-custom", "COPYING", "NOTICE", "draft.txt"):
+        (tmp_path / name).write_text("Legal notice\n", encoding="utf-8")
+    assert noxfile.expected_wheel_dist_info_members(tmp_path, "designopt") == {
+        "METADATA",
+        "RECORD",
+        "WHEEL",
+        "licenses/LICENSE-custom",
+        "licenses/COPYING",
+        "licenses/NOTICE",
+    }
+
+
+def test_expected_wheel_metadata_rejects_unmatched_declared_license_patterns(
+    tmp_path: Path,
+) -> None:
+    """Reject a declaration whose legal notice cannot be included in the wheel.
+
+    A pattern with no files cannot supply the declared legal metadata.
+    """
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname="designopt"\nlicense-files=["missing/*.txt"]\n', encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match=r"missing/\*\.txt"):
+        noxfile.expected_wheel_dist_info_members(tmp_path, "designopt")
+
+
+@pytest.mark.parametrize("missing", ("METADATA", "RECORD", "WHEEL"))
+def test_wheel_still_requires_base_metadata(tmp_path: Path, missing: str) -> None:
+    """Reject a wheel that omits a required metadata record.
+
+    Optional project-derived members cannot replace wheel format requirements.
+    """
+    workspace = _metadata_workspace(tmp_path / "workspace")
+    wheel = _metadata_wheel(tmp_path, {"METADATA", "RECORD", "WHEEL"} - {missing})
+    with pytest.raises(ValueError, match=f"missing=.*{missing}"):
+        noxfile.validate_artifact_contents(wheel, workspace)
+
+
+def test_wheel_rejects_unexpected_metadata_after_deriving_declared_members(tmp_path: Path) -> None:
+    """Reject an extra metadata file even when required records are complete.
+
+    Deriving optional members preserves the archive's exact membership policy.
+    """
+    workspace = _metadata_workspace(tmp_path / "workspace")
+    wheel = _metadata_wheel(tmp_path, {"METADATA", "RECORD", "WHEEL", "unrelated.txt"})
+    with pytest.raises(ValueError, match=r"unexpected=.*unrelated\.txt"):
+        noxfile.validate_artifact_contents(wheel, workspace)

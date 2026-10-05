@@ -288,7 +288,7 @@ def test_wheel_source_bytes_must_match_export(tmp_path: Path) -> None:
     wheel = tmp_path / "designopt-1.0-py3-none-any.whl"
     with zipfile.ZipFile(wheel, "w") as archive:
         archive.writestr("designopt/__init__.py", "VALUE = 999\n")
-        for member in noxfile.WHEEL_DIST_INFO_ALLOWLISTS["designopt"]:
+        for member in ("METADATA", "RECORD", "WHEEL"):
             archive.writestr("designopt-1.0.dist-info/" + member, "metadata")
     with pytest.raises(ValueError, match="Source bytes"):
         noxfile.validate_artifact_contents(wheel, tmp_path)
