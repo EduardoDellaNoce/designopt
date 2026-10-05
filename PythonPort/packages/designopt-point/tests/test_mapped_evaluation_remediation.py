@@ -249,3 +249,57 @@ def test_merged_stage_logs_obey_final_retention_limit_with_full_row_count(constr
     np.testing.assert_allclose(merged.samples, [[4], [5]], atol=1e-12)
     assert merged.number_of_evaluations == 5
     assert merged.truncated
+
+
+def test_nested_objective_loggers_keep_separate_histories_and_retention() -> None:
+    """Nested evaluations retain their own samples, values, and row counts.
+
+    The outer objective adds a sample sum to a shifted inner quadratic.
+    Each logger owns its records, so outer retention and reset cannot change inner evidence.
+    """
+    inner = ObjectiveLogger(lambda points: np.sum(points**2, axis=1))
+    outer = ObjectiveLogger(
+        lambda points: np.sum(points, axis=1) + inner(points + 1), history_limit=1
+    )
+    separate = ObjectiveLogger(lambda points: np.prod(points, axis=1))
+
+    np.testing.assert_allclose(outer(np.array([[1.0, 2.0]])), [16], atol=1e-12)
+    np.testing.assert_allclose(separate(np.array([[3.0, 4.0]])), [12], atol=1e-12)
+    np.testing.assert_allclose(outer(np.array([[5.0, 6.0]])), [96], atol=1e-12)
+    np.testing.assert_allclose(outer.history.samples, [[5, 6]], atol=1e-12)
+    np.testing.assert_allclose(outer.history.objectives, [[96]], atol=1e-12)
+    np.testing.assert_allclose(inner.history.samples, [[2, 3], [6, 7]], atol=1e-12)
+    np.testing.assert_allclose(inner.history.objectives, [[13], [85]], atol=1e-12)
+    np.testing.assert_allclose(separate.history.objectives, [[12]], atol=1e-12)
+    assert outer.history.number_of_evaluations == 2
+    assert inner.history.number_of_evaluations == 2
+    assert separate.history.number_of_evaluations == 1
+
+    outer.reset()
+    np.testing.assert_allclose(inner.history.objectives, [[13], [85]], atol=1e-12)
+    np.testing.assert_allclose(separate.history.objectives, [[12]], atol=1e-12)
+
+
+def test_interleaved_constraint_loggers_keep_independent_residual_histories() -> None:
+    """Alternating constraint loggers preserve independent residual rows and counts.
+
+    Separate nonlinear constraint providers calculate inequalities and equalities.
+    Reset clears only its owning logger because each instance stores its own call records.
+    """
+    inequality_logger = ConstraintLogger(NonlinearConstraints(inequality=lambda points: points - 1))
+    equality_logger = ConstraintLogger(
+        NonlinearConstraints(equality=lambda points: points[:, [0]] - points[:, [1]])
+    )
+    inequality_logger(np.array([[1.0, 2.0], [3.0, 4.0]]))
+    equality_logger(np.array([[2.0, 5.0]]))
+    inequality_logger(np.array([[5.0, 6.0]]))
+
+    np.testing.assert_allclose(
+        inequality_logger.history.inequality, [[0, 1], [2, 3], [4, 5]], atol=1e-12
+    )
+    np.testing.assert_allclose(equality_logger.history.equality, [[-3]], atol=1e-12)
+    assert inequality_logger.history.number_of_evaluations == 3
+    assert equality_logger.history.number_of_evaluations == 1
+
+    inequality_logger.reset()
+    np.testing.assert_allclose(equality_logger.history.equality, [[-3]], atol=1e-12)
