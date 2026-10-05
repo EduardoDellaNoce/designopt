@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Resolve equal finite box measures with retained exclusion and viability evidence.
+  Fixed coordinates can make different boxes have the same zero volume.
+- Mask fixed coordinates in set sampling. Preserve proposal budgets and remove redundant output clipping.
+- Validate prediction and training column correspondence and compensation base schemas.
+- Prioritize witnessed family edges while retaining unresolved edges for later search.
 - Normalize planar reconstruction and preserve small domains and extreme finite coordinates.
   Remove box-redundant cuts before counting intersections.
   Keep unavailable geometry separate from a completed empty region and from convergence evidence.

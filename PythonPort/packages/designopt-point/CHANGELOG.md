@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Preserve explicit positive-infinity barrier rejection through nested objective evaluation and native differential evolution.
+  Raw objective callbacks still require finite output.
+- Add independent logger ownership and scaled quadratic-programming constraint regressions.
+  Check objective and constraint plotting context for recovered linear and quadratic problems.
 - Use response uncertainty by default for public point Gaussian process (GP) predictions.
   Name latent acquisition uncertainty explicitly.
   Latent uncertainty concerns the modeled function without added observation noise. Acquisition scores select the next evaluation.

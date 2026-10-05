@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Accept historical model and evaluation rows outside a narrowed query box.
+  Project sampling starts and regional bounds into the current box; reject newly proposed exterior rows.
+- Specialize degree-zero and degree-one polynomial features while preserving feature order and resource limits.
+  Retain public classifier responses and remove only duplicate checks.
 - Validate real numeric inputs and prediction dimensions across built-in models, estimator wrappers, classifier retries, and uncertainty scans.
   An estimator is a Python object with fitting and prediction methods.
   Support empty wrapper predictions with known output width. Preserve uncertainty metadata.
