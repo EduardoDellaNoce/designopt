@@ -324,6 +324,50 @@ def test_slice_full_dimension_budget_rejects_before_classification(
 
 
 @pytest.mark.parametrize(
+    "dimension,plotter,projection",
+    [
+        (1, plot_candidate_space_1d, None),
+        (2, plot_candidate_space_2d, None),
+        (3, plot_candidate_space_3d, "3d"),
+    ],
+)
+def test_membership_selection_cannot_redirect_candidate_graphics(
+    dimension: int, plotter: Callable[..., object], projection: str | None
+) -> None:
+    """Draw on the supplied axes even when membership selects another figure.
+
+    Explicit axes references preserve the target after callback side effects.
+    The borrowed axes retain their data and display limits.
+    """
+    target = plt.figure()
+    target_axes = target.add_subplot(projection=projection)
+    borrowed, borrowed_axes = plt.subplots()
+    borrowed_line = borrowed_axes.plot([0, 1], [2, 3])[0]
+    borrowed_axes.set_xlim(-2, 2)
+    borrowed_axes.set_ylim(-4, 4)
+
+    class Region:
+        """Supply spherical membership while selecting the borrowed axes."""
+
+        bounds = Box(np.zeros(dimension), np.ones(dimension))
+
+        def classify(self, samples: np.ndarray) -> SimpleNamespace:
+            """Return spherical membership after changing the current axes."""
+            plt.sca(borrowed_axes)
+            return SimpleNamespace(is_inside=np.sum((samples - 0.5) ** 2, axis=1) <= 0.16)
+
+    graphics = plotter(target_axes, Region(), step_size=0.2)
+    artists = graphics if isinstance(graphics, tuple) else (graphics,)
+    assert artists
+    assert all(artist.axes is target_axes for artist in artists)
+    assert target_axes.has_data()
+    np.testing.assert_allclose(borrowed_axes.get_xlim(), [-2, 2], atol=1e-12)
+    np.testing.assert_allclose(borrowed_axes.get_ylim(), [-4, 4], atol=1e-12)
+    np.testing.assert_allclose(borrowed_line.get_ydata(), [2, 3], atol=1e-12)
+    assert plt.fignum_exists(borrowed.number)
+
+
+@pytest.mark.parametrize(
     "kwargs", [{"number_samples": 2, "maximum_total_samples": 1}, {"plot_grid": (1000, 1000)}, {}]
 )
 def test_projection_plot_resource_preflight_preserves_borrowed_figure(

@@ -14,6 +14,7 @@ from matplotlib import pyplot as plt
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 from numpy.testing import assert_allclose
+from PIL import Image
 
 from designopt.core.plotting import (
     format_figure_text,
@@ -73,6 +74,46 @@ def test_export_savefig_overrides_and_rotation_restore_camera(tmp_path: Path) ->
         gif_writer_options={"delaytime": 1.0},
     )
     assert_allclose(axis.get_proj(), projection, atol=1e-12)
+
+
+def test_hidden_rotation_capture_preserves_borrowed_figure_selection(tmp_path: Path) -> None:
+    """Capture a hidden figure without selecting or showing its window.
+
+    Drawing the supplied canvas keeps capture independent of pyplot's current figure.
+    The controlled canvas checks visibility during capture, before any cleanup runs.
+    """
+
+    class HiddenCanvas(FigureCanvasAgg):
+        """Reject drawing after the exporter changes the figure's hidden state."""
+
+        def draw(self) -> None:
+            """Draw only while the borrowed figure stays hidden."""
+            if self.figure.get_visible():
+                raise RuntimeError("visible capture")
+            super().draw()
+
+    caller, caller_axes = plt.subplots()
+    caller_line = caller_axes.plot([0, 1], [2, 3])[0]
+    figure = Figure(figsize=(2, 2), visible=False)
+    HiddenCanvas(figure)
+    axis = figure.add_subplot(projection="3d")
+    axis.plot([0, 1], [0, 1], [0, 1])
+    try:
+        output = save_gif_video_3d_azimuth_rotation(
+            figure,
+            tmp_path / "hidden.png",
+            duration=1,
+            frames_per_second=2,
+            save_video=False,
+        )
+        with Image.open(output) as animation:
+            animation.load()
+            assert animation.size == (200, 200)
+        assert not figure.get_visible()
+        assert plt.gcf() is caller
+        assert_allclose(caller_line.get_ydata(), [2, 3], atol=1e-12)
+    finally:
+        plt.close(caller)
 
 
 def test_packaged_palette_returns_independent_data_and_rejects_paths() -> None:

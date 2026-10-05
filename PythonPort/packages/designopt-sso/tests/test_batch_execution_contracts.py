@@ -183,6 +183,35 @@ def evolution_result() -> ComponentOptimizationResult:
     )
 
 
+def test_evolution_exports_each_iteration_from_an_extension_free_basename(tmp_path: Path) -> None:
+    """Read each requested format at its iteration path after hidden rendering.
+
+    The export boundary adds the selected suffix once to the iteration basename.
+    A caller-owned figure remains usable when exported figures are closed.
+    """
+    caller, caller_axes = plt.subplots()
+    caller_line = caller_axes.plot([0, 1], [2, 3])[0]
+
+    def hide_figure(figure: Figure) -> None:
+        """Keep the exported figure hidden through formatting and saving."""
+        figure.set_visible(False)
+
+    figures = plot_component_evolution(
+        evolution_result(),
+        save_folder=tmp_path,
+        save_options={"formats": ("png", "svg")},
+        figure_formatter=hide_figure,
+        close_after_saving=True,
+    )
+    image = plt.imread(tmp_path / "Component0" / "Iteration0.png")
+    assert image.size > 0
+    assert "<svg" in (tmp_path / "Component0" / "Iteration0.svg").read_text(encoding="utf-8")
+    assert all(not figure.get_visible() for figure in figures)
+    assert all(not plt.fignum_exists(figure.number) for figure in figures)
+    assert plt.fignum_exists(caller.number)
+    np.testing.assert_allclose(caller_line.get_ydata(), [2, 3], atol=1e-12)
+
+
 def test_evolution_consumes_independent_acceptable_mask() -> None:
     """Retained samples and their independent mask display both literal coordinates."""
     result = evolution_result()
