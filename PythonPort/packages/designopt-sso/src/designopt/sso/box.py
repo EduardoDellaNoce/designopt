@@ -291,6 +291,34 @@ def _candidate_statistics(
     return _measure_value(measure, box, fraction), viable_count
 
 
+def _is_better_box_trim(
+    candidate: Box,
+    measure_candidate: float,
+    viable_candidate: int,
+    excluded_candidate: int,
+    current: Box | None,
+    measure_current: float,
+    viable_current: int,
+    excluded_current: int,
+    domain: Box,
+) -> bool:
+    """Rank objective ties by exclusion progress, viable retention, and geometry.
+
+    Finite objectives retain their priority. The public measure contract rejects infinite values.
+    Volume cannot distinguish cuts when a domain coordinate is fixed. Sample counts then retain
+    useful evidence and distinguish a completed exclusion from an unchanged boundary.
+    """
+    if measure_candidate != measure_current:
+        return measure_candidate > measure_current
+    if excluded_candidate != excluded_current:
+        return excluded_candidate < excluded_current
+    if viable_candidate != viable_current:
+        return viable_candidate > viable_current
+    return current is None or _box_geometry_key(candidate, domain) < _box_geometry_key(
+        current, domain
+    )
+
+
 def trim_box(
     samples: object,
     is_viable: object,
@@ -306,7 +334,9 @@ def trim_box(
 
     Each requested order is tried, optionally with viable samples as anchors.
     The candidate with greatest finite measured objective is selected; exact
-    ties use normalized box endpoints in declared variable order.
+    ties retain fewer requested exclusions, then preserve more viable samples.
+    Remaining ties use normalized box endpoints in declared variable order.
+    A fixed coordinate makes volume zero, so sample counts distinguish these cuts.
     Greedy trimming chooses a cut for the current rejected sample, then processes the next sample.
     A viable anchor is a sample whose coordinates restrict cuts to protect that sample.
 
@@ -370,6 +400,10 @@ def trim_box(
 
     best_box = initial
     best_measure = -np.inf
+    best_viable_count = -1
+    best_excluded_count = points.shape[0] + 1
+    requested = np.zeros(points.shape[0], dtype=bool)
+    requested[removal.ravel()] = True
     pass_count = 0
     search_complete = True
     anchor_candidates = np.flatnonzero(viable & initial_inside)
@@ -394,6 +428,8 @@ def trim_box(
                 candidate_best: Box | None = None
                 candidate_inside: BoolArray | None = None
                 candidate_measure = -np.inf
+                candidate_viable_count = -1
+                candidate_excluded_count = points.shape[0] + 1
                 for dimension in range(points.shape[1]):
                     coordinate = points[:, dimension]
                     remove_value = coordinate[remove_index]
@@ -428,36 +464,50 @@ def trim_box(
                         candidate_mask = inside & (
                             coordinate >= new_bound if boundary == 0 else coordinate <= new_bound
                         )
-                        value, _viable_count = _candidate_statistics(
+                        value, viable_count = _candidate_statistics(
                             candidate, candidate_mask, viable, measure
                         )
-                        if value > candidate_measure or (
-                            value == candidate_measure
-                            and (
-                                candidate_best is None
-                                or _box_geometry_key(candidate, initial)
-                                < _box_geometry_key(candidate_best, initial)
-                            )
+                        excluded_count = int(np.count_nonzero(candidate_mask & requested))
+                        if _is_better_box_trim(
+                            candidate,
+                            value,
+                            viable_count,
+                            excluded_count,
+                            candidate_best,
+                            candidate_measure,
+                            candidate_viable_count,
+                            candidate_excluded_count,
+                            initial,
                         ):
                             candidate_best = candidate
                             candidate_inside = candidate_mask
                             candidate_measure = value
+                            candidate_viable_count = viable_count
+                            candidate_excluded_count = excluded_count
                 if candidate_best is not None and candidate_inside is not None:
                     current, inside = candidate_best, candidate_inside
-            value, _viable_count = _candidate_statistics(current, inside, viable, measure)
-            if value > best_measure or (
-                value == best_measure
-                and _box_geometry_key(current, initial) < _box_geometry_key(best_box, initial)
+            value, viable_count = _candidate_statistics(current, inside, viable, measure)
+            excluded_count = int(np.count_nonzero(inside & requested))
+            if _is_better_box_trim(
+                current,
+                value,
+                viable_count,
+                excluded_count,
+                best_box,
+                best_measure,
+                best_viable_count,
+                best_excluded_count,
+                initial,
             ):
                 best_box, best_measure = current, value
+                best_viable_count = viable_count
+                best_excluded_count = excluded_count
             if passes is TrimmingPasses.REDUCED:
                 included_from_anchor_pass |= inside[anchor_candidates]
         if not search_complete or (
             passes is TrimmingPasses.REDUCED and np.all(included_from_anchor_pass)
         ):
             break
-    requested = np.zeros(points.shape[0], dtype=bool)
-    requested[removal.ravel()] = True
     residual = int(np.count_nonzero(best_box.classify(points)[0] & requested))
     return BoxTrimResult(best_box, float(best_measure), pass_count, search_complete, residual)
 
