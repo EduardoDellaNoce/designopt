@@ -1501,7 +1501,12 @@ REQUIRED_STAGE_PRIMARY_OUTPUTS: Mapping[str, tuple[str, ...]] = MappingProxyType
 )
 
 
-def main(argv: Sequence[str] | None = None, *, stage_executor: StageExecutor | None = None) -> int:
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    stage_executor: StageExecutor | None = None,
+    execution_storage: AbstractContextManager[Path] | None = None,
+) -> int:
     """Run every pre-release stage locally and save a machine-readable report.
 
     Parameters
@@ -1509,6 +1514,11 @@ def main(argv: Sequence[str] | None = None, *, stage_executor: StageExecutor | N
     argv : sequence of str or None, optional
         Command-line arguments without the executable name. ``None`` reads arguments from
         :data:`sys.argv`.
+    stage_executor : StageExecutor or None, optional
+        Caller-supplied process executor. None runs real subprocesses.
+    execution_storage : context manager of pathlib.Path or None, optional
+        Caller-supplied private execution storage. None allocates and removes temporary storage.
+        The context owns cleanup. Cleanup failure invalidates completed qualification.
 
     Returns
     -------
@@ -1570,9 +1580,12 @@ def main(argv: Sequence[str] | None = None, *, stage_executor: StageExecutor | N
                     return 2
                 retain_timing = True
                 try:
-                    with qualification_storage(
-                        options.environment_root, timing=timing
-                    ) as environment_root:
+                    storage = (
+                        qualification_storage(options.environment_root, timing=timing)
+                        if execution_storage is None
+                        else execution_storage
+                    )
+                    with storage as environment_root:
                         return _execute_gate(
                             options,
                             environment_root=environment_root,
@@ -1585,26 +1598,24 @@ def main(argv: Sequence[str] | None = None, *, stage_executor: StageExecutor | N
                     )
                     print(error, file=sys.stderr)
                     return 2
-                except BaseException as error:
-                    with timing.measure("Terminal report state check"):
-                        previous = (
-                            json.loads(existing.read_text(encoding="utf-8"))
-                            if existing.is_file()
-                            else {}
-                        )
-                    if previous.get("finished_at") is None:
-                        _write_terminal_failure(
-                            existing,
-                            str(previous.get("started_at") or _timestamp()),
-                            str(previous.get("mode") or DIAGNOSTIC_MODE),
-                            (),
-                            error,
-                            timing=timing,
-                        )
-                    raise
         finally:
             with timing.measure("Artifact ownership lock cleanup"):
                 lock_file.unlink(missing_ok=True)
+    except BaseException as error:
+        if retain_timing:
+            with timing.measure("Terminal report state check"):
+                previous = (
+                    json.loads(existing.read_text(encoding="utf-8")) if existing.is_file() else {}
+                )
+            _write_terminal_failure(
+                existing,
+                str(previous.get("started_at") or _timestamp()),
+                str(previous.get("mode") or DIAGNOSTIC_MODE),
+                (),
+                error,
+                timing=timing,
+            )
+        raise
     finally:
         summary = timing.summary()
         if retain_timing:

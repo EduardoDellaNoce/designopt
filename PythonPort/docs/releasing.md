@@ -244,6 +244,7 @@ It preserves authored hidden configuration and archive resources.
 Project output folders and environments are excluded outside owned `src` and `tests` trees.
 Owned source namespaces named `build`, `env`, or `site` remain included.
 Cache and version-control metadata folders remain excluded throughout the tree.
+Documentation checks use this same source policy, including authored hidden Markdown files.
 Selected links must stay inside the workspace. Directory links are rejected to prevent aliases and cycles.
 The pre-release runner does not repeat the complete ordinary suite or static quality checks.
 Candidate packaging generates repeated citation version metadata from the authoritative `pyproject.toml` version.
@@ -277,6 +278,8 @@ Publication requires successful support evidence for the tested candidate and se
 
 Execution files use a fresh temporary tree, separate from retained reports.
 The runner removes its own tree after success, failure, or cancellation.
+If execution-storage or ownership-lock cleanup fails, the report records terminal failure.
+That candidate cannot qualify because the complete owned attempt did not finish successfully.
 Use `--environment-root <short-parent>` when a shorter local scratch parent is needed.
 This is useful on Windows, where long native-library paths can exceed filesystem limits.
 Reports, logs, and tested packages remain under `--artifact-root`.

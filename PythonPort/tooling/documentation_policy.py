@@ -17,6 +17,8 @@ from collections import defaultdict
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
+from tooling.repository import workspace_source_files
+
 PYTHON_ROOT = Path(__file__).resolve().parents[1]
 _INLINE_LINK = re.compile(r"!?\[[^\]]*\]\(([^)\n]+)\)")
 _REFERENCE_LINK = re.compile(r"^\s*\[[^\]]+\]:\s*(\S+)", re.MULTILINE)
@@ -28,23 +30,12 @@ _MARKDOWN_LINK = re.compile(r"\[([^\]]+)\]\([^)]+\)")
 def _python_markdown(python_root: Path = PYTHON_ROOT) -> tuple[Path, ...]:
     """Return authored Markdown files from the Python workspace.
 
-    Exclude hidden, environment, artifact (a generated file, such as an archive or
-    report), and generated-site directories before checking
-    documentation.
+    Use the shared workspace source policy to exclude generated outputs and environments.
+    Keep authored hidden documents and source namespaces selected by that policy.
+    This makes local checks and private candidate checks read the same documentation.
     """
 
-    excluded_parts = {"artifacts", "dist", "site"}
-    documents: list[Path] = []
-    for directory, directories, filenames in python_root.walk():
-        directories[:] = [
-            name for name in directories if name not in excluded_parts and not name.startswith(".")
-        ]
-        documents.extend(
-            directory / name
-            for name in filenames
-            if name.endswith(".md") and not name.startswith(".")
-        )
-    files = tuple(sorted(documents))
+    files = tuple(path for path in workspace_source_files(python_root) if path.suffix == ".md")
     if not files:
         raise ValueError("documentation scan discovered no authored Markdown files")
     return files
@@ -117,6 +108,7 @@ def check_python_markdown_local_links_and_anchors_resolve(python_root: Path = PY
     external links.
     """
 
+    python_root = python_root.resolve()
     errors: list[str] = []
     for document in _python_markdown(python_root):
         source = document.read_text(encoding="utf-8")
@@ -157,6 +149,7 @@ def check_documented_extras_exist_in_project_metadata(python_root: Path = PYTHON
     only project that selects DesignOpt components.
     """
 
+    python_root = python_root.resolve()
     project = tomllib.loads((python_root / "pyproject.toml").read_text(encoding="utf-8"))
     extras = set(project["project"]["optional-dependencies"])
     documents = _python_markdown(python_root)
@@ -174,6 +167,7 @@ def check_python_docs_are_utf8_without_known_mojibake(python_root: Path = PYTHON
     invalid sequences.
     """
 
+    python_root = python_root.resolve()
     documents = _python_markdown(python_root)
     offenders = [
         path.relative_to(python_root).as_posix()

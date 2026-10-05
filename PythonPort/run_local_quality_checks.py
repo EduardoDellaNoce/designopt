@@ -19,6 +19,7 @@ import json
 import sys
 import time
 from collections.abc import Sequence
+from contextlib import AbstractContextManager
 from dataclasses import asdict, replace
 from pathlib import Path
 
@@ -80,7 +81,12 @@ def quality_commands() -> tuple[StageDefinition, ...]:
     )
 
 
-def main(argv: Sequence[str] | None = None, *, stage_executor: StageExecutor | None = None) -> int:
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    stage_executor: StageExecutor | None = None,
+    execution_storage: AbstractContextManager[Path] | None = None,
+) -> int:
     """Run local quality checks and return the first failing process status.
 
     Parameters
@@ -89,6 +95,9 @@ def main(argv: Sequence[str] | None = None, *, stage_executor: StageExecutor | N
         Command-line arguments. The positional argument selects the artifact directory.
     stage_executor : StageExecutor or None, optional
         Caller-supplied process executor. None runs real subprocesses.
+    execution_storage : context manager of pathlib.Path or None, optional
+        Caller-supplied private execution storage. None allocates and removes temporary storage.
+        The context owns cleanup. Cleanup failure prevents a successful check report.
 
     Returns
     -------
@@ -111,7 +120,10 @@ def main(argv: Sequence[str] | None = None, *, stage_executor: StageExecutor | N
     return_code = 1
     terminal_failure: dict[str, str] | None = None
     try:
-        with qualification_storage(timing=timing) as environment_root:
+        storage = (
+            qualification_storage(timing=timing) if execution_storage is None else execution_storage
+        )
+        with storage as environment_root:
             with timing.measure("Stage environment setup"):
                 environment = qualification_environment(
                     artifact_root, environment_root=environment_root
@@ -133,14 +145,13 @@ def main(argv: Sequence[str] | None = None, *, stage_executor: StageExecutor | N
                         definition.name, time.perf_counter() - stage_started, status="failed"
                     )
                     raise
-                timing.record(
-                    definition.name,
-                    result.duration_seconds,
-                    status="timed_out"
+                status = (
+                    "timed_out"
                     if result.status == "timed_out"
-                    else ("passed" if result.return_code == 0 else "failed"),
+                    else ("passed" if result.return_code == 0 else "failed")
                 )
-                results.append(replace(result, stage_id=definition.stage_id))
+                timing.record(definition.name, result.duration_seconds, status=status)
+                results.append(replace(result, stage_id=definition.stage_id, status=status))
                 if result.return_code != 0:
                     return_code = result.return_code if result.return_code is not None else 1
                     break
@@ -152,7 +163,7 @@ def main(argv: Sequence[str] | None = None, *, stage_executor: StageExecutor | N
     finally:
         with timing.measure("Quality report serialization"):
             report = {
-                "passed": return_code == 0,
+                "passed": return_code == 0 and terminal_failure is None,
                 "stages": [asdict(result) for result in results],
                 "timing_report_file": "local-quality-timing.json",
                 "scope": "static-quality",

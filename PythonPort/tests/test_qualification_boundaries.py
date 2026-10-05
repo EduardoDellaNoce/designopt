@@ -13,10 +13,13 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
 import zipfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -367,11 +370,14 @@ def test_wheel_source_bytes_must_match_export(tmp_path: Path) -> None:
         noxfile.validate_artifact_contents(wheel, tmp_path)
 
 
-def test_actual_stage_graph_can_qualify_with_controlled_stage_outputs(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("cleanup_failure", ("none", "storage", "ownership-lock"))
+def test_controlled_successful_stages_require_successful_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cleanup_failure: str
 ) -> None:
-    """Check that the real composed graph accepts complete successful evidence from its
-    executor."""
+    """Qualify complete controlled evidence only when execution-storage cleanup succeeds.
+
+    Stage success precedes cleanup. A later cleanup failure must invalidate the completed report.
+    """
     source = tmp_path / "source-inputs"
     source.mkdir()
     projects = ("first", "second")
@@ -388,6 +394,21 @@ def test_actual_stage_graph_can_qualify_with_controlled_stage_outputs(
         encoding="utf-8",
     )
     monkeypatch.setattr(checks, "PYTHON_ROOT", source)
+
+    @contextmanager
+    def storage() -> Iterator[Path]:
+        """Provide controlled private storage and an optional final cleanup failure."""
+
+        yield tmp_path / "execution"
+        if cleanup_failure == "storage":
+            raise RuntimeError("controlled-cleanup-failure")
+        if cleanup_failure == "ownership-lock":
+            lock = tmp_path / ".qualification.lock"
+            if os.name == "nt":
+                lock.chmod(stat.S_IREAD)
+            else:
+                lock.unlink()
+                lock.mkdir()
 
     def execute(
         name: str,
@@ -426,11 +447,44 @@ def test_actual_stage_graph_can_qualify_with_controlled_stage_outputs(
             declared_outputs=declared_outputs,
         )
 
-    assert checks.main(["--artifact-root", str(tmp_path)], stage_executor=execute) == 0
+    if cleanup_failure == "storage":
+        with pytest.raises(RuntimeError, match="controlled-cleanup-failure"):
+            checks.main(
+                ["--artifact-root", str(tmp_path)],
+                stage_executor=execute,
+                execution_storage=storage(),
+            )
+    elif cleanup_failure == "ownership-lock":
+        try:
+            with pytest.raises(OSError):
+                checks.main(
+                    ["--artifact-root", str(tmp_path)],
+                    stage_executor=execute,
+                    execution_storage=storage(),
+                )
+        finally:
+            lock = tmp_path / ".qualification.lock"
+            if os.name == "nt":
+                lock.chmod(stat.S_IWRITE)
+            else:
+                lock.rmdir()
+    else:
+        assert (
+            checks.main(
+                ["--artifact-root", str(tmp_path)],
+                stage_executor=execute,
+                execution_storage=storage(),
+            )
+            == 0
+        )
     report = json.loads((tmp_path / "pre-release-report.json").read_text(encoding="utf-8"))
-    assert report["release_qualified"] is True
+    assert report["release_qualified"] is (cleanup_failure == "none")
     assert report["support_qualified"] is False
-    assert report["environment"]["source"] == repository_identity(source)
+    if cleanup_failure != "none":
+        assert report["terminal_failure"]["status"] == "infrastructure_failed"
+        assert report["stages"] and all(stage["status"] == "passed" for stage in report["stages"])
+    else:
+        assert report["environment"]["source"] == repository_identity(source)
 
 
 def test_completed_evidence_is_not_overwritten(tmp_path: Path) -> None:

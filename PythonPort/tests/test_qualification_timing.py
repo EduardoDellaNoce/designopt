@@ -10,6 +10,8 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -55,6 +57,7 @@ def test_static_quality_timing_combines_checker_durations_and_retains_failure(
     assert timing["stage_seconds"] == pytest.approx(3.75)
     assert any(row["status"] == "failed" for row in timing["entries"])
     assert report["passed"] is False
+    assert any(stage["status"] == "failed" for stage in report["stages"])
 
 
 def test_quality_timing_retains_failure_when_executor_raises(tmp_path: Path) -> None:
@@ -74,6 +77,42 @@ def test_quality_timing_retains_failure_when_executor_raises(tmp_path: Path) -> 
     assert any(
         row["category"] == "stage" and row["status"] == "failed" for row in timing["entries"]
     )
+
+
+def test_quality_cleanup_failure_invalidates_successful_checkers(tmp_path: Path) -> None:
+    """Record cleanup failure after every checker passes and preserve the original exception.
+
+    A completed stage list cannot establish success when the runner's owned storage cleanup fails.
+    """
+
+    @contextmanager
+    def storage() -> Iterator[Path]:
+        """Supply isolated storage and fail its final cleanup without external processes."""
+
+        yield tmp_path / "execution"
+        raise RuntimeError("controlled-cleanup-failure")
+
+    def execute(
+        name: str,
+        command: tuple[str, ...],
+        environment: dict[str, str],
+        *,
+        timeout_seconds: int,
+        log_file: Path,
+        declared_outputs: tuple[str, ...] = (),
+    ) -> qualification.StageResult:
+        """Return a successful checker outcome without running an external command."""
+
+        return qualification.StageResult(name, command, 0.0, 0)
+
+    with pytest.raises(RuntimeError, match="controlled-cleanup-failure"):
+        run_local_quality_checks.main(
+            (str(tmp_path),), stage_executor=execute, execution_storage=storage()
+        )
+    report = json.loads((tmp_path / "local-quality-report.json").read_text(encoding="utf-8"))
+    assert report["passed"] is False
+    assert report["terminal_failure"]["type"] == "RuntimeError"
+    assert report["stages"] and all(stage["status"] == "passed" for stage in report["stages"])
 
 
 def test_pre_release_timing_preserves_failed_and_pending_stage_statuses(tmp_path: Path) -> None:
