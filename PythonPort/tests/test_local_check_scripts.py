@@ -25,7 +25,6 @@ import pytest
 import noxfile
 import run_all_tests
 import run_local_quality_checks
-import run_performance_checks
 from tooling import qualification as run_pre_release_checks
 
 
@@ -154,80 +153,6 @@ def test_run_all_tests_isolates_storage_and_propagates_failure(
     assert observed["env"]["MPLBACKEND"] == "Agg"
     assert observed["env"]["TMPDIR"] == observed["env"]["TEMP"]
     assert observed["env"]["TEMP"] == observed["env"]["TMP"]
-
-
-def test_performance_summary_fails_closed_without_valid_correctness_evidence() -> None:
-    """Verify that a missing output checksum (a value calculated from content for integrity
-    comparisons) prevents an otherwise cheap probe qualifying."""
-
-    def case(label: str, work_units: int) -> dict[str, object]:
-        """Create one synthetic measured case with an invalid checksum (a value calculated from
-        content for integrity comparisons)."""
-
-        return {
-            "label": label,
-            "elapsed_seconds": 0.01,
-            "python_peak_bytes": 1,
-            "python_peak_budget_passed": True,
-            "work_units": work_units,
-            "work_evidence_passed": True,
-            "correctness": {
-                "reference": "synthetic reference",
-                "maximum_absolute_error": 0.0,
-                "tolerance": 0.0,
-                "checksum_sha256": "",
-                "passed": False,
-            },
-            "correctness_evidence_passed": True,
-            "case_measurement_passed": True,
-        }
-
-    summary = run_performance_checks.summarize_probe(
-        "polynomial-enumeration",
-        (case("small", 10), case("large", 20)),
-    )
-
-    assert summary["correctness_evidence"]["passed"] is False
-    assert summary["qualification_passed"] is False
-
-
-def test_performance_wall_ceiling_changes_main_qualification(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    """Verify that an over-budget probe writes failed evidence and makes the runner nonzero."""
-
-    def case(label: str, elapsed: float, work_units: int) -> dict[str, object]:
-        """Create one valid synthetic case with controlled elapsed time."""
-
-        return {
-            "label": label,
-            "elapsed_seconds": elapsed,
-            "python_peak_bytes": 1,
-            "python_peak_budget_passed": True,
-            "work_units": work_units,
-            "work_evidence_passed": True,
-            "correctness": {
-                "reference": "synthetic reference",
-                "maximum_absolute_error": 0.0,
-                "tolerance": 0.0,
-                "checksum_sha256": "0" * 64,
-                "passed": True,
-            },
-            "correctness_evidence_passed": True,
-            "case_measurement_passed": True,
-        }
-
-    failed = run_performance_checks.summarize_probe(
-        "polynomial-enumeration",
-        (case("small", 0.01, 10), case("large", 6.0, 20)),
-    )
-    monkeypatch.setattr(run_performance_checks, "_probes", lambda: [failed])
-
-    assert run_performance_checks.main(("--output-dir", str(tmp_path))) == 1
-    report = json.loads((tmp_path / "performance.json").read_text(encoding="utf-8"))
-    assert report["probes"][0]["wall_time_passed"] is False
-    assert report["qualification_passed"] is False
 
 
 @pytest.mark.parametrize("return_code", [0, 5])

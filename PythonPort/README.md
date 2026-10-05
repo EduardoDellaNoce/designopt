@@ -203,10 +203,10 @@ Nox provides dedicated local sessions: `tests`, `lint`, `types`, `base_install`,
 Support sessions include `matrix`, `dependencies-minimum`, `dependencies-latest`, `security`, and `docs`.
 Plain `uv run nox` selects the static-only `quality` session. Run `tests` separately for behavior checks.
 
-Run performance separately with `uv run python run_performance_checks.py`.
-This lane measures controlled workloads, scaling, memory, and elapsed time.
-Independent references or invariants check the measured outputs.
-Performance checks do not run inside ordinary behavior tests or repeat complete qualification.
+Component tests check numerical results and explicit evaluation, term-count, and storage limits.
+These limits bound requested work independently of machine speed.
+Test and check durations remain available for diagnostics.
+Qualification has no elapsed-time threshold or calibration baseline.
 
 Pre-release execution files use a fresh temporary tree.
 Use `--environment-root <short-parent>` to select another scratch parent when needed.

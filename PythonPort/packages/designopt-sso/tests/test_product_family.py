@@ -157,6 +157,16 @@ class ProductFamilyTests(unittest.TestCase):
         with self.assertRaisesRegex(OverflowError, "limit"):
             next(huge)
 
+    def test_assignment_stream_returns_calculated_three_variant_partitions(self) -> None:
+        """Return all five partitions in the requested restricted growth string (RGS) order.
+
+        RGS labels number groups by their first occurrence, which removes duplicate partitions.
+        """
+
+        actual = tuple(scheme.groups for scheme in iter_assignment_schemes(3, order="rgs"))
+
+        self.assertEqual(actual, ((0, 0, 0), (0, 0, 1), (0, 1, 0), (0, 1, 1), (0, 1, 2)))
+
     def test_lazy_enumerators_enforce_stream_and_row_budgets(self) -> None:
         """Iterator budgets fail at the boundary without allocating whole matrices."""
 

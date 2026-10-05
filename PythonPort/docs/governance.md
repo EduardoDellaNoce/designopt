@@ -122,7 +122,7 @@ release attestation; without both, publication fails closed.
 | Numerical/search correctness | numerical maintainer | numerical reviewer |
 | State, validation, immutable records | core maintainer | API reviewer |
 | Input, archives, XRay, security | security/input maintainer | security reviewer |
-| Performance and resource policy | subsystem maintainer | performance reviewer |
+| Resource policy | subsystem maintainer | subsystem reviewer |
 | Packaging and release evidence | release maintainer | release reviewer |
 | Public API and documentation | documentation maintainer | domain owner |
 
@@ -133,7 +133,7 @@ same identity for implementation owner and independent reviewer.
 ## Release review
 
 Before a public release, review the local quality report and tested candidate packages.
-Run the applicable support, dependency-range, documentation, security, and performance lanes.
+Run the applicable support, dependency-range, documentation, and security lanes.
 Keep their evidence with the candidate's artifact folder.
 The [release guide](releasing.md) identifies the runner interfaces.
 
@@ -142,7 +142,7 @@ It checks parsing, projections, optimization, and export with controlled workflo
 This is an integration check: several components cooperate to produce observable results.
 Behavior tests do not require exhaustive API inventories, coverage floors, or historical audit hashes.
 
-Review architecture and performance after changes that can affect those properties.
+Review architecture and resource use after changes that can affect those properties.
 Use the calculated import graph and measured workloads to identify current problems.
 Historical audits retain earlier findings and decisions; their dates do not determine ordinary qualification.
 

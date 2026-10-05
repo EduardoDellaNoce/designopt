@@ -96,9 +96,10 @@ The option adds security, documentation, selected runtimes, and dependency-range
 These dedicated lanes do not repeat the complete quality run.
 Plain `uv run nox` selects static-only `quality`. Run `tests` separately for behavior checks.
 
-Run performance separately with `uv run python run_performance_checks.py`.
-Its controlled workloads check scaling, independent numerical expectations, memory, and elapsed time.
-Performance probes belong outside unit tests and ordinary qualification.
+Test numerical behavior and explicit work limits in the owning component.
+Use controlled inputs and independent expected results.
+Work limits bound evaluations or storage independently of machine speed.
+Qualification has no elapsed-time threshold or calibration baseline.
 
 Pre-release execution files use a fresh temporary tree.
 Use `--environment-root <short-parent>` when a shorter scratch parent is needed.

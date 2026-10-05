@@ -301,9 +301,8 @@ rebuilding all preceding constraint arrays at each batch. Fitted point Gaussian
 processes cache their factorization across predictions. Set `history_stride` on native local, population, or sampling options to
 retain first/latest and every selected iteration while callbacks still receive
 every iteration. Reduce budgets and use batch callbacks when full evaluated
-point arrays would exceed available memory. No timing
-threshold is part of unit qualification; performance evidence belongs in the
-local diagnostic lane below `artifacts`.
+point arrays would exceed available memory. Component tests check explicit work limits and retained numerical results.
+Qualification has no elapsed-time threshold because machine load can change it.
 
 
 ## Numerical certificates and completion

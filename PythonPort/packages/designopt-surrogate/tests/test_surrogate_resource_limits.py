@@ -22,7 +22,7 @@ from designopt.surrogate.models import (
 )
 
 
-class PolynomialPerformanceLimitTests(TestCase):
+class PolynomialResourceLimitTests(TestCase):
     """Verify output-proportional basis generation and bounded feature tiles."""
 
     def test_direct_compositions_preserve_public_basis_order(self) -> None:
@@ -73,6 +73,25 @@ class PolynomialPerformanceLimitTests(TestCase):
 
         np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-12)
 
+    def test_small_working_memory_preserves_calculated_monomial_values(self) -> None:
+        """Return the hand-calculated quadratic features with a one-value work budget.
+
+        Each monomial multiplies coordinates raised to its supplied integer powers.
+        """
+
+        actual = polynomial_features(
+            np.array([[2.0, 3.0], [-1.0, 4.0]]),
+            np.array([[0, 0], [1, 0], [0, 1], [2, 0], [1, 1], [0, 2]]),
+            working_memory_bytes=8,
+        )
+
+        np.testing.assert_allclose(
+            actual,
+            [[1.0, 2.0, 3.0, 4.0, 6.0, 9.0], [1.0, -1.0, 4.0, 1.0, -4.0, 16.0]],
+            rtol=1e-12,
+            atol=1e-12,
+        )
+
     def test_polynomial_model_threads_explicit_work_limits(self) -> None:
         """Model fit uses its configured term cap before feature construction."""
 
@@ -83,7 +102,7 @@ class PolynomialPerformanceLimitTests(TestCase):
             model.fit(np.zeros((2, 20)), np.zeros(2))
 
 
-class GaussianProcessPerformanceLimitTests(TestCase):
+class GaussianProcessResourceLimitTests(TestCase):
     """Verify two-dimensional kernels, chunk equivalence, and covariance caps.
 
     Kernels calculate covariance or similarity between designs.
@@ -152,6 +171,23 @@ class GaussianProcessPerformanceLimitTests(TestCase):
             rtol=2e-14,
             atol=2e-14,
         )
+
+    def test_constant_response_preserves_mean_outside_training_range(self) -> None:
+        """Predict a constant mean and finite uncertainty inside and outside the training range.
+
+        Response centering leaves zero residuals, so the predicted mean stays constant.
+        """
+
+        model = GaussianProcessSurrogate(optimize_hyperparameters=False).fit(
+            np.array([[-1.0], [0.0], [1.0]]),
+            np.array([5.0, 5.0, 5.0]),
+        )
+        prediction = model.predict(np.array([[-2.0], [-0.5], [2.0]]))
+
+        np.testing.assert_allclose(prediction.mean, np.full((3, 1), 5.0), rtol=1e-12, atol=1e-12)
+        self.assertIsNotNone(prediction.standard_deviation)
+        self.assertTrue(np.all(np.isfinite(prediction.standard_deviation)))
+        self.assertTrue(np.all(prediction.standard_deviation >= 0.0))
 
     def test_callable_prediction_chunks_cross_and_self_covariance(self) -> None:
         """Callable kernels receive bounded cross and diagonal blocks.

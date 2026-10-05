@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Remove the general performance qualification runner and its timing and scaling thresholds.
+  Keep numerical correctness and explicit work-limit checks in component tests.
+
 - Separate static quality checks from behavior tests. Run both commands before review.
   Qualify current source without Git, using explicit file selection and content hashes.
 - Preserve engineering infinity signals through evaluation and solver adapters.
@@ -66,11 +69,11 @@
   array/geometry helpers in their owning distributions.
 - Keep all qualification local: strict tests and coverage, source-style and declared-type checks,
   rules for allowed imports, documentation, security, supported Python/dependency combinations,
-  installed wheel and source-distribution checks, measured performance, and saved evidence tied to the checked source.
+  installed wheel and source-distribution checks, and saved evidence tied to the checked source.
   A wheel is an installable Python archive. A source distribution (sdist) contains the files needed to build it. Public publication remains a separate action.
 - Make release tools own worker processes, retain cancellation and infrastructure
   evidence, protect verified inputs and contained bundles, and reject stale or
   concurrent preparation. Share workspace discovery and keep comparison tests in explicitly selected test groups.
-  Require measured performance populations and declare Pillow for image exports.
+  Check retained optimizer populations against their numerical objectives and declare Pillow for image exports.
 - Provide clear central placeholders for undecided public repository, support,
   and security-reporting destinations, with asset rights tracked separately.

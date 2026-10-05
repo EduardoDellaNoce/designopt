@@ -86,6 +86,21 @@ class CompensationEvaluatorBehaviorTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "limit"):
             _minimum_distance_path(samples, number_initial_points=None, maximum_initial_points=2)
 
+    def test_path_distances_match_calculated_collinear_segments(self) -> None:
+        """Visit each point with normalized segment lengths zero, one quarter, and three quarters.
+
+        Unit-range scaling turns the collinear coordinates into zero, one quarter, and one.
+        """
+
+        order, distance = _minimum_distance_path(
+            np.array([[0.0, 0.0], [1.0, 0.0], [4.0, 0.0]]),
+            number_initial_points=3,
+            maximum_initial_points=3,
+        )
+
+        np.testing.assert_array_equal(np.sort(order), [0, 1, 2])
+        np.testing.assert_allclose(np.sort(distance), [0.0, 0.25, 0.75], rtol=1e-12, atol=1e-12)
+
     def test_full_space_rows_keep_paired_starts_during_path_ordering(self) -> None:
         """Path traversal changes evaluation order without mismatching B values."""
 

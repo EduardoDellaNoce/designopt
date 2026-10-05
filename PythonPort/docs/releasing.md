@@ -257,7 +257,6 @@ uv run python run_pre_release_checks.py \
 ```
 
 `--release-support` adds security, documentation, selected runtimes, and dependency-range checks.
-Run performance separately when the release can affect measured workloads.
 These lanes do not repeat the complete quality suite.
 Plain `uv run nox` selects static-only `quality`. Run `tests` separately for behavior checks.
 Individual Nox sessions support focused tests, lint, types, isolation, installation, packaging, examples, and support checks.
@@ -282,23 +281,6 @@ Use `--environment-root <short-parent>` when a shorter local scratch parent is n
 This is useful on Windows, where long native-library paths can exceed filesystem limits.
 Reports, logs, and tested packages remain under `--artifact-root`.
 Cleanup preserves other runs and retained evidence.
-
-## Dedicated performance checks
-
-Run `uv run python run_performance_checks.py` for measured performance evidence.
-This lane writes JSON and HTML reports for controlled workloads.
-JSON is a structured data format; HTML is a browser-readable document format.
-Performance probes remain outside unit tests and default package qualification.
-
-Increasing work sizes show how runtime and estimated operations scale with input size.
-Each probe checks its output against an independent numerical reference or invariant with an appropriate tolerance.
-It records output checksums, traced Python memory, and elapsed time.
-The streaming-family probe also measures retained memory after disposing its generator.
-Disposal releases the generator's owned state, so retained bytes expose unexpected retained allocations.
-
-The reviewed performance policy defines applicable scaling, memory, and elapsed-time limits.
-Inspect failed correctness checks before interpreting timing results.
-Measurements describe the tested workloads and environment; they do not establish performance for every input or machine.
 
 ## Candidate verification and publication
 

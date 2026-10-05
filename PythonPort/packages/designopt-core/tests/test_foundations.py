@@ -231,6 +231,22 @@ class GeometryTests(unittest.TestCase):
         assert_allclose(expanded, [[0.5, 0.5], [0.7, 0.5], [0.8, 0.5], [0.9, 0.5]])
         assert_array_equal(labels, [True, False, False, False])
 
+    def test_boundary_discovery_selects_calculated_opposite_neighbors(self) -> None:
+        """Select the five nearest opposite-label witnesses with one distance per block.
+
+        Increasing gaps leave the last point unselected.
+        Its opposite neighbors have closer witnesses.
+        """
+
+        actual = closest_points_with_different_labels(
+            np.array([[0.0], [1.0], [4.0], [9.0], [16.0], [25.0]]),
+            np.array([False, True, False, True, False, True]),
+            metric="euclidean",
+            maximum_pairwise_distances=1,
+        )
+
+        assert_array_equal(actual, [True, True, True, True, True, False])
+
     def test_boundary_discovery_chunking_is_exact_for_every_default_metric(self) -> None:
         """Minimum distances updated block by block select the same opposite-class neighbors as a
         complete distance matrix.

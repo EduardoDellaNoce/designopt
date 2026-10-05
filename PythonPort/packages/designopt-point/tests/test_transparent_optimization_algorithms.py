@@ -161,6 +161,38 @@ class PopulationOptimizationTests(unittest.TestCase):
             result.objective_value, float(np.sum((result.point - [0.25, -0.5]) ** 2)), places=10
         )
 
+    def test_population_history_retains_bounded_designs_and_paired_objectives(self) -> None:
+        """Keep population history with the quadratic objective attached to each design.
+
+        The sum of squared distances to the target supplies an independent analytic reference.
+        """
+
+        results = (
+            differential_evolution(
+                _quadratic_problem(),
+                options=DifferentialEvolutionOptions(
+                    max_iterations=2, population_size=5, generator=default_rng(20)
+                ),
+            ),
+            particle_swarm(
+                _quadratic_problem(),
+                options=ParticleSwarmOptions(
+                    max_iterations=2, population_size=5, generator=default_rng(30)
+                ),
+            ),
+        )
+        for result in results:
+            self.assertTrue(result.history)
+            for record in result.history:
+                self.assertTrue(np.all(result.problem.bounds.contains(record.population)))
+                assert_allclose(
+                    record.population_objectives,
+                    np.sum((record.population - [0.25, -0.5]) ** 2, axis=1),
+                    rtol=1e-10,
+                    atol=1e-10,
+                )
+            assert_allclose(result.history[-1].population, result.final_population, atol=1e-10)
+
     def test_population_families_improve_or_retain_initial_best(self) -> None:
         """differential evolution (DE) and particle swarm optimization (PSO) remain bounded and
         preserve monotone best-so-far behavior.

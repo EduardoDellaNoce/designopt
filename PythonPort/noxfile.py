@@ -784,7 +784,7 @@ def _dependency_range(session: nox.Session, resolution: str) -> None:
         "packages/designopt-point/tests",
         "packages/designopt-truss/tests",
         "packages/designopt-surrogate/tests/test_surrogate_family_behavior.py",
-        "packages/designopt-surrogate/tests/test_surrogate_performance_limits.py",
+        "packages/designopt-surrogate/tests/test_surrogate_resource_limits.py",
         "packages/designopt-sso/tests/test_solution_spaces.py",
         "apps/designopt-xray/tests",
     )
@@ -958,7 +958,6 @@ def security(session: nox.Session) -> None:
         "publish_qualified_artifacts.py",
         "run_all_tests.py",
         "run_local_quality_checks.py",
-        "run_performance_checks.py",
         "run_pre_release_checks.py",
         "run_security_checks.py",
         "tooling",

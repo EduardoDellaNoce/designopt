@@ -17,19 +17,13 @@ import json
 import os
 import subprocess
 import sys
-from dataclasses import replace
 from datetime import date
 from pathlib import Path
 
-import numpy as np
 import pytest
 
 import noxfile
 import prepare_release
-import run_performance_checks as performance
-from designopt.point.methods.differential_evolution import DifferentialEvolutionOptions
-from designopt.point.problem import OptimizationProblem
-from designopt.point.results import PopulationOptimizationResult
 from tests.release_evidence_support import _qualified_report
 from tooling import publication, qualification
 from tooling.distributions import discover_distributions
@@ -318,42 +312,6 @@ def test_release_plan_rejects_changed_candidate_inputs(tmp_path: Path, input_kin
     assert edited_input.read_bytes() == b"controlled concurrent edit"
     if input_kind != "lock":
         assert (tmp_path / "uv.lock").read_bytes() == b"original lock"
-
-
-def test_polynomial_oracle_rejects_fractional_exponents() -> None:
-    """Verify that count and degree alone do not qualify nonintegral monomials."""
-    bad = performance.enumerate_polynomial(1, 1, enumerator=lambda *_: np.array([[0.0], [0.5]]))
-    good = performance.enumerate_polynomial(1, 1, enumerator=lambda *_: np.array([[0], [1]]))
-    assert bad["correctness"]["passed"] is False
-    assert good["correctness"]["passed"] is True
-
-
-def test_family_oracle_rejects_skipped_fourth_member() -> None:
-    """Verify that hand-computed restricted growth string (RGS) progression distinguishes a gap
-    after the first three rows.
-    """
-    assert performance.family_prefix_starts_correctly(
-        [(0, 0, 0), (0, 0, 1), (0, 1, 0), (0, 1, 1), (0, 1, 2)],
-        3,
-    )
-    assert not performance.family_prefix_starts_correctly(
-        [(0, 0, 0), (0, 0, 1), (0, 1, 0), (0, 1, 2)],
-        3,
-    )
-
-
-def test_history_oracle_requires_retained_public_populations() -> None:
-    """Verify that a real small optimizer trace passes and the same result stripped of history
-    fails.
-    """
-
-    def stripped(
-        problem: OptimizationProblem, *, options: DifferentialEvolutionOptions
-    ) -> PopulationOptimizationResult:
-        return replace(performance.differential_evolution(problem, options=options), history=())
-
-    assert performance.point_history(2)["correctness"]["passed"] is True
-    assert performance.point_history(2, optimizer=stripped)["correctness"]["passed"] is False
 
 
 def _alive(process_id: int) -> bool:

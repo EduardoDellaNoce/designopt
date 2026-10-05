@@ -120,7 +120,6 @@ files = [
     "publish_qualified_artifacts.py",
     "run_all_tests.py",
     "run_local_quality_checks.py",
-    "run_performance_checks.py",
     "run_pre_release_checks.py",
     "run_security_checks.py",
 ]
