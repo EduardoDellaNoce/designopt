@@ -47,6 +47,7 @@ from designopt.surrogate.learning_boundaries import (
     _evaluation_limit,
     _existing_rows,
     _initial_novel_sample,
+    _model_training_data,
     _stable_unique_rows,
     _use_performance,
     _validated_evaluation_ledger,
@@ -895,6 +896,7 @@ def train_top_down(
         Updates acquisition state before iterations after the first.
     initial_model : SurrogateModel, optional
         Fitted model whose retained samples replace ``initial_designs``.
+        Retained observations can lie outside the current proposal bounds.
     save_models : bool, default=False
         Request full-model snapshots on every iteration. If true,
         it takes precedence over ``snapshot_policy``.
@@ -909,6 +911,7 @@ def train_top_down(
         Set True to collect repeated observations of noisy functions.
     initial_evaluation_ledger : ndarray, optional
         Previously evaluated design coordinates, independent of retained fit rows.
+        Historical rows can lie outside the current proposal bounds.
         These coordinates carry no responses. Suppression applies before initialization.
         Exhausted initial designs return model=None and no_novel_designs.
     max_evaluations : int, optional
@@ -1054,18 +1057,9 @@ def train_top_down(
         evaluated_rows, fits = designs.shape[0], 1
         ledger.fit_completed(model)
     else:
-        if initial_model.design_samples is None or initial_model.measures is None:
-            raise ValueError("initial_model must contain fitted training data")
-        designs = _validate_candidates(initial_model.design_samples, design_space)
-        measures = _real_numeric_array(initial_model.measures, "measures")
-        if measures.ndim == 1:
-            measures = measures[:, None]
-        if (
-            measures.ndim != 2
-            or measures.shape[0] != designs.shape[0]
-            or np.any(~np.isfinite(measures))
-        ):
-            raise ValueError("initial_model measures must be a finite aligned matrix")
+        designs, measures = _model_training_data(initial_model)
+        if designs.shape[1] != design_space.dimension:
+            raise ValueError("initial_model design dimension does not match design_space")
         model = initial_model
     known = _stable_unique_rows(np.vstack((known, designs)))
     ledger.require_training(designs.shape[0])

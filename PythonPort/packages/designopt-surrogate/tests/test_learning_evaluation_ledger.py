@@ -26,7 +26,12 @@ from designopt.surrogate.learning_boundaries import (
     _validated_evaluation_ledger,
 )
 from designopt.surrogate.models import Prediction
-from designopt.surrogate.top_down import CandidateSelection, train_top_down, train_top_down_mapping
+from designopt.surrogate.top_down import (
+    CandidateRequest,
+    CandidateSelection,
+    train_top_down,
+    train_top_down_mapping,
+)
 
 
 @dataclass
@@ -297,4 +302,124 @@ def test_eligibility_and_initial_sampling_do_not_invent_ledger_responses() -> No
     )
     assert_allclose(selected, [[0.5]], atol=1e-12)
     with pytest.raises(ValueError, match="initial_evaluation_ledger"):
-        _validated_evaluation_ledger(np.array([[2.0]]), Box([0], [1]))
+        _validated_evaluation_ledger(np.array([[np.inf]]), Box([0], [1]))
+
+
+@pytest.mark.parametrize("workflow", ["topdown", "topdown_mapping", "bayesian"])
+@pytest.mark.parametrize("iterations", [0, 1])
+def test_narrowed_proposal_box_retains_broader_observations(workflow: str, iterations: int) -> None:
+    """Resume broader fitted data and evaluate only a novel in-box design.
+
+    Parameters
+    ----------
+    workflow : str
+        Public regression-training route under test.
+    iterations : int
+        Zero checks passive resume. One checks bounded new evaluation.
+
+    Notes
+    -----
+    Old coordinates retain valid response evidence after proposal bounds narrow.
+    The evaluation ledger suppresses a known in-box design absent from the fit.
+    """
+    mapping = ObservedMapping()
+    model = FormulaSurrogate().fit(np.array([[0.0], [1.0]]), np.array([[1.0], [3.0]]))
+    box = Box([0.25], [0.75])
+    known = np.array([[-1.0], [0.5], [2.0]])
+    common = {
+        "initial_model": model,
+        "initial_evaluation_ledger": known,
+        "iterations": iterations,
+    }
+
+    def select(request: CandidateRequest) -> CandidateSelection:
+        """Return known and novel bounded designs for eligibility filtering."""
+        return CandidateSelection(np.array([[0.5], [0.6]]), np.array([2.0, 1.0]))
+
+    if workflow == "topdown":
+        result = train_top_down(
+            FormulaSurrogate,
+            mapping.measure,
+            np.empty((0, 1)),
+            box,
+            lower_limits=0,
+            upper_limits=4,
+            limit_strategy=select,
+            **common,
+        )
+    elif workflow == "topdown_mapping":
+        result = train_top_down_mapping(
+            mapping,
+            box.lower,
+            box.upper,
+            0,
+            4,
+            limit_strategy=select,
+            logging_level="off",
+            **common,
+        )
+    else:
+        result = train_bayesian_uncertainty(
+            mapping,
+            box,
+            batch_size=2,
+            sampling_function=lambda box, count, rng: np.array([[0.5], [0.6]]),
+            optimizer=lambda acquisition, box, starts, rng: starts.copy(),
+            logging_level="off",
+            **common,
+        )
+    expected_designs = [[0.0], [1.0]] if iterations == 0 else [[0.0], [1.0], [0.6]]
+    expected_ledger = [-1.0, 0.0, 0.5, 1.0, 2.0]
+    if iterations:
+        expected_ledger.insert(3, 0.6)
+        assert_allclose(np.vstack(mapping.observed), [[0.6]], atol=1e-12)
+    else:
+        assert not mapping.observed
+    assert_allclose(result.design_samples, expected_designs, atol=1e-12)
+    assert_allclose(result.model.predict(np.array([[0.5]])).mean, [[2.0]], atol=1e-12)
+    assert_allclose(np.sort(result.evaluation_ledger[:, 0]), expected_ledger, atol=1e-12)
+    assert result.evaluated_rows == iterations
+    assert result.model_fits == iterations
+
+
+@pytest.mark.parametrize("workflow", ["topdown", "bayesian"])
+def test_narrowed_proposal_box_rejects_new_exterior_candidates(workflow: str) -> None:
+    """Reject an exterior proposal before evaluation despite valid broad history.
+
+    Parameters
+    ----------
+    workflow : str
+        Public regression-training route under test.
+
+    Notes
+    -----
+    Historical responses remain usable. New observations must respect proposal bounds.
+    """
+    mapping = ObservedMapping()
+    model = FormulaSurrogate().fit(np.array([[0.0], [1.0]]), np.array([[1.0], [3.0]]))
+    box = Box([0.25], [0.75])
+    with pytest.raises(ValueError, match="bounds"):
+        if workflow == "topdown":
+            train_top_down(
+                FormulaSurrogate,
+                mapping.measure,
+                np.empty((0, 1)),
+                box,
+                initial_model=model,
+                lower_limits=0,
+                upper_limits=4,
+                limit_strategy=lambda *args: CandidateSelection(np.array([[0.9]]), np.array([1.0])),
+                iterations=1,
+            )
+        else:
+            train_bayesian_uncertainty(
+                mapping,
+                box,
+                initial_model=model,
+                batch_size=1,
+                sampling_function=lambda box, count, rng: np.array([[0.5]]),
+                optimizer=lambda *args: np.array([[0.9]]),
+                iterations=1,
+                logging_level="off",
+            )
+    assert not mapping.observed

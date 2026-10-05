@@ -302,6 +302,36 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
         np.testing.assert_allclose(first, second, atol=1e-12)
         np.testing.assert_allclose(limit_first, limit_second, atol=1e-12)
 
+    def test_narrowed_domain_samplers_preserve_historical_observations(self) -> None:
+        """All random and ray routes bound new proposals from exterior historical seeds.
+
+        The limit request selects the exterior lower observation. Exploration selects
+        the exterior upper observation. Projected bounds and starts permit bounded work
+        while the original observations retain their coordinate and response meaning.
+        """
+        model = StubSurrogate().fit(np.array([[0.0], [1.0]]), np.array([[0.0], [1.0]]))
+        box = Box([0.25], [0.75])
+        random_options = {"rng": np.random.default_rng(41)}
+        line_options = {
+            "initial_point_selector": lambda available, count, rng: np.zeros(count, dtype=int),
+            "direction_sampling_function": lambda count, dimension, rng: np.ones(
+                (count, dimension)
+            ),
+            "max_line_search_iterations": 15,
+            "rng": np.random.default_rng(42),
+        }
+        limit_random = sample_limit_random(model, box, 0, -np.inf, 0.5, 2, **random_options)
+        explore_random = sample_exploration_random(model, box, 0, None, 0.5, 2, **random_options)
+        limit_line = sample_limit_line_search(model, box, 0, -np.inf, 0.5, 2, **line_options)
+        explore_line = sample_exploration_line_search(model, box, 0, None, 0.5, 2, **line_options)
+        proposals = np.vstack((limit_random, explore_random, limit_line, explore_line))
+        self.assertTrue(np.all(box.classify(proposals)[0]))
+        self.assertTrue(np.all(np.vstack((limit_random, limit_line)) <= 0.5))
+        self.assertTrue(np.all(np.vstack((explore_random, explore_line)) > 0.5))
+        np.testing.assert_allclose(limit_line, [[0.5]], atol=1e-4)
+        np.testing.assert_allclose(model.design_samples, [[0.0], [1.0]], atol=1e-12)
+        np.testing.assert_allclose(model.measures, [[0.0], [1.0]], atol=1e-12)
+
     def test_line_search_routes_find_boundaries_and_all_exploration_regions(self) -> None:
         """Line routes expose selection, direction, norm, iteration, and random number generator
         (RNG) options.

@@ -437,10 +437,16 @@ def _predict_measure(model: RetainedPredictionModel, designs: FloatArray, index:
 
 
 def _grown_training_box(points: FloatArray, design_space: Box, growth_rate: float) -> Box:
-    """Return the bounded design box enclosing training data after configured growth."""
+    """Project training-region bounds into the proposal box before configured growth.
+
+    Historical rows stay unchanged. Projecting bounds permits a narrower proposal domain
+    while the regional candidate box remains valid for bounded growth.
+    """
     if not np.isfinite(growth_rate) or growth_rate < 0:
         raise ValueError("region_growth_rate must be nonnegative and finite")
-    return Box(np.min(points, axis=0), np.max(points, axis=0)).grown(design_space, growth_rate)
+    lower = np.clip(np.min(points, axis=0), design_space.lower, design_space.upper)
+    upper = np.clip(np.max(points, axis=0), design_space.lower, design_space.upper)
+    return Box(lower, upper).grown(design_space, growth_rate)
 
 
 def _region_membership_and_margin(
@@ -603,7 +609,7 @@ def sample_exploration_random(
     model : RetainedPredictionModel
         Fitted surrogate retaining training designs and measures.
     design_space : Box
-        Bounded design region containing the retained training designs.
+        Bounds for new candidates. Historical training designs can lie outside them.
     measure_index : int
         Zero-based predicted-output column defining the requested region.
     lower_limit, upper_limit : array_like or None
@@ -721,7 +727,7 @@ def _line_inputs(
         or np.any(selected_indices >= starts_available.shape[0])
     ):
         raise ValueError("initial_point_selector returned invalid indices")
-    starts = starts_available[selected_indices]
+    starts = np.clip(starts_available[selected_indices], design_space.lower, design_space.upper)
     directions = _real_numeric_array(
         direction_sampler(
             count,
@@ -808,7 +814,8 @@ def sample_limit_line_search(
     crossings, and select the boundary candidate farthest from its nearest training
     design.
 
-    A ray starts at a training design and extends along one normalized direction.
+    Project selected training starts into the proposal box without changing observations.
+    A ray extends from this bounded start along one normalized direction.
     Maximin chooses the candidate farthest from its nearest training design. The first
     output index is zero.
     A mapping stores option names and their values.
@@ -944,6 +951,7 @@ def sample_exploration_line_search(
     within the region.
 
     A chord is the segment joining predicted-region endpoints along a sampled line.
+    Project selected training starts into the proposal box without changing observations.
     Maximin chooses the candidate farthest from its nearest training design. The first
     output index is zero.
     A mapping stores option names and their values.

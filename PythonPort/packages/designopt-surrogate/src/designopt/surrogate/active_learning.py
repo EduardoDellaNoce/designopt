@@ -976,7 +976,8 @@ def train_bayesian_uncertainty(
         measures (``2``) from the bottom-up evaluation.
     initial_model : SurrogateModel, optional
         Fitted model used with its retained training data. When supplied, no
-        initial designs are sampled or evaluated.
+        initial designs are sampled or evaluated. Historical observations can lie
+        outside the current proposal bounds.
     model_factory : ModelFactory, optional
         Factory used only when an initial model is not supplied.
     model_options : mapping, optional
@@ -1017,6 +1018,7 @@ def train_bayesian_uncertainty(
         Set True to collect repeated observations of noisy functions.
     initial_evaluation_ledger : ndarray, optional
         Prior evaluation coordinates, independent of retained training rows.
+        Historical rows can lie outside the current proposal bounds.
         Three exhausted initial proposals return model=None with no_novel_designs.
     max_evaluations : int, optional
         Limit new expensive evaluations, including initialization rows. Do not count
@@ -1257,13 +1259,11 @@ def train_bayesian_uncertainty(
                 optimizer_result = optimizer(
                     acquisition, design_space, starts, generator, **dict(optimizer_options or {})
                 )
-                optimized = _validate_box_sample(
-                    accepted_optimizer_designs(
-                        optimizer_result, design_space, nonconvergence=nonconvergence
-                    ),
-                    design_space,
-                    expected_rows=batch_size,
+                optimized = accepted_optimizer_designs(
+                    optimizer_result, design_space, nonconvergence=nonconvergence
                 )
+                if optimized.shape[0] != batch_size:
+                    raise ValueError("optimizer designs must match batch_size")
                 acquisition_values = _real_numeric_array(
                     acquisition(optimized), "acquisition"
                 ).reshape(-1)

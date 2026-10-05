@@ -75,6 +75,7 @@ def polynomial_exponents(
     of those powers.
     An integer composition lists nonnegative powers with a specified sum. Graded order
     groups terms by total degree.
+    Constant and linear bases use direct allocation after the same resource checks.
     """
     if (
         isinstance(n_dimensions, bool)
@@ -100,6 +101,11 @@ def polynomial_exponents(
         )
 
     rows = np.zeros((term_count, n_dimensions), dtype=np.int64)
+    if degree <= 1:
+        if degree == 1:
+            coordinates = np.arange(n_dimensions)
+            rows[coordinates + 1, coordinates] = 1
+        return rows
     cursor = 1
     for total_degree in range(1, degree + 1):
         # Enumerate power combinations whose sum equals total_degree.

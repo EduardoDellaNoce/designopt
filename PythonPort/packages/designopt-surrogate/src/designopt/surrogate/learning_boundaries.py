@@ -292,17 +292,16 @@ def _validated_evaluation_ledger(value: object, design_space: Box) -> FloatArray
 
     None starts an empty ledger. Exact finite coordinate rows identify known designs;
     nearby coordinates remain distinct. The ledger can retain rows removed by fitting.
+    Historical coordinates can lie outside the current proposal box. The box supplies
+    only the required coordinate width, so narrowed proposal bounds retain prior evidence.
     """
     if value is None:
         return np.empty((0, design_space.dimension), dtype=np.float64)
     rows = _real_numeric_array(value, "initial_evaluation_ledger")
-    if (
-        rows.ndim != 2
-        or rows.shape[1] != design_space.dimension
-        or np.any(~np.isfinite(rows))
-        or (rows.shape[0] and not np.all(design_space.classify(rows)[0]))
-    ):
-        raise ValueError("initial_evaluation_ledger must contain finite in-box design rows")
+    if rows.ndim != 2 or rows.shape[1] != design_space.dimension or np.any(~np.isfinite(rows)):
+        raise ValueError(
+            "initial_evaluation_ledger must contain finite design rows of matching width"
+        )
     return _stable_unique_rows(rows)
 
 

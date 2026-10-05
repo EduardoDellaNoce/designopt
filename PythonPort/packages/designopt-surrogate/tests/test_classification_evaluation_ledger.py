@@ -141,6 +141,74 @@ def test_resumed_ledger_excludes_rows_absent_from_classifier_training_data() -> 
     assert_allclose(np.sort(result.evaluation_ledger[:, 0]), [0.5, 0.6, 0.7], atol=1e-12)
 
 
+@pytest.mark.parametrize("iterations", [0, 1])
+def test_classifier_resume_accepts_history_outside_narrower_proposal_box(iterations: int) -> None:
+    """Retain old labels while a narrow proposal box bounds new physical observations.
+
+    Parameters
+    ----------
+    iterations : int
+        Zero checks passive resume. One checks new bounded evaluation.
+
+    Notes
+    -----
+    Proposal bounds preserve the response limits that define historical labels.
+    The ledger excludes a previously evaluated point absent from fitted data.
+    """
+    evaluated: list[np.ndarray] = []
+
+    def measure(designs: np.ndarray) -> np.ndarray:
+        """Record new designs and return an analytic signed response."""
+        evaluated.extend(designs.copy())
+        return designs[:, :1] - 0.5
+
+    result = train_svm_active(
+        measure,
+        Box([0.25], [0.75]),
+        initial_model=BoundaryClassifier(np.array([[0.0], [1.0]]), np.array([True, False])),
+        initial_evaluation_ledger=np.array([[-1.0], [0.5], [2.0]]),
+        classifier_trainer=fit_boundary_classifier,
+        candidate_count=2,
+        sampling_function=lambda box, count, rng: np.array([[0.5], [0.6]]),
+        iterations=iterations,
+        logging_level="off",
+    )
+    expected_designs = [[0.0], [1.0]] if iterations == 0 else [[0.0], [1.0], [0.6]]
+    assert_allclose(result.design_samples, expected_designs, atol=1e-12)
+    assert_array_equal(result.labels, [True, False] if iterations == 0 else [True, False, False])
+    if iterations:
+        assert_allclose(evaluated, [[0.6]], atol=1e-12)
+        assert_allclose(result.iterations[0].performance, [[0.1]], atol=1e-12)
+    else:
+        assert not evaluated
+        assert result.performance_measures is None
+    assert result.evaluated_rows == iterations
+    assert result.model_fits == iterations
+
+
+def test_classifier_resume_rejects_new_candidates_outside_narrower_box() -> None:
+    """Reject exterior new designs before they can provide labels.
+
+    Broad-domain labels stay valid because the feasibility rule is unchanged.
+    The sampler must still obey the current proposal box.
+    """
+
+    def forbidden(designs: np.ndarray) -> np.ndarray:
+        """Fail if an invalid candidate reaches physical evaluation."""
+        raise AssertionError("exterior candidates must not be evaluated")
+
+    with pytest.raises(ValueError, match="out-of-bounds"):
+        train_svm_active(
+            forbidden,
+            Box([0.25], [0.75]),
+            initial_model=BoundaryClassifier(np.array([[0.0], [1.0]]), np.array([True, False])),
+            candidate_count=1,
+            sampling_function=lambda box, count, rng: np.array([[0.9]]),
+            iterations=1,
+            logging_level="off",
+        )
+
+
 @pytest.mark.parametrize("initial", [False, True])
 def test_repeat_control_preserves_multiple_observations_at_one_coordinate(initial: bool) -> None:
     """Enabled repeats retain both same-coordinate observations and their different labels."""
@@ -235,9 +303,9 @@ def test_explicit_candidate_request_exceeding_a_cap_fails_before_initial_evaluat
         )
 
 
-@pytest.mark.parametrize("known", [[[np.nan]], [[-0.1]], [[0.2, 0.3]]])
+@pytest.mark.parametrize("known", [[[np.nan]], [[np.inf]], [[0.2, 0.3]]])
 def test_invalid_initial_evaluation_ledger_fails_before_physical_evaluation(known: object) -> None:
-    """Ledger coordinates must be finite, in-box, and dimensionally compatible."""
+    """Ledger coordinates must be finite and dimensionally compatible."""
 
     def forbidden(*args: object, **kwargs: object) -> None:
         """Reject any physical evaluation or fit with malformed ledger inputs."""

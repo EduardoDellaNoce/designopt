@@ -686,7 +686,7 @@ def train_svm_active(
         Exclude already observed designs, including duplicate initial rows.
         Set True to retain repeated observations, including duplicates within a batch.
     initial_evaluation_ledger : ndarray, shape (n_known, n_design), optional
-        Finite in-box coordinates of earlier physical evaluations. Exclude these
+        Finite coordinates of earlier evaluations, including exterior history. Exclude these
         designs unless repeats are enabled. Coordinates do not supply training labels.
     max_evaluations : int, optional
         Limit new expensive evaluations, including initialization rows. Do not count
@@ -744,6 +744,8 @@ def train_svm_active(
     their values.
     A decision score indicates the predicted boundary side; its magnitude need not be a
     coordinate distance.
+    Current bounds constrain new proposals. Historical model and ledger rows can cover
+    a broader domain, because narrowing proposals does not invalidate prior observations.
     A snapshot is a saved independent copy of model state. A checkpoint saves that state
     at selected rounds.
     The trace stores completed-round records; a trace sink receives each record as it

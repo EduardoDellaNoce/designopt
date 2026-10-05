@@ -25,6 +25,41 @@ from designopt.surrogate.models import (
 class PolynomialResourceLimitTests(TestCase):
     """Verify output-proportional basis generation and bounded feature tiles."""
 
+    def test_constant_and_linear_bases_preserve_affine_column_meaning(self) -> None:
+        """Low-degree bases evaluate the manually calculated affine response.
+
+        Constant and coordinate columns define model coefficient meaning.
+        Their resource limits still apply before allocation.
+        """
+        sample = np.array([[2.0, 3.0, 4.0]])
+        constant = polynomial_features(sample, polynomial_exponents(3, 0))
+        linear = polynomial_features(sample, polynomial_exponents(3, 1))
+        np.testing.assert_allclose(constant @ np.array([[5.0]]), [[5.0]], atol=1e-12)
+        np.testing.assert_allclose(
+            linear @ np.array([[1.0], [2.0], [3.0], [4.0]]), [[30.0]], atol=1e-12
+        )
+        with self.assertRaisesRegex(ValueError, "maximum_bytes"):
+            polynomial_exponents(3, 0, maximum_bytes=23)
+        with self.assertRaisesRegex(ValueError, "maximum_bytes"):
+            polynomial_exponents(3, 1, maximum_bytes=95)
+        with self.assertRaisesRegex(ValueError, "maximum_terms"):
+            polynomial_exponents(3, 1, maximum_terms=3)
+
+    def test_high_dimension_linear_model_predicts_an_affine_coordinate_response(self) -> None:
+        """A broad coordinate vector retains first and last coordinate meaning.
+
+        Only two coordinates vary in this analytic response fixture.
+        The remaining coordinates stay zero, so the query has a determined affine response.
+        """
+        designs = np.zeros((3, 600))
+        designs[1, 0] = 1.0
+        designs[2, -1] = 1.0
+        model = PolynomialSurrogate(degree=1).fit(designs, np.array([1.0, 3.0, 4.0]))
+        query = np.zeros((1, 600))
+        query[0, 0] = 2.0
+        query[0, -1] = 3.0
+        np.testing.assert_allclose(model.predict(query).mean, [[14.0]], atol=1e-10)
+
     def test_direct_compositions_preserve_public_basis_order(self) -> None:
         """A small manually calculated basis keeps its total-degree grouping.
 
