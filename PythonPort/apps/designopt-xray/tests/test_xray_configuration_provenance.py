@@ -10,6 +10,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from collections.abc import Mapping
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -82,3 +83,55 @@ def test_background_result_rejects_a_subsequent_declared_model_edit() -> None:
         assert not session.projections
     finally:
         service.shutdown()
+
+
+def test_shared_session_replacement_retires_prior_controls() -> None:
+    """Earlier window controls cannot change the replacement session's accepted bounds.
+
+    Keep a prior slider and use it after replacement. Session ownership closes the
+    earlier controller and rejects its retained control callbacks.
+    """
+    domain = _domain(_DeclaredModel())
+    session = XRaySession(domain)
+    previous = create_xray_gui(domain, session, show=False)
+    independent = create_xray_gui(_domain(_DeclaredModel()), show=False)
+    replacement = None
+    try:
+        previous.open_editor()
+        old_slider = previous.sliders[0]
+        replacement = create_xray_gui(domain, session, show=False)
+        assert not previous.ready
+        assert previous.editor_figure is None
+        with pytest.raises(RuntimeError, match="figure"):
+            _ = previous.figure
+        old_slider.set_val((0.25, 0.75))
+        np.testing.assert_allclose(domain.get_design_box(0), [[0], [1]], atol=1e-12)
+        assert replacement.ready
+        assert independent.ready
+        replacement.sliders[0].set_val((0.1, 0.9))
+        np.testing.assert_allclose(domain.get_design_box(0), [[0.1], [0.9]], atol=1e-12)
+    finally:
+        previous.close()
+        independent.close()
+        if replacement is not None:
+            replacement.close()
+
+
+def test_color_edit_keeps_controller_ready_and_numeric_export_current(tmp_path: Path) -> None:
+    """A requirement color changes rendering metadata without making samples stale.
+
+    Export retained numerical evidence after a color edit. Color is absent from
+    the computation declaration because it does not change model deficits.
+    """
+    controller = create_xray_gui(_domain(_DeclaredModel()), show=False)
+    try:
+        controller.domain.update_quantities_of_interest_color_when_violated((0, 1, 0), 0)
+        assert controller.ready
+        with np.load(controller.runtime.export_npz(tmp_path / "colors.npz")) as archive:
+            np.testing.assert_allclose(
+                archive["projection_0_performance_deficit"], [[-1], [-1]], atol=1e-12
+            )
+        controller.domain.update_quantities_of_interest_active_status(False, 0)
+        assert not controller.ready
+    finally:
+        controller.close()

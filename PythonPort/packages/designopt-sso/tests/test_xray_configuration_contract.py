@@ -16,7 +16,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from designopt.sso import DesignEvaluation
+from designopt.sso import BoxSsoOptions, DesignEvaluation
 from designopt.sso._xray_evaluator import QoiMaskEvaluator
 from designopt.sso.evaluation import MappingEvaluator
 from designopt.sso.xray import DesignVariable, QuantityOfInterest, XRayDomain, XRaySession
@@ -183,6 +183,32 @@ def test_missing_producing_record_is_separate_from_matching_unknown_state() -> N
     assert accepted["inputs_match"]
     assert not accepted["provenance_verifiable"]
     assert not accepted["results_are_stale"]
+
+
+def test_color_edits_preserve_projection_and_optimizer_exports(tmp_path: Path) -> None:
+    """Display color cannot invalidate accepted projection or optimization evidence.
+
+    Compute a small accepted box and sample its projections. Export both after a
+    color edit. Numerical declarations exclude color because it changes no deficits.
+    """
+    domain = _domain(_Evaluator())
+    session = XRaySession(domain)
+    session.optimize(
+        options=BoxSsoOptions(maximum_iterations=1, number_samples=2),
+        rng=np.random.default_rng(9),
+    )
+    session.evaluate_projections(rng=np.random.default_rng(10))
+    domain.update_quantities_of_interest_color_when_violated((0, 1, 0), 0)
+    with np.load(session.export_npz(tmp_path / "colors.npz"), allow_pickle=False) as archive:
+        record = json.loads(str(archive["session_record_json"]))
+        np.testing.assert_allclose(
+            archive["projection_0_performance_deficit"], [[-1], [-1]], atol=1e-12
+        )
+    assert record["projection_status"] == "current"
+    assert record["optimization_status"] == "current"
+    np.testing.assert_allclose(
+        record["quantities_of_interest"][0]["violation_color"], [0, 1, 0], atol=1e-12
+    )
 
 
 def test_inactive_requirement_preserves_explicit_rejected_rows() -> None:

@@ -26,6 +26,7 @@ from math import ceil
 from pathlib import Path
 from threading import get_ident
 from typing import Any, cast
+from weakref import WeakValueDictionary
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -57,8 +58,10 @@ from ._view import XRayViewState, _Boundary
 
 type SelectionCallback = Callable[[np.ndarray], None]
 
+_SESSION_CONTROLLERS: WeakValueDictionary[int, XRayController] = WeakValueDictionary()
 
-@dataclass(slots=True)
+
+@dataclass(slots=True, weakref_slot=True)
 class XRayController:
     """Coordinate an X-Ray domain, session, and Matplotlib graphical user interface (GUI).
 
@@ -110,6 +113,9 @@ class XRayController:
     advances during
     synchronous work. Background submission advances it to draw a child seed
     and uses an independently seeded worker generator.
+    A session owns one controller at a time. Reusing a session closes its previous
+    controller before binding the new domain. Earlier windows and worker events
+    therefore cannot change replacement session evidence.
     """
 
     domain: XRayDomain
@@ -136,6 +142,10 @@ class XRayController:
         if not isinstance(self.render_policy, XRayRenderPolicy):
             raise TypeError("render_policy must be XRayRenderPolicy")
         self._ui_thread_identifier = get_ident()
+        previous_controller = _SESSION_CONTROLLERS.get(id(self.runtime))
+        if previous_controller is not None:
+            previous_controller.close(wait=False)
+        _SESSION_CONTROLLERS[id(self.runtime)] = self
         self.runtime.bind_domain(self.domain)
         try:
             self._build_figure()
@@ -743,6 +753,8 @@ class XRayController:
         if self._closed:
             return
         self._closed = True
+        if _SESSION_CONTROLLERS.get(id(self.runtime)) is self:
+            del _SESSION_CONTROLLERS[id(self.runtime)]
         if hasattr(self, "_job_timer"):
             self._job_timer.stop()
             self._job_timer.remove_callback(self.poll_jobs)
@@ -1348,7 +1360,7 @@ class XRayController:
     def _on_slider(self, variable: int, values: tuple[float, float]) -> None:
         """Update one solution interval after a range-slider movement."""
 
-        if not self.view._slider_callback_enabled:
+        if self._closed or not self.view._slider_callback_enabled:
             return
         lower, upper = values
         bounds = self.domain.get_design_box()
@@ -1369,7 +1381,7 @@ class XRayController:
         Then queue evaluation for the revised active requirements.
         """
 
-        if label is None or self._active_job is not None:
+        if self._closed or label is None or self._active_job is not None:
             return
         if self.view.qoi_checkboxes is None:
             return
@@ -1401,6 +1413,8 @@ class XRayController:
     def _on_save(self, _event: Event) -> None:
         """Handle the Save button and retain write errors in the graphical user interface (GUI)."""
 
+        if self._closed:
+            return
         self.save_safely(self.runtime.save_directory)
 
     def _on_mouse_press(self, event: MouseEvent) -> None:
@@ -1887,7 +1901,6 @@ def create_xray_gui(
     runtime = XRaySession(domain_configuration) if gui_runtime_state is None else gui_runtime_state
     if not isinstance(runtime, XRaySession):
         raise TypeError("gui_runtime_state must be XRaySession or None")
-    runtime.bind_domain(domain_configuration)
     controller = XRayController(
         domain_configuration,
         runtime,
