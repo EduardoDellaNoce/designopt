@@ -74,6 +74,6 @@ an approved replacement is supplied; the Python code's license does not grant
 rights in these data.
 
 Use `feasibility_data_folder` to select another compatible catalogue directory.
-After changing catalogue files at the same path, call `refresh_component_catalogues()` before the next evaluation.
-This reloads the files instead of reusing cached hull data.
+File identity, size, or timestamp changes cause the next evaluation to reload that catalogue.
+For edits that preserve this metadata, call `refresh_component_catalogues()` before the next evaluation.
 The cache stores previously read convex hulls, which enclose each catalogue's component-property points.

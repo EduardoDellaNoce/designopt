@@ -304,7 +304,17 @@ def component_physical_feasibility(
     }
     samples = _component_samples(designs, widths[component], f"{component} designs")
     folder = _default_data_folder() if data_folder is None else Path(data_folder)
-    points, normals = _load_hull(component, str(folder.resolve()))
+    filename, _ = _COMPONENT_FILES[component]
+    path = (folder / filename).resolve()
+    status = path.stat()
+    identity = (
+        status.st_dev,
+        status.st_ino,
+        status.st_size,
+        status.st_mtime_ns,
+        status.st_ctime_ns,
+    )
+    points, normals = _load_hull(component, str(path), identity)
     _, score = is_in_convex_hull_with_facet_normal(points, normals, samples)
     return score
 
@@ -596,6 +606,8 @@ def _default_data_folder() -> Path:
 def refresh_component_catalogues() -> None:
     """Clear cached catalogue hulls after their files change.
 
+    File metadata changes already cause automatic reloads. Use this explicit refresh
+    after changes that preserve file identity, size, and timestamps.
     The next requested component reloads its data from disk. Existing numeric results
     retain their
     independent stored values.
@@ -604,20 +616,26 @@ def refresh_component_catalogues() -> None:
 
 
 @lru_cache(maxsize=10)
-def _load_hull(component: ComponentName, resolved_folder: str) -> tuple[FloatArray, FloatArray]:
+def _load_hull(
+    component: ComponentName,
+    resolved_path: str,
+    file_identity: tuple[int, int, int, int, int],
+) -> tuple[FloatArray, FloatArray]:
     """Load and cache read-only facet points and normals for one catalogue.
 
-    Include the resolved folder in the cache key to keep alternate catalogue directories
-    separate.
+    Include the resolved file and its metadata in the cache key. Alternate files and
+    changed files therefore load independent arrays.
     Facet inequalities use these points and normals to classify component designs.
 
     Parameters
     ----------
     component : ComponentName
         Component catalogue to load.
-    resolved_folder : str
-        Absolute catalogue directory. Including it in the cache key keeps
-        alternate caller-supplied data folders independent.
+    resolved_path : str
+        Absolute catalogue file path after resolving symbolic links.
+    file_identity : tuple of int
+        Device, file identifier, size, modification time, and metadata-change time.
+        Times use nanoseconds. The caller reads these values before lookup.
 
     Returns
     -------
@@ -636,15 +654,16 @@ def _load_hull(component: ComponentName, resolved_folder: str) -> tuple[FloatArr
     -----
     A facet is a flat hull boundary face, and its normal is a perpendicular vector.
     A cache retains loaded data for reuse; the key identifies which component and
-    directory produced those arrays.
+    file version produced those arrays.
     Reusing a function result for the same arguments is memoization.
-    The cache holds at most ten component/directory pairs. When full, it evicts the
-    least recently used (LRU) pair. File changes at the same path do not change the key;
-    call refresh_component_catalogues to reload that data.
+    The cache holds at most ten file versions. When full, it evicts the
+    least recently used (LRU) version. Metadata changes invalidate reuse automatically.
+    If an external edit preserves all metadata, call refresh_component_catalogues.
+    Arrays use immutable byte storage so callers cannot enable writes to cached data.
     """
 
-    filename, properties = _COMPONENT_FILES[component]
-    path = Path(resolved_folder) / filename
+    _, properties = _COMPONENT_FILES[component]
+    path = Path(resolved_path)
     if not path.is_file():
         raise FileNotFoundError(
             f"physical-feasibility catalogue for {component!r} was not found at {path}"
@@ -674,9 +693,9 @@ def _load_hull(component: ComponentName, resolved_folder: str) -> tuple[FloatArr
     width = len(properties)
     points = as_samples(np.ascontiguousarray(table[:, :width]), name="catalogue facet points")
     normals = as_samples(np.ascontiguousarray(table[:, width:]), name="catalogue facet normals")
-    points.setflags(write=False)
-    normals.setflags(write=False)
-    return points, normals
+    immutable_points = np.frombuffer(points.tobytes(), dtype=points.dtype).reshape(points.shape)
+    immutable_normals = np.frombuffer(normals.tobytes(), dtype=normals.dtype).reshape(normals.shape)
+    return immutable_points, immutable_normals
 
 
 def _component_samples(value: object, width: int, name: str) -> FloatArray:
