@@ -13,11 +13,13 @@ from designopt.core.arrays import FloatArray
 from designopt.sso.family import (
     AssignmentMetaheuristicResult,
     AssignmentScheme,
+    CliqueSearchOptions,
     CommonDesignOptions,
     CommonDesignResult,
     OptimizationResult,
     SearchCache,
     clique_compatible_groups,
+    common_bounds,
     exhaustive_score_compatible_groups,
     find_common_design,
     optimize_box_product_family_exhaustive,
@@ -31,10 +33,85 @@ from designopt.sso.regions import (
     BoundingBoxRegion,
     CandidateRegion,
     ComponentLayout,
+    RegionDefinition,
     SamplingResult,
     sample_all_feasible,
     sample_individual_feasible,
 )
+
+
+def test_disjoint_sampling_proposals_do_not_certify_empty_common_region() -> None:
+    """Proposal boxes can be disjoint while both memberships admit the midpoint."""
+    regions = [
+        AnalyticalRegion(
+            Box([0], [1]),
+            score_function=lambda points: -np.ones(points.shape[0]),
+            sampling_bounds=Box([0], [0.4]),
+            consider_sampling_box=False,
+        ),
+        AnalyticalRegion(
+            Box([0], [1]),
+            score_function=lambda points: -np.ones(points.shape[0]),
+            sampling_bounds=Box([0.6], [1]),
+            consider_sampling_box=False,
+        ),
+    ]
+    bounds = common_bounds(regions)
+    assert bounds is not None
+    np.testing.assert_allclose(bounds, [[0], [1]], atol=1e-12)
+    result = find_common_design(regions, known_designs=[[0.5]], check_score_optimization=False)
+    assert result.feasible
+    assert not result.certified_infeasible
+    np.testing.assert_allclose(result.design, [0.5], atol=1e-12)
+
+
+@pytest.mark.parametrize("method", ["pure-backtracking", "depth-level", "repeat-search"])
+def test_witnessed_pairs_guide_a_two_group_cover(method: str) -> None:
+    """Four literal sites admit a two-group cover despite unresolved pair searches."""
+    sites = np.array([0.125, 0.375, 0.625, 0.875])
+    regions = []
+    for mask in [7, 6, 3, 12, 1, 9]:
+        admitted = sites[[bool(mask & (1 << index)) for index in range(4)]]
+        regions.append(
+            AnalyticalRegion(
+                Box([0], [1]),
+                score_function=lambda points, allowed=admitted: (
+                    np.min(np.abs(points[:, :1] - allowed), axis=1) - 1e-8
+                ),
+                definition=RegionDefinition(admitted[:, None], np.ones(admitted.size, dtype=bool)),
+            )
+        )
+    result = clique_compatible_groups(
+        regions,
+        options=CliqueSearchOptions(method=method),
+        common_design_options=CommonDesignOptions(
+            check_score_optimization=False, stop_when_existing_feasible=True
+        ),
+    )
+    assert result.assignment.number_of_groups == 2
+    assert result.complete
+    for index, region in enumerate(regions):
+        design = result.designs[result.assignment.groups[index]]
+        assert region.classify(design[None, :]).is_inside[0]
+
+
+@pytest.mark.parametrize("method", ["pure-backtracking", "depth-level", "repeat-search"])
+def test_unresolved_pairs_remain_eligible_for_a_joint_witness(method: str) -> None:
+    """A pair search miss cannot exclude a verified three-product common design."""
+    regions = [AnalyticalRegion(Box([0], [1])) for _ in range(3)]
+
+    def finder(selected: Sequence[CandidateRegion]) -> CommonDesignResult:
+        """Miss pair searches and verify the literal midpoint for other group sizes."""
+        if len(selected) == 2:
+            return CommonDesignResult(False, None, np.inf, 0)
+        return find_common_design(selected, known_designs=[[0.5]], check_score_optimization=False)
+
+    result = clique_compatible_groups(
+        regions, common_design_finder=finder, options=CliqueSearchOptions(method=method)
+    )
+    assert result.assignment.number_of_groups == 1
+    assert result.complete
+    np.testing.assert_allclose(result.designs[0], [0.5], atol=1e-12)
 
 
 def _return_initial(

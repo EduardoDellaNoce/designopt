@@ -31,7 +31,7 @@ class GroupingWorkPlan:
     subset_patterns : int
         Possible nonempty subset patterns, not an allocation request.
     retained_geometry_bytes : int
-        Owned Boolean compatibility matrix bytes. Caller region and solver
+        Owned byte-valued compatibility matrix bytes. Caller region and solver
         allocations are excluded.
     maximum_sample_rows, maximum_classification_cells : int
         Random grouping proposal rows and row-by-region classification cells.

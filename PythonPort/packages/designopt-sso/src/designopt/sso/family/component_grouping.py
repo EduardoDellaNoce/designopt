@@ -115,7 +115,7 @@ class CliqueSearchOptions:
     cancellation : callable or None
         Cooperative zero-argument predicate checked before owned work.
     maximum_work_bytes : int | None
-        Optional cap on the retained Boolean compatibility matrix.
+        Optional cap on the retained byte-valued compatibility matrix.
     """
 
     method: CliqueSelectionMethod = CliqueSelectionMethod.AUTO
@@ -275,8 +275,8 @@ def clique_compatible_groups(
     Independently verify their common designs. A feasible clique cover need not minimize the total
     number of groups.
 
-    Pairwise compatibility builds the graph. A maximum-degree seed and stable
-    candidate ordering produce a greedy clique; if its complete intersection
+    Pairwise compatibility builds the graph. Witnessed pairs rank before unresolved pairs when
+    selecting the seed and extending a greedy clique; if its complete intersection
     is infeasible, subsets are tried in descending size and lexical order.
     Graph vertices represent variants. Edges connect pairs with compatible regions.
     Degree counts a vertex's edges. The seed is the first variant selected for a proposed group.
@@ -353,7 +353,7 @@ def clique_compatible_groups(
     designs: list[FloatArray] = []
     bounds: list[tuple[FloatArray, FloatArray]] = []
     termination = "complete"
-    compatibility = np.eye(len(regions), dtype=np.bool_)
+    compatibility = np.zeros((len(regions), len(regions)), dtype=np.uint8)
     try:
         for first in range(len(regions)):
             for second in range(first + 1, len(regions)):
@@ -366,9 +366,9 @@ def clique_compatible_groups(
                     generator,
                     work,
                 )
-                potentially_compatible = not result.certified_infeasible
-                compatibility[first, second] = potentially_compatible
-                compatibility[second, first] = potentially_compatible
+                edge = 2 if result.feasible else int(not result.certified_infeasible)
+                compatibility[first, second] = edge
+                compatibility[second, first] = edge
 
         remaining = set(range(len(regions)))
         while remaining:
@@ -582,7 +582,7 @@ def random_compatible_groups(
 def _select_feasible_clique(
     regions: Sequence[CandidateRegion],
     remaining: tuple[int, ...],
-    compatibility: NDArray[np.bool_],
+    compatibility: NDArray[np.uint8],
     cache: SearchCache,
     common_design_finder: CommonDesignFinder | None,
     score_function_factory: Callable[[tuple[int, ...]], ScoreFunction] | None,
@@ -646,32 +646,51 @@ def _select_feasible_clique(
 
 def _greedy_clique(
     remaining: tuple[int, ...],
-    compatibility: NDArray[np.bool_],
+    compatibility: NDArray[np.uint8],
 ) -> tuple[int, ...]:
     """Build a repeatable group whose members are pairwise compatible.
 
-    Start with the highest-degree remaining vertex, breaking ties by variant index. Add each
-    candidate only if it connects to every current member. A graph clique alone does not prove a
-    common geometric intersection.
-    A vertex represents a variant, and its degree counts pairwise-compatible neighbors.
+    Start with the highest witnessed degree, breaking ties by eligible degree and variant index.
+    Add each candidate only if it connects to every current member. Prefer witnessed links to
+    current members, then witnessed and eligible degree. Unresolved edges remain eligible.
+    A graph clique alone does not prove a common geometric intersection.
+    A witnessed edge has a verified pairwise design. An unresolved search cannot exclude an edge.
     """
-    degrees = {index: int(np.sum(compatibility[index, list(remaining)])) for index in remaining}
-    seed = min(remaining, key=lambda index: (-degrees[index], index))
-    clique = [seed]
-    candidates = sorted(
-        (index for index in remaining if index != seed),
-        key=lambda index: (-degrees[index], index),
+    witnessed_degrees = {
+        index: int(np.sum(compatibility[index, list(remaining)] == 2)) for index in remaining
+    }
+    eligible_degrees = {
+        index: int(np.sum(compatibility[index, list(remaining)] > 0)) for index in remaining
+    }
+    seed = min(
+        remaining, key=lambda index: (-witnessed_degrees[index], -eligible_degrees[index], index)
     )
-    for candidate in candidates:
-        if all(compatibility[candidate, member] for member in clique):
-            clique.append(candidate)
+    clique = [seed]
+    candidates = set(remaining) - {seed}
+    while candidates:
+        eligible = [
+            index for index in candidates if all(compatibility[index, member] for member in clique)
+        ]
+        if not eligible:
+            break
+        selected = min(
+            eligible,
+            key=lambda index: (
+                -int(np.sum(compatibility[index, clique] == 2)),
+                -witnessed_degrees[index],
+                -eligible_degrees[index],
+                index,
+            ),
+        )
+        clique.append(selected)
+        candidates.remove(selected)
     return tuple(clique)
 
 
 def _pure_backtracking_clique(
     regions: Sequence[CandidateRegion],
     remaining: tuple[int, ...],
-    compatibility: NDArray[np.bool_],
+    compatibility: NDArray[np.uint8],
     cache: SearchCache,
     common_design_finder: CommonDesignFinder | None,
     score_function_factory: Callable[[tuple[int, ...]], ScoreFunction] | None,
@@ -708,7 +727,7 @@ def _pure_backtracking_clique(
 def _depth_level_clique(
     regions: Sequence[CandidateRegion],
     remaining: tuple[int, ...],
-    compatibility: NDArray[np.bool_],
+    compatibility: NDArray[np.uint8],
     cache: SearchCache,
     common_design_finder: CommonDesignFinder | None,
     score_function_factory: Callable[[tuple[int, ...]], ScoreFunction] | None,
