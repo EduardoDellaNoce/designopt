@@ -1,7 +1,7 @@
 # Project-generated files
 # Results folders
 RESULTS/
-# Local test reports and reports of executable lines covered by tests from run_local_quality_checks
+# Separate local test, static quality, performance, and package qualification reports
 artifacts/
 
 # Python caches (stored temporary data), isolated package environments, builds, and generated reports
