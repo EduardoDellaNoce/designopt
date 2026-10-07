@@ -445,14 +445,26 @@ def analyze_truss(
         backward_error = _backward_error(equilibrated, solved * scale, right_hand_side / scale)
         if backward_error > 1e-8:
             raise TrussDesignRejectedError("stiffness solve did not satisfy equilibrium")
+        # Uniform scaling leaves the condition number unchanged. Estimate the inverse
+        # of this normalized stiffness, rather than an unrepresentable physical inverse.
+        normalization = float(np.max(np.abs(free_stiffness.data)))
+        diagnostic_stiffness = free_stiffness.copy()
+        diagnostic_stiffness.data /= normalization
+        diagnostic_scale = scale / np.sqrt(normalization)
         inverse = LinearOperator(
             free_stiffness.shape,
-            matvec=lambda value: factor.solve(value.reshape(-1) / scale) / scale,
-            rmatvec=lambda value: factor.solve(value.reshape(-1) / scale, trans="T") / scale,
-            matmat=lambda value: factor.solve(value / scale[:, None]) / scale[:, None],
+            matvec=lambda value: (
+                factor.solve(value.reshape(-1) / diagnostic_scale) / diagnostic_scale
+            ),
+            rmatvec=lambda value: (
+                factor.solve(value.reshape(-1) / diagnostic_scale, trans="T") / diagnostic_scale
+            ),
+            matmat=lambda value: (
+                factor.solve(value / diagnostic_scale[:, None]) / diagnostic_scale[:, None]
+            ),
         )
         condition_estimate = float(
-            abs(free_stiffness).sum(axis=0).max() * _deterministic_inverse_norm(inverse)
+            abs(diagnostic_stiffness).sum(axis=0).max() * _deterministic_inverse_norm(inverse)
         )
         if condition_estimate > 1e12:
             warnings.warn(

@@ -147,24 +147,31 @@ class TestPrintBenchmarkStatisticsTable:
 
 
 class TestPlotBenchmark:
-    def test_1d_benchmark_returns_a_single_figure(self) -> None:
+    def test_1d_benchmark_returns_a_single_figure(self, request: pytest.FixtureRequest) -> None:
         statistics = compute_benchmark_statistics("ForresterEtAl2008", n_samples_1d=20)
         figure = plot_benchmark_1d(statistics)
+        request.addfinalizer(figure.clear)
         assert isinstance(figure, Figure)
         curve = figure.axes[0].get_lines()[0]
         np.testing.assert_allclose(curve.get_ydata(), statistics.output_values[:, 0])
 
-    def test_2d_surface_preserves_analytic_corner_heights(self) -> None:
+    def test_2d_surface_preserves_analytic_corner_heights(
+        self, request: pytest.FixtureRequest
+    ) -> None:
         """Independent nonzero corner heights survive in the public drawn surface paths."""
         statistics = compute_benchmark_statistics("Booth", n_levels_2d=2)
         figure = plot_benchmark_2d_surface(statistics)
+        request.addfinalizer(figure.clear)
         assert isinstance(figure, Figure)
         assert figure.axes[0].name == "3d"
         _assert_booth_surface(figure)
 
-    def test_2d_projection_figure_partitions_every_sample(self) -> None:
+    def test_2d_projection_figure_partitions_every_sample(
+        self, request: pytest.FixtureRequest
+    ) -> None:
         statistics = compute_benchmark_statistics("Booth", n_levels_2d=10)
         figure = plot_benchmark_2d_projection(statistics, max_points=1000)
+        request.addfinalizer(figure.clear)
         scatters = figure.axes[0].collections
         for within, color in ((True, "tab:green"), (False, "tab:red")):
             expected = statistics.design_samples[statistics.is_within_desired_limits == within]
@@ -181,12 +188,15 @@ class TestPlotBenchmark:
             statistics.design_samples
         )
 
-    def test_projection_subsamples_when_above_the_point_limit(self) -> None:
+    def test_projection_subsamples_when_above_the_point_limit(
+        self, request: pytest.FixtureRequest
+    ) -> None:
         """The requested cap contains unique source designs with their correct classes."""
         statistics = compute_benchmark_statistics("Booth", n_levels_2d=20)
         figure = plot_benchmark_2d_projection(
             statistics, max_points=50, rng=np.random.default_rng(3)
         )
+        request.addfinalizer(figure.clear)
         total_points = sum(
             collection.get_offsets().shape[0] for collection in figure.axes[0].collections
         )
@@ -205,10 +215,14 @@ class TestPlotBenchmark:
             shown.extend(points)
         assert len(set(shown)) == len(shown)
 
-    def test_dispatch_renders_curve_surface_and_projection_content(self) -> None:
+    def test_dispatch_renders_curve_surface_and_projection_content(
+        self, request: pytest.FixtureRequest
+    ) -> None:
         """Dispatch exposes the requested curve, surface and classified source designs."""
         one = compute_benchmark_statistics("ForresterEtAl2008", n_samples_1d=3)
         curves = plot_benchmark("ForresterEtAl2008", statistics=one)
+        for figure in curves:
+            request.addfinalizer(figure.clear)
         assert any(
             np.asarray(line.get_xdata()).shape == (3,)
             and np.allclose(line.get_xdata(), [0, 0.5, 1])
@@ -221,6 +235,8 @@ class TestPlotBenchmark:
         )
         two = compute_benchmark_statistics("Booth", n_levels_2d=2)
         figures = plot_benchmark("Booth", statistics=two)
+        for figure in figures:
+            request.addfinalizer(figure.clear)
         surface = next(
             figure for figure in figures if any(axes.name == "3d" for axes in figure.axes)
         )

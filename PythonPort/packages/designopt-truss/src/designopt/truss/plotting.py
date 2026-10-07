@@ -438,6 +438,12 @@ def plot_truss_deformation(
     deformed : LineCollection, Line3DCollection, or None
         Deformed collection when displacements were supplied.
 
+    Raises
+    ------
+    ValueError
+        If geometry, display options, scaled displacements, or calculated coordinates
+        are invalid or outside the finite floating-point range.
+
     Notes
     -----
     ``cross_section_areas`` may be scalar or contain one value per element. With no
@@ -455,11 +461,16 @@ def plot_truss_deformation(
     if not np.isfinite(scale):
         raise ValueError("deformation_scale must be finite")
     positions, indices, segments = _geometry(node_positions, connectivity)
-    displacement = None
+    displaced = None
     if node_displacements is not None:
         displacement = as_samples(node_displacements, name="node_displacements")
         if displacement.shape != positions.shape:
             raise ValueError("node_displacements must match node_positions")
+        with np.errstate(over="ignore", invalid="ignore"):
+            scaled_displacement = scale * displacement
+            displaced = positions + scaled_displacement
+        if np.any(~np.isfinite(scaled_displacement)) or np.any(~np.isfinite(displaced)):
+            raise ValueError("deformation_scale and node_displacements exceed the display range")
     _validate_axes_dimension(axes, positions.shape[1])
     linewidths = _line_widths(
         cross_section_areas,
@@ -481,8 +492,7 @@ def plot_truss_deformation(
 
         deformed: TrussLineCollection | None = None
         all_positions = positions
-        if displacement is not None:
-            displaced = positions + scale * displacement
+        if displaced is not None:
             displaced_segments = np.asarray(displaced[indices], dtype=np.float64)
             deformed_plot_options = _merge_options(
                 shared,

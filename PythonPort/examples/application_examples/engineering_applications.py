@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from fractions import Fraction
 
 import numpy as np
 from numpy.typing import NDArray
@@ -100,6 +101,10 @@ class BrachistochroneSolution(ImmutableArrayRecord):
 
         Shape-preserving interpolation constructs a smooth curve without introducing
         extra extrema between monotone data points.
+        Near launch, a small-angle series evaluates ``theta - sin(theta)`` without
+        subtracting nearly equal values. This avoids loss of significant digits,
+        called cancellation. A half-angle identity evaluates the vertical drop.
+        The grid retains the specified endpoint coordinates and heights exactly.
         """
 
         positions = as_float_array(horizontal_positions, name="horizontal_positions")
@@ -108,9 +113,22 @@ class BrachistochroneSolution(ImmutableArrayRecord):
         if np.any((positions < 0.0) | (positions > self.horizontal_distance)):
             raise ValueError("horizontal_positions must lie between the endpoints")
         angles = np.linspace(0.0, self.terminal_angle, 4097)
-        horizontal = self.radius * (angles - np.sin(angles))
-        height = self.vertical_distance - self.radius * (1.0 - np.cos(angles))
-        return np.asarray(PchipInterpolator(horizontal, height)(positions), dtype=np.float64)
+        horizontal_factor = angles - np.sin(angles)
+        small_angles = angles < 1e-3
+        small = angles[small_angles]
+        horizontal_factor[small_angles] = (
+            small**3 / 6.0 * (1.0 - small**2 / 20.0 + small**4 / 840.0)
+        )
+        horizontal = self.radius * horizontal_factor
+        height = self.vertical_distance - self.radius * (2.0 * np.sin(angles / 2.0) ** 2)
+        horizontal[-1] = self.horizontal_distance
+        height[0], height[-1] = self.vertical_distance, 0.0
+        interpolated = np.asarray(
+            PchipInterpolator(horizontal, height)(positions), dtype=np.float64
+        )
+        interpolated[positions == 0.0] = self.vertical_distance
+        interpolated[positions == self.horizontal_distance] = 0.0
+        return interpolated
 
 
 def brachistochrone_endpoint_squared_error(
@@ -146,15 +164,23 @@ def brachistochrone_endpoint_squared_error(
     A residual is a predicted endpoint minus its required value.
     Numerical conditioning describes how errors in inputs or arithmetic can affect the
     solved parameters.
+    A small-angle series and a half-angle identity retain accuracy near a vertical
+    descent, where direct subtraction loses significant digits.
     """
 
     candidate = _vector(radius_angle, size=2, name="radius_angle")
     distance = _vector(distance_xy, size=2, name="distance_xy")
     radius, angle = candidate
+    horizontal_factor = (
+        angle**3 / 6.0 * (1.0 - angle**2 / 20.0 + angle**4 / 840.0)
+        if abs(angle) < 1e-3
+        else angle - np.sin(angle)
+    )
+    vertical_factor = 2.0 * np.sin(angle / 2.0) ** 2
     return np.array(
         [
-            (radius * (angle - np.sin(angle)) - distance[0]) ** 2,
-            (radius * (-1.0 + np.cos(angle)) + distance[1]) ** 2,
+            (radius * horizontal_factor - distance[0]) ** 2,
+            (distance[1] - radius * vertical_factor) ** 2,
         ],
         dtype=np.float64,
     )
@@ -327,12 +353,11 @@ def bead_slide_time(
 
 
 def car_crash_2d(designs: object, system_parameters: object) -> FloatArray:
-    """Return remaining energy, maximum acceleration, and deformation order for each two-force
-    design.
+    """Return signed energy balance, second-stage acceleration, and deformation order.
 
     Two structures absorb energy with constant collapse forces ``F1`` and ``F2`` over displacements
     ``d1`` and ``d2``.
-    Subtract their absorbed work from initial kinetic energy. Divide the second force by
+    Subtract their available absorption work from initial kinetic energy. Divide the second force by
     mass for
     acceleration.
     The force difference indicates whether the first structure collapses before the
@@ -352,16 +377,26 @@ def car_crash_2d(designs: object, system_parameters: object) -> FloatArray:
     Returns
     -------
     ndarray of shape (n_samples, 3)
-        Columns are remaining kinetic energy after deformation ``[J]``,
-        maximum acceleration ``F2 / mass`` ``[m/s²]``, and deformation-order
+        Columns are signed energy balance ``[J]``,
+        second-stage acceleration ``F2 / mass`` ``[m/s²]``, and deformation-order
         signal ``F1 - F2`` ``[N]``.
 
     Raises
     ------
     ValueError
         If the designs/configuration have invalid shapes or NaN (not a number) or
-        infinite values,
-        or if vehicle mass is nonpositive.
+        infinite values, if vehicle mass is nonpositive, or if a computed response
+        is outside the floating-point range.
+
+    Notes
+    -----
+    Energy balance is initial kinetic energy minus the available force-displacement
+    work. A nonpositive value means sufficient absorption capacity in this model.
+    A negative balance is an absorption margin, not negative physical kinetic energy.
+    The model does not simulate the stopping event or limit work to the initial energy.
+    When ``F1 <= F2``, the second-stage acceleration is also the peak acceleration
+    for the intended collapse order. The signed order signal remains available
+    when this condition does not hold.
 
     References
     ----------
@@ -409,14 +444,21 @@ def car_crash_5d(designs: object, initial_vehicle_speed: float) -> FloatArray:
     Returns
     -------
     ndarray of shape (n_samples, 3)
-        Remaining energy, maximum acceleration, and deformation-order signal,
+        Signed energy balance, second-stage acceleration, and deformation-order signal,
         with the same column definitions as :func:`car_crash_2d`.
 
     Raises
     ------
     ValueError
-        If the design matrix is invalid, speed is not a finite real scalar,
-        or any mass is nonpositive.
+        If the design matrix is invalid, if speed is not a finite real scalar,
+        if any mass is nonpositive, or if a computed response is outside the
+        floating-point range.
+
+    Notes
+    -----
+    When ``F1 <= F2``, ``F2 / mass`` is the peak acceleration for the intended
+    collapse order. A negative energy balance denotes available absorption margin.
+    See :func:`car_crash_2d` for the signed energy and order interpretations.
     """
 
     samples = _samples(designs, width=5, name="designs")
@@ -447,18 +489,89 @@ def _car_crash_outputs(
 ) -> FloatArray:
     """Return the three crash measures from validated inputs.
 
-    All arguments have shape ``(n_samples,)`` except scalar ``speed``.
-    Remaining energy is initial kinetic energy minus force-displacement work.
-    The other columns are acceleration from the second force and the first-minus-second
-    force
-    difference.
-    NumPy applies a scalar speed to every design through broadcasting, which expands
-    compatible length-one or missing array axes during arithmetic.
+    Parameters
+    ----------
+    force_1, force_2, mass, displacement_1, displacement_2 : ndarray of shape (n_samples,)
+        Finite real forces, positive masses, and deformation distances for each row.
+    speed : float
+        Finite shared impact speed. Use one consistent force, mass, length, and time system.
+
+    Returns
+    -------
+    ndarray of shape (n_samples, 3)
+        Signed energy balance, second-stage acceleration, and first-minus-second force residual.
+
+    Raises
+    ------
+    ValueError
+        If an available response is outside the floating-point range.
+
+    Notes
+    -----
+    Signed energy balance is initial kinetic energy minus force-displacement work.
+    The other columns are acceleration from the second force and the signed force difference.
+    NumPy applies scalar speed to every row through broadcasting, which expands compatible axes.
     Array operations evaluate all design rows together; this is vectorization.
+
+    Store each product as a binary mantissa and exponent. A mantissa is the bounded
+    coefficient multiplying a power of two. Sum terms on a common scale.
+    When cancellation or a lost small term affects that sum, evaluate the row with exact
+    rational arithmetic and round once. A rational number is a ratio of integers.
+    This fallback preserves small differences between individually unrepresentable terms.
     """
 
-    energy = 0.5 * mass * speed**2 - (force_1 * displacement_1 + force_2 * displacement_2)
-    return np.column_stack((energy, force_2 / mass, force_1 - force_2))
+    mantissas, exponents = [], []
+    for coefficient, factors in (
+        (0.5, (mass, speed, speed)),
+        (-1.0, (force_1, displacement_1)),
+        (-1.0, (force_2, displacement_2)),
+    ):
+        product = np.full(force_1.shape, coefficient)
+        exponent = np.zeros(force_1.shape, dtype=np.int32)
+        for factor in factors:
+            mantissa, factor_exponent = np.frexp(factor)
+            product *= mantissa
+            exponent += factor_exponent
+        mantissa, adjustment = np.frexp(product)
+        mantissas.append(mantissa)
+        # Zero terms must not choose the common exponent for nonzero terms.
+        exponents.append(np.where(mantissa == 0.0, -10000, exponent + adjustment))
+    mantissas_array, exponents_array = np.asarray(mantissas), np.asarray(exponents)
+    common_exponent = np.max(exponents_array, axis=0)
+    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+        scaled = np.ldexp(mantissas_array, exponents_array - common_exponent)
+        summed = np.sum(scaled, axis=0)
+        energy = np.ldexp(summed, common_exponent)
+        acceleration = force_2 / mass
+        deformation_order = force_1 - force_2
+    magnitude = np.sum(np.abs(scaled), axis=0)
+    needs_exact = (
+        ~np.isfinite(energy)
+        | ((magnitude > 0.0) & (np.abs(summed) <= 32.0 * np.finfo(float).eps * magnitude))
+        | np.any((mantissas_array != 0.0) & (scaled == 0.0), axis=0)
+        | ((summed != 0.0) & (energy == 0.0))
+    )
+    for index in np.flatnonzero(needs_exact):
+        exact = (
+            Fraction(float(mass[index])) * Fraction(float(speed)) ** 2 / 2
+            - Fraction(float(force_1[index])) * Fraction(float(displacement_1[index]))
+            - Fraction(float(force_2[index])) * Fraction(float(displacement_2[index]))
+        )
+        try:
+            energy[index] = float(exact)
+        except OverflowError as error:
+            raise ValueError("energy balance numeric range is not representable") from error
+        if exact != 0 and energy[index] == 0.0:
+            raise ValueError("energy balance numeric range is not representable")
+    for name, values in (
+        ("acceleration", acceleration),
+        ("deformation_order", deformation_order),
+    ):
+        if np.any(~np.isfinite(values)):
+            raise ValueError(f"{name} numeric range is not representable")
+    if np.any((force_2 != 0.0) & (acceleration == 0.0)):
+        raise ValueError("acceleration numeric range is not representable")
+    return np.column_stack((energy, acceleration, deformation_order))
 
 
 def _samples(

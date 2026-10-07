@@ -56,9 +56,11 @@ class QuadrotorResult(ImmutableArrayRecord):
     Attributes
     ----------
     performance : ndarray of shape (n_samples, 5)
-        Thrust-to-weight ratio ``[-]``, hover time ``[min]``, maximum speed
+        Thrust-to-weight ratio ``[-]``, conditional ideal hover time ``[min]``, maximum speed
         ``[m/s]``, propeller collision clearance ``[m]``, and package size
-        ``[inch]``.
+        ``[inch]``. Treat hover time as achievable only when thrust-to-weight is at
+        least one. Below that threshold, its positive value is an energy estimate
+        under an unmet thrust assumption; maximum speed is zero.
     physical_feasibility : ndarray of shape (n_samples, 5)
         Signed convex-hull feasibility scores for motor, frame, electronic speed
         controller (ESC),
@@ -341,6 +343,8 @@ def quadrotor_uav_model(
     the four
     propeller discs.
     Battery energy divided by this ideal power estimates hover time.
+    This duration assumes that available thrust supports the total weight. Require
+    thrust-to-weight of at least one before treating it as achievable hover time.
     Balancing horizontal thrust and quadratic drag estimates maximum speed.
     Fixed air density, voltage, and empirical propeller coefficients limit the model's
     physical
@@ -387,6 +391,9 @@ def quadrotor_uav_model(
     propeller coefficient fits, momentum-theory hover power, and a quadratic
     frame drag-area approximation. A design unable to hover receives zero
     horizontal force and maximum speed.
+    Its hover-time column still reports the conditional ideal-energy estimate.
+    The formula divides battery energy by the power required to support its weight;
+    it does not test whether the installed propulsion can supply that power and thrust.
 
     Payload mass is the mass of the carried load, expressed in grams. It excludes the
     listed aircraft component masses.
@@ -496,7 +503,8 @@ def drone_individual_design_model(
     number_units : int
         Positive number of aircraft in the fleet.
     economies_of_scale_factor : float
-        Finite exponent applied to component quantity. Negative values model
+        Finite real scalar exponent applied to component quantity. Complex values
+        and nonscalar arrays are rejected. Negative values model
         lower effective unit costs at larger quantities; zero removes the
         economies-of-scale adjustment.
     feasibility_data_folder : pathlib.Path, optional
@@ -512,7 +520,7 @@ def drone_individual_design_model(
     Raises
     ------
     ValueError
-        If ``number_units`` is not positive, the scale exponent is NaN (not a number) or infinite,
+        If ``number_units`` is not positive, the scale exponent is not a finite real scalar,
         or an input fails validation in :func:`quadrotor_uav_model`.
 
     Notes
@@ -529,8 +537,10 @@ def drone_individual_design_model(
         or number_units < 1
     ):
         raise ValueError("number_units must be a positive integer")
-    if not np.isfinite(economies_of_scale_factor):
-        raise ValueError("economies_of_scale_factor must be finite")
+    exponent_value = as_float_array(economies_of_scale_factor, name="economies_of_scale_factor")
+    if exponent_value.ndim != 0 or not np.isfinite(exponent_value):
+        raise ValueError("economies_of_scale_factor must be a finite real scalar")
+    exponent = float(exponent_value)
     samples = _component_samples(designs, 13, "quadrotor designs")
     system = quadrotor_uav_model(
         samples,
@@ -541,13 +551,11 @@ def drone_individual_design_model(
     motor_units = 4.0 * units
     costs = np.column_stack(
         (
-            motor_units * motor_cost(samples[:, 0:3]) * motor_units**economies_of_scale_factor,
-            units * frame_cost(samples[:, 3:5]) * units**economies_of_scale_factor,
-            units * esc_cost(samples[:, 5:7]) * units**economies_of_scale_factor,
-            units * battery_cost(samples[:, 7:10]) * units**economies_of_scale_factor,
-            motor_units
-            * propeller_cost(samples[:, 10:13])
-            * motor_units**economies_of_scale_factor,
+            motor_units * motor_cost(samples[:, 0:3]) * motor_units**exponent,
+            units * frame_cost(samples[:, 3:5]) * units**exponent,
+            units * esc_cost(samples[:, 5:7]) * units**exponent,
+            units * battery_cost(samples[:, 7:10]) * units**exponent,
+            motor_units * propeller_cost(samples[:, 10:13]) * motor_units**exponent,
         )
     )
     return IndividualDesignResult(

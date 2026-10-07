@@ -1,6 +1,7 @@
 # Truss application programming interface (API)
 
-Read the [generated module reference](../api.md) for signatures and source docstrings.
+Read the [`designopt.truss` reference](modules/designopt/truss.md) for signatures and source docstrings.
+Use the [source module index](modules/index.md) to find individual implementation modules.
 The sections below explain domain behavior and its mechanisms.
 
 Application evaluators first return one displacement column: `dot(force, displacement) / norm(force)`.
@@ -80,8 +81,11 @@ rows at once; complete returned arrays still need to fit the policy. Results
 retain the effective policy and batch memory estimate. Sparse factor fill and
 allocations inside caller-supplied functions are outside these repeatable estimates. All
 available calculated response channels must be finite. Explicit absent mass/buckling
-signals and rejected movable-node design rows remain separate. Representable physical products use binary exponent
-scaling and continuous compliance uses normalized interpolation/integration.
+signals and rejected movable-node design rows remain separate.
+Representable physical products use binary exponent scaling.
+Continuous compliance interpolates positive material profiles and integrates over a unit spatial coordinate.
+Local interpolation scales preserve small endpoints without normalizing the entire material profile.
+Compliance measures extension per unit force. Parallel stiffness sums the reciprocals of the two bar compliances.
 
 Sample tubes as radius plus wall fraction: `thickness = radius * wall_fraction`
 with `0 < wall_fraction <= 1`. Thin tube area uses

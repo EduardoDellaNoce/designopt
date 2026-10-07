@@ -17,7 +17,6 @@ from dataclasses import dataclass, field
 import numpy as np
 from numpy.typing import NDArray
 from scipy.integrate import trapezoid
-from scipy.interpolate import PchipInterpolator
 
 from designopt.core.arrays import (
     FloatArray,
@@ -230,7 +229,7 @@ def two_bar_continuous_stiffness(
     modulus and area for bar two.
 
     Compliance is extension per unit axial force; stiffness is its reciprocal. Interpolate
-    normalized modulus and area profiles with a shape-preserving cubic interpolator. Integrate
+    modulus and area profiles with a shape-preserving cubic interpolator on local scales. Integrate
     compliance on a uniform normalized coordinate with the trapezoidal rule. Invert each
     compliance and add the parallel stiffnesses.
     """
@@ -281,7 +280,7 @@ def two_bar_continuous_area_stiffness(
     Notes
     -----
     Compliance is extension per unit axial force; axial rigidity is the product of modulus and
-    area. Use fixed modulus profiles and interpolate normalized area profiles. Integrate
+    area. Use fixed modulus profiles and interpolate area profiles on local scales. Integrate
     reciprocal axial rigidity along each bar, invert compliance, and add the two parallel
     stiffnesses.
     """
@@ -775,11 +774,31 @@ def _parallel_stiffness(
 ) -> FloatArray:
     """Integrate two spatially varying axial compliances and add stiffnesses.
 
+    Parameters
+    ----------
+    modulus_1, area_1, modulus_2, area_2 : ndarray of shape (n_samples, n_control_points)
+        Validated positive finite material profiles at equally spaced points along each bar.
+    lengths : tuple[float, float]
+        Positive finite lengths for the two bars.
+    interpolation_points : int
+        At least two uniformly spaced integration points per bar.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Positive finite equivalent stiffness of the two parallel bars.
+
+    Raises
+    ------
+    ValueError
+        If lengths or integration count are invalid, or final stiffness is unrepresentable.
+
     Notes
     -----
-    Normalize material profiles and the spatial coordinate before interpolation and integration.
-    Binary exponent arithmetic reconstructs each stiffness without an overflowing intermediate
-    material product.
+    Interpolate positive profiles over a unit spatial coordinate. Local cubic slope ratios
+    preserve small endpoints without dividing the whole profile by its maximum.
+    Binary mantissas and exponents store reciprocal rigidity during trapezoidal integration.
+    Reconstruct only the final parallel stiffness, avoiding intermediate range failures.
 
     For a bar carrying constant axial force, integrating local extension per unit force gives
     compliance. Its reciprocal is stiffness. Parallel bars share one extension, so their forces
@@ -793,33 +812,140 @@ def _parallel_stiffness(
     ):
         raise ValueError("interpolation_points must be an integer of at least two")
     result = np.empty(area_1.shape[0], dtype=np.float64)
+    fine = np.linspace(0.0, 1.0, interpolation_points)
     for index in range(area_1.shape[0]):
-        stiffness = 0.0
+        stiffness_mantissas = []
+        stiffness_exponents = []
         for length, modulus, area in (
             (length_values[0], modulus_1[index], area_1[index]),
             (length_values[1], modulus_2[index], area_2[index]),
         ):
-            base = np.linspace(0.0, 1.0, area.size)
-            fine = np.linspace(0.0, 1.0, interpolation_points)
-            modulus_scale = np.max(modulus)
-            area_scale = np.max(area)
-            if area.size == 1:
-                modulus_fine = np.ones(interpolation_points)
-                area_fine = np.ones(interpolation_points)
-            else:
-                modulus_fine = PchipInterpolator(base, modulus / modulus_scale)(fine)
-                area_fine = PchipInterpolator(base, area / area_scale)(fine)
-            with np.errstate(divide="ignore", over="ignore"):
-                compliance = 1.0 / (modulus_fine * area_fine)
-            require_available_values(compliance, name="continuous compliance")
-            integral = trapezoid(compliance, fine)
-            stiffness += float(
-                positive_product_quotient(
-                    (modulus_scale, area_scale), (length, integral), name="continuous stiffness"
-                )
+            modulus_fine = _positive_profile_values(modulus, fine)
+            area_fine = _positive_profile_values(area, fine)
+            modulus_mantissa, modulus_exponent = np.frexp(modulus_fine)
+            area_mantissa, area_exponent = np.frexp(area_fine)
+            compliance_mantissa, adjustment = np.frexp(1.0 / (modulus_mantissa * area_mantissa))
+            compliance_exponent = adjustment - modulus_exponent - area_exponent
+            common_exponent = int(np.max(compliance_exponent))
+            with np.errstate(under="ignore"):
+                compliance = np.ldexp(compliance_mantissa, compliance_exponent - common_exponent)
+            integral_mantissa, integral_exponent = np.frexp(trapezoid(compliance, fine))
+            length_mantissa, length_exponent = np.frexp(length)
+            stiffness_mantissa, adjustment = np.frexp(1.0 / (length_mantissa * integral_mantissa))
+            stiffness_mantissas.append(stiffness_mantissa)
+            stiffness_exponents.append(
+                int(adjustment - length_exponent - integral_exponent - common_exponent)
             )
-        result[index] = stiffness
+        common_exponent = max(stiffness_exponents)
+        with np.errstate(over="ignore", under="ignore"):
+            result[index] = np.ldexp(
+                np.sum(
+                    np.ldexp(
+                        stiffness_mantissas,
+                        np.asarray(stiffness_exponents) - common_exponent,
+                    )
+                ),
+                common_exponent,
+            )
+        if not np.isfinite(result[index]) or result[index] <= 0.0:
+            raise ValueError("continuous stiffness numeric range is not representable")
     return require_available_values(result, name="continuous stiffness")
+
+
+def _positive_profile_values(profile: FloatArray, coordinates: FloatArray) -> FloatArray:
+    """Evaluate a positive profile without introducing new extrema.
+
+    Parameters
+    ----------
+    profile : ndarray of shape (n_points,)
+        Validated finite positive values at equally spaced points from zero to one.
+    coordinates : ndarray
+        Evaluation coordinates in the closed unit interval.
+
+    Returns
+    -------
+    ndarray
+        Positive interpolated values, including the original endpoint values.
+
+    Notes
+    -----
+    Use one cubic segment per interval, with slopes that avoid new extrema.
+    This method is shape-preserving piecewise cubic Hermite interpolation (PCHIP).
+    Interior slopes use harmonic means between same-sign secants. A secant is the
+    straight-line slope between neighboring values. At a turning point, the slope is zero.
+    Endpoints use a one-sided slope estimate, limited to preserve the interval shape.
+    Compute each slope relative to its interval's secant. These ratios remain bounded
+    even when the unscaled slope exceeds the floating-point range.
+    Blend adjacent positive values on their local scale. Restore knots directly so a
+    very small endpoint cannot disappear through normalization.
+    Match exact control coordinates directly. Nearby coordinates remain inside their cubic
+    intervals; no distance tolerance snaps them to control values.
+    """
+    if profile.size == 1:
+        return np.full(coordinates.shape, profile[0])
+    differences = np.diff(profile)
+    left_ratios = np.ones(differences.shape)
+    right_ratios = np.ones(differences.shape)
+    if differences.size > 1:
+        for current, adjacent, destination in (
+            (differences[1:], differences[:-1], left_ratios[1:]),
+            (differences[:-1], differences[1:], right_ratios[:-1]),
+        ):
+            same_direction = (np.sign(current) == np.sign(adjacent)) & (current != 0.0)
+            smaller = np.minimum(np.abs(current), np.abs(adjacent))
+            larger = np.maximum(np.abs(current), np.abs(adjacent))
+            ratio = np.divide(smaller, larger, out=np.zeros_like(smaller), where=larger != 0.0)
+            destination[:] = np.where(
+                same_direction,
+                np.where(np.abs(adjacent) >= np.abs(current), 2.0, 2.0 * ratio) / (1.0 + ratio),
+                0.0,
+            )
+        for current, adjacent, destination, index in (
+            (differences[0], differences[1], left_ratios, 0),
+            (differences[-1], differences[-2], right_ratios, -1),
+        ):
+            if current == 0.0:
+                destination[index] = 0.0
+            else:
+                with np.errstate(over="ignore"):
+                    ratio = abs(adjacent) / abs(current)
+                destination[index] = (
+                    max(0.0, (3.0 - ratio) / 2.0)
+                    if np.sign(current) == np.sign(adjacent)
+                    else min(3.0, (3.0 + ratio) / 2.0)
+                )
+    control_coordinates = np.linspace(0.0, 1.0, profile.size)
+    intervals = np.clip(
+        np.searchsorted(control_coordinates, coordinates, side="right") - 1,
+        0,
+        differences.size - 1,
+    )
+    interval_width = control_coordinates[intervals + 1] - control_coordinates[intervals]
+    fraction = (coordinates - control_coordinates[intervals]) / interval_width
+    reverse_fraction = (control_coordinates[intervals + 1] - coordinates) / interval_width
+    left = left_ratios[intervals]
+    right = right_ratios[intervals]
+    end_weight = fraction * (
+        left + fraction * (3.0 - 2.0 * left - right + fraction * (-2.0 + left + right))
+    )
+    start_weight = reverse_fraction * (
+        right
+        + reverse_fraction * (3.0 - 2.0 * right - left + reverse_fraction * (-2.0 + right + left))
+    )
+    # Evaluate both weights directly. Subtracting a near-unit weight from one can
+    # erase the small contribution next to an extreme control value.
+    start_weight = np.clip(start_weight, 0.0, 1.0)
+    end_weight = np.clip(end_weight, 0.0, 1.0)
+    start, end = profile[intervals], profile[intervals + 1]
+    local_scale = np.maximum(start, end)
+    with np.errstate(under="ignore"):
+        normalized = start_weight * (start / local_scale) + end_weight * (end / local_scale)
+        values = np.maximum(np.minimum(start, end), np.minimum(normalized, 1.0) * local_scale)
+    knot_indices = np.minimum(
+        np.searchsorted(control_coordinates, coordinates, side="left"), profile.size - 1
+    )
+    at_control_point = coordinates == control_coordinates[knot_indices]
+    return np.where(at_control_point, profile[knot_indices], values)
 
 
 def _model(
@@ -985,6 +1111,8 @@ def _element_property(value: object, rows: int, columns: int, name: str) -> Floa
     matrix so every sample has one stored value per element.
     """
     array = as_float_array(value, name=name)
+    if np.any(~np.isfinite(array)) or np.any(array <= 0.0):
+        raise ValueError(f"{name} must contain finite positive values")
     if array.size == 1:
         array = np.full((rows, columns), float(array.reshape(-1)[0]))
     elif array.shape == (columns,):
