@@ -4,7 +4,8 @@ Use a private subprocess (a separate process started by this program) environmen
 the shared strict-skip policy for local qualification.
 
 Optional coverage reports measure exercised source without a pass/fail threshold.
-Strict skip policy rejects tests that did not run.
+Strict execution policy rejects skips and selected tests without call-phase outcomes.
+Collection discovers tests. Call-phase outcomes show that their bodies were executed.
 Diagnostic runs retain ambient pytest options and do not establish strict qualification.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
@@ -77,7 +78,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--fail-on-skips",
         action="store_true",
-        help="Fail if collection or execution skips a test.",
+        help="Fail on skips or missing execution outcomes for selected tests.",
     )
     parser.add_argument(
         "--timeout-seconds",
@@ -88,16 +89,10 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _absolute_output(path: Path) -> Path:
-    """Return an absolute output path while preserving relative test-selection paths."""
-
-    return path.resolve() if path.is_absolute() else (Path.cwd() / path).resolve()
-
-
 def _prepare_parent(path: Path) -> Path:
     """Create the output parent directory and return the absolute output path."""
 
-    absolute = _absolute_output(path)
+    absolute = path.resolve()
     absolute.parent.mkdir(parents=True, exist_ok=True)
     return absolute
 
@@ -111,9 +106,11 @@ def _coverage_requested(options: argparse.Namespace) -> bool:
 
 
 def _pytest_environment(options: argparse.Namespace, base_temp: Path) -> dict[str, str]:
-    """Return a subprocess (a separate process started by this program) environment with
-    private plotting caches and temporary files.
+    """Return child-process settings with private plotting caches and temporary files.
 
+    Strict runs remove ambient selectors and import redirectors through the shared sanitizer.
+    Diagnostic runs keep ambient settings for deliberate local selections.
+    A subprocess is a separate process started by this program.
     Configure plotting before imports so tests can run without a display.
     """
 
@@ -130,11 +127,11 @@ def _pytest_environment(options: argparse.Namespace, base_temp: Path) -> dict[st
     if not _coverage_requested(options):
         return environment
     if options.coverage_xml is not None:
-        data_root = _absolute_output(options.coverage_xml).parent
+        data_root = options.coverage_xml.resolve().parent
     elif options.coverage_html is not None:
-        data_root = _absolute_output(options.coverage_html).parent
+        data_root = options.coverage_html.resolve().parent
     elif options.junit_file is not None:
-        data_root = _absolute_output(options.junit_file).parent
+        data_root = options.junit_file.resolve().parent
     else:
         data_root = base_temp
     data_root.mkdir(parents=True, exist_ok=True)
@@ -194,7 +191,7 @@ def _pytest_command(options: argparse.Namespace, base_temp: Path) -> tuple[str, 
             )
         )
         if options.coverage_html is not None:
-            coverage_html = _absolute_output(options.coverage_html)
+            coverage_html = options.coverage_html.resolve()
             coverage_html.mkdir(parents=True, exist_ok=True)
             command.append(f"--cov-report=html:{coverage_html}")
         if options.coverage_xml is not None:
@@ -383,7 +380,7 @@ def main(
         options = _parser().parse_args(argv)
         if options.timeout_seconds <= 0:
             _parser().error("--timeout-seconds must be positive")
-        timing_output = _absolute_output(options.timing_file)
+        timing_output = options.timing_file.resolve()
         strict_execution = options.fail_on_skips or os.environ.get("DESIGNOPT_QUALIFICATION") == "1"
     with timing.measure("Private storage preparation"):
         storage = tempfile.TemporaryDirectory(prefix="designopt-pytest-")

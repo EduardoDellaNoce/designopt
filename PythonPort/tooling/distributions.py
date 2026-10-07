@@ -129,15 +129,13 @@ def artifact_identity(
 
 
 def matching_artifact_pairs(filenames: Iterable[str], projects: Iterable[str]) -> bool:
-    """Return whether each selected project has one wheel (a built Python installation archive)
-    and one source distribution (an archive of source files used for building) (an
-    installable Python project with its own metadata and version).
+    """Return whether each selected project has one matching pair of release archives.
 
-    Each project must have matching archive versions. Projects can use independent
-    versions.
+    Each pair contains one wheel and one source distribution with the same version.
+    A wheel is a built Python installation archive. A source distribution contains build sources.
+    Different projects can use independent versions.
     Return false for duplicate archive kinds, foreign projects, or version mismatches.
-    Grouping
-    archives by normalized project name prevents unrelated files from completing a pair.
+    Group archives by normalized project name so unrelated files cannot complete a pair.
     """
     required_projects = set(projects)
     try:
@@ -161,8 +159,7 @@ def complete_artifact_set(
     *,
     projects: Iterable[str] | None = None,
 ) -> bool:
-    """Return whether all supported projects have one matching wheel (a built Python
-    installation archive) and source-distribution pair.
+    """Return whether every selected project has one matching pair of release archives.
 
     Parameters
     ----------
@@ -178,6 +175,8 @@ def complete_artifact_set(
 
     Notes
     -----
+    A wheel is a built Python installation archive. A source distribution contains build sources.
+    Each project's pair must use the same version; different projects can use independent versions.
     Use all discovered release projects by default. A supplied project selection lets
     callers check a controlled candidate roster without consulting live workspace metadata.
     """

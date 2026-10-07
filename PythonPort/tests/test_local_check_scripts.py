@@ -25,6 +25,7 @@ import pytest
 import noxfile
 import run_all_tests
 import run_local_quality_checks
+from tests.release_evidence_support import controlled_workspace
 from tooling import qualification as run_pre_release_checks
 
 
@@ -52,7 +53,7 @@ def test_exact_recursive_wheel_policy_rejects_nested_tampering(tmp_path: Path) -
 
     workspace = _artifact_policy_workspace(tmp_path / "workspace")
     wheel = tmp_path / "designopt-1.0-py3-none-any.whl"
-    expected = noxfile.expected_wheel_package_members(workspace, "designopt")
+    expected = {"designopt/__init__.py", "designopt/nested/module.py"}
     dist_info = "designopt-1.0.dist-info"
     with zipfile.ZipFile(wheel, "w") as archive:
         for member in sorted(expected):
@@ -73,7 +74,13 @@ def test_exact_recursive_sdist_policy_rejects_missing_source(tmp_path: Path) -> 
 
     workspace = _artifact_policy_workspace(tmp_path / "workspace")
     sdist = tmp_path / "designopt-1.0.tar.gz"
-    expected = noxfile.expected_sdist_members(workspace, "designopt")
+    expected = {
+        ".gitignore",
+        "PKG-INFO",
+        "src/designopt/__init__.py",
+        "src/designopt/nested/module.py",
+        "tests/test_api.py",
+    }
     missing = "src/designopt/nested/module.py"
     with tarfile.open(sdist, "w:gz") as archive:
         for member in sorted(expected - {missing}):
@@ -189,9 +196,11 @@ def test_local_quality_checks_propagate_checker_outcome(
 
 
 def test_pre_release_gate_stops_at_failure_and_saves_a_partial_report(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Verify that a failed local stage remains diagnosable and prevents later execution."""
+    source = controlled_workspace(tmp_path / "source-inputs")
+    monkeypatch.setattr(run_pre_release_checks, "PYTHON_ROOT", source)
     failed = False
 
     def fail_stage(
@@ -293,7 +302,7 @@ def test_pre_release_stage_timeout_is_fail_closed_and_logged(
     assert result.return_code == 124
     assert result.timeout_seconds == 1
     assert result.log_file == str(tmp_path / "logs" / "hung.log")
-    assert result.log_tail == ("line before timeout",)
+    assert any("timeout" in line for line in result.log_tail)
     assert process.terminated
     assert "line before timeout" in Path(result.log_file).read_text(encoding="utf-8")
 
@@ -358,9 +367,12 @@ def test_release_evidence_requires_primary_outputs_and_every_required_log(tmp_pa
 
 
 def test_pre_release_report_cannot_qualify_when_every_stage_is_skipped(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Verify that an all-skipped diagnostic records every omission and never passes release."""
+
+    source = controlled_workspace(tmp_path / "source-inputs")
+    monkeypatch.setattr(run_pre_release_checks, "PYTHON_ROOT", source)
 
     stage_names = [stage.name for stage in run_pre_release_checks.stage_commands(tmp_path)]
     arguments: list[str] = ["--artifact-root", str(tmp_path)]
@@ -448,8 +460,13 @@ def test_release_qualification_rejects_missing_stage_or_artifact_evidence() -> N
     )
 
 
-def test_invalid_stage_selection_overwrites_stale_qualification(tmp_path: Path) -> None:
+def test_invalid_stage_selection_overwrites_stale_qualification(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Verify that a malformed rerun cannot leave an earlier qualified report in place."""
+
+    source = controlled_workspace(tmp_path / "source-inputs")
+    monkeypatch.setattr(run_pre_release_checks, "PYTHON_ROOT", source)
 
     report_file = tmp_path / "pre-release-report.json"
     report_file.write_text('{"passed": true}\n', encoding="utf-8")

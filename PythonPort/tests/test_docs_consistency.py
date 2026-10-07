@@ -16,7 +16,6 @@ import pytest
 
 from tooling.documentation_policy import (
     _anchors,
-    _link_target,
     check_documented_extras_exist_in_project_metadata,
     check_python_markdown_local_links_and_anchors_resolve,
 )
@@ -54,9 +53,17 @@ def test_attribute_anchors_require_the_renderer_extension(tmp_path: Path, enable
     assert ("custom" in _anchors(document, python_root=tmp_path)) is enabled
 
 
-def test_angle_brackets_preserve_spaces_in_link_target() -> None:
-    """Verify that a quoted title is excluded while a bracketed path retains its spaces."""
-    assert _link_target('<My Guide.md> "Title"') == "My Guide.md"
+def test_angle_brackets_preserve_spaces_in_link_target(tmp_path: Path) -> None:
+    """Resolve a rendered link whose bracketed path contains spaces and has a title.
+
+    The checker must use the renderer's destination, not the displayed title.
+    """
+    (tmp_path / "My Guide.md").write_text("# Target\n", encoding="utf-8")
+    (tmp_path / "index.md").write_text('[guide](<My Guide.md> "Title")\n', encoding="utf-8")
+    check_python_markdown_local_links_and_anchors_resolve(tmp_path)
+    (tmp_path / "My Guide.md").unlink()
+    with pytest.raises(ValueError, match="My Guide"):
+        check_python_markdown_local_links_and_anchors_resolve(tmp_path)
 
 
 def test_missing_local_link_is_diagnosed(tmp_path: Path) -> None:

@@ -25,7 +25,7 @@ import pytest
 
 import noxfile
 import prepare_release
-from tests.release_evidence_support import _qualified_report
+from tests.release_evidence_support import _qualified_report, controlled_workspace
 from tooling import publication, qualification
 from tooling.distributions import discover_distributions
 from tooling.process_scope import ProcessScope
@@ -235,10 +235,14 @@ def test_workspace_dependencies_apply_markers_and_normalized_names(tmp_path: Pat
 def test_gate_retains_terminal_nonqualifying_report_after_interruption(
     tmp_path: Path,
     failure: type[BaseException],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Verify that cancellation and infrastructure exceptions remain visible without final
     evidence.
     """
+
+    source = controlled_workspace(tmp_path / "source-inputs")
+    monkeypatch.setattr(qualification, "PYTHON_ROOT", source)
 
     def interrupted(*_arguments: object, **_options: object) -> qualification.StageResult:
         raise failure("controlled interruption")
@@ -340,11 +344,14 @@ def _alive(process_id: int) -> bool:
 def test_stage_rejects_and_cleans_a_surviving_descendant(tmp_path: Path) -> None:
     """Verify that a parent that exits successfully cannot leave its worker running beyond the
     stage.
+
+    The child blocks on an event instead of relying on a readiness delay or natural timeout.
+    The owner establishes process membership before the parent can launch that child.
     """
     pid_file = tmp_path / "child.pid"
-    child = "import time; time.sleep(30)"
+    child = "import threading; threading.Event().wait()"
     parent = (
-        "import subprocess,sys,pathlib,time; time.sleep(0.2); "
+        "import subprocess,sys,pathlib; "
         f"p=subprocess.Popen([sys.executable,'-c',{child!r}]); "
         f"pathlib.Path({str(pid_file)!r}).write_text(str(p.pid))"
     )
@@ -364,7 +371,10 @@ def test_stage_rejects_and_cleans_a_surviving_descendant(tmp_path: Path) -> None
         if _alive(child_id):
             if os.name == "nt":
                 subprocess.run(
-                    ["taskkill", "/PID", str(child_id), "/F"], check=False, capture_output=True
+                    ["taskkill", "/PID", str(child_id), "/F"],
+                    check=False,
+                    capture_output=True,
+                    timeout=5,
                 )
             else:
                 os.kill(child_id, 9)

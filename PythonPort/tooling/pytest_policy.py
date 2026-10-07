@@ -1,8 +1,8 @@
-"""Reject skipped tests when strict qualification requires complete execution.
+"""Reject incomplete test execution during strict qualification.
 
-Record skips during collection and execution. Convert an otherwise successful incomplete
-run
-into a failure.
+Record skips during collection and execution, and retain call-phase test outcomes.
+Convert an otherwise successful incomplete run into a failure.
+Collection can discover a test without executing its body. Call-phase outcomes establish execution.
 
 Collection discovers test modules and test functions before execution. A pytest plugin
 adds behavior through named functions called by pytest.
@@ -28,8 +28,10 @@ class QualificationSkips:
         self.executed: set[str] = set()
 
     def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
-        """Record skipped test identifiers, including skips caused by unavailable setup
-        prerequisites.
+        """Record skips and the identifiers of tests with call-phase outcomes.
+
+        A setup prerequisite can skip a test before its body runs.
+        A call-phase report shows body execution; a skip still prevents strict success.
         """
         if report.skipped:
             self.skipped.append(report.nodeid)
@@ -65,9 +67,11 @@ class QualificationSkips:
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
-    """Register the command-line option that enables strict skip handling."""
+    """Register the command-line option that requires complete selected-test execution."""
     parser.addoption(
-        "--fail-on-skips", action="store_true", help="Fail on runtime or collection skips."
+        "--fail-on-skips",
+        action="store_true",
+        help="Fail on skips or missing execution outcomes for selected tests.",
     )
 
 

@@ -296,23 +296,23 @@ def _pytest_arguments(session: nox.Session, label: str) -> tuple[str, ...]:
 
 
 def _artifact_distribution(path: Path) -> str:
-    """Return the normalized distribution (an installable Python project with its own metadata
-    and version) name encoded in an archive filename.
+    """Return the archive's normalized project name and reject unsupported projects.
 
-    Parse wheel (a built Python installation archive) or source-distribution naming
-    rules rather than guessing from filename prefixes.
+    A distribution is an installable project with independent metadata and a version.
+    Parse its wheel or source-distribution filename instead of guessing from a prefix.
+    A wheel contains a built installation. A source distribution contains build sources.
     """
 
     return artifact_identity(path.name, projects=PUBLISHABLE_DISTRIBUTIONS)[0]
 
 
 def _artifact_members(path: Path) -> tuple[str, ...]:
-    """Return normalized safe archive member names.
+    """Return normalized archive member names and reject unsafe paths or member types.
 
-    For a source distribution (an archive of source files used for building) (an
-    installable Python project with its own metadata and version), remove its generated
-    top-level directory before comparing members
-    with source paths.
+    For a source distribution, remove its generated top-level directory before comparing source
+    paths.
+    A source distribution contains build sources. A wheel contains a built Python installation.
+    Reject duplicate members, directory traversal, and links that could escape the archive.
     """
 
     if path.name.endswith(".whl"):
@@ -406,12 +406,12 @@ def expected_sdist_members(workspace_root: Path, distribution: str) -> set[str]:
 
 
 def expected_wheel_package_members(workspace_root: Path, distribution: str) -> set[str]:
-    """Return the expected import-package members for a wheel (a built Python installation
-    archive) from candidate source.
+    """Return expected wheel import-package members from the selected candidate source.
 
-    Derive members from its source packages so archive validation respects distribution
-    (an installable Python project with its own metadata and version)
-    boundaries.
+    A wheel contains a built Python installation.
+    Each distribution is an independently installable project.
+    Derive members from its source packages so validation respects project boundaries.
+    The metadata-only umbrella selects dependencies and contributes no import packages.
     """
 
     project_root = _project_source_root(workspace_root, distribution)
@@ -548,7 +548,6 @@ def validate_artifact_contents(path: Path, workspace_root: Path = PYTHON_ROOT) -
         raise ValueError(f"{path.name} wheel roots differ from package policy: {sorted(roots)}")
     dist_info_root = next(iter(dist_info))
     actual_package = {name for name in members if not name.startswith(f"{dist_info_root}/")}
-    expected_package = expected_wheel_package_members(workspace_root, distribution)
     if actual_package != expected_package:
         raise ValueError(
             f"{path.name} wheel package members differ from recursive policy; "
@@ -1110,16 +1109,14 @@ def package(session: nox.Session) -> None:
 
 
 def _test_component_wheels(session: nox.Session, wheels: Sequence[Path]) -> None:
-    """Check each component wheel (a built Python installation archive) in a separate
-    environment without the umbrella (the metadata-only project that selects component
-    dependencies) distribution (an installable Python project with its own metadata and
-    version).
+    """Check each component wheel independently with its required runtime dependencies.
 
-    Install only its locked runtime dependencies and newly built sibling wheels. Public
-    imports
-    must work with this dependency set. Run this installation check in the package
-    qualification
-    session.
+    A wheel contains a built Python installation.
+    A component is an independently installable project.
+    The umbrella selects component dependencies and provides no implementation package.
+    Install only locked runtime dependencies and newly built sibling wheels.
+    This tests independent installation because the umbrella cannot supply missing dependencies.
+    Run these installation checks in the separate package qualification session.
     """
     for index, wheel in enumerate(wheels):
         name = _artifact_distribution(wheel)
@@ -1199,12 +1196,12 @@ def _test_artifact_set(
     locked_requirements: Path,
     build_requirements: Path,
 ) -> None:
-    """Install one exact wheel (a built Python installation archive) or source-distribution
-    archive set and test its behavior.
+    """Install one exact release-archive set and check its public behavior.
 
-    Check library imports and command-line interfaces using the installed artifacts
-    (generated files, such as archives or reports) rather than
-    editable (imported directly from the working source tree) source.
+    A wheel contains a built Python installation. A source distribution contains build sources.
+    Check library imports and command-line interfaces from the installed archives.
+    Private environments prevent the working source tree from hiding missing package contents.
+    Also check that source-distribution tests can be collected after isolated installation.
     """
 
     environment = (Path(session.create_tmp()) / f"i-{kind}").resolve()

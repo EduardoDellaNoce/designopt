@@ -39,18 +39,6 @@ def _python_markdown(python_root: Path = PYTHON_ROOT) -> tuple[Path, ...]:
     return files
 
 
-def _link_target(raw_target: str) -> str:
-    """Return the inline-link target without an optional Markdown title.
-
-    Handle angle-bracket targets before removing trailing title text.
-    """
-
-    target = raw_target.strip()
-    if target.startswith("<") and ">" in target:
-        return target[1 : target.index(">")]
-    return target.split(maxsplit=1)[0]
-
-
 def _slug_base(heading: str) -> str:
     """Return a repository-facing GitHub heading anchor from rendered heading text.
 

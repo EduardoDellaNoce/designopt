@@ -10,6 +10,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import ctypes
+import json
 import os
 import socket
 import subprocess
@@ -25,6 +26,42 @@ import pytest
 import run_all_tests
 from tooling.documentation_policy import check_python_markdown_local_links_and_anchors_resolve
 from tooling.qualification import qualification_environment
+
+
+def test_relative_reports_resolve_without_rewriting_selected_test_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Resolve report paths from the caller's directory while preserving test selection.
+
+    An injected executor exposes the child inputs without running a maintained suite.
+    The fixture restores the caller's working directory after the check.
+    """
+    monkeypatch.chdir(tmp_path)
+    observed: dict[str, object] = {}
+
+    def execute(
+        command: Sequence[str], *, cwd: Path, check: bool, env: dict[str, str]
+    ) -> subprocess.CompletedProcess[bytes]:
+        """Expose resolved output settings and the unchanged test-selection argument."""
+        del cwd, check
+        observed.update(command=command, coverage=env["COVERAGE_FILE"])
+        return subprocess.CompletedProcess(command, 0)
+
+    result = run_all_tests.main(
+        [
+            "tests/selected.py",
+            "--timing-file",
+            "reports/timing.json",
+            "--coverage-xml",
+            "reports/coverage.xml",
+        ],
+        process_runner=execute,
+    )
+    assert result == 0
+    assert observed["coverage"] == str(tmp_path / "reports" / ".coverage")
+    assert "tests/selected.py" in observed["command"]
+    report = json.loads((tmp_path / "reports" / "timing.json").read_text(encoding="utf-8"))
+    assert report["return_code"] == 0
 
 
 @pytest.mark.parametrize("strict", [False, True])
