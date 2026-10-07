@@ -81,6 +81,11 @@ def activate_graphics_object(graphics_object: Artist | Axes | Figure) -> Artist 
     object
         The unchanged input object.
 
+    Raises
+    ------
+    TypeError
+        If graphics_object is not a Matplotlib artist, axes, or figure.
+
     Notes
     -----
     Matplotlib provides no portable application programming interface (API) for operating-system
@@ -139,6 +144,17 @@ def format_figure_text(
     -------
     matplotlib.figure.Figure
         The same modified figure.
+
+    Raises
+    ------
+    ValueError
+        If a font size is not positive and finite, or interpreter is unsupported.
+
+    Notes
+    -----
+    Visit existing text objects, then apply category sizes to ticks, labels, titles, and legends.
+    With use_minimum_font_size=True, take the larger of the stored and requested sizes.
+    The latex and tex settings enable Matplotlib's math parsing; none disables it.
     """
 
     sizes = np.asarray(
@@ -208,6 +224,11 @@ def legend_valid(
     matplotlib.legend.Legend or None
         Created legend, or ``None`` if no valid pair remains.
 
+    Raises
+    ------
+    ValueError
+        If handles and labels have different lengths.
+
     Omit detached artists, ``None`` artists, and empty labels. If no valid pair remains, return
     ``None``. Otherwise, pass ``legend_options`` to :meth:`matplotlib.axes.Axes.legend`.
     """
@@ -252,6 +273,11 @@ def set_figure_size(
     matplotlib.figure.Figure
         The same modified figure.
 
+    Raises
+    ------
+    ValueError
+        If size or position has an invalid shape or finite range, or units is unsupported.
+
     Provide positive width and height in inches, centimetres, millimetres, or pixels through
     ``size``. Pixel conversion uses the figure's dots-per-inch (DPI) setting. Provide x and y
     window coordinates in the same units through ``position``. If the selected Matplotlib
@@ -283,8 +309,26 @@ def _set_figure_position(
     position: Sequence[float],
     units: str,
 ) -> None:
-    """If the Matplotlib implementation supports window movement, set the graphical user interface
-    (GUI) window position.
+    """Set the graphical user interface (GUI) window position when the backend supports movement.
+
+    Parameters
+    ----------
+    figure : matplotlib.figure.Figure
+        Figure whose canvas manager may expose a GUI window.
+    position : sequence of float
+        Two finite window coordinates in the requested units.
+    units : str
+        Inches, centimetres, millimetres, or pixels.
+
+    Raises
+    ------
+    ValueError
+        If coordinates or units are invalid.
+
+    Notes
+    -----
+    Convert physical lengths using the figure's dots per inch (DPI), then use the available
+    window movement method. Noninteractive canvases have no movable window and remain unchanged.
     """
 
     location = np.asarray(position, dtype=float).reshape(-1)
@@ -320,8 +364,8 @@ def save_figure(
 ) -> tuple[Path, ...]:
     """Save a caller-supplied figure in one or more portable formats.
 
-    Render to temporary files first. Commit completed files together so a rendering failure
-    preserves prior destinations.
+    Render every format to temporary files before replacing any destination.
+    A handled rendering failure preserves prior destinations.
 
     Parameters
     ----------
@@ -345,6 +389,15 @@ def save_figure(
     -------
     tuple of pathlib.Path
         Created paths in requested order.
+
+    Raises
+    ------
+    ValueError
+        If a format is unsupported or a destination is invalid.
+    OSError
+        If filesystem staging or replacement fails.
+    BaseExceptionGroup
+        If recovery or temporary-file cleanup also fails.
 
     Notes
     -----
@@ -401,8 +454,8 @@ def save_print_figure(
 ) -> tuple[Path, ...]:
     """Save a figure using supported portable print controls.
 
-    Validate controls before changing the figure. Restore temporary property changes and
-    preserve completed files if rendering fails.
+    Validate controls before changing the figure. After a failed export, restore the changed
+    properties and preserve completed files. Successful exports retain the selected figure settings.
 
     Parameters
     ----------
@@ -447,6 +500,17 @@ def save_print_figure(
     -------
     tuple of pathlib.Path
         Created output paths in de-duplicated format order.
+
+    Raises
+    ------
+    TypeError
+        If eps_preview is not Boolean.
+    ValueError
+        If an option or destination is invalid or requests an unsupported portable control.
+    OSError
+        If filesystem staging or replacement fails.
+    BaseExceptionGroup
+        If recovery or temporary-file cleanup also fails.
 
     Notes
     -----
@@ -652,6 +716,12 @@ def save_gif_video_3d_azimuth_rotation(
 
     Raises
     ------
+    TypeError
+        If output switches or writer options have unsupported types.
+    ValueError
+        If timing, axes, camera, writer settings, or destinations are invalid.
+    OverflowError
+        If predictable GIF frame storage exceeds resource_policy.
     RuntimeError
         If video was requested but FFmpeg is unavailable.
 

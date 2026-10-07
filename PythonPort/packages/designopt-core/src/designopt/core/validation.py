@@ -21,7 +21,11 @@ from designopt.core.arrays import as_integer_array
 
 
 def _real_array(value: object) -> np.ndarray:
-    """Convert a value to an array. If conversion fails, return ``None``."""
+    """Convert a value to an array, using object storage for ragged numeric containers.
+
+    An object array retains malformed entries so the calling predicate can reject their
+    shape or data type. This fallback does not certify that the entries are real numbers.
+    """
     try:
         return np.asarray(value)
     except (TypeError, ValueError):

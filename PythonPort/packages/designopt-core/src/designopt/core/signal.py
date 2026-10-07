@@ -96,7 +96,7 @@ def derivative_with_low_pass_filter(
     The initial derivative uses the actual initial interpolation coordinates. Subsequent values
     solve ``tau * d' + d = function'`` with an implicit trapezoidal recurrence and
     piecewise-linear function increments. Thus an affine signal (a constant slope plus an
-    offset) has its exact constant derivative even on irregular grids.
+    offset) retains its constant derivative on irregular grids, subject to floating-point error.
     """
 
     signal, times = _signal_and_times(function_values, time_values)
@@ -139,6 +139,13 @@ def spencer_smoothing(signal_values: object) -> FloatArray:
         Smoothed signal. The first and last three values are retained, nearby boundary
         values use a five-point quadratic rule, and points with a full neighborhood use
         Spencer's 15-point weights.
+
+    Notes
+    -----
+    Symmetric weighted neighborhoods cancel odd-power terms about each center. Their
+    polynomial moments preserve smooth cubic trends while suppressing short-scale variation.
+    The five-point edge rule is a local quadratic least-squares fit evaluated at its center,
+    commonly called a Savitzky--Golay filter. Endpoint values outside that rule remain unchanged.
     """
 
     signal = as_vector(signal_values, name="signal_values")

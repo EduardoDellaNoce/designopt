@@ -104,7 +104,7 @@ class WorkbookReadLimits:
     maximum_archive_compression_ratio: float = 200.0
 
     def __post_init__(self) -> None:
-        """Require every workbook limit to be a positive integer."""
+        """Require positive integer limits and a positive finite compression ratio."""
         for item in fields(self):
             value = getattr(self, item.name)
             if item.name == "maximum_archive_compression_ratio":
@@ -161,6 +161,17 @@ class WorkbookModelData(ImmutableArrayRecord):
         unparseable cells.
     design_variable_names, measure_names : tuple of str
         Column names with lengths matching the corresponding matrices.
+
+    Raises
+    ------
+    ValueError
+        If matrices contain complex values, their row counts differ, or names do not match
+        column counts.
+
+    Notes
+    -----
+    Store independent read-only array copies. Each row must pair a design with its measures;
+    matching name counts keep column metadata aligned. NaN preserves unavailable cells.
     """
 
     design_samples: FloatArray
@@ -221,9 +232,12 @@ def read_workbook_model_data(
     Raises
     ------
     ImportError
-        If the optional OpenPyXL dependency is unavailable or incomplete.
+        If optional OpenPyXL or safe XML parsing support is unavailable or incomplete.
+    TypeError
+        If has_header, quantity_columns, or limits has an unsupported type.
     ValueError
-        If the workbook has other than one or two sheets or column selection is invalid.
+        If workbook metadata, resource limits, sheet counts, row pairing, or column selection
+        is invalid.
 
     Notes
     -----
@@ -234,6 +248,9 @@ def read_workbook_model_data(
 
     OpenPyXL is imported only when this function is called. Install the ``designopt-core[io]``
     extra to enable it.
+
+    The loader closes the workbook after success or failure. Checked worksheet extents prevent
+    misleading dimension metadata from truncating values or expanding sparse cells without limits.
     """
 
     selected_columns = _validate_quantity_columns(quantity_columns)
@@ -476,6 +493,11 @@ def _xml_coordinate(value: str, limits: WorkbookReadLimits) -> tuple[int, int]:
     ------
     ValueError
         If the syntax is invalid or the coordinate exceeds its row or column limit.
+
+    Notes
+    -----
+    Decode column letters as a base-26 positional value. Check bounds during decoding, before
+    constructing a rectangular worksheet or an arbitrarily large row integer.
     """
     match = re.fullmatch(r"([A-Za-z]+)([1-9][0-9]*)", value)
     if match is None:
@@ -840,6 +862,12 @@ def _read_numeric_sheet(
     ------
     ValueError
         If declared or produced worksheet data exceed the resource policy.
+
+    Notes
+    -----
+    Retain bounded rows, remove wholly blank trailing rows, then allocate one rectangular array.
+    Padding short rows with NaN preserves column alignment. Parse each cell independently so an
+    unparseable cell does not discard another column's numeric values.
     """
     rows = list(iter_bounded_worksheet_rows(worksheet, limits=limits, info=info))
     while rows and all(value is None for value in rows[-1]):

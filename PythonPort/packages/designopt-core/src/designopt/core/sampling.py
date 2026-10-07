@@ -340,6 +340,28 @@ def _best_latin_hypercube(
 ) -> FloatArray:
     """Generate independent Latin designs and select the best according to the configured
     criterion.
+
+    Parameters
+    ----------
+    dimension : int
+        Number of free coordinate columns.
+    number_samples : int
+        Candidate rows in each design.
+    rng : numpy.random.Generator
+        Explicit generator supplying random states to the SciPy samplers.
+    options : LatinHypercubeBackendOptions
+        Validated generation controls, ranking criterion, and candidate count.
+
+    Returns
+    -------
+    numpy.ndarray
+        Unit-coordinate design with shape ``(number_samples, dimension)``. Keep the first
+        design when qualities tie or no ranking criterion is active.
+
+    Notes
+    -----
+    Candidate ranking maximizes the selected quality measure. More candidates can improve
+    that measure at the cost of more generation work; they do not guarantee a global optimum.
     """
 
     best: FloatArray | None = None
@@ -368,6 +390,21 @@ def _latin_hypercube_quality(
 ) -> float:
     """Calculate a Latin-design quality score for which larger values are better.
 
+    Parameters
+    ----------
+    samples : numpy.ndarray
+        Unit-coordinate design with one candidate point per row.
+    criterion : {"none", "maximin", "correlation"} or None
+        Validated design-ranking rule.
+
+    Returns
+    -------
+    float
+        Minimum pairwise Euclidean distance for maximin, or negative maximum absolute
+        column correlation. Return zero when no meaningful comparison is available.
+
+    Notes
+    -----
     Maximin uses the smallest pairwise distance, favoring separated samples. Correlation negates
     the largest absolute coordinate-column correlation, favoring weaker correlation. If the
     criterion has no meaningful comparison, return zero.
@@ -806,6 +843,34 @@ def _initial_point(
 ) -> FloatArray:
     """Find a feasible initial point using the supplied preference, random candidates, then line
     scans.
+
+    Parameters
+    ----------
+    box : Box
+        Validated containing box.
+    criterion : callable or None
+        Additional Boolean acceptance predicate for rows inside the box.
+    rng : numpy.random.Generator
+        Explicit generator for fallback candidates, starts, and ray directions.
+    options : HitAndRunOptions
+        Preferred start and finite budgets for random candidates and line scans.
+
+    Returns
+    -------
+    numpy.ndarray
+        Feasible coordinate vector with ``box.dimension`` entries.
+
+    Raises
+    ------
+    ValueError
+        If the preferred point width or predicate result is invalid.
+    RuntimeError
+        If every bounded initialization attempt fails.
+
+    Notes
+    -----
+    A chain requires an accepted state before proposing transitions. Random candidates and
+    bounded rays broaden the start search, but failure does not prove that the region is empty.
     """
     initial = (
         box.lower / 2.0 + box.upper / 2.0
@@ -846,7 +911,28 @@ def _initial_point(
 
 
 def _unit_directions(rng: np.random.Generator, count: int, dimension: int) -> FloatArray:
-    """Normalize Gaussian vectors to draw uniformly distributed directions on a hypersphere."""
+    """Draw unit directions by normalizing nonzero Gaussian vectors.
+
+    Parameters
+    ----------
+    rng : numpy.random.Generator
+        Explicit generator for standard-normal draws.
+    count : int
+        Nonnegative number of direction rows.
+    dimension : int
+        Positive coordinate count per direction.
+
+    Returns
+    -------
+    numpy.ndarray
+        Unit vectors with shape ``(count, dimension)``.
+
+    Notes
+    -----
+    Independent standard-normal coordinates have a rotation-invariant joint distribution.
+    Removing their lengths therefore gives uniform directions on the unit hypersphere.
+    Redraw zero-length rows because they have no direction.
+    """
     direction = rng.normal(size=(count, dimension))
     norm = np.linalg.norm(direction, axis=1)
     while np.any(norm == 0.0):
@@ -860,7 +946,32 @@ def _is_feasible(
     box: Box,
     criterion: RegionCriterion | None,
 ) -> BoolArray:
-    """Require inclusive box membership and, when supplied, acceptance by the region predicate."""
+    """Return inclusive box membership combined with the optional region predicate.
+
+    Parameters
+    ----------
+    candidates : numpy.ndarray
+        Finite coordinate rows with ``box.dimension`` columns.
+    box : Box
+        Inclusive containing bounds.
+    criterion : callable or None
+        Predicate receiving only in-box rows. A tuple stores its Boolean mask first.
+
+    Returns
+    -------
+    numpy.ndarray
+        One Boolean per original candidate row. Out-of-box rows remain False.
+
+    Raises
+    ------
+    ValueError
+        If the predicate does not return one Boolean per in-box row.
+
+    Notes
+    -----
+    Checking box bounds first avoids calling a region model outside its declared domain.
+    The retained row positions pair predicate results with the original candidates.
+    """
     inside = box.classify(candidates)[0]
     if criterion is None:
         return inside

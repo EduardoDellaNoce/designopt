@@ -22,30 +22,39 @@ from designopt.core.io import WorkbookReadLimits, read_workbook_model_data
 
 
 class _FakeWorkbook:
+    """Expose controlled worksheets and record whether the reader closes its workbook."""
+
     def __init__(self, worksheets: Sequence[_FakeWorksheet]) -> None:
+        """Retain controlled worksheets and begin with an open lifecycle."""
         self.worksheets = worksheets
         self.closed = False
 
     def close(self) -> None:
+        """Record closure so success and failure paths can verify resource ownership."""
         self.closed = True
 
 
 class _FakeWorksheet:
+    """Yield manually supplied cell rows through the workbook reader's required interface."""
+
     def __init__(self, rows: Sequence[Sequence[object]]) -> None:
+        """Retain controlled cell rows for later iteration."""
         self._rows = rows
 
     def iter_rows(self, *, values_only: bool) -> Iterable[Sequence[object]]:
+        """Yield the controlled scalar rows and reject a request for styled cell objects."""
         if not values_only:
             raise AssertionError("the loader must request scalar values")
         return iter(self._rows)
 
 
 def _openpyxl_module(workbook: _FakeWorkbook) -> ModuleType:
+    """Supply an isolated OpenPyXL module whose loader exposes the controlled workbook."""
     module = ModuleType("openpyxl")
 
     def load_workbook(**options: object) -> _FakeWorkbook:
-        self_options = options
-        if not self_options.get("read_only") or not self_options.get("data_only"):
+        """Accept read-only cached-value loading and return the controlled workbook."""
+        if not options.get("read_only") or not options.get("data_only"):
             raise AssertionError("the loader must request read-only cached values")
         return workbook
 

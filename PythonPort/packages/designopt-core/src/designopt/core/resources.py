@@ -111,6 +111,15 @@ class ResourceBudgetPolicy:
             Name of an integer field on this policy.
         operation : str
             Human-readable operation included in an actionable error.
+
+        Raises
+        ------
+        ValueError
+            If ``actual`` is not a nonnegative integer or ``limit_name`` is unknown.
+        TypeError
+            If the named limit is not an integer resource limit.
+        OverflowError
+            If ``actual`` exceeds the named limit.
         """
 
         if isinstance(actual, bool) or not isinstance(actual, int) or actual < 0:
@@ -152,6 +161,18 @@ class ResourceBudgetPolicy:
         -------
         int
             Exact Python-integer byte estimate when it fits the policy.
+
+        Raises
+        ------
+        ValueError
+            If a dimension is not a nonnegative integer, or size/copy counts are not positive.
+        OverflowError
+            If the estimate exceeds ``maximum_memory_estimate_bytes``.
+
+        Notes
+        -----
+        Python integer products do not wrap at fixed-width integer bounds. The estimate
+        counts only the arrays and simultaneous copies supplied by the calling operation.
         """
 
         for name, value, allow_zero in (

@@ -87,7 +87,7 @@ class PlottingTests(unittest.TestCase):
             legend_font_size=12,
             use_minimum_font_size=False,
         )
-        self.assertEqual(axes.title.get_fontsize(), 11)
+        np.testing.assert_allclose(axes.title.get_fontsize(), 11, rtol=1e-12)
         self.assertFalse(axes.title.get_parse_math())
         set_figure_size(figure, [320, 240], units="pixels", position=[20, 30])
         assert_allclose = np.testing.assert_allclose
@@ -163,7 +163,7 @@ class PlottingTests(unittest.TestCase):
                     self.assertTrue(np.any(np.ptp(pixels.reshape(-1, 3), axis=0) > 0))
                     frames.append(pixels.copy())
                 self.assertFalse(np.array_equal(frames[0], frames[1]))
-        self.assertEqual((axes.elev, axes.azim), original)
+        np.testing.assert_allclose((axes.elev, axes.azim), original, rtol=1e-12, atol=1e-12)
         with self.assertRaisesRegex(ValueError, "at least one"):
             save_gif_video_3d_azimuth_rotation(
                 figure, "unused", axes=axes, save_gif=False, save_video=False

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Explain numerical, mapping, sampling, input, and plotting contracts through their implemented behavior and mathematical assumptions.
+  Preserve extension hooks and scientific defaults. Test observable values and ownership with failure-safe resource cleanup.
+
 - Preserve declared configuration value types and report unknown instance state as unverifiable.
   Keep saved evidence independent of live model references.
 - Stabilize finite differences, singleton grid spacing, and retained integration work on extreme finite values.

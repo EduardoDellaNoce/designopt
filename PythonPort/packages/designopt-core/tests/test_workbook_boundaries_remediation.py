@@ -33,11 +33,13 @@ def _workbook(tmp_path: Path) -> Path:
     """Write a small, two-column worksheet with the test's supplied numeric values."""
     path = tmp_path / "samples.xlsx"
     workbook = openpyxl.Workbook()
-    workbook.active.title = "Inputs"
-    workbook.active.append(["Design", "Measure"])
-    workbook.active.append([2.0, 5.0])
-    workbook.save(path)
-    workbook.close()
+    try:
+        workbook.active.title = "Inputs"
+        workbook.active.append(["Design", "Measure"])
+        workbook.active.append([2.0, 5.0])
+        workbook.save(path)
+    finally:
+        workbook.close()
     return path
 
 
@@ -163,9 +165,13 @@ def test_styled_read_only_cells_survive_bounded_iterator(tmp_path: Path) -> None
     """A consumer may inspect cell colors without materializing a normal worksheet."""
     path = _workbook(tmp_path)
     workbook = openpyxl.load_workbook(path)
-    workbook.active["A2"].fill = openpyxl.styles.PatternFill(fill_type="solid", fgColor="FF12AB34")
-    workbook.save(path)
-    workbook.close()
+    try:
+        workbook.active["A2"].fill = openpyxl.styles.PatternFill(
+            fill_type="solid", fgColor="FF12AB34"
+        )
+        workbook.save(path)
+    finally:
+        workbook.close()
     info = preflight_workbook_worksheets(path, WorkbookReadLimits())[0]
     workbook = openpyxl.load_workbook(path, read_only=True, data_only=True)
     try:

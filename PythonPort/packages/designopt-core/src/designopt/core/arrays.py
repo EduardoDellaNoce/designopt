@@ -76,6 +76,19 @@ class _FrozenMapping(Mapping[object, object]):
 def _immutable_values_equal(left: object, right: object) -> bool:
     """Compare copied values recursively, including nested containers.
 
+    Parameters
+    ----------
+    left, right : object
+        Snapshot values to compare, including nested arrays and supported containers.
+
+    Returns
+    -------
+    bool
+        Exact value equality with matching array shapes. Corresponding NaN markers match;
+        callable values match only by identity. Unsupported comparisons return False.
+
+    Notes
+    -----
     Array equality returns one Boolean per element. Compare all array entries explicitly to
     avoid treating that Boolean array as a single true/false value. Functions compare as the
     same Python object, and corresponding NaNs compare as unavailable markers.
@@ -433,6 +446,16 @@ def as_samples(value: object, *, name: str = "samples", finite: bool = True) -> 
     -------
     numpy.ndarray
         Validated two-dimensional ``float64`` array.
+
+    Raises
+    ------
+    ValueError
+        If values are nonreal, rank is not two, or ``finite=True`` and values are nonfinite.
+
+    Notes
+    -----
+    Rank validation preserves the sample and coordinate axes, including empty axes.
+    Conversion can reuse input storage; this validator does not create a value snapshot.
     """
 
     result = as_float_array(value, name=name, ndim=2)
@@ -468,6 +491,16 @@ def as_vector(
 
     ``size`` optionally requires an exact entry count and ``finite`` controls whether NaN and
     infinity are accepted.
+
+    Raises
+    ------
+    ValueError
+        If values are nonreal, rank or length is wrong, or ``finite=True`` and values are nonfinite.
+
+    Notes
+    -----
+    Requiring a vector prevents row and column matrices from silently changing later array
+    broadcasting. The returned vector can share input storage.
     """
 
     result = as_float_array(value, name=name)

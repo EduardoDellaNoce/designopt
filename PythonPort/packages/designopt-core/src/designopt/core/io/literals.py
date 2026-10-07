@@ -61,10 +61,10 @@ def parse_spreadsheet_value(
     Raises
     ------
     TypeError
-        If the input is neither a supported scalar/text value nor an array.
+        If the input, explicit integer limits, or resource_policy has an unsupported type.
     ValueError
         If a bracketed literal is malformed, has unequal row lengths, or contains
-        unsupported elements.
+        unsupported elements, or exceeds a text, depth, or element limit.
 
     Notes
     -----
@@ -113,7 +113,38 @@ def _parse_spreadsheet_value(
     maximum_elements: int,
     state: list[int],
 ) -> SpreadsheetValue | object:
-    """Parse one value using the shared nesting-depth and maximum allowed element counts."""
+    """Parse one value while sharing scalar-element accounting with nested values.
+
+    Parameters
+    ----------
+    raw_value : object
+        Supported scalar, text, or NumPy array. Existing numeric values are returned unchanged.
+    depth : int
+        Current cell-array nesting depth, starting at zero for the outer value.
+    maximum_text_length, maximum_nesting_depth, maximum_elements : int
+        Validated positive limits for text, cell-array nesting, and scalar elements.
+    state : list of int
+        One mutable accumulated element count, shared by all recursive calls.
+
+    Returns
+    -------
+    object
+        Parsed numeric, Boolean, quoted-text, matrix, or cell-array value. Unrecognized plain
+        text remains unchanged.
+
+    Raises
+    ------
+    TypeError
+        If raw_value has an unsupported type.
+    ValueError
+        If syntax or matrix widths are invalid, or a configured limit is exceeded.
+
+    Notes
+    -----
+    Recognize complete tokens before decoding arrays. Recursive calls share the element count,
+    so nested values cannot each consume a separate allowance. Quoted strings remain data;
+    no expression is evaluated.
+    """
     if depth > maximum_nesting_depth:
         raise ValueError(
             f"spreadsheet literal exceeds maximum nesting depth {maximum_nesting_depth}"
@@ -190,7 +221,33 @@ def _numeric_array(
     state: list[int],
     maximum_elements: int,
 ) -> NDArray[np.float64]:
-    """Parse numeric matrix contents and require equal row lengths."""
+    """Parse numeric matrix contents and require equal row lengths.
+
+    Parameters
+    ----------
+    contents : str
+        Text inside square brackets, with commas or spaces between columns and semicolon rows.
+    state : list of int
+        Shared accumulated scalar-element count, updated for each parsed row.
+    maximum_elements : int
+        Maximum accumulated count across the whole literal.
+
+    Returns
+    -------
+    ndarray of float
+        Row-major numeric matrix, or shape (0, 0) for empty contents.
+
+    Raises
+    ------
+    ValueError
+        If a field is absent or nonnumeric, rows have unequal widths, or the count exceeds its
+        limit.
+
+    Notes
+    -----
+    Split rows before columns and decode each complete numeric token. Equal row widths permit
+    direct rectangular array construction. Count values before constructing the final array.
+    """
     if not contents.strip():
         return np.empty((0, 0), dtype=np.float64)
     rows: list[list[float]] = []
@@ -226,7 +283,34 @@ def _cell_array(
     maximum_elements: int,
     state: list[int],
 ) -> list[list[object]]:
-    """Parse cell-array contents recursively and require equal row lengths."""
+    """Parse cell-array contents recursively and require equal row lengths.
+
+    Parameters
+    ----------
+    contents : str
+        Text inside curly braces. Commas separate columns and semicolons separate rows.
+    depth : int
+        Current enclosing depth. Each contained value is parsed at depth + 1.
+    maximum_text_length, maximum_nesting_depth, maximum_elements : int
+        Validated positive limits passed unchanged to each contained value.
+    state : list of int
+        Shared accumulated scalar-element count.
+
+    Returns
+    -------
+    list of list
+        Rectangular rows of parsed values, or an empty list for empty contents.
+
+    Raises
+    ------
+    ValueError
+        If fields, delimiters, or row widths are invalid, or a configured limit is exceeded.
+
+    Notes
+    -----
+    Split only outside quotes and nested containers. This keeps a nested matrix or quoted
+    separator inside its own cell. Recursive parsing enforces one depth and count policy.
+    """
     if not contents.strip():
         return []
     rows: list[list[object]] = []
@@ -256,7 +340,30 @@ def _cell_array(
 
 
 def _split_top_level(text: str, separator: str) -> list[str]:
-    """Split text only outside quoted strings and nested square or curly brackets."""
+    """Split text only outside quoted strings and nested square or curly brackets.
+
+    Parameters
+    ----------
+    text : str
+        Cell-array row or complete contents, without the outer enclosing braces.
+    separator : str
+        Single-character column or row separator.
+
+    Returns
+    -------
+    list of str
+        Slices between separators at the outer depth. Empty slices remain for validation.
+
+    Raises
+    ------
+    ValueError
+        If quotes or delimiters do not balance.
+
+    Notes
+    -----
+    Scan once while counting each bracket depth and tracking the active quote.
+    Doubled quotes represent a literal quote. Separators inside either state cannot divide cells.
+    """
     parts: list[str] = []
     start = 0
     quote: str | None = None

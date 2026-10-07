@@ -55,15 +55,17 @@ class MappingBoundaryBehaviorTests(unittest.TestCase):
         """
 
         calls = 0
+        failure = RuntimeError("controlled mapping failure")
 
         def fail_once(_sample: np.ndarray) -> np.ndarray:
             nonlocal calls
             calls += 1
-            raise RuntimeError("original mapping failure")
+            raise failure
 
         mapping = CallableMapping(fail_once)
-        with self.assertRaisesRegex(RuntimeError, "original mapping failure"):
+        with self.assertRaises(RuntimeError) as caught:
             mapping.response(np.array([[1.0]]))
+        self.assertIs(caught.exception, failure)
         self.assertEqual(calls, 1)
 
     def test_callable_rejects_complex_and_nan_boundaries(self) -> None:

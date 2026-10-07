@@ -237,7 +237,37 @@ def _derivative(
     time: float,
     n_state: int,
 ) -> FloatArray:
-    """Extract one Runge--Kutta stage derivative and require a finite value for each state."""
+    """Extract one finite derivative value per state from a Runge--Kutta stage call.
+
+    Parameters
+    ----------
+    function : callable
+        Ordinary differential equation (ODE) called with ``(state, time)`` or
+        ``(state, input_value, time)``. A tuple result stores the derivative first.
+    state : numpy.ndarray
+        Stage state vector with ``n_state`` entries.
+    input_value : numpy.ndarray or None
+        External input held for this integration interval, or an omitted argument.
+    time : float
+        Stage evaluation time.
+    n_state : int
+        Required derivative width.
+
+    Returns
+    -------
+    numpy.ndarray
+        Flattened finite derivative vector with ``n_state`` entries.
+
+    Raises
+    ------
+    ValueError
+        If the derivative is absent, nonreal, nonfinite, or has the wrong width.
+
+    Notes
+    -----
+    Each stage estimates the rate of change of the complete state vector. Matching its
+    width to the state prevents partial updates or unintended array broadcasting.
+    """
     value = _invoke(function, state, input_value, time)
     if isinstance(value, tuple) and not value:
         raise ValueError("ODE derivative tuple must contain a derivative")
@@ -257,7 +287,42 @@ def _auxiliary_trajectory(
     required: bool,
     policy: ResourceBudgetPolicy,
 ) -> FloatArray | None:
-    """Evaluate auxiliary outputs at stored times and require consistent output shapes."""
+    """Evaluate finite auxiliary output rows at every stored state and time.
+
+    Parameters
+    ----------
+    function : callable
+        Ordinary differential equation (ODE) whose tuple result stores auxiliary values
+        second. This pass does not validate the unused derivative result.
+    states : numpy.ndarray
+        Stored trajectory of shape ``(n_times, n_states)``.
+    inputs : numpy.ndarray or None
+        External input rows paired with stored times, or no external-input argument.
+    times : numpy.ndarray
+        Nonempty vector of stored evaluation times.
+    required : bool
+        Reject absent auxiliary output at the first time when True.
+    policy : ResourceBudgetPolicy
+        Bound the known output allocation after the first call establishes its width.
+
+    Returns
+    -------
+    numpy.ndarray or None
+        Finite output matrix of shape ``(n_times, n_outputs)``. Return None when every
+        call omits the auxiliary group and ``required`` is False.
+
+    Raises
+    ------
+    ValueError
+        If auxiliary presence changes, values are nonreal or nonfinite, or widths differ.
+    OverflowError
+        If the known auxiliary-array estimate exceeds the policy.
+
+    Notes
+    -----
+    Re-evaluate stored states because integration stages are intermediate estimates.
+    Their outputs do not generally equal the outputs at the completed trajectory states.
+    """
     first = _invoke(function, states[0], None if inputs is None else inputs[0], float(times[0]))
     has_output = isinstance(first, tuple) and len(first) >= 2
     if required and not has_output:
@@ -298,8 +363,24 @@ def _auxiliary_trajectory(
 def _tableau(method: RungeKuttaMethod) -> tuple[FloatArray, FloatArray, FloatArray]:
     """Return the explicit Runge--Kutta coefficients ``(A, b, c)`` for the selected method.
 
-    The Butcher table is the method coefficient table. ``A`` combines earlier stage derivatives,
-    ``b`` weights the final update, and ``c`` sets stage times.
+    Parameters
+    ----------
+    method : RungeKuttaMethod
+        Validated explicit integration method.
+
+    Returns
+    -------
+    A : numpy.ndarray
+        Square stage matrix. Its lower triangle combines previously computed derivatives.
+    b : numpy.ndarray
+        Final-update weights with one entry per stage.
+    c : numpy.ndarray
+        Stage-time fractions with one entry per stage.
+
+    Notes
+    -----
+    These coefficients form a Butcher table. A strictly lower-triangular ``A`` lets each
+    stage use earlier derivatives without solving simultaneous stage equations.
     """
     if method is RungeKuttaMethod.FORWARD_EULER:
         return np.array([[0.0]]), np.array([1.0]), np.array([0.0])

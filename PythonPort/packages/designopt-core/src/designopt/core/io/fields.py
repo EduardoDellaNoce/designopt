@@ -68,6 +68,23 @@ def extract_fields(
     -------
     dict
         Selected fields in resolution order.
+
+    Raises
+    ------
+    TypeError
+        If source, rename, defaults, name sequences, or a selected nested mapping has an
+        unsupported type.
+    ValueError
+        If names or policies are invalid, a nested name is ambiguous, or collision="error"
+        encounters an occupied destination.
+    KeyError
+        If missing="error" encounters an absent requested field.
+
+    Notes
+    -----
+    Resolve explicit fields first, then matching prefixes, then nested fields.
+    This order makes collision handling deterministic. Warning and overwrite policies retain
+    the last selected value. Warning policies also emit a UserWarning.
     """
     if not isinstance(source, Mapping):
         raise TypeError("source must be a mapping")
@@ -131,7 +148,11 @@ def _names(values: Sequence[str], name: str) -> tuple[str, ...]:
 
 
 def _put(output: dict[str, object], name: str, value: object, policy: str) -> None:
-    """Apply the configured policy when a destination field already exists."""
+    """Apply the configured policy when a destination field already exists.
+
+    Reject the collision, warn and replace, or replace silently. One shared decision keeps
+    explicit, prefixed, and nested selection consistent when they resolve to the same name.
+    """
     if name in output:
         if policy == "error":
             raise ValueError(f"field collision for {name!r}")
@@ -141,7 +162,11 @@ def _put(output: dict[str, object], name: str, value: object, policy: str) -> No
 
 
 def _missing(name: str, policy: str) -> None:
-    """Apply the configured policy when a selected source field is absent."""
+    """Apply the configured policy when a selected source field is absent.
+
+    Raise KeyError, emit UserWarning, or retain no field. A shared missing-field policy applies
+    equally to explicit selection and requested nested mappings.
+    """
     if policy == "error":
         raise KeyError(name)
     if policy == "warning":

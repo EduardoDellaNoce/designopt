@@ -315,12 +315,13 @@ class CallableMapping:
         Returns
         -------
         MappingResult
-            Validated measure arrays and auxiliary supplied function outputs.
+            Real measure rows without NaN, plus auxiliary supplied function outputs.
+            Signed infinities remain engineering response signals. Absent groups remain None.
 
         Raises
         ------
         ValueError
-            If a supplied function result does not contain one finite row per sample.
+            If a measure is nonreal, contains NaN, or lacks one row per sample.
         """
         samples = as_samples(design_sample)
         system_value = self._invoke(self.system_function, samples)
@@ -346,7 +347,25 @@ class CallableMapping:
         )
 
     def _invoke(self, function: SystemFunction, samples: FloatArray) -> object:
-        """Call the supplied system function using its configured parameter mode."""
+        """Bind this mapping's parameters and call mode to the shared callback policy.
+
+        Parameters
+        ----------
+        function : callable
+            Supplied system callback.
+        samples : numpy.ndarray
+            Validated design matrix with one sample per row.
+
+        Returns
+        -------
+        object
+            Raw callback result. Response validation occurs in :meth:`response`.
+
+        Notes
+        -----
+        The instance method binds the configured parameter state. The shared calling policy
+        applies omission, one-argument passing, or positional/keyword expansion.
+        """
         return _invoke_with_parameters(function, samples, self.parameters, self.parameter_mode)
 
     def _invoke_feasibility(self, function: SystemFunction, samples: FloatArray) -> object:
@@ -596,7 +615,13 @@ class SurrogateMapping:
         Returns
         -------
         MappingResult
-            Predicted measures plus original model outputs as metadata.
+            Finite predicted or default measures plus original model outputs as metadata.
+            An absent model with an absent default leaves its measure group unavailable.
+
+        Raises
+        ------
+        ValueError
+            If prediction values are nonreal or nonfinite, or row counts differ from samples.
         """
         samples = as_samples(design_sample)
         performance, performance_output = self._prediction_or_default(
@@ -618,7 +643,38 @@ class SurrogateMapping:
         samples: FloatArray,
         name: str,
     ) -> tuple[FloatArray | None, object | None]:
-        """Return model predictions, or repeat the default measure when no model is configured."""
+        """Return finite model predictions, or repeat a configured default when the model is absent.
+
+        Parameters
+        ----------
+        model : predictor, callable, or None
+            Model called with ``samples``, or through ``predict(samples)``. Tuple results
+            contain value and metadata. A noncallable ``mean`` field supplies prediction data.
+        default : array_like or None
+            Finite values repeated per sample, or no measure group when absent or empty.
+        samples : numpy.ndarray
+            Validated design matrix with one sample per row.
+        name : str
+            Measure-group name used in validation errors.
+
+        Returns
+        -------
+        measure : numpy.ndarray or None
+            Finite response matrix with one row per design. An absent model and default
+            produce no measure matrix.
+        metadata : object
+            Original model output, or None when no model is configured.
+
+        Raises
+        ------
+        ValueError
+            If a prediction tuple has the wrong length or numeric values/rows are invalid.
+
+        Notes
+        -----
+        Inspect a prediction's ``mean`` data field without invoking numeric ``mean`` methods.
+        This distinguishes a structured prediction result from an ordinary NumPy value.
+        """
         if model is not None:
             prediction = model(samples) if callable(model) else model.predict(samples)
             prediction_output = prediction
@@ -1262,7 +1318,31 @@ def _coerce_fixed_point_matrices(
     values: object | None,
     n_dimension: int,
 ) -> tuple[tuple[FloatArray, FloatArray], ...]:
-    """Convert fixed-point matrices into location and value arrays for each functional variable."""
+    """Select the present fixed interpolation constraints for each functional variable.
+
+    Parameters
+    ----------
+    locations, values : array_like or None
+        Equal row-by-variable matrices. NaN locations mark absent constraints. Values at
+        present locations must be finite. Both inputs can be absent or empty.
+    n_dimension : int
+        Required variable-column count.
+
+    Returns
+    -------
+    tuple of pairs of numpy.ndarray
+        Location and value vectors per variable. Absent constraints produce empty pairs.
+
+    Raises
+    ------
+    ValueError
+        If values lack locations, shapes differ, or a present constraint has nonfinite values.
+
+    Notes
+    -----
+    Filtering each column by its location marker preserves different fixed-point counts
+    across variables. The caller later validates support uniqueness and sorts each curve.
+    """
     if locations is None or np.asarray(locations).size == 0:
         if values is not None and np.asarray(values).size:
             raise ValueError("fixed_point_values require fixed_point_locations")

@@ -188,7 +188,9 @@ class ScoreFunction(Protocol):
         Parameters
         ----------
         deficits : numpy.ndarray
-            Deficit matrix for either the good or bad subset.
+            For good rows, signed deficits with NaN for inactive requirements. For bad
+            rows, nonnegative violations with zero for inactive or satisfied requirements.
+            Explicitly rejected rows never reach a custom scorer.
         weights : numpy.ndarray
             One positive weight per deficit column.
         *args, **kwargs : object
@@ -674,7 +676,9 @@ def deficit_to_label_score(
     score_good, score_bad : callable or {"worst-case", "max"}, optional
         Function or callable object for satisfying and violating rows. Without supplied
         functions, good rows use a negative weighted geometric mean of margins and bad rows
-        use the weighted Euclidean norm of violations.
+        use the weighted Euclidean norm of violations. Custom good scorers receive signed
+        deficits with NaN at inactive requirements. Custom bad scorers receive nonnegative
+        violations with zero at inactive or satisfied requirements.
     score_good_options, score_bad_options : sequence or mapping, optional
         Extra scorer arguments. An ordered sequence supplies positional arguments. A
         dictionary-like mapping supplies arguments by keyword name.
@@ -706,6 +710,9 @@ def deficit_to_label_score(
     An option mapping gives the scorer Python keyword arguments. An option sequence gives it
     positional arguments. When no options are supplied, call the scorer with the two documented
     arguments.
+    Inactive-channel markers let a custom good scorer omit unconstrained requirements.
+    Custom bad scorers receive only violations because satisfying margins must not offset
+    a violated requirement. Labels remain determined by the original deficits.
     """
 
     _validate_scoring_configuration(score_good, score_good_options, "score_good")

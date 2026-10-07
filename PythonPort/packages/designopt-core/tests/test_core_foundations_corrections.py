@@ -467,7 +467,7 @@ def test_weighted_derivative_scales_opposite_extreme_responses_before_cancellati
 
 
 def test_large_steps_preserve_a_finite_quadratic_hessian() -> None:
-    """Scaling before dividing by two large steps recovers the analytic curvature of0.02."""
+    """Scaling before dividing by two large steps recovers the analytic curvature of 0.02."""
 
     def quadratic(points: np.ndarray) -> np.ndarray:
         """Evaluate a quadratic whose value and step are individually representable."""

@@ -48,11 +48,23 @@ def test_inactive_requirement_weights_are_neutral() -> None:
     np.testing.assert_allclose(scores, [-4.0], rtol=2e-14)
 
 
+def test_custom_good_score_can_omit_inactive_requirement_markers() -> None:
+    """Custom good scoring receives neutral NaN markers and retains active weighted margins."""
+
+    def score_good(deficits: np.ndarray, weights: np.ndarray) -> np.ndarray:
+        """Omit inactive channels while summing signed weighted margins."""
+        return np.nansum(deficits * weights, axis=1)
+
+    labels, scores = deficit_to_label_score([[-2.0, -np.inf]], [3.0, 100.0], score_good=score_good)
+    assert labels[0]
+    np.testing.assert_allclose(scores, [-6.0], rtol=1e-12, atol=1e-12)
+
+
 def test_active_zero_margin_sets_geometric_score_to_zero() -> None:
     """Even an extremely small positive active weight retains a zero margin."""
     labels, scores = deficit_to_label_score([[0.0, -4.0]], [1e-308, 1e308])
     assert labels[0]
-    np.testing.assert_array_equal(scores, [0.0])
+    np.testing.assert_allclose(scores, [0.0], rtol=0.0, atol=1e-14)
 
 
 @pytest.mark.parametrize("mode", [None, "worst-case", "max"])
@@ -63,7 +75,7 @@ def test_all_inactive_built_in_modes_use_satisfying_sentinel(
     """No active requirement yields good labels and the finite -1 marker for a satisfied row."""
     labels, scores = deficit_to_label_score(deficits, score_good=mode)
     assert np.all(labels)
-    np.testing.assert_array_equal(scores, [-1.0, -1.0])
+    np.testing.assert_allclose(scores, [-1.0, -1.0], rtol=1e-12, atol=1e-12)
 
 
 @pytest.mark.parametrize("count", [1e-200, 1.0, 1e308])

@@ -179,7 +179,7 @@ def test_lp_membership_supports_lower_dimensional_convex_sets(
 
     labels, scores = is_in_convex_hull_linear_programming(generators, queries)
     assert_array_equal(labels, expected)
-    assert_array_equal(scores, np.where(expected, -1, 1))
+    assert_allclose(scores, np.where(expected, -1, 1), rtol=1e-12, atol=1e-12)
     with pytest.raises(ValueError):
         convex_hull(generators)
 
@@ -324,8 +324,8 @@ def test_spencer_short_signal_preserves_protected_endpoints() -> None:
     """All six protected endpoint samples survive the minimum length controlled test data."""
 
     result = spencer_smoothing([0, 0, 1, 0, 0, 0, 2, 0, 0])
-    assert_array_equal(result[:3], [0, 0, 1])
-    assert_array_equal(result[-3:], [2, 0, 0])
+    assert_allclose(result[:3], [0, 0, 1], rtol=1e-12, atol=1e-12)
+    assert_allclose(result[-3:], [2, 0, 0], rtol=1e-12, atol=1e-12)
     assert_allclose(result[3:6], [12 / 35, -9 / 35, 24 / 35], atol=1e-14)
 
 

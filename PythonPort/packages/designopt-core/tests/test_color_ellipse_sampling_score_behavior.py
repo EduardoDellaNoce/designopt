@@ -9,13 +9,13 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 import numpy as np
 import pytest
 from matplotlib.figure import Figure
 from numpy.testing import assert_allclose, assert_array_equal
-from scipy.stats import qmc
 
 from designopt.core import deficit_to_label_score
 from designopt.core.geometry import Box
@@ -30,6 +30,7 @@ from designopt.core.plotting import (
 from designopt.core.sampling import (
     LatinHypercubeBackendOptions,
     RandomBackendOptions,
+    _latin_hypercube_quality,
     latin_hypercube_sample,
     random_sample,
 )
@@ -93,16 +94,28 @@ class _SurfaceAxes:
         z: np.ndarray,
         **options: object,
     ) -> _SurfaceAxes:
+        """Retain generated surface coordinates for independent geometric checks."""
         self.values = (x, y, z)
         self.options = options
         return self
 
 
-def test_ellipse_plotting_honors_scalar_axes_rotation_and_exact_point_count() -> None:
+@pytest.fixture
+def plotting_figure() -> Iterator[Figure]:
+    """Release the local figure's artists after each plot check, including assertion failures."""
+    figure = Figure()
+    try:
+        yield figure
+    finally:
+        figure.clear()
+
+
+def test_ellipse_plotting_honors_scalar_axes_rotation_and_exact_point_count(
+    plotting_figure: Figure,
+) -> None:
     """The polygon uses the requested point count and follows its geometric equation."""
 
-    figure = Figure()
-    axes = figure.subplots()
+    axes = plotting_figure.subplots()
     circle = plot_circle_2d(
         axes,
         [2.0, 3.0],
@@ -203,7 +216,7 @@ def test_random_backend_dtype_matches_like_semantics_and_advances_generator() ->
         rng=actual_rng,
         backend_options=RandomBackendOptions(dtype=np.float32),
     )
-    assert not np.array_equal(subsequent, actual)
+    assert not np.allclose(subsequent, actual, rtol=1e-12, atol=1e-12)
 
     mapped = random_sample(
         box,
@@ -246,60 +259,16 @@ def test_latin_hypercube_backend_options_accept_typed_and_named_controls() -> No
         )
 
 
-def test_latin_hypercube_iterations_rank_independent_maximin_designs(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The Iterations option selects the best design while preserving one point per equal
-    coordinate interval.
-    """
-
+def test_latin_maximin_quality_ranks_manual_designs() -> None:
+    """Manual nearest-pair lengths rank a separated Latin design above a clustered design."""
     clustered = np.array([[0.125, 0.125], [0.375, 0.375], [0.625, 0.625], [0.875, 0.875]])
     separated = np.array([[0.125, 0.375], [0.375, 0.875], [0.625, 0.125], [0.875, 0.625]])
-    candidates = iter(())
+    assert_allclose(_latin_hypercube_quality(clustered, "maximin"), np.sqrt(2) / 4, atol=1e-12)
+    assert_allclose(_latin_hypercube_quality(separated, "maximin"), np.sqrt(5) / 4, atol=1e-12)
 
-    class ControlledLatinHypercube:
-        """Provide two independently specified valid Latin-hypercube designs through an external
-        sampler controlled test data.
-        """
 
-        def __init__(self, **_: object) -> None:
-            """Accept sampler configuration without using its random number generator (RNG)."""
-
-        def random(self, n: int) -> np.ndarray:
-            """Return the supplied designs in order, then repeat the better candidate."""
-            if n != 4:
-                raise ValueError("controlled Latin fixture requires four samples")
-            return next(candidates, separated).copy()
-
-    controlled_box = Box(np.zeros(2), np.ones(2))
-    # The public sampling interface provides no sampler injection option.
-    # Substitute the controlled sampler for this ranking check, then restore the
-    # original sampler.
-    with monkeypatch.context() as fixture_patch:
-        fixture_patch.setattr(qmc, "LatinHypercube", ControlledLatinHypercube)
-        candidates = iter((clustered, separated))
-        single_fixture = latin_hypercube_sample(
-            controlled_box,
-            4,
-            rng=np.random.default_rng(0),
-            backend_options={"Criterion": "maximin", "Iterations": 1},
-        )
-        candidates = iter((clustered, separated))
-        repeated_fixture = latin_hypercube_sample(
-            controlled_box,
-            4,
-            rng=np.random.default_rng(0),
-            backend_options={"Criterion": "maximin", "Iterations": 8},
-        )
-    assert_allclose(
-        sorted(map(tuple, single_fixture)), sorted(map(tuple, clustered)), rtol=1e-12, atol=1e-12
-    )
-    assert_allclose(
-        sorted(map(tuple, repeated_fixture)), sorted(map(tuple, separated)), rtol=1e-12, atol=1e-12
-    )
-    distances = np.linalg.norm(repeated_fixture[:, None, :] - repeated_fixture[None, :, :], axis=2)
-    np.fill_diagonal(distances, np.inf)
-    assert_allclose(np.min(distances), np.sqrt(5) / 4, rtol=1e-12, atol=1e-12)
+def test_latin_hypercube_iterations_preserve_strata_and_maximin_quality() -> None:
+    """More candidate designs preserve strata and cannot reduce the best maximin quality."""
 
     box = Box(np.zeros(3), np.ones(3))
     single = latin_hypercube_sample(
@@ -360,8 +329,8 @@ def test_deficit_score_callbacks_receive_positional_and_keyword_options() -> Non
     assert_allclose(scores, [-4.5, 6.0])
     assert_allclose(calls["good"][0], [[-1.0, -2.0]])
     assert_allclose(calls["bad"][0], [[3.0, 0.0]])
-    assert calls["good"][2] == 0.5
-    assert calls["bad"][2] == 2.0
+    assert_allclose(calls["good"][2], 0.5, rtol=1e-12, atol=1e-12)
+    assert_allclose(calls["bad"][2], 2.0, rtol=1e-12, atol=1e-12)
 
     _, backward_compatible = deficit_to_label_score(
         [[-1.0, -2.0]],

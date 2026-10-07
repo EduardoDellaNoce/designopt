@@ -118,6 +118,16 @@ def get_date_time(include_milliseconds: bool = False) -> str:
     -------
     str
         ``YYYY-MM-DD_HH-MM-SS`` or ``YYYY-MM-DD_HH-MM-SS-mmm``.
+
+    Raises
+    ------
+    TypeError
+        If include_milliseconds is not Boolean.
+
+    Notes
+    -----
+    Format the local clock with hyphens instead of colons, which are invalid in Windows names.
+    Milliseconds use the first three decimal digits of the clock's microsecond field.
     """
 
     if not isinstance(include_milliseconds, bool):
@@ -200,6 +210,19 @@ class ConsoleLogging:
         Additional destinations receiving formatted messages without added terminators.
     logger : logging.Logger, optional
         Logger receiving enabled records; defaults to ``designopt.console``.
+
+    Raises
+    ------
+    ValueError
+        If severity_log_level is not an accepted name or integer threshold.
+    TypeError
+        If a supplied stream does not expose write.
+
+    Notes
+    -----
+    Compare the configured severity threshold with each message severity before emitting it.
+    The selected Python logger also applies its own filters. Explicit streams receive the
+    formatted message directly. The error method raises even when emission is disabled.
     """
 
     severity_level_names = ("ALL", "TRACE", "DEBUG", "INFO", "WARN", "ERROR", "OFF")
@@ -327,7 +350,7 @@ class ConsoleLogging:
         )
 
     def error(self, message: str, *args: object) -> None:
-        """Record the error message, then raise :class:`ConsoleLoggingError`.
+        """Raise ConsoleLoggingError and record the message when error emission is enabled.
 
         Parameters
         ----------
@@ -337,6 +360,11 @@ class ConsoleLogging:
         *args : object
             Optional format string after an identifier and values interpolated with the
             percent operator.
+
+        Raises
+        ------
+        ConsoleLoggingError
+            Always, carrying the formatted message and any supplied diagnostic identifier.
 
         Notes
         -----
@@ -407,6 +435,15 @@ class RunArchive:
     path : pathlib.Path or None
         Created run directory after entering the context.
 
+    Raises
+    ------
+    RuntimeError
+        If an active instance is entered again, or console-capture contexts exit out of order.
+    TypeError, ValueError
+        If entry configuration, resource evidence, or archive inputs are invalid.
+    OSError
+        If creating files, copying inputs, or opening logging streams fails.
+
     Notes
     -----
     Each file addition first copies the prior archive so a handled failure can restore it. Batch
@@ -433,8 +470,18 @@ class RunArchive:
     _active: bool = field(init=False, default=False, repr=False)
 
     def __enter__(self) -> RunArchive:
-        """Create the run folder, copy requested inputs, and attach this context's logging
-        resources.
+        """Create the run folder, copy requested inputs, and attach logging resources.
+
+        Returns
+        -------
+        RunArchive
+            This active instance, with path set to its new run directory.
+
+        Notes
+        -----
+        Validate resource evidence before creating the directory. If later entry work fails,
+        close acquired logging resources and remove only the newly created run directory.
+        Captured console streams form a nested stack so each exit restores its direct predecessor.
         """
         if self._active:
             raise RuntimeError("RunArchive instance is already active")
@@ -636,6 +683,13 @@ def create_run_directory(root: Path | str, folder_name: str) -> Path:
     pathlib.Path
         Newly created unique directory.
 
+    Raises
+    ------
+    ValueError
+        If folder_name is not one portable directory component.
+    OSError
+        If filesystem directory creation fails.
+
     Returns ``root/RESULTS/folder_name/timestamp``. Existing timestamps receive ``_001``,
     ``_002``, and subsequent collision suffixes.
     """
@@ -680,16 +734,30 @@ def archive_files(
     search_folders : iterable of path_like
         Source folders searched in order.
 
-    Notes
-    -----
-    Only relative, names that cannot move outside the selected directory are accepted. Search
-    folders are tried in order, missing files produce warnings, and metadata is preserved with
-    :func:`shutil.copy2`.
-
     Returns
     -------
     tuple of pathlib.Path
         Destination paths for files that were found and copied.
+
+    Raises
+    ------
+    ValueError
+        If a requested path traverses parents, a source escapes its search root, or an archive
+        tree or lock contains an unsafe link or path redirection.
+    FileExistsError
+        If requested destinations collide or an archived destination already exists.
+    TimeoutError
+        If another process holds the archive lock beyond its operational wait limit.
+    OSError
+        If filesystem copying or replacement fails.
+
+    Notes
+    -----
+    Accept only relative names that remain inside the selected directory. Search folders are
+    tried in order. Missing files produce warnings. shutil.copy2 preserves source metadata.
+    Copy the prior archive and additions to a temporary tree before replacing Files.
+    The lock serializes updates so concurrent additions cannot replace each other's state.
+    Stored stage and backup trees permit recovery when the next update follows an interruption.
     """
 
     resolved_run_directory = run_directory.resolve(strict=True)
@@ -711,8 +779,30 @@ def _archive_files_transaction(
     """While holding the per-run lock, copy requested files and replace the archive with the
     completed directory tree.
 
+    Parameters
+    ----------
+    run_directory : pathlib.Path
+        Existing resolved run directory whose per-run lock the caller already holds.
+    files, search_folders : iterable of path_like
+        Relative requested files and ordered source roots.
+
+    Returns
+    -------
+    tuple of pathlib.Path
+        Committed destinations for each found requested file, in request order.
+
+    Raises
+    ------
+    ValueError, FileExistsError, OSError
+        If containment, collision, copying, or replacement checks fail.
+    RuntimeError
+        If interrupted archive state contains multiple backups and needs manual recovery.
+
+    Notes
+    -----
     The lock permits only one update at a time. Temporary copies retain prior files for
-    recovery.
+    recovery. Validate all requested destinations before copying. After a failed replacement,
+    restore the prior Files tree; a cleanup failure after commit emits a warning.
     """
     resolved_run_directory = run_directory.resolve(strict=True)
     archive_directory = run_directory / "Files"
@@ -807,8 +897,27 @@ def _recover_interrupted_archive_transaction(
 ) -> None:
     """Recover temporary archive directory trees left by process termination.
 
+    Parameters
+    ----------
+    run_directory : pathlib.Path
+        Existing run directory, inspected while its archive lock is held.
+    archive_directory : pathlib.Path
+        Files destination below run_directory.
+
+    Raises
+    ------
+    RuntimeError
+        If more than one backup tree requires a manual choice.
+    ValueError
+        If a transaction tree contains a link or escapes the run directory.
+    OSError
+        If restoring or removing a transaction tree fails.
+
+    Notes
+    -----
     Restore prior committed data and discard incomplete updates according to the stored
-    transaction state.
+    transaction state. A backup is prior data when Files is absent; when Files exists, its
+    replacement completed and the backup can be removed. Staging trees are never committed here.
     """
     transaction_pattern = re.compile(r"^\.Files-(stage|backup)-[0-9a-f]{32}$")
     transients = tuple(
@@ -842,7 +951,35 @@ def _exclusive_archive_lock(
     *,
     timeout_seconds: float = 30.0,
 ) -> Iterator[None]:
-    """Acquire thread and process locks for one run directory, then release both on context exit."""
+    """Acquire thread and process locks for one run directory, then release both on exit.
+
+    Parameters
+    ----------
+    run_directory : pathlib.Path
+        Existing resolved directory containing the owned .Files.lock file.
+    timeout_seconds : float, default=30.0
+        Operational limit for waiting on another process. It is not an algorithm speed test.
+
+    Yields
+    ------
+    None
+        Exclusive access to the archive update while the context is active.
+
+    Raises
+    ------
+    ValueError
+        If the lock file is linked, redirected, or not the opened regular file.
+    TimeoutError
+        If process-lock acquisition exceeds the wait limit.
+    OSError
+        If filesystem locking or unlocking fails.
+
+    Notes
+    -----
+    A per-directory thread lock serializes callers in this process. An operating-system file
+    lock serializes other processes. Release the file lock in finally so exceptions cannot retain
+    the lock after context exit.
+    """
     lock_path = run_directory / ".Files.lock"
     with _ARCHIVE_LOCKS_GUARD:
         thread_lock = _ARCHIVE_LOCKS.setdefault(lock_path, threading.RLock())
@@ -887,8 +1024,10 @@ def _validate_archive_lock_file(path: Path, stream: BinaryIO) -> None:
 
 
 def _lock_one_byte(stream: BinaryIO) -> None:
-    """Acquire an operating-system lock that fails immediately when another process holds it on one
-    file byte.
+    """Lock the archive synchronization file without waiting inside the operating system.
+
+    Windows locks one byte. POSIX locks the file. All archive writers use the same lock file,
+    so either mechanism excludes another process. The caller owns bounded retry and release.
     """
     stream.seek(0)
     if os.name == "nt":
@@ -903,7 +1042,10 @@ def _lock_one_byte(stream: BinaryIO) -> None:
 
 
 def _unlock_one_byte(stream: BinaryIO) -> None:
-    """Release the operating-system lock on one file byte."""
+    """Release the synchronization-file lock acquired by _lock_one_byte.
+
+    Use the matching one-byte Windows lock or whole-file POSIX lock release.
+    """
     stream.seek(0)
     if os.name == "nt":
         windows_locking = importlib.import_module("msvcrt")

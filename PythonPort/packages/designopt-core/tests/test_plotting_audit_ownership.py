@@ -7,6 +7,7 @@ Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -26,20 +27,32 @@ from designopt.core.plotting import (
 from designopt.core.plotting.colors import colormap_viridis
 
 
-def test_unsupported_monochrome_export_raises_before_writing(tmp_path: Path) -> None:
+@pytest.fixture
+def figure() -> Iterator[Figure]:
+    """Supply a noninteractive figure and release its artists after success or failure."""
+    owned = Figure()
+    FigureCanvasAgg(owned)
+    try:
+        yield owned
+    finally:
+        owned.clear()
+        plt.close(owned)
+
+
+def test_unsupported_monochrome_export_raises_before_writing(
+    figure: Figure, tmp_path: Path
+) -> None:
     """An unsupported monochrome request cannot silently produce colored Encapsulated PostScript
     (EPS).
     """
-    figure = Figure()
     figure.subplots().plot([0, 1], color="red")
     with pytest.raises(ValueError, match="eps-b&w"):
         save_print_figure(figure, tmp_path / "plot", print_format=["eps-b&w"])
     assert not list(tmp_path.iterdir())
 
 
-def test_axes_grid_disable_and_minimum_tick_sizes_are_honored() -> None:
+def test_axes_grid_disable_and_minimum_tick_sizes_are_honored(figure: Figure) -> None:
     """Formatting disables grids and preserves larger existing tick text."""
-    figure = Figure()
     axis = figure.subplots()
     axis.grid(True)
     style_axes(axis, grid=False)
@@ -49,10 +62,11 @@ def test_axes_grid_disable_and_minimum_tick_sizes_are_honored() -> None:
     assert all(label.get_fontsize() >= 20 for label in axis.get_xticklabels())
 
 
-def test_export_savefig_overrides_and_rotation_restore_camera(tmp_path: Path) -> None:
+def test_export_savefig_overrides_and_rotation_restore_camera(
+    figure: Figure, tmp_path: Path
+) -> None:
     """Matplotlib savefig options override defaults and rotation leaves the camera intact."""
-    figure = Figure(figsize=(2, 2))
-    FigureCanvasAgg(figure)
+    figure.set_size_inches(2, 2)
     axis = figure.add_subplot(projection="3d")
     axis.plot([0, 1], [0, 1], [0, 1])
     axis.view_init(15, 25, roll=30, vertical_axis="x")
@@ -113,6 +127,7 @@ def test_hidden_rotation_capture_preserves_borrowed_figure_selection(tmp_path: P
         assert plt.gcf() is caller
         assert_allclose(caller_line.get_ydata(), [2, 3], atol=1e-12)
     finally:
+        figure.clear()
         plt.close(caller)
 
 

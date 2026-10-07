@@ -38,6 +38,24 @@ def _local_facet_projections(
 ) -> tuple[FloatArray, FloatArray]:
     """Project point differences onto facet normals and estimate local floating-point error.
 
+    Parameters
+    ----------
+    queries : numpy.ndarray
+        Finite query coordinates with shape ``(n_queries, n_dimensions)``.
+    references, normals : numpy.ndarray
+        Matrices with shape ``(n_facets, n_dimensions)``. Each reference belongs to its
+        facet; each normal defines that facet's projection direction.
+    hull_extent : numpy.ndarray
+        Nonnegative coordinate widths with one value per dimension.
+
+    Returns
+    -------
+    projections, tolerances : numpy.ndarray
+        Signed projections and local rounding allowances of shape ``(n_queries, n_facets)``.
+        Allowances use ten floating-point spacings at the larger local projected magnitude.
+
+    Notes
+    -----
     A facet normal is perpendicular to the boundary face. With a unit normal, its dot product
     with a point difference gives the signed scalar projection onto the normal direction. A
     nonunit normal scales that value by its length. Local differences keep the error estimate
@@ -339,6 +357,17 @@ def find_facet_reference_point_normal(
     reference_points, normals : numpy.ndarray
         One reference point and unit normal per facet. Normal signs are arbitrary; use
         :func:`find_convex_hull_facet_normal_inside` when inward orientation is required.
+
+    Raises
+    ------
+    ValueError
+        If indices or the reference preference are invalid, or a facet is degenerate.
+
+    Notes
+    -----
+    Edge differences span the facet. Their singular value decomposition (SVD) identifies
+    a vector perpendicular to every edge. Normalizing this vector gives a unit normal.
+    A full-rank facet has exactly one such direction, with either sign allowed.
     """
 
     vertices = as_samples(facet_vertices)
@@ -394,6 +423,12 @@ def find_convex_hull_facet_normal_inside(
         Hull-facet vertex indices starting at zero for the first vertex.
     measure : float
         Hull measure in the input coordinate units.
+
+    Notes
+    -----
+    The mean of full-dimensional hull generators lies inside their convex hull. Compare
+    each facet normal with the vector from that mean to the facet reference. Reverse
+    outward-pointing normals so nonnegative projections identify the inward half-space.
     """
 
     samples = as_samples(points)
@@ -482,7 +517,8 @@ def is_in_convex_hull_with_facet_normal(
     inside : numpy.ndarray
         Boolean membership labels.
     score : numpy.ndarray
-        Maximum facet deficit, or the variant aggregate score.
+        Maximum tolerance-adjusted facet deficit, or the variant aggregate score. Each
+        deficit is the negative inward projection minus its applicable tolerance.
     """
 
     references = as_samples(facet_points)

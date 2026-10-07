@@ -164,6 +164,20 @@ def _count_ratio(
 ) -> FloatArray:
     """Scale participating counts before calculating their ratio.
 
+    Parameters
+    ----------
+    counts : tuple of numpy.ndarray
+        Validated nonnegative finite count arrays with equal shapes.
+    numerator_weights, denominator_weights : tuple of float
+        One fixed multiplier per participating count array.
+
+    Returns
+    -------
+    numpy.ndarray
+        Weighted count ratios with the common count shape. Zero divided by zero remains NaN.
+
+    Notes
+    -----
     A common scale preserves the ratio and prevents intermediate count sums from overflowing.
     """
     values = np.stack(counts)

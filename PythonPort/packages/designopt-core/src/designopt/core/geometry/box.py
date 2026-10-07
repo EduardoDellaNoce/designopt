@@ -264,7 +264,8 @@ def points_in_box(samples: object, box: Box) -> tuple[BoolArray, FloatArray]:
     score : numpy.ndarray
         Maximum signed bound violation per sample, normalized by side length. Scores are
         non-positive inside and positive outside. Fixed dimensions with zero side length use
-        a scale of one.
+        a scale of one. A box with no dimensions accepts every empty-coordinate row and
+        returns negative infinity because no bound contributes a violation.
     """
 
     points = as_samples(samples)

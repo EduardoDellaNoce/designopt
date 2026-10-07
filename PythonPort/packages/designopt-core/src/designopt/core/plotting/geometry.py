@@ -26,7 +26,30 @@ from designopt.core.resources import ResourceBudgetPolicy
 
 
 def _indices(value: object, dimension: int) -> IntArray:
-    """Validate hull indices and convert them to a facet-index matrix of the required width."""
+    """Validate hull indices and return a facet-index matrix of the required width.
+
+    Parameters
+    ----------
+    value : array_like
+        Nonnegative integer point indices. A vector is interpreted as one-column facets.
+    dimension : int
+        Required number of point indices per facet.
+
+    Returns
+    -------
+    ndarray of int
+        Matrix of shape (n_facets, dimension).
+
+    Raises
+    ------
+    ValueError
+        If entries are not supported integers or the facet matrix has an invalid width.
+
+    Notes
+    -----
+    Check original values before integer conversion so fractions or complex parts cannot alter
+    the selected vertices. Converting a vector to one column preserves one-dimensional endpoints.
+    """
     indices = as_integer_array(value, name="hull_indices", minimum=0)
     if indices.ndim == 1:
         indices = indices[:, None]
@@ -56,6 +79,18 @@ def plot_convex_hull_1d(
     -------
     matplotlib.lines.Line2D
         Created line graphics object (Matplotlib artist).
+
+    Raises
+    ------
+    ValueError
+        If samples or integer hull indices are invalid.
+    IndexError
+        If a hull index is outside the sample rows.
+
+    Notes
+    -----
+    Place the selected one-dimensional endpoints on y=0. Their x coordinates retain the hull's
+    interval. The caller supplies its endpoints; this function does not calculate a convex hull.
 
     ``hull_indices`` contains point indices starting at zero with one column. Keyword options
     are forwarded to :meth:`Axes.plot`; markers default to circles. Returns the created
@@ -94,6 +129,18 @@ def plot_convex_hull_2d(
     matplotlib.collections.LineCollection
         Collection added to ``axes``.
 
+    Raises
+    ------
+    ValueError
+        If samples or integer hull indices are invalid.
+    IndexError
+        If a hull index is outside the sample rows.
+
+    Notes
+    -----
+    Gather two vertices per edge and create a line collection. Rendering these supplied facets
+    preserves their boundary geometry without recalculating the convex hull.
+
     Each row of ``hull_indices`` selects two vertices using indices starting at zero from the
     ``hull_samples`` matrix, with one sample per row. Collection options are forwarded to
     :class:`~matplotlib.collections.LineCollection`.
@@ -130,6 +177,18 @@ def plot_convex_hull_3d(
     -------
     Poly3DCollection
         Collection added to ``axes``.
+
+    Raises
+    ------
+    ValueError
+        If samples or integer hull indices are invalid.
+    IndexError
+        If a hull index is outside the sample rows.
+
+    Notes
+    -----
+    Gather three vertices per supplied facet. A polygon collection draws those triangles;
+    this function does not calculate hull facets from the points.
 
     Each index row selects three vertices using indices starting at zero. The collection
     defaults to alpha (opacity) 0.25, is added to ``axes``, and the view limits are autoscaled.
@@ -178,6 +237,13 @@ def plot_circle_2d(
     -------
     matplotlib.patches.Polygon
         Circle patch added to ``axes``.
+
+    Raises
+    ------
+    ValueError
+        If center, radius, or point count is invalid.
+    OverflowError
+        If generated vertices or known arrays exceed resource_policy.
 
     ``center`` contains x/y coordinates, ``radius`` is positive and finite, and
     ``number_points`` is at least three. Patch options are forwarded to :func:`plot_ellipse_2d`.
@@ -244,6 +310,13 @@ def plot_ellipse_2d(
     -------
     matplotlib.patches.Polygon
         Created patch already added to ``axes``.
+
+    Raises
+    ------
+    ValueError
+        If center, semi_axes, rotation, or point count is invalid, or aliases conflict.
+    OverflowError
+        If generated vertices or known arrays exceed resource_policy.
 
     Notes
     -----
@@ -354,12 +427,23 @@ def plot_ellipsoid_3d(
     matplotlib.collections.Collection
         Surface graphics object returned by Matplotlib.
 
+    Raises
+    ------
+    ValueError
+        If geometry, angles, or point count is invalid, or aliases conflict.
+    OverflowError
+        If generated grid samples or known arrays exceed resource_policy.
+
     Notes
     -----
     ``rotation_angle`` accepts an x/y/z angle vector. For positional compatibility, a
     three-value ``alpha`` argument is interpreted the same way when ``beta`` and ``gamma``
     retain their defaults. ``resolution`` is retained as a deprecated Python alias for
     ``number_points``.
+
+    The regular point count accepts at least two points per angular axis. The deprecated
+    resolution alias requires at least four. These limits validate the selected existing route;
+    they do not change the requested sampling resolution.
     """
 
     options = dict(surface_options)
@@ -468,6 +552,13 @@ def plot_sphere_3d(
     object
         Matplotlib surface graphics object.
 
+    Raises
+    ------
+    ValueError
+        If center, radius, or point count is invalid, or resolution aliases conflict.
+    OverflowError
+        If generated grid samples or known arrays exceed resource_policy.
+
     This convenience wrapper passes three equal semi-axes to :func:`plot_ellipsoid_3d`;
     resolution and surface options are unchanged.
     """
@@ -513,7 +604,7 @@ def shaded_region_polygon(
     lower: object,
     upper: object,
 ) -> FloatArray:
-    """Build a closed polygon from the lower and upper interval bounds along a line.
+    """Build boundary vertices from the lower and upper interval bounds along a line.
 
     Traverse the lower bound forward and the upper bound backward to form the boundary.
 
@@ -527,6 +618,16 @@ def shaded_region_polygon(
     numpy.ndarray
         ``(2 * n_points, 2)`` vertices: lower curve forward followed by upper curve in
         reverse.
+
+    Raises
+    ------
+    ValueError
+        If the coordinate and bound vectors differ in length or contain invalid real values.
+
+    Notes
+    -----
+    Opposite traversal directions connect both bounds around the shaded interval. The returned
+    vertices omit a repeated closing endpoint; a Matplotlib polygon closes the final edge.
     """
 
     x_values = as_vector(x, name="x")
@@ -570,6 +671,11 @@ def plot_line_with_shaded_region(
         Center-line graphics object.
     region : matplotlib.collections.PolyCollection
         Shaded-band collection.
+
+    Raises
+    ------
+    ValueError
+        If coordinate, line, or difference vectors have invalid lengths or real values.
 
     ``x``, ``line``, and differences are equal-length finite vectors. When ``lower_difference``
     is omitted, the upper difference is used symmetrically. The region defaults to alpha

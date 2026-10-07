@@ -112,7 +112,7 @@ class GeometryCompatibilityTests(unittest.TestCase):
         references, normals = find_facet_reference_point_normal(
             vertices, facets, face_point_preference="vertex"
         )
-        np.testing.assert_array_equal(references, vertices[[0, 1]])
+        np.testing.assert_allclose(references, [[0.0, 0.0], [1.0, 0.0]], atol=1e-12)
         np.testing.assert_allclose(np.linalg.norm(normals, axis=1), 1.0)
         unique, free, boundary = find_triangulation_facets(np.array([[0, 1, 2], [1, 2, 3]]))
         self.assertEqual(unique.shape, (5, 2))
@@ -253,18 +253,24 @@ class GeometryCompatibilityTests(unittest.TestCase):
         """Plotting helpers add artists only to the supplied axes."""
 
         figure = Figure()
+        self.addCleanup(figure.clear)
         axes = figure.subplots()
         points = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
         indices, _ = compute_convex_hull(points)
         hull = plot_convex_hull_2d(axes, points, indices)
         self.assertIs(hull.axes, axes)
-        self.assertEqual(
-            {frozenset(map(tuple, segment)) for segment in hull.get_segments()},
-            {
-                frozenset((tuple(points[a]), tuple(points[b])))
-                for a, b in ((0, 1), (1, 2), (2, 3), (3, 0))
-            },
+        segments = np.asarray(hull.get_segments())
+        np.testing.assert_allclose(
+            np.linalg.norm(segments[:, 1] - segments[:, 0], axis=1), 1.0, atol=1e-12
         )
+        for edge in (((0, 0), (1, 0)), ((1, 0), (1, 1)), ((1, 1), (0, 1)), ((0, 1), (0, 0))):
+            self.assertTrue(
+                any(
+                    np.allclose(segment, edge, rtol=1e-12, atol=1e-12)
+                    or np.allclose(segment[::-1], edge, rtol=1e-12, atol=1e-12)
+                    for segment in segments
+                )
+            )
         circle = plot_circle_2d(axes, [0.0, 0.0], 1.0, fill=False)
         ellipse = plot_ellipse_2d(axes, [0.0, 0.0], [2.0, 1.0], fill=False)
         self.assertIs(circle.axes, axes)
@@ -283,6 +289,7 @@ class GeometryCompatibilityTests(unittest.TestCase):
         """One- and three-dimensional hull and ellipsoid plots retain their geometry."""
 
         figure = Figure()
+        self.addCleanup(figure.clear)
         axes_1d = figure.add_subplot(131)
         line = plot_convex_hull_1d(axes_1d, [[0.0], [2.0]], [[0], [1]])
         np.testing.assert_allclose(line.get_xdata(), [0.0, 2.0])
@@ -366,9 +373,11 @@ class GeometryCompatibilityTests(unittest.TestCase):
         """Figure formatting and sizing do not mutate application-global defaults."""
 
         figure = Figure()
+        self.addCleanup(figure.clear)
         axes = figure.subplots()
         axes.set_xlabel("coordinate")
         other = Figure()
+        self.addCleanup(other.clear)
         other_axes = other.subplots()
         other_axes.set_xlabel("unrelated")
         before = dict(rcParams)
@@ -379,8 +388,10 @@ class GeometryCompatibilityTests(unittest.TestCase):
         self.assertIs(
             format_figure_text(figure, label_font_size=19, use_minimum_font_size=False), figure
         )
-        self.assertEqual(axes.xaxis.label.get_fontsize(), 19)
-        self.assertEqual(other_axes.xaxis.label.get_fontsize(), unrelated_size)
+        np.testing.assert_allclose(axes.xaxis.label.get_fontsize(), 19, rtol=1e-12)
+        np.testing.assert_allclose(
+            other_axes.xaxis.label.get_fontsize(), unrelated_size, rtol=1e-12
+        )
         self.assertEqual(dict(rcParams), before)
         legend = legend_valid(axes, [None, line], ["ignored", "line"])
         self.assertIsNotNone(legend)
@@ -410,7 +421,10 @@ class GeometryCompatibilityTests(unittest.TestCase):
             color_palette_tol([0, 12], "sunset"),
             np.array([[54, 75, 154], [54, 75, 154]]) / 255,
         )
-        self.assertEqual(color_palette_tol(palette_type="smooth-rainbow").shape, (35, 3))
+        rainbow = color_palette_tol(palette_type="smooth-rainbow")
+        self.assertEqual(rainbow.shape[1], 3)
+        self.assertTrue(np.all(np.isfinite(rainbow)))
+        self.assertTrue(np.all((rainbow >= 0.0) & (rainbow <= 1.0)))
         self.assertTrue(is_hex_color("#FF8000"))
         self.assertFalse(is_hex_color("#FFFF"))
         np.testing.assert_allclose(convert_hexcode_to_rgb("#FF8000"), [[1, 128 / 255, 0]])

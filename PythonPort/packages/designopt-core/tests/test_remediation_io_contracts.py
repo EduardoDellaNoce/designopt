@@ -30,7 +30,7 @@ def test_special_numeric_literals_preserve_unavailable_and_infinite_values() -> 
     """NaN remains unavailable while signed Infinity retains its sign."""
     parsed = parse_spreadsheet_value("[Infinity,-iNfInItY,NaN;1,2,3]")
     assert isinstance(parsed, np.ndarray)
-    np.testing.assert_equal(parsed, [[np.inf, -np.inf, np.nan], [1, 2, 3]])
+    np.testing.assert_allclose(parsed, [[np.inf, -np.inf, np.nan], [1, 2, 3]], rtol=1e-12)
 
 
 def test_field_extraction_combines_rename_prefix_and_nested_values() -> None:
@@ -49,11 +49,11 @@ def test_field_extraction_combines_rename_prefix_and_nested_values() -> None:
     ) == {"retained": 1, "rate": 2, "alpha": 3}
 
     def callback() -> int:
-        return 42
+        """Fail if extraction invokes a callable that must remain a borrowed field value."""
+        raise AssertionError("field extraction invoked supplied callback")
 
     result = extract_fields({}, ["callback"], defaults={"callback": callback})
-    assert callable(result["callback"])
-    assert result["callback"]() == 42
+    assert result["callback"] is callback
 
 
 def test_field_missing_and_collision_policies_are_explicit() -> None:
@@ -71,16 +71,18 @@ def test_field_missing_and_collision_policies_are_explicit() -> None:
 def test_headerless_workbook_retains_first_numeric_row(tmp_path: Path) -> None:
     """An explicit selection of data without a header row retains both paired samples."""
     workbook = openpyxl.Workbook()
-    sheet = workbook.active
-    assert sheet is not None
-    sheet.append([1, 10])
-    sheet.append([2, 20])
     filename = tmp_path / "model.xlsx"
-    workbook.save(filename)
-    workbook.close()
+    try:
+        sheet = workbook.active
+        assert sheet is not None
+        sheet.append([1, 10])
+        sheet.append([2, 20])
+        workbook.save(filename)
+    finally:
+        workbook.close()
     result = read_workbook_model_data(filename, has_header=False, quantity_columns=[1])
-    np.testing.assert_array_equal(result.design_samples, [[1], [2]])
-    np.testing.assert_array_equal(result.measure_samples, [[10], [20]])
+    np.testing.assert_allclose(result.design_samples, [[1], [2]], rtol=1e-12)
+    np.testing.assert_allclose(result.measure_samples, [[10], [20]], rtol=1e-12)
     with pytest.raises(ValueError, match="rows"):
         read_workbook_model_data(
             filename, has_header=False, limits=WorkbookReadLimits(maximum_rows=1)
@@ -90,13 +92,15 @@ def test_headerless_workbook_retains_first_numeric_row(tmp_path: Path) -> None:
 def test_two_sheet_models_require_paired_rows(tmp_path: Path) -> None:
     """Unequal independent sheet rows cannot create an unpaired model."""
     workbook = openpyxl.Workbook()
-    design = workbook.active
-    assert design is not None
-    design.append([1])
-    design.append([2])
-    workbook.create_sheet("Response").append([10])
     filename = tmp_path / "unpaired.xlsx"
-    workbook.save(filename)
-    workbook.close()
+    try:
+        design = workbook.active
+        assert design is not None
+        design.append([1])
+        design.append([2])
+        workbook.create_sheet("Response").append([10])
+        workbook.save(filename)
+    finally:
+        workbook.close()
     with pytest.raises(ValueError, match="row counts"):
         read_workbook_model_data(filename, has_header=False)

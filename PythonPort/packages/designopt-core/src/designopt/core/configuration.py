@@ -131,7 +131,37 @@ def configuration_status(
 
 
 def _capture(value: object, budget: dict[str, int], depth: int) -> tuple[object, bool]:
-    """Visit one configuration value within a shared traversal budget."""
+    """Capture one configuration value and report whether its input evidence is complete.
+
+    Parameters
+    ----------
+    value : object
+        Declared collaborator, supported plain value, or nested configuration container.
+    budget : dict
+        Shared ``remaining`` entry count. Each recursive visit decrements this count.
+    depth : int
+        Current nesting level. Levels above 16 produce incomplete resource-limit evidence.
+
+    Returns
+    -------
+    description : object
+        Independent comparison data containing values, type tokens, or array digests.
+        Opaque objects produce a descriptor without inspecting unknown instance state.
+    complete : bool
+        True only when every visited input has supported or explicitly declared evidence.
+        Ambiguous canonical mapping keys and truncated visits remain incomplete.
+
+    Raises
+    ------
+    TypeError
+        If a declaration returns a completeness flag that is not Boolean.
+
+    Notes
+    -----
+    Recursive tags distinguish concrete value types as well as their values. Shared visit
+    limits bound container traversal. Array digests avoid retaining live array references.
+    Incomplete descriptions can support comparison but cannot certify fresh results.
+    """
     budget["remaining"] -= 1
     if depth > 16 or budget["remaining"] < 0:
         return {"state": "unverifiable_resource_limit"}, False
@@ -284,7 +314,32 @@ def clone_configuration[T](value: T) -> T:
 
 
 def _clone(value: object, depth: int) -> object:
-    """Copy one declared configuration value while limiting recursive container work."""
+    """Clone a declared collaborator or copy a supported container within the nesting limit.
+
+    Parameters
+    ----------
+    value : object
+        Value to clone. A collaborator can implement ``clone_configuration()``.
+    depth : int
+        Current nesting level. Values deeper than 16 levels remain borrowed.
+
+    Returns
+    -------
+    object
+        Exact-class declared clone, copied dictionary or list, or tuple for other sequences.
+        Other mappings use owned snapshot storage. Unsupported values remain borrowed.
+
+    Raises
+    ------
+    TypeError
+        If a declared clone changes the collaborator's concrete class.
+
+    Notes
+    -----
+    Structural container copies isolate supported entries. They do not certify hidden
+    subclass state. Explicit model cloning preserves the declared implementation instead
+    of reconstructing it as a base class.
+    """
     if depth > 16:
         return value
     clone = getattr(value, "clone_configuration", None)
@@ -311,6 +366,18 @@ def _type_name(value: object) -> str:
 def _type_identity(value: object) -> tuple[str, str]:
     """Assign a serializable identity token without retaining the concrete class.
 
+    Parameters
+    ----------
+    value : object
+        Value whose concrete class determines its identity.
+
+    Returns
+    -------
+    tuple of str
+        Qualified class name and process-local random class token.
+
+    Notes
+    -----
     Recreated classes can share a qualified name or reuse a released memory address.
     A weak reference confirms the live class for each address. A fresh random token
     distinguishes each new class while the capture keeps only the token strings.

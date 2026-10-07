@@ -885,6 +885,33 @@ def _nearest_distances(
 ) -> FloatArray:
     """Calculate nearest distances in bounded blocks using the same fixed metric parameters.
 
+    Parameters
+    ----------
+    query, reference : numpy.ndarray
+        Finite coordinate matrices with equal widths. References must have at least one row.
+    metric : str
+        Effective SciPy distance metric from :func:`prepare_distance_metric`.
+    options : mapping or None
+        Fixed metric parameters for every block.
+    policy : ResourceBudgetPolicy
+        Bound known minima and pairwise-block arrays.
+    reserved_bytes : int, default=0
+        Caller estimate of other arrays retained while distance blocks are processed.
+
+    Returns
+    -------
+    numpy.ndarray
+        One minimum distance per query row.
+
+    Raises
+    ------
+    DistanceMetricError
+        If a calculated distance is undefined or unrepresentable.
+    OverflowError
+        If the known allocation estimate exceeds the policy.
+
+    Notes
+    -----
     The policy bounds each pairwise block. It excludes hidden storage allocated by metric
     supplied functions. Running minima retain one value per query and preserve dense tie
     behavior.

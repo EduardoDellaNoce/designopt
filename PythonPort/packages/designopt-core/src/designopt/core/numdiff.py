@@ -705,6 +705,31 @@ def _accumulate_gradient(
 ) -> FloatArray:
     """Apply validated gradient blocks with the selected constant-offset policy.
 
+    Parameters
+    ----------
+    values : numpy.ndarray
+        Finite response rows in sample-first blocks, with one column per output.
+    is_base_point_included : bool
+        Whether each sample block starts with one shared base response.
+    coefficients : numpy.ndarray
+        Weights ordered with an optional base weight first, followed by axial perturbations.
+    steps : numpy.ndarray
+        Positive divisors with shape ``(n_samples, n_dimensions)``.
+    annihilate_constant : bool
+        Select generated derivative-weight centering or literal supplied-weight accumulation.
+
+    Returns
+    -------
+    numpy.ndarray
+        Derivatives with shape ``(n_samples, n_outputs, n_dimensions)``.
+
+    Raises
+    ------
+    OverflowError
+        If a weighted derivative lies outside finite floating-point range.
+
+    Notes
+    -----
     Generated derivative coefficients remove constants within their rounding error.
     Supplied general coefficients retain their literal nonzero constant contribution.
     Each block starts with its optional base response and then one axis's perturbations.
@@ -826,6 +851,27 @@ def _literal_weighted_derivative(
 ) -> FloatArray:
     """Preserve supplied weighted sums across cancellation and extreme binary scales.
 
+    Parameters
+    ----------
+    values : numpy.ndarray
+        Finite response matrix with one row per coefficient and one column per output.
+    coefficients : numpy.ndarray
+        Supplied finite weights whose literal contributions must be preserved.
+    steps : tuple of float
+        Positive finite divisors applied to each weighted sum.
+
+    Returns
+    -------
+    numpy.ndarray
+        Finite weighted sums divided by the step product, one value per output.
+
+    Raises
+    ------
+    OverflowError
+        If the final weighted derivative is unrepresentable.
+
+    Notes
+    -----
     Calculate one sum per output with extended-precision products. A common coefficient
     scale could underflow a small but contributing weight, so do not use that scale here.
     If a sum is nonfinite or subnormal, accumulate exact binary fractions instead. A

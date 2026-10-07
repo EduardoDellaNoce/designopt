@@ -238,7 +238,7 @@ def test_valid_empty_hit_and_run_does_not_advance_generator_or_invoke_predicate(
     """Empty sampling preserves its shape without random or supplied function side effects."""
 
     rng = np.random.default_rng(123)
-    state = pickle.dumps(rng.bit_generator.state)
+    expected_rng = np.random.default_rng(123)
     result = point_hit_and_run_sample(
         Box([0, 0], [1, 1]),
         0,
@@ -246,7 +246,7 @@ def test_valid_empty_hit_and_run_does_not_advance_generator_or_invoke_predicate(
         region_criterion=lambda _: pytest.fail("empty sampling called predicate"),
     )
     assert result.shape == (0, 2)
-    assert pickle.dumps(rng.bit_generator.state) == state
+    assert_allclose(rng.random(5), expected_rng.random(5), rtol=1e-12, atol=1e-12)
 
 
 def test_hit_and_run_options_own_nested_arrays_and_roundtrip_value_equality() -> None:

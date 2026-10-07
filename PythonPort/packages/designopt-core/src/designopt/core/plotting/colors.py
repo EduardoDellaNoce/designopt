@@ -66,6 +66,11 @@ def sso_color(name: str) -> str:
     str
         Six-digit ``#RRGGBB`` color.
 
+    Raises
+    ------
+    ValueError
+        If name is absent from SSO_COLORS.
+
     Valid names are the keys of :data:`SSO_COLORS`; the returned value is a six-digit
     ``#RRGGBB`` string.
     """
@@ -413,8 +418,29 @@ def _palette(
     colors: dict[str, tuple[int, int, int]],
     index: int | str | Sequence[int | str] | None,
 ) -> NDArray[np.float64]:
-    """Select named or palette entries starting at index zero as normalized red, green, and blue
-    (RGB) rows.
+    """Select palette entries as normalized red, green, and blue (RGB) rows.
+
+    Parameters
+    ----------
+    colors : dict
+        Authored color names mapped to three byte-valued channels in palette order.
+    index : int, str, sequence, or None
+        Indices starting at zero, case-insensitive names, or None for every palette entry.
+
+    Returns
+    -------
+    ndarray
+        Selected colors of shape (n_colors, 3), including an empty (0, 3) selection.
+
+    Raises
+    ------
+    ValueError
+        If a requested name or integer index is not present in the palette.
+
+    Notes
+    -----
+    Resolve each request in its supplied order. Divide byte channels by 255 to map their full
+    range to [0, 1]. Named palette wrappers share this selection and normalization policy.
     """
     names = tuple(colors)
     if index is None:
@@ -457,6 +483,16 @@ def color_palette_ibm(
     ``index`` may be an integer starting at zero for the first color, case-insensitive color
     name, a sequence mixing both, or ``None`` for the complete palette. The result has shape
     ``(n_colors, 3)`` with channels in ``[0, 1]``.
+
+    Raises
+    ------
+    ValueError
+        If a requested index or color name is absent from the palette.
+
+    Notes
+    -----
+    Select authored byte-valued channels and divide them by 255. This retains palette order and
+    maps each channel's full byte range to [0, 1].
     """
 
     return _palette(_IBM, index)
@@ -480,6 +516,15 @@ def color_palette_okabe_ito(
     Select indices starting at zero for the first color, case-insensitive names, or a sequence
     mixing both. ``None`` returns all colors. Each output row contains red, green, and blue
     values in ``[0, 1]``.
+
+    Raises
+    ------
+    ValueError
+        If a requested index or color name is absent from the palette.
+
+    Notes
+    -----
+    Divide the selected authored byte channels by 255 to produce normalized RGB values.
     """
 
     return _palette(_OKABE_ITO, index)
@@ -506,6 +551,15 @@ def color_palette_tum_lpl(
     Select indices starting at zero for the first color, case-insensitive names, or a sequence
     mixing both. ``None`` returns all colors. Each output row contains red, green, and blue
     values in ``[0, 1]``.
+
+    Raises
+    ------
+    ValueError
+        If a requested index or color name is absent from the palette.
+
+    Notes
+    -----
+    Divide the selected authored byte channels by 255 to produce normalized RGB values.
     """
 
     return _palette(_TUM_LPL, index)
@@ -515,10 +569,9 @@ def color_palette_tol(
     index: int | str | Sequence[int | str] | None = None,
     palette_type: str = "bright",
 ) -> NDArray[np.float64]:
-    """Return a Paul Tol discrete palette or resample an ordered palette.
+    """Return selected authored colors from a Paul Tol palette.
 
-    Each row contains normalized red, green, and blue (RGB) channels. Ordered palettes
-    interpolate authored color anchors.
+    Each row contains normalized red, green, and blue (RGB) channels.
 
     Parameters
     ----------
@@ -533,11 +586,20 @@ def color_palette_tol(
     numpy.ndarray
         Selected normalized RGB rows.
 
+    Raises
+    ------
+    ValueError
+        If the palette or selection is invalid, or a named request targets a palette without
+        color names.
+
     Notes
     -----
     Use numeric indices starting at zero for the first color. Indices wrap cyclically to repeat
     the original palette after adapting its index base. The eight qualitative palettes also
     support named selection.
+    Decode the selected authored hexadecimal channels and normalize each channel to [0, 1].
+    Numeric selection uses the remainder after division by palette length; this gives cyclic
+    indexing for positive and negative indices. Ordered palettes retain their authored rows.
 
     References
     ----------
@@ -616,6 +678,11 @@ def convert_hexcode_to_rgb(value: str | Sequence[str]) -> NDArray[np.float64]:
     -------
     numpy.ndarray
         Array of shape ``(n_colors, 3)`` with values in ``[0, 1]``.
+
+    Raises
+    ------
+    ValueError
+        If a color has unequal channel widths or contains nonhexadecimal characters.
     """
 
     values = (value,) if isinstance(value, str) else value
@@ -777,6 +844,11 @@ def convert_color_name_or_hexcode_to_rgb(
     and ``'salmon'``. For other names, call :func:`matplotlib.colors.to_rgb`. This supports
     additional names outside the table. If a name is invalid, propagate Matplotlib's
     color-conversion error.
+
+    Raises
+    ------
+    ValueError
+        If an entry is neither a supported hexadecimal color nor an accepted color name.
     """
 
     values = (value,) if isinstance(value, str) else value
@@ -824,12 +896,23 @@ def colormap_viridis(
     numpy.ndarray
         RGB table with shape ``(number_levels, 3)`` or the source table length.
 
+    Raises
+    ------
+    TypeError
+        If interpolation_options has an unsupported type.
+    ValueError
+        If map_name, number_levels, or interpolation settings are invalid.
+    OverflowError
+        If requested output levels or known resampling arrays exceed resource_policy.
+
     Notes
     -----
     If ``number_levels`` is ``None``, return packaged base data without interpolation. Select
     the interpolation method with a text option or a positional option sequence.
     Dictionary-like option mappings use SciPy ``interp1d`` keyword names and can also contain
     ``method`` or ``kind``.
+    Map equally spaced output positions across the source rows. Interpolate each channel
+    separately and clip spline overshoot to [0, 1]. One output level selects the first source row.
     """
 
     normalized_name = map_name.casefold()
@@ -1022,6 +1105,16 @@ def _resample_colormap(
     numpy.ndarray
         Finite clipped RGB output with shape ``(number_levels, 3)`` or the source shape. A
         singleton request selects the first source color.
+
+    Raises
+    ------
+    TypeError
+        If interpolation_options has an unsupported type.
+    ValueError
+        If levels or interpolation options are invalid, or interpolation produces nonfinite
+        channels.
+    OverflowError
+        If requested levels or known arrays exceed the resource policy.
     """
 
     levels = base.shape[0] if number_levels is None else _positive_level_count(number_levels)
@@ -1055,7 +1148,27 @@ def _resample_colormap(
 def _parse_interpolation_options(
     value: InterpolationOptions,
 ) -> tuple[InterpolationMethod, dict[str, object]]:
-    """Validate positional interpolation options and options passed by keyword name.
+    """Validate interpolation settings and return a method with SciPy keyword options.
+
+    Parameters
+    ----------
+    value : str, sequence, mapping, or None
+        Method name, method/extrapolation pair, named settings, or default linear interpolation.
+
+    Returns
+    -------
+    method, options : tuple
+        Supported method name and a new dictionary of accepted interp1d settings.
+
+    Raises
+    ------
+    TypeError
+        If value has an unsupported type or the first positional option is not text.
+    ValueError
+        If settings name an unsupported method or option, or contain too many positional values.
+
+    Notes
+    -----
 
     A text value selects the method. An ordered sequence accepts ``(method, extrapolation)``. A
     dictionary-like mapping accepts ``method`` or ``kind`` and supported ``interp1d`` options.

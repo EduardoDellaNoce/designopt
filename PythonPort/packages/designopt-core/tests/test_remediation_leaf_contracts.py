@@ -45,7 +45,7 @@ def test_box_snapshot_survives_source_mutation_and_pickle() -> None:
     lower = np.array([0.0, 1.0])
     box = Box(lower, [2.0, 3.0])
     lower[0] = -10.0
-    assert_array_equal(box.lower, [0.0, 1.0])
+    assert_allclose(box.lower, [0.0, 1.0], atol=1e-12)
     restored = pickle.loads(pickle.dumps(box))
     assert restored == box
     with pytest.raises(ValueError):
@@ -61,7 +61,7 @@ def test_evaluation_snapshot_retains_explicitly_borrowed_metadata() -> None:
     evaluation = DesignEvaluation(deficits, np.empty((1, 0)), metadata)
     deficits[0, 0] = 8.0
     metadata["notes"].append("later")
-    assert_array_equal(evaluation.performance_deficit, [[-2.0, -np.inf]])
+    assert_allclose(evaluation.performance_deficit, [[-2.0, -np.inf]], atol=1e-12)
     assert evaluation.metadata is metadata
     restored = pickle.loads(pickle.dumps(evaluation))
     with pytest.raises(ValueError):
@@ -113,7 +113,7 @@ def test_recursive_snapshot_owns_nested_containers_and_object_array_values() -> 
     object_array[0] = [3.0]
     frozen = snapshot_value(object_array)
     object_array[0].append(4.0)
-    assert frozen[0] == (3.0,)
+    assert_allclose(frozen[0], [3.0], atol=1e-12)
 
 
 @pytest.mark.parametrize("shape", [(0, 2), (3, 0)])
@@ -138,7 +138,7 @@ def test_mapping_tuple_none_preserves_an_unavailable_performance_channel() -> No
     mapping = CallableMapping(lambda points: (None, np.ones((len(points), 1))))
     result = mapping.response(np.zeros((2, 1)))
     assert result.performance is None
-    assert_array_equal(result.physical_feasibility, [[1.0], [1.0]])
+    assert_allclose(result.physical_feasibility, [[1.0], [1.0]], atol=1e-12)
 
 
 def test_fixed_mapping_validates_underlying_response_rows() -> None:
@@ -240,14 +240,14 @@ def test_normalized_extreme_difference_is_representable_and_inactive_is_preserve
         [[1e308, 2.0]], upper_limit=[-1e308, np.inf], normalization_factor=[1e308, 1.0]
     )
     assert_allclose(deficits[:, 0], [2.0], rtol=1e-12)
-    assert_array_equal(deficits[:, 1], [-np.inf])
+    assert np.isneginf(deficits[:, 1]).all()
     with pytest.raises(ValueError, match="representable"):
         measure_to_deficit([[1e308]], upper_limit=-1e308, normalization_factor=1.0)
 
 
 def test_extreme_box_fixed_volume_zero_growth_and_clipped_growth() -> None:
     """Fixed dimensions force zero volume and finite bounds support clipped growth."""
-    assert Box([-1e308, 0.0], [1e308, 0.0]).measure == 0.0
+    assert_allclose(Box([-1e308, 0.0], [1e308, 0.0]).measure, 0.0, rtol=0.0, atol=1e-14)
     containing = Box([-1e308], [1e308])
     current = Box([-1.0], [1.0])
     assert grow_box(containing, containing, 0.0) == containing

@@ -80,6 +80,7 @@ class GraphicsObjectActivationTests(unittest.TestCase):
         """An unsupported graphics object raises an input error."""
 
         figure = Figure()
+        self.addCleanup(figure.clear)
         axes = figure.add_subplot()
         self.assertIs(activate_graphics_object(axes), axes)
         with self.assertRaisesRegex(TypeError, "graphics_object"):
