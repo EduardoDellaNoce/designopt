@@ -5,6 +5,7 @@ the shared strict-skip policy for local qualification.
 
 Optional coverage reports measure exercised source without a pass/fail threshold.
 Strict skip policy rejects tests that did not run.
+Diagnostic runs retain ambient pytest options and do not establish strict qualification.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -23,7 +24,9 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import cast
 
+from tooling.process_scope import ProcessScope
 from tooling.pytest_timing import PytestTimingSummary
+from tooling.qualification import qualification_environment
 from tooling.timing import TimingRecorder, TimingSummary, print_timing_summary
 
 PYTHON_ROOT = Path(__file__).resolve().parent
@@ -76,6 +79,12 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Fail if collection or execution skips a test.",
     )
+    parser.add_argument(
+        "--timeout-seconds",
+        type=int,
+        default=1800,
+        help="Operational deadline for the selected test suite (default: 1800 seconds).",
+    )
     return parser
 
 
@@ -108,10 +117,11 @@ def _pytest_environment(options: argparse.Namespace, base_temp: Path) -> dict[st
     Configure plotting before imports so tests can run without a display.
     """
 
-    environment = os.environ.copy()
-    if environment.get("DESIGNOPT_QUALIFICATION") == "1":
-        for key in ("PYTEST_ADDOPTS", "PYTEST_PLUGINS", "PYTEST_DISABLE_PLUGIN_AUTOLOAD"):
-            environment.pop(key, None)
+    environment: dict[str, str]
+    if options.fail_on_skips or os.environ.get("DESIGNOPT_QUALIFICATION") == "1":
+        environment = qualification_environment(base_temp, environment_root=base_temp)
+    else:
+        environment = os.environ.copy()
     environment["MPLBACKEND"] = "Agg"
     environment["MPLCONFIGDIR"] = str(base_temp / "matplotlib")
     environment["TMPDIR"] = str(base_temp)
@@ -267,6 +277,7 @@ def _finish_timing(
     child_error: str | None,
     return_code: int | None,
     process_error: str | None,
+    strict_execution: bool,
 ) -> None:
     """Persist and display available timing after private storage cleanup.
 
@@ -280,6 +291,7 @@ def _finish_timing(
     child_overhead = None if child_seconds is None else max(0.0, process_seconds - child_seconds)
     report = {
         "return_code": return_code,
+        "strict_execution": strict_execution,
         "process_error": process_error,
         "runner": runner,
         "pytest": child,
@@ -303,6 +315,34 @@ def _finish_timing(
     print(f"  Timing report: {output}")
 
 
+def _run_owned_tests(
+    command: tuple[str, ...], environment: dict[str, str], timeout_seconds: int
+) -> subprocess.CompletedProcess[bytes]:
+    """Run the selected suite with bounded ownership of its child processes.
+
+    Stream output while tests run. Return 124 after a deadline and 125 for abandoned work.
+    A process scope groups the worker and descendants so cleanup survives parent exit.
+    Terminate owned work on success, failure, timeout, or cancellation.
+    The deadline bounds an operation; it does not measure scientific performance.
+    """
+    owner = ProcessScope(PYTHON_ROOT)
+    process = owner.start(command, environment, sys.stdout)
+    try:
+        try:
+            return_code = process.wait(timeout=timeout_seconds)
+        except subprocess.TimeoutExpired:
+            print("Test suite deadline exceeded; terminating owned processes.", flush=True)
+            return subprocess.CompletedProcess(command, 124)
+        if owner.finish(process):
+            print(
+                "Test suite left active descendants; owned processes were terminated.", flush=True
+            )
+            return_code = 125
+        return subprocess.CompletedProcess(command, return_code)
+    finally:
+        owner.terminate(process)
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -317,7 +357,7 @@ def main(
         Command-line arguments without the executable name. ``None`` reads arguments from
         :data:`sys.argv`.
     process_runner : callable or None, optional
-        Caller-supplied subprocess executor. None runs pytest in a real child process.
+        Caller-supplied executor for controlled tests. None uses bounded process ownership.
     clock : callable, optional
         Monotonic clock for parent phases. Supply a controlled clock for tests.
 
@@ -325,7 +365,8 @@ def main(
     -------
     int
         Zero when every selected test passes; otherwise return a nonzero status.
-        With ``--fail-on-skips``, reject collection and runtime skips.
+        With ``--fail-on-skips``, reject skipped or unexecuted selected tests.
+        Return 124 after the suite deadline and 125 for surviving descendants.
 
     Notes
     -----
@@ -333,13 +374,17 @@ def main(
     environment. Coverage reports remain optional measurements and do not alter test outcomes.
     Timing reports describe collection, test phases, and parent process overhead.
     They do not impose pass/fail limits. Missing child timing remains unavailable.
+    Strict runs discard ambient test and import redirectors through the shared environment.
+    Diagnostic runs retain ambient pytest selection. Explicit paths and markers remain supported.
     """
 
     timing = TimingRecorder(clock=clock)
     with timing.measure("Argument and output preparation"):
         options = _parser().parse_args(argv)
+        if options.timeout_seconds <= 0:
+            _parser().error("--timeout-seconds must be positive")
         timing_output = _absolute_output(options.timing_file)
-    execute = subprocess.run if process_runner is None else process_runner
+        strict_execution = options.fail_on_skips or os.environ.get("DESIGNOPT_QUALIFICATION") == "1"
     with timing.measure("Private storage preparation"):
         storage = tempfile.TemporaryDirectory(prefix="designopt-pytest-")
         base_temp_path = Path(storage.name)
@@ -352,7 +397,16 @@ def main(
             command = _pytest_command(options, base_temp_path)
             environment = _pytest_environment(options, base_temp_path)
         with timing.measure("Pytest process", category="stage"):
-            completed = execute(command, cwd=PYTHON_ROOT, check=False, env=environment)
+            print(
+                "Strict behavior checks: selected tests must execute without skips."
+                if strict_execution
+                else "Diagnostic behavior checks: ambient test options remain active.",
+                flush=True,
+            )
+            if process_runner is None:
+                completed = _run_owned_tests(command, environment, options.timeout_seconds)
+            else:
+                completed = process_runner(command, cwd=PYTHON_ROOT, check=False, env=environment)
             return_code = completed.returncode
         if return_code != 0:
             timing.record("Pytest process", 0.0, category="stage", status="failed")
@@ -369,7 +423,13 @@ def main(
                     storage.cleanup()
             finally:
                 _finish_timing(
-                    timing_output, timing.summary(), child, child_error, return_code, process_error
+                    timing_output,
+                    timing.summary(),
+                    child,
+                    child_error,
+                    return_code,
+                    process_error,
+                    strict_execution,
                 )
     return completed.returncode
 

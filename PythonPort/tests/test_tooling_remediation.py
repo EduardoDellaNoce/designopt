@@ -17,6 +17,7 @@ import json
 import os
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from pathlib import Path
 
@@ -392,16 +393,18 @@ def test_process_scope_waits_for_running_members_and_preserves_unowned_processes
         with os.fdopen(reader, "r", encoding="utf-8") as ready_stream:
             with os.fdopen(writer, "w", encoding="utf-8") as log_stream:
                 process = scope.start((sys.executable, "-c", parent), dict(os.environ), log_stream)
-            try:
-                child_id = int(ready_stream.readline())
-                assert process.poll() is None
-                assert _alive(child_id)
-                scope.terminate(process)
-                assert not _alive(process.pid)
-                assert not _alive(child_id)
-                assert independent.poll() is None
-            finally:
-                scope.terminate(process)
+            with ThreadPoolExecutor(max_workers=1) as readiness:
+                try:
+                    child_id = int(readiness.submit(ready_stream.readline).result(timeout=5))
+                    assert process.poll() is None
+                    assert _alive(child_id)
+                    scope.terminate(process)
+                    assert not _alive(process.pid)
+                    assert not _alive(child_id)
+                    assert independent.poll() is None
+                finally:
+                    # Closing owned writers releases a blocked reader before the pool joins.
+                    scope.terminate(process)
     finally:
         independent.terminate()
         independent.wait(timeout=5)

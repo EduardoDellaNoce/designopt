@@ -155,7 +155,17 @@ line-ending = "lf"
 # Enable "W" pycodestyle warnings, including W191 for tab indentation.
 # Pycodestyle checks source style. Pydocstyle checks function and module help text.
 # Apply justified exceptions at the source location that needs them.
-select = ["E", "F", "I", "B", "UP", "N", "W", "ANN", "SIM", "RUF"]
+select = [
+    "E", "F", "I", "B", "UP", "N", "W", "ANN", "SIM", "RUF",
+    "D100", "D101", "D102", "D103", "D104",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Require documentation presence in maintained source, not a broad style ratchet.
+# Behavior fixtures can omit documentation to exercise controlled inputs.
+"**/tests/**" = ["D100", "D101", "D102", "D103", "D104"]
+"**/conftest.py" = ["D100", "D101", "D102", "D103", "D104"]
+"tooling/type_fixtures/**" = ["D100", "D101", "D102", "D103", "D104"]
 
 [tool.importlinter]
 root_packages = ["designopt"]

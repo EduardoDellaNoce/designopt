@@ -25,6 +25,7 @@ class QualificationSkips:
 
     def __init__(self) -> None:
         self.skipped: list[str] = []
+        self.executed: set[str] = set()
 
     def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
         """Record skipped test identifiers, including skips caused by unavailable setup
@@ -32,6 +33,8 @@ class QualificationSkips:
         """
         if report.skipped:
             self.skipped.append(report.nodeid)
+        if report.when == "call":
+            self.executed.add(report.nodeid)
 
     def pytest_collectreport(self, report: pytest.CollectReport) -> None:
         """Record modules skipped during test collection, before their tests can run.
@@ -42,14 +45,23 @@ class QualificationSkips:
             self.skipped.append(report.nodeid)
 
     def pytest_sessionfinish(self, session: pytest.Session) -> None:
-        """Fail an otherwise successful run when collection or execution skipped tests.
+        """Reject success when selected tests were skipped or never executed.
 
         Preserve an existing execution error so the original failure remains visible.
+        Collection-only runs discover tests without producing call-phase outcomes.
+        Require those outcomes for each selected test in a strict behavior run.
         """
         if self.skipped:
             if session.exitstatus in {pytest.ExitCode.OK, pytest.ExitCode.NO_TESTS_COLLECTED}:
                 session.exitstatus = pytest.ExitCode.TESTS_FAILED
             print("Qualification prerequisites unavailable (skipped): " + ", ".join(self.skipped))
+        missing = {item.nodeid for item in session.items} - self.executed
+        if session.exitstatus == pytest.ExitCode.OK and (missing or not self.executed):
+            session.exitstatus = pytest.ExitCode.TESTS_FAILED
+            print(
+                "Qualification execution incomplete: "
+                + (", ".join(sorted(missing)) if missing else "no test execution outcomes")
+            )
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:

@@ -22,11 +22,36 @@ from tooling.documentation_policy import (
 )
 
 
-def test_repeated_headings_get_distinct_anchors(tmp_path: Path) -> None:
-    """Verify that repeated headings and explicit anchors can both be link destinations."""
+def test_repository_headings_get_github_duplicate_suffixes(tmp_path: Path) -> None:
+    """Verify repository heading targets without certifying literal attribute syntax."""
     document = tmp_path / "guide.md"
     document.write_text("# Setup\n# Setup\n# Input {#custom}\n", encoding="utf-8")
-    assert {"setup", "setup-1", "custom"} <= _anchors(document)
+    anchors = _anchors(document, python_root=tmp_path)
+    assert {"setup", "setup-1", "input-custom"} <= anchors
+    assert "custom" not in anchors
+
+
+def test_documentation_headings_use_rendered_duplicate_ids(tmp_path: Path) -> None:
+    """Use MkDocs duplicate IDs without accepting repository-only suffixes."""
+    document = tmp_path / "docs" / "guide.md"
+    document.parent.mkdir()
+    document.write_text("# Setup\n# Setup\n", encoding="utf-8")
+    anchors = _anchors(document, python_root=tmp_path)
+    assert {"setup", "setup_1"} <= anchors
+    assert "setup-1" not in anchors
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_attribute_anchors_require_the_renderer_extension(tmp_path: Path, enabled: bool) -> None:
+    """Accept a custom ID only when the configured attribute extension creates it."""
+    document = tmp_path / "docs" / "guide.md"
+    document.parent.mkdir()
+    document.write_text("# Input {#custom}\n", encoding="utf-8")
+    if enabled:
+        (tmp_path / "mkdocs.yml").write_text(
+            "markdown_extensions:\n  - attr_list\n", encoding="utf-8"
+        )
+    assert ("custom" in _anchors(document, python_root=tmp_path)) is enabled
 
 
 def test_angle_brackets_preserve_spaces_in_link_target() -> None:

@@ -3,8 +3,8 @@
 Use Windows job objects or Portable Operating System Interface (POSIX) process groups to
 own the complete process lifetime.
 
-A Windows job object groups processes for termination and exit checks.
-Keep its configured handle open until its member processes exit.
+A Windows job object groups processes for termination and membership checks.
+Retained native process handles provide a separate process-exit confirmation.
 A process group groups related processes for signaling on POSIX systems.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
@@ -105,8 +105,11 @@ class ProcessScope:
     Notes
     -----
     If child processes remain after the parent succeeds, report the stage as abandoned
-    work. On Windows, terminate the job members and wait for their exit before closing
-    its handle. The kill-on-close limit also terminates members if cleanup fails.
+    work. On Windows, terminate the job and confirm empty accounting before closing it.
+    Also wait for native exit of members captured before and immediately after termination.
+    A member created between snapshots is covered by job termination and accounting,
+    but has no retained handle guarantee. The snapshots are not an atomic membership freeze.
+    The kill-on-close limit also terminates members if cleanup fails.
     If the worker cannot join that job, startup fails. On Portable Operating System
     Interface (POSIX) systems, start a new session and clean its process group.
     Clean the group even when the group leader has already exited.
@@ -133,6 +136,7 @@ class ProcessScope:
             ("AssignProcessToJobObject", [wintypes.HANDLE, wintypes.HANDLE], wintypes.BOOL),
             ("TerminateJobObject", [wintypes.HANDLE, wintypes.UINT], wintypes.BOOL),
             ("OpenProcess", [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD], wintypes.HANDLE),
+            ("WaitForSingleObject", [wintypes.HANDLE, wintypes.DWORD], wintypes.DWORD),
             (
                 "QueryInformationJobObject",
                 [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p],
@@ -218,7 +222,7 @@ class ProcessScope:
 
         Return zero when this scope has no job handle. Never query the caller's job.
 
-        Native accounting removes a terminated member after its exit completes.
+        Native accounting tracks job membership, not process-handle exit signaling.
         A null job handle would instead query the calling process's job.
         """
         if self._job is None:
@@ -234,28 +238,89 @@ class ProcessScope:
             raise cast(Any, ctypes).WinError(ctypes.get_last_error())
         return int(accounting.active_processes)
 
-    def _close_job(self) -> None:
-        """Terminate Windows job members, wait for their exit, and close the handle.
+    def _job_member_handles(self, deadline: float) -> list[Any]:
+        """Retain native handles for active Windows job members before termination.
 
-        Allow at most five seconds for the owned job to become empty.
+        Grow the identifier buffer if processes join during the query.
+        A retained handle refers to the same process even if its identifier is later reused.
+        Skip a member only when Windows reports that it already ceased to exist.
+        Close every retained handle if enumeration or opening a member fails.
+        """
+        capacity = max(1, self._active_job_processes())
+        while True:
+
+            class _ProcessIds(ctypes.Structure):
+                _fields_ = [
+                    ("assigned", wintypes.DWORD),
+                    ("count", wintypes.DWORD),
+                    ("identifiers", ctypes.c_size_t * capacity),
+                ]
+
+            members = _ProcessIds()
+            if self._kernel.QueryInformationJobObject(
+                self._job, 3, ctypes.byref(members), ctypes.sizeof(members), None
+            ):
+                break
+            error = ctypes.get_last_error()
+            if error != 234:  # ERROR_MORE_DATA
+                raise cast(Any, ctypes).WinError(error)
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Windows job member enumeration did not complete.")
+            capacity = max(capacity * 2, int(members.assigned))
+        handles: list[Any] = []
+        try:
+            for process_id in members.identifiers[: members.count]:
+                handle = self._kernel.OpenProcess(0x00100000, False, process_id)  # SYNCHRONIZE
+                if not handle:
+                    error = ctypes.get_last_error()
+                    if error == 87:  # ERROR_INVALID_PARAMETER: process already ceased to exist
+                        continue
+                    raise cast(Any, ctypes).WinError(error)
+                handles.append(handle)
+            return handles
+        except BaseException:
+            for handle in handles:
+                self._kernel.CloseHandle(handle)
+            raise
+
+    def _close_job(self) -> None:
+        """Terminate the Windows job and confirm retained member handles have exited.
+
+        Allow at most five seconds for job accounting and native process exit confirmation.
         If termination or its exit check fails, still close the handle.
 
         Native termination requests can return before process exit completes.
-        Keep the job handle so its accounting can confirm that all members exited.
+        Retain member process handles before requesting termination.
+        Job accounting can become empty before these handles signal process exit.
+        Capture members again after termination to include late joins that remain associated.
+        Confirm accounting and all retained handles before returning.
+        A process created and removed between snapshots has no retained native exit check.
         The configured kill-on-close limit provides cleanup if the exit check fails.
         """
         if self._job is None:
             return
+        handles: list[Any] = []
         try:
+            deadline = time.monotonic() + 5.0
+            handles = self._job_member_handles(deadline)
             if not self._kernel.TerminateJobObject(self._job, 1):
                 raise cast(Any, ctypes).WinError(ctypes.get_last_error())
-            deadline = time.monotonic() + 5.0
+            handles.extend(self._job_member_handles(deadline))
             while self._active_job_processes():
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise TimeoutError("Windows job member termination did not complete.")
                 time.sleep(min(0.02, remaining))
+            for handle in handles:
+                milliseconds = max(0, int((deadline - time.monotonic()) * 1000))
+                result = self._kernel.WaitForSingleObject(handle, milliseconds)
+                if result == 0x00000102:  # WAIT_TIMEOUT
+                    raise TimeoutError("Windows member process exit did not complete.")
+                if result != 0:  # WAIT_OBJECT_0 confirms exit
+                    raise cast(Any, ctypes).WinError(ctypes.get_last_error())
         finally:
+            for handle in handles:
+                self._kernel.CloseHandle(handle)
             self._kernel.CloseHandle(self._job)
             self._job = None
 
@@ -276,6 +341,7 @@ class ProcessScope:
 
         Query the Windows job or check the process group before terminating members.
         On Windows, wait until the owned job is empty before returning.
+        Retained handles also confirm native exit; snapshots do not freeze membership.
         """
         if os.name == "nt":
             try:
@@ -289,7 +355,8 @@ class ProcessScope:
     def terminate(self, process: subprocess.Popen[str], /) -> None:
         """Terminate the owned processes, including children whose parent has exited.
 
-        On Windows, terminate the job and wait for its members to exit.
+        On Windows, confirm empty job accounting and native exit of retained member handles.
+        Members created and removed between snapshots have no retained handle guarantee.
         Otherwise, request termination, then force termination after a bounded wait.
         Wait for a running parent process to exit.
         """
