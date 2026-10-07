@@ -655,7 +655,13 @@ class GaussianProcessSurrogate:
         return diagonal
 
     def _validate_covariance_budget(self, sample_count: int) -> None:
-        """Reject a training covariance matrix that exceeds the configured cap."""
+        """Reject a training covariance matrix that exceeds the configured cap.
+
+        A covariance matrix contains one float64 value per training-design pair.
+        Its storage grows with the square of ``sample_count``.
+        This check bounds each covariance-sized numeric array before allocation;
+        it does not estimate total process memory.
+        """
 
         required_bytes = sample_count * sample_count * np.dtype(np.float64).itemsize
         if required_bytes > self.maximum_covariance_matrix_bytes:
@@ -668,8 +674,29 @@ class GaussianProcessSurrogate:
     def _prediction_chunk_rows(self, training_count: int) -> int:
         """Choose a query block that bounds pairwise posterior temporaries.
 
-        A posterior prediction uses training observations. Pairwise matrices contain one
-        entry per query-and-training design pair.
+        Parameters
+        ----------
+        training_count : int
+            Number of fitted training observations.
+
+        Returns
+        -------
+        int
+            Positive query-row count admitted by ``prediction_working_memory_bytes``.
+
+        Raises
+        ------
+        ValueError
+            If ``prediction_working_memory_bytes`` cannot hold one query row.
+
+        Notes
+        -----
+        A posterior prediction uses the fitted training observations.
+        Cross-covariance and its Cholesky solution each contain one value per pair.
+        Native kernels also retain a Boolean mask for extreme-distance recovery.
+        Callable kernels need a square query covariance block for their prior diagonal.
+        Admit these arrays together, then compute the same prediction in smaller blocks.
+        The cap excludes output arrays, coordinate arrays, and custom-kernel workspace.
         """
 
         float_bytes = np.dtype(np.float64).itemsize

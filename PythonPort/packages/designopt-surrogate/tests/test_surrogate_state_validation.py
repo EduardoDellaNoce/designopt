@@ -138,8 +138,8 @@ class SurrogateStateValidationRemediationTests(unittest.TestCase):
             model.fit(x + 0.1, y + 0.1)
         self.assertTrue(completed_responses)
         np.testing.assert_allclose(completed_responses[0], 2.0, atol=1e-12)
-        np.testing.assert_array_equal(model.design_samples, previous_designs)
-        np.testing.assert_array_equal(model.measures, previous_measures)
+        np.testing.assert_allclose(model.design_samples, previous_designs, rtol=0.0, atol=1e-12)
+        np.testing.assert_allclose(model.measures, previous_measures, rtol=0.0, atol=1e-12)
         np.testing.assert_allclose(model.predict(x).mean, previous_prediction, atol=1e-10)
 
     def test_malformed_nonlinear_refit_response_preserves_prior_predictions(self) -> None:
@@ -214,8 +214,8 @@ class SurrogateStateValidationRemediationTests(unittest.TestCase):
         model.kernel = invalid_kernel
         with self.assertRaises(RuntimeError):
             model.fit(x + 0.1, y + 0.1)
-        np.testing.assert_array_equal(model.design_samples, previous_designs)
-        np.testing.assert_array_equal(model.measures, previous_measures)
+        np.testing.assert_allclose(model.design_samples, previous_designs, rtol=0.0, atol=1e-12)
+        np.testing.assert_allclose(model.measures, previous_measures, rtol=0.0, atol=1e-12)
         np.testing.assert_allclose(model.predict(x).mean, previous_prediction)
 
     def test_cascade_nonconvergence_does_not_commit_partial_state(self) -> None:

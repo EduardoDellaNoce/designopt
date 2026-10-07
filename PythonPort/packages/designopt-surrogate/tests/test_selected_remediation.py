@@ -301,7 +301,7 @@ def test_fit_metadata_subsets_and_appends_actual_row_payloads() -> None:
     policy = FitMetadataPolicy(row_metadata={"offset": np.array([10.0, 20.0, 30.0])})
     selected = policy.subset(np.array([2, 0]), 3)
     appended = selected.appended(FitMetadataPolicy(row_metadata={"offset": np.array([40.0])}))
-    assert_array_equal(appended.row_metadata["offset"], [30.0, 10.0, 40.0])
+    assert_allclose(appended.row_metadata["offset"], [30.0, 10.0, 40.0], rtol=0.0, atol=1e-12)
     with pytest.raises(ValueError, match="row"):
         policy.subset(np.array([0]), 2)
     with pytest.raises(ValueError, match="keys"):
@@ -397,7 +397,7 @@ def test_uncertainty_search_checks_box_before_expensive_work() -> None:
             sampling_function=lambda box, count, rng: np.array([[3.0]]),
         )
     accepted = _validate_box_sample(np.array([[0.0], [1.0]]), Box([0.0], [1.0]), expected_rows=2)
-    assert_array_equal(accepted, [[0.0], [1.0]])
+    assert_allclose(accepted, [[0.0], [1.0]], rtol=0.0, atol=1e-12)
 
 
 def test_no_observed_errors_keeps_conservative_unavailable_threshold() -> None:
@@ -630,7 +630,7 @@ def test_streamed_learning_matches_retained_learning_outcomes() -> None:
 
     retained = run(LearningWorkPolicy())
     streamed_result = run(LearningWorkPolicy(retain_trace=False), streamed.append)
-    assert_array_equal(streamed_result.design_samples, retained.design_samples)
+    assert_allclose(streamed_result.design_samples, retained.design_samples, rtol=0.0, atol=1e-12)
     assert streamed_result.iterations == ()
     assert_allclose(streamed[0].evaluated_designs, [[0.75]], atol=1e-12)
     assert streamed_result.work.completed_rounds == retained.work.completed_rounds

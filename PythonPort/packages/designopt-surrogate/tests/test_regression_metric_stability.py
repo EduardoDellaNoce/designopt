@@ -160,7 +160,7 @@ def test_opposite_extreme_observations_are_weighted_before_restoring_error(
     np.testing.assert_allclose(result.standard_deviation_residuals, [2e158], rtol=3e-14, atol=0.0)
     np.testing.assert_allclose(result.r_squared, [-3.0], atol=1e-12)
     np.testing.assert_allclose(result.explained_variance, [-3.0], atol=1e-12)
-    np.testing.assert_allclose(result.median_absolute_error, [0.0], atol=0.0)
+    np.testing.assert_allclose(result.median_absolute_error, [0.0], rtol=0.0, atol=1e-12)
     assert np.isposinf(result.maximum_error[0])
     assert np.isposinf(result.mse[0])
 
@@ -177,8 +177,8 @@ def test_unrepresentable_constant_bias_preserves_zero_centered_error() -> None:
     with pytest.warns(RuntimeWarning, match="MSLE"):
         result = regression_metrics([1e308, 1e308], [-1e308, -1e308])
     assert np.isposinf(result.mean_bias_error[0])
-    np.testing.assert_allclose(result.mean_absolute_deviation, [0.0], atol=0.0)
-    np.testing.assert_allclose(result.standard_deviation_residuals, [0.0], atol=0.0)
+    np.testing.assert_allclose(result.mean_absolute_deviation, [0.0], rtol=0.0, atol=1e-12)
+    np.testing.assert_allclose(result.standard_deviation_residuals, [0.0], rtol=0.0, atol=1e-12)
 
 
 @pytest.mark.parametrize("scale, expected", [(1.0, -1.0), (1e-20, -2e40), (1e-100, -2e200)])

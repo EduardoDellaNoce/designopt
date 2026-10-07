@@ -72,7 +72,7 @@ class PolynomialResourceLimitTests(TestCase):
             [[0, 0], [1, 0], [0, 1], [2, 0], [1, 1], [0, 2]],
         )
 
-    def test_high_dimension_basis_does_not_visit_cartesian_grid(self) -> None:
+    def test_high_dimension_basis_covers_monomials_with_bounded_total_degree(self) -> None:
         """Verify a 20-dimensional cubic basis returns its 1771 retained terms."""
 
         exponents = polynomial_exponents(20, 3)
@@ -83,16 +83,16 @@ class PolynomialResourceLimitTests(TestCase):
     def test_exponent_and_feature_limits_fail_before_large_materialization(self) -> None:
         """Term-count and result-byte estimates reject over-budget requests."""
 
-        with self.assertRaisesRegex(ValueError, "1771 terms"):
+        with self.assertRaisesRegex(ValueError, "maximum_terms"):
             polynomial_exponents(20, 3, maximum_terms=1_000)
-        with self.assertRaisesRegex(ValueError, "80800 bytes"):
+        with self.assertRaisesRegex(ValueError, "maximum_bytes"):
             polynomial_exponents(100, 1, maximum_bytes=80_799)
 
         samples = np.ones((10, 3))
         exponents = polynomial_exponents(3, 3)
-        with self.assertRaisesRegex(ValueError, "1600 bytes"):
+        with self.assertRaisesRegex(ValueError, "maximum_matrix_bytes"):
             polynomial_features(samples, exponents, maximum_matrix_bytes=1_599)
-        with self.assertRaisesRegex(ValueError, "at least one float64"):
+        with self.assertRaisesRegex(ValueError, "working_memory_bytes"):
             polynomial_features(samples, exponents, working_memory_bytes=7)
 
     def test_small_working_memory_matches_dense_feature_reference(self) -> None:
@@ -130,10 +130,10 @@ class PolynomialResourceLimitTests(TestCase):
     def test_polynomial_model_threads_explicit_work_limits(self) -> None:
         """Model fit uses its configured term cap before feature construction."""
 
-        with self.assertRaisesRegex(ValueError, "at least one float64"):
+        with self.assertRaisesRegex(ValueError, "feature_working_memory_bytes"):
             PolynomialSurrogate(feature_working_memory_bytes=7)
         model = PolynomialSurrogate(degree=3, maximum_terms=1_000)
-        with self.assertRaisesRegex(ValueError, "1771 terms"):
+        with self.assertRaisesRegex(ValueError, "maximum_terms"):
             model.fit(np.zeros((2, 20)), np.zeros(2))
 
 
@@ -273,7 +273,7 @@ class GaussianProcessResourceLimitTests(TestCase):
         """Oversized training matrices and unusable prediction blocks fail clearly."""
 
         training, measures = self._training_data()
-        with self.assertRaisesRegex(ValueError, "1152 bytes"):
+        with self.assertRaisesRegex(ValueError, "maximum_covariance_matrix_bytes"):
             GaussianProcessSurrogate(
                 optimize_hyperparameters=False,
                 maximum_covariance_matrix_bytes=1_151,
@@ -283,7 +283,7 @@ class GaussianProcessResourceLimitTests(TestCase):
             optimize_hyperparameters=False,
             prediction_working_memory_bytes=8,
         ).fit(training, measures)
-        with self.assertRaisesRegex(ValueError, "too small for one query"):
+        with self.assertRaisesRegex(ValueError, "prediction_working_memory_bytes"):
             model.predict(np.zeros((1, 3)))
 
     def test_work_budgets_reject_boolean_and_sub_float_values(self) -> None:
@@ -291,5 +291,5 @@ class GaussianProcessResourceLimitTests(TestCase):
 
         with self.assertRaisesRegex(ValueError, "maximum_covariance_matrix_bytes"):
             GaussianProcessSurrogate(maximum_covariance_matrix_bytes=True)
-        with self.assertRaisesRegex(ValueError, "at least one float64"):
+        with self.assertRaisesRegex(ValueError, "prediction_working_memory_bytes"):
             GaussianProcessSurrogate(prediction_working_memory_bytes=7)

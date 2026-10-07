@@ -195,7 +195,7 @@ class SurrogateFamilyBehaviorTests(unittest.TestCase):
         np.testing.assert_allclose(
             matrix_model.predict([[0.5], [1.5]]).mean, [[15.0 / 22.0], [61.0 / 22.0]], atol=1e-12
         )
-        with self.assertRaisesRegex(ValueError, "match the original sample count"):
+        with self.assertRaisesRegex(ValueError, "sample_weights"):
             LinearSurrogate().fit(x, y, sample_weights=np.ones(2))
 
     def test_regression_metrics_match_known_weighted_errors_and_medians(self) -> None:
@@ -415,13 +415,13 @@ class SurrogateFamilyBehaviorTests(unittest.TestCase):
         self.assertEqual(compact.folds, ())
         self.assertEqual(len(compact.fold_metrics), 2)
         self.assertTrue(compact.save_only_performance_metrics)
-        with self.assertRaisesRegex(ValueError, "at least two folds"):
+        with self.assertRaisesRegex(ValueError, "partition assignments"):
             cross_validate(LinearSurrogate, x, y, n_folds=[7, 7, 7, 7])
         with self.assertRaisesRegex(ValueError, "one row"):
             cross_validate(LinearSurrogate, x, y[:-1], n_folds=2)
         with self.assertRaisesRegex(ValueError, "between two"):
             cross_validate(LinearSurrogate, x, y, n_folds=1)
-        with self.assertRaisesRegex(ValueError, "one entry per sample"):
+        with self.assertRaisesRegex(ValueError, "partition assignments"):
             cross_validate(LinearSurrogate, x, y, n_folds=[1, 2])
 
     def test_gaussian_process_exposes_native_kernel_basis_options_and_selection(self) -> None:

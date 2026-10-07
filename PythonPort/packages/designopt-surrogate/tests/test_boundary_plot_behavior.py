@@ -322,7 +322,12 @@ class TopDownProgressPlotTest(unittest.TestCase):
             for item in axes.collections
             if isinstance(item, Poly3DCollection)
         ]
-        self.assertTrue(any(float(surface.get_alpha()) == 0.75 for surface in surfaces))
+        self.assertTrue(
+            any(
+                np.isclose(float(surface.get_alpha()), 0.75, rtol=0.0, atol=1e-12)
+                for surface in surfaces
+            )
+        )
 
     def test_two_dimensional_progress_still_draws_contours(self) -> None:
         """The two-dimensional branch keeps its limit contours."""

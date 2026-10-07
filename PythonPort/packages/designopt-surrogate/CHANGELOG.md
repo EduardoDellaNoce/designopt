@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Explain sampling, covariance, metrics, learning work, and validation contracts through behavior and theory.
+  Keep numerical methods and defaults unchanged. Isolate model fixtures and use numerical tolerances and stable parameter diagnostics.
+
 - Select novel sampling candidates before truncation. Keep standalone regional sampling defaults and explicit repeated-observation options.
   Accept read-only input arrays by making owned copies when mutation is necessary.
 - Stabilize Gaussian-process kernels and sampling directions on extreme finite inputs.

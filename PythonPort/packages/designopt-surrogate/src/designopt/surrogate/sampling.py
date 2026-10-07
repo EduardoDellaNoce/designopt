@@ -426,7 +426,28 @@ def _candidate_count(
 
 
 def _exploration_factor(parameters: object) -> float:
-    """Extract a finite nonnegative uncertainty-expansion factor from options."""
+    """Extract a nonnegative uncertainty-expansion factor, including positive infinity.
+
+    Parameters
+    ----------
+    parameters : real scalar or mapping
+        Factor, or options containing ``ExplorationFactor`` or ``exploration_factor``.
+
+    Returns
+    -------
+    float
+        Nonnegative factor. Positive infinity selects pure uncertainty acquisition.
+
+    Raises
+    ------
+    ValueError
+        If the option is missing, Boolean, negative, nonnumeric, or NaN.
+
+    Notes
+    -----
+    Finite factors expand a predicted mean by its uncertainty before ranking candidates.
+    Infinity requests uncertainty alone, avoiding multiplication by an infinite factor.
+    """
     value = parameters
     if isinstance(parameters, Mapping):
         for name in ("ExplorationFactor", "exploration_factor"):
@@ -444,7 +465,33 @@ def _exploration_factor(parameters: object) -> float:
 
 
 def _limit(value: object, measure_index: int, default: float) -> float:
-    """Broadcast one lower or upper measure limit to the selected output width."""
+    """Return a scalar limit for one selected response output.
+
+    Parameters
+    ----------
+    value : real scalar, array_like, or None
+        Shared scalar limit or one limit per output. ``None`` selects ``default``.
+    measure_index : int
+        Zero-based output index when ``value`` contains several limits.
+    default : float
+        Limit used when the caller supplies no value.
+
+    Returns
+    -------
+    float
+        Selected lower or upper limit. Infinite limits can leave one side unbounded.
+
+    Raises
+    ------
+    ValueError
+        If supplied values are not real, contain NaN at the selected output,
+        or do not contain the requested output.
+
+    Notes
+    -----
+    A scalar applies to any selected output; a vector retains output-specific limits.
+    This selection keeps acquisition comparisons in the selected response's units.
+    """
     if value is None:
         return default
     array = _real_numeric_array(value, "measure limits").reshape(-1)
@@ -536,7 +583,34 @@ def _region_membership_and_margin(
     lower_limit: float | None,
     upper_limit: float | None,
 ) -> tuple[NDArray[np.bool_], FloatArray]:
-    """Classify predicted measures in a requested interval and compute signed regional margins."""
+    """Return regional membership and signed margins for predicted response values.
+
+    Parameters
+    ----------
+    measure : ndarray
+        Selected predicted response values.
+    lower_limit, upper_limit : float or None
+        Requested region limits. At least one must be present.
+
+    Returns
+    -------
+    ndarray of bool
+        Inclusive membership between two limits. With only an upper limit, select
+        values strictly above it. With only a lower limit, select values below it.
+    ndarray
+        Positive interior distance, zero at the boundary, and negative exterior distance.
+        Distances have the same units and shape as ``measure``.
+
+    Raises
+    ------
+    ValueError
+        If both limits are missing or the lower limit exceeds the upper limit.
+
+    Notes
+    -----
+    Two limits define an interval; its nearer boundary sets the signed margin.
+    A single limit defines the corresponding exterior region used for exploration.
+    """
     if lower_limit is None and upper_limit is None:
         raise ValueError("an exploration region requires at least one limit")
     if lower_limit is None:
@@ -553,13 +627,57 @@ def _region_membership_and_margin(
 
 
 def _margin_to_limits(measure: FloatArray, lower: float, upper: float) -> FloatArray:
-    """Return normalized absolute distance to the nearer requirement limit."""
+    """Return dimensionless distances to the nearer requirement limit.
+
+    Parameters
+    ----------
+    measure : ndarray of shape (n_candidates,)
+        Selected predicted response values.
+    lower, upper : float
+        Requirement limits. Infinity leaves a requirement side unbounded.
+
+    Returns
+    -------
+    ndarray of shape (n_candidates,)
+        Nonnegative distances divided by the common response normalization factor.
+
+    Notes
+    -----
+    Response normalization uses the limits and the candidate response range.
+    A common divisor lets cutoff tolerances compare candidate proximity without units.
+    The nearer limit controls the distance because either boundary can change feasibility.
+    """
     factor = float(measure_normalization_factor(measure[:, None], lower, upper)[0])
     return np.minimum(np.abs(lower - measure) / factor, np.abs(measure - upper) / factor)
 
 
 def _cutoff(margin: FloatArray, minimum: float, maximum: float) -> NDArray[np.bool_]:
-    """Resolve the scalar acquisition cutoff for a limit or exploration request."""
+    """Select finite nonnegative margins within an expanding cutoff.
+
+    Parameters
+    ----------
+    margin : ndarray
+        Candidate margins in the same normalized units as the cutoffs.
+    minimum, maximum : float
+        Positive finite cutoff bounds, ordered from smaller to larger.
+
+    Returns
+    -------
+    ndarray of bool
+        Selection mask with the shape of ``margin`` and at least one selected entry.
+        If no margin meets the maximum cutoff, select the smallest valid margin.
+
+    Raises
+    ------
+    ValueError
+        If cutoff bounds are invalid or no finite nonnegative margin exists.
+
+    Notes
+    -----
+    Begin at the minimum cutoff and increase it tenfold until a candidate qualifies.
+    Stop at the maximum cutoff. The nearest valid candidate supplies a final fallback.
+    This preserves a useful proposal when a sampled pool misses a narrow boundary region.
+    """
     if not np.isfinite(minimum) or minimum <= 0 or not np.isfinite(maximum) or maximum <= 0:
         raise ValueError("cutoff tolerances must be positive and finite")
     if minimum > maximum:
@@ -839,7 +957,54 @@ def _line_inputs(
     exploration: bool,
     resource_policy: ResourceBudgetPolicy | None = None,
 ) -> tuple[FloatArray, FloatArray, FloatArray, float | None, float | None]:
-    """Build validated ray-search inputs from a model, selected measure, and options."""
+    """Select bounded ray starts and return owned unit directions for regional search.
+
+    Parameters
+    ----------
+    model : RetainedPredictionModel
+        Fitted model with finite paired designs and responses.
+    design_space : Box
+        Permitted domain for selected starts and the later line search.
+    measure_index : int
+        Zero-based response column used to choose a training region.
+    lower_limit, upper_limit : real scalar, array_like, or None
+        Shared or output-specific limits. Exploration permits one absent side.
+    acquisition_parameters : real scalar or mapping
+        Requested number of rays, read from the candidate-count option.
+    vector_norm : float
+        Direction norm order, at least one. Positive infinity selects the maximum norm.
+    selector, direction_sampler : callable
+        Collaborators that select training indices and provide finite nonzero directions.
+    selector_options, direction_options : mapping or None
+        Keyword options for the corresponding collaborators.
+    rng : numpy.random.Generator
+        Generator passed to both collaborators.
+    exploration : bool
+        Select the requested response region when true; select feasible training rows otherwise.
+    resource_policy : ResourceBudgetPolicy or None
+        Candidate and known-array allocation caps.
+
+    Returns
+    -------
+    tuple
+        Training designs, clipped starts, unit directions, and selected scalar limits.
+        Design arrays have one row per design and one column per coordinate.
+        Training designs retain all observations; starts and directions have one row per ray.
+
+    Raises
+    ------
+    ValueError
+        If training data, limits, norm order, selected indices, or directions are invalid.
+    OverflowError
+        If the requested candidate count or estimated arrays exceed their resource cap.
+
+    Notes
+    -----
+    Prefer training rows in the requested response region; use all rows when it is empty.
+    Divide each direction by its largest magnitude before applying the requested norm.
+    This preserves the ray while avoiding overflow and underflow from finite scale extremes.
+    New direction arrays preserve buffers owned by the sampling collaborator.
+    """
     count = _candidate_count(acquisition_parameters, resource_policy)
     (resource_policy or ResourceBudgetPolicy()).estimate_allocation(
         count, 12 * design_space.dimension + 8, operation="regional line-search arrays"
@@ -1213,7 +1378,35 @@ def _single_measure_prediction(
     designs: FloatArray,
     measure_index: int,
 ) -> Prediction:
-    """Extract one output column from a surrogate prediction with aligned uncertainty."""
+    """Return one predicted output with aligned uncertainty and its quantity name.
+
+    Parameters
+    ----------
+    model : RetainedPredictionModel
+        Fitted predictor for the acquisition calculation.
+    designs : ndarray of shape (n_candidates, n_dimensions)
+        Candidate coordinates.
+    measure_index : int
+        Zero-based response column.
+
+    Returns
+    -------
+    Prediction
+        One mean column and its uncertainty column, when available.
+        Unavailable uncertainty remains ``None``.
+
+    Raises
+    ------
+    ValueError
+        If the prediction has incorrect row alignment or lacks the selected output.
+
+    Notes
+    -----
+    Request latent uncertainty only when the predictor explicitly supports that quantity.
+    Latent uncertainty describes the underlying response without observation noise.
+    Generic predictors retain their ordinary prediction contract.
+    Keep the quantity name so acquisition functions can validate the uncertainty they use.
+    """
     prediction = _acquisition_prediction(model, designs)
     deviation = prediction.standard_deviation
     if prediction.mean.shape[0] != designs.shape[0] or measure_index >= prediction.mean.shape[1]:

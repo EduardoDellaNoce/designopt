@@ -500,8 +500,27 @@ def _frozen_conversion(
 ) -> DeficitConversionPolicy:
     """Infer a common normalization once from the declared observed reference.
 
-    The fixed normalization divisor keeps observed and predicted scores on the same
-    scale.
+    Parameters
+    ----------
+    policy : DeficitConversionPolicy or None
+        Requested conversion, or ``None`` to construct one from the supplied limits.
+    lower_limits, upper_limits : array_like
+        Limits used when no conversion policy is supplied.
+    reference : ndarray of shape (n_reference, n_outputs)
+        Observed responses used when normalization depends on measured values.
+
+    Returns
+    -------
+    DeficitConversionPolicy
+        Policy with one fixed normalization factor per output. A policy that already
+        uses fixed normalization is returned unchanged.
+
+    Notes
+    -----
+    A deficit measures response violation relative to its requirement limits.
+    Inferring separate divisors for observations and predictions would change their scale.
+    Resolve the divisor from the observed reference once, then reuse it for both scores.
+    This keeps classification comparisons and error thresholds in common normalized units.
     """
     conversion = policy or DeficitConversionPolicy(
         lower_limit=lower_limits, upper_limit=upper_limits

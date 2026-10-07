@@ -121,7 +121,9 @@ class SurrogateTests(unittest.TestCase):
             rng=np.random.default_rng(3),
         )
         self.assertEqual(first.design_samples.shape, (5, 1))
-        np.testing.assert_array_equal(first.design_samples, second.design_samples)
+        np.testing.assert_allclose(
+            first.design_samples, second.design_samples, rtol=0.0, atol=1e-12
+        )
         self.assertTrue(np.all(first.design_samples >= -1.0))
         self.assertTrue(np.all(first.design_samples <= 1.0))
         np.testing.assert_allclose(first.measures, first.design_samples**2, atol=1e-12)

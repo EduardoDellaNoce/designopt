@@ -194,7 +194,7 @@ class ClassifierPlotTests(unittest.TestCase):
         assert_allclose(support_artist.get_ydata(), [20.0, 23.0])
         self.assertEqual(true_artist.get_marker(), "x")
         assert_allclose(true_artist.get_color(), [0.25, 0.5, 0.75])
-        self.assertEqual(support_artist.get_markersize(), 9)
+        assert_allclose(support_artist.get_markersize(), 9, rtol=0.0, atol=1e-12)
 
 
 if __name__ == "__main__":

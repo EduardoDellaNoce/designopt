@@ -30,8 +30,30 @@ from designopt.surrogate.validation import CrossValidationResult
 
 
 def _matrix(value: object, name: str) -> np.ndarray:
-    """Normalize a finite vector or matrix to a sample-major (one row per sample) two-dimensional
-    array.
+    """Normalize real numeric plotting values to a sample-major matrix.
+
+    Parameters
+    ----------
+    value : array_like
+        Real numeric vector or matrix. Nonfinite entries remain available for plotting.
+    name : str
+        Input name included in validation errors.
+
+    Returns
+    -------
+    ndarray
+        Two-dimensional float64 array. A vector becomes one output column.
+
+    Raises
+    ------
+    ValueError
+        If values are not real numeric data or are neither a vector nor a matrix.
+
+    Notes
+    -----
+    Sample-major arrays store one observation per row and one quantity per column.
+    Preserve NaN and infinity so plotting can handle unavailable observations;
+    regression training uses a separate finite-data boundary.
     """
     array = _real_numeric_array(value, name)
     if array.ndim == 1:

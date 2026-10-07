@@ -322,7 +322,11 @@ class CandidateStrategy(Protocol):
 
 
 class RegionalSamplingFunction(Protocol):
-    """One of the six regional sampling routes."""
+    """Select designs through a regional random, line-search, or acquisition route.
+
+    Limit sampling targets requirement boundaries. Exploration sampling targets a response
+    region. Each route uses the Python sampling contract declared by this protocol.
+    """
 
     def __call__(
         self,
@@ -1726,7 +1730,31 @@ def _configured_regional_strategy(
 
 
 def _initial_region(value: Box | FloatArray | None, design_space: Box) -> Box:
-    """Resolve the bounded initial sampling region, growing an explicit region when requested."""
+    """Resolve an initial sampling box contained in the design space.
+
+    Parameters
+    ----------
+    value : Box, ndarray of shape (2, n_dimensions), or None
+        Explicit initial region, or ``None`` to use the full design space.
+        Array rows contain lower and upper bounds.
+    design_space : Box
+        Inclusive permitted design domain.
+
+    Returns
+    -------
+    Box
+        Validated initial region. This function does not grow its bounds.
+
+    Raises
+    ------
+    ValueError
+        If ``new_model_initial_region`` has incompatible, nonfinite, or out-of-domain bounds.
+
+    Notes
+    -----
+    Initial sampling must use a region inside the permitted domain.
+    The caller applies any requested growth after validation, while keeping that domain.
+    """
     if value is None:
         return design_space
     if isinstance(value, Box):

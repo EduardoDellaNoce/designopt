@@ -13,6 +13,8 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import numpy as np
 import pytest
 
@@ -53,11 +55,12 @@ def test_appended_training_rejects_incompatible_widths(output_mismatch: bool) ->
         )
 
 
-@pytest.mark.parametrize("model", [LinearSurrogate(), PolynomialSurrogate(degree=1)])
+@pytest.mark.parametrize("model_factory", [LinearSurrogate, lambda: PolynomialSurrogate(degree=1)])
 def test_update_before_and_after_fit_preserves_linear_predictions(
-    model: LinearSurrogate | PolynomialSurrogate,
+    model_factory: Callable[[], LinearSurrogate | PolynomialSurrogate],
 ) -> None:
     """The first update fits a model and later updates retain its formula-based response."""
+    model = model_factory()
     model.update(np.array([[0.0], [1.0]]), np.array([1.0, 3.0]))
     model.update(np.array([[2.0]]), np.array([5.0]))
     np.testing.assert_allclose(model.predict(np.array([[3.0]])).mean, [[7.0]], atol=1e-10)

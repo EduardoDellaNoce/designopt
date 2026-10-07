@@ -487,8 +487,24 @@ class CountedPredictionModel:
 def _owned_array_bytes(value: object) -> int:
     """Count retained data arrays without traversing opaque collaborators.
 
-    Opaque collaborators are custom objects whose internal storage is not inspected by
-    this estimate.
+    Parameters
+    ----------
+    value : object
+        Learning record, array, container, or model snapshot whose data will be retained.
+
+    Returns
+    -------
+    int
+        Bytes in distinct reachable arrays, counted once by object identity.
+        Python object overhead and opaque collaborators' internal workspace are excluded.
+
+    Notes
+    -----
+    Traverse dataclass fields, sequence entries, and mapping values.
+    For other objects, inspect only public training designs, measures, and labels.
+    Recording visited objects prevents repeated charges and stops cyclic traversal.
+    Distinct array views can share storage; this estimate charges their declared sizes.
+    The result bounds owned numeric evidence, rather than total process memory.
     """
     visited: set[int] = set()
 

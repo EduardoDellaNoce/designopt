@@ -77,7 +77,29 @@ def _difference_parts(left: FloatArray, right: FloatArray) -> tuple[FloatArray, 
 def _weighted_location(
     values: FloatArray, root_weights: FloatArray, factors: FloatArray | float = 1.0
 ) -> FloatArray:
-    """Compute a signed weighted average without overflowing partial sums."""
+    """Return one signed weighted average per response column.
+
+    Parameters
+    ----------
+    values : ndarray of shape (n_rows, n_outputs)
+        Finite values for observations with positive weight.
+    root_weights : ndarray of shape (n_rows,)
+        Square roots of normalized observation weights. Their squares sum to one.
+    factors : float or ndarray, optional
+        Scale factors broadcastable to ``values``. Restore these after weighting.
+
+    Returns
+    -------
+    ndarray of shape (n_outputs,)
+        Weighted averages. An unrepresentable mathematical result can be infinite.
+
+    Notes
+    -----
+    Weight each finite value before restoring its scale factor.
+    Divide partial terms by their largest magnitude before summing them.
+    This postpones overflow until the result requires that magnitude.
+    A constant column keeps its original value, avoiding weight-normalization roundoff.
+    """
     terms = (values * root_weights[:, None]) * root_weights[:, None]
     scale = np.max(np.abs(terms), axis=0)
     divisor = np.where(scale > 0.0, scale, 1.0)
@@ -158,7 +180,24 @@ def _root_moment_ratio(
 
 
 def _scale_tolerance(scale: FloatArray) -> FloatArray:
-    """Return representable local spacings even at the largest finite value."""
+    """Return one local rounding scale for each finite nonnegative magnitude.
+
+    Parameters
+    ----------
+    scale : ndarray
+        Finite nonnegative magnitudes used by the metric calculations.
+
+    Returns
+    -------
+    ndarray
+        Distances to neighboring representable values, with the input shape.
+
+    Notes
+    -----
+    Local spacing measures the resolution of floating-point storage at each magnitude.
+    The largest finite value has no finite upper neighbor.
+    Use its lower neighbor to retain a finite rounding scale.
+    """
     with np.errstate(over="ignore"):
         tolerance = np.spacing(scale)
     return np.where(np.isfinite(tolerance), tolerance, scale - np.nextafter(scale, 0.0))
