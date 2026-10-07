@@ -906,20 +906,6 @@ class XRaySession:
 
         return _session_record(self)
 
-    def _optimization_arrays(self) -> dict[str, object]:
-        """Return archive arrays for retained box optimization results.
-
-        Return an empty mapping when optimization is unavailable.
-
-        Notes
-        -----
-        The export helper flattens iteration diagnostics and keeps separate availability masks
-        for missing numeric values.
-        """
-        from ._xray_export import _optimization_arrays
-
-        return _optimization_arrays(self)
-
     def export_results_table(self, filename: str | Path) -> Path:
         """Export evaluated samples and classifications as comma-separated values (CSV).
 

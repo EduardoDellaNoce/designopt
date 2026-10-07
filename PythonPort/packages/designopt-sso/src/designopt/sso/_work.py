@@ -122,7 +122,29 @@ _CURRENT_WORK: ContextVar[_ModelWorkBudget | None] = ContextVar("sso_model_work"
 def _model_work_operation(
     policy: ModelWorkPolicy, budget: _ModelWorkBudget | None = None
 ) -> Iterator[_ModelWorkBudget]:
-    """Share an explicit operation counter through nested evaluator adapters."""
+    """Share one physical model-row budget through nested evaluator adapters.
+
+    Parameters
+    ----------
+    policy : ModelWorkPolicy
+        Row limit for this operation. A nested finite limit can tighten the
+        active limit, but it cannot increase it.
+    budget : _ModelWorkBudget or None
+        Existing operation ledger to install when no enclosing ledger exists.
+        Otherwise, create a ledger from ``policy``.
+
+    Yields
+    ------
+    _ModelWorkBudget
+        Active ledger, shared by every nested adapter in this operation.
+
+    Notes
+    -----
+    A context-local ledger makes nested adapters charge the same physical work.
+    It avoids counting each logical adapter call as another model evaluation.
+    The owning context restores the prior ledger after success or failure.
+    A tighter nested limit remains active until the owning operation ends.
+    """
     current = _CURRENT_WORK.get()
     if current is not None:
         if policy.maximum_rows is not None and (

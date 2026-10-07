@@ -206,6 +206,14 @@ def prune_planar_cuts(
     -------
     tuple of PlanarCut
         Nonzero, nondominated cuts in stable input-derived order.
+
+    Notes
+    -----
+    Unit-box projection separates physical units from the comparison thresholds.
+    Parallel and decimal-rounding tolerances can treat nearby directions as equal.
+    Detailed checks minimize each retained projection over the other bounded half-spaces.
+    A successful minimum above its threshold establishes redundancy within the configured tolerance.
+    Failed solves retain the cut.
     """
 
     if (
@@ -277,7 +285,26 @@ def _classify_planar_geometry(
     bounds: Box,
     points: FloatArray,
 ) -> BoolArray:
-    """Classify points against cuts and design bounds without definition state."""
+    """Classify points against cuts and design bounds without definition state.
+
+    Parameters
+    ----------
+    cuts : sequence of PlanarCut
+        Retained half-spaces.
+    bounds : Box
+        Inclusive outer limits in the cut coordinate order.
+    points : FloatArray
+        Finite matrix with shape ``(n_samples, dimension)``.
+
+    Returns
+    -------
+    BoolArray
+        Row mask satisfying all cuts and bounds. Each projection uses its local rounding allowance.
+
+    Notes
+    -----
+    Half-space intersection determines membership without using sampled definition labels.
+    """
 
     inside = bounds.classify(points)[0]
     if cuts:
@@ -293,7 +320,31 @@ def _detailed_planar_prune(
     use_only_anchors: bool,
     batch_size: int,
 ) -> tuple[PlanarCut, ...]:
-    """Prune only cuts certified redundant over the bounded region."""
+    """Prune cuts with bounded half-space comparisons.
+
+    Parameters
+    ----------
+    cuts : sequence of PlanarCut
+        Half-spaces considered for sequential redundancy checks.
+    bounds : Box
+        Domain in which the checks must hold.
+    evidence : FloatArray
+        Retained inactive input. Finite evidence cannot certify redundancy.
+    use_only_anchors : bool
+        Retained inactive selector. Every check uses bounded half-space geometry.
+    batch_size : int
+        Retained inactive control. Each detailed check solves a separate linear program.
+
+    Returns
+    -------
+    tuple of PlanarCut
+        Cuts retained by :func:`prune_planar_cuts` using its default numerical tolerances.
+
+    Notes
+    -----
+    This helper defines the detailed-check policy shared by growth and updates.
+    The linear program tests whether a cut can be violated under the other cuts and box bounds.
+    """
 
     # Finite evidence cannot certify geometric redundancy. Keep these legacy
     # arguments for compatibility while checking the bounded half-spaces.
@@ -309,7 +360,7 @@ class PlanarRegion(ImmutableArrayRecord):
     and every :class:`PlanarCut`.  ``definition=None`` denotes an uninitialized
     region.  ``measure`` is a repeatable Monte Carlo estimate (local seed
     zero), not an analytic polytope volume.  Redundancy options control cheap
-    parallel pruning and periodic detailed projection checks while constructing read-only
+    parallel pruning and periodic bounded linear-program checks while constructing read-only
     replacement regions during update/growth operations.
     A half-space contains one side of a plane. Their intersection forms a convex polytope.
     Monte Carlo volume multiplies sampling-box volume by the observed inside fraction using a fixed
@@ -320,7 +371,7 @@ class PlanarRegion(ImmutableArrayRecord):
     bounds : Box
         Read-only outer design bounds.
     cuts : tuple[PlanarCut, ...]
-        Selected or accumulated planar/corner cuts in component order.
+        Selected or accumulated planar cuts in component order.
     definition : RegionDefinition | None
         Retained region data. ``None`` means the region has not been generated.
     tolerance : float | None
@@ -348,7 +399,7 @@ class PlanarRegion(ImmutableArrayRecord):
         Number of update-time pruning events between detailed redundancy
         checks; the counter resets after each detailed-check opportunity.
     perform_detailed_redundancy_check : bool
-        If true, run geometric point-to-plane redundancy pruning after the
+        If true, run bounded half-space redundancy pruning after the
         cheap cut checks when growth or cadence permits it.
     use_only_other_anchors_in_redundancy_check : bool
         Retained inactive control. Bounded half-space proof does not select
@@ -358,7 +409,8 @@ class PlanarRegion(ImmutableArrayRecord):
     redundancy_digit_rounding_tolerance : int
         Numerical tolerance used for redundancy digit rounding comparisons.
     growth_direction_type : str
-        Strategy identifier selecting the growth direction type behavior.
+        ``plane-direction`` uses the outward cut direction. ``away-from-center`` uses the
+        displacement from the inside centroid, in unit-domain or physical coordinates.
     compute_variant_score : bool
         Convert geometric deficits to the standard variant score. Otherwise use the largest
         geometric deficit.
@@ -469,12 +521,19 @@ class PlanarRegion(ImmutableArrayRecord):
 
     @property
     def sampling_box(self) -> Box:
-        """Return explicit sampling bounds or the tight definition box.
+        """Return a proposal box tightened by available cut bounds.
 
         Returns
         -------
         Box
-            Explicit proposal limits, or bounds inferred from retained evidence.
+            Explicit or evidence-derived envelope, tightened by axis-aligned cuts or bounded
+            linear programs when those calculations succeed.
+
+        Notes
+        -----
+        Coordinate extrema of the cut intersection provide a smaller proposal box.
+        Failed or unavailable calculations retain the original envelope.
+        Membership still tests the cuts, so this fallback does not certify an empty region.
         """
         if self._sampling_cache is not None:
             return self._sampling_cache
@@ -584,6 +643,28 @@ class PlanarRegion(ImmutableArrayRecord):
         Uniformly sample the proposal box and scale its volume by the fraction inside the region.
         This is Monte Carlo estimation.
         Reusing an estimate for the same count and seed is memoization.
+
+        Parameters
+        ----------
+        number_samples : int or None
+            Positive count. ``None`` uses ``measure_samples`` or the configured evidence-row factor.
+        seed : int
+            Seed of the local random number generator.
+        maximum_evaluations : int or None
+            Nonnegative cap on newly classified rows. ``None`` removes this cap.
+        refresh : bool
+            Recompute an existing count-and-seed estimate.
+
+        Returns
+        -------
+        MeasureEstimate
+            Measure, row counts, cache flag, seed, and estimated sampling error.
+            Undefined geometry returns ``None`` value and zero work.
+
+        Raises
+        ------
+        ValueError
+            Inputs are invalid or an uncached estimate exceeds ``maximum_evaluations``.
         """
         return _estimate_measure(self, number_samples, seed, maximum_evaluations, refresh)
 
@@ -703,7 +784,7 @@ class PlanarRegion(ImmutableArrayRecord):
         Returns
         -------
         PlanarRegion
-            Candidate-space record containing the generated region and diagnostics.
+            New planar region with retained samples and geometric labels in its definition.
         """
 
         return self.generated(samples, trimming_information)
@@ -724,7 +805,7 @@ class PlanarRegion(ImmutableArrayRecord):
             Planar geometry determines labels from cuts; supplied labels do
             not replace geometric membership.
         trimming_information : Sequence[PlanarCut] | None
-            Trimming data used by ``update_candidate_space``.
+            Additional planar cuts. ``None`` adds no cuts.
 
         Returns
         -------
@@ -754,7 +835,7 @@ class PlanarRegion(ImmutableArrayRecord):
         Parameters
         ----------
         cuts : Sequence[PlanarCut]
-            Selected or accumulated planar/corner cuts in component order.
+            Additional planar cuts in input order.
         definition : RegionDefinition | None
             Evidence associated with the new cuts; ``None`` supplies no new points.
         prune_redundant : bool
@@ -884,7 +965,8 @@ class PlanarRegion(ImmutableArrayRecord):
         samples : object
             Local component rows used to refresh definition evidence.
         is_inside : object
-            Membership labels after the selected removals.
+            Binary labels after selected removals. They are validated; combined cuts determine
+            the returned geometric labels.
         information : sequence of object
             Geometry data returned by this region's previous proposal operation.
 
@@ -892,6 +974,11 @@ class PlanarRegion(ImmutableArrayRecord):
         -------
         PlanarRegion
             Updated region with the same validated configuration.
+
+        Notes
+        -----
+        Selected half-spaces intersect the existing region. Membership is recomputed from geometry,
+        because finite row labels cannot define membership between samples.
         """
         if not all(isinstance(item, PlanarCut) for item in information):
             raise TypeError("information must contain PlanarCut payloads")
@@ -904,12 +991,19 @@ class PlanarRegion(ImmutableArrayRecord):
         Parameters
         ----------
         growth_rate : float
-            Nonnegative expansion amount interpreted by the concrete region type.
+            Nonnegative step in unit-domain coordinates after direction normalization.
 
         Returns
         -------
         PlanarRegion
             New read-only region expanded within its design bounds.
+
+        Notes
+        -----
+        The outward direction is the negative of each cut's retained direction.
+        The alternative policy moves anchors away from the inside centroid.
+        Anchor movement uses domain-scaled steps and keeps each cut normal unchanged.
+        Evidence moves away from the same centroid. Clipping keeps all movement within the domain.
         """
         if not np.isfinite(growth_rate) or growth_rate < 0:
             raise ValueError("growth_rate must be nonnegative and finite")
@@ -1151,9 +1245,29 @@ class PlanarRegion(ImmutableArrayRecord):
     ) -> PlanarHullEvidence:
         """Return geometry and completion status while retaining this candidate.
 
-        Parameters match :meth:`convex_hull`. Completed empty regions have zero
+        Completed empty regions have zero
         measure. Limits produce ``None`` vertices, facets, and measure, with an
         explicit status. Invalid arguments still raise validation errors.
+
+        Parameters
+        ----------
+        tolerance : float
+            Nonnegative plane tolerance after unit-box normalization.
+        fixed_variables : object or None
+            One value per coordinate. NaN marks a free coordinate.
+        maximum_candidates : int or None
+            Positive intersection-count cap. ``None`` removes this cap.
+
+        Returns
+        -------
+        PlanarHullEvidence
+            Reconstruction arrays, measure, completion flag, and explicit status.
+            Undefined geometry has ``None`` arrays and ``undefined`` status.
+
+        Notes
+        -----
+        Reconstruction delegates to :meth:`convex_hull`. This reporting boundary converts
+        geometry limits into evidence while retaining the usable candidate region.
         """
         if self.definition is None:
             return PlanarHullEvidence(None, None, None, False, "undefined")

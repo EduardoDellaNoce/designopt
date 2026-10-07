@@ -423,7 +423,8 @@ class CandidateSamplingBehaviorTests(unittest.TestCase):
         )
         np.testing.assert_allclose(all_result.samples, 0.25)
         np.testing.assert_allclose(individual.samples, 0.25)
-        self.assertTrue(all(value == 0.25 for _, _, value in calls))
+        self.assertTrue(calls)
+        np.testing.assert_allclose([value for _, _, value in calls], 0.25, atol=1e-12)
 
     def test_hit_and_run_direction_options_are_forwarded_and_reproducible(self) -> None:
         """Pass scoped direction options without widening unrelated sampler calls."""
@@ -463,7 +464,7 @@ class CandidateSamplingBehaviorTests(unittest.TestCase):
         )
         np.testing.assert_allclose(first.samples, second.samples)
         self.assertTrue(option_values)
-        self.assertTrue(all(value == 1.0 for value in option_values))
+        np.testing.assert_allclose(option_values, 1.0, atol=1e-12)
         with self.assertRaisesRegex(ValueError, "not both"):
             sample_set_hit_and_run(
                 (region,),

@@ -37,6 +37,11 @@ class GroupingWorkPlan:
         Random grouping proposal rows and row-by-region classification cells.
     peak_work_bytes : int
         Estimated owned random-batch intermediates; configured function allocations excluded.
+
+    Raises
+    ------
+    ValueError
+        A count or byte estimate is Boolean, noninteger, or negative.
     """
 
     number_variants: int
@@ -69,6 +74,21 @@ class GroupingWorkPlan:
         For count variants, there are count*(count-1)//2 distinct pairs and 2**count-1 nonempty
         subsets. Python integer arithmetic avoids overflow in these counts. The subset count
         describes possible work rather than an allocation request.
+
+        Parameters
+        ----------
+        count : int
+            Nonnegative number of product variants.
+
+        Returns
+        -------
+        GroupingWorkPlan
+            Pair and subset counts, plus bytes for one uint8 compatibility matrix.
+
+        Raises
+        ------
+        ValueError
+            The count is Boolean, noninteger, or negative.
         """
         if isinstance(count, bool) or not isinstance(count, int) or count < 0:
             raise ValueError("count must be a nonnegative integer")
@@ -93,6 +113,11 @@ class GroupingWorkPlan:
         -------
         GroupingWorkPlan
             Worst-case row work, classification cells and peak owned byte estimate.
+
+        Raises
+        ------
+        ValueError
+            A count is Boolean, noninteger, or negative.
         """
         for name, value in (
             ("count", count),
@@ -119,6 +144,15 @@ class GroupingWorkState:
     Pattern checks include cache lookups; common-design searches count actual
     finder invocations only. Cancellation is queried before either operation.
     Limits are optional and retain unrestricted execution by default.
+
+    Attributes
+    ----------
+    maximum_pattern_checks, maximum_common_design_evaluations : int or None
+        Operation caps; None disables the corresponding cap.
+    cancellation : callable or None
+        Zero-argument predicate checked before either operation.
+    pattern_checks, common_design_evaluations : int
+        Processed queries and actual finder calls in this execution.
     """
 
     maximum_pattern_checks: int | None = None
@@ -132,6 +166,11 @@ class GroupingWorkState:
 
         If either boundary stops work, raise GroupingLimitReachedError without incrementing the
         count. Pattern queries include cache lookups.
+
+        Raises
+        ------
+        GroupingLimitReachedError
+            Cancellation is requested or the next query would exceed its cap.
         """
         if self.cancellation is not None and self.cancellation():
             raise GroupingLimitReachedError("cancelled")
@@ -147,6 +186,11 @@ class GroupingWorkState:
 
         If either boundary stops work, raise GroupingLimitReachedError without incrementing the
         count. Cached results do not consume this finder-call budget.
+
+        Raises
+        ------
+        GroupingLimitReachedError
+            Cancellation is requested or the next finder call would exceed its cap.
         """
         if self.cancellation is not None and self.cancellation():
             raise GroupingLimitReachedError("cancelled")

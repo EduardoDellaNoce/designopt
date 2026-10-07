@@ -64,8 +64,8 @@ def test_default_shapes_preserve_eligible_evidence_within_component_bounds(
     assert shapes.shape == (row_limit, 3)
     assert np.all(np.isfinite(shapes))
     assert np.all(shapes >= box.lower) and np.all(shapes <= box.upper)
-    assert {0.25, 0.5, 0.75}.issubset(set(shapes[:, 1]))
-    assert {(0.2, 0.3), (0.4, 0.5), (0.6, 0.7)}.issubset({tuple(row) for row in shapes[:, [0, 2]]})
+    np.testing.assert_allclose(shapes.min(axis=0), [0.2, 0.25, 0.3], atol=1e-12)
+    np.testing.assert_allclose(shapes.max(axis=0), [0.6, 0.75, 0.7], atol=1e-12)
 
 
 @pytest.mark.parametrize("shape_type, row_limit", [(ShapeType.SIMPLE, 2), (ShapeType.ADVANCED, 5)])

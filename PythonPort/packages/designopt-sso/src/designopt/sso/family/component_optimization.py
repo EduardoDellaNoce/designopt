@@ -81,7 +81,7 @@ def component_product_family_constraints(
     constraint_options: Mapping[str, object] | None = None,
     use_variant_score: bool = True,
 ) -> FloatArray:
-    """Build component-region and optional user inequality constraints.
+    """Build component-region scores and normalized user constraint residuals.
 
     Split each design row into one block per assignment group. Append the group's cumulative region
     score and optional user residuals. Keep positive engineering scores in the
@@ -98,20 +98,32 @@ def component_product_family_constraints(
     assignment : AssignmentScheme
         Restricted-growth assignment selecting a region group for each variant.
     constraint_function : VariantConstraint | None
-        Optional constraint function. Values at or below zero are feasible.
+        Return an inequality array or a two-item inequality/equality tuple for one group block.
+        This public matrix keeps inequalities strict and normalizes equalities with tolerance 1e-8.
+        Final family optimization applies its separate documented inequality allowance.
         Negative infinity is inactive. Positive infinity rejects the design.
         Solver-only finite placeholders do not change final raw qualification.
     constraint_options : Mapping[str, object] | None
         Keyword options forwarded only to ``constraint_function``.
     use_variant_score : bool
-        Whether region membership uses the standard variant-score transform.
+        Whether to transform region deficits before aggregating their ranking scores.
+        This setting does not change native region membership.
 
     Returns
     -------
     FloatArray
-        Nonpositive-feasible constraint matrix aligned with ``designs``.
+        Matrix with one row per design and one region-score column per group,
+        followed by each group's user residual columns, when supplied.
+        Adjusted residuals at or below zero are satisfied.
         Raw positive infinity rejects a design. Negative infinity is inactive.
         Rejected region membership cannot be overridden by a negative ranking score.
+
+    Raises
+    ------
+    TypeError
+        A region lacks the required bounds or membership capabilities.
+    ValueError
+        Designs, assignments, region data, or user residual shapes are invalid.
     """
 
     values = np.asarray(designs, dtype=np.float64)
@@ -246,6 +258,15 @@ def optimize_component_product_family_exhaustive(
     -------
     ExhaustiveFamilyResult
         Optimization result including the best design and retained diagnostics.
+
+    Raises
+    ------
+    TypeError
+        A region lacks the required capability.
+    ValueError
+        Region, cache, search, assignment, or prepared-input contracts are invalid.
+    OverflowError
+        Complete assignment enumeration exceeds maximum_schemes.
     """
 
     if not regions:
@@ -447,6 +468,13 @@ def optimize_component_product_family_metaheuristic(
     -------
     MetaheuristicFamilyResult
         Optimization result including the best design and retained diagnostics.
+
+    Raises
+    ------
+    TypeError
+        A region or injected solver has the wrong capability, result type, or options type.
+    ValueError
+        Region, cache, search, or assignment contracts are invalid.
     """
 
     if not regions:

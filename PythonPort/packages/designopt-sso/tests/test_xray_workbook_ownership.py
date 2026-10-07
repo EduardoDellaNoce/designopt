@@ -296,7 +296,7 @@ def test_session_honors_sampling_method_options_and_resets_runtime() -> None:
     projections = session.evaluate_projections(rng=np.random.default_rng(1))
     assert projections[0].samples.shape == (12, 2)
     assert sum(count for count, _ in calls) == 12
-    assert all(fraction == 0.25 for _, fraction in calls)
+    np.testing.assert_allclose([fraction for _, fraction in calls], 0.25, atol=1e-12)
     assert_allclose(projections[0].samples, np.tile([2.5, -0.5], (12, 1)))
     session.selected_values = np.ones(2)
     session.reset_for_new_domain()

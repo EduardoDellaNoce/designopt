@@ -83,7 +83,19 @@ class ScoredFamilyRegionQuery(FamilyRegionQuery, Protocol):
     """
 
     def classify(self, samples: object) -> RegionClassification | tuple[object, object]:
-        """Return row-aligned membership and score, preserving the adapter's ranking."""
+        """Return row-aligned membership and score, preserving the adapter's ranking.
+
+        Parameters
+        ----------
+        samples : object
+            Sample-major designs with shape ``(n_samples, n_variables)``.
+
+        Returns
+        -------
+        RegionClassification or tuple
+            One membership value and one real ranking score per sample row.
+            Membership is authoritative; a satisfying score cannot override rejection.
+        """
         ...
 
 
@@ -107,6 +119,13 @@ def common_bounds(regions: Sequence[CandidateRegion]) -> tuple[FloatArray, Float
     -------
     tuple[FloatArray, FloatArray] | None
         Intersection box shared by all selected candidate regions.
+
+    Raises
+    ------
+    TypeError
+        A region lacks the required bounds capability.
+    ValueError
+        No regions are supplied or their bound vectors are invalid or incompatible.
     """
     if not regions:
         raise ValueError("at least one candidate region is required")
@@ -133,6 +152,13 @@ def all_inclusive_bounds(regions: Sequence[CandidateRegion]) -> tuple[FloatArray
     -------
     tuple[FloatArray, FloatArray]
         Smallest box enclosing all selected candidate regions.
+
+    Raises
+    ------
+    TypeError
+        A region lacks the required bounds capability.
+    ValueError
+        No regions are supplied or their bound vectors are invalid or incompatible.
     """
     if not regions:
         raise ValueError("at least one candidate region is required")

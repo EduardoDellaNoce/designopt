@@ -91,14 +91,19 @@ def prune_corner_cuts(
     Parameters
     ----------
     cuts : Sequence[CornerCut]
-        Selected or accumulated planar/corner cuts in component order.
+        Selected corner cuts in input order.
     tolerance : float
-        Nonnegative numerical tolerance. If ``None``, use a default based on the numeric scale.
+        Retained nonnegative argument. Exact anchor dominance does not use a tolerance.
 
     Returns
     -------
     tuple[CornerCut, ...]
         Nonredundant corner cuts in stable input order.
+
+    Notes
+    -----
+    Cuts with equal directions remove open orthants. A smaller signed anchor removes every point
+    removed by a larger signed anchor. Keep only undominated anchors for each direction.
     """
 
     if tolerance < 0:
@@ -128,7 +133,27 @@ def _classify_corner_geometry(
     bounds: Box,
     points: FloatArray,
 ) -> BoolArray:
-    """Classify points against corner removals and design bounds."""
+    """Classify points against corner removals and design bounds.
+
+    Parameters
+    ----------
+    cuts : sequence of CornerCut
+        Open orthants to remove.
+    bounds : Box
+        Inclusive outer limits in the cut coordinate order.
+    points : FloatArray
+        Finite sample matrix with shape ``(n_samples, dimension)``.
+
+    Returns
+    -------
+    BoolArray
+        Aligned inside mask. A point is removed only when every directed difference is positive.
+
+    Notes
+    -----
+    Strict inequalities leave cut boundaries inside. This helper ignores definition evidence
+    so the redundancy proof examines the declared bounded geometry.
+    """
 
     inside = bounds.classify(points)[0]
     for cut in cuts:
@@ -161,6 +186,26 @@ def _detailed_corner_prune(
     Rectilinear boundaries follow coordinate axes. A stratum is one cell interior, face, edge, or
     point.
     Membership stays constant within each such piece, so one representative suffices for that piece.
+
+    Parameters
+    ----------
+    cuts : sequence of CornerCut
+        Cuts considered for sequential removal.
+    bounds : Box
+        Domain in which redundancy must hold.
+    evidence : FloatArray
+        Retained inactive input. Finite sample agreement is not a geometric proof.
+    use_only_anchors : bool
+        Retained inactive selector. The proof always checks cells and boundary faces.
+    batch_size : int
+        Positive number of representatives classified per batch.
+    maximum_cells : int
+        Positive cap on the complete partition representative count.
+
+    Returns
+    -------
+    tuple of CornerCut
+        Cuts remaining after sequential proofs. Insufficient work returns every input cut.
     """
     del evidence, use_only_anchors
     maximum_cells = _positive_integer(maximum_cells, "maximum_cells")
@@ -205,7 +250,28 @@ def _detach_corner_cuts(
     inside_samples: FloatArray,
     tolerance: float,
 ) -> tuple[CornerCut, ...]:
-    """Collapse close, oppositely oriented anchors using relative inside slack."""
+    """Align close, oppositely oriented anchor coordinates using inside spans.
+
+    Parameters
+    ----------
+    cuts : sequence of CornerCut
+        Cuts whose neighboring anchor coordinates may be aligned.
+    inside_samples : FloatArray
+        Inside evidence with one row per point and one column per coordinate.
+    tolerance : float
+        Nonnegative fraction of the inside span allowed for coordinate alignment.
+
+    Returns
+    -------
+    tuple of CornerCut
+        Replacement cuts. Zero tolerance or absent inside evidence leaves anchors unchanged.
+
+    Notes
+    -----
+    Opposite orientation identifies candidate neighboring faces. Relative span allowances control
+    which coordinates can collapse onto an earlier anchor. Positive tolerance can change geometry;
+    this optional operation is separate from a redundancy proof.
+    """
 
     if len(cuts) <= 1 or inside_samples.shape[0] == 0 or tolerance <= 0:
         return tuple(cuts)
@@ -241,7 +307,7 @@ class CornerRemovalRegion(ImmutableArrayRecord):
     bounds : Box
         Read-only outer design bounds.
     cuts : tuple[CornerCut, ...]
-        Selected or accumulated planar/corner cuts in component order.
+        Selected or accumulated corner cuts in component order.
     definition : RegionDefinition | None
         Retained region data. ``None`` means the region has not been generated.
     measure_samples : int | None
@@ -249,7 +315,8 @@ class CornerRemovalRegion(ImmutableArrayRecord):
     sampling_bounds : Box | None
         Axis-aligned lower and upper limits in design-variable order.
     detach_tolerance : float
-        Numerical tolerance used for detach comparisons.
+        Inside-span fraction allowed for aligning close, oppositely oriented anchors.
+        Positive values can change geometry; zero disables alignment.
     include_anchors_in_shape_definition : bool
         If true, mark evidence rows equal to corner-cut anchors as boundary
         shape rows in addition to coordinate extrema.
@@ -257,7 +324,10 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         If true, scale evidence and anchor-growth calculations by the
         design-domain widths before computing directions.
     growth_direction_type : str
-        Strategy identifier selecting the growth direction type behavior.
+        ``proportional`` weights axes by limiting-face counts from inside evidence.
+        ``isotropic`` selects axes with negative directed inside displacement.
+        ``corner-direction`` uses distances to the removed corner's domain limits.
+        ``diagonal`` uses equal axis weights.
     check_redundant_trimming_growth : bool
         If true, prune dominated, duplicate, and optionally geometrically
         redundant corner cuts after moving their anchors during growth.
@@ -462,6 +532,28 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         Uniformly sample the proposal box and scale its volume by the fraction inside the region.
         This is Monte Carlo estimation.
         Reusing an estimate for the same count and seed is memoization.
+
+        Parameters
+        ----------
+        number_samples : int or None
+            Positive count. ``None`` uses ``measure_samples`` or the configured evidence-row factor.
+        seed : int
+            Seed of the local random number generator.
+        maximum_evaluations : int or None
+            Nonnegative cap on newly classified rows. ``None`` removes this cap.
+        refresh : bool
+            Recompute an existing count-and-seed estimate.
+
+        Returns
+        -------
+        MeasureEstimate
+            Measure, row counts, cache flag, seed, and estimated sampling error.
+            Undefined geometry returns ``None`` value and zero work.
+
+        Raises
+        ------
+        ValueError
+            Inputs are invalid or an uncached estimate exceeds ``maximum_evaluations``.
         """
         return _estimate_measure(self, number_samples, seed, maximum_evaluations, refresh)
 
@@ -582,7 +674,7 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         Returns
         -------
         CornerRemovalRegion
-            Candidate-space record containing the generated region and diagnostics.
+            New corner region with retained samples and geometric labels in its definition.
         """
 
         return self.generated(samples, trimming_information)
@@ -603,7 +695,7 @@ class CornerRemovalRegion(ImmutableArrayRecord):
             Corner geometry determines labels from cuts; supplied labels do
             not replace geometric membership.
         trimming_information : Sequence[CornerCut] | None
-            Trimming data used by ``update_candidate_space``.
+            Additional corner cuts. ``None`` adds no cuts.
 
         Returns
         -------
@@ -633,13 +725,13 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         Parameters
         ----------
         cuts : Sequence[CornerCut]
-            Selected or accumulated planar/corner cuts in component order.
+            Additional corner cuts in input order.
         definition : RegionDefinition | None
             Evidence associated with the new cuts; ``None`` supplies no new points.
         prune_redundant : bool
             Whether to discard dominated or duplicate corner cuts.
         redundancy_tolerance : float
-            Numerical tolerance used when comparing corner cuts.
+            Retained nonnegative argument passed to exact anchor-dominance pruning.
 
         Returns
         -------
@@ -765,7 +857,8 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         samples : object
             Local component rows used to refresh definition evidence.
         is_inside : object
-            Membership labels after the selected removals.
+            Binary labels after selected removals. They are validated; combined cuts determine
+            the returned geometric labels.
         information : sequence of object
             Geometry data returned by this region's previous proposal operation.
 
@@ -773,6 +866,11 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         -------
         CornerRemovalRegion
             Updated region with the same validated configuration.
+
+        Notes
+        -----
+        Each selected open orthant is added to the existing cuts. Membership is recomputed from
+        geometry, because finite row labels cannot define membership between samples.
         """
         if not all(isinstance(item, CornerCut) for item in information):
             raise TypeError("information must contain CornerCut payloads")
@@ -785,12 +883,19 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         Parameters
         ----------
         growth_rate : float
-            Nonnegative expansion amount interpreted by the concrete region type.
+            Nonnegative step multiplied by outer-domain widths after direction normalization.
 
         Returns
         -------
         CornerRemovalRegion
             New read-only region expanded within its design bounds.
+
+        Notes
+        -----
+        Moving an anchor toward its removed corner enlarges the retained region.
+        The selected direction policy sets axis weights; corner signs orient that movement.
+        Definition evidence also moves away from and toward its inside centroid.
+        All moved coordinates are clipped to the outer domain before membership is recomputed.
         """
         if not np.isfinite(growth_rate) or growth_rate < 0:
             raise ValueError("growth_rate must be nonnegative and finite")
@@ -924,7 +1029,7 @@ def all_corner_directions(dimension: int) -> tuple[BoolArray, ...]:
     Returns
     -------
     tuple[BoolArray, ...]
-        All sign vectors with shape ``(2**dimension, dimension)``.
+        ``2**dimension`` Boolean vectors, each with shape ``(dimension,)``.
     """
 
     return tuple(

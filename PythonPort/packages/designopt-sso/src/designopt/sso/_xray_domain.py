@@ -399,7 +399,7 @@ class XRayDomain:
             "physical_upper",
         ):
             setattr(self, option, self._validated_option(option, getattr(self, option)))
-        self._validate_resource_plan()
+        self.create_work_plan()
         self._validate_physical_limits(self.physical_lower, self.physical_upper)
 
     @property
@@ -548,7 +548,7 @@ class XRayDomain:
                 proposed[name] = self._validated_option(name, value)
         if "number_samples_per_plot" in proposed:
             configured_count = proposed["number_samples_per_plot"]
-            self._validate_resource_plan(
+            self.create_work_plan(
                 number_samples=3_000 if configured_count is None else cast(int, configured_count)
             )
         self._validate_physical_limits(
@@ -583,7 +583,7 @@ class XRayDomain:
             pairs = _normalize_pairs(self.desired_pairs, normalized)
         except ValueError:
             pairs = _normalize_pairs((), normalized)
-        self._validate_resource_plan(variables=normalized, pairs=pairs)
+        self.create_work_plan(variables=normalized, pairs=pairs)
         self.variables = normalized
         self.desired_pairs = pairs
 
@@ -608,7 +608,7 @@ class XRayDomain:
         """
 
         normalized = _normalize_quantities(quantities)
-        self._validate_resource_plan(quantities=normalized)
+        self.create_work_plan(quantities=normalized)
         self.quantities_of_interest = normalized
 
     def set_system_parameters(
@@ -651,7 +651,7 @@ class XRayDomain:
         """
 
         normalized = _normalize_pairs(pairs, self.variables)
-        self._validate_resource_plan(pairs=normalized)
+        self.create_work_plan(pairs=normalized)
         self.desired_pairs = normalized
 
     def set_solution_box(self, box: Box | object) -> None:
@@ -891,7 +891,7 @@ class XRayDomain:
             int | None,
             self._validated_option("number_samples_per_plot", value),
         )
-        self._validate_resource_plan(number_samples=3_000 if proposed is None else proposed)
+        self.create_work_plan(number_samples=3_000 if proposed is None else proposed)
         self.number_samples_per_plot = proposed
 
     def update_quantities_of_interest_lower_limits(
@@ -1641,31 +1641,6 @@ class XRayDomain:
         if not self.variables:
             raise RuntimeError("Box X-Ray domain does not define design variables")
 
-    def _validate_resource_plan(
-        self,
-        *,
-        variables: Sequence[DesignVariable] | None = None,
-        quantities: Sequence[QuantityOfInterest] | None = None,
-        pairs: Sequence[tuple[int, int]] | None = None,
-        number_samples: int | None = None,
-    ) -> int:
-        """Validate proposed projection work and return its sample count.
-
-        Use supplied prospective records or the accepted configuration. Reject work above the
-        configured limits.
-
-        Notes
-        -----
-        Create a complete work plan through the common planner and return its total sample
-        count after validation.
-        """
-        return self.create_work_plan(
-            variables=variables,
-            quantities=quantities,
-            pairs=pairs,
-            number_samples=number_samples,
-        ).sample_count
-
     def create_work_plan(
         self,
         *,
@@ -1810,7 +1785,7 @@ class XRayDomain:
         bounds before returning the count.
         """
 
-        return self._validate_resource_plan(number_samples=number_samples)
+        return self.create_work_plan(number_samples=number_samples).sample_count
 
     def _copy_from(self, other: XRayDomain) -> None:
         """Replace configurable fields from another validated domain.

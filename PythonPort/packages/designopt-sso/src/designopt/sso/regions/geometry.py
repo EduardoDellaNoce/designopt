@@ -41,6 +41,11 @@ def validate_geometry_comparable(region: CandidateRegion) -> None:
     ------
     TypeError
         A custom region lacks a canonical key, change or containment hook.
+
+    Notes
+    -----
+    This check verifies the callable interface. Each subsequent comparison validates its result.
+    The interface check alone does not prove a custom region's mathematical claims.
     """
     from .bounding_box import BoundingBoxRegion
     from .convex_hull import ConvexHullRegion
@@ -75,6 +80,31 @@ def _corner_faces(region: CandidateRegion, maximum_cells: int) -> FloatArray:
     A face row contains its axis, normalized plane coordinate, and normalized
     lower/upper coordinates in the other axes. Grid work is checked before
     allocation. Coplanar neighboring rectangles are merged in axis order.
+
+    Parameters
+    ----------
+    region : CandidateRegion
+        Corner-removal region with an axis-aligned proposal box.
+    maximum_cells : int
+        Positive cap on cell interiors plus boundary partition points.
+
+    Returns
+    -------
+    FloatArray
+        Canonical rows with ``2 * dimension`` columns. Each row contains the face axis,
+        its plane coordinate, and other-axis lower and upper limits.
+        Empty rows describe completed empty geometry.
+
+    Raises
+    ------
+    GeometryUnavailableError
+        Partition work exceeds ``maximum_cells``.
+
+    Notes
+    -----
+    Corner anchors partition coordinates into intervals and fixed-coordinate faces.
+    Membership is constant within each piece. Representatives identify exposed boundaries,
+    including isolated retained faces, edges, and points. Merged rows use twelve decimal places.
     """
     box = region.sampling_box
     domain = region.bounds
@@ -203,7 +233,35 @@ def _corner_faces(region: CandidateRegion, maximum_cells: int) -> FloatArray:
 
 
 def _convex_vertices(region: CandidateRegion, maximum_cells: int) -> FloatArray:
-    """Return canonical normalized boundary vertices for convex candidates."""
+    """Return canonical normalized boundary vertices for convex candidates.
+
+    Parameters
+    ----------
+    region : CandidateRegion
+        Box, fitted hull, or planar candidate.
+    maximum_cells : int
+        Positive cap on box vertices or planar intersection candidates.
+        Stored fitted-hull vertices do not require enumeration.
+
+    Returns
+    -------
+    FloatArray
+        Distinct boundary rows in domain unit coordinates, rounded to twelve decimal places.
+        Empty rows describe completed empty geometry.
+
+    Raises
+    ------
+    GeometryUnavailableError
+        Work or arithmetic limits prevent reconstruction, or positive configured membership
+        tolerance cannot be certified from nominal geometry.
+    ValueError
+        The region representation is unsupported.
+
+    Notes
+    -----
+    Convex sets are determined by their vertices. Redundant points can be removed without
+    changing the represented set. An unfitted hull uses its initial proposal box.
+    """
     from .bounding_box import BoundingBoxRegion
     from .convex_hull import ConvexHullRegion
     from .planar import PlanarRegion
@@ -269,6 +327,28 @@ def geometry_key(
     objective ties. Redundant cuts and evidence rows do not change the key.
     Explicit positive membership tolerance on cut or fitted-hull geometry raises
     GeometryUnavailableError. Nominal vertices cannot certify its accepted set.
+
+    Parameters
+    ----------
+    region : CandidateRegion
+        Built-in candidate or custom region with a ``geometry_key`` hook.
+    policy : GeometryWorkPolicy
+        Reconstruction limits forwarded to custom hooks.
+    maximum_cells : int or None
+        Optional positive override for this operation's reconstruction cap.
+
+    Returns
+    -------
+    tuple of float
+        Canonical endpoints and boundary coordinates. Completed empty built-in geometry uses
+        infinite endpoints. Custom keys must be finite and include at least both endpoint vectors.
+
+    Raises
+    ------
+    GeometryUnavailableError
+        Reconstruction or membership-policy certification is unavailable.
+    ValueError
+        Inputs, a custom key, or the region representation are invalid.
     """
     from .corner import CornerRemovalRegion
 
@@ -320,7 +400,31 @@ def geometry_key(
 
 
 def _directed_convex_distance(source: FloatArray, target: FloatArray) -> float:
-    """Compute vertex-to-convex-set L-infinity distance with bounded linear programs (LPs)."""
+    """Compute the largest source-vertex distance to a target convex set.
+
+    Parameters
+    ----------
+    source, target : FloatArray
+        Finite normalized vertex matrices with equal coordinate counts.
+
+    Returns
+    -------
+    float
+        Directed L-infinity distance. Empty inputs use zero for matching shapes and one otherwise.
+        Public containment handles empty sets before calling this helper.
+
+    Raises
+    ------
+    GeometryUnavailableError
+        A linear program cannot establish its minimum distance.
+
+    Notes
+    -----
+    L-infinity distance is the largest absolute coordinate difference.
+    Nonnegative vertex weights that sum to one describe the target's convex combinations.
+    One linear program minimizes the coordinate residual for each source vertex.
+    The caller admits the total solver and array work before this helper starts.
+    """
     if not source.size or not target.size:
         return 0.0 if source.shape == target.shape else 1.0
     n, dimension = target.shape
@@ -414,6 +518,29 @@ def geometry_change(
     Positive configured membership tolerance on cut or fitted-hull geometry is
     unavailable. The nominal boundary does not represent that accepted set.
     Optional linear-program and numeric-array limits apply to the whole comparison.
+
+    Parameters
+    ----------
+    prior, current : CandidateRegion
+        Candidates with identical declared domains. Custom prior geometry can provide
+        a ``geometry_change`` hook receiving the current region and policy.
+    policy : GeometryWorkPolicy
+        Reconstruction, linear-program count, and owned-array limits.
+        Optional count and byte limits default to unrestricted.
+    maximum_cells : int or None
+        Optional positive override for the reconstruction cap.
+
+    Returns
+    -------
+    float
+        Nonnegative normalized change. Identical completed empty geometry has zero change.
+
+    Raises
+    ------
+    GeometryUnavailableError
+        Work, arithmetic, or configured membership prevents a certified comparison.
+    ValueError
+        Domains differ, custom output is invalid, or a representation combination is unsupported.
     """
     from .bounding_box import BoundingBoxRegion
     from .corner import CornerRemovalRegion
@@ -461,6 +588,23 @@ def geometry_change_evidence(
     They cannot certify convergence. Invalid inputs and unsupported custom
     geometry still raise their validation errors. Candidate regions stay usable
     for membership and subsequent sampling.
+
+    Parameters
+    ----------
+    prior, current : CandidateRegion
+        Candidates with identical declared domains.
+    policy : GeometryWorkPolicy
+        Limits used by :func:`geometry_change`.
+
+    Returns
+    -------
+    GeometryEvidence
+        Change, completion flag, and status. Unavailable change remains ``None``.
+
+    Notes
+    -----
+    This reporting boundary preserves the candidate when a comparison cannot certify convergence.
+    It catches geometry unavailability only; validation errors still reach the caller.
     """
     try:
         change = geometry_change(prior, current, policy=policy)
@@ -476,7 +620,7 @@ def geometry_is_subset(
     policy: GeometryWorkPolicy = _DEFAULT_GEOMETRY_WORK,
     maximum_cells: int | None = None,
 ) -> bool:
-    """Prove configured function containment for convex or same-kind corner candidates.
+    """Prove containment for convex or same-kind corner candidates.
 
     Convex comparisons allow the normalized linear programming (LP) feasibility tolerance of 1e-9.
     Corner comparisons check every cell and face in the common axis partition,
@@ -486,6 +630,31 @@ def geometry_is_subset(
     raises GeometryUnavailableError. Default and explicit zero tolerance use
     nominal geometry. Empty proposed convex geometry is contained in any
     matching-domain convex container.
+
+    Parameters
+    ----------
+    proposed, container : CandidateRegion
+        Proposed geometry and its containing candidate. Different declared domains return false.
+        A custom proposal can supply ``is_geometry_subset_of(container, policy=policy)``.
+    policy : GeometryWorkPolicy
+        Reconstruction, linear-program count, and owned-array limits.
+    maximum_cells : int or None
+        Optional positive override for partition or reconstruction work.
+
+    Returns
+    -------
+    bool
+        Whether every proposed point lies in the container under the supported proof policy.
+        A nonempty convex proposal is not contained in an empty convex container.
+
+    Raises
+    ------
+    GeometryUnavailableError
+        Work, arithmetic, or configured membership prevents certification.
+    TypeError
+        A custom containment hook does not return a Boolean.
+    ValueError
+        Inputs or the representation combination are unsupported.
     """
     from .corner import CornerRemovalRegion
 

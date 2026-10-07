@@ -805,7 +805,37 @@ def _region_removal_proposals(
     keep: BoolArray,
     remove_index: int,
 ) -> tuple[BoolArray, tuple[object, ...]]:
-    """Propose with all currently inside rows and expand local masks to full rows."""
+    """Return removals aligned with every row in the component's sample batch.
+
+    Parameters
+    ----------
+    region : CandidateRegion
+        Component region that owns its trimming proposal rule.
+    points : FloatArray
+        Component-local coordinates, with one design per row.
+    inside_component, keep : BoolArray
+        Current membership and protected-row masks, aligned with ``points``.
+    remove_index : int
+        Full-batch row index that the proposal must remove.
+
+    Returns
+    -------
+    removal, payloads : tuple
+        Boolean matrix with one column per payload, aligned with all input rows.
+        Return no columns when the target is outside or no kept row is inside.
+
+    Raises
+    ------
+    ValueError
+        If the region returns a non-Boolean or misaligned removal matrix.
+
+    Notes
+    -----
+    The region sees every currently inside row, including unprotected rows.
+    These rows can define feasible cut directions and geometric support.
+    Expand its local masks back to the shared batch before comparing components.
+    Keep only proposals that actually remove the requested row.
+    """
     local_rows = np.flatnonzero(inside_component)
     local_keep = keep[local_rows]
     if not np.any(local_keep):
@@ -948,9 +978,42 @@ def _component_trim_pass(
     component_choice: ComponentChoiceStrategy,
     work: _TrimWork,
 ) -> tuple[ComponentTrimResult, tuple[int, int, float], BoolArray]:
-    """Run one greedy order/anchor pass and return its ranking and mask.
-    Greedy selection chooses the best current cut before considering the next rejected sample.
-    An anchor is a viable sample used to protect the retained geometry during that pass.
+    """Trim one ordered set of rejected rows while protecting viable evidence.
+
+    Parameters
+    ----------
+    points : FloatArray
+        Full-design samples, with one design per row.
+    viable : BoolArray
+        Rows whose joint component membership must be protected.
+    column : numpy.ndarray
+        Ordered zero-based indices of rejected rows to process.
+    regions : sequence of CandidateRegion
+        Current component geometries in layout order.
+    layout : ComponentLayout
+        Mapping from components to full-design coordinate columns.
+    anchor : int or None
+        Extra protected row for this pass, or no extra anchor.
+    initial_component_inside : BoolArray
+        Membership matrix with shape ``(n_samples, n_components)``.
+    cut_cost, component_choice : callable
+        Rankings within each component and across competing component proposals.
+    work : _TrimWork
+        Shared candidate limits, completed-work counters, and unavailable evidence.
+
+    Returns
+    -------
+    result, ranking, inside : tuple
+        Retained regions and diagnostics, aggregate pass ranking, and joint
+        membership mask after the available safe work.
+
+    Notes
+    -----
+    At each rejected row, choose the best available safe cut before continuing.
+    This is greedy selection; it does not search every combination of cuts.
+    Region-owned proposals retain each component's mathematical membership rule.
+    Unavailable proposals retain safe work and prevent a completion certificate.
+    Candidate counters remain available when detailed cut history is disabled.
     """
     current = list(regions)
     exclude = np.zeros(points.shape[0], dtype=bool)

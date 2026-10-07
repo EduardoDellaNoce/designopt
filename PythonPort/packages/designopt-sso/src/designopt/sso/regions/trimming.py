@@ -3,7 +3,8 @@
 Each proposal returns one geometry description and one removal-mask column. Rows identify affected
 samples.
 Region objects store the proposal settings. Component coordinators rank the resulting candidates.
-Planar and corner cuts use retained sample geometry to protect kept rows.
+Planar and corner cuts use retained sample geometry to position proposed boundaries.
+Removal masks report affected kept rows before the coordinator chooses a proposal.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -126,6 +127,9 @@ class TrimmingWorkPlan:
 class PlanarTrimmingOptions:
     """Validated settings used by planar, box, and hull removal proposals.
 
+    These settings choose reference rows, displacement limits, and work admission.
+    Each reference direction can define a different retained half-space.
+
     Parameters
     ----------
     reference_designs : str
@@ -136,7 +140,7 @@ class PlanarTrimmingOptions:
     consider_only_keep_in_slack : bool
         Restrict limiting displacement evidence to retained rows.
     normalize_variables : bool
-        Scale distances by retained-row variable spans.
+        Scale distances by retained-row variable spans. A zero span uses physical scale one.
     tolerance : float | None
         Nonnegative distance offset; None selects a scale-aware offset.
     maximum_candidates, maximum_work_bytes : int | None
@@ -181,6 +185,8 @@ class PlanarTrimmingOptions:
 @dataclass(frozen=True, slots=True)
 class CornerTrimmingOptions:
     """Validated settings used by corner-removal proposals.
+
+    These settings choose corner directions, displacement limits, and array admission.
     An orthant extends from an anchor in one selected direction on every coordinate axis.
     The centroid is the coordinate-wise mean of the kept samples. A mebibyte (MiB) is 1,048,576
     bytes.
@@ -194,7 +200,7 @@ class CornerTrimmingOptions:
     consider_only_keep_in_slack : bool
         Restrict limiting displacement evidence to retained rows.
     normalize_variables : bool
-        Scale distances by all supplied variable spans.
+        Scale distances by all supplied variable spans. A zero span uses working scale one.
     use_vectorized_operations : bool
         Compute all candidate distances together instead of one cut at a time.
     maximum_candidates : int | None
@@ -287,9 +293,9 @@ def planar_cut_candidates(
     Parameters
     ----------
     remove : object
-        Component design point(s) to remove during cut construction.
+        One finite rejected vector with shape ``(dimension,)``.
     keep : object
-        Component design point(s) to keep during cut construction.
+        Finite retained reference matrix with shape ``(n_keep, dimension)``.
     slack : float
         Interpolation fraction between rejected and retained boundary evidence.
 
@@ -308,6 +314,9 @@ def planar_cut_candidates(
     -----
     Wide coordinates use a common power-of-two scale before differences and
     means. The normal-to-scale ratio preserves the physical half-space.
+    Each retained row and the retained centroid define a direction from the rejected point.
+    The anchor interpolates along that direction. A proposal can exclude other retained rows;
+    selection must examine the resulting geometry.
     """
 
     from .planar import PlanarCut
@@ -343,15 +352,16 @@ def corner_cut_candidates(
     away_only: bool = True,
     slack: float = 0.5,
 ) -> tuple[CornerCut, ...]:
-    """Construct corner-orthant cuts anchored between reject and keep center.
+    """Construct open corner cuts anchored between the rejected point and kept centroid.
+
     An orthant extends from its anchor in one selected direction on every coordinate axis.
 
     Parameters
     ----------
     remove : object
-        Component design point(s) to remove during cut construction.
+        One finite rejected vector with shape ``(dimension,)``.
     keep : object
-        Component design point(s) to keep during cut construction.
+        Finite retained reference matrix with shape ``(n_keep, dimension)``.
     away_only : bool
         If true, generate only the corner directed away from the retained-row
         centroid; otherwise enumerate every orthant direction.
@@ -373,6 +383,7 @@ def corner_cut_candidates(
     -----
     Wide coordinates use a common power-of-two scale before the centroid and
     anchor interpolation. The resulting physical anchor keeps the same slack.
+    Direction flags select the removed open orthant. Its boundary remains included.
     """
 
     from .corner import CornerCut
@@ -430,7 +441,7 @@ def planar_trimming_candidates(
         otherwise every row on the retained side may limit it.
     normalize_variables : bool
         If true, divide planar distances by the retained rows' per-variable
-        spans before constructing and positioning the cuts.
+        spans before constructing and positioning the cuts. A zero span uses physical scale one.
     tolerance : float | None
         Nonnegative numerical tolerance. If ``None``, use a default based on the numeric scale.
 
@@ -441,7 +452,8 @@ def planar_trimming_candidates(
     Returns
     -------
     tuple[BoolArray, tuple[PlanarCut, ...]]
-        Per-row removal masks in cut order, and the corresponding planar cuts.
+        Removal matrix with shape ``(n_samples, n_cuts)`` and aligned planar cuts.
+        Coincident references can produce zero columns without an arithmetic failure.
 
     Raises
     ------
@@ -456,6 +468,8 @@ def planar_trimming_candidates(
     means. Binary factors then form normalized directions and slack distances.
     This representation preserves the selected variable normalization and
     reference policy. Unavailable arithmetic cannot mean an empty proposal.
+    Normals point from the rejected row toward reference rows. Slack moves each anchor toward
+    its nearest allowed retained-side row. Positive projected deficits select removal-mask entries.
     """
 
     from .planar import PlanarCut
@@ -602,6 +616,7 @@ def corner_removal_candidates(
     maximum_work_bytes: int | None = 256 * 1024**2,
 ) -> tuple[BoolArray, tuple[CornerCut, ...]]:
     """Construct corner-removal masks and cuts from labeled samples.
+
     An orthant extends from its anchor in one selected direction on every coordinate axis.
     Vectorized operations calculate many candidate distances together as arrays. A mebibyte (MiB) is
     1,048,576 bytes.
@@ -615,7 +630,7 @@ def corner_removal_candidates(
     is_keep : object
         One Boolean entry per sample. Retain rows whose entries are true.
     corners_to_test : str
-        Corner enumeration mode, such as testing all corners or a restricted subset.
+        ``all`` enumerates every orthant. ``away`` selects the orthant away from the kept centroid.
     trimming_slack : float
         Fractional cut interpolation between rejected and retained evidence.
     consider_only_keep_in_slack : bool
@@ -623,7 +638,7 @@ def corner_removal_candidates(
         otherwise every row outside a proposed corner may limit it.
     normalize_variables : bool
         If true, divide corner distances by each variable's full sample span
-        when determining limiting dimensions and slack.
+        when determining limiting dimensions and slack. A zero span uses working scale one.
     use_vectorized_operations : bool
         Whether to classify all candidate corners in one vectorized operation.
     maximum_candidates : int | None
@@ -634,7 +649,7 @@ def corner_removal_candidates(
     Returns
     -------
     tuple[BoolArray, tuple[CornerCut, ...]]
-        Per-corner removal mask and the corresponding corner cuts.
+        Removal matrix with shape ``(n_samples, n_cuts)`` and aligned corner cuts.
 
     Raises
     ------
@@ -648,6 +663,9 @@ def corner_removal_candidates(
     A common binary scale prevents overflow before calculating distances and
     slack. It preserves the selected corner search and normalization policy.
     Unavailable arithmetic cannot mean an ordinary proposal that removes no rows.
+    Each sample's largest signed coordinate distance identifies its limiting face.
+    Slack moves the anchor toward the nearest allowed evidence or sample bound on that face.
+    Strict corner inequalities leave the cut boundary included.
     """
 
     from .corner import CornerCut

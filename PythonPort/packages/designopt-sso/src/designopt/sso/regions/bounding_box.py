@@ -37,8 +37,8 @@ from .trimming import PlanarTrimmingOptions
 class BoundingBoxRegion(ImmutableArrayRecord):
     """Axis-aligned candidate region bounded by a containing design space.
 
-    ``box=None`` denotes an uninitialized region and classifies every in-shape
-    point as inside.  ``sampling_box_slack`` interpolates the strict candidate
+    ``box=None`` denotes an uninitialized region and classifies points inside the outer domain
+    as inside. ``sampling_box_slack`` interpolates the strict candidate
     bounds toward relaxed evidence/design bounds: zero is tight and one is
     maximally relaxed.
 
@@ -209,7 +209,7 @@ class BoundingBoxRegion(ImmutableArrayRecord):
         Returns
         -------
         BoundingBoxRegion
-            New region generated from the supplied samples and trimming cuts.
+            New box fitted to samples labeled inside.
         """
 
         points = _points(samples, self.bounds.dimension)
@@ -244,7 +244,7 @@ class BoundingBoxRegion(ImmutableArrayRecord):
         Returns
         -------
         BoundingBoxRegion
-            Candidate-space record containing the generated region and diagnostics.
+            New box region with retained samples and labels in its definition.
         """
 
         return self.generated(samples, is_inside)
@@ -269,7 +269,7 @@ class BoundingBoxRegion(ImmutableArrayRecord):
             One Boolean membership label per sample row. If ``None``, label every supplied sample as
             inside.
         trimming_information : object | None
-            Trimming data used by ``update_candidate_space``.
+            Accepted but unused proposal descriptions. Labels determine the box refit.
 
         Returns
         -------
@@ -353,7 +353,7 @@ class BoundingBoxRegion(ImmutableArrayRecord):
     def apply_trimming(
         self, samples: object, is_inside: object, information: Sequence[object]
     ) -> BoundingBoxRegion:
-        """Apply selected object-owned proposals to a separate region.
+        """Refit the box from labels after selected proposal removals.
 
         Parameters
         ----------
@@ -362,12 +362,23 @@ class BoundingBoxRegion(ImmutableArrayRecord):
         is_inside : object
             Membership labels after the selected removals.
         information : sequence of object
-            Geometry data returned by this region's previous proposal operation.
+            Accepted but unused proposal descriptions. The supplied labels determine the refit.
 
         Returns
         -------
         BoundingBoxRegion
             Updated region with the same validated configuration.
+
+        Raises
+        ------
+        TrimmingGeometryUnavailableError
+            No inside evidence remains for a box fit.
+
+        Notes
+        -----
+        Plane proposals select sample removals. Their equations are not stored in a box region.
+        Coordinate extrema of the merged inside evidence define the returned box.
+        A mixed-label update also restricts prior inside evidence through the new fitted box.
         """
         seed = (
             self.generated(self.box.as_array())

@@ -54,6 +54,9 @@ def uniform_grouping_sampler(
 ) -> FloatArray:
     """Draw uniform samples for random product-family grouping.
 
+    Sample each bounded coordinate independently with constant probability density.
+    The resulting rows cover the envelope statistically; they do not certify a region intersection.
+
     Parameters
     ----------
     lower_bounds : FloatArray
@@ -116,6 +119,13 @@ class CliqueSearchOptions:
         Cooperative zero-argument predicate checked before owned work.
     maximum_work_bytes : int | None
         Optional cap on the retained byte-valued compatibility matrix.
+
+    Raises
+    ------
+    TypeError
+        cancellation is not callable or None.
+    ValueError
+        The method, count thresholds, or operation caps are invalid.
     """
 
     method: CliqueSelectionMethod = CliqueSelectionMethod.AUTO
@@ -195,6 +205,13 @@ class RandomGroupingOptions:
         Conservative peak estimate cap for owned samples and score arrays.
     cancellation : callable or None
         Cooperative zero-argument predicate; cancelled work returns a partial cover.
+
+    Raises
+    ------
+    TypeError
+        cancellation is not callable or None.
+    ValueError
+        Sample counts, attempts, or operation caps are invalid.
     """
 
     number_samples: int = 10_000
@@ -227,11 +244,17 @@ def greedy_compatible_groups(
     score_function_factory: Callable[[tuple[int, ...]], ScoreFunction] | None = None,
     rng: np.random.Generator | None = None,
 ) -> tuple[AssignmentScheme, tuple[FloatArray, ...]]:
-    """Build feasible groups by repeated maximum compatible-set search.
+    """Build verified groups with the automatic clique-selection policy.
 
-    Select a largest verified compatible subset, remove its members, and repeat on the remaining
-    variants. Each selected witness establishes joint feasibility; pairwise compatibility alone is
-    insufficient.
+    Select a verified subset, remove its members, and repeat on the remaining variants.
+    Use repeat search through eight variants, seed-preserving depth-level search through thirty,
+    and greedy-clique shortening above thirty. These defaults use the original input count.
+    Repeat search tests eligible subsets from largest to smallest.
+    The other modes restrict their candidates to one greedy clique.
+    A common-design witness establishes joint feasibility.
+    Pairwise compatibility alone is insufficient.
+    Finite common-design searches can miss feasible subsets.
+    The result need not be a largest group or a minimum cover.
 
     Pairwise compatibility alone is insufficient for nonconvex regions, so
     every proposed group is verified with :func:`find_common_design`.
@@ -250,6 +273,14 @@ def greedy_compatible_groups(
     -------
     tuple[AssignmentScheme, tuple[FloatArray, ...]]
         Canonical variant assignment and one feasible common design per group.
+
+    Raises
+    ------
+    TypeError
+        A region lacks the required bounds or membership capabilities.
+    ValueError
+        Region data, conflicting search inputs, or a claimed witness is invalid.
+        A common-design search cannot establish a feasible singleton.
     """
     result = clique_compatible_groups(
         regions,
@@ -308,6 +339,14 @@ def clique_compatible_groups(
     -------
     CliqueGroupingResult
         Clique-cover assignment, common designs and bounds, cache, and diagnostics.
+
+    Raises
+    ------
+    TypeError
+        A region lacks the required bounds or membership capabilities.
+    ValueError
+        Region data, conflicting search inputs, or a claimed witness is invalid.
+        The search cannot establish a feasible singleton, or planned bytes exceed their cap.
     """
 
     if common_design_finder is not None and common_design_options is not None:
@@ -439,6 +478,9 @@ def random_compatible_groups(
 
     Ties in coverage are resolved by the most frequently observed membership
     pattern and then by the smallest worst candidate-region score.
+    A remaining tie prefers membership in the earliest remaining variant.
+    Within the selected pattern, choose the row with the smallest worst member score.
+    The first sample row breaks an equal-score tie.
 
     Parameters
     ----------
@@ -460,6 +502,15 @@ def random_compatible_groups(
     -------
     CliqueGroupingResult
         Sample-derived grouping, selected common designs and bounds, and diagnostics.
+
+    Raises
+    ------
+    TypeError
+        A region lacks the required bounds or membership capabilities.
+    ValueError
+        Region data or the sampler batch is invalid, or planned bytes exceed maximum_work_bytes.
+    RuntimeError
+        Sampling finds no witness after all attempts, or the selected group has no common bounds.
     """
 
     if not regions:

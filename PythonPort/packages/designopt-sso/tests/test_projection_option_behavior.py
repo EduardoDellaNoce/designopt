@@ -121,8 +121,8 @@ def test_projection_plot_exposes_requirement_colors_intervals_and_navigation() -
     assert axes.get_xlabel() == "first"
     assert axes.get_ylabel() == "second"
     assert not axes.get_navigate()
-    assert axes.xaxis.label.get_fontsize() == 9
-    assert axes.yaxis.label.get_fontsize() == 9
+    assert axes.xaxis.label.get_fontsize() == pytest.approx(9, abs=1e-12)
+    assert axes.yaxis.label.get_fontsize() == pytest.approx(9, abs=1e-12)
     point_colors = {}
     for collection in axes.collections:
         if hasattr(collection, "get_offsets") and len(collection.get_facecolors()):
@@ -133,7 +133,7 @@ def test_projection_plot_exposes_requirement_colors_intervals_and_navigation() -
     np.testing.assert_allclose(point_colors[(-0.5, 0.5)], to_rgba("blue"), atol=1e-12)
     attached = (*axes.lines, *axes.patches, *axes.collections)
     assert all(artist in attached for artist in artists)
-    assert any(artist.get_alpha() == 0.4 for artist in attached)
+    assert any(artist.get_alpha() == pytest.approx(0.4, abs=1e-12) for artist in attached)
     plt.close(figure)
 
 

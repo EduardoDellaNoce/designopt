@@ -78,7 +78,10 @@ def test_retention_flags_select_only_requested_observations(
         if name not in retained:
             assert values[name] is None
         elif isinstance(value, np.ndarray):
-            np.testing.assert_array_equal(values[name], value)
+            if value.dtype.kind == "f":
+                np.testing.assert_allclose(values[name], value, atol=1e-12)
+            else:
+                np.testing.assert_array_equal(values[name], value)
         elif name == "evaluation":
             np.testing.assert_allclose(
                 values[name].performance_deficit, [[-0.1], [0.3]], atol=1e-12

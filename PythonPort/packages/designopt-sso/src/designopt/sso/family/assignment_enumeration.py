@@ -44,11 +44,11 @@ _ORDER_MODE_ALIASES: dict[str, Literal["by_groups", "rgs"]] = {
 
 
 def _normalize_order_mode(order: str) -> Literal["by_groups", "rgs"]:
-    """Fold CamelCase and Python ``OrderMode`` spellings onto the two sort modes.
+    """Map the documented order spellings to the two Python sort modes.
 
-    Return one of the two supported assignment-order identifiers. Only the documented spellings
-    are accepted. Group-count order and restricted-growth string (RGS)
-    order preserve the same set of assignments.
+    Look up the exact snake-case or CamelCase spelling in the alias table.
+    Other capitalization or separators are not accepted.
+    Group-count order and restricted-growth string (RGS) order preserve the same set of assignments.
     Restricted-growth labels start at 0 and introduce each new group with the next unused label.
 
     Parameters
@@ -61,6 +61,11 @@ def _normalize_order_mode(order: str) -> Literal["by_groups", "rgs"]:
     -------
     Literal['by_groups', 'rgs']
         The normalized Python sort mode.
+
+    Raises
+    ------
+    ValueError
+        The order is not one of the documented spellings.
     """
 
     try:
@@ -123,6 +128,11 @@ def compute_bell_number(n_elements: int) -> BellNumberResult:
     -------
     BellNumberResult
         Partition count for n_elements, with its Stirling row and table.
+
+    Raises
+    ------
+    ValueError
+        n_elements is Boolean, noninteger, or negative.
     """
 
     _validate_nonnegative_integer(n_elements, "n_elements")
@@ -161,6 +171,11 @@ def stirling_numbers(n_elements: int) -> tuple[int, ...]:
     -------
     tuple[int, ...]
         Final Stirling row for the requested set size.
+
+    Raises
+    ------
+    ValueError
+        n_elements is Boolean, noninteger, or negative.
     """
 
     return compute_bell_number(n_elements).stirling_row
@@ -181,6 +196,11 @@ def bell_number(n_elements: int) -> int:
     -------
     int
         Bell number stored in this combinatorial table.
+
+    Raises
+    ------
+    ValueError
+        n_elements is Boolean, noninteger, or negative.
     """
 
     return compute_bell_number(n_elements).number
@@ -248,6 +268,13 @@ def all_assignment_schemes(
     -------
     tuple[AssignmentScheme, ...]
         Every canonical scheme of width ``n_variants`` in the requested order.
+
+    Raises
+    ------
+    ValueError
+        Counts, order, or work limits violate their documented input rules.
+    OverflowError
+        The requested collection or emitted stream exceeds a configured cap.
     """
     _validate_nonnegative_integer(n_variants, "n_variants")
     order = _normalize_order_mode(order)
@@ -296,6 +323,13 @@ def iter_assignment_schemes(
     ------
     AssignmentScheme
         Canonical assignments in the requested repeatable order.
+
+    Raises
+    ------
+    ValueError
+        Counts, order, or work limits violate their documented input rules.
+    OverflowError
+        The requested collection or emitted stream exceeds a configured cap.
     """
 
     _validate_nonnegative_integer(n_variants, "n_variants")
@@ -417,6 +451,13 @@ def all_binary_vectors(
     -------
     BoolArray
         Binary matrix containing every vector of the requested length.
+
+    Raises
+    ------
+    ValueError
+        Counts, order, or work limits violate their documented input rules.
+    OverflowError
+        The requested collection or emitted stream exceeds a configured cap.
     """
     _validate_nonnegative_integer(n_elements, "n_elements")
     _validate_nonnegative_integer(n_ones, "n_ones")
@@ -463,6 +504,13 @@ def iter_binary_vectors(
     ------
     BoolArray
         One independently owned binary vector in complete enumeration order.
+
+    Raises
+    ------
+    ValueError
+        Counts, order, or work limits violate their documented input rules.
+    OverflowError
+        The requested collection or emitted stream exceeds a configured cap.
     """
 
     _validate_nonnegative_integer(n_elements, "n_elements")
@@ -547,6 +595,13 @@ def all_commonality_patterns(
     BoolArray
         Boolean pattern matrix with one variant per column, excluding the
         all-false row and optionally singleton rows.
+
+    Raises
+    ------
+    ValueError
+        Counts, order, or work limits violate their documented input rules.
+    OverflowError
+        The requested collection or emitted stream exceeds a configured cap.
     """
     _validate_nonnegative_integer(n_variants, "n_variants")
     maximum_patterns = _validate_work_limit(maximum_patterns, "maximum_patterns")
@@ -601,6 +656,13 @@ def iter_commonality_patterns(
     ------
     BoolArray
         One independently owned commonality pattern in complete enumeration order.
+
+    Raises
+    ------
+    ValueError
+        Counts, order, or work limits violate their documented input rules.
+    OverflowError
+        The requested collection or emitted stream exceeds a configured cap.
     """
 
     _validate_nonnegative_integer(n_variants, "n_variants")
@@ -696,6 +758,13 @@ def restricted_assignment_schemes(
     -------
     tuple[AssignmentScheme, ...]
         Canonical schemes whose every membership occurs in ``allowed_patterns``.
+
+    Raises
+    ------
+    ValueError
+        Counts, order, or work limits violate their documented input rules.
+    OverflowError
+        The requested collection or emitted stream exceeds a configured cap.
     """
 
     ...
@@ -732,6 +801,13 @@ def restricted_assignment_schemes(
     -------
     ComponentAssignmentSchemes
         Allowed schemes grouped in the same order as the component matrices.
+
+    Raises
+    ------
+    ValueError
+        Counts, order, or work limits violate their documented input rules.
+    OverflowError
+        The requested collection or emitted stream exceeds a configured cap.
     """
 
     ...
@@ -781,6 +857,13 @@ def restricted_assignment_schemes(
     tuple[AssignmentScheme, ...] | ComponentAssignmentSchemes
         Schemes for one component matrix, or a component-indexed aggregate
         when a sequence of matrices is supplied.
+
+    Raises
+    ------
+    ValueError
+        Counts, order, or work limits violate their documented input rules.
+    OverflowError
+        The requested collection or emitted stream exceeds a configured cap.
     """
 
     maximum_schemes = _validate_work_limit(maximum_schemes, "maximum_schemes")
@@ -1035,6 +1118,11 @@ def canonicalize_assignment(groups: IntArray) -> AssignmentScheme:
     -------
     AssignmentScheme
         Restricted-growth labels assigned by first occurrence of each input label.
+
+    Raises
+    ------
+    ValueError
+        groups is not a vector of nonnegative integer labels.
     """
     raw = np.asarray(groups)
     if raw.ndim != 1 or (raw.size and not np.issubdtype(raw.dtype, np.integer)) or np.any(raw < 0):
@@ -1066,6 +1154,11 @@ def increase_binary_cardinality(binary_vectors: object) -> BoolArray:
         All unique rows with one additional true entry, ordered by descending
         binary value. Full-cardinality or empty input returns an empty matrix
         with shape ``(0, n_variants)``.
+
+    Raises
+    ------
+    ValueError
+        Rows are nonbinary or have different cardinalities.
     """
 
     values = np.asarray(binary_vectors)
@@ -1114,6 +1207,11 @@ def canonicalize_assignment_with_arrays(
     tuple[AssignmentScheme, tuple[np.ndarray, ...]]
         Canonical scheme followed by arrays whose group-width column blocks
         have been reordered into the same first-occurrence order.
+
+    Raises
+    ------
+    ValueError
+        Labels or final-axis blocks cannot represent the same groups.
     """
 
     values = np.asarray(groups)

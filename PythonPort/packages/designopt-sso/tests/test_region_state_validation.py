@@ -55,8 +55,8 @@ class StateValidationRemediationTests(unittest.TestCase):
         cut = PlanarCut(anchor, normal, np.ones(2))
         anchor[:] = 5.0
         normal[:] = 5.0
-        np.testing.assert_array_equal(cut.anchor, [0.0, 1.0])
-        np.testing.assert_array_equal(cut.inward_normal, [1.0, -1.0])
+        np.testing.assert_allclose(cut.anchor, [0.0, 1.0], atol=1e-12)
+        np.testing.assert_allclose(cut.inward_normal, [1.0, -1.0], atol=1e-12)
         self.assertFalse(cut.anchor.flags.writeable)
         self.assertFalse(cut.inward_normal.flags.writeable)
         self.assertFalse(cut.normalization.flags.writeable)
@@ -74,7 +74,7 @@ class StateValidationRemediationTests(unittest.TestCase):
         cut = CornerCut(anchor, direction)
         anchor[:] = 5.0
         direction[:] = False
-        np.testing.assert_array_equal(cut.anchor, [0.0, 1.0])
+        np.testing.assert_allclose(cut.anchor, [0.0, 1.0], atol=1e-12)
         np.testing.assert_array_equal(cut.corner_direction, [True, False])
         self.assertFalse(cut.anchor.flags.writeable)
         self.assertFalse(cut.corner_direction.flags.writeable)

@@ -31,6 +31,11 @@ class AssignmentScheme:
     ----------
     groups : tuple[int, ...]
         Zero-based restricted-growth group labels in variant order.
+
+    Raises
+    ------
+    ValueError
+        Labels are Boolean, noninteger, negative, or violate restricted-growth order.
     """
 
     groups: tuple[int, ...]
@@ -121,6 +126,11 @@ class ComponentAssignmentSchemes:
     schemes_by_component : tuple[tuple[AssignmentScheme, ...], ...]
         Candidate assignment schemes grouped by component type; the outer
         tuple preserves the input component order.
+
+    Raises
+    ------
+    TypeError
+        A component entry is not an AssignmentScheme or a nested sequence is invalid.
     """
 
     schemes_by_component: tuple[tuple[AssignmentScheme, ...], ...]
@@ -147,7 +157,7 @@ class ComponentAssignmentSchemes:
         Returns
         -------
         int
-            Number of distinct zero-based component labels in the scheme.
+            Number of represented component types in input order.
         """
 
         return len(self.schemes_by_component)

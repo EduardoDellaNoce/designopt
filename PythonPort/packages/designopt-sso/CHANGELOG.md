@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Construct default X-Ray solution bounds through stable quarter-point interpolation on wide finite domains.
+  Preserve the central-half default and explicitly supplied bounds.
+- Keep admission, callback binding, and trimming decisions visible. Remove unused private forwarding layers and arguments.
+  Explain region refitting, family certificates, work limits, and unavailable evidence. Keep tests independent of sampling details.
+
 - Qualify family membership independently of engineering constraints. Apply equality and inequality tolerances once.
   Keep the public constraint columns and positive engineering rejection signals unchanged.
 - Add an optional assignment-state cap and prune impossible required-member branches.

@@ -1,8 +1,9 @@
 """Evaluate planar projections and normalize bounded half-space geometry.
 
 Membership tolerances use the products for each point and each plane. Reconstruction
-uses unit-box coordinates and removes cuts satisfied throughout the box. Powers of
-two keep products representable before cancellation. They preserve each inequality.
+uses unit-box coordinates and removes cuts satisfied throughout the box. Positive powers of
+two preserve inequality signs while avoiding intermediate overflow. Unreliable projections remain
+explicitly unavailable.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -33,11 +34,32 @@ def _weighted_terms(
     """Return scaled weighted differences and one binary exponent per row.
 
     Inputs are finite coordinates and a finite direction. The returned products
-    equal ``(left - right) * direction / 2**exponent``. Splitting operands into
+    equal ``(left - right) * direction / divisors / 2**exponent`` when divisors are supplied.
+    Without divisors, omit that division. Splitting operands into
     binary mantissas avoids overflowing a difference or an intermediate product.
     A mantissa is the fractional factor in a number's power-of-two representation.
     Optional positive divisors scale each coordinate without first forming an
     overflowing reciprocal. Trimming uses these ratios before normalizing directions.
+
+    Parameters
+    ----------
+    left, right : FloatArray
+        Equal-shaped finite matrices with one vector per row.
+    direction : FloatArray
+        Finite weight vector with one entry per coordinate.
+    divisors : FloatArray or None
+        Optional positive coordinate scales.
+
+    Returns
+    -------
+    tuple of numpy.ndarray and numpy.ndarray
+        Scaled terms and aligned integer row exponents. Multiply each row by ``2**exponent``
+        to recover its weighted differences within floating-point range.
+
+    Raises
+    ------
+    GeometryUnavailableError
+        Scaled products cannot be represented as finite values.
     """
     with np.errstate(over="ignore", invalid="ignore"):
         difference = left - right
@@ -70,6 +92,18 @@ def _require_reliable_projection(left: FloatArray, right: FloatArray, terms: Flo
     sum also cancels, its sign cannot certify membership or reconstructed geometry.
     Decisive projections remain valid. Ordinary on-plane cancellation with exact
     coordinate differences remains valid too.
+
+    Parameters
+    ----------
+    left, right : FloatArray
+        Equal-shaped coordinate matrices used in the subtraction.
+    terms : FloatArray
+        Aligned scaled weighted differences returned by :func:`_weighted_terms`.
+
+    Raises
+    ------
+    GeometryUnavailableError
+        A lost nonzero operand and cancellation prevent a reliable projection sign.
     """
     with np.errstate(over="ignore", invalid="ignore"):
         difference = left - right
@@ -91,6 +125,26 @@ def planar_deficits(
     Positive deficits identify excluded rows. An explicit tolerance uses projected
     plane coordinates. Otherwise each pair uses ten machine epsilons times its
     product magnitudes. Other rows and domain widths cannot change this tolerance.
+
+    Parameters
+    ----------
+    cuts : sequence of PlanarCut
+        Half-spaces in the point coordinate order.
+    points : FloatArray
+        Finite matrix with shape ``(n_samples, dimension)``.
+    tolerance : float or None
+        Nonnegative additive projection tolerance. ``None`` selects pairwise rounding allowances.
+
+    Returns
+    -------
+    FloatArray
+        Matrix with shape ``(n_samples, n_cuts)``. Positive entries indicate exclusion.
+        Infinite entries can retain a decisive sign; undefined projections raise an error.
+
+    Raises
+    ------
+    GeometryUnavailableError
+        Arithmetic cannot establish a reliable point-plane projection.
     """
     result = np.empty((points.shape[0], len(cuts)), dtype=float)
     for column, cut in enumerate(cuts):
@@ -119,6 +173,16 @@ def unit_directions(vectors: FloatArray) -> FloatArray:
 
     Zero rows remain zero. Scaling by each row's largest magnitude prevents
     norm overflow and prevents a change of physical units from stopping growth.
+
+    Parameters
+    ----------
+    vectors : FloatArray
+        Finite matrix with one vector per row and at least one coordinate.
+
+    Returns
+    -------
+    FloatArray
+        Equal-shaped matrix. Nonzero rows have Euclidean length one.
     """
     maximum = np.max(np.abs(vectors), axis=1, keepdims=True)
     scaled = np.divide(vectors, maximum, out=np.zeros_like(vectors), where=maximum > 0.0)
@@ -127,7 +191,25 @@ def unit_directions(vectors: FloatArray) -> FloatArray:
 
 
 def displacement_directions(points: FloatArray, center: FloatArray) -> FloatArray:
-    """Return unit physical displacement directions with safe differences."""
+    """Return unit physical directions from a center toward sample rows.
+
+    Parameters
+    ----------
+    points : FloatArray
+        Finite matrix with shape ``(n_samples, dimension)``.
+    center : FloatArray
+        Finite center vector with shape ``(dimension,)``.
+
+    Returns
+    -------
+    FloatArray
+        Equal-shaped unit directions. Rows at the center remain zero.
+
+    Notes
+    -----
+    Binary scaling forms differences before Euclidean normalization.
+    This avoids an overflowing physical displacement from stopping growth.
+    """
     if not points.shape[0]:
         return points.copy()
     terms, _ = _weighted_terms(points, np.broadcast_to(center, points.shape), np.ones(center.size))
@@ -149,6 +231,38 @@ def normalized_halfspaces(
     encode ``matrix @ unit_point >= threshold``. Constant rows use the reference
     box's projection scale when checking the requested plane tolerance. Bounds
     receive a separate machine-precision tolerance in reconstruction.
+
+    Parameters
+    ----------
+    cuts : sequence of PlanarCut
+        Physical half-spaces to reduce.
+    box : Box
+        Proposal bounds used to map free coordinates into ``[0, 1]``.
+    origin : FloatArray
+        Lower endpoints for free coordinates and prescribed values for fixed coordinates.
+    active : numpy.ndarray
+        Integer indices of free coordinates with positive proposal width.
+    tolerance : float
+        Nonnegative relative allowance for constant-plane contradictions.
+    reference_box : Box
+        Outer domain supplying the constant-plane projection scale.
+
+    Returns
+    -------
+    tuple of numpy.ndarray, numpy.ndarray, and bool
+        Coefficient matrix, thresholds, and completed-empty flag. Each matrix row defines
+        ``matrix @ unit_point >= threshold``. A constant contradiction returns empty arrays
+        and true.
+
+    Raises
+    ------
+    GeometryUnavailableError
+        Projection or exponent alignment loses information needed by the proof.
+
+    Notes
+    -----
+    A cut is redundant only if its smallest box projection satisfies its threshold.
+    This removal proof uses no tolerance. Remaining inequalities use a positive common scale.
     """
     rows: list[FloatArray] = []
     thresholds: list[float] = []
@@ -191,6 +305,23 @@ def cut_restricts_box(cut: PlanarCut, box: Box) -> bool:
 
     Both partial exclusion and complete exclusion retain the cut. A cut proved
     satisfied throughout the box is redundant and returns false.
+
+    Parameters
+    ----------
+    cut : PlanarCut
+        Physical half-space to test.
+    box : Box
+        Closed box in the cut's coordinate order.
+
+    Returns
+    -------
+    bool
+        Whether the cut excludes any box point.
+
+    Raises
+    ------
+    GeometryUnavailableError
+        Bounded half-space arithmetic cannot certify the result.
     """
     matrix, _, empty = normalized_halfspaces(
         (cut,), box, box.lower, np.flatnonzero(box.lower < box.upper), 0.0, box

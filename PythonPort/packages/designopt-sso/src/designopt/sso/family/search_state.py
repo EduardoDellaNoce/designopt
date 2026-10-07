@@ -34,6 +34,16 @@ def _configuration_key(value: object) -> object:
 
     Configured function identity is retained by the cache owner; configured function-internal state
     requires an explicit cache reset after changes.
+
+    Parameters
+    ----------
+    value : object
+        Scalar, array, container, dataclass, or configured callable to identify.
+
+    Returns
+    -------
+    object
+        Type-preserving content snapshot for supported data, or the configured callable's identity.
     """
     if isinstance(value, np.ndarray):
         contents = (
@@ -107,6 +117,13 @@ class CommonDesignResult(ImmutableArrayRecord):
         Optional configured search-iteration budget.
     certificate : object | None
         Optional proof or diagnostic object for certified infeasibility.
+
+    Raises
+    ------
+    TypeError
+        outcome is neither a SearchOutcome nor None.
+    ValueError
+        The outcome, design, bounds, evaluations, or budget fields are inconsistent.
     """
 
     feasible: bool
@@ -203,6 +220,11 @@ class OptimizationResult(ImmutableArrayRecord):
         Finite minimized objective value, or an optimizer-specific failure cost.
     output : object | None
         Optional raw output returned by the underlying optimizer or metaheuristic.
+
+    Raises
+    ------
+    ValueError
+        The design is not a finite vector or cost is NaN.
     """
 
     design: FloatArray | None
@@ -237,11 +259,12 @@ class SearchDiagnostics:
     Attributes
     ----------
     assignment_evaluations : int
-        Number of discrete assignment chromosomes evaluated.
+        Number of assignment subproblems evaluated after excluding cache hits.
     common_design_evaluations : int
         Number of common-design feasibility searches performed.
     design_point_evaluations : int
-        Number of candidate design points evaluated by subproblem searches.
+        Scored design rows in common-design searches.
+        Random grouping instead counts row-region classification cells.
     cache_hits : int
         Number of reusable cached answers found during the search.
     failed_superset_prunes : int
@@ -337,6 +360,12 @@ class SearchCache:
         Successful answers are final only for the same problem and solver
         budget. Call ``reset`` after changing state captured by a configured function.
         Configured function objects themselves remain caller-owned.
+
+        Parameters
+        ----------
+        problem : tuple
+            Owned problem and policy snapshots supplied by the workflow.
+            This method stores the key; the workflow creates its independent snapshots.
         """
         if self._problem is not None and self._problem != problem:
             self.reset()
@@ -384,6 +413,11 @@ class SearchCache:
         -------
         CommonDesignResult | None
             Cached result for the canonical member tuple, or ``None`` on a miss.
+
+        Raises
+        ------
+        ValueError
+            Member indices are empty, negative, or duplicated.
         """
 
         key = _pattern_key(members)
@@ -409,6 +443,11 @@ class SearchCache:
         result : CommonDesignResult
             Shared design, feasibility, score, evaluation count, and optional
             intersection bounds to cache under the canonical member tuple.
+
+        Raises
+        ------
+        ValueError
+            A conclusive result uses empty, negative, or duplicated member indices.
         """
 
         if result.search_miss:
@@ -443,6 +482,11 @@ class SearchCache:
         -------
         bool
             ``True`` when ``members`` contains a cached infeasible subset.
+
+        Raises
+        ------
+        ValueError
+            Member indices are empty, negative, or duplicated.
         """
 
         key_set = set(_pattern_key(members))
@@ -581,6 +625,11 @@ class ExhaustiveFamilyResult:
         -------
         FamilyOptimizationCandidate
             Lowest-cost eligible assignment candidate.
+
+        Raises
+        ------
+        ValueError
+            No candidate has both an available design and finite cost.
         """
 
         if not self.candidates:
@@ -623,6 +672,11 @@ class BoxExhaustiveResult:
         -------
         tuple[FamilyOptimizationCandidate, ...]
             Best eligible assignment candidate for each component.
+
+        Raises
+        ------
+        ValueError
+            A component has no candidate with an available design and finite cost.
         """
 
         return tuple(component.best for component in self.components)

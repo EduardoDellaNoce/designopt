@@ -116,7 +116,27 @@ class BoundedOptimizer(Protocol):
         constraint: InequalityConstraint | None,
         **options: object,
     ) -> OptimizationResult:
-        """Minimize an objective subject to bounds and ``constraint(x) <= 0``."""
+        """Minimize an objective subject to bounds and ``constraint(x) <= 0``.
+
+        Parameters
+        ----------
+        objective : callable
+            Scalar objective for one continuous design vector.
+        initial_design : FloatArray
+            Initial vector in the same coordinate order as the bounds.
+        lower_bounds, upper_bounds : FloatArray
+            Ordered bound vectors matching the initial vector's width.
+        constraint : callable or None
+            Nonpositive-feasible residual vector, or no additional constraints.
+        **options : object
+            Settings accepted by the chosen optimizer.
+
+        Returns
+        -------
+        OptimizationResult
+            Proposed design, cost, and optimizer-specific diagnostics.
+            The family coordinator independently qualifies the raw result.
+        """
 
 
 def scipy_bounded_optimizer(

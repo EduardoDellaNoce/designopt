@@ -71,14 +71,27 @@ def assignment_schemes_from_commonality(
     order : Literal['by_groups', 'rgs']
         Ordering used when candidate schemes must be generated automatically.
     maximum_schemes : int | None, default=100000
-        Maximum number of schemes built in memory; ``None`` explicitly disables the guard.
+        Maximum retained result count; ``None`` disables this limit.
     maximum_patterns : int | None, default=100000
         Maximum pattern work count; ``None`` explicitly disables the guard.
+    maximum_states : int | None, default=1000000
+        Maximum processed partial assignments when generating candidates, or supplied
+        candidate count when filtering them. This work cap is independent of retained results.
+        ``None`` disables this limit.
 
     Returns
     -------
     tuple[AssignmentScheme, ...]
         Candidate schemes that satisfy the valid/invalid pattern restrictions.
+
+    Raises
+    ------
+    TypeError
+        Component collections or supplied assignment entries have incompatible types.
+    ValueError
+        Pattern, validity, assignment, cadence, order, or cap inputs are invalid.
+    OverflowError
+        Pattern work, candidate work, or retained results exceed a configured cap.
     """
 
     ...
@@ -123,14 +136,26 @@ def assignment_schemes_from_commonality(
     order : Literal['by_groups', 'rgs']
         Ordering used when candidate schemes must be generated automatically.
     maximum_schemes : int | None, default=100000
-        Maximum total number of schemes built in memory; ``None`` disables the guard.
+        Maximum retained result count across components; ``None`` disables this limit.
     maximum_patterns : int | None, default=100000
         Maximum aggregate pattern work count; ``None`` disables the guard.
+    maximum_states : int | None, default=1000000
+        Per-component cap on processed partial assignments or supplied candidates.
+        This work cap is independent of retained results. ``None`` disables it.
 
     Returns
     -------
     ComponentAssignmentSchemes
         Filtered schemes grouped in the same order as the component patterns.
+
+    Raises
+    ------
+    TypeError
+        Component collections or supplied assignment entries have incompatible types.
+    ValueError
+        Pattern, validity, assignment, cadence, order, or cap inputs are invalid.
+    OverflowError
+        Pattern work, candidate work, or retained results exceed a configured cap.
     """
 
     ...
@@ -181,16 +206,28 @@ def assignment_schemes_from_commonality(
     order : Literal['by_groups', 'rgs']
         Ordering used when candidate schemes must be generated automatically.
     maximum_schemes : int | None, default=100000
-        Maximum number of schemes built in memory across returned components; ``None``
-        explicitly disables the guard.
+        Maximum retained result count across returned components; ``None`` disables this limit.
     maximum_patterns : int | None, default=100000
         Maximum pattern work count across returned components; ``None``
         explicitly disables the guard.
+    maximum_states : int | None, default=1000000
+        Maximum processed partial assignments per component when generating candidates.
+        With supplied candidates, bound their count before filtering instead.
+        This work cap is independent of retained results. ``None`` disables it.
 
     Returns
     -------
     tuple[AssignmentScheme, ...] | ComponentAssignmentSchemes
         Filtered flat schemes for one component or a component-indexed aggregate.
+
+    Raises
+    ------
+    TypeError
+        Component collections or supplied assignment entries have incompatible types.
+    ValueError
+        Pattern, validity, assignment, cadence, order, or cap inputs are invalid.
+    OverflowError
+        Pattern work, candidate work, or retained results exceed a configured cap.
     """
 
     maximum_schemes = _validate_work_limit(maximum_schemes, "maximum_schemes")

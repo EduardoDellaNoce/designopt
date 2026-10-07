@@ -20,8 +20,47 @@ from designopt.sso import XRayDomain, XRayResourceLimits, parse_xray_workbook
 from designopt.sso._xray_workbook import _reader_limits, _worksheet_rows
 
 
+@pytest.mark.parametrize(
+    "lower, upper, supplied_lower, supplied_upper, scale, expected",
+    [
+        (0.0, 8.0, None, None, 1.0, [2.0, 6.0]),
+        (1e308, 1.5e308, None, None, 1e308, [1.125, 1.375]),
+        (-1e308, 1e308, None, None, 1e308, [-0.5, 0.5]),
+        (1e308, 1.5e308, 1.1e308, 1.4e308, 1e308, [1.1, 1.4]),
+        (-1e308, 1e308, -9e307, None, 1e308, [-0.9, 0.5]),
+        (-1e308, 1e308, None, 9e307, 1e308, [-0.5, 0.9]),
+    ],
+)
+def test_workbook_default_box_uses_finite_quarter_points(
+    tmp_path: Path,
+    lower: float,
+    upper: float,
+    supplied_lower: float | None,
+    supplied_upper: float | None,
+    scale: float,
+    expected: list[float],
+) -> None:
+    """Blank bounds use the central half; supplied bounds keep their declared values.
+
+    Quarter points are representable even when a midpoint sum or full width overflows.
+    Literal scaled expectations come from each interval's one-quarter and three-quarter points.
+    """
+    path = tmp_path / "bounds.xlsx"
+    _book(path, design_bounds=(lower, upper, supplied_lower, supplied_upper))
+    domain, _ = parse_xray_workbook(path, evaluator=_mapping)
+    variable = domain.variables[0]
+    bounds = np.array([variable.box_lower, variable.box_upper])
+    assert np.isfinite(bounds).all()
+    assert lower <= variable.box_lower <= variable.box_upper <= upper
+    np.testing.assert_allclose(bounds / scale, expected, rtol=1e-12, atol=1e-12)
+
+
 def _book(
-    path: Path, *, qoi_upper: object = 0.1, formula_cell: tuple[str, str] | None = None
+    path: Path,
+    *,
+    qoi_upper: object = 0.1,
+    formula_cell: tuple[str, str] | None = None,
+    design_bounds: tuple[float, float, float | None, float | None] | None = None,
 ) -> None:
     """Create the required five-sheet layout using small literal rows and optional formulas."""
     tables = {
@@ -59,6 +98,8 @@ def _book(
         "Desired Plots": [["Design Variable x-axis", "Design Variable y-axis"], ["x", "y"]],
         "Other Options": [["Description", "Value"], ["Number Of Samples Per Plot", 2]],
     }
+    if design_bounds is not None:
+        tables["Design Variables"][1][4:] = list(design_bounds)
     workbook = Workbook()
     workbook.remove(workbook.active)
     try:

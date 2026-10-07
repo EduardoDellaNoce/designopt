@@ -74,13 +74,16 @@ If completing optional padding would exceed a limit, retain less padding.
 
 ## Candidate geometry
 
-Before geometry is generated, a bounded candidate classifies designs within its domain or explicit initial proposal envelope, which is the box used to generate trial points.
-Its region measure remains unavailable as `None`.
+Before geometry is generated, a bounded candidate classifies designs within its domain or explicit initial proposal envelope.
+This envelope is the box used to generate trial points.
+An undefined region measure remains unavailable as `None`.
+`BoundingBoxRegion.initialize_from_box` generates box geometry and evidence immediately, so its measure is available.
 `generate_candidate_space` replaces geometry and retained evidence. `update_candidate_space` adds evidence to the existing definition.
 Expansion grows the proposal envelope within the design domain, including an envelope initialized from a point.
 
 Component optimization accepts planar, corner, bounding-box, and convex-hull candidate regions.
 Analytical regions support controlled test examples using a caller-supplied score function. They do not support expansion or update operations.
+If `consider_sampling_box=False`, the analytical score alone determines membership, including outside the declared bounds.
 A read-only outer domain bounds all supported candidate growth.
 Retained labels and geometry determine membership within that domain.
 
@@ -104,7 +107,28 @@ Unavailable geometry has `None` arrays and measure, with `work-limit` or `arithm
 Direct `convex_hull` queries raise `GeometryUnavailableError` for these limits.
 Argument validation errors remain errors in both methods.
 
+Fitted hulls store physical facet equations, even when `normalize_variables=True` fits in unit-domain coordinates.
+Subnormal widths can require unrepresentable physical coefficients.
+Such fits raise `GeometryUnavailableError` with `arithmetic-unavailable` status.
+Changing the coefficient scale would also change an explicit absolute facet tolerance.
+
+Corner redundancy proofs check cell interiors and boundary faces in an anchor partition.
+Membership is constant within each partition piece, so one representative suffices for each piece.
+If `redundancy_maximum_cells` is insufficient, the detailed proof retains every cut presented to it.
+`redundancy_batch_size` controls the number of representatives processed together.
+Planar detailed pruning instead uses bounded linear programs.
+Its legacy anchor selector and batch-size control are inactive.
+Finite evidence alone cannot certify either kind of geometric redundancy.
+Corner `detach_tolerance` is a separate optional anchor-alignment operation.
+Positive values can change geometry; the default zero disables alignment.
+
 ## Trimming and candidate selection
+
+Each region owns its proposal options and interprets its selected proposal descriptions.
+Box and hull regions use planar proposal masks, then refit the merged inside evidence.
+They do not store the proposed plane equations as additional cuts.
+Planar and corner regions add selected cuts and recompute membership from the combined geometry.
+These geometric decisions define membership between sampled rows.
 
 Default component cut ranking first preserves full-product designs that are both acceptable and useful.
 It then prioritizes excluded-design removal, followed by component-local removal and retention counts.
@@ -140,7 +164,14 @@ It includes cut changes and translations.
 Corner geometry compares normalized exposed faces.
 If their connections or arrangement change, the comparison conservatively reports change as one.
 Coordinates in the comparison representation are rounded to twelve decimals.
-Geometry construction defaults to a limit of 100000 candidate cells or vertices.
+Geometry reconstruction defaults to a limit of 100000 partition points, box vertices, or planar intersection candidates.
+Stored fitted-hull vertices require no enumeration under that cap.
+`GeometryWorkPolicy` also accepts optional `maximum_linear_programs` and `maximum_work_bytes` limits for convex comparisons.
+Both default to `None`, which preserves the full comparison.
+The byte estimate covers owned numeric arrays and excludes SciPy solver workspace.
+Explicit positive configured membership tolerance on fitted hulls or cut planar regions makes nominal-boundary comparison unavailable.
+Its status is `membership-tolerance`; default and explicit zero tolerance retain nominal geometry comparisons.
+The nominal boundary cannot certify the larger set accepted by a positive tolerance.
 An unavailable exploration comparison cannot certify convergence.
 The optimizer retains its candidate and records `geometry_evidence` in component iteration records.
 It can continue sampling within the remaining iteration and evaluation allowances.
@@ -164,6 +195,9 @@ The endpoint restriction follows from those denominators.
 `BoxTrimResult` reports the selected box and measure, `passes_completed`, `search_complete`, and `residual_exclusions`.
 Unpacking it yields the box and measure.
 `ComponentTrimResult` reports the corresponding component search data.
+`trimming_geometry_evidence` retains proposal or application failures that prevent a complete trimming search.
+Arithmetic or uncertifiable membership yields `GEOMETRY_UNAVAILABLE`; exclusively resource-limited evidence yields `WORK_LIMIT`.
+The optimizer retains its safe current regions and does not label an incomplete trimming search converged.
 Iteration records retain these values when available.
 Caller-supplied functions may omit search-work data as `None`.
 The returned geometry determines residual exclusions, independently of missing diagnostics from a caller-supplied function.

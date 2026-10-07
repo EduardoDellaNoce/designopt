@@ -71,6 +71,8 @@ class ConvexHullRegion(ImmutableArrayRecord):
     classification_tolerance : float | None
         Absolute facet acceptance tolerance. None derives local roundoff; outer
         design bounds remain hard. Copies retain this membership policy.
+    sampling_bounds : Box | None
+        Explicit proposal envelope before a hull exists. ``None`` uses the outer domain.
     trimming_options : PlanarTrimmingOptions
         Read-only validated removal-proposal settings owned by this region.
     """
@@ -346,7 +348,7 @@ class ConvexHullRegion(ImmutableArrayRecord):
         Returns
         -------
         ConvexHullRegion
-            New region generated from the supplied samples and trimming cuts.
+            New hull fitted to samples labeled inside.
         """
 
         points = _points(samples, self.bounds.dimension)
@@ -384,7 +386,7 @@ class ConvexHullRegion(ImmutableArrayRecord):
         Returns
         -------
         ConvexHullRegion
-            Candidate-space record containing the generated region and diagnostics.
+            New hull region with retained samples and labels in its definition.
         """
 
         return self.generated(samples, is_inside)
@@ -409,7 +411,7 @@ class ConvexHullRegion(ImmutableArrayRecord):
             One Boolean membership label per sample row. If ``None``, label every supplied sample as
             inside.
         trimming_information : object | None
-            Trimming data used by ``update_candidate_space``.
+            Accepted but unused proposal descriptions. Labels determine the hull refit.
 
         Returns
         -------
@@ -511,7 +513,7 @@ class ConvexHullRegion(ImmutableArrayRecord):
     def apply_trimming(
         self, samples: object, is_inside: object, information: Sequence[object]
     ) -> ConvexHullRegion:
-        """Apply selected object-owned proposals to a separate region.
+        """Refit the hull from labels after selected proposal removals.
 
         Parameters
         ----------
@@ -520,12 +522,25 @@ class ConvexHullRegion(ImmutableArrayRecord):
         is_inside : object
             Membership labels after the selected removals.
         information : sequence of object
-            Geometry data returned by this region's previous proposal operation.
+            Accepted but unused proposal descriptions. The supplied labels determine the refit.
 
         Returns
         -------
         ConvexHullRegion
             Updated region with the same validated configuration.
+
+        Raises
+        ------
+        TrimmingGeometryUnavailableError
+            Remaining inside evidence cannot span a full-dimensional hull.
+        GeometryUnavailableError
+            Physical facet coefficients cannot be represented reliably.
+
+        Notes
+        -----
+        Plane masks select sample removals. Their equations do not become hull facets.
+        The convex hull of merged inside evidence defines the returned region.
+        A mixed-label update also restricts prior inside evidence through the new fitted hull.
         """
         points = _points(samples, self.bounds.dimension)
         labels = _binary_labels(is_inside, points.shape[0])
@@ -560,7 +575,7 @@ class ConvexHullRegion(ImmutableArrayRecord):
         Parameters
         ----------
         growth_rate : float
-            Nonnegative expansion amount interpreted by the concrete region type.
+            Nonnegative step in unit-domain coordinates along each normalized vertex direction.
 
         Returns
         -------
@@ -573,6 +588,8 @@ class ConvexHullRegion(ImmutableArrayRecord):
         normalization uses either unit-domain or physical displacement, according
         to normalize_growth_direction. Maximum-magnitude scaling prevents tiny
         nonzero directions and large physical directions from becoming zero.
+        The vertex centroid supplies each direction. Each step stops at its first domain face.
+        Refitting includes original and moved vertices, so the new hull contains the prior hull.
         """
         if not np.isfinite(growth_rate) or growth_rate < 0:
             raise ValueError("growth_rate must be nonnegative and finite")

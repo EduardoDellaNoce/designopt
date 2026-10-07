@@ -768,7 +768,6 @@ def _box_iteration_converged(
 def _end_box_leanness(
     current: Box,
     last_data: tuple[FloatArray, DesignLabels] | None,
-    invalid_consolidation_sample: bool,
     options: BoxSsoOptions,
     rng: np.random.Generator,
     orderer: Callable[..., np.ndarray],
@@ -1095,7 +1094,6 @@ def optimize_box(
     current = _end_box_leanness(
         current,
         last_leanness_data,
-        invalid_consolidation_sample,
         config,
         generator,
         orderer,

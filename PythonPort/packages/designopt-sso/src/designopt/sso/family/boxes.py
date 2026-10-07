@@ -135,6 +135,13 @@ def interval_commonality(
     tuple[BoolArray, FloatArray]
         Pattern-feasibility mask and intersection bounds. Intersections have
         shape ``(n_patterns, 2)`` and use ``NaN`` rows for infeasible patterns.
+
+    Raises
+    ------
+    ValueError
+        Interval bounds, pattern rows, or maximum_patterns are invalid.
+    OverflowError
+        The pattern count exceeds maximum_patterns.
     """
     values = as_float_array(intervals, name="intervals")
     if (
@@ -191,6 +198,11 @@ def group_intervals(intervals: FloatArray) -> IntervalGrouping:
     -------
     IntervalGrouping
         Canonical variant assignment and shared bounds for every group.
+
+    Raises
+    ------
+    ValueError
+        Interval bounds are not finite ordered rows with shape (2, n_variants).
     """
     values = as_float_array(intervals, name="intervals")
     if (
@@ -243,6 +255,11 @@ def group_boxes(
     -------
     tuple[BoxGrouping, ...]
         One canonical grouping per component, in ``component_indices`` order.
+
+    Raises
+    ------
+    ValueError
+        Box bounds or component coordinate selections are invalid.
     """
 
     values = as_float_array(boxes, name="boxes")
@@ -312,6 +329,13 @@ def box_commonality(
     -------
     tuple[BoxCommonality, ...]
         Feasible pattern rows and aligned intersection bounds for each component.
+
+    Raises
+    ------
+    ValueError
+        Box bounds, component indices, pattern rows, or maximum_patterns are invalid.
+    OverflowError
+        The pattern count exceeds maximum_patterns.
     """
     values = as_float_array(boxes, name="boxes")
     if (
@@ -419,6 +443,13 @@ def optimize_box_product_family_exhaustive(
     -------
     BoxExhaustiveResult
         Optimization result including the best design and retained diagnostics.
+
+    Raises
+    ------
+    ValueError
+        Bounds, prepared inputs, assignments, or work limits violate their documented rules.
+    OverflowError
+        Complete assignment enumeration exceeds maximum_schemes.
     """
 
     values = as_float_array(boxes, name="boxes")

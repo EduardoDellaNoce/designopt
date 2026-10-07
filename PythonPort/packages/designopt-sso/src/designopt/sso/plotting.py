@@ -1346,31 +1346,6 @@ def plot_selective_projection(
         raise
 
 
-def _plot_box_dimension(
-    axes: Axes,
-    box: object,
-    dimensions: tuple[int, ...],
-    *,
-    color: str | None,
-    alpha: float,
-    line_width: float,
-    artist_options: Mapping[str, Any] | None,
-) -> tuple[object, ...]:
-    """Render the internal box dimension plot elements."""
-    return cast(
-        tuple[object, ...],
-        plot_box(
-            axes,
-            box,
-            color=color,
-            alpha=alpha,
-            line_width=line_width,
-            dimensions=dimensions,
-            **({} if artist_options is None else artist_options),
-        ),
-    )
-
-
 _BOX_TIME_STAGES: tuple[tuple[str, str], ...] = (
     ("adapt_growth_rate", "adapt growth rate"),
     ("grow", "grow"),
@@ -1531,7 +1506,31 @@ def _metric_views(
     component: bool,
     line_options: Mapping[str, Any] | None,
 ) -> tuple[tuple[str, Figure], ...]:
-    """Build the single-run metric figure set for one optimization run."""
+    """Render the available numerical histories for one optimization run.
+
+    Parameters
+    ----------
+    metrics : BoxRunMetrics
+        Aligned per-iteration metrics. Component metrics also supply component
+        measures, padding counts, and boundary-sample counts.
+    component : bool
+        Include the available component-specific histories.
+    line_options : mapping or None
+        Caller-supplied Matplotlib line settings, copied before use.
+
+    Returns
+    -------
+    tuple of (str, Figure)
+        Named views for the available metric series. The caller owns saving and
+        requested closing; this function closes its figures if construction fails.
+
+    Notes
+    -----
+    Separate views expose growth, retained measure, purity, work, and timing.
+    The exploration boundary connects each history to the algorithm's two phases.
+    Missing optional series produce no view, rather than a fabricated zero history.
+    Timing views describe recorded work; they impose no performance threshold.
+    """
     options = {} if line_options is None else dict(line_options)
     steps = np.arange(1, np.asarray(metrics.measure_before_trim).size + 1, dtype=float)
     exploration_end = _exploration_end(metrics)

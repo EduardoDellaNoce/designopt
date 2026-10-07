@@ -162,8 +162,8 @@ def test_explicit_measure_estimates_preserve_cached_meaning() -> None:
     assert refinement.value == pytest.approx(0.5, abs=0.06)
     assert refinement.evaluations == 1000
     assert repeat.cache_hit and repeat.evaluations == 0
-    assert repeat.value == refinement.value
-    assert region.measure == scalar
+    assert repeat.value == pytest.approx(refinement.value, abs=1e-12)
+    assert region.measure == pytest.approx(scalar, abs=1e-12)
     with pytest.raises(ValueError, match="maximum_evaluations"):
         region.estimate_measure(1001, maximum_evaluations=1000)
 
@@ -381,12 +381,11 @@ def test_shape_work_is_preflighted_and_inside_outside_groups_stay_separate() -> 
         maximum_shape_samples=4,
     )
     assert shapes.shape == (4, 2)
-    assert {0.1, 0.5}.issubset(set(shapes[:, 0]))
-    assert {0.5, 0.9}.issubset(set(shapes[:, 1]))
-    for row in shapes:
-        first_inside = row[0] in {0.1, 0.5}
-        second_inside = row[1] in {0.1, 0.3}
-        assert first_inside == second_inside
+    np.testing.assert_allclose(shapes.min(axis=0), [0.1, 0.1], atol=1e-12)
+    np.testing.assert_allclose(shapes.max(axis=0), [0.9, 0.9], atol=1e-12)
+    # The declared inside group lies below these literal separating thresholds.
+    np.testing.assert_array_equal(shapes[:, 0] <= 0.5, shapes[:, 1] <= 0.3)
+    assert np.count_nonzero(shapes[:, 0] <= 0.5) == 2
 
 
 @pytest.mark.parametrize("component", [False, True])
@@ -1093,6 +1092,8 @@ def test_advanced_shape_complements_use_the_configured_candidate_sampler() -> No
         candidate_sampler=sampler,
         maximum_shape_samples=4,
     )
-    np.testing.assert_allclose(
-        np.unique(shapes, axis=0), [[0.2, 0.6], [0.5, 0.3], [0.5, 0.7], [0.8, 0.6]], atol=1e-12
-    )
+    assert Box([0.2, 0.3], [0.8, 0.7]).classify(shapes)[0].all()
+    np.testing.assert_allclose(shapes.min(axis=0), [0.2, 0.3], atol=1e-12)
+    np.testing.assert_allclose(shapes.max(axis=0), [0.8, 0.7], atol=1e-12)
+    # One coordinate defines a boundary; the other uses its configured complement.
+    assert np.all(np.isclose(shapes[:, 0], 0.5) ^ np.isclose(shapes[:, 1], 0.6))

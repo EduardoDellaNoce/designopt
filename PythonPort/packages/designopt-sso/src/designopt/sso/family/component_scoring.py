@@ -101,13 +101,22 @@ def score_compatible_groups(
     rng : np.random.Generator | None
         Random generator used for sampling. Sampling advances its state.
     maximum_patterns : int | None, default=100000
-        Maximum subsets considered by exhaustive grouping; ``None`` explicitly
-        disables the guard.
+        Conservative subset-query cap for exhaustive grouping; ``None`` disables the guard.
+        The member-removal method validates this option but does not use it to cap its search.
 
     Returns
     -------
     CliqueGroupingResult
         Grouping returned by the selected score-guided method.
+
+    Raises
+    ------
+    TypeError
+        A region lacks the required bounds or membership capabilities.
+    ValueError
+        Region data, conflicting search inputs, or a claimed witness is invalid.
+    OverflowError
+        The exhaustive subset-work estimate exceeds maximum_patterns.
     """
 
     try:
@@ -145,11 +154,12 @@ def exhaustive_score_compatible_groups(
     rng: np.random.Generator | None = None,
     maximum_patterns: int | None = DEFAULT_MAXIMUM_PATTERNS,
 ) -> CliqueGroupingResult:
-    """Choose the largest feasible remaining shared subset exhaustively.
+    """Choose the largest witnessed remaining shared subset by exhaustive subset search.
 
     Check remaining subsets from largest to smallest and accept the first verified feasible subset.
-    Repeat after removing its members. This selects a maximum feasible subset at each pass rather
-    than proving a globally minimum cover.
+    Repeat after removing its members. Each pass selects the largest subset witnessed by its finder.
+    If common-design searches miss feasible points, larger feasible subsets can be overlooked.
+    This rule does not prove a globally minimum cover.
 
     Check equal-size subsets in lexicographic order for reproducible selection.
 
@@ -172,13 +182,24 @@ def exhaustive_score_compatible_groups(
         Random generator used for sampling. Sampling advances its state. If omitted, create a new
         generator without a specified seed.
     maximum_patterns : int | None, default=100000
-        Maximum subsets considered across all shrinking-remainder passes;
-        ``None`` explicitly disables the guard.
+        Cap on the conservative query bound ``2**(n_variants + 1) - n_variants - 2``.
+        This covers all shrinking-remainder passes before search work starts.
+        ``None`` disables this guard; it does not cap design-row work inside the finder.
 
     Returns
     -------
     CliqueGroupingResult
-        Exhaustive maximum-feasible-subset grouping with cached search evidence.
+        Exhaustive largest-witnessed-subset grouping with cached search evidence.
+
+    Raises
+    ------
+    TypeError
+        A region lacks the required bounds or membership capabilities.
+    ValueError
+        Region data, conflicting search inputs, or a claimed witness is invalid.
+        The search cannot establish a feasible cover.
+    OverflowError
+        The subset-work estimate exceeds maximum_patterns.
     """
 
     maximum_patterns = _validate_work_limit(maximum_patterns, "maximum_patterns")
@@ -294,6 +315,14 @@ def worst_incompatible_score_groups(
     -------
     CliqueGroupingResult
         Heuristic grouping, selected common designs and bounds, and diagnostics.
+
+    Raises
+    ------
+    TypeError
+        A region lacks the required bounds or membership capabilities.
+    ValueError
+        Region data, conflicting search inputs, or a claimed witness is invalid.
+        The search cannot establish a feasible singleton.
     """
 
     if common_design_finder is not None and common_design_options is not None:
@@ -399,12 +428,23 @@ def validate_component_commonality(
         Random generator used for sampling. Sampling advances its state. If omitted, create a new
         generator without a specified seed.
     maximum_patterns : int | None, default=100000
-        Maximum sharing patterns considered; ``None`` explicitly disables the guard.
+        Cap on the possible nonempty subsets, ``2**n_variants - 1``, checked before pruning.
+        ``None`` disables the guard. Actual finder calls can be fewer through pruning and caching.
 
     Returns
     -------
     CommonalityValidationResult
-        Valid and failed sharing patterns, feasible designs and bounds, and cache.
+        Witnessed feasible patterns and certified-infeasible patterns, with aligned designs,
+        bounds, and cache. Search misses appear in neither pattern array.
+
+    Raises
+    ------
+    TypeError
+        A region lacks the required bounds or membership capabilities.
+    ValueError
+        Region data, conflicting search inputs, or a claimed witness is invalid.
+    OverflowError
+        The subset-work estimate exceeds maximum_patterns.
     """
 
     maximum_patterns = _validate_work_limit(maximum_patterns, "maximum_patterns")

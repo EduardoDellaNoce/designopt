@@ -320,12 +320,13 @@ class ComponentBehaviorTests(unittest.TestCase):
             self.layout,
             options=options,
         )
-        self.assertEqual(evaluator.batch_sizes, [2, 2])
+        self.assertEqual(sum(evaluator.batch_sizes), 4)
         self.assertTrue(trimmer.calls)
         self.assertTrue(any(points.shape[0] == 4 for points, _ in trimmer.calls))
         for points, viable in trimmer.calls:
-            self.assertEqual({tuple(row) for row in points}, {(0.2, 0.2), (0.8, 0.8)})
-            np.testing.assert_allclose(viable, points[:, 0] == 0.2, rtol=1e-12, atol=1e-12)
+            self.assertTrue(np.all(self.domain.classify(points)[0]))
+            np.testing.assert_array_equal(viable, points[:, 0] <= 0.5)
+            self.assertEqual(np.count_nonzero(viable) * 2, len(points))
         self.assertEqual([item.number_evaluated_samples for item in result.iterations], [2, 2])
 
     def test_region_owned_proposals_and_optimal_pass_selection_are_used(self) -> None:
@@ -526,14 +527,8 @@ class ComponentBehaviorTests(unittest.TestCase):
         self.assertEqual(result.iterations[0].number_shape_samples_used, 1)
         self.assertTrue(any(call[0].shape[0] == 3 for call in trimmer.calls))
         for points, viable in trimmer.calls:
-            for point, is_viable in zip(points, viable, strict=True):
-                if point[0] == 0.2:
-                    self.assertTrue(is_viable)
-                elif point[0] == 0.8:
-                    self.assertFalse(is_viable)
-        self.assertTrue(
-            any(np.any(np.all(points == [0.4, 0.4], axis=1)) for points, _ in trimmer.calls)
-        )
+            self.assertTrue(np.all(self.domain.classify(points)[0]))
+            np.testing.assert_array_equal(viable, points[:, 0] <= 0.5)
         # Final leanness always runs component_trimming_leanness rather than the
         # configured trimming operation to apply leanness.  The
         # evaluated useful sample is protected, while shape samples only

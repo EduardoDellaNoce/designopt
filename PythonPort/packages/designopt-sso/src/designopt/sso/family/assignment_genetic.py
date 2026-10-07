@@ -33,6 +33,11 @@ class AssignmentMetaheuristicResult(ImmutableArrayRecord):
         Selected bounded integer assignment values in product-variant order.
     output : object | None
         Optional raw output returned by the underlying optimizer or metaheuristic.
+
+    Raises
+    ------
+    ValueError
+        Values are not a one-dimensional finite, real, non-Boolean int64 integer vector.
     """
 
     assignment_values: IntArray
@@ -74,7 +79,21 @@ class AssignmentMetaheuristic(Protocol):
         lower_bounds: IntArray,
         upper_bounds: IntArray,
     ) -> AssignmentMetaheuristicResult:
-        """Search the bounded integer assignment representation."""
+        """Search the bounded integer assignment representation.
+
+        Parameters
+        ----------
+        objective : callable
+            Scalar cost for one integer assignment vector.
+        lower_bounds, upper_bounds : IntArray
+            Ordered integer vectors with one interval per assignment variable.
+
+        Returns
+        -------
+        AssignmentMetaheuristicResult
+            Proposed bounded integer values and optional solver diagnostics.
+            The family coordinator canonicalizes labels and qualifies the continuous design.
+        """
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,6 +128,11 @@ class AssignmentGeneticOptions:
         stopping rule.
     function_tolerance : float
         Nonnegative objective improvement threshold for stall detection.
+
+    Raises
+    ------
+    ValueError
+        Population, variation, selection, or stopping settings violate their stated ranges.
     """
 
     population_size: int = 10
@@ -226,6 +250,11 @@ def genetic_assignment_metaheuristic(
     -------
     AssignmentMetaheuristicResult
         Selected bounded integer values and complete genetic-search output.
+
+    Raises
+    ------
+    ValueError
+        Integer bounds are invalid or the objective returns NaN.
     """
 
     settings = options or AssignmentGeneticOptions()

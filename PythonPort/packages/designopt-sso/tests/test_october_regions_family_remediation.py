@@ -584,11 +584,10 @@ def test_common_design_budget_retains_a_verified_feasible_incumbent() -> None:
 
 def test_common_design_cancellation_stops_before_scoring_known_rows() -> None:
     """Cancellation returns an unresolved result even when known rows are supplied."""
-    result = find_common_design(
-        [BoundingBoxRegion(Box([0], [1]))],
+    result = CommonDesignOptions(
         known_designs=np.array([[0.5]]),
         cancellation=lambda: True,
-    )
+    ).bind()([BoundingBoxRegion(Box([0], [1]))])
     assert result.search_miss
     assert result.evaluations == 0
     assert result.design is None

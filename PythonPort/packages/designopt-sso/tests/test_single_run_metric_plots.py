@@ -134,7 +134,9 @@ def _assert_series(
     ]
     assert matches
     if linewidth is not None:
-        assert all(line.get_linewidth() == linewidth for line in matches)
+        np.testing.assert_allclose(
+            [line.get_linewidth() for line in matches], linewidth, atol=1e-12
+        )
 
 
 class BoxMetricFigureSetTest(unittest.TestCase):

@@ -60,6 +60,13 @@ def vectors_for_assignment_scheme(
     tuple[np.ndarray, ...]
         One packed vector per ``pattern_values`` input, with group blocks in
         assignment-label order.
+
+    Raises
+    ------
+    TypeError
+        Component collections or assignment entries have incompatible types.
+    ValueError
+        Pattern width, unique rows, membership, or value-array alignment is invalid.
     """
 
     ...
@@ -90,6 +97,13 @@ def vectors_for_assignment_scheme(
     -------
     ComponentAssignmentVectorization
         Packed values grouped first by component and then by input array.
+
+    Raises
+    ------
+    TypeError
+        Component collections or assignment entries have incompatible types.
+    ValueError
+        Pattern width, unique rows, membership, or value-array alignment is invalid.
     """
 
     ...
@@ -125,6 +139,13 @@ def vectors_for_assignment_scheme(
     tuple[np.ndarray, ...] | ComponentAssignmentVectorization
         Packed input arrays for one component, or a component-indexed
         vectorization aggregate for multiple components.
+
+    Raises
+    ------
+    TypeError
+        Component collections or assignment entries have incompatible types.
+    ValueError
+        Pattern width, unique rows, membership, or value-array alignment is invalid.
     """
 
     if _is_component_pattern_sequence(patterns):
@@ -245,6 +266,15 @@ def vectors_for_assignment_schemes(
     -------
     AssignmentVectorization
         Selected schemes and packed values in assignment order.
+
+    Raises
+    ------
+    TypeError
+        Component collections or assignment entries have incompatible types.
+    ValueError
+        Pattern width, unique rows, membership, or value-array alignment is invalid.
+    OverflowError
+        Generated or selected assignments exceed maximum_schemes.
     """
 
     ...
@@ -280,6 +310,15 @@ def vectors_for_assignment_schemes(
     -------
     ComponentAssignmentVectorization
         Per-component schemes and packed values in component input order.
+
+    Raises
+    ------
+    TypeError
+        Component collections or assignment entries have incompatible types.
+    ValueError
+        Pattern width, unique rows, membership, or value-array alignment is invalid.
+    OverflowError
+        Generated or selected assignments exceed maximum_schemes.
     """
 
     ...
@@ -321,6 +360,15 @@ def vectors_for_assignment_schemes(
     AssignmentVectorization | ComponentAssignmentVectorization
         Arrays indexed first by assignment for one component, or indexed first by component for a
         aggregate for multiple component types.
+
+    Raises
+    ------
+    TypeError
+        Component collections or assignment entries have incompatible types.
+    ValueError
+        Pattern width, unique rows, membership, or value-array alignment is invalid.
+    OverflowError
+        Generated or selected assignments exceed maximum_schemes.
     """
 
     maximum_schemes = _validate_work_limit(maximum_schemes, "maximum_schemes")

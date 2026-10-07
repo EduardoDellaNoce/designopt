@@ -1,7 +1,6 @@
 """Define region input and result rules, evidence records, and input validation.
 
-Membership queries return aligned inside labels and scores for point matrices. Each row is one
-sample.
+Membership queries return aligned inside labels and scores. Each point-matrix row is one sample.
 The shared records preserve region evidence, classification results, and measure estimates.
 Validation checks dimensions and values before region algorithms use them.
 
@@ -113,6 +112,25 @@ def _merge_labeled_evidence(
     New labels override old labels at duplicate coordinates. When new evidence
     includes both inside and outside rows, the geometry fitted to its inside
     rows restricts which previously inside rows may remain inside.
+
+    Parameters
+    ----------
+    region : CandidateRegion
+        Box or hull candidate whose previous definition supplies retained evidence.
+    samples : object
+        New finite rows with one column per local design variable.
+    is_inside : object or None
+        Binary row labels. ``None`` labels every new row inside.
+
+    Returns
+    -------
+    tuple of numpy.ndarray and numpy.ndarray
+        Unique sample rows and aligned labels. The last label at each coordinate wins.
+
+    Notes
+    -----
+    A mixed-label fit supplies a geometric restriction on prior inside evidence.
+    Labels alone do not establish membership between the sampled points.
     """
     points = _points(samples, region.bounds.dimension)
     labels = (
@@ -137,7 +155,26 @@ def _merge_labeled_evidence(
 
 
 def _definition_boxes(definition: RegionDefinition, bounds: Box) -> tuple[Box, Box]:
-    """Return clipped evidence boxes, or domain proposals without inside evidence."""
+    """Return tight and relaxed evidence boxes clipped to the design domain.
+
+    Parameters
+    ----------
+    definition : RegionDefinition
+        Finite sample rows and aligned inside labels.
+    bounds : Box
+        Outer domain containing the inside evidence.
+
+    Returns
+    -------
+    tuple of Box and Box
+        Tight and relaxed boxes. Without inside evidence, both equal ``bounds``.
+
+    Notes
+    -----
+    The tight box uses inside coordinate extrema. The relaxed box extends each face
+    to the nearest outside point whose other coordinates project inside the tight box.
+    If no such point exists, the corresponding data extremum sets that face.
+    """
 
     if not np.any(definition.is_inside):
         return bounds, bounds
@@ -155,7 +192,29 @@ def _shape_definition(
     *,
     include_anchors: bool = True,
 ) -> BoolArray:
-    """Identify global, inside, and optional anchor boundary definition rows."""
+    """Mark coordinate extrema and optional cut anchors as shape evidence.
+
+    Parameters
+    ----------
+    samples : FloatArray
+        Finite sample matrix with shape ``(n_samples, dimension)``.
+    is_inside : BoolArray
+        Aligned membership labels.
+    anchors : sequence of FloatArray
+        Cut anchors in the same coordinates as ``samples``.
+    include_anchors : bool
+        Also mark rows exactly equal to an anchor.
+
+    Returns
+    -------
+    BoolArray
+        Row mask marking global extrema, inside extrema, and selected anchors.
+
+    Notes
+    -----
+    Extrema retain evidence for coordinate bounds. Anchors retain known cut locations.
+    This finite evidence does not describe every point on the geometric boundary.
+    """
 
     shape = np.zeros(samples.shape[0], dtype=bool)
     if samples.shape[0] == 0:
@@ -180,7 +239,28 @@ def _bounding_box_shape_definition(
     is_inside: BoolArray,
     box: Box,
 ) -> BoolArray:
-    """Mark the closest inside and outside boundary evidence of a box."""
+    """Mark the nearest sample on each side of every box face.
+
+    Parameters
+    ----------
+    samples : FloatArray
+        Finite sample matrix with one column per box coordinate.
+    is_inside : BoolArray
+        Retained label argument. Geometric face distances determine the selected rows.
+    box : Box
+        Box whose faces need shape evidence.
+
+    Returns
+    -------
+    BoolArray
+        Row mask for the nearest interior and exterior evidence at each face.
+
+    Notes
+    -----
+    A row can support a face only when its other coordinates lie inside the box.
+    This projection prevents an unrelated corner point from setting a face's evidence.
+    Stable distance ordering selects the first row when distances tie.
+    """
 
     shape = np.zeros(samples.shape[0], dtype=bool)
     dimensions = np.arange(box.dimension)
@@ -236,8 +316,22 @@ class MeasureEstimate:
     ``standard_error`` estimates sampling uncertainty from the observed inside fraction and proposal
     volume.
     It does not prove feasibility or give a guaranteed error bound. ``evaluations`` is zero on a
-    cache hit;
-    ``sample_count`` describes the estimate actually returned.
+    cache hit. ``sample_count`` describes the estimate actually returned.
+
+    Attributes
+    ----------
+    value : float or None
+        Estimated geometric measure in physical coordinates. ``None`` means undefined geometry.
+    sample_count : int
+        Number of rows used for the returned estimate; zero for undefined geometry.
+    evaluations : int
+        Membership rows evaluated during this request; zero on a cache hit.
+    seed : int
+        Seed of the local random number generator.
+    cache_hit : bool
+        Whether an existing estimate supplied the result.
+    standard_error : float or None
+        Estimated sampling error in measure units; ``None`` for undefined geometry.
     """
 
     value: float | None
@@ -261,6 +355,29 @@ def _estimate_measure(
     volume. This is Monte Carlo estimation.
     Reusing the saved estimate for an identical count and seed is memoization. A local generator
     isolates sampling from caller state.
+
+    Parameters
+    ----------
+    region : PlanarRegion or CornerRemovalRegion
+        Read-only geometry whose proposal box and membership define the estimate.
+    number_samples : int or None
+        Positive requested count. ``None`` uses the region count or evidence-row factor.
+    seed : int
+        Local random number generator seed.
+    maximum_evaluations : int or None
+        Nonnegative cap on new membership rows. ``None`` removes this cap.
+    refresh : bool
+        Recompute even when the count and seed already have a cached estimate.
+
+    Returns
+    -------
+    MeasureEstimate
+        Value and sampling evidence. Undefined geometry returns ``None`` and zero work.
+
+    Raises
+    ------
+    ValueError
+        An input is invalid or an uncached estimate exceeds ``maximum_evaluations``.
     """
     seed = _integer(seed, "seed")
     count = (
@@ -312,19 +429,36 @@ class SamplingMethod(Protocol):
         rng: np.random.Generator,
         **options: object,
     ) -> object:
-        """Generate the requested number of points inside a box. Each row is one sample."""
+        """Generate the requested number of points inside a box.
+
+        Parameters
+        ----------
+        box : Box
+            Inclusive proposal bounds.
+        number_samples : int
+            Required row count.
+        rng : numpy.random.Generator
+            Generator for the method's draws.
+        **options : object
+            Scoped keyword choices interpreted by this method.
+
+        Returns
+        -------
+        object
+            Finite real matrix with shape ``(number_samples, box.dimension)`` inside the box.
+            The configured method determines the proposal distribution.
+        """
         ...
 
 
 @runtime_checkable
 class RegionQuery(Protocol):
-    """Read-only bounded membership input and result rules accepted by region and family programming
-    interfaces.
+    """Declare read-only membership rules for region and family interfaces.
 
     Built-in box, planar, corner, hull and analytical regions implement these
-    input and result rules. Classification uses rows containing one sample each and authoritative
-    inclusive
-    membership labels. Sampling and trimming are independent capabilities.
+    input and result rules. Classification returns an authoritative label for each sample row.
+    Sampling and trimming are independent capabilities. A caller-supplied analytical score
+    controls its own boundary convention.
 
     Objects qualify by providing the listed methods and properties. This is structural typing;
     Protocol declares the required interface.
@@ -332,11 +466,28 @@ class RegionQuery(Protocol):
 
     @property
     def bounds(self) -> Box:
-        """Return the read-only outer design domain."""
+        """Return the read-only declared design domain.
+
+        Returns
+        -------
+        Box
+            Coordinate limits used by the region's declared domain and proposals.
+        """
         ...
 
     def classify(self, samples: object) -> RegionClassification:
-        """Return row-aligned membership and geometric scores at or below zero for inside points."""
+        """Return row-aligned membership and geometric scores.
+
+        Parameters
+        ----------
+        samples : object
+            Finite matrix with one sample per row and one column per local coordinate.
+
+        Returns
+        -------
+        RegionClassification
+            Authoritative labels and nonpositive-inside scores in the same row order.
+        """
         ...
 
 
@@ -344,22 +495,75 @@ class RegionQuery(Protocol):
 class GeometryComparable(Protocol):
     """Custom geometry hooks used by bounded component optimization.
 
-    Hooks accept a scoped ``policy`` keyword, honor its maximum cell-work cap,
+    Hooks accept a scoped ``policy`` keyword, honor its applicable work limits,
     and raise when a proof cannot be completed. Keys represent geometry rather
     than evidence; change is a finite nonnegative normalized distance; subset
     returns a Boolean result supported by a containment proof.
     """
 
     def geometry_key(self, *, policy: GeometryWorkPolicy) -> Sequence[float]:
-        """Return a canonical normalized key, beginning with interleaved bounds."""
+        """Return a canonical normalized key, beginning with interleaved bounds.
+
+        Parameters
+        ----------
+        policy : GeometryWorkPolicy
+            Applicable reconstruction and comparison work limits.
+
+        Returns
+        -------
+        sequence of float
+            Finite canonical geometry values with at least ``2 * bounds.dimension`` entries.
+            Equivalent redundant descriptions must have the same key.
+
+        Raises
+        ------
+        GeometryUnavailableError
+            The key cannot be established within the applicable limits.
+        """
         ...
 
     def geometry_change(self, current: RegionQuery, *, policy: GeometryWorkPolicy) -> float:
-        """Return normalized geometric change against the matching domain."""
+        """Return normalized geometric change against the matching domain.
+
+        Parameters
+        ----------
+        current : RegionQuery
+            Region with the same declared domain.
+        policy : GeometryWorkPolicy
+            Applicable reconstruction and comparison work limits.
+
+        Returns
+        -------
+        float
+            Finite nonnegative change supported by the custom geometric comparison.
+
+        Raises
+        ------
+        GeometryUnavailableError
+            The comparison cannot be certified.
+        """
         ...
 
     def is_geometry_subset_of(self, container: RegionQuery, *, policy: GeometryWorkPolicy) -> bool:
-        """Prove that every retained point also belongs to the container."""
+        """Prove that every retained point also belongs to the container.
+
+        Parameters
+        ----------
+        container : RegionQuery
+            Proposed containing region with the same declared domain.
+        policy : GeometryWorkPolicy
+            Applicable reconstruction and comparison work limits.
+
+        Returns
+        -------
+        bool
+            Containment result supported by a geometric proof.
+
+        Raises
+        ------
+        GeometryUnavailableError
+            Containment cannot be certified. Finite sample agreement alone is insufficient.
+        """
         ...
 
 
@@ -461,30 +665,81 @@ class TrimmableCandidateRegion(CandidateRegion, Protocol):
     """Candidate geometry that performs its own initialization and trimming.
 
     The component coordinator passes proposal data back to its region without interpreting that
-    data. Proposal masks have one
-    row per supplied sample and one column per geometry description. Each creation or update method
+    data. Proposal masks have one row per supplied sample and one column per geometry description.
+    Each creation or update method
     returns a separate read-only region while retaining object configuration.
     Component factories must additionally produce a supported built-in shape or
     implement GeometryComparable; capability validation precedes evaluator work.
     """
 
     def initialize_from_box(self, initial_box: Box) -> Self:
-        """Return a region initialized from a local box inside its design bounds."""
+        """Return a region initialized from a local box inside its design bounds.
+
+        Parameters
+        ----------
+        initial_box : Box
+            Proposal envelope contained in the declared domain.
+
+        Returns
+        -------
+        Self
+            Separate read-only region with the same configuration. The representation decides
+            whether initialization also constructs explicit geometry.
+        """
         ...
 
     def propose_trimming(
         self, samples: object, remove_index: int, is_keep: object
     ) -> tuple[BoolArray, Sequence[object]]:
-        """Return removal masks and data descriptions supplied by the region for one rejected sample
-        row.
+        """Return candidate removal masks for one rejected sample row.
+
+        Parameters
+        ----------
+        samples : object
+            Local component rows currently inside this region.
+        remove_index : int
+            Zero-based rejected-row index within ``samples``.
+        is_keep : object
+            Binary row mask selecting evidence to protect.
+
+        Returns
+        -------
+        tuple of numpy.ndarray and sequence
+            Boolean masks with shape ``(n_samples, n_proposals)`` and aligned opaque descriptions.
+
+        Raises
+        ------
+        TrimmingGeometryUnavailableError
+            Evidence or arithmetic cannot establish a proposal.
+        GeometryUnavailableError
+            A geometry proof is unavailable under the applicable policy.
         """
         ...
 
     def apply_trimming(
         self, samples: object, is_inside: object, information: Sequence[object]
     ) -> Self:
-        """Return an updated region using labels and selected data descriptions supplied by the
-        region.
+        """Return an updated region from labels and selected proposal descriptions.
+
+        Parameters
+        ----------
+        samples : object
+            Local component rows used to refresh evidence.
+        is_inside : object
+            Membership labels after applying selected removal masks.
+        information : sequence of object
+            Selected descriptions returned by this region's proposal method.
+
+        Returns
+        -------
+        Self
+            Separate read-only region retaining its configured options.
+
+        Notes
+        -----
+        Each representation interprets its own descriptions. Box and hull regions refit labels.
+        Planar and corner regions add cuts and recompute geometric membership.
+        Unavailable geometry raises an error instead of producing a false empty result.
         """
         ...
 

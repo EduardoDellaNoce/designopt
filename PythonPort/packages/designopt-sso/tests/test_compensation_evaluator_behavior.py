@@ -104,18 +104,16 @@ class CompensationEvaluatorBehaviorTests(unittest.TestCase):
     def test_full_space_rows_keep_paired_starts_during_path_ordering(self) -> None:
         """Path traversal changes evaluation order without mismatching B values."""
 
-        class HistoryEvaluator:
-            def __init__(self) -> None:
-                self.history: list[np.ndarray] = []
+        class PairedEvaluator:
+            """Encode both coordinates in a satisfying response to detect mismatched starts."""
 
             def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
-                self.history.extend(samples.copy())
                 return DesignEvaluation(
-                    -np.ones((samples.shape[0], 1)),
+                    -(1 + samples[:, :1] + samples[:, 1:2]),
                     np.empty((samples.shape[0], 0)),
                 )
 
-        base = HistoryEvaluator()
+        base = PairedEvaluator()
         full_samples = np.array([[0.9, 0.2], [0.1, 0.4], [0.5, 0.6]])
         result = CompensationEvaluator(
             base,
@@ -133,7 +131,7 @@ class CompensationEvaluatorBehaviorTests(unittest.TestCase):
         assert isinstance(result.metadata, CompensationEvaluationOutput)
         np.testing.assert_array_equal(np.sort(result.metadata.a_space_path_order), [0, 1, 2])
         np.testing.assert_allclose(result.metadata.b_space_optimal[:, 0], full_samples[:, 1])
-        self.assertEqual({tuple(row) for row in base.history}, {tuple(row) for row in full_samples})
+        np.testing.assert_allclose(result.performance_deficit, [[-2.1], [-1.5], [-2.1]], atol=1e-12)
 
     def test_zero_optimization_budget_returns_best_initial_design(self) -> None:
         """A zero optimizer budget still evaluates and selects all initial starts."""

@@ -29,7 +29,6 @@ def test_component_facade_preserves_public_symbols_and_pickle_references() -> No
     )
     restored = pickle.loads(pickle.dumps(result))
     assert type(restored) is facade.ComponentTrimResult
-    np.testing.assert_array_equal(restored.component_measure, result.component_measure)
     np.testing.assert_allclose(restored.component_measure, [0.6], atol=1e-12)
     np.testing.assert_array_equal(
         restored.regions[0].classify([[0.1], [0.5], [0.9]]).is_inside, [False, True, False]

@@ -138,7 +138,19 @@ class CommonDesignFinder(Protocol):
     """
 
     def __call__(self, regions: Sequence[CandidateRegion]) -> CommonDesignResult:
-        """Find one design shared by all supplied regions."""
+        """Find one design shared by all supplied regions.
+
+        Parameters
+        ----------
+        regions : sequence of CandidateRegion
+            Ordered regions with one shared coordinate dimension.
+
+        Returns
+        -------
+        CommonDesignResult
+            Verified witness, certified infeasibility, or unresolved search miss.
+            Family workflows independently qualify claimed witnesses before reuse.
+        """
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -160,7 +172,8 @@ class CommonDesignOptions(ImmutableArrayRecord):
         Optional function returning one score per row. Positive infinity rejects that row;
         negative infinity represents an inactive score. NaN remains an error.
     check_existing_samples : bool
-        Whether ``known_designs`` are tested before continuous optimization.
+        Whether retained region-definition samples join the initial candidate pool.
+        Explicit ``known_designs`` are checked regardless of this flag.
     stop_when_existing_feasible : bool
         Whether an already feasible known design ends the search.
     check_score_optimization : bool
@@ -172,7 +185,8 @@ class CommonDesignOptions(ImmutableArrayRecord):
     use_variant_score : bool
         Whether to apply the shared deficit-to-variant-score transform before aggregation.
     constraint_function : Callable[..., object] | None
-        Optional constraint function. Values at or below zero are feasible.
+        Return an inequality array or a two-item inequality/equality tuple for one design.
+        Inequalities must be nonpositive. Absolute equality residuals may be at most 1e-8.
     constraint_options : Mapping[str, object] | None
         Keyword arguments forwarded to the constraint function or object that can be called.
     rng : np.random.Generator | None
@@ -188,6 +202,13 @@ class CommonDesignOptions(ImmutableArrayRecord):
     cancellation : callable or None
         Cooperative predicate checked before each score row. A stopped search
         retains its best verified feasible witness or returns SEARCH_MISS.
+
+    Raises
+    ------
+    TypeError
+        constraint_penalty or cancellation has the wrong type.
+    ValueError
+        maximum_evaluations is Boolean, noninteger, or negative.
     """
 
     known_designs: FloatArray | None = None
@@ -229,11 +250,27 @@ class CommonDesignOptions(ImmutableArrayRecord):
         def finder(regions: Sequence[CandidateRegion]) -> CommonDesignResult:
             """Search the supplied regions with the bound options.
 
-            Forward the region collection and saved configuration to find_common_design. The
-            returned CommonDesignResult describes the search outcome rather than another function or
-            object that can be called.
+            Retain the parent settings and apply them directly to the common-design search.
+            The configuration attribute lets cache owners inspect the same search policy.
             """
-            return _find_common_design_with_options(regions, self)
+            return find_common_design(
+                regions,
+                known_designs=self.known_designs,
+                score_function=self.score_function,
+                check_existing_samples=self.check_existing_samples,
+                stop_when_existing_feasible=self.stop_when_existing_feasible,
+                check_score_optimization=self.check_score_optimization,
+                score_optimizer=self.score_optimizer,
+                score_optimizer_options=self.score_optimizer_options,
+                use_variant_score=self.use_variant_score,
+                constraint_function=self.constraint_function,
+                constraint_options=self.constraint_options,
+                rng=self.rng,
+                maximum_iterations=self.maximum_iterations,
+                constraint_penalty=self.constraint_penalty,
+                maximum_evaluations=self.maximum_evaluations,
+                cancellation=self.cancellation,
+            )
 
         finder.common_design_options = self  # type: ignore[attr-defined]
         return finder
@@ -283,7 +320,8 @@ def find_common_design(
         Positive infinity rejects the row. Negative infinity is an inactive score.
         NaN remains an error. Numerical solvers receive finite placeholders only.
     check_existing_samples : bool
-        Check known and retained region samples before continuous optimization.
+        Include retained region-definition samples before continuous optimization.
+        Explicit ``known_designs`` are checked regardless of this flag.
     stop_when_existing_feasible : bool
         Whether an already feasible known design ends the search.
     check_score_optimization : bool
@@ -296,7 +334,8 @@ def find_common_design(
     use_variant_score : bool
         Whether to convert per-region deficits to the standard variant score.
     constraint_function : Callable[..., object] | None
-        Optional constraint function. Values at or below zero are feasible.
+        Return an inequality array or a two-item inequality/equality tuple for one design.
+        Inequalities must be nonpositive. Absolute equality residuals may be at most 1e-8.
         Negative infinity is inactive. Positive infinity rejects the design.
         Numerical placeholders never replace the raw final qualification.
     constraint_options : Mapping[str, object] | None
@@ -320,6 +359,13 @@ def find_common_design(
     -------
     CommonDesignResult
         Common-design search result for the selected region indices.
+
+    Raises
+    ------
+    TypeError
+        A region, penalty policy, or cancellation predicate lacks the required capability.
+    ValueError
+        Search controls, region data, scores, constraints, or solver proposals are invalid.
     """
 
     if not isinstance(constraint_penalty, ConstraintPenaltyPolicy):
@@ -651,7 +697,12 @@ def component_cumulative_score(
 
     With ``use_variant_score=True``, individual region scores are interpreted
     as deficits and converted using the toolbox's standard good/bad scoring
-    rule.  Otherwise the worst region score is returned directly.
+    rule. Positive deficits contribute their Euclidean norm.
+    For satisfied finite deficits, use the negative geometric mean of their margins.
+    Negative infinity is inactive; an all-inactive row receives -1.
+    Positive infinity rejects the row.
+    With ``use_variant_score=False``, return the worst region score directly.
+    These scores guide ranking. Region membership remains an independent qualification check.
 
     Parameters
     ----------
@@ -666,6 +717,13 @@ def component_cumulative_score(
     -------
     FloatArray
         One cumulative score per design row.
+
+    Raises
+    ------
+    TypeError
+        A region lacks the required bounds or membership capabilities.
+    ValueError
+        Designs or region data are invalid, or no regions are supplied.
     """
 
     matrix = np.asarray(designs, dtype=np.float64)
@@ -705,33 +763,4 @@ def _run_bounded_optimizer(
         upper_bounds,
         _finite_solver_constraint(constraint),
         **dict(options or {}),
-    )
-
-
-def _find_common_design_with_options(
-    regions: Sequence[CandidateRegion],
-    options: CommonDesignOptions,
-) -> CommonDesignResult:
-    """Run a common-design search with one complete options object.
-
-    Forward each owned setting to find_common_design. This keeps bound finder behavior consistent
-    with direct calls.
-    """
-    return find_common_design(
-        regions,
-        known_designs=options.known_designs,
-        score_function=options.score_function,
-        check_existing_samples=options.check_existing_samples,
-        stop_when_existing_feasible=options.stop_when_existing_feasible,
-        check_score_optimization=options.check_score_optimization,
-        score_optimizer=options.score_optimizer,
-        score_optimizer_options=options.score_optimizer_options,
-        use_variant_score=options.use_variant_score,
-        constraint_function=options.constraint_function,
-        constraint_options=options.constraint_options,
-        rng=options.rng,
-        maximum_iterations=options.maximum_iterations,
-        constraint_penalty=options.constraint_penalty,
-        maximum_evaluations=options.maximum_evaluations,
-        cancellation=options.cancellation,
     )

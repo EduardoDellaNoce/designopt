@@ -1,9 +1,7 @@
 """Provide analytical candidate regions for tests and demonstrations.
 
-A caller-supplied score function classifies each point. Scores at or below zero indicate inside
-points.
-Optional proposal-box checks constrain membership. These query controlled test examples do not
-support geometry
+A caller-supplied score function classifies each point. Nonpositive scores indicate inside points.
+Optional proposal-box checks constrain membership. These controlled examples do not support geometry
 updates or expansion.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
@@ -39,6 +37,8 @@ class AnalyticalRegion(ImmutableArrayRecord):
     Each row is one sample. Return one score per row. Nonpositive scores
     are inside. The optional sampling box also constrains membership when
     ``consider_sampling_box`` is true.
+    If this option is false, the score alone determines membership, including outside ``bounds``.
+    Declared bounds then guide proposals rather than imposing a membership condition.
 
     This class cannot update or expand its geometry. Do not use it in component solution-space
     optimization (SSO).
@@ -61,7 +61,8 @@ class AnalyticalRegion(ImmutableArrayRecord):
         Retained sample, membership, and boundary evidence for generic
         candidate-region consumers.
     consider_sampling_box : bool
-        Whether the sampling box contributes to membership and score.
+        Whether the clipped sampling box contributes to membership and score.
+        False leaves both decisions entirely to the analytical score.
     """
 
     bounds: Box
@@ -134,6 +135,11 @@ class AnalyticalRegion(ImmutableArrayRecord):
         -------
         RegionClassification
             Inclusive membership and one signed score per sample row.
+
+        Notes
+        -----
+        Nonpositive scores define the analytical set. When enabled, box membership intersects that
+        set with the clipped proposal envelope. This intersection keeps boundary rules visible.
         """
 
         points = _points(samples, self.bounds.dimension)

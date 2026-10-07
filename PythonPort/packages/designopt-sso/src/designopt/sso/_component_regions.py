@@ -289,7 +289,37 @@ def _initial_component_regions(
     layout: ComponentLayout,
     options: ComponentSsoOptions,
 ) -> tuple[tuple[CandidateRegion, ...], object]:
-    """Validate initial component input and construct any missing regions."""
+    """Return validated initial regions and the declared starting geometry.
+
+    Parameters
+    ----------
+    initial_design : Box, array-like, or sequence of CandidateRegion
+        Full-design point or bounds, or one supplied region per component.
+        A region sequence cannot also contain numeric coordinate entries.
+    design_space : Box
+        Outer bounds in full-design variable order.
+    layout : ComponentLayout
+        Mapping from component-local to full-design coordinates.
+    options : ComponentSsoOptions
+        Optional common or per-component region factories.
+
+    Returns
+    -------
+    regions, initial : tuple
+        Validated regions in component order and the initial box or region
+        tuple retained for the result.
+
+    Raises
+    ------
+    ValueError
+        If bounds, dimensions, component counts, or capabilities disagree.
+
+    Notes
+    -----
+    Numeric starts initialize each factory's geometry through its own method.
+    This preserves the region's membership rule and configured trimming policy.
+    Supplied regions retain their existing geometry after containment checks.
+    """
 
     entries = (
         tuple(initial_design)

@@ -35,6 +35,25 @@ def _canonical_group_evidence(
     to first variant occurrence, so the same permutation must reorder witness
     designs and envelopes. Each ``designs[g]`` is a feasible witness shared by
     variants carrying label ``g``; ``bounds[g]`` is only an outer envelope.
+
+    Parameters
+    ----------
+    groups : NDArray[np.int64]
+        Assigned variant labels in original variant order, excluding unresolved variants.
+    designs : list of FloatArray
+        Witness vectors indexed by discovery label.
+    bounds : list of tuple
+        Lower and upper outer bounds in the same discovery order.
+
+    Returns
+    -------
+    tuple
+        Canonical assignment, reordered witnesses, and reordered outer bounds.
+
+    Raises
+    ------
+    ValueError
+        Labels are invalid or a label has no corresponding witness and bounds.
     """
     order = tuple(dict.fromkeys(groups.tolist()))
     if any(group < 0 or group >= len(designs) for group in order) or len(designs) != len(bounds):
@@ -79,6 +98,11 @@ class CliqueGroupingResult(ImmutableArrayRecord):
         Configured repeatable work estimates, excluding configured function allocations.
     pattern_checks, common_design_searches : int
         Actual clique cache queries and finder invocations in this execution.
+
+    Raises
+    ------
+    ValueError
+        Variant indices overlap or do not align with assignments, designs, and bounds.
     """
 
     assignment: AssignmentScheme
@@ -113,17 +137,25 @@ class CliqueGroupingResult(ImmutableArrayRecord):
 
     @property
     def complete(self) -> bool:
-        """Return whether every supplied variant received a certified feasible witness."""
+        """Return whether every supplied variant received a verified feasible witness.
+
+        Returns
+        -------
+        bool
+            True when no supplied variants remain unresolved, including an empty input.
+        """
         return not self.unresolved_variants
 
 
 @dataclass(frozen=True, slots=True, eq=False)
 class CommonalityValidationResult(ImmutableArrayRecord):
-    """Feasible and explicitly failed partial commonality patterns.
+    """Feasible and certified-infeasible partial commonality patterns.
 
     Each accepted sharing-pattern row has a corresponding witness and outer intersection bounds.
-    Failed rows record subsets rejected by the search. Row alignment keeps geometry associated with
-    the pattern that produced it.
+    Failed rows record only subsets with an infeasibility proof.
+    A bounded search miss provides no proof and is omitted from both arrays.
+    Adding regions cannot enlarge an intersection, so failed subsets can prune their supersets.
+    Row alignment keeps geometry associated with the pattern that produced it.
 
     Attributes
     ----------
@@ -136,7 +168,8 @@ class CommonalityValidationResult(ImmutableArrayRecord):
     upper_bounds : FloatArray
         Outer intersection upper bounds aligned with accepted pattern rows.
     failed_patterns : NDArray[np.bool_]
-        Rejected sharing-pattern rows with one variant per column.
+        Certified-infeasible sharing rows with one variant per column.
+        Rows skipped through an earlier subset proof need not appear here.
     cache : SearchCache
         Search cache shared across compatible subproblems.
     """

@@ -55,7 +55,7 @@ from ._xray_types import (
     QuantityOfInterest,
     XRayResourceLimits,
 )
-from .models import FloatArray
+from .models import Box, FloatArray
 
 
 def parse_xray_workbook(
@@ -587,9 +587,26 @@ def _variables_from_rows(
     When a solution bound is absent, use the corresponding endpoint of the central half of
     the design interval.
 
+    Parameters
+    ----------
+    data : _WorksheetData
+        Validated headers and worksheet row values. Blank solution bounds are optional.
+
+    Returns
+    -------
+    tuple of DesignVariable
+        Ordered variables with finite solution bounds inside their design intervals.
+
+    Raises
+    ------
+    ValueError
+        If a required column, name, variable, or valid numerical bound is missing.
+
     Notes
     -----
-    The midpoint and quarter-width formulas produce default solution bounds.
+    Interpolate the endpoints at one-quarter and three-quarters of the interval.
+    Stable box interpolation avoids overflow in a midpoint sum or full interval width.
+    Supplied solution bounds retain their values instead of using these defaults.
     DesignVariable construction validates finite ordered bounds and containment.
     """
     required = (
@@ -612,15 +629,19 @@ def _variables_from_rows(
             raise ValueError(f"design variable in workbook row {index} requires a name and bounds")
         box_lower = _numeric_entry(row.get("solutionboxlowerbound"))
         box_upper = _numeric_entry(row.get("solutionboxupperbound"))
-        midpoint = (lower + upper) / 2
-        quarter = (upper - lower) / 4
+        if np.isnan(box_lower) or np.isnan(box_upper):
+            default_bounds = Box(np.array([lower]), np.array([upper])).interpolate(
+                [[0.25], [0.75]]
+            )[:, 0]
+            box_lower = float(default_bounds[0]) if np.isnan(box_lower) else box_lower
+            box_upper = float(default_bounds[1]) if np.isnan(box_upper) else box_upper
         output.append(
             DesignVariable(
                 name,
                 lower,
                 upper,
-                midpoint - quarter if np.isnan(box_lower) else box_lower,
-                midpoint + quarter if np.isnan(box_upper) else box_upper,
+                box_lower,
+                box_upper,
                 _optional_text(row.get("displayname")),
                 _text(row.get("description")),
                 _text(row.get("unit")),
