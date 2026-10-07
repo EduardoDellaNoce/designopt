@@ -139,6 +139,19 @@ class TrustRegionOptions(ImmutableArrayRecord):
     stop_callback: StopCallback | None = None
 
     def __post_init__(self) -> None:
+        """Validate radius ordering, derivative steps, and model-agreement controls.
+
+        Require positive radii with minimum_radius <= initial_radius <= maximum_radius.
+        The ordered radii bound trial movement.
+        Acceptance and residual controls qualify the local model.
+
+        Raises
+        ------
+        TypeError
+            If integer controls, evaluation settings, or stop_callback have incompatible types.
+        ValueError
+            If counts, radii, derivative steps, or acceptance controls violate their limits.
+        """
         _normalize_real_fields(self)
         _validate_integer(self.max_iterations, "max_iterations", 0)
         _validate_integer(self.history_stride, "history_stride", 1)

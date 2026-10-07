@@ -1,6 +1,5 @@
-"""Define shared solver controls for gradient methods, population methods, and initial feasibility
+"""Define controls for gradient methods, population methods, and initial feasibility recovery.
 
-recovery.
 Validate control values before solver work. Keep retention limits separate from iteration and
 callback work limits.
 
@@ -74,7 +73,12 @@ class FeasibleStartOptions(ImmutableArrayRecord):
     evaluation_budget: EvaluationBudget | None = None
 
     def __post_init__(self) -> None:
-        """Validate recovery work and randomness before model evaluation."""
+        """Validate recovery counts, generator, and independent callback budget.
+
+        Require discrete work limits before model evaluation.
+        Validate a supplied Generator; None remains allowed for the generator and callback budget.
+        Recovery uses its own settings while the enclosing workflow can impose a total row cap.
+        """
         _validate_integer(self.continuous_max_iterations, "continuous_max_iterations", 0)
         _validate_integer(self.integer_max_iterations, "integer_max_iterations", 0)
         _validate_integer(self.integer_population_size, "integer_population_size", 1)
@@ -152,6 +156,11 @@ class LocalOptions(ImmutableArrayRecord):
     stop_callback: StopCallback | None = None
 
     def __post_init__(self) -> None:
+        """Validate derivative steps, stopping controls, and retained-history settings.
+
+        Require finite tolerances, positive derivative steps, and matching option records.
+        Discrete retention controls change stored evidence rather than completed solver work.
+        """
         _normalize_real_fields(self)
         if self.history_limit is not None:
             _validate_integer(self.history_limit, "history_limit", 1)
@@ -221,6 +230,11 @@ class PopulationOptions(ImmutableArrayRecord):
     stop_callback: StopCallback | None = None
 
     def __post_init__(self) -> None:
+        """Validate population size, work limits, stopping controls, and explicit random state.
+
+        Require discrete counts and a finite nonnegative convergence tolerance.
+        A supplied Generator owns its random state instead of changing NumPy's global state.
+        """
         _normalize_real_fields(self)
         if self.history_limit is not None:
             _validate_integer(self.history_limit, "history_limit", 1)

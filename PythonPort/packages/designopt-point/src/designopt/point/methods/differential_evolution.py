@@ -97,6 +97,17 @@ class DifferentialEvolutionOptions(PopulationOptions):
     crossover_probability: float = 0.5
 
     def __post_init__(self) -> None:
+        """Validate population controls and whole-vector crossover parameters.
+
+        Require at least three members for distinct donor sources.
+        Bound mutation and crossover factors to preserve their search and probability meanings.
+        Freeze the inherited evaluation and retention configuration.
+
+        Raises
+        ------
+        TypeError, ValueError
+            A population or variation control has an unsupported type or value.
+        """
         _normalize_real_fields(self)
         PopulationOptions.__post_init__(self)
         if self.population_size < 3:

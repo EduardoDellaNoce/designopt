@@ -303,7 +303,7 @@ def test_scipy_de_projects_integer_start_before_all_callbacks(maxiter: int) -> N
 
     def objective(x: FloatArray) -> FloatArray:
         """Reject fractional integer designs at every callback boundary."""
-        assert np.all(x[:, 0] == np.rint(x[:, 0]))
+        np.testing.assert_allclose(x[:, 0], np.rint(x[:, 0]), rtol=0.0, atol=1e-12)
         seen.extend(x[:, 0])
         return (x[:, 0] - 1.0) ** 2
 

@@ -122,6 +122,17 @@ class GeneticAlgorithmOptions(PopulationOptions):
     maximum_population_age: int = 10
 
     def __post_init__(self) -> None:
+        """Validate variation probabilities and the integer replacement-age limit.
+
+        Check inherited population controls and freeze the configuration.
+        Probability bounds define valid variation decisions.
+        The age limit controls forced replacement.
+
+        Raises
+        ------
+        TypeError, ValueError
+            A population or genetic control has an unsupported type or value.
+        """
         _normalize_real_fields(self)
         PopulationOptions.__post_init__(self)
         if not 0.0 <= self.crossover_rate <= 1.0:

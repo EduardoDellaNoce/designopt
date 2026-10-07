@@ -471,7 +471,10 @@ def _differential_evolution_stage_update(
 
         Notes
         -----
-        Use the zero-based frame index to select retained evidence and update existing artists.
+        Select one retained generation and update this figure's existing stage artists.
+        Donor indices identify source designs. The recombination mask identifies the trial source.
+        The acceptance mask separates retained parents from successful trials.
+        Keep this callback nested because it shares the panel artists and styles created above.
         """
         record = frames[frame]
         current = _population_start(result, frames, frame)
@@ -673,7 +676,10 @@ def _genetic_algorithm_stage_update(
 
         Notes
         -----
-        Use the zero-based frame index to select retained evidence and update existing artists.
+        Select one retained generation and update this figure's existing stage artists.
+        Parent indices explain crossover. Mutation and survivor masks explain later selections.
+        These saved decisions show how candidates moved without rerunning random operators.
+        Keep this callback nested because it shares the panel artists and styles created above.
         """
         record = frames[frame]
         current = _population_start(result, frames, frame)
@@ -755,7 +761,8 @@ def _particle_swarm_stage_update(
     """Create swarm position, personal-best, global-best, and velocity artists.
 
     Build position and best-position artists, then return a callback for recorded generations.
-    The callback replaces velocity arrows so each frame shows its retained velocity field.
+    The callback updates existing arrow positions and components from the retained velocity field.
+    Coordinate-unit scaling makes each arrow display its recorded displacement.
     """
     current_options = _stage_marker_options(
         styles, {"marker": ".", "color": "tab:blue"}, styles.current_population
@@ -828,7 +835,10 @@ def _particle_swarm_stage_update(
 
         Notes
         -----
-        Use the zero-based frame index to select retained evidence and update existing artists.
+        Select one retained generation and update this figure's position and velocity artists.
+        Starting personal and global best positions show the attraction targets for that movement.
+        Arrow components use recorded velocities in design-coordinate units.
+        Keep this callback nested because it shares the panel artists and styles created above.
         """
         record = frames[frame]
         current = _population_start(result, frames, frame)

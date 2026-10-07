@@ -102,6 +102,11 @@ class SliderOptions:
     initial_frame: Literal["first", "last"] | int = "last"
 
     def __post_init__(self) -> None:
+        """Validate the slider rectangle, label, and initial-frame representation.
+
+        Require a positive rectangle inside the figure and an integer or named frame selector.
+        Figure-relative coordinates keep slider placement independent of image resolution.
+        """
         if not isinstance(self.enabled, bool):
             raise TypeError("enabled must be a boolean.")
         for name in ("left", "bottom", "width", "height"):
@@ -125,6 +130,9 @@ class SliderOptions:
 @dataclass(frozen=True, slots=True, eq=False)
 class AnimationOptions(ImmutableArrayRecord):
     """Animation, frame-export, writer, slider, and pacing policy.
+
+    Configure playback, slider selection, individual images, and optional animation export.
+    Validate rates and export settings before updates, then protect copied option containers.
 
     A writer is the object that converts frames into an animation file.
     A frame buffer stores rendered image pixels in memory.
@@ -189,6 +197,11 @@ class AnimationOptions(ImmutableArrayRecord):
     resource_policy: ResourceBudgetPolicy = field(default_factory=ResourceBudgetPolicy)
 
     def __post_init__(self) -> None:
+        """Validate playback and export controls, then protect copied option mappings.
+
+        Require a positive finite rate and integer image resolution before rendering.
+        Keep writer objects shared because export advances their Matplotlib state.
+        """
         if not isinstance(self.resource_policy, ResourceBudgetPolicy):
             raise TypeError("resource_policy must be ResourceBudgetPolicy")
         rate = float(self.frames_per_second)
@@ -329,7 +342,7 @@ class ProgressStyleOptions(ImmutableArrayRecord):
 
     Notes
     -----
-    Each mapping passes Matplotlib Matplotlib keyword options to its corresponding artist.
+    Each mapping passes Matplotlib keyword options to its corresponding artist.
     Behavioral choices use separate function arguments.
     Ordinary containers are copied into read-only storage; supplied Matplotlib objects remain
     shared.
@@ -377,6 +390,11 @@ class ProgressStyleOptions(ImmutableArrayRecord):
     velocities: Mapping[str, object] | None = None
 
     def __post_init__(self) -> None:
+        """Require style mappings and retain independent read-only option containers.
+
+        Validate each optional mapping before drawing uses its Matplotlib keywords.
+        Copy ordinary containers while preserving supplied Matplotlib objects and their state.
+        """
         for field_name in self.__dataclass_fields__:
             value = getattr(self, field_name)
             if value is not None and not isinstance(value, Mapping):
@@ -482,6 +500,11 @@ class PlotOptions(ImmutableArrayRecord):
     resource_policy: ResourceBudgetPolicy = field(default_factory=ResourceBudgetPolicy)
 
     def __post_init__(self) -> None:
+        """Validate local styling, output controls, and the supplied resource policy.
+
+        Require option mappings, supported grid modes, and positive finite font sizes.
+        Protect copied containers so later caller edits do not alter this plotting policy.
+        """
         if not isinstance(self.resource_policy, ResourceBudgetPolicy):
             raise TypeError("resource_policy must be ResourceBudgetPolicy")
         if not isinstance(self.close_after_saving, bool):
@@ -1178,18 +1201,13 @@ def _constraint_grids(
         inequality_raw, equality_raw = raw
     else:
         inequality_raw, equality_raw = raw, np.empty((points.shape[0], 0))
-    inequality = _constraint_matrix(inequality_raw, points.shape[0], "inequality constraints")
-    equality = _constraint_matrix(equality_raw, points.shape[0], "equality constraints")
+    inequality = normalize_constraint_matrix(
+        inequality_raw, points.shape[0], name="inequality constraints"
+    )
+    equality = normalize_constraint_matrix(
+        equality_raw, points.shape[0], name="equality constraints"
+    )
     return inequality, equality
-
-
-def _constraint_matrix(value: object, rows: int, name: str) -> np.ndarray:
-    """Normalize one residual output group into a sample-by-constraint matrix.
-
-    Delegate to the common constraint normalizer so every residual output group has the same
-    shape with one sample per row.
-    """
-    return normalize_constraint_matrix(value, rows, name=name)
 
 
 def _objective_gradient(result: OptimizationResult, point: np.ndarray) -> np.ndarray:

@@ -97,6 +97,11 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
 
     @wraps(solver)
     def counted(problem: OptimizationProblem, *args: P.args, **kwargs: P.kwargs) -> R:
+        """Run the solver and return its result with actual callback work counts.
+
+        Keep counters and matched objective/constraint evidence local to this invocation.
+        Nested solvers call these wrapped callbacks, so their model work also reaches this boundary.
+        """
         rows = {"objective": 0, "constraints": 0}
         batches = {"objective": 0, "constraints": 0}
         incumbent: tuple[FloatArray, float] | None = None
@@ -169,8 +174,19 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
         def wrap[T](
             callback: Callable[..., T], kind: str, channel: str = "objective"
         ) -> Callable[..., T]:
+            """Wrap one callback with row admission, accounting, and optional evidence capture.
+
+            Keep the output unchanged. Share this invocation's counters and latest observations.
+            Separate constraint channels must match objective rows before they certify feasibility.
+            """
+
             @wraps(callback)
             def evaluate(points: object) -> T:
+                """Reserve the complete batch, invoke the callback, and retain budget evidence.
+
+                Reject a batch before invocation when its rows exceed the remaining limit.
+                Record work at the callback boundary so rejected batches spend no model rows.
+                """
                 nonlocal last_objective
                 sample_count = as_points(points).shape[0]
                 budget = problem.evaluation_budget
@@ -194,6 +210,11 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
             return evaluate
 
         def constraints(source: NonlinearConstraints | None) -> NonlinearConstraints | None:
+            """Instrument user residual callbacks while retaining structured linear arithmetic.
+
+            Rebuild separate or combined sources with this invocation's accounting wrappers.
+            Linear matrix operations need no user callback and therefore add no callback rows.
+            """
             if source is None:
                 return None
             combined = source.combined
@@ -258,7 +279,7 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
                 These plot evaluations occur after the solve and do not change completed solver
                 counts.
                 """
-                return merit_evaluator._evaluate(points, include_records=False)[0]
+                return merit_evaluator.values(points)
 
             result = replace(
                 result,

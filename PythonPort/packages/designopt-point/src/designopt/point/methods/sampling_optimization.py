@@ -135,6 +135,17 @@ class SamplingOptions(ImmutableArrayRecord):
     stop_callback: StopCallback | None = None
 
     def __post_init__(self) -> None:
+        """Validate sampling controls and freeze caller-supplied arrays and mappings.
+
+        Reject invalid budgets, shapes, callback types, and random generators.
+        Permit infinite objective thresholds because only finite thresholds enable stopping.
+        Domain containment depends on the problem bounds and is checked by the solver.
+
+        Raises
+        ------
+        TypeError, ValueError
+            A sampling control has an unsupported type, shape, or value.
+        """
         _normalize_real_fields(self)
         if self.outside_points not in ("reject", "sweep"):
             raise ValueError("outside_points must be reject or sweep.")

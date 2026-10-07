@@ -117,6 +117,20 @@ class ActiveSetOptions(ImmutableArrayRecord):
     print_tableau: bool = False
 
     def __post_init__(self) -> None:
+        """Validate iteration limits, scaled tolerances, and diagnostic switches.
+
+        Require at least one iteration and positive feasibility tolerance.
+        Require nonnegative multiplier tolerance.
+        Separate tolerances distinguish infeasibility from a constraint that must leave the
+        working set.
+
+        Raises
+        ------
+        TypeError
+            If the iteration limit is not an integer or a diagnostic switch is not Boolean.
+        ValueError
+            If the iteration limit or either tolerance is invalid.
+        """
         _normalize_real_fields(self)
         _validate_integer(self.max_iterations, "max_iterations", 1)
         if self.tolerance <= 0.0 or not np.isfinite(self.tolerance):

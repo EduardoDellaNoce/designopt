@@ -110,7 +110,7 @@ def test_animation_drawing_and_saving_preserve_selected_frame(tmp_path: Path) ->
     controller.save(tmp_path / "frames.gif")
     assert controller.current_frame == 0
     assert controller.slider is not None
-    assert controller.slider.val == 0
+    assert controller.slider.val == pytest.approx(0.0, abs=1e-12)
     np.testing.assert_allclose(line.get_xdata(), [0.0], atol=1e-12)
 
 
@@ -160,7 +160,7 @@ def test_default_dashboard_respects_fixed_design_coordinates() -> None:
 
     def objective(points: FloatArray) -> FloatArray:
         """Reject perturbations of the fixed coordinate."""
-        assert np.all(points[:, 0] == 0.0)
+        np.testing.assert_allclose(points[:, 0], 0.0, rtol=0.0, atol=1e-12)
         assert np.all((points[:, 1] >= 0.0) & (points[:, 1] <= 1.0))
         return points[:, 1] ** 2
 

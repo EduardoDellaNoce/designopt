@@ -202,6 +202,19 @@ class BayesianOptions(ImmutableArrayRecord):
     stop_callback: StopCallback | None = None
 
     def __post_init__(self) -> None:
+        """Validate acquisition budgets, fitting bounds, callbacks, and retention controls.
+
+        Require positive fitting bounds because fitting uses logarithmic coordinates.
+        Permit infinite objective thresholds and a zero history limit.
+        Negative infinity disables threshold stopping.
+        A zero history limit keeps callbacks and completed work without retained records.
+        Freeze the validated arrays and configuration.
+
+        Raises
+        ------
+        TypeError, ValueError
+            A Bayesian control has an unsupported type, shape, or value.
+        """
         _normalize_real_fields(self)
         _validate_integer(self.history_stride, "history_stride", 1)
         if self.history_limit is not None:
@@ -901,6 +914,20 @@ class GaussianProcess(ImmutableArrayRecord):
     _mean: float = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
+        """Fit and freeze a covariance model for aligned finite training observations.
+
+        Add observation noise to the covariance diagonal and factor the resulting matrix.
+        Center responses before solving for prediction weights.
+        These weights condition predictions on the observed response variation.
+        Reject fitted values outside the finite numerical range.
+
+        Raises
+        ------
+        ValueError
+            Training data, hyperparameters, or fitted arithmetic are invalid.
+        numpy.linalg.LinAlgError
+            The covariance is not positive definite at the supplied noise variance.
+        """
         _normalize_real_fields(self)
         points = _as_real_array(self.training_points, name="training_points")
         values = _as_real_array(self.training_values, name="training_values").reshape(-1)

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Show default line search and constraint-source tolerances directly in method decisions. Remove private forwarding layers.
+  Clarify callbacks, validation, histories, and method theory. Compute plot merits without unused decomposition records.
+  Replace incidental sampling and formatting expectations with numerical, feasibility, and ownership checks.
+
 - Validate recovered objective variation independently of a large constant offset.
   Honor callback batch limits and admit complete recovery and validation work before calling user models.
 - Normalize line interpolation coordinates without changing the physical search.

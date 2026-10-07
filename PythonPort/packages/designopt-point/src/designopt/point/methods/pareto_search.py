@@ -138,6 +138,17 @@ class ParetoSearchOptions(ImmutableArrayRecord):
     stop_callback: ParetoStopCallback | None = None
 
     def __post_init__(self) -> None:
+        """Validate population, variation, archive, and retention controls.
+
+        Require nonnegative finite mutation scale and front tolerance.
+        These values define mutation spread, significant dominance, and archive-change stopping.
+        Freeze the validated configuration before the solver generates candidates.
+
+        Raises
+        ------
+        TypeError, ValueError
+            A Pareto search control has an unsupported type or value.
+        """
         _normalize_real_fields(self)
         _validate_integer(self.history_stride, "history_stride", 1)
         if self.history_limit is not None:
@@ -222,7 +233,7 @@ def pareto_search(
         population,
         objectives,
         constraints,
-        _constraint_tolerance(problem),
+        None,  # Preserve each constraint source's feasibility tolerance.
         options.front_tolerance,
         options.archive_size_limit,
     )
@@ -238,7 +249,7 @@ def pareto_search(
         ranks, crowding = _constrained_ranking(
             objectives,
             constraints,
-            _constraint_tolerance(problem),
+            None,  # Preserve source tolerances when ranking feasible members.
             options.front_tolerance,
         )
         offspring = _offspring(
@@ -267,7 +278,7 @@ def pareto_search(
         combined_ranks, combined_crowding = _constrained_ranking(
             combined_objectives,
             combined_constraints,
-            _constraint_tolerance(problem),
+            None,
             options.front_tolerance,
         )
         order = np.lexsort((-combined_crowding, combined_ranks))
@@ -287,13 +298,13 @@ def pareto_search(
             offspring,
             offspring_objectives,
             offspring_constraints,
-            _constraint_tolerance(problem),
+            None,  # Preserve source tolerances when adding observations to the archive.
             options.front_tolerance,
             options.archive_size_limit,
         )
         front_change = _front_change(previous_front, archive_objectives)
         stall_iterations = stall_iterations + 1 if front_change <= options.front_tolerance else 0
-        feasible = constraints.feasible(_constraint_tolerance(problem))
+        feasible = constraints.feasible()
         current_nondominated = np.zeros(population.shape[0], dtype=bool)
         if np.any(feasible):
             feasible_indices = np.flatnonzero(feasible)
@@ -449,14 +460,6 @@ def _constraint_values(problem: OptimizationProblem, points: FloatArray) -> Cons
         if problem.constraints is None
         else problem.constraints.evaluate(points)
     )
-
-
-def _constraint_tolerance(problem: OptimizationProblem) -> float | None:
-    """Return None so each constraint source retains its own tolerance.
-
-    This solver provides no global feasibility override through this helper.
-    """
-    return None
 
 
 def _offspring(

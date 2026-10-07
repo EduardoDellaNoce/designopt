@@ -159,7 +159,9 @@ def animate_population(
 
         Notes
         -----
-        Use the zero-based frame index to select retained evidence and update existing artists.
+        Project one retained generation onto the first two coordinates. Update the shared scatter.
+        The record's iteration number can differ from its position in a sparse retained history.
+        Keep this callback nested because it owns this figure's scatter and selected frames.
         """
         population = frames[frame].population
         scatter.set_offsets(population[:, :2])
@@ -393,7 +395,9 @@ def plot_population_progress(
 
         Notes
         -----
-        Use the zero-based frame index to select retained evidence and update existing artists.
+        Compare the saved starting population with the generation's selected population.
+        Apply that same transition to every coordinate projection.
+        Keep this callback nested because it shares projection artists and coordinate pairs.
         """
         current = _population_start(result, frames, frame)
         following = frames[frame].population

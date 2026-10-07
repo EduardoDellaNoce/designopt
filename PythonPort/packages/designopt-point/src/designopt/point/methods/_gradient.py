@@ -21,8 +21,6 @@ import numpy as np
 from designopt.point.differentiation import (
     finite_difference_gradient,
 )
-from designopt.point.line_search import golden_section_search
-from designopt.point.options import LocalOptions
 from designopt.point.problem import (
     Bounds,
     FloatArray,
@@ -59,24 +57,6 @@ def _validated_line_search(result: LineSearchResult, maximum_step: float) -> Lin
     if not np.isfinite(step) or step < -allowance or step > maximum_step + allowance:
         raise ValueError("line_search step_size must lie in [0, maximum_step].")
     return replace(result, step_size=float(np.clip(step, 0.0, maximum_step)))
-
-
-def _default_line_search(
-    objective: Callable[[FloatArray], float],
-    start: FloatArray,
-    direction: FloatArray,
-    maximum_step: float,
-    *,
-    options: LocalOptions,
-) -> LineSearchResult:
-    """Run the default golden-section line search along a search direction.
-
-    Search the finite feasible interval using LocalOptions.line_search. Golden-section search
-    reduces that interval by comparing scalar objective values at interior probes.
-    """
-    return golden_section_search(
-        objective, start, direction, maximum_step, options=options.line_search
-    )
 
 
 def _single_initial_point(problem: OptimizationProblem) -> FloatArray:

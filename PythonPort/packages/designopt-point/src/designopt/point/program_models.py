@@ -1,6 +1,4 @@
-"""Define validated linear and quadratic coefficient models shared by Python solvers and external
-
-adapters.
+"""Define validated linear and quadratic coefficient models for solvers and external adapters.
 
 LinearProgram represents c.T*x + constant; QuadraticProgram represents
 x.T*Q*x + c.T*x + constant, with Hessian Q + Q.T. Constraint rows use
@@ -161,6 +159,11 @@ class LinearProgram(ImmutableArrayRecord):
         )
 
     def __post_init__(self) -> None:
+        """Validate coefficient dimensions and retain independent finite program arrays.
+
+        Normalize absent constraint families to zero-row matrices and matching right-hand sides.
+        Common dimensions let every solver evaluate the same affine residual model.
+        """
         _normalize_real_fields(self)
         linear = _as_real_array(self.linear, name="linear").reshape(-1)
         if linear.size != self.bounds.dimension:
@@ -281,6 +284,14 @@ class QuadraticProgram(ImmutableArrayRecord):
         )
 
     def __post_init__(self) -> None:
+        """Validate convex curvature and retain one representable symmetric objective model.
+
+        Require finite matching coefficients. Balance diagonal units before checking eigenvalues.
+        Diagonal scaling preserves curvature signs while limiting sensitivity to coordinate units.
+        Eigenvalues describe the scaled symmetric matrix's curvature along its principal directions.
+        Antisymmetric terms contribute zero to the quadratic form.
+        Reject lost symmetric coefficients so storage preserves the represented objective.
+        """
         _normalize_real_fields(self)
         quadratic = _as_real_array(self.quadratic, name="quadratic")
         linear = _as_real_array(self.linear, name="linear").reshape(-1)

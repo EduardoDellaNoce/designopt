@@ -295,7 +295,10 @@ def plot_point_gradient_progress(
 
         Notes
         -----
-        Use the zero-based frame index to select retained evidence and update existing artists.
+        Select one retained transition and place derivative arrows at its saved starting point.
+        Replace the previous arrows and reveal the accepted path through this transition.
+        The frame index selects evidence; the record's iteration number identifies completed work.
+        Keep this callback nested because it shares the figure artists and current arrow list.
         """
         for artist in vector_artists:
             artist.remove()
@@ -551,7 +554,9 @@ def plot_point_line_search_progress(
 
         Notes
         -----
-        Use the zero-based frame index to select retained evidence and update existing artists.
+        Reveal line-search trials through the selected frame with their recorded categories.
+        Show the accepted-step reference on the final frame.
+        Reuse the figure artists and masks captured here instead of rerunning objective evaluations.
         """
         for marker in (bracketing_artist, sectioning_artist, accepted_artist):
             marker.set_visible(True)

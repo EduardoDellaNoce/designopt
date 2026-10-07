@@ -58,11 +58,11 @@ from designopt.point.differentiation import (
     finite_difference_hessian,
 )
 from designopt.point.evaluation import ObjectiveEvaluator
+from designopt.point.line_search import golden_section_search
 from designopt.point.methods._gradient import (
     ConvergenceFunction,
     GradientFunction,
     LineSearch,
-    _default_line_search,
     _gradient,
     _has_converged,
     _normalize_if_requested,
@@ -111,6 +111,18 @@ class ModifiedNewtonOptions(LocalOptions):
     gradient_fallback: bool = True
 
     def __post_init__(self) -> None:
+        """Validate inherited local controls and the Newton safeguard flags.
+
+        Require Boolean controls for the Cholesky check and gradient fallback.
+        These flags select how an unsuitable Hessian changes the search direction.
+
+        Raises
+        ------
+        TypeError
+            If safeguard flags or inherited local controls have incompatible types.
+        ValueError
+            If inherited local controls violate their declared limits.
+        """
         _normalize_real_fields(self)
         LocalOptions.__post_init__(self)
         if not isinstance(self.check_positive_definite, bool):
@@ -231,8 +243,8 @@ def modified_newton(
         direction = _normalize_if_requested(direction, options.normalize_direction)
         maximum_step = float(problem.bounds.maximum_step(current, direction)[0])
         search = (
-            _default_line_search(
-                evaluator.scalar, current, direction, maximum_step, options=options
+            golden_section_search(
+                evaluator.scalar, current, direction, maximum_step, options=options.line_search
             )
             if line_search is None
             else line_search(evaluator.scalar, current, direction, maximum_step)

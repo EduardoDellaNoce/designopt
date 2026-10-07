@@ -55,7 +55,11 @@ class CoefficientProbeOptions(ImmutableArrayRecord):
     resource_policy: ResourceBudgetPolicy = field(default_factory=ResourceBudgetPolicy)
 
     def __post_init__(self) -> None:
-        """Validate policy values before any callback or probe allocation."""
+        """Validate probe controls and protect optional center and scale vectors.
+
+        Require a positive batch size and finite vector data before allocating probes.
+        A zero scale keeps a fixed coordinate unchanged during coefficient recovery.
+        """
         _validate_dimension(self.batch_size)
         if not isinstance(self.retain_probes, bool):
             raise TypeError("retain_probes must be boolean")
@@ -249,7 +253,11 @@ class ProgramCoefficients(ImmutableArrayRecord):
     )
 
     def __post_init__(self) -> None:
-        """Normalize real program coefficients before adapters consume them."""
+        """Normalize real program coefficients and protect independent numerical copies.
+
+        Keep absent quadratic data as None and preserve coefficient array shapes.
+        Solver-specific model constructors perform the later dimension and finite-value checks.
+        """
         for name in (
             "quadratic",
             "linear",
@@ -718,8 +726,8 @@ def extract_program_coefficients(
     constraint_evaluation_adapter : FunctionEvaluationAdapter | None
         Adapter used only for inequality/equality probes and validation.
     validate : bool
-        Whether to compare the recovered model with the callbacks at three
-        independent validation points.
+        Compare the recovered model with callback values at the center and three
+        additional bounded validation points. These sampled checks cannot prove polynomial degree.
     tolerance : float
         Nonnegative relative and absolute tolerance used by the validation
         comparisons. Objective differences are checked separately from offsets.
@@ -978,7 +986,7 @@ def _objective_model_matches(
 
 
 def _evaluate_functions(function: BatchedFunction, points: FloatArray) -> FloatArray:
-    """Evaluate callbacks through the optional evaluation adapter.
+    """Call one callback directly and normalize its output to probe rows.
 
     Evaluate a callback and require one output row for every probe design row.
     Convert one-dimensional output to one objective column before shape validation.
@@ -1099,7 +1107,7 @@ def _normalize_output(value: object, number_points: int) -> FloatArray:
 
 
 def _validate_dimension(value: int) -> None:
-    """Validate and return the positive integer design-space dimension.
+    """Require a positive integer design-space dimension without returning a value.
 
     Reject booleans, nonintegers, and values below one.
     Coefficient recovery requires a positive discrete design dimension.

@@ -23,7 +23,7 @@ def test_iteration_record_copies_and_freezes_array_payloads() -> None:
     record = IterationRecord(iteration=1, point=source, objective_value=3.0)
 
     source[0] = 99.0
-    np.testing.assert_array_equal(record.point, [1.0, 2.0])
+    np.testing.assert_allclose(record.point, [1.0, 2.0], rtol=0.0, atol=1e-12)
     assert not record.point.flags.writeable
     with pytest.raises(ValueError, match="read-only"):
         record.point[0] = 4.0

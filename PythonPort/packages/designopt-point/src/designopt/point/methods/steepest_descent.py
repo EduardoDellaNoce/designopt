@@ -12,8 +12,7 @@ The negative gradient gives the direction of greatest local decrease in the Eucl
 Here phi is the ObjectiveEvaluator scalar, including the configured scalarization and constraint
 terms.
 Finite differences use probes inside the bounds. Caller-supplied gradients must differentiate the
-same
-scalar.
+same scalar.
 
 The default stopping test measures absolute objective change. It does not establish stationarity.
 Stationarity requires no first-order decrease along directions permitted by the bounds.
@@ -50,11 +49,11 @@ import numpy as np
 
 from designopt.point._accounting import account_evaluations
 from designopt.point.evaluation import ObjectiveEvaluator
+from designopt.point.line_search import golden_section_search
 from designopt.point.methods._gradient import (
     ConvergenceFunction,
     GradientFunction,
     LineSearch,
-    _default_line_search,
     _gradient,
     _has_converged,
     _normalize_if_requested,
@@ -133,8 +132,8 @@ def steepest_descent(
         direction = _normalize_if_requested(direction, options.normalize_direction)
         maximum_step = float(problem.bounds.maximum_step(current, direction)[0])
         search = (
-            _default_line_search(
-                evaluator.scalar, current, direction, maximum_step, options=options
+            golden_section_search(
+                evaluator.scalar, current, direction, maximum_step, options=options.line_search
             )
             if line_search is None
             else line_search(evaluator.scalar, current, direction, maximum_step)

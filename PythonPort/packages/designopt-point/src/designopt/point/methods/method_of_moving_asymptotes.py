@@ -107,6 +107,10 @@ class MmaOptions(ImmutableArrayRecord):
     StationarityOptions verifies feasible local descent before accepting a
     stagnation-based convergence claim.
 
+    An asymptote is a coordinate where a reciprocal model term would diverge.
+    Bounds inside these limits keep denominators nonzero.
+    Moving the limits changes local curvature in response to the preceding design motion.
+
     Attributes
     ----------
     derivative_policy : DerivativePolicy
@@ -157,6 +161,19 @@ class MmaOptions(ImmutableArrayRecord):
     stop_callback: StopCallback | None = None
 
     def __post_init__(self) -> None:
+        """Validate asymptote motion, subproblem limits, and final-verification policies.
+
+        Require positive initial spans and relaxation exponents.
+        Require shrink and move fractions between zero and one.
+        These limits control reciprocal curvature and keep steps away from the model's poles.
+
+        Raises
+        ------
+        TypeError
+            If integer controls, policy objects, or stop_callback have incompatible types.
+        ValueError
+            If counts, tolerances, or asymptote controls violate their declared limits.
+        """
         _normalize_real_fields(self)
         if not isinstance(self.derivative_policy, DerivativePolicy):
             raise TypeError("derivative_policy must be DerivativePolicy")

@@ -96,8 +96,19 @@ class NelderMeadOptions(ImmutableArrayRecord):
     stop_callback: StopCallback | None = None
 
     def __post_init__(self) -> None:
+        """Validate simplex geometry, budgets, and callbacks before objective work.
+
+        Require positive reflection and larger expansion.
+        Require contraction and shrink factors between zero and one.
+        These ranges preserve the stated outward and inward simplex movements.
+        Freeze the validated configuration for use throughout the search.
+
+        Raises
+        ------
+        TypeError, ValueError
+            A simplex control has an unsupported type or value.
+        """
         _normalize_real_fields(self)
-        """Validate controls before evaluating a user objective."""
         _validate_integer(self.max_iterations, "max_iterations", 0)
         _validate_integer(self.max_evaluations, "max_evaluations", 1)
         _validate_integer(self.history_stride, "history_stride", 1)

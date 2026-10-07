@@ -219,8 +219,7 @@ class DifferentialEvolutionStageTest(unittest.TestCase):
         excluded_donors = _scatter_by_id(plotted.axes[2], "donor_not_in_trial").get_offsets()
         included_from_donor = _scatter_by_id(plotted.axes[2], "donor_vector").get_offsets()
         self.assertTrue(np.any(np.all(np.isclose(excluded_donors, donors[0]), axis=1)))
-        if included_from_donor.size:
-            self.assertFalse(np.any(np.all(np.isclose(included_from_donor, donors[0]), axis=1)))
+        self.assertFalse(np.any(np.all(np.isclose(included_from_donor, donors[0]), axis=1)))
 
     def test_stage_style_options_override_every_stage_marker(self) -> None:
         """Caller style options control each differential evolution stage artist."""

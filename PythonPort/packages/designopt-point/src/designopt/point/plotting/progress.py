@@ -180,7 +180,7 @@ def plot_objective_value_progress_nd(
     selected_pairs: Sequence[tuple[int, int]] | None = None,
     panel_budget: int | None = None,
 ) -> PlotResult | AnimationController:
-    """Plot every pairwise design projection and scalar objective history.
+    """Plot selected pairwise design projections and scalar objective history.
 
     Parameters
     ----------
@@ -422,7 +422,10 @@ def plot_objective_value_progress_nd(
 
         Notes
         -----
-        Use the zero-based frame index to select retained evidence and update existing artists.
+        Reveal the recorded path and objective values through the selected frame.
+        Use stored iteration identifiers for the objective axis and aligned population frames.
+        Reuse shared projection artists and replace only the current displacement arrows.
+        Keep this callback nested because it shares artist lists, path data, and coordinate pairs.
         """
         stop = frame + 1
         updated: list[Artist] = []
@@ -739,7 +742,10 @@ def plot_constraint_optimization_progress(
 
         Notes
         -----
-        Use the zero-based frame index to select retained evidence and update existing artists.
+        Reveal the path and objective prefix, then include only constraint records already reached.
+        Constraint frame positions preserve alignment when the history mixes record types.
+        Stored iteration identifiers preserve completed-work coordinates when retention is sparse.
+        Keep this callback nested because it shares paths, histories, frame maps, and artists.
         """
         stop = frame + 1
         path_line.set_data(path[:stop, 0], path[:stop, 1])

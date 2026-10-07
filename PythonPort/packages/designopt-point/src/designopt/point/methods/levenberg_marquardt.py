@@ -77,6 +77,9 @@ class LevenbergMarquardtOptions(LeastSquaresOptions):
     Rejected attempts at maximum damping stop without success.
     LeastSquaresOptions supplies iteration, gradient, step, numerical Jacobian, and
     retention controls.
+
+    Damping penalizes squared step length in the residual linearization.
+    Larger damping restricts movement when the local model predicts the true cost poorly.
     """
 
     initial_damping: float = 1e-3
@@ -87,6 +90,19 @@ class LevenbergMarquardtOptions(LeastSquaresOptions):
     acceptance_threshold: float = 1e-4
 
     def __post_init__(self) -> None:
+        """Validate inherited residual controls and the adaptive damping settings.
+
+        Require ordered positive damping limits and growth above one.
+        Require contraction between zero and one.
+        These ranges let rejected trials increase stabilization and well-predicted trials reduce it.
+
+        Raises
+        ------
+        TypeError
+            If inherited integer controls or policy objects have incompatible types.
+        ValueError
+            If inherited controls, damping, or agreement settings violate their declared limits.
+        """
         _normalize_real_fields(self)
         LeastSquaresOptions.__post_init__(self)
         for name in ("initial_damping", "minimum_damping", "maximum_damping"):

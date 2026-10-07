@@ -310,6 +310,11 @@ class Bounds(ImmutableArrayRecord):
     upper: FloatArray
 
     def __post_init__(self) -> None:
+        """Validate ordered real bound vectors and retain independent read-only arrays.
+
+        Require matching dimensions and allow infinity only at outward endpoints.
+        Fixed intervals remain valid because projection can keep a coordinate constant.
+        """
         lower = _as_real_array(self.lower, name="lower").reshape(-1)
         upper = _as_real_array(self.upper, name="upper").reshape(-1)
         if lower.shape != upper.shape:
@@ -504,6 +509,11 @@ class ConstraintValues(ImmutableArrayRecord):
         )
 
     def __post_init__(self) -> None:
+        """Normalize finite residual rows and optional per-column acceptance limits.
+
+        Require both residual families to share the same sample count.
+        Broadcast scalar tolerances to columns so combined sources keep their own acceptance rules.
+        """
         inequality = _as_real_array(self.inequality, name="inequality")
         equality = _as_real_array(self.equality, name="equality")
         if inequality.ndim == 1:
@@ -660,6 +670,11 @@ class LinearConstraints(ImmutableArrayRecord):
     tolerance: float = 1e-6
 
     def __post_init__(self) -> None:
+        """Validate affine constraint dimensions, right-hand sides, and residual tolerance.
+
+        Normalize absent families to zero-row matrices and require finite matching coefficient data.
+        One coefficient row defines one residual column when design rows are evaluated.
+        """
         if isinstance(self.dimension, bool) or not isinstance(self.dimension, (int, np.integer)):
             raise TypeError("dimension must be an integer.")
         if self.dimension < 1:
@@ -741,6 +756,11 @@ class NonlinearConstraints:
     tolerance: float = 1e-6
 
     def __post_init__(self) -> None:
+        """Validate the acceptance tolerance and reject ambiguous callback sources.
+
+        Require a finite nonnegative tolerance and separate or combined callback definitions.
+        Mixing both definitions would leave the residual source unclear.
+        """
         _normalize_real_fields(self)
         if self.tolerance < 0.0 or not np.isfinite(self.tolerance):
             raise ValueError("constraint tolerance must be finite and nonnegative.")
@@ -754,10 +774,10 @@ class NonlinearConstraints:
         Count user callback sources, with a combined nonlinear callback counting once.
         Structured linear arithmetic does not contribute callback work.
 
-        Structured affine (linear terms plus a constant) arithmetic adds no user-model evaluation. A
-        combined
-        nonlinear callback counts once; separate inequality/equality callbacks
-        count independently.
+        Returns
+        -------
+        int
+            Nonlinear callbacks per evaluated row. Structured linear arithmetic adds zero.
         """
         if isinstance(self.combined, _CombinedConstraints):
             nonlinear = self.combined.nonlinear
@@ -1034,6 +1054,12 @@ class OptimizationProblem(ImmutableArrayRecord):
     evaluation_budget: EvaluationBudget | None = None
 
     def __post_init__(self) -> None:
+        """Validate starting designs and compose constraint and integer-coordinate metadata.
+
+        Require starts inside bounds and an admissible integer for each declared integer index.
+        Keep linear and nonlinear sources recoverable when a problem is rebuilt.
+        Their per-column acceptance limits prevent composition from weakening a stricter constraint.
+        """
         if self.evaluation_budget is not None and not isinstance(
             self.evaluation_budget, EvaluationBudget
         ):

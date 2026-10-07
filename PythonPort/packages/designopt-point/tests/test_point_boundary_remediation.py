@@ -124,7 +124,7 @@ def test_logging_preserves_raw_real_objective_rejection(logging: bool, raw: np.n
 def test_standalone_logger_preserves_scalar_and_sample_major_values() -> None:
     """Real callback outputs retain their scalar or matrix return layout."""
     scalar = ObjectiveLogger(lambda points: 3.0)
-    assert scalar(np.array([2.0])) == 3.0
+    assert scalar(np.array([2.0])) == pytest.approx(3.0, abs=1e-12)
     vectorized = ObjectiveLogger(lambda points: points * 2.0)
     values = vectorized(np.array([[1.0], [2.0]]))
     np.testing.assert_allclose(values, [[2.0], [4.0]], atol=1e-12)

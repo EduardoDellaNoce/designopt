@@ -136,6 +136,17 @@ class PatternSearchOptions(ImmutableArrayRecord):
     stop_callback: StopCallback | None = None
 
     def __post_init__(self) -> None:
+        """Validate mesh, budget, retention, and callback controls before polling.
+
+        Require expansion above one and contraction between zero and one.
+        These factors enlarge successful polls and reduce complete unsuccessful polls.
+        Freeze the validated configuration so later caller changes cannot alter it.
+
+        Raises
+        ------
+        TypeError, ValueError
+            A poll control has an unsupported type or value.
+        """
         _normalize_real_fields(self)
         _validate_integer(self.max_iterations, "max_iterations", 0)
         _validate_integer(self.history_stride, "history_stride", 1)

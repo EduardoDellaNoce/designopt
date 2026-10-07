@@ -138,6 +138,19 @@ class LimitedMemoryBFGSOptions(ImmutableArrayRecord):
     stop_callback: StopCallback | None = None
 
     def __post_init__(self) -> None:
+        """Validate memory, backtracking, and projected-gradient controls.
+
+        Require positive memory and search limits, valid decrease factors, and finite
+        derivative steps.
+        Positive curvature guards make stored secant pairs usable by the two-loop recursion.
+
+        Raises
+        ------
+        TypeError
+            If integer controls, evaluation settings, or stop_callback have incompatible types.
+        ValueError
+            If counts, tolerances, derivative steps, or search factors violate their limits.
+        """
         _normalize_real_fields(self)
         for name in ("memory_size", "max_line_search_iterations", "history_stride"):
             _validate_integer(getattr(self, name), name, 1)

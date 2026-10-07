@@ -139,7 +139,7 @@ def test_line_curve_uses_saved_merit_at_actual_sparse_origin() -> None:
         result, style_options=ProgressStyleOptions(line_search_curve={"gid": "controlled-merit"})
     )
     curve = next(line for line in plotted.axes[0].lines if line.get_gid() == "controlled-merit")
-    assert curve.get_xdata()[0] == 0.0
+    assert curve.get_xdata()[0] == pytest.approx(0.0, abs=1e-12)
     assert curve.get_ydata()[0] == pytest.approx(0.9375, abs=1e-12)
 
 

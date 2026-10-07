@@ -17,7 +17,6 @@ from dataclasses import replace
 from pathlib import Path
 from typing import NoReturn
 
-import matplotlib
 import matplotlib.pyplot as plt
 import numpy as np
 import pytest
@@ -93,19 +92,16 @@ def close_test_figures() -> Iterator[None]:
     """Close only figures created by a rendering regression case.
 
     This automatic pytest fixture runs setup and cleanup around each test.
-    Agg draws images without opening windows.
-    Cleanup closes new figures and restores the previous drawing implementation, including after
-    failures. This cleanup after a test is fixture teardown.
+    The local test runner selects a noninteractive backend for its child process.
+    Cleanup closes new figures after success or failure and preserves existing figures.
+    This cleanup after a test is fixture teardown.
     """
-    previous_backend = matplotlib.get_backend()
     previous = set(plt.get_fignums())
-    matplotlib.use("Agg")
     try:
         yield
     finally:
         for number in set(plt.get_fignums()) - previous:
             plt.close(number)
-        matplotlib.use(previous_backend)
 
 
 def _bounded_problem(
@@ -529,10 +525,14 @@ def test_sparse_bayesian_frames_keep_initial_doe_and_actual_previous_samples() -
     result = replace(result, history=result.history[1:])
     plots = plot_bayesian_progress_1d(result, number_evaluation_points=8)
     assert any(
-        np.array_equal(line.get_xdata(), [-0.5, 0.0, 0.5]) for line in plots[0].axes[0].lines
+        np.shape(line.get_xdata()) == (3,)
+        and np.allclose(line.get_xdata(), [-0.5, 0.0, 0.5], rtol=0.0, atol=1e-12)
+        for line in plots[0].axes[0].lines
     )
     assert any(
-        np.array_equal(line.get_xdata(), [-0.5, 0.0, 0.5, 0.25]) for line in plots[1].axes[0].lines
+        np.shape(line.get_xdata()) == (4,)
+        and np.allclose(line.get_xdata(), [-0.5, 0.0, 0.5, 0.25], rtol=0.0, atol=1e-12)
+        for line in plots[1].axes[0].lines
     )
 
 

@@ -56,11 +56,11 @@ import numpy as np
 
 from designopt.point._accounting import account_evaluations
 from designopt.point.evaluation import ObjectiveEvaluator
+from designopt.point.line_search import golden_section_search
 from designopt.point.methods._gradient import (
     ConvergenceFunction,
     GradientFunction,
     LineSearch,
-    _default_line_search,
     _gradient,
     _has_converged,
     _normalize_if_requested,
@@ -223,8 +223,8 @@ def conjugate_gradient(
         direction = _normalize_if_requested(direction, options.normalize_direction)
         maximum_step = float(problem.bounds.maximum_step(current, direction)[0])
         search = (
-            _default_line_search(
-                evaluator.scalar, current, direction, maximum_step, options=options
+            golden_section_search(
+                evaluator.scalar, current, direction, maximum_step, options=options.line_search
             )
             if line_search is None
             else line_search(evaluator.scalar, current, direction, maximum_step)

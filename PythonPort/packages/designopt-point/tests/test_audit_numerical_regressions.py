@@ -143,7 +143,8 @@ def test_bounded_hessian_skips_fixed_coordinates() -> None:
 
     def objective(point: FloatArray) -> float:
         """Return a quadratic only on its declared domain."""
-        assert point[0] == 0.0 and 0.0 <= point[1] <= 1.0
+        assert point[0] == pytest.approx(0.0, abs=1e-12)
+        assert 0.0 <= point[1] <= 1.0
         return float(point[1] ** 2)
 
     hessian = finite_difference_hessian(
@@ -198,7 +199,7 @@ def test_exhausted_backtracking_returns_the_evaluated_start() -> None:
         options=BacktrackingOptions(max_iterations=1),
     )
     assert not result.converged
-    assert result.step_size == 0.0
+    assert result.step_size == pytest.approx(0.0, abs=1e-12)
 
 
 def test_gp_rejects_nonfinite_configuration_and_bad_queries() -> None:

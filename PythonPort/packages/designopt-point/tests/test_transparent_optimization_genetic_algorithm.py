@@ -134,8 +134,13 @@ class GeneticAlgorithmLeafOperatorTests(unittest.TestCase):
             fitness_one=fitness_one,
             fitness_two=fitness_two,
         )
-        self.assertTrue(np.all((exchange_one == parent_one) | (exchange_one == parent_two)))
-        self.assertTrue(np.all((exchange_two == parent_one) | (exchange_two == parent_two)))
+        for child in (exchange_one, exchange_two):
+            self.assertTrue(
+                np.all(
+                    np.isclose(child, parent_one, rtol=0.0, atol=1e-12)
+                    | np.isclose(child, parent_two, rtol=0.0, atol=1e-12)
+                )
+            )
         assert_allclose(exchange_one + exchange_two, parent_one + parent_two)
 
     def test_mutations_and_selection_respect_bounds_and_parent_distinctness(self) -> None:
@@ -149,9 +154,16 @@ class GeneticAlgorithmLeafOperatorTests(unittest.TestCase):
         uniform = uniform_mutation(parents, lower, upper, default_rng(21))
         self.assertTrue(np.all(uniform >= lower) and np.all(uniform <= upper))
         boundary = boundary_mutation(parents, lower, upper, default_rng(22))
-        changed = boundary != parents
+        changed = ~np.isclose(boundary, parents, rtol=0.0, atol=1e-12)
         assert_array_equal(np.sum(changed, axis=1), np.ones(3, dtype=np.int64))
-        self.assertTrue(np.all(((boundary == lower) | (boundary == upper))[changed]))
+        self.assertTrue(
+            np.all(
+                (
+                    np.isclose(boundary, lower, rtol=0.0, atol=1e-12)
+                    | np.isclose(boundary, upper, rtol=0.0, atol=1e-12)
+                )[changed]
+            )
+        )
 
         selection = roulette_wheel_selection(
             np.array([1.0, 2.0, 3.0]),

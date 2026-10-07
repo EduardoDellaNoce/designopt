@@ -65,6 +65,11 @@ class GoldenSectionOptions:
     sectioning_relative_tolerance: float | None = None
 
     def __post_init__(self) -> None:
+        """Validate bracketing, sectioning, final-evaluation, and iteration controls.
+
+        Require positive finite step scales and an expansion factor greater than one.
+        These controls bracket and refine a line interval without changing its admissible endpoint.
+        """
         _normalize_real_fields(self)
         if isinstance(self.max_iterations, bool) or not isinstance(
             self.max_iterations, (int, np.integer)
@@ -135,6 +140,11 @@ class BacktrackingOptions:
     max_iterations: int = 30
 
     def __post_init__(self) -> None:
+        """Validate decrease fractions, step contraction, and the trial iteration limit.
+
+        Require both fractions strictly between zero and one.
+        Contraction shortens rejected steps, while the decrease fraction sets Armijo acceptance.
+        """
         _normalize_real_fields(self)
         if not 0.0 < self.sufficient_decrease_fraction < 1.0:
             raise ValueError("sufficient_decrease_fraction must be strictly between zero and one.")
@@ -181,7 +191,7 @@ def golden_section_search(
     maximum_step : float
         Largest admissible scalar step along the direction.
     options : GoldenSectionOptions | None
-        Step tolerance and evaluation-budget controls;
+        Bracketing, sectioning tolerance, iteration, and final-evaluation controls;
         :class:`GoldenSectionOptions` defaults are used when omitted.
 
     Returns

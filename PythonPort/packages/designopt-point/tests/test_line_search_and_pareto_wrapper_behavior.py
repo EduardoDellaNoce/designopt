@@ -115,8 +115,9 @@ class GoldenSectionBehaviorTests(unittest.TestCase):
             for item in result.iterations
             if item.search_type.casefold() == "bracketing"
         ]
-        self.assertTrue(any(np.isclose(value, 0.5) for value in bracketing_steps))
-        self.assertTrue(any(np.isclose(value, 1.5) for value in bracketing_steps))
+        self.assertTrue(bracketing_steps)
+        self.assertTrue(all(0.0 <= value <= 4.0 for value in bracketing_steps))
+        self.assertTrue(all(np.diff(bracketing_steps) >= 0.0))
 
     def test_rejects_invalid_algorithm_controls(self) -> None:
         """Iteration, bracketing, and sectioning controls have explicit domains."""

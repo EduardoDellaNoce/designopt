@@ -129,6 +129,11 @@ class ScalarizationOptions(ImmutableArrayRecord):
     upper: FloatArray | None = None
 
     def __post_init__(self) -> None:
+        """Validate scalarization vectors and preserve documented inactive-target markers.
+
+        Require finite weights, positive divisors, and correctly signed target infinities.
+        Check ordered finite paired targets before evaluation chooses active objective terms.
+        """
         _normalize_real_fields(self)
         for name in ("weights", "normalization", "nominal", "lower", "upper"):
             value = getattr(self, name)
@@ -221,6 +226,11 @@ class EvaluationOptions(ImmutableArrayRecord):
     equality_merit_weight: FloatArray | float = 0.0
 
     def __post_init__(self) -> None:
+        """Validate scalarization callbacks and finite scalar or vector merit coefficients.
+
+        Require a nonnegative penalty constant and callable custom terms.
+        Policy validation keeps malformed coefficients out of row-wise merit arithmetic.
+        """
         _normalize_real_fields(self)
         if not np.isfinite(self.penalty_constant) or self.penalty_constant < 0.0:
             raise ValueError("penalty_constant must be finite and nonnegative.")
@@ -353,8 +363,8 @@ def objective_base_terms(
         Objective values with samples in rows and objectives in columns. A
         one-dimensional input is treated as one objective.
     options : ScalarizationOptions | None
-        Per-output weights, nominal values, lower/upper targets, and term-selection
-        flags; :class:`ScalarizationOptions` defaults are used when omitted.
+        Per-output weights, normalization divisors, nominal values, and lower/upper targets.
+        :class:`ScalarizationOptions` defaults are used when omitted.
 
     Returns
     -------
@@ -425,7 +435,7 @@ def scalarize_linear(values: FloatArray, options: ScalarizationOptions | None = 
     values : FloatArray
         Objective values with samples in rows and objectives in columns.
     options : ScalarizationOptions | None
-        Per-output weights, nominal values, limits, and selected term categories;
+        Per-output weights, normalization divisors, nominal values, and target limits;
         :class:`ScalarizationOptions` defaults are used when omitted.
 
     Returns
@@ -453,7 +463,7 @@ def scalarize_quadratic(
     values : FloatArray
         Objective values with samples in rows and objectives in columns.
     options : ScalarizationOptions | None
-        Per-output weights, nominal values, limits, and selected term categories;
+        Per-output weights, normalization divisors, nominal values, and target limits;
         :class:`ScalarizationOptions` defaults are used when omitted.
 
     Returns
@@ -481,7 +491,7 @@ def scalarize_worst_case(
     values : FloatArray
         Objective values with samples in rows and objectives in columns.
     options : ScalarizationOptions | None
-        Per-output weights, nominal values, limits, and selected term categories;
+        Per-output weights, normalization divisors, nominal values, and target limits;
         :class:`ScalarizationOptions` defaults are used when omitted.
 
     Returns

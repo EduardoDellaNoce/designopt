@@ -116,6 +116,17 @@ class ParticleSwarmOptions(PopulationOptions):
     randomize_coefficients: bool = False
 
     def __post_init__(self) -> None:
+        """Validate swarm weights and velocity limits, then freeze their arrays.
+
+        Accept symmetric scalar/vector magnitudes or ordered two-row velocity limits.
+        These limits bound coordinate movement before the solver shortens each feasible ray.
+        The solver checks velocity width against the problem dimension.
+
+        Raises
+        ------
+        TypeError, ValueError
+            A swarm control has an unsupported type, shape, or value.
+        """
         _normalize_real_fields(self)
         PopulationOptions.__post_init__(self)
         for name, value in (

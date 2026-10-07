@@ -55,7 +55,7 @@ def test_nested_evaluation_preserves_explicit_barrier_rejection() -> None:
     assert np.isposinf(values[0])
     assert values[1] == pytest.approx(2.0, abs=1e-12)
     assert np.isposinf(records[0].objective)
-    assert ObjectiveEvaluator(problem).scalar([-0.5]) == np.inf
+    assert np.isposinf(ObjectiveEvaluator(problem).scalar([-0.5]))
     raw_problem = OptimizationProblem(
         lambda points: np.full(len(points), np.inf), [[0.5]], problem.bounds
     )

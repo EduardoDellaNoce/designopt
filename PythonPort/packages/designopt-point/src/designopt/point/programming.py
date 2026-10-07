@@ -1,6 +1,5 @@
-"""Recover coefficients from objective and constraint callbacks and solve the resulting linear or
+"""Recover callback coefficients and solve the resulting linear or quadratic program.
 
-quadratic program.
 Keep probe and independent validation callback counts separate from coefficient arithmetic.
 The coefficient representation lets program solvers operate without repeatedly calling the original
 model.
@@ -201,7 +200,7 @@ def optimization_quadratic_programming(
         tableau retention/printing controls; :class:`ActiveSetOptions` defaults
         are used when omitted.
     validate_model : bool
-            Re-evaluate callbacks at independent points and reject a quadratic objective or affine
+        Re-evaluate callbacks at independent points and reject a quadratic objective or affine
         constraints inconsistent with sampled callback values.
     validation_tolerance : float
         Relative and absolute tolerance for callback-versus-coefficient comparisons.
@@ -312,8 +311,7 @@ def _extract_affine_callback(
     options: Mapping[str, object],
     probe_options: CoefficientProbeOptions,
 ) -> tuple[FloatArray, FloatArray]:
-    """Extract affine (linear terms plus a constant) coefficients from one callback, preserving
-    empty input.
+    """Extract affine coefficients from one callback, retaining zero-column output groups.
 
     Return the linear rows and constants recovered through the shared affine probe routine.
     The callback matrix adapter ensures each probe keeps the requested sample-row layout.
@@ -333,7 +331,7 @@ def _extract_quadratic_callback(
     options: Mapping[str, object],
     probe_options: CoefficientProbeOptions,
 ) -> tuple[FloatArray, FloatArray, FloatArray]:
-    """Extract quadratic coefficients from one callback, preserving empties.
+    """Extract quadratic coefficients from one callback, retaining zero-column output groups.
 
     Return quadratic, linear, and constant arrays recovered through the shared quadratic probe
     routine.
@@ -354,7 +352,7 @@ def _extract_constraints(
     options: Mapping[str, object],
     probe_options: CoefficientProbeOptions,
 ) -> tuple[FloatArray, FloatArray, FloatArray, FloatArray]:
-    """Extract linear or quadratic coefficients for each constraint group.
+    """Extract affine coefficients for inequality and equality callback residuals.
 
     Return affine (linear terms plus a constant) coefficients for both nonlinear callback
     residual groups, or empty arrays when

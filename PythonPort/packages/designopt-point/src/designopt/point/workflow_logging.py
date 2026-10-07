@@ -328,7 +328,7 @@ def _validate_history_limit(value: int | None) -> None:
 
 
 def _stack_history(values: tuple[FloatArray, ...]) -> FloatArray:
-    """Stack logged array with one sample per rows while preserving an empty history.
+    """Stack logged arrays with one sample per row while preserving an empty history.
 
     Convert retained arrays to rows and concatenate them in call order.
     Return a (0,0) matrix for an empty history because no sample count or output-column count is

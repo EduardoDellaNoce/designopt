@@ -1,6 +1,4 @@
-"""Define residual problems, evaluate residuals and Jacobians, and retain least-squares result
-
-evidence.
+"""Define residual problems, evaluate residuals and Jacobians, and retain result evidence.
 
 The minimized scalar is ``F(x) = 0.5 * r(x).T @ r(x)``. Residual callbacks
 take points with one sample per row; Jacobian callbacks take one design vector and put
@@ -70,6 +68,11 @@ class LeastSquaresProblem(ImmutableArrayRecord):
     name: str | None = None
 
     def __post_init__(self) -> None:
+        """Validate residual callbacks and retain one independent finite starting vector.
+
+        Require exactly one nonempty design and callable residual and optional Jacobian providers.
+        Residual methods build one local linear model at this starting design.
+        """
         _normalize_real_fields(self)
         if not callable(self.residual):
             raise TypeError("residual must be callable.")
@@ -87,6 +90,22 @@ class LeastSquaresProblem(ImmutableArrayRecord):
         Normalize inputs to design rows and return finite residual rows with at least one residual
         column.
         For one sample, accept a residual vector and convert it to one row.
+        Row alignment keeps each residual vector attached to its evaluated design.
+
+        Parameters
+        ----------
+        points : object
+            Finite design rows with the same coordinate count as the initial design.
+
+        Returns
+        -------
+        ndarray of shape (n_samples, n_residuals)
+            Independent finite real residual values with at least one output column.
+
+        Raises
+        ------
+        ValueError
+            Design or residual shapes, real values, or finite values violate the contract.
         """
         samples = as_points(points, dimension=self.initial_design.size)
         values = _as_real_array(self.residual(samples.copy()), name="residual")
@@ -103,6 +122,22 @@ class LeastSquaresProblem(ImmutableArrayRecord):
 
         Return half the sum of squared residuals for each design row.
         Reject arithmetic overflow so the scalar adapter remains finite.
+        Squaring combines residual magnitudes without cancellation between their signs.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Finite design samples with one design per row.
+
+        Returns
+        -------
+        ndarray of shape (n_samples,)
+            Half the squared Euclidean norm of each residual vector.
+
+        Raises
+        ------
+        ValueError
+            Residual data violate their contract or the computed cost is nonfinite.
         """
         residuals = self.evaluate_residuals(points)
         with np.errstate(over="ignore"):
@@ -117,6 +152,11 @@ class LeastSquaresProblem(ImmutableArrayRecord):
         Return the equivalent scalar objective problem with unbounded coordinates.
         This conversion between residual and scalar problem interfaces is an adapter. It supports
         common result inspection while residual solvers retain the original residual structure.
+
+        Returns
+        -------
+        OptimizationProblem
+            Scalar objective problem with the same start, name, and residual cost callback.
         """
         dimension = self.initial_design.size
         return OptimizationProblem.from_bounds(
@@ -155,6 +195,11 @@ class LeastSquaresOptions(ImmutableArrayRecord):
     stop_callback: StopCallback | None = None
 
     def __post_init__(self) -> None:
+        """Validate work, derivative, stopping, and retained-history controls.
+
+        Require discrete counts, finite nonnegative thresholds, and a positive Jacobian step.
+        Gradient tolerance certifies stationarity; step tolerance only identifies stalled movement.
+        """
         _normalize_real_fields(self)
         _validate_integer(self.max_iterations, "max_iterations", 0)
         _validate_integer(self.history_stride, "history_stride", 1)

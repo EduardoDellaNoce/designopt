@@ -439,6 +439,11 @@ class _ResponseCache:
         *,
         objective_width: int | None = None,
     ) -> None:
+        """Validate response retention and initialize the latest-response and row-index state.
+
+        Copy the fixed-coordinate reference design and store an optional known objective width.
+        Retained records and callback row totals remain separate from the reusable latest response.
+        """
         if retention not in ("none", "metrics", "all"):
             raise ValueError("response_retention must be none, metrics, or all")
         if maximum_records is not None and (
@@ -765,7 +770,7 @@ def _workflow_inputs(
     upper: object,
     fixed_variables: object | None,
 ) -> tuple[FloatArray, Bounds, np.ndarray]:
-    """Validate workflow inputs and return normalized options and bounds.
+    """Validate and return one initial design, full bounds, and the fixed-coordinate mask.
 
     Require one initial design, a matching boolean fixed mask, and at least one free coordinate.
     Accept bounds for the full design or only its free coordinates, then require the initial design

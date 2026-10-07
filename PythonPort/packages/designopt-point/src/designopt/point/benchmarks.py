@@ -1548,6 +1548,11 @@ class BenchmarkDefinition(ImmutableArrayRecord):
     compensation_is_a_space: tuple[bool, ...]
 
     def __post_init__(self) -> None:
+        """Normalize benchmark metadata and protect independent numerical array copies.
+
+        Require matching bound shapes and one compensation flag per design coordinate.
+        Read-only metadata keeps shared registry entries stable without restricting callback inputs.
+        """
         lower = np.atleast_1d(
             as_float_array(self.design_space_lower_bound, name="design_space_lower_bound")
         )

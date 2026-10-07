@@ -174,6 +174,19 @@ class SlpOptions(ImmutableArrayRecord):
     stop_callback: StopCallback | None = None
 
     def __post_init__(self) -> None:
+        """Validate local move limits, retry budgets, and the supplied solver policies.
+
+        Require positive move allowances, a valid shrink factor, and the documented policy types.
+        Move limits keep the linear model local.
+        Retries reduce its range after a failed nonlinear check.
+
+        Raises
+        ------
+        TypeError
+            If counts, policy objects, Boolean switches, or stop_callback have invalid types.
+        ValueError
+            If counts, tolerances, or move controls violate their declared limits.
+        """
         _normalize_real_fields(self)
         if not isinstance(self.derivative_policy, DerivativePolicy):
             raise TypeError("derivative_policy must be DerivativePolicy")

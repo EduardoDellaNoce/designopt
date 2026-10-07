@@ -136,6 +136,19 @@ class PenaltyOptions(ImmutableArrayRecord):
     stationarity: StationarityOptions = field(default_factory=StationarityOptions)
 
     def __post_init__(self) -> None:
+        """Validate the initial penalty divisor, outer limits, and supplied policies.
+
+        Require a positive finite factor and nonnegative objective-change tolerance.
+        The divisor controls violation strength.
+        Final verification separately checks feasibility and stationarity.
+
+        Raises
+        ------
+        TypeError
+            If integer controls, policy objects, or supplied callbacks have incompatible types.
+        ValueError
+            If counts, the penalty factor, or tolerance violate their declared limits.
+        """
         _normalize_real_fields(self)
         if not isinstance(self.derivative_policy, DerivativePolicy):
             raise TypeError("derivative_policy must be DerivativePolicy")
@@ -199,7 +212,13 @@ def penalty_factor_update(initial_penalty: float, current_penalty: float, iterat
     Returns
     -------
     float
-        Next positive penalty factor, equal to half ``current_penalty``.
+        Half ``current_penalty``. A subnormal input can round this result to zero.
+        The outer solver rejects a nonpositive updated factor before its next inner solve.
+
+    Raises
+    ------
+    ValueError
+        If current_penalty is not a positive finite real scalar.
     """
 
     del initial_penalty, iteration

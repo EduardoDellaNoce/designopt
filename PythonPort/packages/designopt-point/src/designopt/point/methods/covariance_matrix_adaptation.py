@@ -118,8 +118,18 @@ class CovarianceMatrixAdaptationOptions(ImmutableArrayRecord):
     stop_callback: StopCallback | None = None
 
     def __post_init__(self) -> None:
+        """Validate sampling controls and freeze the configuration before objective work.
+
+        Require a positive initial scale and nonnegative spread tolerances.
+        Validate row and generation budgets, callbacks, and generator types.
+        These controls keep the sampling distribution and stopping comparisons defined.
+
+        Raises
+        ------
+        TypeError, ValueError
+            A sampling control has an unsupported type or value.
+        """
         _normalize_real_fields(self)
-        """Validate controls before sampling or evaluating the objective."""
         _validate_integer(self.max_iterations, "max_iterations", 0)
         _validate_integer(self.max_evaluations, "max_evaluations", 1)
         _validate_integer(self.history_stride, "history_stride", 1)

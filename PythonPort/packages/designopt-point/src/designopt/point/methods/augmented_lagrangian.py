@@ -156,6 +156,21 @@ class AugmentedLagrangianOptions(ImmutableArrayRecord):
     stop_callback: StopCallback | None = None
 
     def __post_init__(self) -> None:
+        """Validate penalty growth, optimality tolerances, and inner-solver controls.
+
+        Require ordered positive penalty limits and growth above one.
+        Require progress strictly between zero and one.
+        These ranges permit stronger penalties when residual reduction is insufficient.
+        The optimality checks still apply their separate tolerances.
+
+        Raises
+        ------
+        TypeError
+            If counts are not integers, inner_options has the wrong type, or stop_callback
+            is not callable.
+        ValueError
+            If counts, penalties, progress, or tolerances violate their declared limits.
+        """
         _normalize_real_fields(self)
         _validate_integer(self.max_iterations, "max_iterations", 0)
         _validate_integer(self.history_stride, "history_stride", 1)
@@ -436,6 +451,30 @@ class _AugmentedObjective:
         return float(self(point.reshape(1, -1))[0])
 
     def __call__(self, points: FloatArray) -> FloatArray:
+        """Return one fixed-state augmented objective per design row.
+
+        Add equality multiplier and quadratic terms to the base scalar.
+        For inequalities, use nonnegative shifted multipliers.
+        Subtract the starting multipliers' squared norm from their shifted squared norm.
+        If penalty is zero, return the ordinary Lagrangian without quadratic terms.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Design matrix with shape (n_samples, n_variables).
+
+        Returns
+        -------
+        FloatArray
+            Transformed objective vector with shape (n_samples,).
+
+        Notes
+        -----
+        Positive penalty uses max(0, lambda + penalty*c).
+        This truncation keeps inequality multipliers nonnegative.
+        Holding these multipliers fixed gives the inner solver one unchanged scalar model.
+        The zero-penalty branch supplies the updated Lagrangian for stationarity differentiation.
+        """
         base_values = self.evaluator.values(points)
         residuals = self.constraints.evaluate(points)
         equality_terms = residuals.equality @ self.equality_multipliers

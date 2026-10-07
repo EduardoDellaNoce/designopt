@@ -64,11 +64,11 @@ from designopt.point.differentiation import (
     bfgs_inverse_update,
 )
 from designopt.point.evaluation import ObjectiveEvaluator
+from designopt.point.line_search import golden_section_search
 from designopt.point.methods._gradient import (
     ConvergenceFunction,
     GradientFunction,
     LineSearch,
-    _default_line_search,
     _gradient,
     _has_converged,
     _is_descent_direction,
@@ -200,8 +200,8 @@ def quasi_newton(
             break
         maximum_step = float(problem.bounds.maximum_step(current, direction)[0])
         search = (
-            _default_line_search(
-                evaluator.scalar, current, direction, maximum_step, options=options
+            golden_section_search(
+                evaluator.scalar, current, direction, maximum_step, options=options.line_search
             )
             if line_search is None
             else line_search(evaluator.scalar, current, direction, maximum_step)

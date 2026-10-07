@@ -105,6 +105,18 @@ class SimplexOptions(ImmutableArrayRecord):
     tolerance: float = 1e-10
 
     def __post_init__(self) -> None:
+        """Validate the shared pivot budget and the certificate tolerance.
+
+        Permit zero pivots and require a positive finite tolerance.
+        The budget covers both phases; the tolerance qualifies rounded primal and dual evidence.
+
+        Raises
+        ------
+        TypeError
+            If the pivot budget is not an integer.
+        ValueError
+            If the pivot budget or certificate tolerance is invalid.
+        """
         _normalize_real_fields(self)
         _validate_integer(self.max_iterations, "max_iterations", 0)
         if self.tolerance <= 0.0 or not np.isfinite(self.tolerance):

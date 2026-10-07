@@ -126,7 +126,9 @@ starting_point → gradient → search_direction → step_size → point, object
 ```
 
 The gradient and curvature belong to `starting_point`.
-`point`, `objective_value`, and `evaluation` describe the accepted endpoint.
+`point`, `objective_value`, and `evaluation` describe the retained endpoint.
+For a rejected trust-region trial, that endpoint remains the starting point.
+Separate trial fields preserve the rejected proposal and its model agreement.
 Python gradient records require `starting_point`, including when `history_stride` omits intermediate steps.
 These two states make each retained transition understandable without the omitted records.
 

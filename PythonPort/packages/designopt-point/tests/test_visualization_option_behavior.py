@@ -298,7 +298,7 @@ class VisualizationOptionBehaviorTests(unittest.TestCase):
             np.testing.assert_allclose(
                 controller.slider.ax.get_position().bounds, [0.2, 0.02, 0.6, 0.05]
             )
-            self.assertEqual(controller.slider.val, 2)
+            self.assertAlmostEqual(controller.slider.val, 2.0, delta=1e-12)
             self.assertEqual(
                 sorted(path.name for path in Path(folder).glob("*.png")),
                 ["iteration_00.png", "iteration_02.png"],

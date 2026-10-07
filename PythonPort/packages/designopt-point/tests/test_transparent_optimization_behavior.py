@@ -155,15 +155,18 @@ class ProblemAndDispatchTests(unittest.TestCase):
                 generator=default_rng(14),
             ),
         )
-        self.assertTrue(
-            np.all(result.final_population[:, 0] == np.rint(result.final_population[:, 0]))
+        assert_allclose(
+            result.final_population[:, 0],
+            np.rint(result.final_population[:, 0]),
+            rtol=0.0,
+            atol=1e-12,
         )
         self.assertTrue(observed)
         populations = [*observed, result.initial_population, result.final_population]
         for record in result.history:
             populations.extend((record.population, record.offspring, record.mutated))
         for population in populations:
-            self.assertTrue(np.all(population[:, 0] == np.rint(population[:, 0])))
+            assert_allclose(population[:, 0], np.rint(population[:, 0]), rtol=0.0, atol=1e-12)
 
     def test_dispatch_rejects_integer_local_solvers_and_runs_sampling(self) -> None:
         """Unsupported mixed-integer flows fail clearly while supported ones run."""

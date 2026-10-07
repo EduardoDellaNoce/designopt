@@ -85,6 +85,19 @@ class GaussNewtonOptions(LeastSquaresOptions):
     max_backtracks: int = 30
 
     def __post_init__(self) -> None:
+        """Validate inherited residual controls and the Armijo backtracking settings.
+
+        Require a nonnegative backtrack count and both search factors strictly between zero and one.
+        Contraction shortens rejected steps.
+        The decrease fraction compares actual and predicted improvement.
+
+        Raises
+        ------
+        TypeError
+            If integer controls or inherited policy objects have incompatible types.
+        ValueError
+            If the inherited controls, backtrack count, or search factors are invalid.
+        """
         _normalize_real_fields(self)
         LeastSquaresOptions.__post_init__(self)
         _validate_integer(self.max_backtracks, "max_backtracks", 0)

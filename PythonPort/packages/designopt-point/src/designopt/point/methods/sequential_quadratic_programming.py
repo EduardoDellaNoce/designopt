@@ -191,6 +191,19 @@ class SqpOptions(ImmutableArrayRecord):
     stop_callback: StopCallback | None = None
 
     def __post_init__(self) -> None:
+        """Validate curvature controls, multiplier seeds, and the supplied solver policies.
+
+        Require finite multiplier scalars or vectors and the documented policy types.
+        Multipliers weight constraint curvature.
+        The curvature guard controls acceptance of secant updates.
+
+        Raises
+        ------
+        TypeError
+            If counts, policy objects, Boolean switches, or stop_callback have invalid types.
+        ValueError
+            If counts, tolerances, or multiplier values violate their declared limits.
+        """
         _normalize_real_fields(self)
         if not isinstance(self.derivative_policy, DerivativePolicy):
             raise TypeError("derivative_policy must be DerivativePolicy")
