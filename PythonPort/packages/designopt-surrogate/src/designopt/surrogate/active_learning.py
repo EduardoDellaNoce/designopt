@@ -21,7 +21,7 @@ from __future__ import annotations
 import copy
 import logging
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Literal, Protocol, cast
 
 import numpy as np
@@ -90,7 +90,20 @@ class ModelFactory(Protocol):
     Matching that interface by available methods is called structural typing.
     """
 
-    def __call__(self, **options: object) -> SurrogateModel: ...
+    def __call__(self, **options: object) -> SurrogateModel:
+        """Construct a new unfitted surrogate from the supplied options.
+
+        Parameters
+        ----------
+        options : object
+            Named constructor settings accepted by the model implementation.
+
+        Returns
+        -------
+        SurrogateModel
+            New model ready for fitting. A factory separates construction from fitting.
+        """
+        ...
 
 
 def _gaussian_process_model_factory(**options: object) -> SurrogateModel:
@@ -122,7 +135,29 @@ class UncertaintyOptimizer(Protocol):
         starts: FloatArray,
         rng: np.random.Generator,
         **options: object,
-    ) -> AcquisitionOptimizationResult | FloatArray: ...
+    ) -> AcquisitionOptimizationResult | FloatArray:
+        """Refine each start to maximize its scalar acquisition inside the box.
+
+        Parameters
+        ----------
+        acquisition : callable
+            Sample-major query callback returning one gain per design.
+        design_space : Box
+            Finite optimization bounds.
+        starts : ndarray of shape (n_starts, n_dimensions)
+            Designs initiating independent searches.
+        rng : numpy.random.Generator
+            Random source for stochastic search decisions.
+        options : object
+            Named optimizer settings.
+
+        Returns
+        -------
+        AcquisitionOptimizationResult or ndarray
+            Refined coordinates with optional convergence evidence. Independent starts
+            can reach different local maxima of the acquisition score.
+        """
+        ...
 
 
 def uniform_design_box_sampler(
@@ -639,9 +674,17 @@ def train_active(
     A mapping of options stores option names as keys and their settings as values.
     The trace is the sequence of completed-round records. A trace sink receives each
     record as it completes.
+    All-known pools consume proposal rounds and the consecutive no-progress allowance.
+    They produce no selected-design record or model fit. A novel selection resets
+    the allowance. This preserves the basic trainer's accepted-design trace meaning.
     """
-    if iterations < 0 or candidate_count < 1:
-        raise ValueError("iterations must be nonnegative and candidate_count positive")
+    for name, value, minimum in (
+        ("iterations", iterations, 0),
+        ("candidate_count", candidate_count, 1),
+    ):
+        if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+            qualifier = "nonnegative" if minimum == 0 else "positive"
+            raise ValueError(f"{name} must be a {qualifier} integer")
     policy = resource_policy or ResourceBudgetPolicy()
     ledger = LearningLedger(effective_work_policy(work_policy, policy))
     policy.require_at_most(candidate_count, "maximum_samples", "active-learning candidate pool")
@@ -719,6 +762,7 @@ def train_active(
     ledger.fit_completed(model)
     evaluated_rows, fits = x.shape[0], 1
     stop_reason = "iterations_completed"
+    no_progress = 0
     for iteration in range(1, iterations + 1):
         if evaluated_rows >= limit:
             stop_reason = "evaluation_budget"
@@ -752,15 +796,19 @@ def train_active(
                 operation="returned candidates",
             )
         try:
-            acquisition = _real_numeric_array(
-                acquisition_function(
-                    CountedPredictionModel(model, ledger).predict(candidates),
-                    lower_limits,
-                    upper_limits,
-                    exploration_factor,
-                ),
-                "acquisition_function",
-            ).reshape(-1)
+            acquisition = (
+                _real_numeric_array(
+                    acquisition_function(
+                        CountedPredictionModel(model, ledger).predict(candidates),
+                        lower_limits,
+                        upper_limits,
+                        exploration_factor,
+                    ),
+                    "acquisition_function",
+                )
+                .reshape(-1)
+                .copy()
+            )
         except LearningBudgetExceededError:
             stop_reason = "predictor_row_budget"
             break
@@ -769,9 +817,13 @@ def train_active(
         if not allow_repeated_evaluations:
             existing = _existing_rows(candidates, known)
             if np.all(existing):
-                stop_reason = "no_novel_designs"
-                break
+                no_progress += 1
+                if no_progress >= ledger.policy.maximum_no_progress_rounds:
+                    stop_reason = "no_novel_designs"
+                    break
+                continue
             acquisition[existing] = -np.inf
+        no_progress = 0
         selected_index = int(np.argmax(acquisition))
         selected = candidates[selected_index : selected_index + 1]
         ledger.require_training(x.shape[0] + selected.shape[0])
@@ -904,6 +956,11 @@ class BayesianUncertaintyResult(ImmutableArrayRecord):
     designs.
     The trace stores training-round records, and the saved generator state describes the
     random source before training.
+    final_checkpoint holds the actual final pre-update record when final state
+    retention is enabled. It remains available when iteration history is streamed.
+    Metrics-only mode and retain_final=False leave it unavailable. A predictor
+    budget can discover finality after the last live event; that event is not replayed.
+    It is also None when no learning round completes.
     """
 
     model: SurrogateModel | None
@@ -922,6 +979,7 @@ class BayesianUncertaintyResult(ImmutableArrayRecord):
     effective_options: LearningRunOptions | None = None
     work: LearningWorkEvidence = field(default_factory=LearningWorkEvidence)
     evaluation_ledger: FloatArray | None = None
+    final_checkpoint: BayesianUncertaintyIteration | None = None
 
 
 def train_bayesian_uncertainty(
@@ -1034,6 +1092,8 @@ def train_bayesian_uncertainty(
     trace_sink : callable, optional
         Receives every completed BayesianUncertaintyIteration. Set retain_trace=False
         in work_policy to stream without retaining iteration records.
+        Finality discovered on the next proposal does not replay a live event.
+        Retrieve the actual final pre-update state from result.final_checkpoint.
     nonconvergence : {"use_candidate", "error"}, default="use_candidate"
         Accept useful finite bounded coordinates after reported nonconvergence,
         or raise. Configuration and callback errors propagate in either mode.
@@ -1192,6 +1252,13 @@ def train_bayesian_uncertainty(
         resolved_snapshot_policy,
     )
     records: list[BayesianUncertaintyIteration] = []
+    pending_checkpoint: BayesianUncertaintyIteration | None = None
+    pending_charged = False
+    pending_final_needed = (
+        resolved_snapshot_policy.retain_final
+        and resolved_snapshot_policy.mode in {SnapshotMode.PARAMETERS, SnapshotMode.CHECKPOINTS}
+        and ledger.policy.maximum_predictor_rows is not None
+    )
     for iteration in range(1, iterations + 1):
         if evaluated_rows >= limit:
             stop_reason = "evaluation_budget"
@@ -1332,7 +1399,7 @@ def train_bayesian_uncertainty(
             model,
             iteration,
             iterations,
-            actual_final=actual_final,
+            actual_final=actual_final or pending_final_needed,
         )
         if proposed.shape[0]:
             model = model.update(proposed, evaluated_measure)
@@ -1352,18 +1419,43 @@ def train_bayesian_uncertainty(
             0 if allow_repeated_evaluations else repeated,
             repeated if allow_repeated_evaluations else 0,
         )
+        emitted = record
+        if not resolved_snapshot_policy.retains_iteration(
+            iteration, iterations, actual_final=actual_final
+        ) and (model_before is not None or model_parameters_before is not None):
+            emitted = replace(record, model_before_update=None, model_parameters_before_update=None)
+        if pending_charged:
+            ledger.replace_retained(pending_checkpoint, None)
+        pending_checkpoint, pending_charged = None, False
         ledger.completed_rounds += 1
         if ledger.policy.retain_trace:
-            ledger.retain(record)
-            records.append(record)
+            ledger.retain(emitted)
+            records.append(emitted)
+        if resolved_snapshot_policy.retain_final and (
+            model_before is not None or model_parameters_before is not None
+        ):
+            pending_checkpoint = record
+            if not ledger.policy.retain_trace or record is not emitted:
+                ledger.retain(record)
+                pending_charged = True
         if trace_sink is not None:
-            trace_sink(record)
+            trace_sink(emitted)
         if level is not None:
             output_logger.log(level, "Done with iteration %d!", iteration)
         if no_progress >= ledger.policy.maximum_no_progress_rounds:
             stop_reason = "no_novel_designs"
             break
 
+    if (
+        pending_checkpoint is not None
+        and ledger.policy.retain_trace
+        and records
+        and records[-1] is not pending_checkpoint
+    ):
+        if pending_charged:
+            ledger.replace_retained(pending_checkpoint, None)
+        ledger.replace_retained(records[-1], pending_checkpoint)
+        records[-1] = pending_checkpoint
     if level is not None:
         output_logger.log(level, "Completed %d rounds; %s", ledger.completed_rounds, stop_reason)
 
@@ -1399,4 +1491,5 @@ def train_bayesian_uncertainty(
         ),
         ledger.evidence(),
         known,
+        final_checkpoint=pending_checkpoint,
     )

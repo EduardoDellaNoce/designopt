@@ -67,15 +67,19 @@ class LearningWorkPolicy:
     retain_trace: bool = True
 
     def __post_init__(self) -> None:
+        if (
+            isinstance(self.maximum_no_progress_rounds, bool)
+            or not isinstance(self.maximum_no_progress_rounds, int)
+            or self.maximum_no_progress_rounds < 1
+        ):
+            raise ValueError("maximum_no_progress_rounds must be a positive integer")
         for item in fields(self):
             value = getattr(self, item.name)
             if item.name == "retain_trace":
                 if not isinstance(value, bool):
                     raise TypeError("retain_trace must be bool")
             elif value is not None and (
-                isinstance(value, bool)
-                or not isinstance(value, int)
-                or value < int(item.name == "maximum_no_progress_rounds")
+                isinstance(value, bool) or not isinstance(value, int) or value < 0
             ):
                 raise ValueError(f"{item.name} must be a nonnegative integer or None")
 
@@ -351,6 +355,35 @@ class LearningLedger:
                 )
                 estimate += int(np.ceil(current_bytes * ratio)) * snapshots
         self.require_retention(estimate)
+
+    def replace_retained(self, previous: object | None, current: object | None) -> None:
+        """Replace an accounted trace or pending checkpoint within the byte cap.
+
+        Parameters
+        ----------
+        previous : object or None
+            Previously accounted record. None means no bytes are released.
+        current : object or None
+            Replacement record. None releases the previous reservation.
+
+        Raises
+        ------
+        OverflowError
+            If the replacement exceeds maximum_retained_bytes.
+        ValueError
+            If the previous reservation exceeds currently accounted storage.
+
+        Notes
+        -----
+        Subtract the previous record's measurable array bytes and add the new record's
+        bytes. Check the resulting total before changing the counter. This keeps one
+        pending pre-update checkpoint bounded while finality is not yet known.
+        """
+        total = self.retained_bytes - _owned_array_bytes(previous) + _owned_array_bytes(current)
+        if total < 0:
+            raise ValueError("previous retained reservation exceeds retained_bytes")
+        self.require_retention(total)
+        self.retained_bytes = total
 
     def evidence(self) -> LearningWorkEvidence:
         """Return immutable (cannot be changed) operation counts independent of retained history.

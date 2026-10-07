@@ -14,10 +14,13 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+from math import prod
+
 import numpy as np
 from numpy.typing import NDArray
 
 from designopt.core.arrays import FloatArray
+from designopt.core.resources import ResourceBudgetPolicy
 
 
 def _crosses_level(scores: FloatArray, level: float) -> bool:
@@ -65,15 +68,68 @@ def _marching_tetrahedra(
     third: FloatArray,
     scores: FloatArray,
     level: float,
+    *,
+    resource_policy: ResourceBudgetPolicy | None = None,
+    retained_bytes: int = 0,
 ) -> list[NDArray[np.float64]]:
-    """Generate level-set polygons for one grid cube using tetrahedral subdivision.
+    """Generate bounded level-set triangles by subdividing grid cubes into tetrahedra.
 
-    A level set contains points with the same score. Tetrahedra are four-corner solids
-    used to subdivide a grid cube.
+    Parameters
+    ----------
+    first, second, third, scores : ndarray of shape (nx, ny, nz)
+        Coordinate grids and response values. Each dimension has at least two nodes.
+    level : float
+        Finite response level to extract.
+    resource_policy : ResourceBudgetPolicy, optional
+        Bounds known array bytes for the grids, screening, and retained triangles.
+    retained_bytes : int, default=0
+        Already planned live array bytes, including the supplied grids and scores.
+        Additional caller caches can be included. Zero counts only supplied array bytes.
+
+    Returns
+    -------
+    list of ndarray of shape (3, 3)
+        Triangle vertices, or an empty list when the response range misses the level.
+
+    Raises
+    ------
+    ValueError
+        If the level, grid shapes, or retained byte estimate is invalid.
+    OverflowError
+        If known array storage exceeds maximum_memory_estimate_bytes.
+
+    Notes
+    -----
+    A level set contains points with the same score. Each cube splits into six four-corner
+    solids, called tetrahedra. Linear edge interpolation locates each level crossing.
+    Check screening arrays before allocation and triangle bytes before retaining each face.
+    The estimate excludes Python object headers, Matplotlib storage, and external model work.
+    Resource rejection returns no partial surface and does not reduce grid resolution.
     """
+    if scores.ndim != 3 or any(size < 2 for size in scores.shape):
+        raise ValueError("scores must be a three-dimensional grid with at least two nodes per axis")
+    if any(grid.shape != scores.shape for grid in (first, second, third)):
+        raise ValueError("coordinate grids must match scores")
+    if (
+        isinstance(retained_bytes, bool)
+        or not isinstance(retained_bytes, int)
+        or retained_bytes < 0
+    ):
+        raise ValueError("retained_bytes must be a nonnegative integer")
+    policy = resource_policy or ResourceBudgetPolicy()
+    input_bytes = sum(array.nbytes for array in (first, second, third, scores))
+    retained_bytes = max(retained_bytes, input_bytes)
+    policy.require_at_most(retained_bytes, "maximum_memory_estimate_bytes", "boundary input arrays")
     if not _crosses_level(scores, level):
         return []
     triangles: list[NDArray[np.float64]] = []
+    cells = prod(size - 1 for size in scores.shape)
+    # Eight corner-score arrays, two extrema arrays, an active mask, and index-array copies.
+    # A small reserve covers per-cell interpolation and polygon-ordering arrays.
+    extraction_bytes = retained_bytes + cells * (8 * 8 + 2 * 8 + 1 + 2 * 3 * 8) + 4096
+    policy.require_at_most(
+        extraction_bytes, "maximum_memory_estimate_bytes", "boundary screening arrays"
+    )
     cell_scores = np.stack(
         [
             scores[
@@ -114,6 +170,12 @@ def _marching_tetrahedra(
             if len(intersections) >= 3:
                 intersections = _order_coplanar_polygon(intersections)
                 for index in range(1, len(intersections) - 1):
+                    extraction_bytes += 3 * 3 * np.dtype(np.float64).itemsize
+                    policy.require_at_most(
+                        extraction_bytes,
+                        "maximum_memory_estimate_bytes",
+                        "boundary triangle storage",
+                    )
                     triangles.append(
                         np.vstack(
                             (

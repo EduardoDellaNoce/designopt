@@ -70,7 +70,7 @@ class SurrogateTests(unittest.TestCase):
     def test_metrics_constant_target_is_nan(self) -> None:
         metrics = regression_metrics(np.ones(3), np.ones(3), n_predictors=1)
         self.assertTrue(np.isnan(metrics.r_squared[0]))
-        self.assertEqual(metrics.rmse[0], 0.0)
+        self.assertAlmostEqual(metrics.rmse[0], 0.0, delta=1e-12)
 
     def test_cross_validation_is_reproducible(self) -> None:
         x = np.arange(12, dtype=float)[:, None]

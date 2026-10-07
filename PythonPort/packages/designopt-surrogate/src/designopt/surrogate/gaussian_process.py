@@ -89,6 +89,61 @@ class _GaussianProcessFittingError(RuntimeError):
     """Identify a recognized fitting failure when numerical recovery is disabled."""
 
 
+def _log_scaled_squared_distances(
+    left: FloatArray,
+    right: FloatArray,
+    length_scale: FloatArray,
+    *,
+    out: FloatArray,
+) -> FloatArray:
+    """Write logarithmic scaled squared distances without overflowing coordinates.
+
+    Parameters
+    ----------
+    left, right : ndarray of shape (n_samples, n_dimensions)
+        Finite coordinates paired across the two sample sets.
+    length_scale : ndarray of shape (n_dimensions,)
+        Positive finite correlation scales.
+    out : ndarray of shape (n_left, n_right)
+        Owned writable destination. Its previous values are replaced.
+
+    Returns
+    -------
+    ndarray of shape (n_left, n_right)
+        Natural logarithms of scaled squared distances. Coincident rows give
+        negative infinity, which represents the logarithm of zero distance.
+
+    Notes
+    -----
+    Subtract coordinates before dividing by tiny scales. If subtraction itself
+    overflows, the finite coordinates have opposite signs. Their absolute
+    difference is then their absolute-value sum, evaluated in logarithmic space.
+    Add coordinate contributions with log-sum-exp. This computes the logarithm
+    of a sum without storing distances outside the floating-point range.
+    Reuse the destination and one pairwise coordinate buffer. One Boolean mask
+    identifies overflowed differences. Coordinate log buffers have one sample axis.
+    """
+    out.fill(-np.inf)
+    for coordinate, scale in enumerate(length_scale):
+        with np.errstate(over="ignore", divide="ignore"):
+            differences = np.subtract(left[:, None, coordinate], right[None, :, coordinate])
+            overflowed = np.isinf(differences)
+            np.abs(differences, out=differences)
+            np.log(differences, out=differences)
+            if np.any(overflowed):
+                np.logaddexp(
+                    np.log(np.abs(left[:, coordinate]))[:, None],
+                    np.log(np.abs(right[:, coordinate]))[None, :],
+                    out=differences,
+                    where=overflowed,
+                )
+        differences -= np.log(scale)
+        differences *= 2.0
+        np.logaddexp(out, differences, out=out)
+        del differences, overflowed
+    return out
+
+
 @dataclass(slots=True)
 class GaussianProcessSurrogate:
     """Fit and predict multiple outputs with a NumPy and SciPy Gaussian process.
@@ -103,8 +158,11 @@ class GaussianProcessSurrogate:
     covariance matrix. Posterior queries are split into exact blocks whose
     pairwise matrices fit ``prediction_working_memory_bytes``; returned mean and
     deviation arrays are outside that working-memory allowance. The estimate
-    covers the two dominant cross-covariance work arrays, not arbitrary kernel
-    temporaries, Basic Linear Algebra Subprograms (BLAS) workspace, or total process memory.
+    covers two cross-covariance work arrays and a Boolean pairwise mask for native
+    kernels, including logarithmic-distance recovery. Scaled coordinate buffers,
+    arbitrary callable-kernel temporaries, Basic Linear Algebra Subprograms (BLAS)
+    workspace, and total process memory are excluded. The training cap applies to
+    each dense covariance-sized array, including the native recovery buffer.
 
     Response uncertainty is the default: ``noise`` is a covariance variance
     in normalized response units. Explicit ``uncertainty_kind="latent"``
@@ -498,6 +556,10 @@ class GaussianProcessSurrogate:
         calculates this value from the paired design coordinates.
         Length scales control how rapidly correlation decreases with coordinate
         separation.
+        Matérn products use their zero-covariance limit when distance decay vanishes.
+        Rational-quadratic covariance adds its terms in logarithmic space. This avoids
+        rounding a small increment away when the positive shape value is large.
+        Stable addition of exponentials in logarithmic space is called log-sum-exp.
         """
         selected = self.kernel if kernel is None else kernel
         alpha = (
@@ -508,9 +570,18 @@ class GaussianProcessSurrogate:
         if callable(selected):
             matrix = _real_numeric_array(selected(left, right, length_scale), "kernel")
         else:
-            scaled_left = left / length_scale
-            scaled_right = right / length_scale
-            matrix = cdist(scaled_left, scaled_right, metric="sqeuclidean")
+            with np.errstate(over="ignore", invalid="ignore"):
+                scaled_left = left / length_scale
+                scaled_right = right / length_scale
+                matrix = cdist(scaled_left, scaled_right, metric="sqeuclidean")
+            logarithmic_distance = not np.all(np.isfinite(matrix))
+            if logarithmic_distance:
+                # Subtract coordinates before scaling when scaled operands overflow.
+                # Logarithmic distances also preserve rational-quadratic heavy tails.
+                _log_scaled_squared_distances(left, right, length_scale, out=matrix)
+                if selected != "rational_quadratic":
+                    with np.errstate(over="ignore"):
+                        np.exp(matrix, out=matrix)
             if selected == "squared_exponential":
                 matrix *= -0.5
                 np.exp(matrix, out=matrix)
@@ -523,23 +594,30 @@ class GaussianProcessSurrogate:
                 matrix *= np.sqrt(3.0)
                 decay = np.exp(-matrix)
                 matrix += 1.0
+                # The covariance tends to zero when the exponential underflows.
+                matrix[decay == 0.0] = 0.0
                 matrix *= decay
             elif selected == "matern52":
                 distance = np.sqrt(matrix)
-                matrix *= 5.0 / 3.0
+                with np.errstate(over="ignore"):
+                    matrix *= 5.0 / 3.0
                 distance *= np.sqrt(5.0)
                 matrix += distance
                 matrix += 1.0
                 np.exp(-distance, out=distance)
+                matrix[distance == 0.0] = 0.0
                 matrix *= distance
             elif selected == "rational_quadratic":
-                matrix /= 2.0 * alpha
-                matrix += 1.0
-                np.power(
-                    matrix,
-                    -alpha,
-                    out=matrix,
-                )
+                # log(1 + d_squared / (2 * alpha)) retains small increments.
+                # Log-space addition also avoids overflowing the division by alpha.
+                if not logarithmic_distance:
+                    with np.errstate(divide="ignore"):
+                        np.log(matrix, out=matrix)
+                matrix -= np.log(2.0) + np.log(alpha)
+                np.logaddexp(matrix, 0.0, out=matrix)
+                with np.errstate(over="ignore"):
+                    matrix *= -alpha
+                np.exp(matrix, out=matrix)
             else:
                 raise ValueError("kernel is not supported")
         if matrix.shape != (left.shape[0], right.shape[0]) or np.any(~np.isfinite(matrix)):
@@ -599,13 +677,17 @@ class GaussianProcessSurrogate:
         # Cross-covariance and its Cholesky solution coexist while computing variance.
         # Callable kernels also need a square self-covariance block
         # to obtain the prior diagonal through the public matrix interface.
-        rows = working_elements // max(2 * training_count, 1)
+        pair_bytes = 2 * float_bytes
+        if not callable(self._fitted_kernel):
+            # Native covariance evaluation can retain a Boolean recovery mask.
+            pair_bytes += np.dtype(np.bool_).itemsize
+        rows = self.prediction_working_memory_bytes // max(pair_bytes * training_count, 1)
         if callable(self._fitted_kernel):
             rows = min(
                 rows, isqrt(training_count * training_count + working_elements) - training_count
             )
         if rows < 1:
-            minimum_bytes = max(2 * training_count, 1) * float_bytes
+            minimum_bytes = max(pair_bytes * training_count, float_bytes)
             if callable(self._fitted_kernel):
                 minimum_bytes += float_bytes
             raise ValueError(

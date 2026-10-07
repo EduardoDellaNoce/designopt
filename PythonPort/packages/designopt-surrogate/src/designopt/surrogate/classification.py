@@ -20,7 +20,7 @@ from __future__ import annotations
 import copy
 import logging
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Protocol, cast
 
 import numpy as np
@@ -50,6 +50,7 @@ from designopt.surrogate.learning_boundaries import (
 from designopt.surrogate.learning_snapshots import (
     ActiveLearningSnapshotPolicy,
     SnapshotMode,
+    _capture_model_snapshot,
 )
 from designopt.surrogate.learning_work import (
     LearningBudgetExceededError,
@@ -506,6 +507,11 @@ class SvmActiveLearningResult(ImmutableArrayRecord):
     the random source before training. The model is None when initialization finds
     no eligible design. The evaluation ledger retains previously evaluated coordinates
     independently of classifier training data; it contains no response measurements.
+    final_checkpoint holds the actual final pre-update record when final state
+    retention is enabled, including streamed runs. Metrics-only mode and
+    retain_final=False leave it unavailable. A retry can reveal predictor-budget
+    finality after the last live event; that event is not replayed.
+    It is also None when no learning round completes.
     """
 
     model: ClassificationModel | None
@@ -526,6 +532,7 @@ class SvmActiveLearningResult(ImmutableArrayRecord):
     effective_options: LearningRunOptions | None = None
     work: LearningWorkEvidence = field(default_factory=LearningWorkEvidence)
     evaluation_ledger: FloatArray = field(default_factory=lambda: np.empty((0, 0)))
+    final_checkpoint: SvmActiveLearningIteration | None = None
 
 
 def classify_designs(
@@ -706,6 +713,8 @@ def train_svm_active(
     trace_sink : callable, optional
         Receive each completed trace record for external streaming. Set
         retain_trace=False in work_policy to omit retained iteration records.
+        Finality discovered by a later retry does not replay the live event.
+        Retrieve the actual final pre-update state from result.final_checkpoint.
 
     Returns
     -------
@@ -919,6 +928,13 @@ def train_svm_active(
         policy,
     )
     records: list[SvmActiveLearningIteration] = []
+    pending_checkpoint: SvmActiveLearningIteration | None = None
+    pending_charged = False
+    pending_final_needed = (
+        policy.retain_final
+        and policy.mode in {SnapshotMode.PARAMETERS, SnapshotMode.CHECKPOINTS}
+        and ledger.policy.maximum_predictor_rows is not None
+    )
     for iteration in range(1, iterations + 1):
         if evaluated_rows >= limit:
             stop_reason = "evaluation_budget"
@@ -997,8 +1013,6 @@ def train_svm_active(
         except LearningBudgetExceededError:
             stop_reason = "predictor_row_budget"
             break
-        model_before = None
-        model_parameters = None
         if np.isfinite(limit):
             selected = selected[: int(limit - evaluated_rows)]
         ledger.require_training(designs.shape[0] + selected.shape[0])
@@ -1015,11 +1029,13 @@ def train_svm_active(
                 > ledger.policy.maximum_predictor_rows
             )
         )
-        if policy.retains_iteration(iteration, iterations, actual_final=actual_final):
-            if policy.mode is SnapshotMode.PARAMETERS:
-                model_parameters = copy.deepcopy(cast(Any, policy.parameter_snapshotter)(model))
-            else:
-                model_before = copy.deepcopy(model)
+        model_parameters, model_before = _capture_model_snapshot(
+            policy,
+            model,
+            iteration,
+            iterations,
+            actual_final=actual_final or pending_final_needed,
+        )
         evaluation = BottomUpEvaluation(None, None)
         if np.isfinite(limit):
             selected = selected[: int(limit - evaluated_rows)]
@@ -1062,18 +1078,41 @@ def train_svm_active(
             used_retry,
             model_parameters,
         )
+        emitted = record
+        if not policy.retains_iteration(iteration, iterations, actual_final=actual_final) and (
+            model_before is not None or model_parameters is not None
+        ):
+            emitted = replace(record, model_before_update=None, model_parameters_before_update=None)
+        if pending_charged:
+            ledger.replace_retained(pending_checkpoint, None)
+        pending_checkpoint, pending_charged = None, False
         ledger.completed_rounds += 1
         if ledger.policy.retain_trace:
-            ledger.retain(record)
-            records.append(record)
+            ledger.retain(emitted)
+            records.append(emitted)
+        if policy.retain_final and (model_before is not None or model_parameters is not None):
+            pending_checkpoint = record
+            if not ledger.policy.retain_trace or record is not emitted:
+                ledger.retain(record)
+                pending_charged = True
         if trace_sink is not None:
-            trace_sink(record)
+            trace_sink(emitted)
         if level is not None:
             output_logger.log(level, "Done with iteration %d!", iteration)
         if no_progress >= ledger.policy.maximum_no_progress_rounds:
             stop_reason = "no_novel_designs"
             break
 
+    if (
+        pending_checkpoint is not None
+        and ledger.policy.retain_trace
+        and records
+        and records[-1] is not pending_checkpoint
+    ):
+        if pending_charged:
+            ledger.replace_retained(pending_checkpoint, None)
+        ledger.replace_retained(records[-1], pending_checkpoint)
+        records[-1] = pending_checkpoint
     if level is not None:
         output_logger.log(level, "Completed %d rounds; %s", ledger.completed_rounds, stop_reason)
 
@@ -1096,4 +1135,5 @@ def train_svm_active(
         effective,
         ledger.evidence(),
         known,
+        final_checkpoint=pending_checkpoint,
     )

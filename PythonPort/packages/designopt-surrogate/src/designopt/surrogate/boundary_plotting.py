@@ -68,8 +68,11 @@ def plot_surrogate_boundary(
     domain_bounds : ndarray of shape (2, n_dimensions), optional
         Finite ordered plotting bounds; defaults to training-data extrema.
     resource_policy : ResourceBudgetPolicy, optional
-        Checks total grid points and estimated allocation before mesh creation.
-        Prediction batching does not bound total mesh and extraction storage.
+        Checks total grid points and known array bytes before mesh creation and extraction.
+        Screening and retained triangle arrays share the memory allowance with the grid.
+        The default permits two million grid points and 512 mebibytes of estimated arrays.
+        Model work, Python object headers, and Matplotlib storage are excluded.
+
     Returns
     -------
     tuple of matplotlib.artist.Artist
@@ -77,6 +80,17 @@ def plot_surrogate_boundary(
         set, or a one-element tuple holding the
         three-dimensional isosurface collection. The tuple can be empty when the
         requested level is not crossed.
+
+    Raises
+    ------
+    RuntimeError
+        If the model has no fitted design samples.
+    ValueError
+        If interpolation_points, fixed_variables, domain_bounds, or the surface level is invalid.
+    IndexError
+        If measure_index is outside the model prediction columns.
+    OverflowError
+        If the grid or known grid/extraction arrays exceed the resource policy.
 
     Notes
     -----
@@ -129,7 +143,9 @@ def plot_surrogate_boundary(
     policy = resource_policy or ResourceBudgetPolicy()
     total = interpolation_points ** int(free.size)
     policy.require_at_most(total, "maximum_samples", "surrogate boundary grid")
-    policy.estimate_allocation(total, train.shape[1] + 16, operation="surrogate boundary grid")
+    grid_bytes = policy.estimate_allocation(
+        total, train.shape[1] + 16, operation="surrogate boundary grid"
+    )
     intervals = [np.linspace(lower[index], upper[index], interpolation_points) for index in free]
     if free.size == 1:
         complete = np.tile(fixed, (interpolation_points, 1))
@@ -174,6 +190,8 @@ def plot_surrogate_boundary(
             grids[2],
             prediction,
             float(performance_limit),
+            resource_policy=policy,
+            retained_bytes=grid_bytes,
         )
         collection = Poly3DCollection(triangles, **cast(dict[str, Any], artist_options))
         surface_axes = cast(Any, axes)

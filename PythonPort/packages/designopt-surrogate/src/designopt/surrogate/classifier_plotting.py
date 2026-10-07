@@ -65,6 +65,7 @@ def plot_classifier_decision_boundary_2d(
     resolution: int = 201,
     level: float = 0.0,
     score_index: int = 0,
+    resource_policy: ResourceBudgetPolicy | None = None,
     **artist_options: object,
 ) -> tuple[Artist, ...]:
     """Plot a classifier's zero-score contours over its 2-D training domain.
@@ -84,6 +85,9 @@ def plot_classifier_decision_boundary_2d(
         Finite decision-score level to contour.
     score_index : int, default=0
         Nonnegative score column selected from a matrix-valued decision function.
+    resource_policy : ResourceBudgetPolicy, optional
+        Bounds grid points and known query/grid arrays. Defaults to two million points
+        and 512 mebibytes of estimated arrays. Classifier and Matplotlib work are excluded.
     **artist_options : object
         Keyword properties forwarded to :meth:`Axes.contour`.
 
@@ -92,6 +96,13 @@ def plot_classifier_decision_boundary_2d(
     tuple of matplotlib.artist.Artist
         One-element tuple containing the contour set, or an empty tuple when
         the sampled scores do not cross ``level``.
+
+    Raises
+    ------
+    ValueError
+        If training_samples, resolution, level, score_index, or classifier scores are invalid.
+    OverflowError
+        If the grid point count or estimated arrays exceed the resource policy.
 
     Notes
     -----
@@ -102,9 +113,11 @@ def plot_classifier_decision_boundary_2d(
     index is zero.
     A Matplotlib artist is a plot object, such as a line or contour, whose properties
     control its appearance.
+    The caller owns the supplied axes and remains responsible for closing its figure.
     """
 
-    samples, intervals = _grid_intervals(training_samples, 2, resolution)
+    policy = resource_policy or ResourceBudgetPolicy()
+    samples, intervals = _grid_intervals(training_samples, 2, resolution, policy)
     first, second = np.meshgrid(intervals[0], intervals[1], indexing="xy")
     query = np.column_stack((first.ravel(), second.ravel()))
     scores = _signed_score(classifier, query, score_index).reshape(first.shape)
@@ -125,6 +138,7 @@ def plot_classifier_decision_boundary_3d(
     resolution: int = 25,
     level: float = 0.0,
     score_index: int = 0,
+    resource_policy: ResourceBudgetPolicy | None = None,
     **artist_options: object,
 ) -> Poly3DCollection:
     """Plot a classifier's implicit decision surface over a 3-D domain.
@@ -145,6 +159,10 @@ def plot_classifier_decision_boundary_3d(
         Finite decision-score level extracted from the grid.
     score_index : int, default=0
         Nonnegative score column selected from a matrix-valued decision function.
+    resource_policy : ResourceBudgetPolicy, optional
+        Bounds grid points and known query, screening, and triangle arrays together.
+        Defaults to two million grid points and 512 mebibytes of estimated arrays.
+        Classifier work, Python object headers, and Matplotlib storage are excluded.
     **artist_options : object
         Keyword properties used to construct the surface collection.
 
@@ -153,6 +171,13 @@ def plot_classifier_decision_boundary_3d(
     mpl_toolkits.mplot3d.art3d.Poly3DCollection
         Collection added to ``axes``. It contains no polygons if the sampled
         score field does not cross ``level``.
+
+    Raises
+    ------
+    ValueError
+        If training_samples, resolution, level, score_index, or classifier scores are invalid.
+    OverflowError
+        If the grid point count or known grid/extraction arrays exceed the resource policy.
 
     A compact marching-tetrahedra implementation keeps this visualization
     within NumPy and Matplotlib; scikit-image is not required.
@@ -168,13 +193,23 @@ def plot_classifier_decision_boundary_3d(
     edges crossing the selected level.
     A surface collection is the Matplotlib object containing the resulting polygon
     faces.
+    The caller owns the supplied axes and remains responsible for closing its figure.
     """
 
-    samples, intervals = _grid_intervals(training_samples, 3, resolution)
+    policy = resource_policy or ResourceBudgetPolicy()
+    samples, intervals = _grid_intervals(training_samples, 3, resolution, policy)
     first, second, third = np.meshgrid(*intervals, indexing="ij")
     query = np.column_stack((first.ravel(), second.ravel(), third.ravel()))
     scores = _signed_score(classifier, query, score_index).reshape(first.shape)
-    triangles = _marching_tetrahedra(first, second, third, scores, level)
+    triangles = _marching_tetrahedra(
+        first,
+        second,
+        third,
+        scores,
+        level,
+        resource_policy=policy,
+        retained_bytes=resolution**3 * (3 + 16) * 8,
+    )
     collection = Poly3DCollection(triangles, **artist_options)
     axes.add_collection3d(collection)
     axes.set_xlim(float(np.min(samples[:, 0])), float(np.max(samples[:, 0])))
@@ -387,14 +422,44 @@ def _grid_intervals(
     training_samples: object,
     dimension: int,
     resolution: int,
+    resource_policy: ResourceBudgetPolicy,
 ) -> tuple[FloatArray, tuple[FloatArray, ...]]:
-    """Validate nondegenerate training bounds and budget the plotting grid."""
+    """Validate training bounds and reject an excessive grid before creating intervals.
+
+    Parameters
+    ----------
+    training_samples : array_like
+        Nonempty finite sample-major training matrix.
+    dimension : int
+        Required coordinate count, two or three for the public plotting routes.
+    resolution : int
+        At least two nodes along each coordinate.
+    resource_policy : ResourceBudgetPolicy
+        Grid-point and known-array byte limits. Extraction shares this policy separately.
+
+    Returns
+    -------
+    samples, intervals : tuple
+        Validated designs and one evenly spaced interval per coordinate.
+
+    Raises
+    ------
+    ValueError
+        If samples have invalid dimensions or constant coordinates, or resolution is invalid.
+    OverflowError
+        If planned grid points or known grid arrays exceed the policy.
+
+    Notes
+    -----
+    Multiply node counts to estimate total grid points before mesh allocation.
+    Reserve sixteen extra float columns per node for known plotting preparation arrays.
+    """
     samples = as_samples(training_samples, name="training_samples")
     if samples.shape[0] == 0 or samples.shape[1] != dimension:
         raise ValueError(f"training_samples must be a nonempty matrix with {dimension} columns")
     if not isinstance(resolution, int) or isinstance(resolution, bool) or resolution < 2:
         raise ValueError("resolution must be an integer of at least two")
-    policy = ResourceBudgetPolicy()
+    policy = resource_policy
     total = resolution**dimension
     policy.require_at_most(total, "maximum_samples", "classifier grid")
     policy.estimate_allocation(total, dimension + 16, operation="classifier grid")

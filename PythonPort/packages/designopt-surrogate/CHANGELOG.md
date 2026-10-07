@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Select novel sampling candidates before truncation. Keep standalone regional sampling defaults and explicit repeated-observation options.
+  Accept read-only input arrays by making owned copies when mutation is necessary.
+- Stabilize Gaussian-process kernels and sampling directions on extreme finite inputs.
+  Validate learning controls and cross-validation work before physical evaluation.
+- Account for enriched traces before retaining them. Expose the final off-cadence model checkpoint without replaying iteration callbacks.
+  Preserve one live sink event per completed learning iteration.
+- Resolve prediction keyword support at the query boundary. Preserve minimal opaque callbacks and propagate callback errors directly.
+  Load public surrogate symbols on demand within the existing distribution.
+- Admit known boundary-extraction storage and expose classifier plotting resource limits.
+  Keep teaching geometry and display choices available.
+
 - Accept historical model and evaluation rows outside a narrowed query box.
   Project sampling starts and regional bounds into the current box; reject newly proposed exterior rows.
 - Specialize degree-zero and degree-one polynomial features while preserving feature order and resource limits.

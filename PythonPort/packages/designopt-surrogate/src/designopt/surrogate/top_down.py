@@ -20,14 +20,14 @@ import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, Protocol, cast
 
 import numpy as np
 from scipy.optimize import minimize_scalar
 from scipy.spatial.distance import cdist
 
 from designopt.core import BottomUpMapping
-from designopt.core.arrays import FloatArray, ImmutableArrayRecord
+from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord
 from designopt.core.geometry import Box
 from designopt.core.resources import ResourceBudgetPolicy
 from designopt.surrogate.acquisition import (
@@ -83,8 +83,10 @@ from designopt.surrogate.models import (
 )
 from designopt.surrogate.sampling import (
     _candidate_count,
+    sample_exploration_line_search,
     sample_exploration_optimal_acquisition,
     sample_exploration_random,
+    sample_limit_line_search,
     sample_limit_optimal_acquisition,
     sample_limit_random,
 )
@@ -98,6 +100,14 @@ type ConfigurableModelFactory = Callable[..., SurrogateModel]
 type ConfigurableRegionalSamplingFunction = Callable[..., FloatArray]
 
 _MAX_PAIRWISE_DISTANCE_VALUES = 1_000_000
+_CONTEXTUAL_REGIONAL_SAMPLERS = (
+    sample_limit_random,
+    sample_exploration_random,
+    sample_limit_line_search,
+    sample_exploration_line_search,
+    sample_limit_optimal_acquisition,
+    sample_exploration_optimal_acquisition,
+)
 
 
 def _minimum_scaled_distance(
@@ -148,7 +158,24 @@ class CandidateSampler(Protocol):
         design_space: Box,
         number_candidates: int,
         rng: np.random.Generator,
-    ) -> FloatArray: ...
+    ) -> FloatArray:
+        """Draw candidate rows within the requested coordinate bounds.
+
+        Parameters
+        ----------
+        design_space : Box
+            Candidate domain.
+        number_candidates : int
+            Requested positive pool size.
+        rng : numpy.random.Generator
+            Random source controlling sampling.
+
+        Returns
+        -------
+        ndarray of shape (n_candidates, n_dimensions)
+            Finite bounded rows. Sample-major orientation puts one design in each row.
+        """
+        ...
 
 
 class CandidateOptimizer(Protocol):
@@ -160,7 +187,27 @@ class CandidateOptimizer(Protocol):
         design_space: Box,
         starts: FloatArray,
         rng: np.random.Generator,
-    ) -> AcquisitionOptimizationResult | FloatArray: ...
+    ) -> AcquisitionOptimizationResult | FloatArray:
+        """Refine acquisition starts without leaving their bounded domain.
+
+        Parameters
+        ----------
+        acquisition : callable
+            Sample-major gain callback to maximize.
+        design_space : Box
+            Finite coordinate bounds.
+        starts : ndarray of shape (n_starts, n_dimensions)
+            Starting rows for independent searches.
+        rng : numpy.random.Generator
+            Random source controlling search decisions.
+
+        Returns
+        -------
+        AcquisitionOptimizationResult or ndarray
+            Refined coordinates with optional convergence evidence. An acquisition gain
+            ranks candidate designs for their next expensive evaluation.
+        """
+        ...
 
 
 type DirectionSampler = Callable[
@@ -175,6 +222,9 @@ class CandidateRequest(ImmutableArrayRecord):
 
     An acquisition assigns designs scores for their next evaluation. The strategy is a
     function or object supplied by the caller.
+    The evaluation ledger contains known coordinates, including observations omitted
+    from the fitted model. Trainers supply their repetition policy explicitly.
+    Standalone strategy requests permit repeats unless the caller disables them.
     """
 
     model: RetainedPredictionModel
@@ -188,6 +238,24 @@ class CandidateRequest(ImmutableArrayRecord):
     region_lower: float | None = None
     region_upper: float | None = None
     acquisition_parameters: object = None
+    evaluation_ledger: FloatArray | None = None
+    allow_repeated_evaluations: bool = True
+
+    def __post_init__(self) -> None:
+        """Validate repetition context and keep known coordinates immutable.
+
+        Exact finite rows identify already evaluated designs. The ledger contains
+        coordinates without responses; it cannot replace the model's fitting data.
+        """
+        if not isinstance(self.allow_repeated_evaluations, bool):
+            raise ValueError("allow_repeated_evaluations must be bool")
+        if self.evaluation_ledger is not None:
+            object.__setattr__(
+                self,
+                "evaluation_ledger",
+                _validated_evaluation_ledger(self.evaluation_ledger, self.design_space),
+            )
+        ImmutableArrayRecord.__post_init__(self)
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -236,7 +304,21 @@ class CandidateSelection(ImmutableArrayRecord):
 class CandidateStrategy(Protocol):
     """Select one or more active-learning candidates for a request."""
 
-    def __call__(self, request: CandidateRequest) -> CandidateSelection: ...
+    def __call__(self, request: CandidateRequest) -> CandidateSelection:
+        """Select designs using the current model and workflow context.
+
+        Parameters
+        ----------
+        request : CandidateRequest
+            Model, domain, response limits, random source, and known-row context.
+
+        Returns
+        -------
+        CandidateSelection
+            Selected designs and finite gains. The trainer validates and evaluates them.
+            Known coordinates identify previous evaluations without supplying responses.
+        """
+        ...
 
 
 class RegionalSamplingFunction(Protocol):
@@ -252,7 +334,31 @@ class RegionalSamplingFunction(Protocol):
         acquisition_parameters: object,
         *,
         rng: np.random.Generator | None = None,
-    ) -> FloatArray: ...
+    ) -> FloatArray:
+        """Select designs in the requested predicted-response region.
+
+        Parameters
+        ----------
+        model : RetainedPredictionModel
+            Current predictor and retained observations.
+        design_space : Box
+            Proposal coordinate bounds.
+        measure_index : int
+            Zero-based selected response column.
+        lower_limit, upper_limit : object
+            Regional response bounds. None selects a one-sided region.
+        acquisition_parameters : object
+            Current acquisition settings.
+        rng : numpy.random.Generator or None
+            Random source controlling sampling.
+
+        Returns
+        -------
+        ndarray of shape (n_candidates, n_dimensions)
+            Bounded candidate rows. The region uses model predictions rather than
+            confirmed responses at those new designs.
+        """
+        ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -269,12 +375,39 @@ class RegionalCandidateStrategy:
     """
 
     sampling_function: RegionalSamplingFunction
+    with_evaluation_context: bool = False
 
     def __call__(self, request: CandidateRequest) -> CandidateSelection:
+        """Select a regional pool and wrap its rows as candidate evidence.
+
+        Parameters
+        ----------
+        request : CandidateRequest
+            Current predictor, bounds, selected output, and regional acquisition settings.
+
+        Returns
+        -------
+        CandidateSelection
+            Regional rows with neutral gains. Maintained samplers also receive known-row
+            context before ranking. Custom callbacks keep their existing arguments.
+
+        Raises
+        ------
+        ValueError
+            If the selected output is unavailable or the sampler returns invalid rows.
+        """
         if request.measure_index is None:
             raise ValueError("regional sampling requires a measure_index")
+        context: dict[str, object] = {}
+        if self.with_evaluation_context or any(
+            self.sampling_function is function for function in _CONTEXTUAL_REGIONAL_SAMPLERS
+        ):
+            context = {
+                "evaluation_ledger": request.evaluation_ledger,
+                "allow_repeated_evaluations": request.allow_repeated_evaluations,
+            }
         designs = _real_numeric_array(
-            self.sampling_function(
+            cast(ConfigurableRegionalSamplingFunction, self.sampling_function)(
                 request.model,
                 request.design_space,
                 request.measure_index,
@@ -282,6 +415,7 @@ class RegionalCandidateStrategy:
                 request.region_upper,
                 request.acquisition_parameters,
                 rng=request.rng,
+                **context,
             ),
             "sampling_function",
         )
@@ -391,6 +525,35 @@ class DirectionalLineOptimizer:
         starts: FloatArray,
         rng: np.random.Generator,
     ) -> AcquisitionOptimizationResult:
+        """Maximize acquisition along finite scaled rays through each start.
+
+        Parameters
+        ----------
+        acquisition : callable
+            Sample-major callback returning one finite gain per design.
+        design_space : Box
+            Coordinate bounds used to intersect each ray with the domain.
+        starts : ndarray of shape (n_starts, n_dimensions)
+            Bounded starting designs.
+        rng : numpy.random.Generator
+            Random source passed to the direction sampler.
+
+        Returns
+        -------
+        AcquisitionOptimizationResult
+            Refined starts, convergence evidence, and actual optimization work.
+
+        Raises
+        ------
+        ValueError
+            If starts, direction rows, or acquisition gains are invalid.
+
+        Notes
+        -----
+        Copy collaborator directions and scale by their largest magnitude before taking
+        a norm. This keeps huge and tiny finite rays equivalent and preserves callback
+        buffers. Intersect the normalized ray with the box and minimize negative gain.
+        """
         points = _validate_candidates(starts, design_space)
         output = points.copy()
         converged = True
@@ -411,12 +574,15 @@ class DirectionalLineOptimizer:
                     rng,
                 ),
                 "direction_sampler",
-            )
+            ).copy()
             if directions.shape != (self.number_directions, design_space.dimension):
                 raise ValueError("direction_sampler returned an invalid matrix")
-            norms = np.linalg.norm(directions, ord=self.vector_norm, axis=1)
-            if np.any(~np.isfinite(directions)) or np.any(norms <= 0):
+            magnitude = np.max(np.abs(directions), axis=1)
+            if np.any(~np.isfinite(directions)) or np.any(magnitude <= 0):
                 raise ValueError("direction_sampler returned invalid directions")
+            # Scale first so a finite ray cannot overflow or underflow in its norm.
+            directions /= magnitude[:, None]
+            norms = np.linalg.norm(directions, ord=self.vector_norm, axis=1)
             directions /= norms[:, None]
             for direction in directions:
                 lower_step = -np.inf
@@ -514,15 +680,29 @@ def _select_candidates(
     optimizer: CandidateOptimizer | None,
     save_candidates: bool,
     nonconvergence: Literal["use_candidate", "error"] = "use_candidate",
+    region_membership: Callable[[FloatArray], BoolArray] | None = None,
 ) -> CandidateSelection:
-    """Choose the highest-scoring finite candidate rows with stable tie ordering."""
+    """Rank eligible finite rows before truncation, preserving stable tie ordering.
+
+    Remove known coordinates before selecting optimizer starts and final candidates
+    when the request disables repetition. Keep full pool scores for saved evidence.
+    This prevents a known winner from hiding a lower-scoring novel candidate.
+    If region membership is supplied, prefer eligible members of the combined
+    sampled/refined pool. Use regional fallback only when that pool has no member.
+    """
     scores = _real_numeric_array(objective(candidates), "objective").reshape(-1)
     if scores.shape != (candidates.shape[0],) or np.any(~np.isfinite(scores)):
         raise ValueError("acquisition must return one finite value per candidate")
-    selected_count = min(number_selected, candidates.shape[0])
-    order = np.argsort(-scores, kind="stable")[:selected_count]
+    eligible = np.ones(candidates.shape[0], dtype=bool)
+    if not request.allow_repeated_evaluations and request.evaluation_ledger is not None:
+        eligible = ~_existing_rows(candidates, request.evaluation_ledger)
+    ranked = np.flatnonzero(eligible)
+    if not request.allow_repeated_evaluations:
+        _, unique = np.unique(candidates[ranked], axis=0, return_index=True)
+        ranked = ranked[np.sort(unique)]
+    order = ranked[np.argsort(-scores[ranked], kind="stable")[:number_selected]]
     optimizer_result = None
-    if optimizer is not None:
+    if optimizer is not None and order.size:
         outcome = optimizer(objective, request.design_space, candidates[order], request.rng)
         optimizer_result = outcome if isinstance(outcome, AcquisitionOptimizationResult) else None
         refined = _validate_candidates(
@@ -536,13 +716,29 @@ def _select_candidates(
             raise ValueError("acquisition returned invalid refined scores")
         candidates = np.vstack((candidates, refined))
         scores = np.concatenate((scores, refined_scores))
-        order = np.argsort(-scores, kind="stable")[:selected_count]
+        eligible = np.ones(candidates.shape[0], dtype=bool)
+        if not request.allow_repeated_evaluations and request.evaluation_ledger is not None:
+            eligible = ~_existing_rows(candidates, request.evaluation_ledger)
+        ranked = np.flatnonzero(eligible)
+        if not request.allow_repeated_evaluations:
+            _, unique = np.unique(candidates[ranked], axis=0, return_index=True)
+            ranked = ranked[np.sort(unique)]
+    membership = None
+    used_region_fallback = False
+    if region_membership is not None and ranked.size:
+        membership = region_membership(candidates)
+        used_region_fallback = not bool(np.any(membership[ranked]))
+        if not used_region_fallback:
+            ranked = ranked[membership[ranked]]
+    order = ranked[np.argsort(-scores[ranked], kind="stable")[:number_selected]]
     return CandidateSelection(
         candidates[order],
         scores[order],
         candidates if save_candidates else None,
         scores if save_candidates else None,
         optimizer_result=optimizer_result,
+        is_in_requested_region=None if membership is None else membership[order],
+        used_region_fallback=used_region_fallback,
     )
 
 
@@ -593,6 +789,20 @@ class LimitCandidateStrategy:
         )
 
     def __call__(self, request: CandidateRequest) -> CandidateSelection:
+        """Rank novel candidates by their predicted response-limit risk.
+
+        Parameters
+        ----------
+        request : CandidateRequest
+            Current model, bounds, response limits, and optional known coordinates.
+
+        Returns
+        -------
+        CandidateSelection
+            Largest eligible gains, including eligible optimizer refinements. Remove
+            known rows before truncation when repeats are disabled. Limit uncertainty
+            measures the risk of assigning the wrong response-feasibility label.
+        """
         candidates = _validate_candidates(
             self.sampler(request.design_space, self.number_candidates, request.rng),
             request.design_space,
@@ -665,6 +875,20 @@ class ExplorationCandidateStrategy:
         )
 
     def __call__(self, request: CandidateRequest) -> CandidateSelection:
+        """Rank novel candidates by uncertainty or nearest-training distance.
+
+        Parameters
+        ----------
+        request : CandidateRequest
+            Current model, domain, optional region, and known-row context.
+
+        Returns
+        -------
+        CandidateSelection
+            Eligible exploratory designs and region-fallback evidence. Uncertainty ranks
+            probabilistic models. Maximin distance ranks point-prediction models by their
+            distance from the closest retained observation.
+        """
         candidates = _validate_candidates(
             self.sampler(request.design_space, self.number_candidates, request.rng),
             request.design_space,
@@ -712,32 +936,25 @@ class ExplorationCandidateStrategy:
                     valid = measure < request.region_lower
                 else:
                     valid = (measure >= request.region_lower) & (measure <= request.region_upper)
-                if np.any(valid):
+                eligible = np.ones(designs.shape[0], dtype=bool)
+                if not request.allow_repeated_evaluations and request.evaluation_ledger is not None:
+                    eligible = ~_existing_rows(designs, request.evaluation_ledger)
+                if np.any(valid & eligible):
                     scores[~valid] = -np.finfo(float).max
             return scores
 
-        selection = _select_candidates(
-            request,
-            candidates,
-            acquisition,
-            self.number_selected,
-            self.optimizer,
-            self.save_candidates,
-            self.nonconvergence,
-        )
-        if request.measure_index is None:
-            return selection
-        pool_mean = validate_prediction_batch(
-            request.model.predict(candidates), candidates.shape[0], request.lower_limits.size
-        ).mean[:, request.measure_index]
-        selected_mean = validate_prediction_batch(
-            request.model.predict(selection.designs),
-            selection.designs.shape[0],
-            request.lower_limits.size,
-        ).mean[:, request.measure_index]
+        def region_membership(designs: FloatArray) -> BoolArray:
+            """Classify the combined pool before selection uses regional fallback.
 
-        def membership(mean: FloatArray) -> np.ndarray:
-            """Apply strict outside or inclusive between-limit membership."""
+            Predict the selected response for every sampled and refined coordinate.
+            Apply strict outside bounds or inclusive between-limit bounds.
+            The selector prefers eligible regional members across the entire pool.
+            This prevents separate refinement batches from activating false fallback.
+            """
+            assert request.measure_index is not None
+            mean = validate_prediction_batch(
+                request.model.predict(designs), designs.shape[0], request.lower_limits.size
+            ).mean[:, request.measure_index]
             if request.region_lower is None:
                 assert request.region_upper is not None
                 return mean > request.region_upper
@@ -745,10 +962,15 @@ class ExplorationCandidateStrategy:
                 return mean < request.region_lower
             return (mean >= request.region_lower) & (mean <= request.region_upper)
 
-        return replace(
-            selection,
-            is_in_requested_region=membership(selected_mean),
-            used_region_fallback=not bool(np.any(membership(pool_mean))),
+        return _select_candidates(
+            request,
+            candidates,
+            acquisition,
+            self.number_selected,
+            self.optimizer,
+            self.save_candidates,
+            self.nonconvergence,
+            region_membership if request.measure_index is not None else None,
         )
 
 
@@ -778,7 +1000,16 @@ class TopDownIteration(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class TopDownActiveLearningResult(ImmutableArrayRecord):
-    """Trained model, full data, initialization data, options, and iterations."""
+    """Trained model, full data, initialization data, options, and iterations.
+
+    ``final_checkpoint`` contains the last completed pre-update record when the
+    snapshot policy requests final retention. It remains available without a retained
+    trace. An unexpected predictor-budget stop can identify finality after that record
+    was streamed. The live sink still receives exactly one event per completed round;
+    read the corrected final checkpoint from this result instead of replaying events.
+    Metrics-only mode and retain_final=False leave this field unavailable.
+    It is also None when no learning round completes.
+    """
 
     model: SurrogateModel | None
     design_samples: FloatArray
@@ -805,6 +1036,7 @@ class TopDownActiveLearningResult(ImmutableArrayRecord):
     effective_options: LearningRunOptions | None = None
     work: LearningWorkEvidence = field(default_factory=LearningWorkEvidence)
     evaluation_ledger: FloatArray | None = None
+    final_checkpoint: TopDownIteration | None = None
 
 
 def _measure(
@@ -866,6 +1098,7 @@ def train_top_down(
     resource_policy: ResourceBudgetPolicy | None = None,
     work_policy: LearningWorkPolicy | None = None,
     trace_sink: Callable[[TopDownIteration], None] | None = None,
+    _record_enricher: Callable[[TopDownIteration], TopDownIteration] | None = None,
 ) -> TopDownActiveLearningResult:
     """Train a surrogate by alternating limit and exploration selections.
 
@@ -927,6 +1160,11 @@ def train_top_down(
     trace_sink : callable, optional
         Receive each completed TopDownIteration; retain_trace=False in work_policy
         streams records without accumulating iteration history.
+        Finality discovered during the next proposal does not replay this event.
+        The result's final_checkpoint provides the final retained pre-update state.
+    _record_enricher : callable, optional
+        Internal mapping-facade hook that adds complete response channels before
+        retention accounting and live streaming. Direct callers normally omit it.
 
     Returns
     -------
@@ -959,8 +1197,8 @@ def train_top_down(
     caller function as they complete.
     """
 
-    if iterations < 0:
-        raise ValueError("iterations must be nonnegative")
+    if isinstance(iterations, bool) or not isinstance(iterations, int) or iterations < 0:
+        raise ValueError("iterations must be a nonnegative integer")
     no_progress = 0
     resource = resource_policy or ResourceBudgetPolicy()
     ledger = LearningLedger(effective_work_policy(work_policy, resource))
@@ -1083,6 +1321,59 @@ def train_top_down(
     )
     records: list[TopDownIteration] = []
     acquisition_parameters = acquisition_parameters_initial
+    pending_checkpoint: TopDownIteration | None = None
+    pending_charged = False
+    pending_final_needed = (
+        resolved_snapshot_policy.retain_final
+        and resolved_snapshot_policy.mode in {SnapshotMode.PARAMETERS, SnapshotMode.CHECKPOINTS}
+        and ledger.policy.maximum_predictor_rows is not None
+    )
+
+    def complete_round(record: TopDownIteration, actual_final: bool) -> None:
+        """Account complete channels, retain one pending checkpoint, and emit one live record.
+
+        Parameters
+        ----------
+        record : TopDownIteration
+            Completed pre-update evidence, including a pending snapshot when needed.
+        actual_final : bool
+            Whether configured work or progress already identifies this round as final.
+
+        Notes
+        -----
+        Enrich response channels before charging retained bytes. Keep cadence-selected
+        state in the live trace. A predictor cap can stop the next proposal unexpectedly,
+        so reserve one additional pre-update record until finality becomes known.
+        Replace this reservation on the next completed round; never replay sink events.
+        """
+        nonlocal pending_checkpoint, pending_charged
+        if _record_enricher is not None:
+            record = _record_enricher(record)
+        emitted = record
+        if not resolved_snapshot_policy.retains_iteration(
+            record.iteration, iterations, actual_final=actual_final
+        ) and (
+            record.model_before_update is not None
+            or record.model_parameters_before_update is not None
+        ):
+            emitted = replace(record, model_before_update=None, model_parameters_before_update=None)
+        if pending_charged:
+            ledger.replace_retained(pending_checkpoint, None)
+        pending_checkpoint, pending_charged = None, False
+        ledger.completed_rounds += 1
+        if ledger.policy.retain_trace:
+            ledger.retain(emitted)
+            records.append(emitted)
+        if resolved_snapshot_policy.retain_final and (
+            record.model_before_update is not None
+            or record.model_parameters_before_update is not None
+        ):
+            pending_checkpoint = record
+            if not ledger.policy.retain_trace or record is not emitted:
+                ledger.retain(record)
+                pending_charged = True
+        if trace_sink is not None:
+            trace_sink(emitted)
 
     for iteration in range(1, iterations + 1):
         if evaluated_rows >= limit:
@@ -1126,6 +1417,8 @@ def train_top_down(
                                     None,
                                     float(upper[measure_index]),
                                     acquisition_parameters,
+                                    evaluation_ledger=known,
+                                    allow_repeated_evaluations=allow_repeated_evaluations,
                                 )
                             )
                         )
@@ -1148,6 +1441,8 @@ def train_top_down(
                                     float(lower[measure_index]),
                                     None,
                                     acquisition_parameters,
+                                    evaluation_ledger=known,
+                                    allow_repeated_evaluations=allow_repeated_evaluations,
                                 )
                             )
                         )
@@ -1171,6 +1466,8 @@ def train_top_down(
                                 float(lower[measure_index]),
                                 float(upper[measure_index]),
                                 acquisition_parameters,
+                                evaluation_ledger=known,
+                                allow_repeated_evaluations=allow_repeated_evaluations,
                             )
                         )
                     )
@@ -1198,6 +1495,8 @@ def train_top_down(
                                     region_lower,
                                     region_upper,
                                     acquisition_parameters,
+                                    evaluation_ledger=known,
+                                    allow_repeated_evaluations=allow_repeated_evaluations,
                                 )
                             )
                         )
@@ -1213,7 +1512,11 @@ def train_top_down(
                 or ledger.requested_predictor_rows == ledger.policy.maximum_predictor_rows
             )
             model_parameters_before, model_before = _capture_model_snapshot(
-                resolved_snapshot_policy, model, iteration, iterations, actual_final=actual_final
+                resolved_snapshot_policy,
+                model,
+                iteration,
+                iterations,
+                actual_final=actual_final or pending_final_needed,
             )
             record = TopDownIteration(
                 iteration,
@@ -1226,12 +1529,7 @@ def train_top_down(
                 model_before,
                 model_parameters_before_update=model_parameters_before,
             )
-            ledger.completed_rounds += 1
-            if ledger.policy.retain_trace:
-                ledger.retain(record)
-                records.append(record)
-            if trace_sink is not None:
-                trace_sink(record)
+            complete_round(record, actual_final)
             if no_progress >= ledger.policy.maximum_no_progress_rounds and iteration < iterations:
                 stop_reason = "no_novel_designs"
                 break
@@ -1267,7 +1565,11 @@ def train_top_down(
             or ledger.requested_predictor_rows == ledger.policy.maximum_predictor_rows
         )
         model_parameters_before, model_before = _capture_model_snapshot(
-            resolved_snapshot_policy, model, iteration, iterations, actual_final=actual_final
+            resolved_snapshot_policy,
+            model,
+            iteration,
+            iterations,
+            actual_final=actual_final or pending_final_needed,
         )
         if proposed.shape[0]:
             selected_measures = _measure(measure_function, proposed, measures.shape[1])
@@ -1293,15 +1595,20 @@ def train_top_down(
             skipped_repeated_evaluations=0 if allow_repeated_evaluations else repeated,
             repeated_evaluations=repeated if allow_repeated_evaluations else 0,
         )
-        ledger.completed_rounds += 1
-        if ledger.policy.retain_trace:
-            ledger.retain(record)
-            records.append(record)
-        if trace_sink is not None:
-            trace_sink(record)
+        complete_round(record, actual_final)
         if no_progress >= ledger.policy.maximum_no_progress_rounds and iteration < iterations:
             stop_reason = "no_novel_designs"
             break
+    if (
+        pending_checkpoint is not None
+        and ledger.policy.retain_trace
+        and records
+        and records[-1] is not pending_checkpoint
+    ):
+        if pending_charged:
+            ledger.replace_retained(pending_checkpoint, None)
+        ledger.replace_retained(records[-1], pending_checkpoint)
+        records[-1] = pending_checkpoint
     return TopDownActiveLearningResult(
         model,
         designs,
@@ -1335,6 +1642,7 @@ def train_top_down(
         ),
         work=ledger.evidence(),
         evaluation_ledger=known,
+        final_checkpoint=pending_checkpoint,
     )
 
 
@@ -1352,6 +1660,7 @@ def _configured_regional_strategy(
     shared with the caller.
     """
     options = {**common_options, **route_options}
+    with_context = any(function is sampler for sampler in _CONTEXTUAL_REGIONAL_SAMPLERS)
 
     def sample(
         model: RetainedPredictionModel,
@@ -1362,6 +1671,8 @@ def _configured_regional_strategy(
         acquisition_parameters: object,
         *,
         rng: np.random.Generator | None = None,
+        evaluation_ledger: FloatArray | None = None,
+        allow_repeated_evaluations: bool = True,
     ) -> FloatArray:
         """Invoke the configured regional sampling function.
 
@@ -1379,12 +1690,24 @@ def _configured_regional_strategy(
             Current acquisition state.
         rng : numpy.random.Generator, optional
             Generator controlling stochastic sampling.
+        evaluation_ledger : ndarray or None
+            Known coordinates forwarded only to maintained contextual samplers.
+        allow_repeated_evaluations : bool, default=True
+            Workflow repetition policy. Custom callback arguments remain unchanged.
 
         Returns
         -------
         ndarray of shape (n_candidates, n_dimensions)
             Candidate rows returned by the configured sampler.
         """
+        context = (
+            {
+                "evaluation_ledger": evaluation_ledger,
+                "allow_repeated_evaluations": allow_repeated_evaluations,
+            }
+            if with_context
+            else {}
+        )
         return _real_numeric_array(
             function(
                 model,
@@ -1394,12 +1717,12 @@ def _configured_regional_strategy(
                 upper_limit,
                 acquisition_parameters,
                 rng=rng,
-                **options,
+                **{**options, **context},
             ),
             "function",
         )
 
-    return RegionalCandidateStrategy(sample)
+    return RegionalCandidateStrategy(sample, with_evaluation_context=with_context)
 
 
 def _initial_region(value: Box | FloatArray | None, design_space: Box) -> Box:
@@ -1606,6 +1929,8 @@ def train_top_down_mapping(
     group such as performance or physical feasibility.
     """
 
+    if isinstance(iterations, bool) or not isinstance(iterations, int) or iterations < 0:
+        raise ValueError("iterations must be a nonnegative integer")
     if (
         isinstance(number_initial_evaluations, bool)
         or not isinstance(number_initial_evaluations, int)
@@ -1755,7 +2080,6 @@ def train_top_down_mapping(
         """
         return factory_source(**options)
 
-    evaluations: list[BottomUpEvaluation] = []
     initial_evaluation_data: BottomUpEvaluation | None = None
     latest_evaluation: BottomUpEvaluation | None = None
     use_performance = _use_performance(measure_choice)
@@ -1778,20 +2102,23 @@ def train_top_down_mapping(
         latest_evaluation = evaluation
         if initial_model is None and initial_evaluation_data is None:
             initial_evaluation_data = evaluation
-        if work.retain_trace:
-            evaluations.append(evaluation)
         return _chosen_measure(evaluation, use_performance)
 
-    def stream_record(record: TopDownIteration) -> None:
-        """Stream complete bottom-up channels without retaining prior evaluations.
+    def enrich_record(record: TopDownIteration) -> TopDownIteration:
+        """Attach complete bottom-up channels before byte accounting or streaming.
 
         Parameters
         ----------
         record : TopDownIteration
             Newly completed low-level selection/evaluation evidence.
+
+        Returns
+        -------
+        TopDownIteration
+            Complete response evidence for the selected rows. Empty rounds keep
+            unavailable channels. Only the latest evaluation is needed, so this
+            enrichment does not accumulate a separate evaluation history.
         """
-        if trace_sink is None:
-            return
         if record.selected_designs.shape[0] and latest_evaluation is not None:
             record = replace(
                 record,
@@ -1799,7 +2126,7 @@ def train_top_down_mapping(
                 physical_feasibility=latest_evaluation.physical_feasibility,
                 mapping_metadata=latest_evaluation.metadata,
             )
-        trace_sink(record)
+        return record
 
     if initial_model is None:
         number_initial_evaluations = int(min(number_initial_evaluations, limit))
@@ -1896,7 +2223,8 @@ def train_top_down_mapping(
         maximum_model_fits=maximum_model_fits,
         resource_policy=resource_policy,
         work_policy=work,
-        trace_sink=stream_record if trace_sink is not None else None,
+        trace_sink=trace_sink,
+        _record_enricher=enrich_record,
         pure_exploration_cadence=pure_exploration_cadence,
         acquisition_parameters_initial=(
             default_parameters
@@ -1910,26 +2238,7 @@ def train_top_down_mapping(
         rng=generator,
     )
 
-    evaluation_index = 0
-    initial_evaluation: BottomUpEvaluation | None = None
-    if initial_model is None:
-        initial_evaluation = initial_evaluation_data
-        evaluation_index = 1
-    enriched_iterations: list[TopDownIteration] = []
-    for record in result.iterations:
-        if record.selected_designs.shape[0] == 0:
-            enriched_iterations.append(record)
-            continue
-        evaluation = evaluations[evaluation_index]
-        evaluation_index += 1
-        enriched_iterations.append(
-            replace(
-                record,
-                performance=evaluation.performance,
-                physical_feasibility=evaluation.physical_feasibility,
-                mapping_metadata=evaluation.metadata,
-            )
-        )
+    initial_evaluation = initial_evaluation_data if initial_model is None else None
     if level is not None:
         output_logger.log(
             level, "Completed %d rounds; %s", result.work.completed_rounds, result.stop_reason
@@ -1954,7 +2263,6 @@ def train_top_down_mapping(
         result,
         effective_options=effective,
         initial_rng_state=initial_rng_state,
-        iterations=tuple(enriched_iterations),
         initial_designs=(result.initial_designs if initial_model is None else initial_designs),
         initial_performance=(
             None if initial_evaluation is None else initial_evaluation.performance

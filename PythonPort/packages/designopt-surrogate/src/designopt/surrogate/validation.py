@@ -251,6 +251,8 @@ def cross_validate(
         matrices are subset on both training-row axes; final fitting uses all rows.
     diagnostic_weights : ndarray of shape (n_samples,), optional
         Independent nonnegative reporting weights, subset for fold metrics.
+        Every held-out fold must contain positive diagnostic weight mass.
+        This requirement is checked before creating or fitting any fold model.
     fit_metadata : FitMetadataPolicy, optional
         Row-associated fitting data selected with each training fold.
     fit_adapter : callable, optional
@@ -362,6 +364,10 @@ def cross_validate(
     ):
         raise ValueError("training_weights must be aligned vector or covariance matrix")
     diagnostics = observation_weights(diagnostic_weights, x.shape[0])
+    if diagnostics is not None:
+        for fold in range(number_folds):
+            if not np.any(diagnostics[folds == fold] > 0):
+                raise ValueError(f"diagnostic_weights must have positive mass in fold {fold + 1}")
     metadata = (fit_metadata or FitMetadataPolicy()).subset(np.arange(x.shape[0]), x.shape[0])
     ledger = LearningLedger(effective_work_policy(work_policy, ResourceBudgetPolicy()))
     ledger.require_training(x.shape[0])

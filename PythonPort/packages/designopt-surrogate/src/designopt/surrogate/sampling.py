@@ -36,7 +36,12 @@ from designopt.surrogate.active_learning import (
     gaussian_misclassification_acquisition,
     uniform_design_box_sampler,
 )
-from designopt.surrogate.learning_boundaries import BoxSamplingFunction, _validate_box_sample
+from designopt.surrogate.learning_boundaries import (
+    BoxSamplingFunction,
+    _existing_rows,
+    _validate_box_sample,
+    _validated_evaluation_ledger,
+)
 from designopt.surrogate.model_protocols import (
     Prediction,
     RetainedPredictionModel,
@@ -65,7 +70,26 @@ class LimitAcquisition(Protocol):
         upper_limits: FloatArray,
         exploration_factor: float,
         **options: object,
-    ) -> FloatArray: ...
+    ) -> FloatArray:
+        """Score each prediction for a response-limit evaluation.
+
+        Parameters
+        ----------
+        prediction : Prediction
+            Sample-major means and available predictive uncertainty.
+        lower_limits, upper_limits : ndarray
+            Inclusive response bounds for each output.
+        exploration_factor : float
+            Weight controlling uncertainty-driven exploration.
+        options : object
+            Named acquisition settings.
+
+        Returns
+        -------
+        ndarray of shape (n_samples,)
+            One gain per predicted design. Acquisition scores rank designs for evaluation.
+        """
+        ...
 
 
 class InitialPointSelector(Protocol):
@@ -77,7 +101,24 @@ class InitialPointSelector(Protocol):
         number_selected: int,
         rng: np.random.Generator,
         **options: object,
-    ) -> IntArray: ...
+    ) -> IntArray:
+        """Select existing training-row indices for line-search starts.
+
+        Parameters
+        ----------
+        number_available, number_selected : int
+            Available training rows and requested starts.
+        rng : numpy.random.Generator
+            Random source controlling selection.
+        options : object
+            Named selection settings, including any replacement policy.
+
+        Returns
+        -------
+        ndarray of int, shape (number_selected,)
+            Selected indices. Replacement permits more starts than distinct training rows.
+        """
+        ...
 
 
 class DirectionSamplingFunction(Protocol):
@@ -89,7 +130,24 @@ class DirectionSamplingFunction(Protocol):
         dimension: int,
         rng: np.random.Generator,
         **options: object,
-    ) -> FloatArray: ...
+    ) -> FloatArray:
+        """Generate direction rows for bounded line searches.
+
+        Parameters
+        ----------
+        number_directions, dimension : int
+            Requested direction rows and components per row.
+        rng : numpy.random.Generator
+            Random source controlling direction generation.
+        options : object
+            Named sampling settings.
+
+        Returns
+        -------
+        ndarray of shape (number_directions, dimension)
+            Finite nonzero rays. A ray extends a starting design in one direction.
+        """
+        ...
 
 
 class InternalAcquisitionOptimizer(Protocol):
@@ -110,7 +168,31 @@ class InternalAcquisitionOptimizer(Protocol):
         constraint: ConstraintFunction | None,
         rng: np.random.Generator,
         **options: object,
-    ) -> AcquisitionOptimizationResult | tuple[FloatArray, float]: ...
+    ) -> AcquisitionOptimizationResult | tuple[FloatArray, float]:
+        """Refine one acquisition start under optional predicted constraints.
+
+        Parameters
+        ----------
+        acquisition : callable
+            Sample-major gain callback to maximize.
+        design_space : Box
+            Finite coordinate bounds.
+        initial_design : ndarray of shape (n_dimensions,)
+            Starting coordinate row.
+        constraint : callable or None
+            Residual callback. Nonpositive residuals indicate feasible designs.
+        rng : numpy.random.Generator
+            Random source controlling stochastic searches.
+        options : object
+            Named optimizer settings.
+
+        Returns
+        -------
+        AcquisitionOptimizationResult or tuple
+            Candidate and negative acquisition objective, with optional convergence data.
+            Negating a gain turns maximization into minimization.
+        """
+        ...
 
 
 def random_initial_point_selector(
@@ -496,6 +578,43 @@ def _cutoff(margin: FloatArray, minimum: float, maximum: float) -> NDArray[np.bo
     return selected
 
 
+def _candidate_eligibility(
+    designs: FloatArray,
+    design_space: Box,
+    evaluation_ledger: FloatArray | None,
+    allow_repeated_evaluations: bool,
+) -> NDArray[np.bool_]:
+    """Identify novel candidate rows when a workflow disables repeated evaluations.
+
+    Parameters
+    ----------
+    designs : ndarray of shape (n_candidates, n_dimensions)
+        Validated candidate coordinates.
+    design_space : Box
+        Proposal domain; supplies the ledger coordinate width.
+    evaluation_ledger : ndarray or None
+        Previously evaluated coordinates, including rows outside a narrowed box.
+    allow_repeated_evaluations : bool
+        True retains the standalone sampler's existing repeated-design behavior.
+
+    Returns
+    -------
+    ndarray of bool, shape (n_candidates,)
+        Eligible rows. Exact coordinate matching excludes known rows before ranking.
+
+    Raises
+    ------
+    ValueError
+        If the ledger is malformed or the repetition control is not Boolean.
+    """
+    if not isinstance(allow_repeated_evaluations, bool):
+        raise ValueError("allow_repeated_evaluations must be bool")
+    if allow_repeated_evaluations:
+        return np.ones(designs.shape[0], dtype=bool)
+    known = _validated_evaluation_ledger(evaluation_ledger, design_space)
+    return ~_existing_rows(designs, known)
+
+
 def sample_limit_random(
     model: RetainedPredictionModel,
     design_space: Box,
@@ -513,6 +632,8 @@ def sample_limit_random(
     distance_options: Mapping[str, object] | None = None,
     rng: np.random.Generator | None = None,
     resource_policy: ResourceBudgetPolicy | None = None,
+    evaluation_ledger: FloatArray | None = None,
+    allow_repeated_evaluations: bool = True,
 ) -> FloatArray:
     """Sample a maximin design near either requested measure limit.
 
@@ -543,9 +664,15 @@ def sample_limit_random(
     rng : numpy.random.Generator, optional
         Generator controlling candidate sampling.
 
+    evaluation_ledger : ndarray or None
+        Previously evaluated coordinates supplied by a learning workflow.
+    allow_repeated_evaluations : bool, default=True
+        Preserve standalone repeated-design selection when True. False excludes
+        ledger coordinates before ranking and returns an empty pool if none remain.
+
     Returns
     -------
-    ndarray of shape (1, n_dimensions)
+    ndarray of shape (0 or 1, n_dimensions)
         Boundary-near candidate farthest from retained training points.
 
     Notes
@@ -574,6 +701,13 @@ def sample_limit_random(
     candidates = _sample(
         sampling_function, region, count, generator, sampling_options, resource_policy
     )
+    candidates = candidates[
+        _candidate_eligibility(
+            candidates, design_space, evaluation_ledger, allow_repeated_evaluations
+        )
+    ]
+    if not candidates.shape[0]:
+        return candidates.copy()
     margin = _margin_to_limits(_predict_measure(model, candidates, measure_index), lower, upper)
     selected = candidates[_cutoff(margin, minimum_tolerance_cutoff, maximum_tolerance_cutoff)]
     index = select_max_distance(
@@ -601,6 +735,8 @@ def sample_exploration_random(
     distance_options: Mapping[str, object] | None = None,
     rng: np.random.Generator | None = None,
     resource_policy: ResourceBudgetPolicy | None = None,
+    evaluation_ledger: FloatArray | None = None,
+    allow_repeated_evaluations: bool = True,
 ) -> FloatArray:
     """Sample a maximin design in the requested predicted-measure region.
 
@@ -629,9 +765,15 @@ def sample_exploration_random(
     rng : numpy.random.Generator, optional
         Generator controlling sampling.
 
+    evaluation_ledger : ndarray or None
+        Previously evaluated coordinates supplied by a learning workflow.
+    allow_repeated_evaluations : bool, default=True
+        Preserve standalone repeated-design selection when True. False excludes
+        ledger coordinates before ranking and returns an empty pool if none remain.
+
     Returns
     -------
-    ndarray of shape (1, n_dimensions)
+    ndarray of shape (0 or 1, n_dimensions)
         Maximin in-region candidate, or the candidate closest to the region.
 
     Notes
@@ -657,6 +799,13 @@ def sample_exploration_random(
     candidates = _sample(
         sampling_function, region, count, generator, sampling_options, resource_policy
     )
+    candidates = candidates[
+        _candidate_eligibility(
+            candidates, design_space, evaluation_ledger, allow_repeated_evaluations
+        )
+    ]
+    if not candidates.shape[0]:
+        return candidates.copy()
     candidate_measure = _predict_measure(model, candidates, measure_index)
     valid, margin = _region_membership_and_margin(candidate_measure, lower, upper)
     if np.any(valid):
@@ -767,6 +916,8 @@ def sample_limit_line_search(
     distance_options: Mapping[str, object] | None = None,
     rng: np.random.Generator | None = None,
     resource_policy: ResourceBudgetPolicy | None = None,
+    evaluation_ledger: FloatArray | None = None,
+    allow_repeated_evaluations: bool = True,
 ) -> FloatArray:
     """Search both ray directions for predicted limit-boundary points.
 
@@ -803,9 +954,15 @@ def sample_limit_line_search(
     rng : numpy.random.Generator, optional
         Generator controlling start and direction choices.
 
+    evaluation_ledger : ndarray or None
+        Previously evaluated coordinates supplied by a learning workflow.
+    allow_repeated_evaluations : bool, default=True
+        Preserve standalone repeated-design selection when True. False excludes
+        ledger coordinates before ranking and returns an empty pool if none remain.
+
     Returns
     -------
-    ndarray of shape (1, n_dimensions)
+    ndarray of shape (0 or 1, n_dimensions)
         Boundary candidate maximizing distance from training designs.
 
     Notes
@@ -873,6 +1030,13 @@ def sample_limit_line_search(
     candidates = np.vstack(
         (starts + positive[:, None] * directions, starts + negative[:, None] * -directions)
     )
+    candidates = candidates[
+        _candidate_eligibility(
+            candidates, design_space, evaluation_ledger, allow_repeated_evaluations
+        )
+    ]
+    if not candidates.shape[0]:
+        return candidates.copy()
     margin = _margin_to_limits(_predict_measure(model, candidates, measure_index), lower, upper)
     selected_candidates = candidates[
         _cutoff(margin, minimum_tolerance_cutoff, maximum_tolerance_cutoff)
@@ -905,6 +1069,8 @@ def sample_exploration_line_search(
     distance_options: Mapping[str, object] | None = None,
     rng: np.random.Generator | None = None,
     resource_policy: ResourceBudgetPolicy | None = None,
+    evaluation_ledger: FloatArray | None = None,
+    allow_repeated_evaluations: bool = True,
 ) -> FloatArray:
     """Interpolate across predicted regional chords and select maximin.
 
@@ -939,9 +1105,15 @@ def sample_exploration_line_search(
     rng : numpy.random.Generator, optional
         Generator controlling random choices and chord interpolation.
 
+    evaluation_ledger : ndarray or None
+        Previously evaluated coordinates supplied by a learning workflow.
+    allow_repeated_evaluations : bool, default=True
+        Preserve standalone repeated-design selection when True. False excludes
+        ledger coordinates before ranking and returns an empty pool if none remain.
+
     Returns
     -------
-    ndarray of shape (1, n_dimensions)
+    ndarray of shape (0 or 1, n_dimensions)
         Maximin in-region chord point, or the point closest to the region.
 
     Notes
@@ -1010,6 +1182,13 @@ def sample_exploration_line_search(
     second = starts + negative[:, None] * -directions
     fraction = generator.random(size=(starts.shape[0], 1))
     candidates = first + fraction * (second - first)
+    candidates = candidates[
+        _candidate_eligibility(
+            candidates, design_space, evaluation_ledger, allow_repeated_evaluations
+        )
+    ]
+    if not candidates.shape[0]:
+        return candidates.copy()
     valid, margin = _region_membership_and_margin(
         _predict_measure(model, candidates, measure_index), lower, upper
     )
@@ -1064,6 +1243,8 @@ def sample_limit_optimal_acquisition(
     nonconvergence: Literal["use_candidate", "error"] = "use_candidate",
     rng: np.random.Generator | None = None,
     resource_policy: ResourceBudgetPolicy | None = None,
+    evaluation_ledger: FloatArray | None = None,
+    allow_repeated_evaluations: bool = True,
 ) -> FloatArray:
     """Optimize Gaussian limit acquisition from a batch of trial starts.
 
@@ -1096,9 +1277,15 @@ def sample_limit_optimal_acquisition(
     rng : numpy.random.Generator, optional
         Generator controlling trial starts and stochastic optimizers.
 
+    evaluation_ledger : ndarray or None
+        Previously evaluated coordinates supplied by a learning workflow.
+    allow_repeated_evaluations : bool, default=True
+        Preserve standalone repeated-design selection when True. False excludes
+        ledger coordinates before ranking and returns an empty pool if none remain.
+
     Returns
     -------
-    ndarray of shape (1, n_dimensions)
+    ndarray of shape (0 or 1, n_dimensions)
         Optimized candidate with the smallest optimizer objective.
 
     Notes
@@ -1106,7 +1293,7 @@ def sample_limit_optimal_acquisition(
     Optimize the limit-acquisition callback from each supplied start.
     Choose the candidate with the lowest negative acquisition objective.
     Apply the configured policy to reported nonconvergence.
-    This sampler does not exclude already observed designs.
+    Standalone calls permit repeats; workflow callers can exclude ledger coordinates.
 
     Acquisition assigns a score for the next evaluation; the negative score becomes the
     minimization objective.
@@ -1184,6 +1371,24 @@ def sample_limit_optimal_acquisition(
         ):
             raise ValueError("optimizer must return a finite in-box point and scalar objective")
         optimized[index], objective[index] = point, float(value)
+    if not allow_repeated_evaluations:
+        # Replace known refinements with their novel starts, preserving the trial cap.
+        known_refinements = ~_candidate_eligibility(
+            optimized, design_space, evaluation_ledger, allow_repeated_evaluations
+        )
+        novel_starts = _candidate_eligibility(
+            starts, design_space, evaluation_ledger, allow_repeated_evaluations
+        )
+        fallback = known_refinements & novel_starts
+        if np.any(fallback):
+            optimized[fallback] = starts[fallback]
+            objective[fallback] = -acquisition(starts[fallback])
+    eligible = _candidate_eligibility(
+        optimized, design_space, evaluation_ledger, allow_repeated_evaluations
+    )
+    optimized, objective = optimized[eligible], objective[eligible]
+    if not optimized.shape[0]:
+        return optimized.copy()
     selected = int(np.argmin(objective))
     return optimized[selected : selected + 1].copy()
 
@@ -1206,6 +1411,8 @@ def sample_exploration_optimal_acquisition(
     nonconvergence: Literal["use_candidate", "error"] = "use_candidate",
     rng: np.random.Generator | None = None,
     resource_policy: ResourceBudgetPolicy | None = None,
+    evaluation_ledger: FloatArray | None = None,
+    allow_repeated_evaluations: bool = True,
 ) -> FloatArray:
     """Optimize pure uncertainty subject to a predicted response region.
 
@@ -1239,9 +1446,15 @@ def sample_exploration_optimal_acquisition(
     rng : numpy.random.Generator, optional
         Generator controlling starts and stochastic optimization.
 
+    evaluation_ledger : ndarray or None
+        Previously evaluated coordinates supplied by a learning workflow.
+    allow_repeated_evaluations : bool, default=True
+        Preserve standalone repeated-design selection when True. False excludes
+        ledger coordinates before ranking and returns an empty pool if none remain.
+
     Returns
     -------
-    ndarray of shape (1, n_dimensions)
+    ndarray of shape (0 or 1, n_dimensions)
         Best nonviolating optimized candidate; if all violate, the optimizer's
         lowest-objective candidate is retained.
 
@@ -1346,6 +1559,24 @@ def sample_exploration_optimal_acquisition(
         ):
             raise ValueError("optimizer must return a finite in-box point and scalar objective")
         optimized[index], objective[index] = point, float(value)
+    if not allow_repeated_evaluations:
+        # Replace known refinements with their novel starts, preserving the trial cap.
+        known_refinements = ~_candidate_eligibility(
+            optimized, design_space, evaluation_ledger, allow_repeated_evaluations
+        )
+        novel_starts = _candidate_eligibility(
+            starts, design_space, evaluation_ledger, allow_repeated_evaluations
+        )
+        fallback = known_refinements & novel_starts
+        if np.any(fallback):
+            optimized[fallback] = starts[fallback]
+            objective[fallback] = -acquisition(starts[fallback])
+    eligible = _candidate_eligibility(
+        optimized, design_space, evaluation_ledger, allow_repeated_evaluations
+    )
+    optimized, objective = optimized[eligible], objective[eligible]
+    if not optimized.shape[0]:
+        return optimized.copy()
     violating = constraint(optimized) > 0
     if not np.all(violating):
         objective[violating] = np.inf

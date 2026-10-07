@@ -67,9 +67,14 @@ class ActiveLearningSnapshotPolicy:
     active-learning state.
 
     ``METRICS_ONLY`` retains no extra model state and is the memory-safe
-    default. ``PARAMETERS`` calls ``parameter_snapshotter`` only at retained
+    default. ``PARAMETERS`` calls ``parameter_snapshotter`` at selected
     iterations. ``CHECKPOINTS`` deep-copies full models at its interval, while
     ``FULL_MODELS`` copies the full model at every iteration.
+    If a predictor budget can stop the next proposal unexpectedly, final-state
+    retention captures each completed pre-update state. The workflow keeps one
+    bounded pending record and releases it after the next completed round.
+    This adds one parameter or model copy per completed round. Retention caps
+    include its known arrays. Metrics-only mode makes no model-state copies.
 
     Parameters
     ----------
@@ -80,6 +85,9 @@ class ActiveLearningSnapshotPolicy:
     retain_final : bool, default=True
         Also retain the final iteration when it is off interval. The final
         post-update model is always present in the result independently.
+        Workflows expose this pre-update record as final_checkpoint. When the
+        next proposal reveals finality, live events keep their original cadence
+        and the result provides the final checkpoint without replaying an event.
     parameter_snapshotter : ModelParameterSnapshotter, optional
         Required only for ``PARAMETERS`` mode and rejected for other modes.
 

@@ -113,6 +113,17 @@ Returned training data contains finite accepted observations.
 Bayesian training ranks the eligible novel rows in each optimized pool before
 choosing its maximum. An already observed maximum therefore does not hide an
 available novel candidate. Empty eligible pools produce no expensive evaluation.
+Top-down limit and exploration strategies apply the same rule before truncating
+candidate pools, including optimizer refinements. Their `CandidateRequest` contains
+the evaluation ledger and the workflow's repetition policy. Exact coordinate matches
+identify previous evaluations; nearby coordinates remain distinct.
+Exploration prefers regional members across the combined sampled and refined pool.
+It uses regional fallback only when this pool has no eligible regional member.
+Standalone regional samplers still permit repeats by default. Supply `evaluation_ledger`
+and set `allow_repeated_evaluations=False` to filter known rows before regional ranking.
+An exhausted eligible pool returns an empty sample matrix.
+For regional acquisition sampling, a known refinement can use its corresponding novel
+start instead. This fallback keeps candidate and prediction batches within the trial cap.
 The built-in SciPy and directional acquisition optimizers return
 `AcquisitionOptimizationResult`: usable coordinates, objective values when
 available, convergence/status evidence, and actual query/iteration counts.
@@ -120,12 +131,28 @@ Ordinary nonconvergence keeps finite bounded candidates by default;
 `nonconvergence="error"` rejects reported nonconvergence. Configuration and
 callback errors propagate in either mode. Coordinate-only caller-supplied optimizers
 remain usable and have unreported convergence/work evidence.
+Basic acquisition masking and directional normalization use owned writable copies.
+Callbacks can return immutable prediction views or read-only direction buffers.
+Directional normalization first divides by the largest coordinate magnitude.
+This keeps huge and tiny finite scalings on the same bounded search ray.
 
 The shared snapshot policy defaults to `SnapshotMode.METRICS_ONLY`.
 `PARAMETERS` invokes a supplied parameter snapshotter, `CHECKPOINTS` copies
 models at the requested cadence, the interval between saved rounds, and `FULL_MODELS` copies each pre-update model.
 `retain_final=True` includes the actual budget- or progress-limited final round,
 even when it is off cadence.
+Top-down, Bayesian, and classifier results expose this pre-update record as `final_checkpoint`, including
+when `retain_trace=False`. A predictor cap can stop the next proposal before it
+completes. Learning then corrects the last retained history record using
+one bounded pending checkpoint. The live `trace_sink` still receives one event
+per completed round. It does not replay the previous event when finality becomes known.
+Read the final checkpoint from the result after learning returns. Metrics-only mode
+and `retain_final=False` keep this field unavailable and require no pending model copy.
+The field is also `None` when no learning round completes.
+With a predictor cap and final retention, parameter/checkpoint modes capture each
+completed pre-update state. This adds one state copy per completed round. The
+previous pending record is released when the next round completes. Live events
+keep their requested snapshot cadence even when returned final history is corrected.
 The final post-update model remains in `result.model`. Full model histories can
 require quadratic storage; opt into them only when that history is needed.
 
@@ -154,6 +181,13 @@ Known Python model snapshot growth and configured candidate histories are checke
 observable record arrays are
 checked again when retained. An unspecified trace byte cap uses the effective
 resource policy's allocation ceiling.
+Set `maximum_no_progress_rounds` to a positive integer to permit consecutive retries.
+Basic learning counts all-known pools as attempted proposals. It records and fits only
+accepted-design rounds. A novel selection resets the consecutive no-progress count.
+Required iteration and candidate counts are validated before initialization work.
+Complete mapping traces are charged after attaching all response channels and measurable
+array metadata. A pending final checkpoint also consumes the declared byte allowance.
+Final training matrices remain outside this trace and snapshot cap.
 
 ## Top-down sampling and plotting
 
@@ -202,6 +236,8 @@ with `plt.close(figure)` after use.
 supplied. `training_weights` and `diagnostic_weights` are independent: vector
 training weights follow training rows, covariance training weights follow both
 training axes, and diagnostic weights follow held-out/reporting rows. A fold needs at least one positive diagnostic weight.
+All diagnostic folds are checked before creating or fitting a model. Zero individual
+weights remain valid when each held-out fold has positive diagnostic mass.
 `fit_metadata` follows each fold.
 `fit_adapter` supports other fitting interfaces while preserving correctly sliced row metadata.
 The final fit uses all rows and their aligned fitting inputs. Work controls
@@ -235,10 +271,22 @@ selects a different observed reference explicitly. The result retains the
 effective frozen policies. Gaussian interval probabilities use tail symmetry
 and stable complements so representable far-tail mass is preserved.
 
-GP prediction limits estimate the two main cross-covariance work arrays.
+GP prediction limits estimate two cross-covariance work arrays.
+Native kernels also include one pairwise Boolean mask in this estimate.
 Cross-covariance relates prediction samples to fitted training samples.
-They do not estimate total process memory or arbitrary custom-kernel temporary arrays.
-Training limits apply per covariance matrix.
+The estimate includes logarithmic-distance recovery for extreme coordinates and scales.
+It excludes coordinate buffers, custom-kernel temporaries, and total process memory.
+Training limits apply to each covariance-sized array, including the recovery buffer.
+Built-in Matérn kernels return their finite prior limit for far finite queries.
+At sufficiently large distance, the covariance tends to zero. The implementation
+avoids multiplying an infinite distance polynomial by a vanished exponential.
+Rational-quadratic covariance adds its terms in logarithmic space. This retains
+small distance increments for large positive shape values. As the shape tends
+to infinity, this kernel approaches the squared-exponential kernel rather than a constant.
+When ordinary scaled distances overflow, native kernels subtract coordinates first
+and accumulate squared distances in logarithmic space. Coincident coordinates keep
+unit self covariance, even with tiny positive scales. Rational-quadratic heavy tails
+retain nonzero covariance when the squared distance exceeds the floating-point range.
 Plot and Graphics Interchange Format (GIF) estimates also cover documented buffers created by these functions.
 Renderers convert drawing objects to images. Encoders write images or animations in the selected file format.
 These tools and library workspaces can use additional memory. Lower
