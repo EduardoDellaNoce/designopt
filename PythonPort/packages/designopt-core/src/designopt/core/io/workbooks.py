@@ -518,9 +518,10 @@ def _check_sheet_extent(rows: int, columns: int, limits: WorkbookReadLimits) -> 
 def preflight_workbook_worksheets(
     filename: str | Path, limits: WorkbookReadLimits | ResourceBudgetPolicy
 ) -> tuple[WorksheetXMLInfo, ...]:
-    """Validate archive metadata and worksheet coordinates before OpenPyXL loads cell objects.
+    """Validate archive metadata, cell text, and coordinates before OpenPyXL loads cell objects.
 
     Actual cell coordinates bound expansion independently of the declared worksheet dimensions.
+    Shared-string and inline rich-text runs count together as one resolved cell text value.
 
     Parameters
     ----------
@@ -545,6 +546,13 @@ def preflight_workbook_worksheets(
         limit is exceeded.
     ImportError
         If the optional safe XML parser from ``designopt-core[io]`` is absent.
+
+    Notes
+    -----
+    Stream text entries before OpenPyXL creates its shared-string table or cell objects.
+    XML parsing still uses the archive byte limits. Phonetic annotations are excluded because
+    they do not form the resolved cell value. The bounded row iterator checks resolved values
+    again after loading.
     """
     policy = (
         WorkbookReadLimits.from_policy(limits)
@@ -565,6 +573,38 @@ def preflight_workbook_worksheets(
     result: list[WorksheetXMLInfo] = []
     try:
         with ZipFile(path) as archive:
+            shared_members = {"xl/sharedStrings.xml"} & set(archive.namelist())
+            if "[Content_Types].xml" in archive.namelist():
+                with archive.open("[Content_Types].xml") as stream:
+                    for node in parse(stream).getroot():
+                        if node.attrib.get("ContentType", "").endswith("sharedStrings+xml"):
+                            shared_members.add(node.attrib.get("PartName", "").lstrip("/"))
+            for shared_member in sorted(shared_members):
+                if shared_member not in archive.namelist():
+                    raise ValueError("shared-string relationship does not name contained XML")
+                with archive.open(shared_member) as stream:
+                    entry_length = phonetic_depth = 0
+                    table = None
+                    for event, node in iterparse(stream, events=("start", "end")):
+                        tag = node.tag.rsplit("}", 1)[-1]
+                        if event == "start" and table is None:
+                            table = node
+                        if event == "start" and tag == "si":
+                            entry_length = 0
+                        elif event == "start" and tag == "rPh":
+                            phonetic_depth += 1
+                        elif event == "end" and tag == "rPh":
+                            phonetic_depth -= 1
+                        elif event == "end" and tag == "t":
+                            if not phonetic_depth:
+                                entry_length += len(node.text or "")
+                                if entry_length > policy.maximum_cell_text_length:
+                                    raise ValueError(
+                                        "workbook cell exceeds maximum_cell_text_length"
+                                    )
+                            node.clear()
+                        elif event == "end" and tag == "si" and table is not None:
+                            table.clear()
             with archive.open("xl/_rels/workbook.xml.rels") as stream:
                 relations = {
                     node.attrib["Id"]: (node.attrib.get("Target", ""), node.attrib.get("Type", ""))
@@ -589,6 +629,7 @@ def preflight_workbook_worksheets(
                 if not member.startswith("xl/") or member not in archive.namelist():
                     raise ValueError("worksheet relationship does not name contained XML")
                 rows = columns = row_index = column_index = produced = 0
+                cell_text_length = phonetic_depth = 0
                 uncached: set[str] = set()
                 formulas: set[str] = set()
                 with archive.open(member) as stream:
@@ -602,6 +643,12 @@ def preflight_workbook_worksheets(
                                 )
                                 rows, columns = max(rows, end_row), max(columns, end_column)
                                 _check_sheet_extent(rows, columns, policy)
+                        elif event == "start" and tag == "c":
+                            cell_text_length = 0
+                        elif event == "start" and tag == "rPh":
+                            phonetic_depth += 1
+                        elif event == "end" and tag == "rPh":
+                            phonetic_depth -= 1
                         elif event == "start" and tag == "row":
                             try:
                                 row_index = int(node.attrib.get("r", row_index + 1))
@@ -650,10 +697,9 @@ def preflight_workbook_worksheets(
                                 uncached.add(coordinate.upper())
                             node.clear()
                         elif event == "end" and tag == "t":
-                            if (
-                                node.text is not None
-                                and len(node.text) > policy.maximum_cell_text_length
-                            ):
+                            if not phonetic_depth:
+                                cell_text_length += len(node.text or "")
+                            if cell_text_length > policy.maximum_cell_text_length:
                                 raise ValueError("workbook cell exceeds maximum_cell_text_length")
                         elif event == "end" and tag == "row":
                             node.clear()

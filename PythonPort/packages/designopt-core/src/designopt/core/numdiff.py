@@ -15,6 +15,7 @@ import math
 import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
+from fractions import Fraction
 
 import numpy as np
 
@@ -186,7 +187,8 @@ def signal_derivative(
         Finite one-dimensional samples.
     signal_step : float or array_like, default=1.0
         Positive uniform spacing, or a finite, strictly increasing coordinate vector whose
-        spacing is uniform to floating-point tolerance.
+        spacing is uniform to floating-point tolerance. Coordinate rounding cannot justify
+        interval differences greater than ``1e-6`` times the first interval.
     derivative_order : int, default=1
         Positive derivative order.
     n_point : int, default=7
@@ -198,6 +200,20 @@ def signal_derivative(
     numpy.ndarray
         Derivative estimate at every signal sample. Centered stencils are used in the
         interior and shifted one-sided stencils at the boundaries.
+
+    Raises
+    ------
+    ValueError
+        If the coordinates are materially nonuniform or another signal input is invalid.
+    OverflowError
+        If the derivative cannot be represented as a finite floating-point value.
+
+    Notes
+    -----
+    Limit spacing error by both coordinate rounding and interval magnitude. A large coordinate
+    origin must not admit a materially irregular grid. Zero-sum derivative weights remove a
+    constant response before accumulation. This prevents a large response offset from
+    overflowing terms that should cancel.
     """
 
     signal = as_vector(signal_values, name="signal_values")
@@ -219,7 +235,8 @@ def signal_derivative(
         if coordinates.size != signal.size or not np.all(np.isfinite(coordinates)):
             raise ValueError("coordinate vector must have one finite value per signal sample")
         differences = np.diff(coordinates)
-        tolerance = 10.0 * np.spacing(max(float(np.max(np.abs(coordinates))), 1.0))
+        coordinate_tolerance = 10.0 * np.spacing(max(float(np.max(np.abs(coordinates))), 1.0))
+        tolerance = min(coordinate_tolerance, 1e-6 * abs(float(differences[0])))
         if np.any(differences <= 0.0) or np.any(np.abs(differences - differences[0]) > tolerance):
             raise ValueError("coordinate vector must be strictly increasing and equally spaced")
         step = float(differences[0])
@@ -237,7 +254,9 @@ def signal_derivative(
         if coefficients is None:
             coefficients = finite_difference_coefficients(relative, derivative_order)
             coefficient_cache[stencil] = coefficients
-        result[index] = signal[sample_indices] @ coefficients / step**derivative_order
+        result[index] = _weighted_derivative(
+            signal[sample_indices, None], coefficients, (step,) * derivative_order
+        )[0]
     return result
 
 
@@ -295,6 +314,11 @@ def gradient(
         Gradients with shape ``(n_samples, n_outputs, n_dimensions)`` and the flattened
         evaluation data. Tuple-valued functions produce one result per tuple element.
 
+    Raises
+    ------
+    OverflowError
+        If a derivative is unrepresentable or a known allocation exceeds the resource policy.
+
     Notes
     -----
     The evaluation order is sample-first: an optional base point, then perturbations grouped by
@@ -302,6 +326,9 @@ def gradient(
     that collapse, overflow, or differ materially from their requested offsets raise
     ``ValueError`` before calling the function. Scale coordinates or select representable
     relative steps when the absolute default is too small for a large coordinate.
+    Remove constant response offsets for zero-sum weights, then accumulate scaled values.
+    Restore the response scale after division by the steps. Finite callback values alone
+    cannot guarantee representable derivatives; unrepresentable results raise ``OverflowError``.
     """
 
     samples = as_samples(design_sample)
@@ -363,11 +390,12 @@ def gradient(
     )
     results: list[DerivativeResult] = []
     for function_values in outputs:
-        values = gradient_from_function_values(
+        values = _accumulate_gradient(
             function_values,
             has_base,
             ordered_coefficients,
             steps,
+            annihilate_constant=True,
         )
         results.append(
             DerivativeResult(
@@ -431,6 +459,11 @@ def hessian(
         Symmetric Hessians with shape ``(n_samples, n_outputs, n_dimensions,
         n_dimensions)``. ``gradient_values`` contains first derivatives from the same axial
         stencil.
+
+    Raises
+    ------
+    OverflowError
+        If a derivative is unrepresentable or a known allocation exceeds the resource policy.
 
     Notes
     -----
@@ -546,10 +579,11 @@ def hessian(
                     if base_value is not None
                     else perturbation_values
                 )
-                derivative = second @ subset / steps[sample_index, first_dimension] ** 2
+                axial_step = float(steps[sample_index, first_dimension])
+                derivative = _weighted_derivative(subset, second, (axial_step, axial_step))
                 values[sample_index, :, first_dimension, first_dimension] = derivative
-                gradient_values[sample_index, :, first_dimension] = (
-                    first @ subset / steps[sample_index, first_dimension]
+                gradient_values[sample_index, :, first_dimension] = _weighted_derivative(
+                    subset, first, (axial_step,)
                 )
             for first_dimension in range(samples.shape[1]):
                 for second_dimension in range(first_dimension + 1, samples.shape[1]):
@@ -566,8 +600,13 @@ def hessian(
                         subset[1:, 1:] = mixed_nonbase
                     else:
                         subset = mixed_nonbase
-                    derivative = np.einsum("i,j,ijo->o", first, first, subset) / (
-                        steps[sample_index, first_dimension] * steps[sample_index, second_dimension]
+                    derivative = _weighted_derivative(
+                        subset.reshape(first.size * first.size, n_output),
+                        np.multiply.outer(first, first).reshape(-1),
+                        (
+                            float(steps[sample_index, first_dimension]),
+                            float(steps[sample_index, second_dimension]),
+                        ),
                     )
                     values[sample_index, :, first_dimension, second_dimension] = derivative
                     values[sample_index, :, second_dimension, first_dimension] = derivative
@@ -618,10 +657,19 @@ def gradient_from_function_values(
         preserve the output width declared by a two-dimensional ``function_values`` matrix
         and the dimensions declared by ``step_sizes``.
 
+    Raises
+    ------
+    OverflowError
+        If the weighted derivative cannot be represented as a finite value.
+
     Notes
     -----
     Blocks must use the same ordering returned in :class:`DerivativeResult`: optional base point
     first, followed by perturbations grouped by dimension.
+    Retain the literal contribution of every supplied weight, including a small nonzero sum.
+    Extended-precision products reduce cancellation error. If an intermediate weighted sum
+    overflows or underflows, exact binary fractions preserve it until division by the steps.
+    A final range check rejects unrepresentable derivatives.
     """
 
     values = as_float_array(function_values, name="function_values")
@@ -642,6 +690,27 @@ def gradient_from_function_values(
     block_size = int(is_base_point_included) + n_perturbation * steps.shape[1]
     if values.shape[0] != block_size * steps.shape[0]:
         raise ValueError("function_values length does not match the stencil block layout")
+    return _accumulate_gradient(
+        values, is_base_point_included, coefficients, steps, annihilate_constant=False
+    )
+
+
+def _accumulate_gradient(
+    values: FloatArray,
+    is_base_point_included: bool,
+    coefficients: FloatArray,
+    steps: FloatArray,
+    *,
+    annihilate_constant: bool,
+) -> FloatArray:
+    """Apply validated gradient blocks with the selected constant-offset policy.
+
+    Generated derivative coefficients remove constants within their rounding error.
+    Supplied general coefficients retain their literal nonzero constant contribution.
+    Each block starts with its optional base response and then one axis's perturbations.
+    Return an array with sample, output, and derivative-direction axes.
+    """
+    n_perturbation = coefficients.size - int(is_base_point_included)
     result = np.empty(
         (steps.shape[0], values.shape[1], steps.shape[1]),
         dtype=np.float64,
@@ -660,9 +729,144 @@ def gradient_from_function_values(
                 if base_value is not None
                 else perturbation_values
             )
-            result[sample_index, :, dimension] = (
-                coefficients @ subset / steps[sample_index, dimension]
+            result[sample_index, :, dimension] = _weighted_derivative(
+                subset,
+                coefficients,
+                (float(steps[sample_index, dimension]),),
+                annihilate_constant=annihilate_constant,
             )
+    return result
+
+
+def _weighted_derivative(
+    values: FloatArray,
+    coefficients: FloatArray,
+    steps: tuple[float, ...],
+    *,
+    annihilate_constant: bool = True,
+) -> FloatArray:
+    """Accumulate stencil responses without overflowing cancellable terms.
+
+    Parameters
+    ----------
+    values : numpy.ndarray
+        Finite response matrix with one row per coefficient and one column per output.
+    coefficients : numpy.ndarray
+        Finite one-dimensional stencil weights.
+    steps : tuple of float
+        Positive finite step divisors. Repeat one step for a higher derivative order.
+    annihilate_constant : bool, default=True
+        Remove a constant offset when generated derivative weights sum to rounding error.
+        False preserves the literal contribution of supplied general weights.
+
+    Returns
+    -------
+    numpy.ndarray
+        One finite weighted derivative per output.
+
+    Raises
+    ------
+    OverflowError
+        If the resulting derivative lies outside finite floating-point range.
+
+    Notes
+    -----
+    If ``annihilate_constant`` is True and the weight sum is zero within 32 machine epsilons
+    times its absolute sum, subtract the first response. Then scale responses and weights to
+    magnitudes at most one. Derivative
+    weights annihilate constants, so this subtraction preserves their mathematical meaning.
+    Nonzero-sum weights and supplied general weights keep their constant contribution.
+    If subtraction itself overflows, scale the original responses before subtracting instead.
+
+    Split each scale into a fraction and a power of two, called a binary exponent. Combine
+    those exponents with the step divisors before restoring scale. This prevents an
+    intermediate product or squared step from overflowing when the derivative is finite.
+    """
+    if not annihilate_constant:
+        return _literal_weighted_derivative(values, coefficients, steps)
+    coefficient_scale = float(np.max(np.abs(coefficients)))
+    if coefficient_scale == 0.0:
+        return np.zeros(values.shape[1], dtype=np.float64)
+    normalized_coefficients = coefficients / coefficient_scale
+    weight_sum = float(np.sum(normalized_coefficients))
+    rounding = 32.0 * np.finfo(np.float64).eps * float(np.sum(np.abs(normalized_coefficients)))
+    zero_sum = abs(weight_sum) <= rounding
+    with np.errstate(over="ignore", invalid="ignore"):
+        normalized_values = values - values[0] if zero_sum else values.copy()
+    if not np.all(np.isfinite(normalized_values)):
+        response_scale = np.max(np.abs(values), axis=0)
+        response_scale[response_scale == 0.0] = 1.0
+        np.divide(values, response_scale, out=normalized_values)
+        normalized_values -= normalized_values[0].copy()
+    else:
+        response_scale = np.max(np.abs(normalized_values), axis=0)
+        response_scale[response_scale == 0.0] = 1.0
+        np.divide(normalized_values, response_scale, out=normalized_values)
+    combined = normalized_coefficients @ normalized_values
+    fraction, exponent = np.frexp(combined)
+    response_fraction, response_exponent = np.frexp(response_scale)
+    coefficient_fraction, coefficient_exponent = math.frexp(coefficient_scale)
+    fraction *= response_fraction * coefficient_fraction
+    exponent += response_exponent + coefficient_exponent
+    for step in steps:
+        step_fraction, step_exponent = math.frexp(step)
+        fraction /= step_fraction
+        exponent -= step_exponent
+    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+        result = np.ldexp(fraction, exponent)
+    if np.any(~np.isfinite(result)):
+        raise OverflowError(
+            "derivative is not representable; reduce response scale or select a larger step_size"
+        )
+    return np.asarray(result, dtype=np.float64)
+
+
+def _literal_weighted_derivative(
+    values: FloatArray, coefficients: FloatArray, steps: tuple[float, ...]
+) -> FloatArray:
+    """Preserve supplied weighted sums across cancellation and extreme binary scales.
+
+    Calculate one sum per output with extended-precision products. A common coefficient
+    scale could underflow a small but contributing weight, so do not use that scale here.
+    If a sum is nonfinite or subnormal, accumulate exact binary fractions instead. A
+    subnormal number has reduced precision near zero. Divide exact fallback sums by the
+    steps before conversion to a finite floating-point result.
+    """
+    weights = coefficients.tolist()
+    result = np.empty(values.shape[1], dtype=np.float64)
+    for column in range(values.shape[1]):
+        responses = values[:, column].tolist()
+        combined = math.sumprod(weights, responses)
+        if not math.isfinite(combined) or abs(combined) < np.finfo(np.float64).tiny:
+            exact = sum(
+                (
+                    Fraction(weight) * Fraction(response)
+                    for weight, response in zip(weights, responses, strict=True)
+                ),
+                Fraction(0),
+            )
+            for step in steps:
+                exact /= Fraction(step)
+            try:
+                derivative = float(exact)
+            except OverflowError:
+                derivative = math.inf
+        else:
+            fraction, exponent = math.frexp(combined)
+            for step in steps:
+                step_fraction, step_exponent = math.frexp(step)
+                fraction /= step_fraction
+                exponent -= step_exponent
+            try:
+                derivative = math.ldexp(fraction, exponent)
+            except OverflowError:
+                derivative = math.inf
+        if not math.isfinite(derivative):
+            raise OverflowError(
+                "derivative is not representable; reduce response scale or select a larger "
+                "step_size"
+            )
+        result[column] = derivative
     return result
 
 
@@ -902,8 +1106,9 @@ def _plan_derivative_results(
         response_elements *= 2
     scratch_width = max(widths, default=0)
     scratch_elements = scratch_width * (
-        active_count**2 + 2 * active_count + 3 if hessian_result else active_count + 2
+        3 * active_count**2 + 2 * active_count + 10 if hessian_result else 3 * active_count + 10
     )
+    scratch_elements += 3 * (active_count**2 if hessian_result else active_count)
     estimate = 8 * (
         2 * derivative_elements
         + metadata_elements

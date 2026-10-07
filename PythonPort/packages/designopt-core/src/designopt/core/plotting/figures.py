@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
+from matplotlib import rcParams
 from matplotlib.animation import FFMpegWriter, FuncAnimation, writers
 from matplotlib.artist import Artist
 from matplotlib.axes import Axes
@@ -426,7 +427,7 @@ def save_print_figure(
     paper_orientation : {"current", "portrait", "landscape"}, default="current"
         Orientation used for EPS output when not ``"current"``.
     print_format : iterable of str, default=("png",)
-        Requested portable raster/vector formats.
+        Requested portable raster/vector formats. Case and leading dots are ignored.
     resolution : int, optional
         Pixel-image dots per inch (DPI); ``None`` or zero uses the current figure DPI.
     content_type, page_layout : str
@@ -500,9 +501,8 @@ def save_print_figure(
         "tiff-compressed": "tif-compressed",
     }
     print_values = (print_format,) if isinstance(print_format, str) else tuple(print_format)
-    requested = tuple(
-        aliases.get(str(item).casefold().lstrip("."), str(item).casefold()) for item in print_values
-    )
+    normalized_formats = tuple(str(item).casefold().lstrip(".") for item in print_values)
+    requested = tuple(aliases.get(item, item) for item in normalized_formats)
     supported = {"jpg", "png", "tif", "tif-compressed", "pdf", "eps", "eps-b&w", "svg"}
     invalid = set(requested) - supported
     if invalid:
@@ -641,7 +641,9 @@ def save_gif_video_3d_azimuth_rotation(
     gif_writer_options, video_writer_options : mapping or name/value sequence
         Pillow and FFmpeg writer controls.
     video_writer_profile : str, default="Motion JPEG 2000"
-        Compatibility profile determining extension and default codec.
+        Compatibility profile determining extension and default codec. Motion JPEG 2000
+        retains the ``.mj2`` suffix and uses an explicit QuickTime movie (MOV) container
+        with the ``mjp2`` format brand. Explicit extra_args can override these encoder options.
 
     Returns
     -------
@@ -777,6 +779,9 @@ def save_gif_video_3d_azimuth_rotation(
         bitrate = int(bitrate_value)
         metadata = cast(dict[str, str] | None, video_options.pop("metadata", None))
         extra_args = cast(list[str] | None, video_options.pop("extra_args", None))
+        if profile == "motion jpeg 2000":
+            inherited_args = rcParams["animation.ffmpeg_args"] if extra_args is None else extra_args
+            extra_args = ["-f", "mov", "-brand", "mjp2", *inherited_args]
         dpi_value = video_options.pop("dpi", None)
         if dpi_value is not None and not isinstance(
             dpi_value, (int, float, np.integer, np.floating)

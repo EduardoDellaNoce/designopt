@@ -27,7 +27,7 @@ def _labels(value: object, name: str) -> BoolArray:
     return array.astype(np.bool_)
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class ConfusionMatrix(ImmutableArrayRecord):
     """Store the four binary classification masks and calculate their counts.
 

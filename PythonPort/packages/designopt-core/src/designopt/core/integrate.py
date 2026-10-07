@@ -65,7 +65,7 @@ class RungeKuttaMethod(StrEnum):
         raise ValueError(f"unknown Runge-Kutta method {value!r}")
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class OdeResult(ImmutableArrayRecord):
     """Store integration times, states, and optional auxiliary-output trajectories.
 

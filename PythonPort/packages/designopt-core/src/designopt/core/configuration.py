@@ -11,16 +11,26 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import hashlib
+import os
+import struct
+import threading
+import uuid
+import weakref
 from collections.abc import Mapping, Sequence
 from dataclasses import fields, is_dataclass
 from enum import Enum
+from types import MappingProxyType
 from typing import Literal, cast
 
 import numpy as np
 
-from .arrays import snapshot_value
+from .arrays import _FrozenMapping, snapshot_value
 
 type ConfigurationCapture = tuple[object, bool]
+
+_CAPTURE_SESSION = uuid.uuid4().hex
+_CLASS_TOKENS: dict[int, tuple[weakref.ReferenceType[type[object]], str]] = {}
+_CLASS_TOKEN_LOCK = threading.RLock()
 
 
 def capture_configuration(value: object) -> ConfigurationCapture:
@@ -45,8 +55,18 @@ def capture_configuration(value: object) -> ConfigurationCapture:
     model array. Limit traversal to 4,096 values and 16 nested levels.
     A complete declaration must exclude runtime counters and caches while including all
     result-affecting inputs. It cannot certify hidden state in nested callbacks.
+    Preserve concrete scalar, container, and frozen-record types in each description.
+    Equal numerical values can select different model behavior when their types differ.
+    Preserve NaN sign and payload bits in ordinary floating-point scalar layouts. Wider
+    layouts can contain padding; their NaN evidence remains unverifiable.
+    Weak class tokens distinguish classes with the same module and qualified name. Tokens
+    contain strings, retain no live classes, and support serialization. Their identity applies
+    only within this process. Captures restored in another process remain unverifiable.
+    Plain supported containers expose all their stored values. Undeclared subclasses can
+    contain additional state and therefore remain unverifiable.
     """
-    return _capture(value, {"remaining": 4096}, 0)
+    description, verified = _capture(value, {"remaining": 4096}, 0)
+    return ("configuration", (_CAPTURE_SESSION, os.getpid()), description), verified
 
 
 def configuration_status(
@@ -69,8 +89,26 @@ def configuration_status(
     -----
     Compare independent input descriptions. Array fingerprints make equality independent
     of array truth-value rules. False changed-input status alone does not certify freshness.
+    Class tokens apply within one capture session. Foreign or older serialized descriptions
+    provide unavailable identity evidence, rather than a known input change.
     """
     available = producing is not None
+    local_identity = producing is not None and all(
+        isinstance(description, tuple)
+        and len(description) == 3
+        and description[0] == "configuration"
+        and description[1] == (_CAPTURE_SESSION, os.getpid())
+        for description in (current[0], producing[0])
+    )
+    if available and not local_identity:
+        return {
+            "producing_inputs_available": True,
+            "inputs_match": False,
+            "inputs_changed": False,
+            "provenance_verifiable": False,
+            "results_are_stale": False,
+            "freshness": "unverifiable_producing_inputs",
+        }
     matches = producing is not None and current[0] == producing[0]
     changed = available and not matches
     verifiable = producing is not None and current[1] and producing[1]
@@ -97,18 +135,40 @@ def _capture(value: object, budget: dict[str, int], depth: int) -> tuple[object,
     budget["remaining"] -= 1
     if depth > 16 or budget["remaining"] < 0:
         return {"state": "unverifiable_resource_limit"}, False
+    declaration = getattr(value, "configuration_snapshot", None)
+    if callable(declaration):
+        configuration, is_complete = declaration()
+        if not isinstance(is_complete, bool):
+            raise TypeError("configuration_snapshot must return a bool completeness flag")
+        captured, verified = _capture(configuration, budget, depth + 1)
+        return ("declared", _type_identity(value), captured, is_complete), is_complete and verified
     if isinstance(value, Enum):
         captured, verified = _capture(value.value, budget, depth + 1)
-        return {"type": _type_name(value), "value": captured}, verified
-    if value is None or isinstance(value, (bool, int, str, bytes)):
-        return value, True
-    if isinstance(value, (float, np.floating)):
+        return ("enum", _type_identity(value), captured), verified
+    if type(value) in (type(None), bool, int, str, bytes):
+        return ("scalar", _type_identity(value), value), True
+    numpy_scalar = isinstance(value, np.generic) and type(value) is value.dtype.type
+    if type(value) is float or (numpy_scalar and isinstance(value, np.floating)):
         if np.isnan(value):
-            return {"state": "nan"}, True
-        return float(value), True
-    if isinstance(value, np.integer):
-        return int(value), True
-    if isinstance(value, np.ndarray) and not value.dtype.hasobject:
+            if type(value) is float:
+                representation = struct.pack(">d", value).hex()
+            else:
+                scalar = np.asarray(value)
+                if scalar.dtype.itemsize > 8:
+                    # Extended layouts can contain padding with no numerical meaning.
+                    return ("scalar", _type_identity(value), "nan"), False
+                representation = scalar.tobytes().hex()
+            return ("scalar", _type_identity(value), ("nan_bits", representation)), True
+        # Text preserves the value without reducing extended NumPy scalar precision.
+        representation = (
+            value.hex()
+            if isinstance(value, float)
+            else np.format_float_scientific(value, unique=True)
+        )
+        return ("scalar", _type_identity(value), representation), True
+    if numpy_scalar and isinstance(value, (np.integer, np.bool_)):
+        return ("scalar", _type_identity(value), int(value)), True
+    if type(value) is np.ndarray and not value.dtype.hasobject:
         digest = hashlib.sha256()
         iterator_flags: tuple[Literal["external_loop", "buffered", "zerosize_ok"], ...] = (
             "external_loop",
@@ -125,51 +185,60 @@ def _capture(value: object, budget: dict[str, int], depth: int) -> tuple[object,
         )
         for chunk in iterator:
             digest.update(np.asarray(chunk).tobytes(order="C"))
-        return {
-            "array_shape": value.shape,
-            "array_dtype": str(value.dtype),
-            "array_digest": digest.hexdigest(),
-        }, True
-    if isinstance(value, Mapping):
-        if any(not isinstance(key, (str, int, float, bool, bytes, type(None))) for key in value):
+        return (
+            "array",
+            _type_identity(value),
+            value.shape,
+            str(value.dtype),
+            digest.hexdigest(),
+        ), True
+    if type(value) in (dict, MappingProxyType, _FrozenMapping):
+        mapping = cast(Mapping[object, object], value)
+        if any(not isinstance(key, (str, int, float, bool, bytes, type(None))) for key in mapping):
             return {"type": _type_name(value), "state": "unverifiable_mapping_keys"}, False
         result: dict[object, object] = {}
+        entries: list[tuple[object, object]] = []
+        ambiguous_keys = False
         verified = True
-        for key, item in value.items():
+        for key, item in mapping.items():
+            captured_key, key_complete = _capture(key, budget, depth + 1)
+            if not key_complete:
+                verified = False
+                break
+            try:
+                ambiguous_keys = ambiguous_keys or captured_key in result
+            except TypeError:
+                return {"type": _type_name(value), "state": "unverifiable_mapping_keys"}, False
             captured, complete = _capture(item, budget, depth + 1)
-            result[key] = captured
-            verified = verified and complete
+            entries.append((captured_key, captured))
+            result[captured_key] = captured
+            verified = verified and key_complete and complete
             if budget["remaining"] < 0:
                 break
-        return result, verified
-    if isinstance(value, np.ndarray):
+        if ambiguous_keys:
+            # Distinct NaN keys can have the same canonical value. Keep every entry.
+            return ("mapping", _type_identity(value), "ambiguous_keys", tuple(entries)), False
+        return ("mapping", _type_identity(value), result), verified
+    if type(value) is np.ndarray:
         limit = max(0, budget["remaining"])
         captured, verified = _capture(tuple(value.flat[:limit]), budget, depth + 1)
-        return {
-            "array_shape": value.shape,
-            "array_values": captured,
-        }, verified and value.size <= limit
-    if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+        return (
+            "object_array",
+            _type_identity(value),
+            value.shape,
+            str(value.dtype),
+            captured,
+        ), verified and value.size <= limit
+    if type(value) in (list, tuple, range):
         captured_items: list[object] = []
         verified = True
-        for item in value:
+        for item in cast(Sequence[object], value):
             captured, complete = _capture(item, budget, depth + 1)
             captured_items.append(captured)
             verified = verified and complete
             if budget["remaining"] < 0:
                 break
-        return tuple(captured_items), verified
-    declaration = getattr(value, "configuration_snapshot", None)
-    if callable(declaration):
-        configuration, is_complete = declaration()
-        if not isinstance(is_complete, bool):
-            raise TypeError("configuration_snapshot must return a bool completeness flag")
-        captured, verified = _capture(configuration, budget, depth + 1)
-        return {
-            "type": _type_name(value),
-            "configuration": captured,
-            "declaration_complete": is_complete,
-        }, is_complete and verified
+        return ("sequence", _type_identity(value), tuple(captured_items)), verified
     record_policy = getattr(type(value), "__dataclass_params__", None)
     if (
         is_dataclass(value)
@@ -180,9 +249,10 @@ def _capture(value: object, budget: dict[str, int], depth: int) -> tuple[object,
         and not hasattr(value, "evaluate")
         and not hasattr(value, "response")
     ):
-        return _capture(
+        captured, verified = _capture(
             {item.name: getattr(value, item.name) for item in fields(value)}, budget, depth + 1
         )
+        return ("record", _type_identity(value), captured), verified
     descriptor = {"type": _type_name(value), "state": "unverifiable_hidden_state"}
     if callable(value):
         descriptor["module"] = str(getattr(value, "__module__", ""))
@@ -236,3 +306,29 @@ def _clone(value: object, depth: int) -> object:
 def _type_name(value: object) -> str:
     """Describe an object class without retaining an executable object reference."""
     return f"{type(value).__module__}.{type(value).__qualname__}"
+
+
+def _type_identity(value: object) -> tuple[str, str]:
+    """Assign a serializable identity token without retaining the concrete class.
+
+    Recreated classes can share a qualified name or reuse a released memory address.
+    A weak reference confirms the live class for each address. A fresh random token
+    distinguishes each new class while the capture keeps only the token strings.
+    """
+    value_type = type(value)
+    address = id(value_type)
+    with _CLASS_TOKEN_LOCK:
+        existing = _CLASS_TOKENS.get(address)
+        if existing is not None and existing[0]() is value_type:
+            return _type_name(value), existing[1]
+        token = uuid.uuid4().hex
+
+        def release(reference: weakref.ReferenceType[type[object]]) -> None:
+            """Remove only the expired class entry, including address reuse cases."""
+            with _CLASS_TOKEN_LOCK:
+                entry = _CLASS_TOKENS.get(address)
+                if entry is not None and entry[0] is reference:
+                    del _CLASS_TOKENS[address]
+
+        _CLASS_TOKENS[address] = weakref.ref(value_type, release), token
+    return _type_name(value), token

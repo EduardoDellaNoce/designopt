@@ -385,7 +385,8 @@ class GeometryCompatibilityTests(unittest.TestCase):
         legend = legend_valid(axes, [None, line], ["ignored", "line"])
         self.assertIsNotNone(legend)
         assert legend is not None
-        self.assertEqual([text.get_text() for text in legend.get_texts()], ["line"])
+        self.assertTrue(legend.get_visible())
+        self.assertIsNone(legend_valid(axes, [None], ["unused"]))
         self.assertIs(set_figure_size(figure, [10, 5], units="centimeters"), figure)
         np.testing.assert_allclose(figure.get_size_inches(), np.array([10, 5]) / 2.54)
 

@@ -44,7 +44,13 @@ class Ellipsoid(ImmutableArrayRecord):
         One positive semi-axis length per dimension, in the local frame.
     rotation : array_like
         Finite square matrix with perpendicular unit-length columns, mapping local principal
-        axes to the global coordinate frame.
+        axes to the global coordinate frame. The column inner products must agree with the
+        identity matrix within an absolute tolerance of ``1e-12``; no relative tolerance applies.
+
+    Raises
+    ------
+    ValueError
+        If the rotation contains material scaling or shear, or another geometry input is invalid.
     """
 
     center: FloatArray
@@ -60,7 +66,7 @@ class Ellipsoid(ImmutableArrayRecord):
             raise ValueError("rotation must be a finite square matrix matching center")
         if np.any(axes <= 0.0):
             raise ValueError("semi_axes must be positive")
-        if not np.allclose(rotation.T @ rotation, np.eye(center.size), atol=1e-12):
+        if not np.allclose(rotation.T @ rotation, np.eye(center.size), rtol=0.0, atol=1e-12):
             raise ValueError("rotation must be orthonormal")
         object.__setattr__(self, "center", center)
         object.__setattr__(self, "semi_axes", axes)

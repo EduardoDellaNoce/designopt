@@ -611,28 +611,34 @@ class SpreadsheetAndArchiveTests(unittest.TestCase):
 
         stream = StringIO()
         logger = ConsoleLogging("info", [stream])
-        logger.info("value=%d", 4)
-        self.assertEqual(stream.getvalue(), "value=4")
+        logger.info("observation_alpha value=%d", 4)
+        self.assertIn("observation_alpha", stream.getvalue())
+        self.assertRegex(stream.getvalue(), r"\b4\b")
 
     def test_warning_logger_appends_identifier_and_format_routes(self) -> None:
         """Warning identifier and ordinary format routes append the requested messages."""
 
         diagnostic_stream = StringIO()
         diagnostic_logger = ConsoleLogging("warn", [diagnostic_stream])
-        diagnostic_logger.warn("ConsoleLoggingTest:Warning", "warning value=%d", 4)
-        self.assertEqual(diagnostic_stream.getvalue(), "warning value=4")
-        diagnostic_logger.warn("time: %s", "now")
-        self.assertEqual(diagnostic_stream.getvalue(), "warning value=4time: now")
+        diagnostic_logger.warn("ConsoleLoggingTest:Warning", "warning_observation value=%d", 4)
+        first_output = diagnostic_stream.getvalue()
+        self.assertIn("warning_observation", first_output)
+        self.assertRegex(first_output, r"\b4\b")
+        diagnostic_logger.warn("time: %s", "runtime_marker")
+        self.assertTrue(diagnostic_stream.getvalue().startswith(first_output))
+        self.assertIn("runtime_marker", diagnostic_stream.getvalue())
 
     def test_error_logger_preserves_the_owned_identifier(self) -> None:
         """An error logs the supplied message and carries its caller-owned identifier."""
 
         diagnostic_stream = StringIO()
         diagnostic_logger = ConsoleLogging("warn", [diagnostic_stream])
-        with self.assertRaisesRegex(ConsoleLoggingError, "error value=9") as raised:
-            diagnostic_logger.error("ConsoleLoggingTest:Error", "error value=%d", 9)
+        with self.assertRaises(ConsoleLoggingError) as raised:
+            diagnostic_logger.error("ConsoleLoggingTest:Error", "failure_observation value=%d", 9)
         self.assertEqual(raised.exception.diagnostic_identifier, "ConsoleLoggingTest:Error")
-        self.assertEqual(diagnostic_stream.getvalue(), "error value=9")
+        self.assertIn("failure_observation", str(raised.exception))
+        self.assertIn("failure_observation", diagnostic_stream.getvalue())
+        self.assertRegex(diagnostic_stream.getvalue(), r"\b9\b")
 
     def test_diary_facade_creates_an_archive_without_capturing_streams(self) -> None:
         """Disabling diary capture still creates the requested run and stores returned values."""

@@ -641,22 +641,36 @@ def convert_base10hexcode_to_rgb(value: object, number_digits: int = 2) -> NDArr
     Parameters
     ----------
     value : array_like
-        Nonnegative packed integers.
+        Nonnegative packed integers below ``2**63``.
     number_digits : int, default=2
-        Hexadecimal digit width per channel.
+        Positive hexadecimal digit width per channel. Booleans are invalid.
 
     Returns
     -------
     numpy.ndarray
         Normalized channels with a final RGB axis.
 
-    ``number_digits`` is the positive hexadecimal width of each channel. The least-significant
-    channel is red, followed by green and blue. The output appends a final axis of length three
-    to the input shape.
+    Raises
+    ------
+    ValueError
+        If the channel width is invalid or a packed value is outside its supported range.
+
+    Notes
+    -----
+    The output appends a final axis of length three to the input shape.
+    The least-significant channel is red, followed by green and blue.
+    Each hexadecimal digit stores four bits. Division separates channels for widths below
+    sixteen. Wider channels contain every supported packed value entirely in red.
+    Scaling by a power of two avoids constructing large channel bases. This is exponent scaling.
+    Very wide channels correctly round their normalized red value to floating-point zero.
     """
 
-    if number_digits < 1:
-        raise ValueError("number_digits must be positive")
+    if (
+        isinstance(number_digits, (bool, np.bool_))
+        or not isinstance(number_digits, (int, np.integer))
+        or number_digits < 1
+    ):
+        raise ValueError("number_digits must be a positive integer")
     raw = np.asarray(value)
     if (
         raw.dtype == np.bool_
@@ -669,7 +683,16 @@ def convert_base10hexcode_to_rgb(value: object, number_digits: int = 2) -> NDArr
     ):
         raise ValueError("packed colors must be nonnegative integers")
     packed = np.asarray(raw, dtype=np.int64)
-    base = 16**number_digits
+    if number_digits >= 16:
+        result = np.zeros((*packed.shape, 3), dtype=np.float64)
+        bits = 4 * int(number_digits)
+        # Inputs are below 2**63. At 1138 bits, even the largest red value rounds to zero.
+        if bits < 1138:
+            result[..., 0] = np.ldexp(packed.astype(np.float64), -bits) / (
+                1.0 - np.ldexp(1.0, -bits)
+            )
+        return result
+    base = 16 ** int(number_digits)
     red = packed % base
     quotient = packed // base
     green = quotient % base
@@ -677,7 +700,7 @@ def convert_base10hexcode_to_rgb(value: object, number_digits: int = 2) -> NDArr
     if np.any(blue >= base):
         raise ValueError("packed color exceeds the requested channel width")
     result = np.asarray(np.stack((red, green, blue), axis=-1), dtype=np.float64)
-    normalized: NDArray[np.float64] = result / np.float64(base - 1)
+    normalized: NDArray[np.float64] = result / float(base - 1)
     return normalized
 
 
@@ -860,6 +883,17 @@ def colormap_cmocean(
     -------
     numpy.ndarray
         Normalized RGB table.
+
+    Raises
+    ------
+    ImportError
+        If the optional cmocean dependency is absent. Install ``designopt-core[colors]``.
+    TypeError
+        If invert is not Boolean or interpolation_options has an unsupported type.
+    ValueError
+        If map_name, number_levels, or the selected interpolation settings are invalid.
+    OverflowError
+        If requested output levels or known resampling arrays exceed resource_policy.
 
     Notes
     -----

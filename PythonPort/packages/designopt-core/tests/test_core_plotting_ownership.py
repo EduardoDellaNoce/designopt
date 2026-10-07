@@ -56,15 +56,19 @@ class PlottingTests(unittest.TestCase):
         activate_graphics_object(axes)
         with self.assertRaises(TypeError):
             activate_graphics_object(42)  # type: ignore[arg-type]
+        accepted_labels = ("increasing sample", "shifted sample")
+        rejected_labels = ("unavailable sample", "detached sample")
         legend = legend_valid(
             axes,
             (first, None, removed, second),
-            ("first", "empty", "removed", "second"),
+            (accepted_labels[0], rejected_labels[0], rejected_labels[1], accepted_labels[1]),
             loc="upper left",
         )
         self.assertIsNotNone(legend)
         assert legend is not None
-        self.assertEqual([text.get_text() for text in legend.get_texts()], ["first", "second"])
+        visible_labels = {text.get_text() for text in legend.get_texts()}
+        self.assertTrue(set(accepted_labels).issubset(visible_labels))
+        self.assertTrue(set(rejected_labels).isdisjoint(visible_labels))
 
     def test_figure_text_size_position_and_print_option_contracts(self) -> None:
         """Figure controls validate options and apply formatting to the selected figure."""

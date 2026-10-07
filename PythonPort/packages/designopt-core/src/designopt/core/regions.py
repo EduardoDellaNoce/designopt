@@ -529,8 +529,9 @@ def sort_min_distance(
     degenerate_distance_policy : {"error", "euclidean", "pseudoinverse"}, default="error"
         Explicit fallback for a singular pooled metric estimate.
     resource_policy : ResourceBudgetPolicy, optional
-        Bounds coordinate/path arrays, the dense distance matrix, and planned traversal
-        comparisons. Internal SciPy workspace is not estimated.
+        Bounds the combined known coordinate, metric, path, and distance allocations before
+        distance calculation. Bounds planned traversal comparisons too. Internal SciPy
+        workspace is not estimated. Explicit distance-validation masks are included.
 
     Returns
     -------
@@ -545,8 +546,7 @@ def sort_min_distance(
     DistanceMetricError
         If any implementation distance is undefined or unrepresentable.
     OverflowError
-        If the effective start count exceeds the configured maximum number of starting
-        paths.
+        If the combined memory estimate or planned comparisons exceed the resource policy.
 
     Notes
     -----
@@ -559,7 +559,8 @@ def sort_min_distance(
     Try at most four starts for a complete path through a larger collection:
 
     >>> order, distances = sort_min_distance([[0], [3], [1], [2]], n_initial_points=4)
-    >>> set(order) == {0, 1, 2, 3} True
+    >>> set(order) == {0, 1, 2, 3}
+    True
     """
 
     points = as_samples(query)
@@ -569,6 +570,11 @@ def sort_min_distance(
     if n_sample == 0:
         return np.empty(0, dtype=np.int64), np.empty(0, dtype=np.float64)
     if n_sample == 1:
+        policy.require_at_most(
+            int(points.nbytes) + max(16, int(points.size)),
+            "maximum_memory_estimate_bytes",
+            "nearest-neighbor path coordinates and outputs",
+        )
         return np.zeros(1, dtype=np.int64), np.zeros(1, dtype=np.float64)
     n_initial = (
         n_sample
@@ -578,10 +584,33 @@ def sort_min_distance(
             n_sample,
         )
     )
-    policy.estimate_allocation(
-        int(n_sample), int(points.shape[1]), copies=3, operation="nearest-neighbor path coordinates"
+    dimension = int(points.shape[1])
+    coordinate_bytes = int(n_sample) * dimension * 8 * (3 if normalize_dimensions else 1)
+    if normalize_dimensions:
+        coordinate_bytes += dimension * 8 * 8  # Bounds and normalization vectors.
+    metric_bytes = 0
+    if isinstance(metric, str) and metric.casefold() == "mahalanobis":
+        metric_bytes = (3 * dimension * dimension + 2 * dimension) * 8
+    elif isinstance(metric, str) and metric.casefold() == "seuclidean":
+        metric_bytes = 2 * dimension * 8
+    distance_bytes = int(n_sample) * int(n_sample) * 8
+    # Current/best paths and replacement copies can coexist. Candidate selection
+    # also retains index vectors, selected distances, and the availability mask.
+    traversal_bytes = int(n_sample) * (6 * 8 + 2 * 8 + 8 + 1)
+    # Finiteness validation creates two Boolean distance masks before traversal starts.
+    validation_bytes = 2 * int(n_sample) * int(n_sample)
+    # Coordinate validation also uses a Boolean mask. Wide, short matrices can
+    # have their largest known allocation before the distance matrix is formed.
+    coordinate_validation_bytes = int(n_sample) * dimension
+    allocation_peak = max(
+        coordinate_bytes + coordinate_validation_bytes,
+        coordinate_bytes + metric_bytes + distance_bytes + max(traversal_bytes, validation_bytes),
     )
-    policy.estimate_allocation(n_sample, n_sample, operation="nearest-neighbor path distances")
+    policy.require_at_most(
+        allocation_peak,
+        "maximum_memory_estimate_bytes",
+        "nearest-neighbor path coordinates, metric, distances, and traversal arrays",
+    )
     policy.require_at_most(
         n_initial * n_sample * n_sample,
         "maximum_evaluations",

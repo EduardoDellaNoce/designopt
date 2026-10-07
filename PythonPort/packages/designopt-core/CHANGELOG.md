@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Preserve declared configuration value types and report unknown instance state as unverifiable.
+  Keep saved evidence independent of live model references.
+- Stabilize finite differences, singleton grid spacing, and retained integration work on extreme finite values.
+  Validate ellipsoid rotations before constructing geometry. Preserve supplied finite-difference coefficients.
+- Limit workbook shared strings and inline text before materialization. Preserve positive integer color widths without overflowing powers.
+  Export default Motion JPEG 2000 animations with the intended container format and codec.
+- Count known extraction storage before surrogate boundary work. Keep bounded plotting choices explicit.
+  Replace incidental formatting assertions with observable numerical and ownership checks.
+
 - Add reusable deficit-conversion and scoring policies and public recursive value snapshots.
   Immutable array records prevent ordinary stored-value changes and compare exact values.
   They remain read-only after serialization, which saves objects as bytes, and restoration.

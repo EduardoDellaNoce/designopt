@@ -130,28 +130,42 @@ def get_date_time(include_milliseconds: bool = False) -> str:
 def get_number_digits_integer(values: object) -> np.ndarray:
     """Count decimal digits in the integer magnitude, excluding the sign.
 
-    Zero, NaN, and infinity retain the documented one-digit result.
+    Truncate finite fractions toward zero before counting.
+    Zero, NaN, and infinity receive one digit.
 
     Parameters
     ----------
     values : array_like
-        Real numeric values of any shape.
+        Real numeric values of any shape. Integer inputs retain their full precision.
 
     Returns
     -------
     numpy.ndarray
         Integer digit counts with the input shape.
 
-    Signs are not counted. Zero, NaN, and infinity receive one digit. The integer result has the
-    same shape as ``values``.
+    Raises
+    ------
+    ValueError
+        If values are complex or do not have a real numeric array type.
+
+    Notes
+    -----
+    Repeated integer division by ten removes one decimal digit at each step.
+    This avoids logarithm rounding near powers of ten and preserves signed integer minima.
     """
 
     array = np.asarray(values)
     if np.iscomplexobj(array) or not np.issubdtype(array.dtype, np.number):
         raise ValueError("values must be real numeric values")
-    with np.errstate(divide="ignore", invalid="ignore"):
-        digits = np.floor(np.log10(np.abs(array.astype(np.float64)))) + 1
-    return np.asarray(np.where(np.isfinite(digits), digits, 1), dtype=np.int64)
+    digits = np.ones(array.shape, dtype=np.int64)
+    for index, value in enumerate(array.flat):
+        magnitude = abs(int(value)) if np.isfinite(value) else 0
+        count = 1
+        while magnitude >= 10:
+            magnitude //= 10
+            count += 1
+        digits.flat[index] = count
+    return digits
 
 
 class ConsoleLoggingError(RuntimeError):

@@ -71,10 +71,10 @@ def test_hessian_sufficient_budget_preserves_analytic_result_and_tuple_channels(
 
 def test_hessian_trace_can_be_omitted_to_fit_owned_memory_budget() -> None:
     """Dropping stored evaluation points and values admits the same derivatives under a tighter
-    cap.
+    cap. Both paths include scratch arrays for stable derivative accumulation.
     """
 
-    policy = ResourceBudgetPolicy(maximum_memory_estimate_bytes=650)
+    policy = ResourceBudgetPolicy(maximum_memory_estimate_bytes=1_000)
 
     def function(rows: np.ndarray) -> np.ndarray:
         """Return the scalar value of the controlled quadratic function."""
