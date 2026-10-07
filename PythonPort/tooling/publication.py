@@ -1,8 +1,8 @@
 """Verify retained release evidence and publish its exact qualified archives.
 
-Check file hashes, contained paths, stage outcomes, and release approvals before
-allowing an
-upload.
+Check file hashes, contained paths, stage outcomes, and release approvals before an upload.
+Hashes identify the tested bytes. Private verified copies preserve those bytes while the
+uploader runs. The local evidence is unsigned; independent approval supplies authorization.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -434,6 +434,26 @@ def _verify_provenance(
 def verify_release(report_file: Path) -> VerifiedRelease:
     """Return verified release inputs after checking all retained qualification evidence.
 
+    Parameters
+    ----------
+    report_file : pathlib.Path
+        Completed qualification report in a retained evidence bundle.
+
+    Returns
+    -------
+    VerifiedRelease
+        Exact candidate archives, content hashes, report, and protected evidence paths.
+        Verification changes no retained files and starts no uploader.
+
+    Raises
+    ------
+    ValueError
+        If cleanup remains active, qualification is incomplete, or evidence fails validation.
+    OSError
+        If retained inputs cannot be read.
+
+    Notes
+    -----
     Reject incomplete reports, unsafe paths, mismatched hashes, or archives outside the
     declared
     release requirements.
@@ -650,6 +670,25 @@ def write_attestation_template(release: VerifiedRelease, destination: Path) -> N
 def verified_artifacts(report_file: Path) -> tuple[Path, ...]:
     """Return exact qualified archive paths after validating all retained release evidence.
 
+    Parameters
+    ----------
+    report_file : pathlib.Path
+        Completed qualification report with its retained inputs.
+
+    Returns
+    -------
+    tuple of pathlib.Path
+        Verified candidate archives in report order.
+
+    Raises
+    ------
+    ValueError
+        If any qualification evidence is invalid.
+    OSError
+        If retained inputs cannot be read.
+
+    Notes
+    -----
     Reuse complete verification so callers cannot bypass report, path, or hash checks.
     """
 
@@ -659,6 +698,19 @@ def verified_artifacts(report_file: Path) -> tuple[Path, ...]:
 def attestation_template(release: VerifiedRelease) -> dict[str, object]:
     """Return an approval template bound to the verified report and archive bytes.
 
+    Parameters
+    ----------
+    release : VerifiedRelease
+        Verified candidate identities and retained evidence hashes.
+
+    Returns
+    -------
+    dict
+        Review and publication-owner records with approvals denied by default.
+        The template identifies exact evidence but does not authorize publication.
+
+    Notes
+    -----
     Include content digests so later review applies to this exact release.
     """
 
@@ -696,6 +748,24 @@ def attestation_template(release: VerifiedRelease) -> dict[str, object]:
 def verify_attestation(path: Path, release: VerifiedRelease, publish_url: str | None) -> None:
     """Validate independent review and separate publication-owner approval for this release.
 
+    Parameters
+    ----------
+    path : pathlib.Path
+        Completed approval document.
+    release : VerifiedRelease
+        Exact candidate identities to which both approvals must apply.
+    publish_url : str or None
+        Approved destination. None requires the standard Python Package Index target.
+
+    Raises
+    ------
+    ValueError
+        If identities, timestamps, evidence references, target, or content bindings are invalid.
+    OSError
+        If the approval document cannot be read.
+
+    Notes
+    -----
     Match both approvals to verified release digests and reject incomplete or unrelated
     attestations.
     """
@@ -747,6 +817,25 @@ def select_artifacts(artifacts: Sequence[Path], distributions: Sequence[str]) ->
     """Return complete wheel (a built Python installation archive) and source-distribution
     pairs for the selected project names.
 
+    Parameters
+    ----------
+    artifacts : sequence of pathlib.Path
+        Verified candidate archives.
+    distributions : sequence of str
+        Names to publish. An empty selection uses every verified candidate project.
+
+    Returns
+    -------
+    tuple of pathlib.Path
+        Selected complete pairs in their original archive order.
+
+    Raises
+    ------
+    ValueError
+        If names are invalid or a selected project lacks a matching archive pair.
+
+    Notes
+    -----
     If the selection is empty, retain the full release. Reject unknown names or missing
     pairs
     before uploading. Select from verified archives so project selection preserves the
@@ -772,6 +861,28 @@ def main(
 ) -> int:
     """Verify retained release evidence and optionally publish its exact archives.
 
+    Parameters
+    ----------
+    argv : sequence of str or None, optional
+        Command-line arguments. None reads the current process arguments.
+    uploader : callable or None, optional
+        Blocking upload executor with the subprocess.run command and keyword interface.
+        None starts uv publish. The executor must return after upload inputs are consumed.
+
+    Returns
+    -------
+    int
+        Zero after verification, or the uploader's exit code after publication.
+        Invalid evidence or approval returns 2. Upload launch failures return 127.
+
+    Raises
+    ------
+    BaseException
+        If an injected uploader or cancellation raises a non-operating-system failure.
+        Private upload storage still closes before the exception propagates.
+
+    Notes
+    -----
     If publication is requested, require selected release support checks, independent
     review, and publication-owner approval bound to the same release bytes.
     Copy approved archives into private storage and verify their copied hashes.

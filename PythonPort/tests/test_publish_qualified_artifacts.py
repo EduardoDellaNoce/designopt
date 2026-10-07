@@ -13,8 +13,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import subprocess
 from pathlib import Path
-from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -467,7 +468,6 @@ def test_declared_output_and_safe_environment_contracts_fail_closed(tmp_path: Pa
 
 
 def test_publish_requires_a_structured_attestation(
-    monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
     """Verify that an explicit publish flag alone cannot cross the publication boundary."""
@@ -477,12 +477,15 @@ def test_publish_requires_a_structured_attestation(
     def forbidden_run(*_args: object, **_kwargs: object) -> None:
         raise AssertionError("publication must not start")
 
-    monkeypatch.setattr(publish_qualified_artifacts.subprocess, "run", forbidden_run)
-    assert publish_qualified_artifacts.main(("--report", str(report_file), "--publish")) == 2
+    assert (
+        publish_qualified_artifacts.main(
+            ("--report", str(report_file), "--publish"), uploader=forbidden_run
+        )
+        == 2
+    )
 
 
 def test_candidate_without_release_support_cannot_be_published(
-    monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
     """Verify that approval cannot replace the selected release support checks."""
@@ -493,10 +496,10 @@ def test_candidate_without_release_support_cannot_be_published(
     def forbidden_upload(*_args: object, **_kwargs: object) -> None:
         raise AssertionError("publication requires release support")
 
-    monkeypatch.setattr(publish_qualified_artifacts.subprocess, "run", forbidden_upload)
     assert (
         publish_qualified_artifacts.main(
-            ("--report", str(report_file), "--attestation", str(attestation), "--publish")
+            ("--report", str(report_file), "--attestation", str(attestation), "--publish"),
+            uploader=forbidden_upload,
         )
         == 2
     )
@@ -511,11 +514,15 @@ def test_publication_uses_only_attested_verified_paths(
     """Verify that two approvals permit private copies of selected qualified archive bytes."""
 
     report_file, artifacts = _qualified_report(tmp_path)
+    workspace = tmp_path / "source-inputs"
+    monkeypatch.setattr(publish_qualified_artifacts, "PYTHON_ROOT", workspace)
     target = "https://index.test"
     attestation = _approved_attestation(report_file, tmp_path / "approval.json", target=target)
     observed: dict[str, object] = {}
 
-    def fake_run(command: list[str], *, cwd: Path, **_options: object) -> SimpleNamespace:
+    def fake_run(
+        command: list[str], *, cwd: Path, **_options: object
+    ) -> subprocess.CompletedProcess[Any]:
         """Observe the upload target and bytes while private storage is owned."""
         uploaded_paths = [Path(value) for value in command if value.endswith((".whl", ".tar.gz"))]
         observed.update(
@@ -523,9 +530,8 @@ def test_publication_uses_only_attested_verified_paths(
             cwd=cwd,
             uploaded_bytes={path.name: path.read_bytes() for path in uploaded_paths},
         )
-        return SimpleNamespace(returncode=0)
+        return subprocess.CompletedProcess(command, 0)
 
-    monkeypatch.setattr(publish_qualified_artifacts.subprocess, "run", fake_run)
     result = publish_qualified_artifacts.main(
         (
             "--report",
@@ -536,7 +542,8 @@ def test_publication_uses_only_attested_verified_paths(
             "--publish-url",
             target,
             *(("--distribution", selection) if selection is not None else ()),
-        )
+        ),
+        uploader=fake_run,
     )
 
     assert result == 0
@@ -551,7 +558,7 @@ def test_publication_uses_only_attested_verified_paths(
     assert observed["uploaded_bytes"] == expected
     assert uploaded.isdisjoint(artifacts)
     assert all(not path.exists() for path in uploaded)
-    assert observed["cwd"] == publish_qualified_artifacts.PYTHON_ROOT
+    assert observed["cwd"] == workspace
 
 
 def test_publication_rechecks_bytes_after_attestation(
@@ -574,7 +581,6 @@ def test_publication_rechecks_bytes_after_attestation(
         "verify_attestation",
         mutate_after_verification,
     )
-    monkeypatch.setattr(publish_qualified_artifacts.subprocess, "run", forbidden_run)
     assert (
         publish_qualified_artifacts.main(
             (
@@ -583,7 +589,8 @@ def test_publication_rechecks_bytes_after_attestation(
                 "--attestation",
                 str(attestation),
                 "--publish",
-            )
+            ),
+            uploader=forbidden_run,
         )
         == 2
     )
@@ -640,7 +647,6 @@ def test_attestation_cannot_approve_a_different_source_identity(tmp_path: Path) 
 
 def test_template_is_bound_but_cannot_authorize_publication(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Verify that template generation is verify-only and defaults every decision to denied."""
 
@@ -681,7 +687,6 @@ def test_template_is_bound_but_cannot_authorize_publication(
         """An unapproved template cannot dispatch publication."""
         pytest.fail("uploader invoked without approval")
 
-    monkeypatch.setattr(publish_qualified_artifacts.subprocess, "run", forbidden_upload)
     assert (
         publish_qualified_artifacts.main(
             (
@@ -690,7 +695,8 @@ def test_template_is_bound_but_cannot_authorize_publication(
                 "--attestation",
                 str(template),
                 "--publish",
-            )
+            ),
+            uploader=forbidden_upload,
         )
         == 2
     )

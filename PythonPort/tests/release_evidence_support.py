@@ -30,6 +30,33 @@ def _record(path: Path, root: Path | None = None) -> dict[str, str | int]:
     }
 
 
+def controlled_workspace(
+    root: Path, *, projects: Sequence[str] = ("designopt", "designopt-point")
+) -> Path:
+    """Create temporary source metadata and a dependency lock for coordinator tests.
+
+    Declare the project names, versions, and runtime range explicitly. The coordinator
+    can calculate source identity and dependency evidence without reading maintained
+    repository inputs. No build backend or dependency resolver runs here.
+    """
+
+    root.mkdir(parents=True)
+    for index, name in enumerate(projects):
+        project_root = root if index == 0 else root / "packages" / name
+        project_root.mkdir(parents=True, exist_ok=True)
+        (project_root / "pyproject.toml").write_text(
+            '[build-system]\nrequires = ["hatchling"]\nbuild-backend = "hatchling.build"\n'
+            f'[project]\nname = "{name}"\nversion = "1.0"\n'
+            'requires-python = ">=3.12,<3.15"\n',
+            encoding="utf-8",
+        )
+    (root / "uv.lock").write_text(
+        'version = 1\n\n[[package]]\nname = "controlled-dependency"\nversion = "1.0"\n',
+        encoding="utf-8",
+    )
+    return root
+
+
 def _qualified_report(
     root: Path,
     *,
@@ -48,6 +75,7 @@ def _qualified_report(
     lock_content = 'version = 1\n\n[[package]]\nname = "controlled-dependency"\nversion = "1.0"\n'
     distribution_root.mkdir(parents=True)
     log_root.mkdir()
+    source_root = controlled_workspace(root / "source-inputs", projects=projects)
     names = (
         project.replace("-", "_") + suffix
         for project in projects
@@ -63,7 +91,9 @@ def _qualified_report(
     finished = started + timedelta(minutes=1)
     stages: list[run_pre_release_checks.StageResult] = []
     for index, definition in enumerate(
-        run_pre_release_checks.stage_commands(root, release_support=release_support)
+        run_pre_release_checks.stage_commands(
+            root, release_support=release_support, python_root=source_root
+        )
     ):
         stage_id = definition.stage_id
         log = log_root / f"{stage_id}.log"
@@ -99,18 +129,7 @@ def _qualified_report(
             )
         )
 
-    source_root = root / "source-inputs"
-    source_root.mkdir()
-    for index, name in enumerate(projects):
-        project_root = source_root if index == 0 else source_root / "packages" / name
-        project_root.mkdir(parents=True, exist_ok=True)
-        (project_root / "pyproject.toml").write_text(
-            '[build-system]\nrequires = ["hatchling"]\nbuild-backend = "hatchling.build"\n'
-            f'[project]\nname = "{name}"\nversion = "1.0"\n',
-            encoding="utf-8",
-        )
     lockfile = source_root / "uv.lock"
-    lockfile.write_text(lock_content, encoding="utf-8")
     source_identity = repository_identity(source_root)
     report_file = root / "pre-release-report.json"
     evidence_baseline = (

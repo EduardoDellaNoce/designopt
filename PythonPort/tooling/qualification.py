@@ -110,7 +110,45 @@ REQUIRED_METADATA_FILES: tuple[str, ...] = (
 
 @dataclass(frozen=True)
 class StageResult:
-    """Store one stage outcome, process status, retained log, and declared evidence outputs."""
+    """Store one stage outcome, process status, retained log, and declared evidence outputs.
+
+    Parameters
+    ----------
+    name : str
+        Printed stage label.
+    command : tuple of str
+        Executed command arguments.
+    duration_seconds : float
+        Descriptive elapsed duration; it does not establish qualification.
+    return_code : int or None
+        Process exit code. None means no normal process outcome is available.
+    error : str or None, optional
+        Failure context. None means no error was recorded.
+    stage_id : str, optional
+        Stage identifier used to bind outputs and publication requirements.
+    required : bool, optional
+        Whether this stage must pass for qualification.
+    status : str, optional
+        Outcome label, such as passed, failed, timed_out, skipped, or not_run.
+    log_file : str or None, optional
+        Complete retained worker log. None means no log is available.
+    timeout_seconds : int or None, optional
+        Declared worker deadline, or None when no deadline was recorded.
+    log_tail : tuple of str, optional
+        Final worker log lines retained for diagnosis.
+    started_at, finished_at : str or None, optional
+        Timezone-aware timestamps. None means the corresponding event was not recorded.
+    declared_outputs : tuple of str, optional
+        Relative evidence paths or patterns required for this stage.
+    environment : dict of str to str, optional
+        Safe child environment fields retained as evidence.
+
+    Notes
+    -----
+    A dataclass stores named outcome fields. Frozen fields prevent reassignment;
+    referenced dictionaries remain mutable. Qualification checks process codes, status,
+    evidence freshness, and cleanup together rather than trusting one result label.
+    """
 
     name: str
     command: tuple[str, ...]
@@ -131,7 +169,26 @@ class StageResult:
 
 @dataclass(frozen=True)
 class StageDefinition:
-    """Declare one qualification stage, its command, timeout, and required output paths."""
+    """Declare one qualification stage, its command, timeout, and required output paths.
+
+    Parameters
+    ----------
+    stage_id, name : str
+        Evidence identifier and printed stage label.
+    command : tuple of str
+        Executable and arguments used by the stage executor.
+    required : bool, optional
+        Require a passed outcome for release qualification.
+    timeout_seconds : int, optional
+        Worker deadline. The default is 1,800 seconds.
+    declared_outputs : tuple of str, optional
+        Required primary evidence paths or patterns beneath the retained report root.
+
+    Notes
+    -----
+    The runner and publisher derive their requirements from these definitions.
+    This keeps execution and verification policy consistent without a separate manifest.
+    """
 
     stage_id: str
     name: str
@@ -310,6 +367,13 @@ def _timing_measure(timing: TimingRecorder | None, name: str) -> AbstractContext
 def qualification_prerequisite_errors() -> list[str]:
     """Return filesystem-link prerequisite failures, or an empty list when the checks pass.
 
+    Returns
+    -------
+    list of str
+        Actionable link-support errors. An empty list means all platform checks passed.
+
+    Notes
+    -----
     On Windows, check directory junctions and hard links. On Portable Operating System
     Interface
     (POSIX) systems, check directory symbolic links. Use temporary paths and remove them
@@ -359,7 +423,7 @@ def qualification_prerequisite_errors() -> list[str]:
 
 
 def release_metadata_errors(python_root: Path) -> list[str]:
-    """Return every tracked release-metadata inconsistency, or an empty list.
+    """Return release-metadata inconsistencies in the selected workspace, or an empty list.
 
     Parameters
     ----------
@@ -496,6 +560,18 @@ def _console_script(name: str) -> str:
 def locked_environment_command(python_root: Path = PYTHON_ROOT) -> tuple[str, ...]:
     """Return the native uv check for metadata and locked dependency consistency.
 
+    Parameters
+    ----------
+    python_root : pathlib.Path, optional
+        Workspace whose metadata and dependency lock must agree.
+
+    Returns
+    -------
+    tuple of str
+        Command arguments. Constructing them starts no process and changes no files.
+
+    Notes
+    -----
     Reject stale dependency metadata before isolated sessions export the checked lock.
     This check reads the selected workspace and does not require clean Git state.
     """
@@ -587,6 +663,39 @@ def run_stage(
 ) -> StageResult:
     """Run one stage with a timeout and retain its complete log and final lines.
 
+    Parameters
+    ----------
+    name : str
+        Stage label printed before execution.
+    command : tuple of str
+        Worker executable and arguments.
+    environment : dict of str to str
+        Child environment. DESIGNOPT_CANDIDATE_WORKSPACE selects the working directory;
+        otherwise use the current Python workspace.
+    timeout_seconds : int
+        Maximum wait for the main worker. This bounds execution, not algorithm speed.
+    log_file : pathlib.Path
+        Destination for combined worker output. Create its parent when necessary.
+    declared_outputs : tuple of str, optional
+        Evidence paths carried into the result for later containment and freshness checks.
+    process_owner : StageProcessOwner or None, optional
+        Caller-supplied process controller. None creates an operating-system process scope.
+
+    Returns
+    -------
+    StageResult
+        Exit status, retained log, descriptive duration, and safe environment fields.
+        Timeouts return 124. Surviving descendants return 125 after owned cleanup.
+        Operating-system errors during worker processing return 127. Failures include a log tail.
+
+    Raises
+    ------
+    BaseException
+        If cancellation or a process-controller failure prevents a normal outcome.
+        Initial log-directory creation can also propagate an operating-system error.
+
+    Notes
+    -----
     Own the worker process group so a timeout or cancellation also removes child
     processes.
     """
@@ -647,7 +756,7 @@ def run_stage(
 
 
 def _read_log_tail(log_file: Path, maximum_lines: int = 20) -> tuple[str, ...]:
-    """Return the final nonempty lines of the retained stage log.
+    """Return the final lines of the retained stage log, including empty lines.
 
     Keep the report summary small while preserving the complete log separately.
     """
@@ -704,15 +813,6 @@ def _atomic_json(path: Path, payload: object) -> None:
     finally:
         if temporary is not None:
             Path(temporary).unlink(missing_ok=True)
-
-
-def _repository_identity() -> dict[str, str | int]:
-    """Return the current workspace content identity without version control.
-
-    Read selected current bytes. The digest includes added files and excludes deleted files.
-    """
-
-    return repository_identity(PYTHON_ROOT)
 
 
 def _tool_versions() -> dict[str, str | None]:
@@ -991,6 +1091,21 @@ def retained_evidence_inventory(
 ) -> list[dict[str, str | int]]:
     """Return content hashes and sizes for contained logs and declared primary outputs.
 
+    Parameters
+    ----------
+    report_root : pathlib.Path
+        Owning evidence directory.
+    stages : sequence of StageResult
+        Stage logs and output declarations to inspect.
+
+    Returns
+    -------
+    list of dict
+        Unique contained file paths, content hashes, and sizes. Invalid or missing
+        declarations contribute no records; completeness is checked separately.
+
+    Notes
+    -----
     Capture paths through the shared containment checks before recording their bytes.
     """
     return _capture_evidence(report_root, stages).inventory()
@@ -1001,6 +1116,21 @@ def evidence_snapshot(
 ) -> dict[str, _EvidenceFingerprint]:
     """Capture declared evidence fingerprints before qualification starts.
 
+    Parameters
+    ----------
+    report_root : pathlib.Path
+        Owning evidence directory.
+    stages : sequence of StageResult
+        Stage logs and output declarations to inspect.
+
+    Returns
+    -------
+    dict of str to tuple
+        Relative file paths mapped to size, modification time, change time, and hash.
+        Missing or unsafe declarations contribute no entries.
+
+    Notes
+    -----
     Later freshness checks compare this baseline (the saved state before the current
     run) with the stage outputs.
     """
@@ -1014,6 +1144,23 @@ def required_evidence_is_complete(
 ) -> bool:
     """Return whether each required output is contained and fresh for the current run.
 
+    Parameters
+    ----------
+    report_root : pathlib.Path
+        Owning evidence directory.
+    stages : sequence of StageResult
+        Required stages, logs, and output declarations.
+    evidence_baseline : mapping
+        File fingerprints captured before this run.
+
+    Returns
+    -------
+    bool
+        True only when required logs and every declared matching output exist safely
+        and differ from their initial fingerprints.
+
+    Notes
+    -----
     Use the declared stage requirements and initial fingerprints to reject stale
     evidence.
     """
@@ -1039,6 +1186,38 @@ def write_report(
     """Write stage outcomes and retained evidence, then derive qualification from the complete
     declared stage list.
 
+    Parameters
+    ----------
+    report_file : pathlib.Path
+        Report destination beneath the owning evidence directory.
+    started_at, finished_at : str or None
+        Timezone-aware transaction timestamps. A missing finish writes progress only.
+    mode : str
+        Release or diagnostic mode. Diagnostics cannot qualify a release.
+    stages : sequence of StageResult
+        Declared stage outcomes and evidence paths.
+    evidence_baseline : mapping
+        File fingerprints from before execution, used to reject stale evidence.
+    initial_source, initial_candidate_source : mapping or None, optional
+        Initial workspace and private candidate identities for drift checks.
+    source_drifted, candidate_drifted : bool, optional
+        Remember changes observed during execution even when final bytes were restored.
+    candidate_root : pathlib.Path or None, optional
+        Source whose archives were tested. None selects the current workspace.
+    timing : TimingRecorder or None, optional
+        Record descriptive overhead. None disables those measurements.
+    deferred_report : dict or None, optional
+        Receive final verdicts while the visible report remains provisional.
+        The caller must promote these verdicts only after owned cleanup succeeds.
+
+    Raises
+    ------
+    BaseException
+        If final evidence cannot be produced. Attempt a terminal nonqualifying report
+        before preserving the original failure.
+
+    Notes
+    -----
     Accept a release only when required stages and their declared evidence satisfy the
     qualification interface rules.
     If timing is supplied, record report cost and reference its separate descriptive summary.
@@ -1193,7 +1372,7 @@ def _finalize_report(
         candidate_unchanged = not candidate_drifted and (
             initial_candidate_source is None or dict(initial_candidate_source) == repository
         )
-        live_repository = _repository_identity()
+        live_repository = repository_identity(PYTHON_ROOT)
     with _timing_measure(timing, "Retained lock and software bill of materials"):
         candidate_lock = report_file.parent / "qualification-inputs" / "uv.lock"
         lock_file = (
@@ -1346,6 +1525,25 @@ def is_release_qualified(
 ) -> bool:
     """Return whether every required stage passed with the exact publishable archive set.
 
+    Parameters
+    ----------
+    mode : str
+        Qualification mode. Only release mode can qualify.
+    stages : sequence of StageResult
+        Stage outcomes to validate.
+    artifacts : sequence of dict
+        Archive records containing their filenames.
+    projects : iterable of str or None, optional
+        Selected distribution names. None uses current workspace discovery.
+
+    Returns
+    -------
+    bool
+        True when required checks occur once, all required outcomes pass, and each
+        selected project has matching wheel and source archives.
+
+    Notes
+    -----
     Check complete outcomes and evidence rather than relying on a single overall success
     flag.
     """
@@ -1540,9 +1738,17 @@ def main(
     Returns
     -------
     int
-        Zero after all stages pass. On failure, the first failing stage's process status
-        is
-        returned after the partial report is saved.
+        Zero after release qualification or diagnostic completion. Diagnostic completion
+        does not qualify a release, including when every stage was skipped.
+        A failed stage returns its process status after retaining the partial report.
+        Invalid selections, ownership conflicts, and unsafe execution paths return two.
+        Missing required release evidence returns one.
+
+    Raises
+    ------
+    BaseException
+        If cancellation, evidence processing, or owned cleanup fails. Retain terminal
+        failure evidence when the artifact directory is writable.
 
     Notes
     -----
@@ -1701,7 +1907,7 @@ def _execute_gate(
             for stage in stage_commands(artifact_root, release_support=options.release_support)
         }
     with _timing_measure(timing, "Source identity checks"):
-        initial_repository = _repository_identity()
+        initial_repository = repository_identity(PYTHON_ROOT)
         initial_source = {**initial_repository, "uv_lock_sha256": _sha256(PYTHON_ROOT / "uv.lock")}
     if (
         stage_executor is None
@@ -1715,7 +1921,7 @@ def _execute_gate(
             stage_environment["DESIGNOPT_CANDIDATE_WORKSPACE"] = str(candidate_root)
     with _timing_measure(timing, "Source identity checks"):
         initial_candidate_source = repository_identity(candidate_root)
-        source_drifted = _repository_identity() != initial_repository
+        source_drifted = repository_identity(PYTHON_ROOT) != initial_repository
     candidate_drifted = False
     started_at = _timestamp()
     skipped_stage_names = set(options.skip_stage)
@@ -1777,7 +1983,7 @@ def _execute_gate(
     for index, definition in enumerate(all_stages):
         with _timing_measure(timing, "Source identity checks"):
             current_source = {
-                **_repository_identity(),
+                **repository_identity(PYTHON_ROOT),
                 "uv_lock_sha256": _sha256(PYTHON_ROOT / "uv.lock"),
             }
             current_candidate_source = repository_identity(candidate_root)
@@ -1855,7 +2061,7 @@ def _execute_gate(
             timing.record(definition.name, result.duration_seconds, status=result.status)
         with _timing_measure(timing, "Source identity checks"):
             current_source = {
-                **_repository_identity(),
+                **repository_identity(PYTHON_ROOT),
                 "uv_lock_sha256": _sha256(PYTHON_ROOT / "uv.lock"),
             }
             current_candidate_source = repository_identity(candidate_root)

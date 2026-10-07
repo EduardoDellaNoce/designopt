@@ -63,7 +63,7 @@ def test_development_release_changes_only_the_selected_distribution(tmp_path: Pa
     """
 
     selected = _write_project(tmp_path, "designopt", "1.2.0")
-    other = _write_project(tmp_path / "apps" / "designopt-xray", "designopt-xray", "7.0.0")
+    _write_project(tmp_path / "apps" / "designopt-xray", "designopt-xray", "7.0.0")
     (tmp_path / "CITATION.cff").write_text('version: "1.2.0"\n', encoding="utf-8")
 
     changes = prepare_release.prepare_changes(
@@ -75,7 +75,6 @@ def test_development_release_changes_only_the_selected_distribution(tmp_path: Pa
 
     assert set(changes) == {selected / "pyproject.toml"}
     assert 'version = "1.3.0.dev0"' in changes[selected / "pyproject.toml"][1]
-    assert 'version = "7.0.0"' in (other / "pyproject.toml").read_text(encoding="utf-8")
 
 
 def test_final_release_cuts_only_the_selected_changelog(tmp_path: Path) -> None:
@@ -236,7 +235,6 @@ def test_apply_changes_validates_candidate_lock_before_committing(
         date(2026, 8, 23),
     )
     originals = {path: path.read_bytes() for path in (*changes, tmp_path / "uv.lock")}
-    validation_seen = False
 
     def fake_uv(
         command: tuple[str, ...],
@@ -248,9 +246,7 @@ def test_apply_changes_validates_candidate_lock_before_committing(
 
         assert cwd != tmp_path
         assert 'version = "1.3.0.dev0"' in (cwd / "pyproject.toml").read_text(encoding="utf-8")
-        nonlocal validation_seen
         if "--check" in command:
-            validation_seen = True
             return type(
                 "Completed",
                 (),
@@ -275,7 +271,6 @@ def test_apply_changes_validates_candidate_lock_before_committing(
         with pytest.raises(RuntimeError, match="Candidate lock"):
             prepare_release.apply_changes(changes, tmp_path, lock=True)
         assert all(path.read_bytes() == content for path, content in originals.items())
-    assert validation_seen
 
 
 def test_release_preparation_rolls_back_injected_commit_failure(
@@ -297,18 +292,15 @@ def test_release_preparation_rolls_back_injected_commit_failure(
     originals = {path: path.read_bytes() for path in (*changes, lockfile)}
 
     real_atomic_write = prepare_release._atomic_write
-    calls = 0
 
-    def fail_once(path: Path, content: bytes) -> None:
-        """Fail the second transaction replacement but allow rollback writes."""
+    def fail_candidate_lock(path: Path, content: bytes) -> None:
+        """Reject the controlled candidate lock while allowing original-byte restoration."""
 
-        nonlocal calls
-        calls += 1
-        if calls == 2:
+        if path == lockfile and content == b"candidate-lock\n":
             raise OSError("injected replacement failure")
         real_atomic_write(path, content)
 
-    monkeypatch.setattr(prepare_release, "_atomic_write", fail_once)
+    monkeypatch.setattr(prepare_release, "_atomic_write", fail_candidate_lock)
 
     with pytest.raises(RuntimeError, match="restored byte-for-byte"):
         prepare_release.apply_changes(

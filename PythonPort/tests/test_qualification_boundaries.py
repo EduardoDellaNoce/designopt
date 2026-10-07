@@ -25,7 +25,7 @@ from pathlib import Path
 import pytest
 
 import noxfile
-from tests.release_evidence_support import _qualified_report
+from tests.release_evidence_support import _qualified_report, controlled_workspace
 from tooling import publication
 from tooling import qualification as checks
 from tooling.repository import repository_identity
@@ -138,12 +138,14 @@ def test_windows_execution_storage_rejects_an_excessively_long_parent(tmp_path: 
 
 
 def test_gate_routes_nox_and_transient_storage_away_from_retained_evidence(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Verify that a deep evidence path does not lengthen Nox installs or temporary test files.
 
     A Nox session runs named commands in an isolated Python environment.
     """
+    source = controlled_workspace(tmp_path / "source-inputs")
+    monkeypatch.setattr(checks, "PYTHON_ROOT", source)
     artifacts = tmp_path / "reports" / "deep" / "candidate"
     scratch = Path(
         os.environ.get("DESIGNOPT_QUALIFICATION_STORAGE_PARENT", tempfile.gettempdir())

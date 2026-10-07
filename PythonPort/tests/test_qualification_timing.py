@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 import run_local_quality_checks
+from tests.release_evidence_support import controlled_workspace
 from tooling import qualification
 from tooling.timing import TimingRecorder
 
@@ -115,8 +116,13 @@ def test_quality_cleanup_failure_invalidates_successful_checkers(tmp_path: Path)
     assert report["stages"] and all(stage["status"] == "passed" for stage in report["stages"])
 
 
-def test_pre_release_timing_preserves_failed_and_pending_stage_statuses(tmp_path: Path) -> None:
+def test_pre_release_timing_preserves_failed_and_pending_stage_statuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Retain measured failure and pending stages while returning the original failure status."""
+
+    source = controlled_workspace(tmp_path / "source-inputs")
+    monkeypatch.setattr(qualification, "PYTHON_ROOT", source)
 
     def fail_stage(
         name: str,
@@ -150,7 +156,7 @@ def test_pre_release_timing_preserves_failed_and_pending_stage_statuses(tmp_path
 
 @pytest.mark.parametrize("runner", ("quality", "pre-release"))
 def test_descriptive_timing_write_failure_preserves_checker_exit(
-    tmp_path: Path, runner: str
+    tmp_path: Path, runner: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Return the failed checker status when descriptive timing output cannot be written.
 
@@ -159,6 +165,8 @@ def test_descriptive_timing_write_failure_preserves_checker_exit(
 
     timing_name = "local-quality-timing.json" if runner == "quality" else "pre-release-timing.json"
     (tmp_path / timing_name).mkdir()
+    source = controlled_workspace(tmp_path / "source-inputs")
+    monkeypatch.setattr(qualification, "PYTHON_ROOT", source)
 
     def fail_stage(
         name: str,
