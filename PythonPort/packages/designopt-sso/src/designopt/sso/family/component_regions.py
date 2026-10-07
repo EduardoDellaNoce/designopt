@@ -238,7 +238,7 @@ def _region_existing_samples(region: CandidateRegion, dimension: int) -> FloatAr
     return np.empty((0, dimension), dtype=np.float64)
 
 
-def _constraint_values(value: object) -> FloatArray:
+def _constraint_values(value: object, *, inequality_tolerance: float = 0.0) -> FloatArray:
     """Normalize signed family constraints to residuals that are feasible at or below zero.
 
     Plain arrays represent inequalities. A two-item tuple represents inequality
@@ -251,6 +251,10 @@ def _constraint_values(value: object) -> FloatArray:
     ----------
     value : object
         Real inequality array or an inequality/equality tuple.
+    inequality_tolerance : float, default=0.0
+        Nonnegative absolute allowance for inequality residuals. Final family
+        qualification uses 1e-8. Common-design searches retain the strict default.
+        Compare the returned residuals with zero; do not add another tolerance.
 
     Returns
     -------
@@ -258,14 +262,18 @@ def _constraint_values(value: object) -> FloatArray:
         Flattened inequality residuals followed by tolerance-adjusted absolute
         equality residuals, when supplied.
     """
+    if not np.isfinite(inequality_tolerance) or inequality_tolerance < 0.0:
+        raise ValueError("inequality_tolerance must be finite and nonnegative")
     if isinstance(value, tuple):
         if len(value) != 2:
             raise ValueError("constraint tuple must contain inequality and equality values")
         inequality = as_float_array(value[0], name="constraint inequality").reshape(-1)
         equality = as_float_array(value[1], name="constraint equality").reshape(-1)
-        result = np.concatenate((inequality, np.abs(equality) - 1e-8))
+        result = np.concatenate((inequality - inequality_tolerance, np.abs(equality) - 1e-8))
     else:
-        result = as_float_array(value, name="constraint_function").reshape(-1)
+        result = (
+            as_float_array(value, name="constraint_function").reshape(-1) - inequality_tolerance
+        )
     if np.any(np.isnan(result)):
         raise ValueError("constraint_function must not contain NaN")
     return result

@@ -44,6 +44,7 @@ from designopt.sso.family.component_regions import (
     _candidate_vector,
     _constraint_values,
     _region_bounds,
+    _region_classification,
     _validate_regions,
 )
 from designopt.sso.family.component_search import (
@@ -83,8 +84,10 @@ def component_product_family_constraints(
     """Build component-region and optional user inequality constraints.
 
     Split each design row into one block per assignment group. Append the group's cumulative region
-    score and optional user residuals. A shared block must satisfy the constraints for its selected
-    variants.
+    score and optional user residuals. Keep positive engineering scores in the
+    returned matrix. Rejected membership with a nonpositive score produces
+    positive infinity. Final family qualification also checks membership independently.
+    A shared block must satisfy the constraints for its selected variants.
 
     Parameters
     ----------
@@ -177,6 +180,10 @@ def optimize_component_product_family_exhaustive(
     Evaluate assignments in order and solve their continuous design subproblems. Common-design
     witnesses initialize group blocks, and independent validation checks returned candidates before
     caching or comparison.
+    Every group must pass native region membership, independently of its ranking score.
+    User arrays represent inequalities; two-item tuples contain inequality and equality arrays.
+    Final qualification permits inequality residuals through 1e-8 and absolute equality residuals
+    through 1e-8. Each allowance is applied once. Common-design inequalities remain strict.
 
     The continuous cost solver and commonality-search solver have independent
     configured functions and option mappings.  The two cache mappings can likewise be
@@ -380,6 +387,9 @@ def optimize_component_product_family_metaheuristic(
     Search integer group labels while solving the corresponding continuous shared-design
     subproblems. Canonical labels make equivalent groupings reuse the same cache entry, which
     reduces repeated optimization.
+    Native membership independently qualifies every final group block. User constraint arrays are
+    inequalities; two-item tuples contain inequality and equality arrays. Final inequality residuals
+    and absolute equality residuals each have a 1e-8 allowance, applied once.
 
     With no outer solver supplied, an elitist integer genetic algorithm (GA) is used with the
     defaults of ten candidates and one hundred generations.
@@ -600,10 +610,6 @@ def _optimize_component_assignment(
             use_variant_score,
             _configuration_key(optimizer_options),
             _configuration_key(constraint_options),
-            None
-            if precomputed_bounds is None
-            else tuple(np.asarray(value).tobytes() for value in precomputed_bounds),
-            None if precomputed_initial is None else np.asarray(precomputed_initial).tobytes(),
         )
     )
     cache._problem_owners = (
@@ -613,6 +619,11 @@ def _optimize_component_assignment(
         constraint_function,
         common_design_finder,
     )
+    prepared_configuration = (
+        _configuration_key(precomputed_bounds),
+        _configuration_key(precomputed_initial),
+    )
+    cache.bind_subproblem_configuration(assignment, prepared_configuration)
     cached = cache.get_subproblem(assignment)
     if cached is not None:
         return cached
@@ -726,8 +737,11 @@ def _component_constraint(
 ) -> Callable[[FloatArray], FloatArray]:
     """Build a constraint configured function for each assignment-group design block.
 
-    For every group, append the cumulative region score and optional user residuals. Nonpositive
-    values satisfy the resulting constraint. The block order follows canonical assignment labels.
+    For every group, append its tolerated cumulative score, a hard membership
+    channel, and normalized user residuals. Membership is feasible only when all
+    selected regions accept the block. This channel does not depend on score scale.
+    Score and inequality allowances are 1e-8. Equality allowance is also 1e-8.
+    Compare these adjusted residuals with zero to apply each allowance once.
     """
     dimension = _region_bounds(regions[0])[0].size
     constraint_kwargs = dict(constraint_options or {})
@@ -751,14 +765,21 @@ def _component_constraint(
         violations: list[float] = []
         for group, members in enumerate(assignment.memberships):
             block = values[group * dimension : (group + 1) * dimension]
+            selected_regions = [regions[member] for member in members]
             score = component_cumulative_score(
                 block[None, :],
-                [regions[member] for member in members],
+                selected_regions,
                 use_variant_score=use_variant_score,
             )
-            violations.append(float(score[0]))
+            violations.append(float(score[0]) - 1e-8)
+            inside = all(
+                _region_classification(region, block[None, :])[0][0] for region in selected_regions
+            )
+            violations.append(-1.0 if inside else 1.0)
             if constraint_function is not None:
-                extra = _constraint_values(constraint_function(block, **constraint_kwargs))
+                extra = _constraint_values(
+                    constraint_function(block, **constraint_kwargs), inequality_tolerance=1e-8
+                )
                 violations.extend(float(value) for value in extra)
         return np.asarray(violations, dtype=np.float64)
 
@@ -778,7 +799,9 @@ def _validated_optimization_result(
     """
     if result.design is None:
         return OptimizationResult(None, np.inf, result.output)
-    return _validate_optimizer_candidate(result, lower_bounds, upper_bounds, constraint)
+    return _validate_optimizer_candidate(
+        result, lower_bounds, upper_bounds, constraint, constraint_tolerance=0.0
+    )
 
 
 def _assignment_from_metaheuristic(

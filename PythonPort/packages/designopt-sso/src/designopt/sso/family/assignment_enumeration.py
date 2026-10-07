@@ -671,6 +671,7 @@ def restricted_assignment_schemes(
     *,
     order: OrderMode = "by_groups",
     maximum_schemes: int | None = DEFAULT_MAXIMUM_SCHEMES,
+    maximum_states: int | None = None,
 ) -> tuple[AssignmentScheme, ...]:
     """Return restricted assignments for one component type.
 
@@ -687,6 +688,9 @@ def restricted_assignment_schemes(
         restricted-growth generation order.
     maximum_schemes : int | None, default=100000
         Maximum number of results built in memory. If ``None``, disable this limit.
+    maximum_states : int | None, default=None
+        Maximum partial search frames processed per component. This work limit
+        is independent of the retained-result limit. None leaves work uncapped.
 
     Returns
     -------
@@ -703,6 +707,7 @@ def restricted_assignment_schemes(
     *,
     order: OrderMode = "by_groups",
     maximum_schemes: int | None = DEFAULT_MAXIMUM_SCHEMES,
+    maximum_states: int | None = None,
 ) -> ComponentAssignmentSchemes:
     """Return restricted assignments for multiple component types.
 
@@ -719,6 +724,9 @@ def restricted_assignment_schemes(
         restricted-growth generation order.
     maximum_schemes : int | None, default=100000
         Maximum total number of results built in memory; ``None`` disables the guard.
+    maximum_states : int | None, default=None
+        Maximum partial search frames processed per component. None leaves
+        this work uncapped, independently of maximum_schemes.
 
     Returns
     -------
@@ -734,6 +742,7 @@ def restricted_assignment_schemes(
     *,
     order: OrderMode = "by_groups",
     maximum_schemes: int | None = DEFAULT_MAXIMUM_SCHEMES,
+    maximum_states: int | None = None,
 ) -> tuple[AssignmentScheme, ...] | ComponentAssignmentSchemes:
     """Generate schemes whose every membership is explicitly allowed.
 
@@ -762,6 +771,10 @@ def restricted_assignment_schemes(
     maximum_schemes : int | None, default=100000
         Maximum number of results built in memory across returned components; ``None``
         explicitly disables the guard.
+    maximum_states : int | None, default=None
+        Maximum partial search frames processed for each component. A frame
+        expands or resumes a partial assignment. This limits search work,
+        separately from completed results retained in memory. None disables it.
 
     Returns
     -------
@@ -771,6 +784,7 @@ def restricted_assignment_schemes(
     """
 
     maximum_schemes = _validate_work_limit(maximum_schemes, "maximum_schemes")
+    maximum_states = _validate_work_limit(maximum_states, "maximum_states")
     if _is_component_pattern_sequence(allowed_patterns):
         assert isinstance(allowed_patterns, Sequence)
         results: list[tuple[AssignmentScheme, ...]] = []
@@ -780,6 +794,7 @@ def restricted_assignment_schemes(
                 pattern,
                 order=order,
                 maximum_schemes=remaining,
+                maximum_states=maximum_states,
             )
             results.append(component)
             if remaining is not None:
@@ -789,6 +804,7 @@ def restricted_assignment_schemes(
         allowed_patterns,
         order=order,
         maximum_schemes=maximum_schemes,
+        maximum_states=maximum_states,
     )
 
 
@@ -823,11 +839,14 @@ def _generate_allowed_assignment_schemes(
     n_variants: int,
     allowed: BoolArray,
     maximum_schemes: int | None,
+    maximum_states: int | None = None,
 ) -> list[tuple[int, ...]]:
     """Enumerate restricted-growth strings by pruned depth-first search.
 
     Track the allowed pattern rows that contain each partial group's members.
-    If no such row can fit the expanded group, discard that search branch.
+    When a variant joins one group, remove rows requiring it from every other
+    group's candidates. A new group cannot require previously assigned variants.
+    If no candidate row remains for a group, discard that search branch.
     At a completed assignment, require every group to match an allowed row exactly.
     The implementation stores candidate rows as a bit set, which encodes their indices in integer
     bits.
@@ -842,6 +861,9 @@ def _generate_allowed_assignment_schemes(
         Normalized Boolean sharing rows with one variant per column.
     maximum_schemes : int | None
         Maximum number of completed schemes retained by the search.
+    maximum_states : int | None, default=None
+        Maximum partial search frames processed. This counts expansion and
+        continuation frames independently of completed results.
 
     Returns
     -------
@@ -861,6 +883,9 @@ def _generate_allowed_assignment_schemes(
         column_masks.append(mask)
     if any(mask == 0 for mask in column_masks):
         return []
+    assigned_rows = [0]
+    for mask in column_masks:
+        assigned_rows.append(assigned_rows[-1] | mask)
     size_eq = [0] * (n_variants + 2)
     for row, size in enumerate(np.sum(allowed, axis=1).tolist()):
         size_eq[size] |= 1 << row
@@ -876,18 +901,15 @@ def _generate_allowed_assignment_schemes(
     # Each frame stores one search state and the change that entered it.
     # Explore existing groups in ascending order, then the new group.
     # This stack preserves restricted-growth string generation order.
-    type _Frame = tuple[int, int, int, int | None, int, int, bool]
-    stack: list[_Frame] = [(1, 1, 0, None, 0, 0, False)]
+    type _Frame = tuple[int, int, int, int | None, tuple[int, ...], int, bool]
+    stack: list[_Frame] = [(1, 1, 0, None, (), 0, False)]
     visited_states = 0
-    maximum_states = (
-        None if maximum_schemes is None else max(1000, maximum_schemes * max(n_variants, 1) * 10)
-    )
     while stack:
         visited_states += 1
         if maximum_states is not None and visited_states > maximum_states:
             raise OverflowError(
-                "restricted assignment search exceeds its partial-state work budget; "
-                "increase maximum_schemes or use None"
+                "restricted assignment search exceeds maximum_states; "
+                "increase this partial-state work limit or use None"
             )
         (
             position,
@@ -922,11 +944,15 @@ def _generate_allowed_assignment_schemes(
             if next_group < n_groups:
                 new_compatible = compatible[next_group] & column
                 new_size = group_size[next_group] + 1
-                if new_compatible and size_at_least[new_size] & new_compatible:
+                candidates = tuple(
+                    new_compatible if group == next_group else mask & ~column
+                    for group, mask in enumerate(compatible)
+                )
+                if all(candidates) and size_at_least[new_size] & new_compatible:
                     current[position] = next_group
-                    previous_compatible = compatible[next_group]
+                    previous_compatible = tuple(compatible)
                     previous_size = group_size[next_group]
-                    compatible[next_group] = new_compatible
+                    compatible[:] = candidates
                     group_size[next_group] = new_size
                     stack.append(
                         (
@@ -940,17 +966,23 @@ def _generate_allowed_assignment_schemes(
                         )
                     )
             else:
-                current[position] = n_groups
-                compatible.append(column)
-                group_size.append(1)
-                stack.append((position + 1, n_groups + 1, 0, None, 0, 0, True))
+                new_compatible = column & ~assigned_rows[position]
+                candidates = tuple(mask & ~column for mask in compatible)
+                if new_compatible and all(candidates):
+                    current[position] = n_groups
+                    previous_compatible = tuple(compatible)
+                    compatible[:] = (*candidates, new_compatible)
+                    group_size.append(1)
+                    stack.append(
+                        (position + 1, n_groups + 1, 0, None, previous_compatible, 0, True)
+                    )
             continue
 
         if undo_append:
-            compatible.pop()
+            compatible[:] = undo_compatible
             group_size.pop()
         elif undo_group is not None:
-            compatible[undo_group] = undo_compatible
+            compatible[:] = undo_compatible
             group_size[undo_group] = undo_size
     return schemes
 
@@ -960,6 +992,7 @@ def _restricted_assignment_schemes_single(
     *,
     order: OrderMode,
     maximum_schemes: int | None,
+    maximum_states: int | None = None,
 ) -> tuple[AssignmentScheme, ...]:
     """Generate restricted schemes for one component type.
 
@@ -980,6 +1013,7 @@ def _restricted_assignment_schemes_single(
         patterns.shape[1],
         allowed,
         maximum_schemes,
+        maximum_states,
     )
     if order == "by_groups":
         groups.sort(key=lambda labels: (max(labels, default=-1) + 1, labels))

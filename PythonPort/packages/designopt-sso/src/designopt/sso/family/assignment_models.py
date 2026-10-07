@@ -109,6 +109,8 @@ class ComponentAssignmentSchemes:
 
     Keep a separate scheme sequence for each component type. Components can therefore enumerate
     different sharing choices while preserving their input order.
+    Construction copies nested sequences to tuples and requires AssignmentScheme entries.
+    Later caller-list edits cannot change the stored collection.
 
     ``schemes_by_component[i]`` contains every scheme for component type
     ``i``.  The aggregate deliberately distinguishes multiple-component
@@ -122,6 +124,21 @@ class ComponentAssignmentSchemes:
     """
 
     schemes_by_component: tuple[tuple[AssignmentScheme, ...], ...]
+
+    def __post_init__(self) -> None:
+        """Own immutable component sequences and require validated assignment values.
+
+        Copy each accepted sequence to a tuple. Caller list edits then cannot
+        change this record. Each stored entry must be an AssignmentScheme.
+        """
+        components = tuple(tuple(component) for component in self.schemes_by_component)
+        if any(
+            not isinstance(scheme, AssignmentScheme)
+            for component in components
+            for scheme in component
+        ):
+            raise TypeError("schemes_by_component must contain AssignmentScheme values")
+        object.__setattr__(self, "schemes_by_component", components)
 
     @property
     def number_of_components(self) -> int:

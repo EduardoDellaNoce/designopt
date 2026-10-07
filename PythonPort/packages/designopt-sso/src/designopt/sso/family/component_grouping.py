@@ -451,7 +451,8 @@ def random_compatible_groups(
         Random generator used for sampling. Sampling advances its state. If omitted, create a new
         generator without a specified seed.
     sampler : GroupingSampler
-        Function that generates full design rows within the supplied bounds.
+        Function that returns exactly number_samples full design rows within
+        the supplied bounds. Returned row count is checked before classification.
     sampler_options : Mapping[str, object] | None
         Keyword options forwarded only to ``sampler``.
 
@@ -505,25 +506,45 @@ def random_compatible_groups(
             ):
                 termination = "classification-budget-exhausted"
                 break
-            samples = np.asarray(
-                sampler(
-                    lower,
-                    upper,
-                    settings.number_samples,
-                    generator,
-                    **dict(sampler_options or {}),
-                ),
-                dtype=np.float64,
+            raw_samples: object = sampler(
+                lower,
+                upper,
+                settings.number_samples,
+                generator,
+                **dict(sampler_options or {}),
             )
+            # Check batch dimensions before any library-owned float conversion.
+            expected_shape = (settings.number_samples, lower.size)
+            shape = getattr(raw_samples, "shape", None)
+            if (
+                shape is None
+                and isinstance(raw_samples, Sequence)
+                and len(raw_samples) == settings.number_samples
+                and all(
+                    isinstance(row, (Sequence, np.ndarray))
+                    and len(row) == lower.size
+                    and all(
+                        np.isscalar(value) or (isinstance(value, np.ndarray) and value.ndim == 0)
+                        for value in row
+                    )
+                    for row in raw_samples
+                )
+            ):
+                shape = expected_shape
+            if shape != expected_shape:
+                raise ValueError(
+                    "sampler must return number_samples design rows of the requested width"
+                )
+            samples = np.asarray(raw_samples, dtype=np.float64)
             if (
                 samples.ndim != 2
                 or samples.shape[1] != lower.size
-                or samples.shape[0] == 0
+                or samples.shape[0] != settings.number_samples
                 or np.any(~np.isfinite(samples))
                 or np.any(samples < lower)
                 or np.any(samples > upper)
             ):
-                raise ValueError("sampler returned invalid or out-of-bounds designs")
+                raise ValueError("sampler must return number_samples finite in-bounds design rows")
             classifications = [_region_classification(region, samples) for region in subset]
             inside = np.column_stack([entry[0] for entry in classifications])
             scores = np.column_stack([entry[1] for entry in classifications])
@@ -534,12 +555,19 @@ def random_compatible_groups(
                 continue
             candidate_rows = np.flatnonzero(coverage == maximum)
             pattern_counts: dict[tuple[bool, ...], int] = {}
+            pattern_best_scores: dict[tuple[bool, ...], float] = {}
             for candidate_row in candidate_rows:
                 key = tuple(bool(value) for value in inside[candidate_row])
                 pattern_counts[key] = pattern_counts.get(key, 0) + 1
+                worst = float(np.max(scores[candidate_row, inside[candidate_row]]))
+                pattern_best_scores[key] = min(pattern_best_scores.get(key, np.inf), worst)
             pattern = min(
                 pattern_counts,
-                key=lambda key: (-pattern_counts[key], tuple(not value for value in key)),
+                key=lambda key: (
+                    -pattern_counts[key],
+                    pattern_best_scores[key],
+                    tuple(not value for value in key),
+                ),
             )
             matching = np.asarray(
                 [

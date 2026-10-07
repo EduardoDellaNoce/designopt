@@ -10,7 +10,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, MutableMapping, Sequence
+from collections.abc import Callable, Mapping, MutableMapping, Sequence, Set
 from dataclasses import dataclass, field, fields, is_dataclass, replace
 from enum import Enum
 
@@ -27,23 +27,38 @@ type PatternKey = tuple[int, ...]
 def _configuration_key(value: object) -> object:
     """Snapshot configuration contents without abbreviated array rendering.
 
-    Encode complete array values, data types, and shapes rather than shortened display text. Cache
-    problem keys can therefore detect changes in represented numerical configuration.
+    Encode complete array values, data types, and shapes rather than shortened display text.
+    Preserve scalar and container types, including nested mapping keys. A policy can distinguish
+    equal numerical values such as True and 1 or different container types. Independent snapshots
+    let the cache detect those configuration changes before reusing feasibility evidence.
 
     Configured function identity is retained by the cache owner; configured function-internal state
     requires an explicit cache reset after changes.
     """
     if isinstance(value, np.ndarray):
-        return value.dtype.str, value.shape, value.tobytes()
+        contents = (
+            tuple(_configuration_key(item) for item in value.flat)
+            if value.dtype.hasobject
+            else value.tobytes()
+        )
+        return type(value), value.dtype.str, value.shape, contents
     if isinstance(value, Mapping):
-        return tuple((key, _configuration_key(item)) for key, item in value.items())
+        return type(value), tuple(
+            (_configuration_key(key), _configuration_key(item)) for key, item in value.items()
+        )
     if is_dataclass(value) and not isinstance(value, type):
-        return tuple(
+        return type(value), tuple(
             (item.name, _configuration_key(getattr(value, item.name))) for item in fields(value)
         )
     if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
-        return tuple(_configuration_key(item) for item in value)
-    return id(value) if callable(value) else value
+        return type(value), tuple(_configuration_key(item) for item in value)
+    if isinstance(value, Set):
+        return type(value), frozenset(_configuration_key(item) for item in value)
+    if isinstance(value, np.generic):
+        return type(value), value.dtype.str, value.tobytes()
+    if isinstance(value, float):
+        return type(value), value.hex()
+    return type(value), id(value) if callable(value) else value
 
 
 class SearchOutcome(Enum):
@@ -312,6 +327,9 @@ class SearchCache:
     diagnostics: SearchDiagnostics = field(default_factory=SearchDiagnostics)
     _problem: tuple[object, ...] | None = field(default=None, init=False, repr=False)
     _problem_owners: tuple[object, ...] = field(default=(), init=False, repr=False)
+    _subproblem_configurations: dict[PatternKey, tuple[object, ...]] = field(
+        default_factory=dict, init=False, repr=False
+    )
 
     def bind_problem(self, problem: tuple[object, ...]) -> None:
         """Invalidate retained answers when the solver problem or policy changes.
@@ -328,6 +346,7 @@ class SearchCache:
         """Discard cached solutions and proofs while preserving diagnostics."""
         self.common_designs.clear()
         self.subproblem_optimizations.clear()
+        self._subproblem_configurations.clear()
         self.failed_patterns.clear()
         self.diagnostics.cache_entries = 0
         self._problem = None
@@ -432,11 +451,38 @@ class SearchCache:
             self.diagnostics.failed_superset_prunes += 1
         return pruned
 
+    def bind_subproblem_configuration(
+        self, assignment: AssignmentScheme, configuration: tuple[object, ...]
+    ) -> None:
+        """Invalidate one assignment answer when its prepared input snapshot changes.
+
+        Bounds and starting designs can differ between assignments in one
+        workflow. Keep these snapshots separate from the global geometry and
+        solver policy. Other assignment answers remain reusable.
+
+        Parameters
+        ----------
+        assignment : AssignmentScheme
+            Canonical assignment whose prepared inputs are being selected.
+        configuration : tuple
+            Owned value snapshot of its bounds and starting design.
+        """
+        key = assignment.groups
+        if (
+            key in self._subproblem_configurations
+            and self._subproblem_configurations[key] != configuration
+            and key in self.subproblem_optimizations
+        ):
+            del self.subproblem_optimizations[key]
+            self.diagnostics.cache_entries -= 1
+        self._subproblem_configurations[key] = configuration
+
     def get_subproblem(self, assignment: AssignmentScheme) -> OptimizationResult | None:
         """Return a cached assignment optimization and record a hit.
 
         Use canonical assignment labels as the key. Equivalent groupings therefore reuse the same
-        continuous optimization answer.
+        continuous optimization answer. The workflow binds prepared inputs
+        before this lookup. Direct lookup preserves the retained answer.
 
         Parameters
         ----------
@@ -449,10 +495,11 @@ class SearchCache:
             Cached continuous result, or ``None`` when the scheme is absent.
         """
 
-        if assignment.groups not in self.subproblem_optimizations:
+        key = assignment.groups
+        if key not in self.subproblem_optimizations:
             return None
         self.diagnostics.cache_hits += 1
-        return self.subproblem_optimizations[assignment.groups]
+        return self.subproblem_optimizations[key]
 
     def store_subproblem(
         self,

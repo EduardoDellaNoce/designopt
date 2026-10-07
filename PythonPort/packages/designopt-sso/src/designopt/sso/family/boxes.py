@@ -371,6 +371,9 @@ def optimize_box_product_family_exhaustive(
 
     Intersect member boxes for each assignment group, concatenate the group design blocks, and
     optimize the family cost. Empty intersections reject assignments before continuous optimization.
+    User arrays represent inequalities; two-item tuples contain inequality and equality arrays.
+    Final inequality residuals and absolute equality residuals each have a 1e-8 allowance.
+    Normalize those allowances once, then qualify the proposal against zero adjusted residuals.
 
     ``boxes`` has shape ``(2, n_dimensions, n_product_variants)``. Each
     component selects one or more dimensions, and each assignment membership
@@ -582,6 +585,7 @@ def optimize_box_product_family_exhaustive(
                     lower,
                     upper,
                     constraint,
+                    constraint_tolerance=0.0,
                 )
                 if optimization.design is not None:
                     value = objective(optimization.design)
@@ -641,8 +645,9 @@ def _box_constraint(
     """Build a constraint configured function for the assignment's design blocks.
 
     If no user constraint is supplied, return None. Otherwise split each design into one block per
-    group and concatenate normalized user residuals. Each group receives the same constraint
-    options.
+    group and concatenate normalized user residuals. Apply the 1e-8 inequality
+    and equality allowances here. Final qualification compares these residuals
+    with zero. Each group receives the same constraint options.
     """
     if constraint_function is None:
         return None
@@ -670,7 +675,8 @@ def _box_constraint(
                 constraint_function(
                     values[group * dimension : (group + 1) * dimension],
                     **constraint_kwargs,
-                )
+                ),
+                inequality_tolerance=1e-8,
             )
             for group in range(assignment.number_of_groups)
         ]
