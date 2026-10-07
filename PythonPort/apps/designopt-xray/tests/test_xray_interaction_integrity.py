@@ -96,7 +96,9 @@ def test_exact_editor_accepts_disjoint_bounds_atomically_and_restores_rejection(
         controller.poll_jobs()
         controller.editors["Design:0:box_upper"].set_val("nan")
         controller._apply_editor_row(0)
-        assert float(controller.editors["Design:0:box_upper"].text) == 18
+        np.testing.assert_allclose(
+            float(controller.editors["Design:0:box_upper"].text), 18, atol=1e-12
+        )
         assert controller.last_error is not None
     finally:
         controller.close()

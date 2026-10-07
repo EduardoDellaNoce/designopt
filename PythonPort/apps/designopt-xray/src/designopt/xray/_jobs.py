@@ -43,7 +43,10 @@ XRayProjectionJobResult = XRayProjectionResult
 
 
 class XRayJobKind(Enum):
-    """Kinds of model work supported by :class:`XRayJobService`."""
+    """Identify projection evaluation or box optimization in worker messages.
+
+    The controller uses this operation kind to report progress and apply the returned evidence.
+    """
 
     PROJECTION_EVALUATION = "projection-evaluation"
     OPTIMIZATION = "optimization"
@@ -73,6 +76,23 @@ class XRayWorkerDiagnostics:
     function can delay
     interpreter exit.
     This service cannot forcibly stop Python threads.
+
+    Attributes
+    ----------
+    closed : bool
+        Whether shutdown has rejected future submissions.
+    residual_callbacks : tuple[XRayJobHandle, ...]
+        Jobs whose worker function has not returned, including ordinary active work.
+    timed_out_callbacks : tuple[XRayJobHandle, ...]
+        Residual jobs whose supervisory deadline has already published a timeout.
+    interpreter_exit_may_wait : bool
+        Whether Python process exit may wait for a residual worker function.
+
+    Notes
+    -----
+    A deadline publishes a terminal job event without stopping its Python function.
+    Separate worker-completion signals therefore measure resource ownership more accurately than
+    job-completion events alone.
     """
 
     closed: bool
@@ -157,6 +177,13 @@ class XRayJobTimedOut:
     Request cancellation and release the active job slot when the deadline expires.
     The Python configured function can continue because the service cannot forcibly stop a thread.
     New submissions remain blocked until that timed-out configured function returns.
+
+    Attributes
+    ----------
+    handle : XRayJobHandle
+        Job whose supervisory deadline expired.
+    timeout_seconds : float
+        Configured deadline in seconds. This records the policy, not measured execution time.
     """
 
     handle: XRayJobHandle
@@ -216,6 +243,18 @@ class XRayJobService:
         The scheduler creates a timer that calls the timeout function after the allowed seconds.
 
         A function that the timer calls after its deadline is a callback.
+
+        Parameters
+        ----------
+        timer_factory : callable, optional
+            Scheduler constructed with the deadline seconds, callback, and callback arguments.
+            Its result must provide start, cancel, and a writable daemon flag, like threading.Timer.
+            Inject a controlled scheduler to test deadline behavior without elapsed-time assertions.
+
+        Notes
+        -----
+        One executor worker prevents concurrent model jobs within this service. A lock protects
+        submission and terminal publication; the queue transfers records to the controller thread.
         """
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="xray-job")
         self._events: SimpleQueue[XRayJobEvent] = SimpleQueue()
@@ -256,6 +295,19 @@ class XRayJobService:
         -------
         XRayJobHandle
             Job identifier used for cancellation and completion waiting.
+
+        Raises
+        ------
+        ValueError
+            If the session's projection work plan exceeds its configured limits.
+        RuntimeError
+            If the service is closed, another job is active, or a timed-out function still runs.
+
+        Notes
+        -----
+        Domain snapshots isolate configuration and result arrays, but can retain the caller's model
+        function. Hidden model state and allocations remain the caller's responsibility.
+        A supplied generator belongs to this worker until its function returns.
         """
         work_plan = session.plan_projection_evaluation(number_samples)
         domain = session.domain.snapshot()
@@ -310,6 +362,19 @@ class XRayJobService:
         -------
         XRayJobHandle
             Job identifier used for cancellation and completion waiting.
+
+        Raises
+        ------
+        ValueError
+            If the session's optimization work plan exceeds its configured limits.
+        RuntimeError
+            If the service is closed, another job is active, or a timed-out function still runs.
+
+        Notes
+        -----
+        Cancellation discards the proposal after optimization returns. It cannot interrupt an
+        arbitrary caller-supplied optimizer or model function. A supplied generator belongs to
+        this worker until its function returns.
         """
         session.plan_optimization(options)
         domain = session.domain.snapshot()
@@ -373,7 +438,12 @@ class XRayJobService:
         Raises
         ------
         KeyError
-            If the job identifier was not submitted by this service.
+            If the handle is unknown or its completed state is no longer retained.
+
+        Notes
+        -----
+        Wait on the terminal-event signal. A deadline can set that signal while the worker still
+        runs; use wait_for_worker when actual function completion matters.
         """
         with self._lock:
             state = self._states.get(handle.identifier)
@@ -389,6 +459,23 @@ class XRayJobService:
         The separate event distinguishes discarded results from configured functions that have
         actually
         stopped.
+
+        Parameters
+        ----------
+        handle : XRayJobHandle
+            Retained job identifier returned by this service.
+        timeout : float | None
+            Maximum seconds to wait, or None for no timeout.
+
+        Returns
+        -------
+        bool
+            True when the worker has returned; false when the wait expires first.
+
+        Raises
+        ------
+        KeyError
+            If the handle is unknown or its completed state is no longer retained.
         """
         with self._lock:
             state = self._states.get(handle.identifier)
@@ -401,7 +488,30 @@ class XRayJobService:
         handle: XRayJobHandle,
         timeout: float | None = None,
     ) -> bool:
-        """Wait until cancellation has been requested for a submitted job."""
+        """Wait until cancellation has been requested for a submitted job.
+
+        Parameters
+        ----------
+        handle : XRayJobHandle
+            Retained job identifier returned by this service.
+        timeout : float | None
+            Maximum seconds to wait, or None for no timeout.
+
+        Returns
+        -------
+        bool
+            True when the request flag is set; false when the wait expires first.
+
+        Raises
+        ------
+        KeyError
+            If the handle is unknown or its completed state is no longer retained.
+
+        Notes
+        -----
+        The request flag records intent. It does not prove that the worker observed cancellation
+        or stopped. Ordinary successful completion does not set this flag.
+        """
         with self._lock:
             state = self._states.get(handle.identifier)
             if state is None or state.handle != handle:
@@ -420,6 +530,11 @@ class XRayJobService:
         -------
         bool
             True when the selected job has not terminated.
+
+        Notes
+        -----
+        Unknown handles return false. A timed-out job has terminated as a job even if its worker
+        function still runs. Inspect worker_diagnostics for that remaining resource ownership.
         """
         with self._lock:
             if handle is None:
@@ -428,7 +543,18 @@ class XRayJobService:
             return state is not None and state.handle == handle and not state.done.is_set()
 
     def worker_diagnostics(self) -> XRayWorkerDiagnostics:
-        """Report configured functions that survive cancellation, timeout or window close."""
+        """Report worker functions that remain active after cancellation, timeout, or window close.
+
+        Returns
+        -------
+        XRayWorkerDiagnostics
+            Shutdown status and retained handles whose worker-completion signal remains unset.
+
+        Notes
+        -----
+        Inspect completion signals under the service lock. These signals track actual function
+        return independently of supervisory job events, which can occur at a deadline.
+        """
         with self._lock:
             residual = tuple(
                 state.handle
@@ -449,6 +575,11 @@ class XRayJobService:
         -------
         tuple[XRayJobEvent, ...]
             Progress and terminal events in queue order.
+
+        Notes
+        -----
+        Remove queued messages until the queue is empty. This transfers records without waiting
+        for ongoing work and never commits them into the submitted live session.
         """
         events: list[XRayJobEvent] = []
         while True:

@@ -32,11 +32,22 @@ def _staged_export(folder: Path, *, maximum_bytes: int) -> Iterator[Path]:
     pathlib.Path
         Unique temporary folder in the destination's parent.
 
+    Raises
+    ------
+    FileExistsError
+        If the final destination already exists before staging starts.
+    ValueError
+        If the combined written files exceed maximum_bytes.
+    OSError
+        If allocation, file inspection, commitment, or cleanup fails.
+
     Notes
     -----
     Reject an existing destination before allocating staging. Check the combined byte count
     after writing, then rename the complete folder. The finally block owns staging cleanup
     from allocation onward, including cancellation and unexpected writer failures.
+    Staging and destination share a parent so commitment uses a directory rename rather than
+    copying partially completed files. Exceptions raised by writers propagate after cleanup.
     """
     if folder.exists():
         raise FileExistsError(f"X-Ray save destination already exists: {folder}")

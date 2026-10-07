@@ -114,7 +114,7 @@ def test_paired_limit_failure_preserves_prior_interval() -> None:
     try:
         with pytest.raises(ValueError):
             controller.set_qoi_limits(0, -2, np.nan)
-        np.testing.assert_array_equal(domain.get_quantities_of_interest_limits(), before)
+        np.testing.assert_allclose(domain.get_quantities_of_interest_limits(), before, atol=1e-12)
     finally:
         controller.close()
 

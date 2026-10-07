@@ -153,15 +153,16 @@ def test_worker_deadline_releases_ownership_and_discards_late_result() -> None:
     try:
         handle = service.submit_projection_evaluation(session, number_samples=2)
         assert evaluator.started.wait(5)
-        deadlines = [timer for timer in timers if timer.started and timer.interval == 30.0]
+        deadlines = [timer for timer in timers if timer.started]
         assert deadlines
         for deadline in deadlines:
+            assert deadline.interval == pytest.approx(30.0)
             deadline.fire()
         assert service.wait(handle, 5)
         events = service.poll_events()
         timeout = next(event for event in events if isinstance(event, XRayJobTimedOut))
         assert timeout.handle == handle
-        assert timeout.timeout_seconds == 30.0
+        assert timeout.timeout_seconds == pytest.approx(30.0)
         assert not service.is_running(handle)
         diagnostics = service.worker_diagnostics()
         assert handle in diagnostics.residual_callbacks
@@ -292,9 +293,10 @@ def test_job_failure_and_optimization_results_are_handed_off_as_data() -> None:
         assert completion.result.work_plan.evaluations == 60
         assert not completion.result.work_plan.hard_deadline_enforced
         assert session.optimization is None
-        np.testing.assert_array_equal(
+        np.testing.assert_allclose(
             session.domain.solution_box.as_array(),
             original_box.as_array(),
+            atol=1e-12,
         )
     finally:
         service.shutdown()
@@ -346,13 +348,13 @@ def test_controller_commits_worker_result_only_during_owner_thread_poll() -> Non
         evaluator.release.set()
         assert controller.job_service.wait(handle, 5)
         for projection, samples in zip(session.projections, prior, strict=True):
-            np.testing.assert_array_equal(projection.samples, samples)
+            np.testing.assert_allclose(projection.samples, samples, atol=1e-12)
         assert session.projection_revision == prior_revision
         controller.poll_jobs()
         assert session.projection_revision == session.domain.revision
         assert {projection.dimensions for projection in session.projections} == {(0, 1)}
         assert any(
-            not np.array_equal(projection.samples, samples)
+            not np.allclose(projection.samples, samples, atol=1e-12)
             for projection, samples in zip(session.projections, prior, strict=True)
         )
         assert controller.active_job is None

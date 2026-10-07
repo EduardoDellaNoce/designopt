@@ -257,9 +257,9 @@ def test_boundary_patches_honor_domain_patch_configuration(tmp_path: Path) -> No
         patch_artists = [item for item in axes.patches if isinstance(item, Rectangle)]
         assert patch_artists
         for patch_artist in patch_artists:
-            assert patch_artist.get_alpha() == 0.4
-            assert patch_artist.get_edgecolor()[:3] == (1.0, 0.0, 0.0)
-            assert patch_artist.get_facecolor()[:3] == (1.0, 1.0, 0.0)
+            assert patch_artist.get_alpha() == pytest.approx(0.4)
+            assert_allclose(patch_artist.get_edgecolor()[:3], [1.0, 0.0, 0.0], atol=1e-12)
+            assert_allclose(patch_artist.get_facecolor()[:3], [1.0, 1.0, 0.0], atol=1e-12)
         expected_width = 0.4 * (domain.variables[pair[0]].upper - domain.variables[pair[0]].lower)
         expected_height = 0.4 * (domain.variables[pair[1]].upper - domain.variables[pair[1]].lower)
         assert any(item.get_width() == pytest.approx(expected_width) for item in patch_artists)
@@ -509,7 +509,11 @@ def test_controller_handles_empty_projections_and_evaluator_failures() -> None:
 
 
 def test_command_line_entry_point_binds_workbook_evaluator_and_seed(tmp_path: Path) -> None:
-    """The console script parses a workbook, imports its evaluator, and seeds the run."""
+    """The console script binds its workbook and reproduces projections with the same seed.
+
+    Compare public session samples across runs. The test does not require a particular sequence
+    of random-generator draws or specific sampled coordinates.
+    """
 
     workbook = _Workbook()
     openpyxl_module = ModuleType("openpyxl")
@@ -530,6 +534,10 @@ def test_command_line_entry_point_binds_workbook_evaluator_and_seed(tmp_path: Pa
         synchronous_initial: bool | None = None,
     ) -> object:
         captured.update(domain=domain, session=session, rng=rng)
+        assert session is not None
+        assert rng is not None
+        projections = session.evaluate_projections(rng=rng)
+        captured["projection_samples"] = projections[0].samples.copy()
 
         class Controller:
             """Capture console creation and closure without opening a window."""
@@ -547,14 +555,14 @@ def test_command_line_entry_point_binds_workbook_evaluator_and_seed(tmp_path: Pa
         "xray_command_line_model": model_module,
     }
     with patch.dict(sys.modules, modules), patch("designopt.xray.gui.create_xray_gui", _record):
-        status = main(
-            [
-                str(filename),
-                "--evaluator",
-                "xray_command_line_model:model",
-                "--seed",
-                "7",
-            ]
+        arguments = [str(filename), "--evaluator", "xray_command_line_model:model", "--seed", "7"]
+        status = main(arguments)
+        first_samples = np.asarray(captured["projection_samples"]).copy()
+        assert main(arguments) == 0
+        assert_allclose(captured["projection_samples"], first_samples, atol=1e-12, rtol=1e-12)
+        assert main([*arguments[:-1], "8"]) == 0
+        assert not np.allclose(
+            captured["projection_samples"], first_samples, atol=1e-12, rtol=1e-12
         )
 
     assert status == 0
@@ -563,7 +571,6 @@ def test_command_line_entry_point_binds_workbook_evaluator_and_seed(tmp_path: Pa
     assert isinstance(captured["session"], XRaySession)
     assert captured["shown"] and captured["closed"]
     assert isinstance(captured["rng"], np.random.Generator)
-    assert_allclose(captured["rng"].random(4), np.random.default_rng(7).random(4))
 
     with pytest.raises(ValueError, match="MODULE:ATTRIBUTE"):
         main([str(filename), "--evaluator", "xray_command_line_model"])

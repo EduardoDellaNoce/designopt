@@ -137,6 +137,24 @@ class XRayRenderPlan:
     Store panel count, dimensions in inches, and resolution in dots per inch (DPI).
     The raster size uses four bytes per red, green, blue, and alpha (RGBA) pixel.
     The peak estimate also includes temporary raster copies.
+
+    Attributes
+    ----------
+    panels : int
+        Number of projection panels or editor panels admitted for this canvas.
+    width_inches, height_inches : float
+        Positive physical canvas dimensions.
+    dpi : float
+        Positive resolution in pixels per inch.
+    raster_bytes : int
+        Estimated bytes for one rounded-up RGBA pixel buffer.
+    memory_estimate_bytes : int
+        Estimated peak bytes including temporary buffers and an existing canvas, when supplied.
+
+    Notes
+    -----
+    The policy calculates this estimate before drawing. It bounds controlled pixel buffers, not
+    all Matplotlib internals, window-system allocations, or model-function storage.
     """
 
     panels: int

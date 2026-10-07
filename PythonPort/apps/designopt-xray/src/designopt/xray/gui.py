@@ -86,6 +86,13 @@ class XRayController:
         selection, and box optimization.
     selection_callbacks : list of callable, optional
         Observers called with a defensive copy of a selected full design.
+    job_service : XRayJobService, optional
+        Worker service owned and shut down by this controller.
+    render_policy : XRayRenderPolicy, optional
+        Canvas and export admission policy, separate from numerical engine limits.
+    synchronous_initial : bool, default=True
+        Whether direct controller construction completes its first evaluation before returning.
+        The public factory selects its default from show instead.
 
     Attributes
     ----------
@@ -166,6 +173,16 @@ class XRayController:
         """Return the main figure owned by this controller.
 
         Raise RuntimeError if construction has not created the figure.
+
+        Returns
+        -------
+        matplotlib.figure.Figure
+            Main window handle retained by the view state.
+
+        Raises
+        ------
+        RuntimeError
+            If the main figure is unavailable before construction or after closure.
         """
         if self.view.figure is None:
             raise RuntimeError("X-Ray figure has not been constructed")
@@ -176,6 +193,11 @@ class XRayController:
         """Return projection axes indexed by zero-based variable pairs.
 
         The returned dictionary belongs to this controller's view state.
+
+        Returns
+        -------
+        dict[tuple[int, int], matplotlib.axes.Axes]
+            Current projection axes, keyed by their zero-based variable pairs.
         """
         return self.view.axes
 
@@ -184,6 +206,11 @@ class XRayController:
         """Return the solution-bound sliders on the current variable page.
 
         The view state retains the widgets and their configured functions.
+
+        Returns
+        -------
+        tuple[matplotlib.widgets.RangeSlider, ...]
+            Current-page sliders in their configured variable order.
         """
         return self.view.sliders
 
@@ -192,6 +219,11 @@ class XRayController:
         """Return this controller's command buttons by name.
 
         The view state owns these Matplotlib widgets.
+
+        Returns
+        -------
+        dict[str, matplotlib.widgets.Button]
+            Current command and navigation widgets, keyed by controller command names.
         """
         return self.view.buttons
 
@@ -200,14 +232,29 @@ class XRayController:
         """Return the visible quantity-of-interest (QoI) activation checkboxes, or None.
 
         The view state owns this widget; the domain stores the active requirement flags.
+
+        Returns
+        -------
+        matplotlib.widgets.CheckButtons or None
+            Current-page activation widget, or None when no activation widget is retained.
         """
         return self.view.qoi_checkboxes
 
     @property
     def editor_figure(self) -> Figure | None:
-        """Return the configuration-editor figure, or None if it is closed.
+        """Return the retained configuration-editor figure, or None.
 
         The controller owns the editor window separately from the main figure.
+
+        Returns
+        -------
+        matplotlib.figure.Figure or None
+            Retained editor handle, or None before opening or after controller-managed closure.
+
+        Notes
+        -----
+        External window closure can leave its handle retained. open_editor checks whether that
+        figure still exists before recreating the editor.
         """
         return self.view.editor_figure
 
@@ -216,6 +263,11 @@ class XRayController:
         """Return the current numeric and text editor fields by their keys.
 
         The view state stores these fields for complete-row validation.
+
+        Returns
+        -------
+        dict[str, matplotlib.widgets.TextBox]
+            Current-page fields keyed by editor kind, record index, and field name.
         """
         return self.view.editors
 
@@ -225,6 +277,11 @@ class XRayController:
 
         Evaluation, rendering, optimization, and safe-export operations store failures in view
         state.
+
+        Returns
+        -------
+        Exception or None
+            Retained recoverable failure, or None after successful recovery or error clearing.
         """
         return self.view.last_error
 
@@ -233,6 +290,11 @@ class XRayController:
         """Return the active background-job handle, or None.
 
         The handle identifies the queue messages that this controller can apply.
+
+        Returns
+        -------
+        XRayJobHandle or None
+            Current background operation, or None when no controller job is active.
         """
 
         return self._active_job
@@ -243,6 +305,17 @@ class XRayController:
 
         Require an open controller, no active job, no recorded error, and nonempty projections.
         Projection identity and revision must match the current domain.
+
+        Returns
+        -------
+        bool
+            Whether retained samples can support current selection and projection exports.
+
+        Notes
+        -----
+        Identity and revision detect domain replacement and recorded edits. Declared producing
+        inputs also detect model changes that bypass domain setters. Hidden model state remains
+        unverifiable unless the model declares it.
         """
         return (
             not self._closed
@@ -268,10 +341,17 @@ class XRayController:
         tuple[ProjectionEvaluation, ...]
             New or cached projection records in the runtime's configured order.
 
+        Raises
+        ------
+        ValueError
+            If the current canvas exceeds rendering or domain memory limits.
+
         Notes
         -----
         Model errors are captured in :attr:`last_error` and shown in the status
         area so an interactive window remains usable. They are not re-raised.
+        Redrawing cached evidence moves boundaries without resampling. Edited numerical inputs
+        therefore leave those samples historical until evaluation replaces them.
         """
 
         self.view.last_error = None
@@ -454,6 +534,18 @@ class XRayController:
             Zero-based quantity-of-interest (QoI) index.
         active : bool
             Whether this requirement participates in goodness classification.
+
+        Raises
+        ------
+        TypeError
+            If quantity is not a non-Boolean integer.
+        ValueError
+            If quantity is outside the configured requirements or active is invalid.
+
+        Notes
+        -----
+        The domain records requirement activation as a model-input edit. Re-evaluation computes
+        labels under the new active set instead of presenting previous labels as current.
         """
 
         quantity = _record_index(quantity, len(self.domain.quantities_of_interest), name="quantity")
@@ -469,6 +561,18 @@ class XRayController:
             Zero-based design-parameter index.
         value : float
             Replacement parameter value passed to subsequent mapping calls.
+
+        Raises
+        ------
+        TypeError
+            If parameter is not a non-Boolean integer.
+        ValueError
+            If parameter is outside the configured records or value is not finite.
+
+        Notes
+        -----
+        The parameter belongs to every sampled design. A change can affect all raw quantities,
+        so refresh requests complete new projections rather than editing cached labels alone.
         """
 
         parameter = _record_index(parameter, len(self.domain.parameters), name="parameter")
@@ -590,6 +694,15 @@ class XRayController:
             If the timestamped destination already exists.
         OSError
             If the directory, image, table, or archive cannot be written.
+        ValueError
+            If retained evidence is stale or rendering, destination, or output limits reject export.
+
+        Notes
+        -----
+        Admission estimates rendering buffers and scientific output before writing. Image
+        compression and metadata make the final file size uncertain. A staged folder therefore
+        checks actual combined bytes before renaming complete output into the destination.
+        Failed writers remove their staging folder and do not publish an incomplete export.
         """
 
         self.runtime.validate_export()
@@ -638,7 +751,13 @@ class XRayController:
             return None
 
     def discard_optimization(self) -> None:
-        """Discard previous optimizer evidence without changing manual bounds or samples."""
+        """Discard previous optimizer evidence without changing manual bounds or samples.
+
+        If a job is active, retain all evidence and report that the caller must wait.
+        Otherwise clear optimization and its producing metadata, then redraw cached projections.
+        Projection freshness remains independent: removing a historical optimizer result permits
+        a combined export only when the retained projections themselves are current.
+        """
         if self.active_job is not None:
             self._set_status("Wait for the active job before discarding optimization", error=True)
             return
@@ -647,7 +766,13 @@ class XRayController:
         self._set_status("Previous optimization discarded; current projections preserved")
 
     def _estimate_save_bytes(self) -> int:
-        """Conservatively estimate combined images and numeric/text exports."""
+        """Estimate combined image, numeric, and text output before allocating export buffers.
+
+        Check the current canvas, full export canvas, and each cropped axes against raster limits.
+        Add their uncompressed pixel bytes, a file-format allowance, and the engine export estimate.
+        The pixel calculation bounds controlled rendering work; it cannot predict compression or
+        arbitrary writer metadata exactly. The staged export also checks actual file bytes.
+        """
         current_plan = self._admit_canvas()
         dpi = self.render_policy.export_dpi
         figure_size = self.figure.get_size_inches()
@@ -749,6 +874,18 @@ class XRayController:
 
         Closing the figures releases their graphical resources. This is resource cleanup. Timed-out
         model functions may remain running.
+
+        Parameters
+        ----------
+        wait : bool | None, optional
+            Whether to wait for worker return. None waits for ordinary work but releases a
+            configured function that already exceeded its supervisory deadline.
+
+        Notes
+        -----
+        Clear owned window and control references and unregister this session owner. Repeated
+        closure returns immediately. A worker uses isolated evidence, so a late return cannot
+        commit into the closed controller or its replacement.
         """
         if self._closed:
             return
@@ -795,6 +932,11 @@ class XRayController:
         -------
         bool
             True when an unfinished controller job received the request.
+
+        Notes
+        -----
+        Cancellation is cooperative: projection work checks the request between variable pairs.
+        Optimization can finish internally, but its proposal is discarded after cancellation.
         """
         if self._active_job is None:
             return False
@@ -1129,7 +1271,12 @@ class XRayController:
         }
 
     def _rebuild_controls(self) -> None:
-        """Remove and recreate controls after a design-space limit change."""
+        """Retire current widget events and recreate controls from current domain records.
+
+        Disconnect each widget before removing its axes. New sliders use the updated design-space
+        interval, and checkboxes use the current requirement flags. Retirement prevents removed
+        controls from retaining canvas events across design edits or page changes.
+        """
 
         for slider in self.view.sliders:
             slider.disconnect_events()
@@ -1358,7 +1505,13 @@ class XRayController:
         self.view._boundary_patches[rectangle] = boundary
 
     def _on_slider(self, variable: int, values: tuple[float, float]) -> None:
-        """Update one solution interval after a range-slider movement."""
+        """Update one solution interval and redraw its cached boundary geometry.
+
+        If validation fails, restore the slider from retained domain bounds and report the error.
+        Moving a slider does not evaluate the model. The domain revision makes previous numerical
+        evidence historical; Update requests replacement projections when the user needs them.
+        The synchronization guard prevents programmatic slider updates from re-entering this edit.
+        """
 
         if self._closed or not self.view._slider_callback_enabled:
             return
@@ -1463,7 +1616,12 @@ class XRayController:
             self.select_nearest(pair, event.xdata, event.ydata)
 
     def _on_mouse_motion(self, event: MouseEvent) -> None:
-        """Move the active boundary while clamping it to valid box limits."""
+        """Move the active boundary within its original projection axes.
+
+        Clamp a lower bound between the design-space lower bound and the retained upper bound.
+        Apply the symmetric rule to an upper bound. These limits preserve interval ordering and
+        containment while the pointer moves. Motion redraws geometry; release requests model work.
+        """
 
         boundary = self.view._active_drag
         if boundary is None or event.inaxes is not self.view._drag_axes:
@@ -1490,7 +1648,11 @@ class XRayController:
             self._start_projection_job()
 
     def _sync_sliders(self) -> None:
-        """Copy domain solution bounds into sliders without recursive configured functions."""
+        """Copy current-page solution bounds into sliders without repeating domain edits.
+
+        Disable the controller's slider-edit callback during synchronization and restore it in
+        finally. Slider events can still occur, but the guard prevents recursive bound updates.
+        """
 
         self.view._slider_callback_enabled = False
         try:
@@ -1506,7 +1668,12 @@ class XRayController:
             self.view._slider_callback_enabled = True
 
     def _update_boundary_positions(self) -> None:
-        """Move every registered line and patch to the domain's current bounds."""
+        """Move registered lines and selection patches to current domain bounds without sampling.
+
+        Each boundary record identifies its variable, endpoint, and orientation. Shared-variable
+        projections therefore move together. Recenter patches using their existing width or height
+        so the visible selection area follows its line.
+        """
 
         for line, boundary in self.view._boundary_lines.items():
             variable = self.domain.variables[boundary.variable]
@@ -1555,7 +1722,11 @@ class XRayController:
         self.view._qoi_widget_status = status
 
     def _page_controls(self, variables: bool) -> None:
-        """Cycle a six-row page of readable variables or requirements."""
+        """Cycle the visible six-row variable or requirement page when no model job is active.
+
+        Wrap the page index within the configured record count, then retire and rebuild its
+        widgets. Paging changes presentation only; domain records and numerical evidence remain.
+        """
         if self._active_job is not None:
             return
         if variables:
@@ -1570,7 +1741,12 @@ class XRayController:
         self.figure.canvas.draw_idle()
 
     def _on_key_press(self, event: Event) -> None:
-        """Offer keyboard commands; numeric fields support normal TextBox entry."""
+        """Handle main-window edit, update, optimize, save, paging, and cancellation shortcuts.
+
+        Escape requests cancellation even during an active job. Other commands wait for an idle
+        controller so they cannot mix numerical input edits with isolated worker evidence.
+        Numeric editor entry uses a separate TextBox keyboard handler.
+        """
         key = getattr(event, "key", None)
         if key == "escape":
             self.cancel_background_job()
@@ -1607,6 +1783,17 @@ class XRayController:
         matplotlib.figure.Figure
             Controller-owned editor window. Each Apply button validates the
             complete row as one change. Rejected edits restore retained valid values.
+
+        Raises
+        ------
+        ValueError
+            If kind is unknown, page is negative, or the editor exceeds rendering limits.
+
+        Notes
+        -----
+        Retire earlier editor widgets before replacing a page. Text fields propose complete
+        records; applying a row validates it before installing domain state. This avoids invalid
+        intermediate intervals when both outer bounds and solution bounds move together.
         """
         if kind not in {"Design", "QoI", "Parameters", "Output"}:
             raise ValueError("unknown editor kind")
@@ -1917,11 +2104,22 @@ def main(argv: Sequence[str] | None = None) -> int:
     int
         Process exit status; zero once the interactive window is closed.
 
-    The workbook is parsed with
-    :func:`~designopt.sso.xray.parse_xray_workbook` and bound to the evaluator
-    named by ``--evaluator``, which must be importable from the running
-    environment. Following the library convention, the projection generator is
-    unseeded unless ``--seed`` is given.
+    Raises
+    ------
+    SystemExit
+        If argument parsing displays help or rejects invalid command-line arguments.
+    ImportError
+        If the selected evaluator module cannot be imported.
+    ValueError
+        If the evaluator reference, workbook configuration, or rendering plan is invalid.
+    OSError
+        If the workbook cannot be read.
+
+    Notes
+    -----
+    Use a trusted evaluator module. Importing the selected target executes Python with the
+    process's permissions. Close the controller in finally so ordinary closure or an error
+    releases its window ownership. Worker threads cannot forcibly stop arbitrary model functions.
     """
 
     parser = argparse.ArgumentParser(
@@ -1992,6 +2190,11 @@ def wrap_text_to_limit(text: str, character_limit: int) -> str:
         If ``text`` is not a string.
     ValueError
         If ``character_limit`` is Boolean, non-integral, or less than one.
+
+    Notes
+    -----
+    Append each space-delimited word while the proposed line fits. Otherwise start a new line.
+    Treat the limit as a preference because splitting a long word would change its readable form.
     """
 
     if (

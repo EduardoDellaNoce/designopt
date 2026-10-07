@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Explain job deadlines, actual worker return, cancellation, editor ownership, and render estimates in the application help.
+  Preserve application behavior. Test seeded projections and numerical styles without fixing random draws or display formatting.
+
 - Preserve identity hashing and weak callback ownership under the supported Matplotlib 3.8 minimum.
   Retire controllers and clear obsolete selections when a replacement projection is committed.
 - Return independent selections only when their producing configuration is current.

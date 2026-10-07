@@ -71,6 +71,8 @@ Use Alt+D/Q/P/O to select an editor.
 Use Escape to close the editor.
 
 Nearest-sample selection uses cached quantities and does not evaluate the model again.
+Selection divides coordinate differences by each variable's design-space length before measuring distance.
+This prevents a variable with larger units from dominating the nearest-sample choice.
 `runtime.selected_values` exposes complete selected designs.
 `runtime.selected_quantities` exposes their raw and effective quantity arrays.
 The returned design and each observer's design are independent copies.
@@ -80,6 +82,8 @@ Before replacement, an input edit makes both the retained projections and select
 `runtime.result_configuration_status("projection")` reports their input freshness.
 
 Numeric editor changes redraw cached geometry and submit model work to the worker.
+Moving a range slider redraws boundaries without evaluating the model.
+Use **Update plot** to replace its historical samples after moving the bounds.
 Changes to the output destination require no model evaluation.
 After optimization, editing, and refresh, use **Discard opt.** to remove obsolete optimization evidence.
 This preserves the edited box and current projections.
@@ -109,6 +113,10 @@ Pass `XRayRenderPolicy` to `create_xray_gui` to validate rendering work before d
 The policy limits panel count, physical size, dpi, and raster-buffer memory.
 A raster buffer stores image pixels before display or export.
 These limits apply alongside the domain's numerical resource limits.
+The pixel estimate covers controlled rendering buffers and temporary copies.
+It excludes internal renderer, desktop-window, and model-function allocations.
+Save estimates file bytes before writing, then checks actual combined bytes in its staging folder.
+Compression and metadata can change the final file size.
 
 ## Engine results and recorded evidence
 

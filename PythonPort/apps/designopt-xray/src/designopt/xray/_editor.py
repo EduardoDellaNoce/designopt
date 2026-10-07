@@ -31,6 +31,13 @@ def _design_editor_record(current: DesignVariable, text: Mapping[str, str]) -> D
     DesignVariable
         New record with validated finite bounds, ordering, and solution-box containment.
 
+    Raises
+    ------
+    KeyError
+        If a required bound field is missing.
+    ValueError
+        If numeric text or the proposed bounds fail record validation.
+
     Notes
     -----
     Convert all bounds and construct one record. This permits a disjoint new interval without
@@ -64,6 +71,13 @@ def _qoi_editor_record(
     -------
     QuantityOfInterest
         New record with ordered non-NaN limits and valid red, green, and blue components.
+
+    Raises
+    ------
+    KeyError
+        If a required limit or color field is missing.
+    ValueError
+        If numeric text, limits, or color fail validation, or normalized measure limits change.
 
     Notes
     -----
