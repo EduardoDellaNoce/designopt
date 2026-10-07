@@ -208,6 +208,13 @@ def run_compensation_sweep(
     tuple of CompensationBenchmarkResult
         One result per requested benchmark, in the given order.
 
+    Raises
+    ------
+    ValueError
+        If n_runs or n_points_per_run is not a positive integer.
+    KeyError
+        If a requested benchmark key is unavailable.
+
     Notes
     -----
     A Latin hypercube samples once from each equal coordinate stratum. Monte Carlo

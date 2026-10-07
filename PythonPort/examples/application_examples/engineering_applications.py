@@ -247,6 +247,18 @@ def solve_brachistochrone(
         Cancellation loses significant digits when nearly equal terms are subtracted.
         A series expansion evaluates the small-angle relationship using powers of the
         angle.
+
+        Parameters
+        ----------
+        angle : float
+            Candidate terminal angle in radians on the first cycloid arch.
+
+        Returns
+        -------
+        float
+            Scaled horizontal-to-vertical endpoint residual.
+            A sign change brackets the physical root.
+            The enclosing function supplies positive endpoint distances normalized by their maximum.
         """
         if angle < 1e-3:
             horizontal = angle / 6.0 * (1.0 - angle**2 / 20.0 + angle**4 / 840.0)
@@ -600,6 +612,11 @@ def _samples(
     ndarray
         Finite, two-dimensional ``float64`` view or copy.
 
+    Raises
+    ------
+    ValueError
+        If the input is complex, has the wrong matrix width, or contains nonfinite values.
+
     Notes
     -----
     Coercible means NumPy can convert the input to an array. Float64 stores each
@@ -618,8 +635,31 @@ def _samples(
 def _vector(value: object, *, size: int, name: str) -> FloatArray:
     """Convert input to a finite vector with the specified number of entries.
 
-    Use the shared vector validator, then reject an incorrect length, not-a-number (NaN)
-    value, or infinite value.
+    Use the shared vector validator, then check the required length.
+
+    Parameters
+    ----------
+    value : object
+        Input convertible to a real-valued floating-point vector.
+    size : int
+        Required number of entries.
+    name : str
+        Input name used in validation errors.
+
+    Returns
+    -------
+    ndarray of shape (size,)
+        Finite real vector accepted by the physical model.
+
+    Raises
+    ------
+    ValueError
+        If the input is complex, has the wrong shape or length, or contains nonfinite values.
+
+    Notes
+    -----
+    Shared physical parameters use one vector for all design rows. Checking its length prevents
+    misinterpreting one quantity as another. Nonfinite values cannot describe the model's inputs.
     """
 
     vector = as_vector(value, name=name)

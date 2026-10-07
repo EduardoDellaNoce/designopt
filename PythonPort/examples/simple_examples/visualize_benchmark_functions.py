@@ -116,6 +116,13 @@ class BenchmarkStatistics(ImmutableArrayRecord):
         Independent read-only arrays prevent later source-array edits from changing
         retained
         results.
+
+        Raises
+        ------
+        ValueError
+            If dimensions, Boolean labels, statistics width, or observation counts are inconsistent.
+        KeyError
+            If benchmark_key is unavailable.
         """
         entry = BENCHMARK_REGISTRY[self.benchmark_key]
         samples = as_samples(self.design_samples, name="design_samples")
@@ -158,8 +165,22 @@ class BenchmarkStatistics(ImmutableArrayRecord):
 def _positive_count(value: int, name: str) -> None:
     """Reject a sampling or plotting count that is not a positive integer.
 
-    Boolean values are rejected explicitly because Python treats bool as an integer
-    subclass.
+    Parameters
+    ----------
+    value : int
+        Candidate count.
+    name : str
+        Parameter name used in the error.
+
+    Raises
+    ------
+    ValueError
+        If the value is Boolean, nonintegral, or nonpositive.
+
+    Notes
+    -----
+    Python treats bool as an integer subclass. Reject it explicitly because a logical choice
+    is not a scientific sample count.
     """
     if (
         isinstance(value, (bool, np.bool_))
@@ -173,6 +194,30 @@ def _plot_entry(statistics: BenchmarkStatistics, dimensions: int) -> BenchmarkDe
     """Resolve the benchmark record and validate the dimensions required by the plot.
 
     Require the requested design width and one output column before creating a figure.
+
+    Parameters
+    ----------
+    statistics : BenchmarkStatistics
+        Retained designs and outputs for one benchmark.
+    dimensions : int
+        Required number of design variables for this plot.
+
+    Returns
+    -------
+    BenchmarkDefinition
+        Matching benchmark bounds, response limits, and display name.
+
+    Raises
+    ------
+    ValueError
+        If the retained designs have the wrong width or the output has more than one column.
+    KeyError
+        If the benchmark key is unavailable.
+
+    Notes
+    -----
+    A curve or surface associates design coordinates with one response. Preflight validation
+    prevents interpreting a different design or response width as that geometry.
     """
     entry = BENCHMARK_REGISTRY[statistics.benchmark_key]
     if statistics.design_samples.shape[1] != dimensions or statistics.output_values.shape[1] != 1:
@@ -193,8 +238,35 @@ def _sample_design_batches(
 
     Generate Cartesian coordinates from row identities without allocating mesh grids.
     A single coordinate level uses its midpoint.
-    For more variables, random sampling avoids the growth in Cartesian grid
-    combinations.
+
+    Parameters
+    ----------
+    entry : BenchmarkDefinition
+        Benchmark bounds defining the coordinate domain.
+    n_samples_1d : int
+        Positive total number of equally spaced rows for one variable.
+    n_levels_2d : int
+        Positive number of levels per axis for two variables. The total is its square.
+    n_samples_high_d : int
+        Positive total number of uniform random designs for more than two variables.
+    batch_size : int
+        Positive maximum number of rows in each yielded batch.
+    rng : numpy.random.Generator
+        Caller-supplied generator used only for higher-dimensional designs.
+
+    Yields
+    ------
+    start : int
+        Identity of the batch's first row in the complete sample sequence.
+    designs : ndarray of shape (n_batch, n_dimensions)
+        Sample-major coordinates within the benchmark bounds. The final batch can be smaller.
+
+    Notes
+    -----
+    Integer quotient and remainder map a two-dimensional row identity to its two grid ranks.
+    This visits every Cartesian pair while keeping design storage bounded by batch_size.
+    For more variables, uniform sampling avoids the growth in Cartesian grid combinations.
+    Batch boundaries preserve the generator's draw sequence and do not remove requested rows.
     """
 
     lower = entry.design_space_lower_bound
@@ -408,7 +480,7 @@ def print_benchmark_statistics_table(
     return results
 
 
-def plot_benchmark_1d(statistics: BenchmarkStatistics) -> Figure:
+def plot_benchmark_1d(statistics: BenchmarkStatistics, *, figure: Figure | None = None) -> Figure:
     """Plot a one-dimensional benchmark's function curve with desired limits.
 
     Parameters
@@ -417,19 +489,35 @@ def plot_benchmark_1d(statistics: BenchmarkStatistics) -> Figure:
         Result of :func:`compute_benchmark_statistics` for a benchmark whose
         design space has exactly one dimension and one output.
 
+    figure : matplotlib.figure.Figure, optional
+        Add the plot to this caller-owned figure without clearing existing content.
+        Omitted creates an unmanaged figure without opening a window.
+        Supply ``pyplot.figure()`` to use an interactive Matplotlib window.
+
     Returns
     -------
     matplotlib.figure.Figure
-        A single-axes figure with the function curve and any finite desired
+        The supplied or newly created figure with the function curve and any finite desired
         output limits drawn as horizontal reference lines.
+
+    Raises
+    ------
+    ValueError
+        If statistics do not contain one design variable and one response column.
 
     Notes
     -----
-    The caller receives the newly created figure and remains responsible for closing it.
+    The caller owns the returned figure. Each call adds a new axes and retains existing content.
+    Use a fresh supplied figure when plots should occupy separate windows.
+    With an unmanaged figure, call ``figure.clear()`` after use to release rendering data.
+    With a pyplot figure, call ``pyplot.close(figure)`` after use to release its window too.
+
+    The curve joins retained sample responses. It does not add exact evaluations between samples.
+    Horizontal reference lines show finite requirement limits in the same response coordinates.
     """
 
     entry = _plot_entry(statistics, 1)
-    figure = Figure(figsize=(6.5, 5.0))
+    figure = Figure(figsize=(6.5, 5.0)) if figure is None else figure
     axes = figure.add_subplot(1, 1, 1)
     axes.plot(statistics.design_samples[:, 0], statistics.output_values[:, 0], "b-", linewidth=1.5)
     lower_limit = float(entry.desired_output_lower_limit[0])
@@ -452,7 +540,9 @@ def plot_benchmark_1d(statistics: BenchmarkStatistics) -> Figure:
     return figure
 
 
-def plot_benchmark_2d_surface(statistics: BenchmarkStatistics) -> Figure:
+def plot_benchmark_2d_surface(
+    statistics: BenchmarkStatistics, *, figure: Figure | None = None
+) -> Figure:
     """Plot a two-dimensional benchmark's surface with desired-limit planes.
 
     Parameters
@@ -463,15 +553,33 @@ def plot_benchmark_2d_surface(statistics: BenchmarkStatistics) -> Figure:
         grid with at least two distinct levels per axis (as produced by
         :func:`compute_benchmark_statistics`).
 
+    figure : matplotlib.figure.Figure, optional
+        Add the plot to this caller-owned figure without clearing existing content.
+        Omitted creates an unmanaged figure without opening a window.
+        Supply ``pyplot.figure()`` to use an interactive Matplotlib window.
+
     Returns
     -------
     matplotlib.figure.Figure
-        A figure with one three-dimensional axes displaying the function surface.
+        The supplied or newly created figure with a new three-dimensional surface axes.
         Translucent planes show any finite desired output limits.
+
+    Raises
+    ------
+    ValueError
+        If statistics lack a complete structured two-variable grid with at least two distinct
+        levels per axis, or have more than one response column.
 
     Notes
     -----
-    The caller receives the newly created figure and remains responsible for closing it.
+    The caller owns the returned figure. Each call adds a new axes and retains existing content.
+    Use a fresh supplied figure when plots should occupy separate windows.
+    With an unmanaged figure, call ``figure.clear()`` after use to release rendering data.
+    With a pyplot figure, call ``pyplot.close(figure)`` after use to release its window too.
+
+    The surface connects sampled response heights over grid cells. Requirement planes show the
+    response levels that separate accepted and rejected values. Omitted grid rows cannot define
+    that complete surface; use the classification projection for bounded retained subsets.
     """
 
     entry = _plot_entry(statistics, 2)
@@ -490,7 +598,7 @@ def plot_benchmark_2d_surface(statistics: BenchmarkStatistics) -> Figure:
         raise ValueError("surface requires a structured grid")
     if len(np.unique(x1_grid)) != n_levels or len(np.unique(x2_grid)) != n_levels:
         raise ValueError("surface requires distinct levels per axis")
-    figure = Figure(figsize=(6.5, 5.5))
+    figure = Figure(figsize=(6.5, 5.5)) if figure is None else figure
     axes = figure.add_subplot(1, 1, 1, projection="3d")
     axes.plot_surface(x1_grid, x2_grid, output_grid, cmap="viridis", edgecolor="none")
     lower_limit = float(entry.desired_output_lower_limit[0])
@@ -516,6 +624,7 @@ def plot_benchmark_2d_surface(statistics: BenchmarkStatistics) -> Figure:
 def plot_benchmark_2d_projection(
     statistics: BenchmarkStatistics,
     *,
+    figure: Figure | None = None,
     max_points: int = 2000,
     rng: np.random.Generator | None = None,
 ) -> Figure:
@@ -533,15 +642,33 @@ def plot_benchmark_2d_projection(
     rng : numpy.random.Generator, optional
         Generator used to draw the point subset.
 
+    figure : matplotlib.figure.Figure, optional
+        Add the plot to this caller-owned figure without clearing existing content.
+        Omitted creates an unmanaged figure without opening a window.
+        Supply ``pyplot.figure()`` to use an interactive Matplotlib window.
+
     Returns
     -------
     matplotlib.figure.Figure
-        A single-axes scatter plot classifying samples as within or outside
-        the desired output limits.
+        The supplied or newly created figure with a new scatter axes.
+        It classifies samples as within or outside the desired output limits.
+
+    Raises
+    ------
+    ValueError
+        If statistics do not contain two design variables and one response column, or max_points
+        is not a positive integer.
 
     Notes
     -----
-    The caller receives the newly created figure and remains responsible for closing it.
+    The caller owns the returned figure. Each call adds a new axes and retains existing content.
+    Use a fresh supplied figure when plots should occupy separate windows.
+    With an unmanaged figure, call ``figure.clear()`` after use to release rendering data.
+    With a pyplot figure, call ``pyplot.close(figure)`` after use to release its window too.
+
+    Each displayed coordinate retains its evaluated acceptable or rejected label. Random
+    subsampling bounds displayed data without changing the response statistics. A scatter plot
+    shows sampled evidence and cannot certify unsampled parts of the domain.
     """
 
     entry = _plot_entry(statistics, 2)
@@ -555,7 +682,7 @@ def plot_benchmark_2d_projection(
     samples = statistics.design_samples[indices]
     within = statistics.is_within_desired_limits[indices]
 
-    figure = Figure(figsize=(6.0, 5.5))
+    figure = Figure(figsize=(6.0, 5.5)) if figure is None else figure
     axes = figure.add_subplot(1, 1, 1)
     axes.scatter(
         samples[within, 0], samples[within, 1], s=15, c="tab:green", label="Within desired limits"
@@ -582,8 +709,9 @@ def plot_benchmark(
     """Return plots supported by the benchmark's design and output dimensions.
 
     With one design variable and one output, return a function curve.
-    With two design variables and one output, return a surface and classification
-    scatter plot.
+    With two design variables, one output, and a complete grid, return a surface and
+    classification scatter plot. If bounded retention omitted grid rows, return only
+    the classification projection.
     For more variables or outputs, return an empty tuple; statistics remain available.
     Require a supplied statistics record to match key before creating figures.
 
@@ -600,12 +728,13 @@ def plot_benchmark(
     Returns
     -------
     tuple of matplotlib.figure.Figure
-        Zero, one, or two figures depending on the benchmark's dimensionality.
+        Zero, one, or two figures depending on dimensions and complete-grid retention.
 
     Notes
     -----
-    The caller receives the newly created figures and remains responsible for closing
-    them.
+    Returned figures are unmanaged and open no windows. Clear them after saving or embedding
+    them in a graphical application. For an interactive window, pass ``pyplot.figure()`` to
+    a concrete plot helper such as :func:`plot_benchmark_1d`.
     """
 
     entry = BENCHMARK_REGISTRY[key]

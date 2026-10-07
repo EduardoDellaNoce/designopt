@@ -53,9 +53,14 @@ class CheckedRegion(ImmutableArrayRecord):
 def _point_problem() -> OptimizationProblem:
     """Create a dimensionless quadratic objective with ``x+y <= 1`` and bounds ``[0,2]^2``.
 
-    Squared distance to [1,1] measures the objective. The constraint places the optimum
-    at
-    [0.5,0.5].
+    Squared distance to ``[1, 1]`` measures the objective.
+    The constraint places the optimum at ``[0.5, 0.5]``.
+
+    Returns
+    -------
+    OptimizationProblem
+        Sample-major quadratic objective, feasible initial design, bounds, and nonlinear inequality.
+        The work budget permits 200 objective rows and 200 constraint rows separately.
     """
     return OptimizationProblem(
         objective=lambda designs: np.sum((designs - 1.0) ** 2, axis=1),
@@ -71,13 +76,26 @@ def _point_problem() -> OptimizationProblem:
 def run_point() -> OptimizationResult:
     """Solve the constrained quadratic and reject an unsuccessful or infeasible result.
 
-    Squared distance to [1,1], residual x+y-1 <= 0, and bounds [0,2]^2 give optimum
-    [0.5,0.5] with
-    objective 0.5.
+    Squared distance to ``[1, 1]``, residual ``x+y-1 <= 0``, and bounds ``[0, 2]^2``
+    give optimum ``[0.5, 0.5]`` with objective 0.5.
     Sequential least squares programming (SLSQP) receives at most 40 iterations.
     Separate limits permit at most 200 objective rows and 200 constraint rows.
     Check termination and the final residual independently before accepting the
     formula-based result.
+
+    Returns
+    -------
+    OptimizationResult
+        Successful constrained result near ``[0.5, 0.5]``, with objective 0.5 and retained evidence.
+
+    Raises
+    ------
+    TypeError
+        If the selected solver returns an incompatible result type.
+    RuntimeError
+        If termination is unsuccessful or the independent inequality check fails.
+    AssertionError
+        If the final point differs from the analytic solution beyond the documented tolerance.
     """
     problem = _point_problem()
     result = solve(problem, "scipy-minimize", options={"maxiter": 40, "ftol": 1e-10})
@@ -95,10 +113,18 @@ def run_budget_limited_point() -> OptimizationResult:
     """Return the feasible initial design after a one-row objective budget ends pattern search.
 
     The retained point is [0.25,0.25] with objective 1.125 and status MAX_EVALUATIONS.
-    This feasible incumbent (the best evaluated design so far) is the best evaluated
-    candidate so far; it does not establish an
-    optimum.
+    This feasible incumbent is the best evaluated design so far. It does not establish an optimum.
     Constraint evaluations retain their separate 200-row limit.
+
+    Returns
+    -------
+    OptimizationResult
+        Feasible incumbent, evaluation counts, and budget-exhausted termination status.
+
+    Raises
+    ------
+    TypeError
+        If the selected solver returns an incompatible result type.
     """
     result = solve(
         _point_problem(), "pattern-search", options=PatternSearchOptions(max_evaluations=1)
@@ -114,13 +140,39 @@ def run_region(
     """Return a seeded (using a specified random-generator initial value) box search and
     validation samples from an independent generator.
 
-    Squared radius must be no greater than one. Each Solution Space Optimization (SSO)
-    iteration
-    evaluates 100 designs from a feasible origin.
+    Squared radius must be no greater than one.
+    Each Solution Space Optimization (SSO) iteration samples 100 designs from the current box.
+    The search starts from the feasible origin.
     The final validation uses a separate seed and does not consume search work.
-    If figure_path is supplied, save a Portable Network Graphics (PNG) figure and clear
-    it after
-    use.
+    If figure_path is supplied, save a Portable Network Graphics (PNG) figure.
+    Always clear its rendering data after use.
+
+    Parameters
+    ----------
+    iterations : int, default=6
+        At least two total iterations. Split them between exploration and consolidation.
+    validation_samples : int, default=500
+        Positive number of independent uniform validation rows inside the returned box.
+    figure_path : str or pathlib.Path, optional
+        Save an unmanaged headless figure at this path. Always clear its rendering data after use.
+        File-writing errors propagate after cleanup.
+
+    Returns
+    -------
+    CheckedRegion
+        Box-search evidence, validation coordinates, acceptable labels, and their fraction.
+        Coordinates have shape ``(validation_samples, 2)``. Labels have one entry per row.
+
+    Raises
+    ------
+    ValueError
+        If iterations is not an integer of at least two or validation_samples is not positive.
+
+    Notes
+    -----
+    The search generator uses seed 7 and validation uses seed 23. A seed sets the generator's
+    initial state. Separate generators keep validation draws outside the search sequence.
+    Finite validation samples estimate acceptable fraction; they do not certify the whole box.
     """
     if isinstance(iterations, bool) or not isinstance(iterations, int) or iterations < 2:
         raise ValueError("iterations must be an integer of at least two")

@@ -54,15 +54,36 @@ def run() -> TrussResult:
 def run_tube_designs(*, number_samples: int = 4) -> TrussBarEvaluation:
     """Sample tube designs and return their truss performance and feasibility measures.
 
-    Draw radii in [0.01,0.02] metres and wall-thickness/radius fractions in [0.05,0.30].
+    Draw radii in ``[0.01, 0.02]`` metres and wall-thickness/radius fractions in ``[0.05, 0.30]``.
     These ranges give positive area and thickness below radius.
-    Use 210 gigapascals (GPa) Young's modulus, 7800 kg/m³ density, and 250 megapascals
-    (MPa) yield
-    strength.
-    Accept stress_to_yield_ratio and buckling_ratio values no greater than one.
-    Numerically unevaluable designs raise ValueError. The bounded parameterization
-    avoids invalid
-    tube geometry.
+    Use 210 gigapascals (GPa) Young's modulus and 7800 kg/m³ density.
+    Yield strength is 250 megapascals (MPa).
+
+    Parameters
+    ----------
+    number_samples : int, default=4
+        Positive number of six-variable designs. A private generator uses seed 7.
+
+    Returns
+    -------
+    TrussBarEvaluation
+        Displacement, mass, stress-to-yield ratios, and buckling ratios for two tubular bars.
+        Performance column names are retained in the result. Displacement uses metres,
+        mass uses kilograms, and strength ratios are dimensionless.
+        Nonpositive physical-feasibility deficits mean each wall thickness is below its radius.
+
+    Raises
+    ------
+    ValueError
+        If the sample count is not a positive integer or a truss response cannot be evaluated.
+
+    Notes
+    -----
+    The outer radius and wall fraction determine each tube's area and bending moment of inertia.
+    Area controls axial stiffness and mass.
+    The bending moment of inertia controls buckling resistance.
+    Stress-to-yield and buckling ratios no greater than one satisfy those strength requirements.
+    A seed sets the random generator's initial state. Sampling uses no global random state.
     """
     if (
         isinstance(number_samples, bool)

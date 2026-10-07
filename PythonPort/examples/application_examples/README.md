@@ -55,7 +55,10 @@ See [Box X-Ray](../../docs/xray.md).
 Blank initial solution bounds select the central half of each design range.
 Unavailable lower limits for energy and deformation order remove only those lower bounds.
 Both requirements remain active with upper limits of zero.
-Maximum acceleration must lie in `[0, 320]`.
+The workbook's acceleration channel requires second-stage acceleration `F2 / mass` in `[0, 320] m/s²`.
+When `F1 <= F2`, this value is also the peak acceleration for the intended collapse order.
+The energy channel is signed kinetic energy minus available absorption work.
+A negative value means absorption margin, while the order channel retains `F1 - F2`.
 
 ## Drone catalogues
 

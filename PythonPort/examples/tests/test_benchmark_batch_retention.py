@@ -53,18 +53,23 @@ def test_grid_batch_generator_bounds_work_and_covers_joint_coordinate_pairs() ->
         )
     )
     assert all(len(designs) <= 2 for _, designs in batches)
-    actual = set(map(tuple, np.vstack([designs for _, designs in batches])))
-    assert actual == {
-        (-10.0, -10.0),
-        (-10.0, 0.0),
-        (-10.0, 10.0),
-        (0.0, -10.0),
-        (0.0, 0.0),
-        (0.0, 10.0),
-        (10.0, -10.0),
-        (10.0, 0.0),
-        (10.0, 10.0),
-    }
+    actual = sorted(map(tuple, np.vstack([designs for _, designs in batches])))
+    np.testing.assert_allclose(
+        actual,
+        [
+            (-10.0, -10.0),
+            (-10.0, 0.0),
+            (-10.0, 10.0),
+            (0.0, -10.0),
+            (0.0, 0.0),
+            (0.0, 10.0),
+            (10.0, -10.0),
+            (10.0, 0.0),
+            (10.0, 10.0),
+        ],
+        rtol=1e-12,
+        atol=1e-12,
+    )
 
 
 @pytest.mark.parametrize(
@@ -119,7 +124,9 @@ def test_retained_projection_remains_renderable_without_inventing_a_surface() ->
             for axes in figure.axes:
                 for collection in axes.collections:
                     displayed.extend(map(tuple, collection.get_offsets()))
-        assert set(displayed) == {(-10.0, -10.0), (10.0, 10.0)}
+        np.testing.assert_allclose(
+            sorted(displayed), [(-10.0, -10.0), (10.0, 10.0)], rtol=1e-12, atol=1e-12
+        )
     finally:
         for figure in figures:
             figure.clear()

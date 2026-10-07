@@ -45,12 +45,32 @@ WORKBOOK = Path(__file__).parent / "data" / "XRayInputCarCrash.xlsx"
 def _car_crash_5d_evaluator(samples: np.ndarray, parameters: np.ndarray) -> np.ndarray:
     """Return car-crash outputs using the domain's shared parameter vector.
 
-    Read the first parameter as scalar impact speed, then pass it to car_crash_5d.
-    XRayDomain calls plain mappings as evaluator(samples, parameter_vector), while the
-    crash model
-    accepts scalar speed.
-    This function is an adapter: it converts the domain's call interface into the
-    crash model's accepted inputs.
+    Read the first parameter as scalar impact speed, then evaluate every five-variable design.
+
+    Parameters
+    ----------
+    samples : ndarray of shape (n_samples, 5)
+        Rows contain forces, mass, and deformation distances in the crash model's unit convention.
+    parameters : ndarray of shape (n_parameters,)
+        Shared parameter vector. Its first entry is impact speed in metres per second.
+
+    Returns
+    -------
+    ndarray of shape (n_samples, 3)
+        Signed energy balance, second-stage acceleration, and first-minus-second force signal.
+
+    Raises
+    ------
+    ValueError
+        If crash inputs fail the shape, real-value, mass, or numerical-range rules.
+    IndexError
+        If the parameter vector has no impact-speed entry.
+
+    Notes
+    -----
+    XRayDomain calls plain mappings with a parameter vector.
+    The car_crash_5d model accepts scalar speed.
+    This adapter converts that interface without changing the crash equations or output meanings.
     """
 
     return car_crash_5d(samples, float(np.asarray(parameters)[0]))

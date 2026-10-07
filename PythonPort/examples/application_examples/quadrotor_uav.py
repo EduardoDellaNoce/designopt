@@ -119,6 +119,11 @@ def motor_cost(designs: object) -> FloatArray:
     ndarray of shape (n_samples,)
         Fitted single-motor costs in the source catalogue's monetary units.
 
+    Raises
+    ------
+    ValueError
+        If designs have the wrong width or contain nonpositive, complex, or nonfinite values.
+
     Notes
     -----
     An empirical fit approximates measured catalogue data. A power law raises the speed
@@ -146,6 +151,11 @@ def frame_cost(designs: object) -> FloatArray:
     -------
     ndarray of shape (n_samples,)
         Fitted single-frame costs in the source catalogue's monetary units.
+
+    Raises
+    ------
+    ValueError
+        If designs have the wrong width or contain nonpositive, complex, or nonfinite values.
 
     Notes
     -----
@@ -178,6 +188,11 @@ def esc_cost(designs: object) -> FloatArray:
         monetary
         units.
 
+    Raises
+    ------
+    ValueError
+        If designs have the wrong width or contain nonpositive, complex, or nonfinite values.
+
     Notes
     -----
     An empirical fit approximates measured catalogue data. The exponential fit changes
@@ -207,6 +222,11 @@ def battery_cost(designs: object) -> FloatArray:
     ndarray of shape (n_samples,)
         Fitted single-battery costs in the source catalogue's monetary units.
 
+    Raises
+    ------
+    ValueError
+        If designs have the wrong width or contain nonpositive, complex, or nonfinite values.
+
     Notes
     -----
     An empirical fit approximates measured catalogue data. A linear fit combines a
@@ -234,6 +254,11 @@ def propeller_cost(designs: object) -> FloatArray:
     -------
     ndarray of shape (n_samples,)
         Fitted single-propeller costs in the source catalogue's monetary units.
+
+    Raises
+    ------
+    ValueError
+        If designs have the wrong width or contain nonpositive, complex, or nonfinite values.
 
     Notes
     -----
@@ -606,6 +631,11 @@ def _default_data_folder() -> Path:
 
     Resolve the module path so catalogue loading is independent of the working
     directory.
+
+    Returns
+    -------
+    pathlib.Path
+        Absolute Python-local catalogue directory. This function does not read catalogue files.
     """
 
     return Path(__file__).resolve().parent / "data" / "quadrotor_catalogues"
@@ -619,6 +649,11 @@ def refresh_component_catalogues() -> None:
     The next requested component reloads its data from disk. Existing numeric results
     retain their
     independent stored values.
+
+    Notes
+    -----
+    The cache holds loaded facet geometry. Clearing it discards reusable geometry without
+    changing any returned performance or feasibility arrays.
     """
     _load_hull.cache_clear()
 

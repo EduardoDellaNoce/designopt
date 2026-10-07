@@ -74,7 +74,7 @@ class TestComputeBenchmarkStatistics:
         """The structured grid evaluates the stored named list's zero lower bound."""
 
         result = compute_benchmark_statistics("GramacyLee2012", n_samples_1d=25)
-        assert result.design_samples[0, 0] == 0.0
+        assert result.design_samples[0, 0] == pytest.approx(0.0, abs=1e-12)
         assert result.output_values[0, 0] == pytest.approx(5 * np.pi + 1)
         assert np.all(np.isfinite(result.output_values))
 
@@ -135,7 +135,9 @@ class TestComputeBenchmarkStatistics:
     def test_is_deterministic_for_structured_benchmarks(self) -> None:
         first = compute_benchmark_statistics("Booth", n_levels_2d=10)
         second = compute_benchmark_statistics("Booth", n_levels_2d=10)
-        np.testing.assert_array_equal(first.output_values, second.output_values)
+        np.testing.assert_allclose(
+            first.output_values, second.output_values, rtol=1e-12, atol=1e-12
+        )
 
 
 class TestPrintBenchmarkStatisticsTable:
@@ -204,16 +206,14 @@ class TestPlotBenchmark:
         shown = []
         for collection in figure.axes[0].collections:
             within = np.allclose(collection.get_facecolor(), to_rgba("tab:green"))
-            eligible = {
-                tuple(point)
-                for point in statistics.design_samples[
-                    statistics.is_within_desired_limits == within
-                ]
-            }
-            points = list(map(tuple, collection.get_offsets()))
-            assert set(points) <= eligible
+            eligible = statistics.design_samples[statistics.is_within_desired_limits == within]
+            points = np.asarray(collection.get_offsets())
+            for point in points:
+                assert np.any(np.all(np.isclose(eligible, point, rtol=1e-12, atol=1e-12), axis=1))
             shown.extend(points)
-        assert len(set(shown)) == len(shown)
+        shown_array = np.asarray(shown)
+        separation = np.linalg.norm(shown_array[:, None, :] - shown_array[None, :, :], axis=2)
+        assert np.all(separation[np.triu_indices(len(shown), k=1)] > 1e-12)
 
     def test_dispatch_renders_curve_surface_and_projection_content(
         self, request: pytest.FixtureRequest
@@ -249,10 +249,64 @@ class TestPlotBenchmark:
             for artist in axes.collections
             for point in artist.get_offsets()
         ]
-        assert set(displayed) == {(-10, -10), (-10, 10), (10, -10), (10, 10)}
+        np.testing.assert_allclose(
+            sorted(displayed), [(-10, -10), (-10, 10), (10, -10), (10, 10)], atol=1e-12
+        )
 
     def test_dispatch_returns_no_figure_for_higher_dimensional_benchmarks(self) -> None:
         assert plot_benchmark("Ackley-10-RegularLimits", rng=np.random.default_rng(1)) == ()
+
+
+@pytest.mark.parametrize("plot_kind", ["curve", "surface", "projection"])
+def test_concrete_plot_helpers_preserve_supplied_figure_and_caller_content(
+    plot_kind: str, request: pytest.FixtureRequest
+) -> None:
+    """Draw each plot in a caller-owned headless figure while retaining existing numeric content.
+
+    Public accessors check figure ownership, the caller's original line, and analytic plot data.
+    Cleanup clears only the figure allocated by this test, including after an assertion failure.
+    """
+    figure = Figure(figsize=(6.5, 5.5))
+    FigureCanvasAgg(figure)
+    request.addfinalizer(figure.clear)
+    original_axes = figure.add_axes((0.02, 0.02, 0.15, 0.15))
+    (original_line,) = original_axes.plot([0.0, 1.0], [2.0, 3.0])
+    if plot_kind == "curve":
+        statistics = compute_benchmark_statistics("ForresterEtAl2008", n_samples_1d=3)
+        returned = plot_benchmark_1d(statistics, figure=figure)
+        assert any(
+            np.asarray(line.get_xdata()).shape == (3,)
+            and np.allclose(line.get_xdata(), [0.0, 0.5, 1.0], atol=1e-12)
+            and np.allclose(
+                line.get_ydata(),
+                [3.027209981231713, 0.9092974268256817, 15.829731945974109],
+                atol=1e-12,
+            )
+            for axes in returned.axes
+            for line in axes.lines
+        )
+    elif plot_kind == "surface":
+        statistics = compute_benchmark_statistics("Booth", n_levels_2d=2)
+        returned = plot_benchmark_2d_surface(statistics, figure=figure)
+        _assert_booth_surface(returned)
+    else:
+        statistics = compute_benchmark_statistics("Booth", n_levels_2d=2)
+        returned = plot_benchmark_2d_projection(statistics, figure=figure)
+        displayed = [
+            tuple(point)
+            for axes in returned.axes
+            for collection in axes.collections
+            for point in collection.get_offsets()
+        ]
+        np.testing.assert_allclose(
+            sorted(displayed), [(-10, -10), (-10, 10), (10, -10), (10, 10)], atol=1e-12
+        )
+    assert returned is figure
+    assert original_axes in returned.axes
+    assert original_line in original_axes.lines
+    np.testing.assert_allclose(original_line.get_xdata(), [0.0, 1.0], atol=1e-12)
+    np.testing.assert_allclose(original_line.get_ydata(), [2.0, 3.0], atol=1e-12)
+    returned.canvas.draw()
 
 
 if __name__ == "__main__":

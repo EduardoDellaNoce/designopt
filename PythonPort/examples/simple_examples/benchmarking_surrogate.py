@@ -109,6 +109,18 @@ def _classify(measure: np.ndarray, lower: np.ndarray, upper: np.ndarray) -> np.n
     NumPy applies each limit vector to every measure row through broadcasting,
     which expands compatible length-one or missing array axes during arithmetic.
     The comparisons process the complete batch through vectorized array operations.
+
+    Parameters
+    ----------
+    measure : ndarray of shape (n_samples, n_outputs)
+        Sample-major response matrix.
+    lower, upper : ndarray of shape (n_outputs,)
+        Inclusive response limits shared by all rows.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Boolean labels. A row is accepted only when every response lies within its limits.
     """
 
     return np.all((measure >= lower) & (measure <= upper), axis=1)
@@ -126,6 +138,23 @@ def _error_rate(
 
     Predict each test measure, classify it against the limits, and average Boolean
     disagreements.
+
+    Parameters
+    ----------
+    model : GaussianProcessSurrogate
+        Fitted response model for the benchmark.
+    test_points : ndarray of shape (n_test_samples, n_variables)
+        Independent validation designs.
+    test_labels : ndarray of shape (n_test_samples,)
+        Reference Boolean labels from the benchmark's exact responses.
+    lower, upper : ndarray of shape (n_outputs,)
+        Inclusive limits used for both reference and predicted-mean classification.
+
+    Returns
+    -------
+    float
+        Fraction of validation rows with different predicted and reference labels.
+        This sampled fraction describes this test set, not a region-wide error certificate.
     """
 
     predicted_mean = model.predict(test_points).mean
@@ -154,6 +183,34 @@ def _random_gp_curve(
     this run.
 
     A prefix contains the first requested number of rows from the largest training set.
+
+    Parameters
+    ----------
+    function : callable
+        Exact benchmark mapping accepting one design per row and returning response rows.
+    lower_bounds, upper_bounds : ndarray of shape (n_variables,)
+        Finite coordinate bounds for uniform training samples.
+    lower_limits, upper_limits : ndarray of shape (n_outputs,)
+        Inclusive benchmark response limits.
+    budgets : sequence of int
+        Validated positive cumulative training counts.
+    test_points : ndarray of shape (n_test_samples, n_variables)
+        Independent validation rows shared across checkpoints and policies.
+    test_labels : ndarray of shape (n_test_samples,)
+        Exact reference labels for those validation rows.
+    rng : numpy.random.Generator
+        Generator advanced by the uniform training sample draw.
+
+    Returns
+    -------
+    tuple of ConvergencePoint
+        One predicted-mean misclassification fraction per requested training count.
+
+    Notes
+    -----
+    All checkpoints use prefixes of one training sample set. Earlier observations stay in
+    later fits, while the validation inputs remain fixed. This isolates the effect of adding
+    training observations within this run.
     """
 
     points: list[ConvergencePoint] = []
@@ -192,6 +249,42 @@ def _active_learning_curve(
 
     A Gaussian process models unknown responses through covariance between designs.
     The budget is the maximum cumulative number of training designs.
+
+    Parameters
+    ----------
+    function : callable
+        Exact benchmark mapping accepting sample-major design rows.
+    lower_bounds, upper_bounds : ndarray of shape (n_variables,)
+        Finite coordinate bounds for initial samples and acquired designs.
+    lower_limits, upper_limits : ndarray of shape (n_outputs,)
+        Inclusive benchmark response limits.
+    budgets : sequence of int
+        Validated positive cumulative training counts.
+    test_points : ndarray of shape (n_test_samples, n_variables)
+        Independent validation rows shared by all checkpoints.
+    test_labels : ndarray of shape (n_test_samples,)
+        Exact reference labels for those rows.
+    rng : numpy.random.Generator
+        Generator advanced by initialization and passed to the active learner.
+    training_function : callable
+        Active learner with the train_active interface. Its result retains observed design rows.
+
+    Returns
+    -------
+    tuple of ConvergencePoint
+        Misclassification fractions with observed and requested training counts separately.
+        An early stop reuses only observations actually returned by the learner.
+
+    Raises
+    ------
+    ValueError
+        If the learner returns no fitted model or no observations.
+
+    Notes
+    -----
+    Gaussian misclassification acquisition favors designs with uncertain requirement labels.
+    Each checkpoint refits on the available prefix of the same acquired sequence. Requested
+    counts cannot replace missing observations after an early stop.
     """
 
     n_initial = min(budgets)
@@ -262,6 +355,14 @@ def run_surrogate_sweep(
     -------
     tuple of BenchmarkSurrogateResult
         One result per requested benchmark, in the given order.
+
+    Raises
+    ------
+    ValueError
+        If budgets are not distinct positive integers, the test count is invalid, the benchmark
+        has multiple output limits, or active learning returns no model or observations.
+    KeyError
+        If a requested benchmark key is unavailable.
 
     Notes
     -----

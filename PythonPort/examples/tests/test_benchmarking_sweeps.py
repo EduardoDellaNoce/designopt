@@ -41,8 +41,12 @@ class TestCompensationSweep:
             assert 0.0 <= mode.feasible_fraction <= 1.0
 
     def test_is_deterministic_given_the_same_seed(self) -> None:
-        first = run_compensation_sweep(benchmark_keys=("Booth",), n_points_per_run=5, n_runs=1)
-        second = run_compensation_sweep(benchmark_keys=("Booth",), n_points_per_run=5, n_runs=1)
+        first = run_compensation_sweep(
+            benchmark_keys=("Booth",), n_points_per_run=5, n_runs=1, seed=31
+        )
+        second = run_compensation_sweep(
+            benchmark_keys=("Booth",), n_points_per_run=5, n_runs=1, seed=31
+        )
         assert first == second
 
     def test_rejects_an_unknown_benchmark_key(self) -> None:

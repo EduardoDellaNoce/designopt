@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Allow caller-supplied benchmark figures for interactive learning. Keep unmanaged, headless figures as the automated default.
+  Explain signed crash responses in the example workbook without changing its numerical settings.
+- Clarify local execution, archive, and release contracts. Remove unused private forwarding layers.
+  Use independent temporary source and archive fixtures in qualification tests. Preserve separate static, behavior, and package lanes.
+
 - Require execution outcomes in strict local behavior qualification. Ignore ambient pytest selection options in strict runs.
   Own worker descendants and expose a configurable suite deadline. Keep diagnostic selection available separately.
 - Check documentation links in their rendered context. Literal code examples do not create links or heading anchors.

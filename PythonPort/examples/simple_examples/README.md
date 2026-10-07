@@ -47,7 +47,29 @@ The surrogate example compares random Gaussian-process sampling with active lear
 
 Import `plot_benchmark` from `examples.simple_examples.visualize_benchmark_functions` to create supported one- and two-dimensional figures.
 Save a returned Matplotlib figure with `figure.savefig(path)`.
-To display it, use an interactive session.
+To display a curve, surface, or projection, supply an interactive figure to its concrete plot helper.
+From a session with a graphical Matplotlib backend, run:
+
+```python
+import matplotlib.pyplot as plt
+from examples.simple_examples.visualize_benchmark_functions import (
+    compute_benchmark_statistics,
+    plot_benchmark_1d,
+)
+
+statistics = compute_benchmark_statistics("ForresterEtAl2008", n_samples_1d=100)
+figure = plt.figure(figsize=(6.5, 5.0))
+try:
+    plot_benchmark_1d(statistics, figure=figure)
+    plt.show()
+finally:
+    plt.close(figure)
+```
+
+`plot_benchmark_2d_surface` and `plot_benchmark_2d_projection` also accept a caller-owned figure.
+The helpers add their axes without clearing existing figure content.
+Their defaults and `plot_benchmark` return unmanaged figures for saving or embedding in an application.
+An unmanaged figure has no window controller and cannot display itself with `figure.show()`.
 Read the function docstrings, their help text, for other plotting entry points.
 
 `compute_benchmark_statistics` evaluates complete one- and two-dimensional grids in bounded batches.
@@ -62,7 +84,7 @@ Reported minima are observed sample minima, not certified continuous minima.
 
 Omitting the retention limit preserves the complete plot data.
 Complete two-dimensional grids support surface plots. Bounded subsets support classification projections instead.
-Plot helpers return caller-owned, unmanaged `Figure` objects. They do not open windows or create global pyplot figures.
+By default, plot helpers return caller-owned, unmanaged `Figure` objects. These defaults open no windows and create no global pyplot figures.
 Save them with `figure.savefig(...)`. Release rendering data with `figure.clear()` after use.
 Automated tasks should keep these figures headless.
 Run the export and reload check separately from unit tests:
