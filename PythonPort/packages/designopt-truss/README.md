@@ -101,8 +101,12 @@ Sparse factorization can create additional nonzero entries, called fill.
 That extra storage and arrays created by supplied functions are outside these estimates.
 
 Material products and quotients use binary exponent scaling to avoid intermediate overflow.
+Continuous-bar models return the sum of two axial stiffnesses.
+Interpolate positive modulus and area profiles over a unit spatial coordinate.
+Local profile scales retain small control values beside large neighbors.
 Compliance is extension per unit axial force; stiffness is its reciprocal.
-Continuous compliance normalizes material profiles and the integration coordinate before combining material factors.
+Integrating reciprocal axial rigidity gives each bar's compliance.
+Binary exponent arithmetic combines material factors before reconstructing the final parallel stiffness.
 Available calculated response output groups must be finite: they cannot contain NaN or infinity.
 Movable-node evaluation preserves unavailable mass and buckling as negative infinity by default.
 These signals satisfy upper-only requirements and retain the fixed column layout.

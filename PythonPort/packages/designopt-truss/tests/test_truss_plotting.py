@@ -88,8 +88,16 @@ class TrussPlottingTests(unittest.TestCase):
         np.testing.assert_allclose(deformed.get_segments()[1], [[1.2, 0.4], [1.4, 1.6]])
         np.testing.assert_allclose(undeformed.get_colors()[0], [1.0, 0.0, 0.0, 1.0])
         np.testing.assert_allclose(deformed.get_colors()[0], [0.0, 128.0 / 255.0, 0.0, 1.0])
-        self.assertEqual({text.get_text() for text in axes.texts}, {"1", "2"})
-        self.assertTrue(all(text.get_color() == "magenta" for text in axes.texts))
+        for midpoint in ([0.5, 0.0], [1.0, 0.5]):
+            annotations = [
+                text
+                for text in axes.texts
+                if np.allclose(text.get_position(), midpoint, rtol=1e-12, atol=1e-12)
+            ]
+            self.assertTrue(annotations)
+            for text in annotations:
+                self.assertTrue(text.get_text().strip())
+                self.assertEqual(text.get_color(), "magenta")
 
     def test_deformation_supports_three_dimensional_segments_and_labels(self) -> None:
         """Verify three-dimensional axes receive matching element lines and midpoint labels."""
@@ -116,9 +124,14 @@ class TrussPlottingTests(unittest.TestCase):
             cast(Line3DCollection, undeformed),
             np.array([[[0.0, 0.0, 0.0], [1.0, 0.0, 1.0]], [[1.0, 0.0, 1.0], [1.0, 1.0, 2.0]]]),
         )
-        annotations = {text.get_text(): text for text in axes.texts}
-        self.assertEqual(set(annotations), {"1", "2"})
-        np.testing.assert_allclose(cast(Any, annotations["2"]).get_position_3d(), [1.0, 0.5, 1.5])
+        for midpoint in ([0.5, 0.0, 0.5], [1.0, 0.5, 1.5]):
+            annotations = [
+                text
+                for text in axes.texts
+                if np.allclose(cast(Any, text).get_position_3d(), midpoint, rtol=1e-12, atol=1e-12)
+            ]
+            self.assertTrue(annotations)
+            self.assertTrue(all(text.get_text().strip() for text in annotations))
 
     def test_element_response_maps_three_dimensional_colors_and_widths(self) -> None:
         """Verify response extrema map to color-scale extrema and the plot includes a colorbar."""

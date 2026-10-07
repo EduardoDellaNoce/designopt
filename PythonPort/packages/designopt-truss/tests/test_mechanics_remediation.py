@@ -458,8 +458,8 @@ def test_endpoint_markers_follow_element_colors(
 ) -> None:
     """Verify both selected endpoints inherit their element color."""
     figure = Figure()
-    FigureCanvasAgg(figure)
     try:
+        FigureCanvasAgg(figure)
         axes = figure.add_subplot(projection="3d" if dimension == 3 else None)
         nodes = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 1.0], [1.0, 1.0, 2.0]])[:, :dimension]
         plot_truss_deformation(

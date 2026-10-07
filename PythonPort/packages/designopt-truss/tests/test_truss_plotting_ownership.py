@@ -21,6 +21,7 @@ class TrussPlottingOwnershipTests(unittest.TestCase):
     def test_truss_plotters_return_owned_artists(self) -> None:
         """Verify deformation and response collections remain on the caller's axes."""
         figure = Figure()
+        self.addCleanup(figure.clear)
         axes = figure.subplots()
         positions = np.array([[0.0, 0.0], [1.0, 0.0]])
         connectivity = np.array([[0, 1]])

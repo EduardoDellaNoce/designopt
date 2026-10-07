@@ -55,11 +55,6 @@ class TrussDesignRejectedError(ValueError):
 class TrussModel(ImmutableArrayRecord):
     """Store validated truss geometry, materials, loads, and supports.
 
-    A degree of freedom (DOF) is one nodal displacement coordinate. A support prescribes that
-    coordinate's value. Young's modulus converts infinitesimal axial strain to stress under the
-    linear elastic material law. A pin joint allows rotation, so these elements transfer axial
-    forces without bending stiffness.
-
     Parameters
     ----------
     node_positions : array-like, shape (n_node, dimension)
@@ -75,10 +70,20 @@ class TrussModel(ImmutableArrayRecord):
         Boolean ``True`` fixes a degree of freedom (DOF) at zero; numeric finite values
         prescribe a displacement and ``NaN`` marks a free degree of freedom.
 
+    Raises
+    ------
+    ValueError
+        If geometry, material values, loads, or support values have invalid shapes or domains.
+
     Notes
     -----
     Store validated source arrays as read-only records whose stored arrays cannot ordinarily be
     changed. Scalar material values repeat for every bar.
+
+    A degree of freedom is one nodal displacement coordinate. A support prescribes that
+    coordinate's value. Young's modulus converts infinitesimal axial strain to stress under the
+    linear elastic material law. A pin joint allows rotation, so these elements transfer axial
+    forces without bending stiffness. Use consistent length, force, area, and modulus units.
     """
 
     node_positions: FloatArray
@@ -178,6 +183,13 @@ class TrussWorkPolicy:
     batch_size : int
         Maximum expanded convenience-design rows per chunk; default 256.
 
+    Raises
+    ------
+    TypeError
+        If resource_policy is not a ResourceBudgetPolicy.
+    ValueError
+        If batch_size is not a positive Python integer, or is Boolean.
+
     Notes
     -----
     Estimate allocations before this component creates arrays. These estimates do not include
@@ -213,6 +225,18 @@ class TrussGeometry(ImmutableArrayRecord):
         rigidity is checked at construction and reused only for matching supports.
     work_policy : TrussWorkPolicy
         Allocation and rigidity-check limits retained with the prepared record.
+
+    Raises
+    ------
+    TrussDesignRejectedError
+        If an element is numerically zero length or supplied supports leave an unresolved mechanism.
+    ValueError
+        If coordinates, connectivity, or the support mask are invalid, or lengths are
+        unrepresentable.
+    TypeError
+        If work_policy is not a TrussWorkPolicy.
+    OverflowError
+        If estimated assembly or rigidity workspace exceeds the resource policy.
 
     Notes
     -----
@@ -318,6 +342,17 @@ def prepare_truss_geometry(
     TrussGeometry
         Read-only geometry data reusable with identical coordinates and connectivity.
 
+    Raises
+    ------
+    TrussDesignRejectedError
+        If an element is numerically zero length or supports leave an unresolved mechanism.
+    ValueError
+        If derived geometry is outside the finite numerical range.
+    TypeError
+        If an explicit work_policy is not a TrussWorkPolicy.
+    OverflowError
+        If estimated assembly or rigidity workspace exceeds the resource policy.
+
     Notes
     -----
     Lengths and directions depend on source geometry. Rigidity also depends on supports, but not
@@ -338,12 +373,6 @@ def analyze_truss(
     work_policy: TrussWorkPolicy | None = None,
 ) -> TrussResult:
     """Solve a pin-jointed truss with sparse direct stiffness.
-
-    A degree of freedom (DOF) is one nodal displacement coordinate. Scaling the free equations
-    by diagonal stiffness values is equilibration; it reduces disparities before solving. The
-    difference between computed internal forces and applied forces is an equilibrium residual. A
-    large condition number means sensitivity to small input changes, called ill-conditioning.
-    Small residuals can verify equilibrium even when that sensitivity is large.
 
     Parameters
     ----------
@@ -369,9 +398,19 @@ def analyze_truss(
         equilibrium residual cannot be satisfied.
     ValueError
         If inputs or an available numerical response are outside their accepted domains.
+    TypeError
+        If an explicit work_policy is not a TrussWorkPolicy during geometry preparation.
+    OverflowError
+        If estimated assembly or rigidity workspace exceeds the resource policy.
 
     Notes
     -----
+    A degree of freedom (DOF) is one nodal displacement coordinate. Scaling the free equations
+    by diagonal stiffness values is equilibration; it reduces disparities before solving. The
+    difference between computed internal forces and applied forces is an equilibrium residual. A
+    large condition number means sensitivity to small input changes, called ill-conditioning.
+    Small residuals can verify equilibrium even when that sensitivity is large.
+
     The implementation assembles ``K = sum(T.T @ k @ T)``, partitions free and prescribed
     degrees of freedom (DOFs), then solves the sparse free equilibrium system. This is a
     small-displacement linear model; it does not solve geometric nonlinear equilibrium.
@@ -511,10 +550,6 @@ def truss_strain(
 ) -> FloatArray:
     """Compute engineering axial strain from undeformed/deformed bar lengths.
 
-    Length change divided by original length is engineering strain, a dimensionless ratio. This
-    geometric measure uses deformed lengths. It can differ from infinitesimal strain, which
-    keeps only first-order displacement effects in the linear truss model.
-
     Parameters
     ----------
     node_positions : array_like of shape (n_nodes, dimension)
@@ -534,7 +569,14 @@ def truss_strain(
     ------
     ValueError
         If coordinate/displacement shapes differ, connectivity is not a valid integer
-        endpoint matrix, or an undeformed element has zero length.
+        endpoint matrix, an undeformed element has zero length, or lengths or strain are
+        unrepresentable.
+
+    Notes
+    -----
+    Length change divided by original length is engineering strain, a dimensionless ratio. This
+    geometric measure uses deformed lengths. It can differ from infinitesimal strain, which
+    keeps only first-order displacement effects in the linear truss model.
     """
 
     positions = as_samples(node_positions, name="node_positions")
@@ -565,6 +607,21 @@ def truss_strain(
 def _row_norm(value: FloatArray) -> FloatArray:
     """Compute Euclidean row lengths without squaring unscaled coordinates.
 
+    Parameters
+    ----------
+    value : ndarray of shape (n_rows, dimension)
+        Real coordinate vectors, in consistent length units.
+
+    Returns
+    -------
+    ndarray of shape (n_rows,)
+        Finite vector lengths in the input length units.
+
+    Raises
+    ------
+    ValueError
+        If a calculated length is nonfinite.
+
     Notes
     -----
     Use repeated hypot operations so finite row lengths do not require squaring large coordinate
@@ -577,7 +634,24 @@ def _row_norm(value: FloatArray) -> FloatArray:
 
 
 def _require_rigidity(compatibility: csr_matrix, policy: ResourceBudgetPolicy) -> None:
-    """Check supported rigidity with one QR factorization threshold per independent block.
+    """Reject free motion that gives no bar extension, within the permitted workspace.
+
+    Parameters
+    ----------
+    compatibility : csr_matrix of shape (n_elements, n_free_coordinates)
+        Dimensionless map from free displacement coordinates to first-order axial extensions.
+    policy : ResourceBudgetPolicy
+        Limits for estimated structural and dense factorization workspace.
+
+    Raises
+    ------
+    TrussDesignRejectedError
+        If free coordinate directions are dependent or unresolved at numerical precision.
+    OverflowError
+        If estimated workspace exceeds the resource policy.
+
+    Notes
+    -----
 
     Connected components of the sparse structure isolate independent supported subsystems. The
     compatibility matrix maps free displacement coordinates to bar extensions. Pivoted QR
@@ -624,6 +698,19 @@ def _require_rigidity(compatibility: csr_matrix, policy: ResourceBudgetPolicy) -
 def _deterministic_inverse_norm(inverse: LinearOperator) -> float:
     """Estimate an inverse matrix one-norm with fixed sign and basis vectors, without random draws.
 
+    Parameters
+    ----------
+    inverse : LinearOperator of shape (n_coordinates, n_coordinates)
+        Nonempty square inverse action, including its transpose action.
+
+    Returns
+    -------
+    float
+        Largest observed sum of absolute output components per unit input one-norm.
+        The estimate can be infinity when the diagnostic action exceeds numerical range.
+
+    Notes
+    -----
     The result is a lower bound from evaluated vector norm ratios. Small systems (at most 32
     degrees of freedom (DOFs)) use every basis vector and give the exact inverse norm; larger
     systems use five refinements based on sign vectors and coordinate directions plus an
@@ -659,6 +746,17 @@ def _relative_residual(residual: FloatArray, denominator: FloatArray) -> float:
     """Return maximum dimensionless residual checked separately for each equilibrium equation,
     including zero rows.
 
+    Parameters
+    ----------
+    residual, denominator : ndarray of matching shape
+        Force mismatches and nonnegative force scales for the same equilibrium equations.
+
+    Returns
+    -------
+    float
+        Maximum relative mismatch; zero for empty arrays or zero mismatch and scale.
+        Nonfinite inputs or a nonzero mismatch with zero scale give infinity.
+
     Notes
     -----
     Divide absolute residuals by their component force scales. A zero scale with nonzero
@@ -678,6 +776,20 @@ def _relative_residual(residual: FloatArray, denominator: FloatArray) -> float:
 
 def _backward_error(matrix: csr_matrix, solution: FloatArray, right_hand_side: FloatArray) -> float:
     """Measure equilibrium relative to its own force scale, without a unit floor.
+
+    Parameters
+    ----------
+    matrix : csr_matrix of shape (n_equations, n_coordinates)
+        Stiffness operator in the equation's physical or scaled units.
+    solution : ndarray of shape (n_coordinates,)
+        Displacement solution in the matching physical or scaled units.
+    right_hand_side : ndarray of shape (n_equations,)
+        Applied force terms in the matching equation units.
+
+    Returns
+    -------
+    float
+        Dimensionless maximum relative equilibrium error, including zero-force equations.
 
     Notes
     -----
@@ -715,7 +827,12 @@ def truss_stress(element_axial_force: object, cross_section_areas: object) -> Fl
     ------
     ValueError
         If force rows do not have two columns or areas cannot provide one positive finite
-        value per element.
+        value per element, or calculated stress is outside the finite numerical range.
+
+    Notes
+    -----
+    Axial stress is tensile force divided by cross-sectional area. The first local end force
+    opposes positive tension, which explains the sign inversion. Stress has force-per-area units.
     """
 
     force = as_samples(element_axial_force, name="element_axial_force")
@@ -731,6 +848,25 @@ def truss_stress(element_axial_force: object, cross_section_areas: object) -> Fl
 
 def _element_values(value: object, count: int, name: str) -> FloatArray:
     """Repeat a scalar or validate one positive finite material value per element.
+
+    Parameters
+    ----------
+    value : array_like
+        Positive scalar or element-sized property values in the caller's physical units.
+    count : int
+        Required element count.
+    name : str
+        Property name used in diagnostics.
+
+    Returns
+    -------
+    ndarray of shape (count,)
+        Validated property values, retaining their units.
+
+    Raises
+    ------
+    ValueError
+        If values are not real, finite, positive, or scalar or element-sized.
 
     Notes
     -----
@@ -753,6 +889,25 @@ def _validate_connectivity(
 ) -> IntArray:
     """Return validated finite node pairs starting at index zero without integer conversion that
     could discard fractional values.
+
+    Parameters
+    ----------
+    connectivity : array_like of shape (n_elements, 2)
+        Real endpoint indices starting at zero.
+    node_count : int
+        Number of available nodes.
+    require_distinct_nodes : bool
+        Reject an element whose endpoints reference the same node when True.
+
+    Returns
+    -------
+    ndarray of int64, shape (n_elements, 2)
+        Validated endpoint pairs.
+
+    Raises
+    ------
+    ValueError
+        If indices are nonfinite, fractional, outside node bounds, or violate endpoint distinctness.
 
     Notes
     -----

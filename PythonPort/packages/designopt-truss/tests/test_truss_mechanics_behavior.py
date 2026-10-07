@@ -23,6 +23,11 @@ class TrussTests(unittest.TestCase):
     """
 
     def test_one_dimensional_bar(self) -> None:
+        """Verify tensile displacement, force signs, strain, and stress for one supported bar.
+
+        Axial stiffness E*A/L is 100, so force ten gives extension 0.1.
+        Equal-and-opposite end forces give tensile stress five and strain 0.05.
+        """
         model = TrussModel(
             node_positions=np.array([[0.0], [2.0]]),
             connectivity=np.array([[0, 1]]),
@@ -39,6 +44,11 @@ class TrussTests(unittest.TestCase):
         assert_allclose(result.stress, [5.0])
 
     def test_prescribed_displacement_and_helpers(self) -> None:
+        """Verify support forces and geometric strain for prescribed bar extension.
+
+        Unit length and extension 0.1 give strain 0.1. Modulus ten gives stress one.
+        Area two gives equal-and-opposite reaction forces of magnitude two.
+        """
         model = TrussModel(
             node_positions=np.array([[0.0], [1.0]]),
             connectivity=np.array([[0, 1]]),
@@ -55,6 +65,11 @@ class TrussTests(unittest.TestCase):
         assert_allclose(truss_stress(result.axial_forces, 2.0), [1.0])
 
     def test_mechanism_is_rejected(self) -> None:
+        """Verify unsupported transverse motion rejects an unloaded horizontal bar.
+
+        Transverse displacement causes no first-order axial extension, so equilibrium is not unique.
+        This structural mechanism exists even when every applied force is zero.
+        """
         model = TrussModel(
             node_positions=np.array([[0.0, 0.0], [1.0, 0.0]]),
             connectivity=np.array([[0, 1]]),

@@ -316,7 +316,27 @@ def test_prepared_chunked_wrappers_forward_material_feasibility() -> None:
         assert_allclose(result.physical_feasibility, expected.physical_feasibility, atol=1e-12)
         assert result.work_policy.batch_size == 1
         assert result.owned_memory_estimate_bytes > result.performance.nbytes
-    assert pickle.loads(pickle.dumps(context)) == context
+
+
+def test_restored_prepared_context_evaluates_new_design() -> None:
+    """Verify serialization retains usable geometry, loading, and material-feasibility evaluation.
+
+    A unit solid bar with radius one has area pi. Force ten and modulus ten give extension 1/pi.
+    Unit density gives mass pi; yield strength ten gives stress ratio 1/pi.
+    Tension gives zero buckling demand, and thickness equal to radius gives zero geometry deficit.
+    """
+    context = PreparedTrussApplication(_definition(), TrussWorkPolicy(batch_size=1))
+    restored = pickle.loads(pickle.dumps(context))
+    result = restored.evaluate(
+        [[1.0, 1.0, 10.0, 1.0, 10.0]], material_feasibility_estimator=_FalsyMaterial()
+    )
+    assert_allclose(
+        result.performance,
+        [[0.3183098861837907, 3.141592653589793, 0.3183098861837907, 0.0]],
+        rtol=1e-12,
+        atol=1e-12,
+    )
+    assert_allclose(result.physical_feasibility, [[0.0, 1.0]], rtol=1e-12, atol=1e-12)
 
 
 def test_conditioning_diagnostic_does_not_mutate_legacy_random_state() -> None:
@@ -328,23 +348,33 @@ def test_conditioning_diagnostic_does_not_mutate_legacy_random_state() -> None:
     random number generator unchanged.
     """
     before = np.random.get_state()
-    with pytest.warns(RuntimeWarning, match="conditioning"):
-        analyze_truss(_sensitive_model(40))
-    after = np.random.get_state()
-    assert before[0] == after[0]
-    assert np.array_equal(before[1], after[1])
-    assert before[2:] == after[2:]
+    try:
+        expected_generator = np.random.RandomState()
+        expected_generator.set_state(before)
+        with pytest.warns(RuntimeWarning, match="conditioning"):
+            analyze_truss(_sensitive_model(40))
+        assert_allclose(
+            np.random.random_sample(4), expected_generator.random_sample(4), rtol=1e-12, atol=1e-12
+        )
+        assert_allclose(
+            np.random.standard_normal(4),
+            expected_generator.standard_normal(4),
+            rtol=1e-12,
+            atol=1e-12,
+        )
+    finally:
+        np.random.set_state(before)
 
 
 @pytest.mark.parametrize("response_plot", [False, True])
 def test_failed_borrowed_axes_plot_preserves_caller_artist_and_limits(response_plot: bool) -> None:
     """Verify a late marker failure preserves the caller's line and axes limits."""
     figure = Figure()
-    axes = figure.subplots()
-    (caller,) = axes.plot([0.0, 1.0], [3.0, 4.0])
-    axes.set_xlim(-4.0, 5.0)
-    axes.set_ylim(-7.0, 9.0)
     try:
+        axes = figure.subplots()
+        (caller,) = axes.plot([0.0, 1.0], [3.0, 4.0])
+        axes.set_xlim(-4.0, 5.0)
+        axes.set_ylim(-7.0, 9.0)
         with pytest.raises(ValueError, match="markevery"):
             if response_plot:
                 plot_truss_element_response(
