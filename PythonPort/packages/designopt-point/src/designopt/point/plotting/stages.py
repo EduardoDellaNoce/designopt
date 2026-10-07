@@ -40,10 +40,13 @@ from .base import (
     ProgressStyleOptions,
     SliderOptions,
     _artist_options,
+    _contour_sample_count,
     _finalize_plot,
     _objective_grid,
     _plot_contour,
+    _PlotWork,
     _population_start,
+    _preflight_plot,
     _set_design_axis_limits,
     _set_grid,
     _variable_names,
@@ -252,11 +255,23 @@ def _create_stage_axes(
     Reuse contour evaluations for repeated pairs in a two-variable problem.
     Apply coordinate labels and bounds or observed population limits to each active axes.
     """
-    resource_policy.require_at_most(
-        number_rows * number_columns, "maximum_figures", "population stage panels"
+    panel_count = number_rows * number_columns
+    query_pairs = (
+        len(set(axis_pairs) - {None})
+        if show_contour and result.problem.bounds.dimension == 2
+        else 0
     )
-    resource_policy.estimate_allocation(
-        number_rows * number_columns, 1500, 1300, item_size=4, operation="population stage buffers"
+    grid_rows = _contour_sample_count(contour_resolution) if query_pairs else 0
+    _preflight_plot(
+        _PlotWork(
+            samples=grid_rows,
+            evaluations=query_pairs * grid_rows,
+            panels=panel_count,
+            memory_bytes=panel_count * 1500 * 1300 * 4
+            + query_pairs * grid_rows * (result.problem.bounds.dimension + 3) * 8 * 2,
+        ),
+        resource_policy,
+        operation="population stage display",
     )
     figure, axes_array = plt.subplots(
         number_rows,
@@ -872,8 +887,13 @@ def _plot_population_stage_progress(
     names = _variable_names(dimension, variable_names)
     styles = style_options or ProgressStyleOptions()
     policy = (plot_options or PlotOptions()).resource_policy
-    policy.require_at_most(
-        dimension * (dimension - 1) // 2, "maximum_pairs", "population stage pairs"
+    _preflight_plot(
+        _PlotWork(
+            pairs=dimension * (dimension - 1) // 2,
+            samples=max(len(result.initial_population), *(len(item.population) for item in frames)),
+        ),
+        policy,
+        operation="population stage pairs",
     )
     pairs = tuple(combinations(range(dimension), 2))
     titles = _STAGE_TITLES[stage]

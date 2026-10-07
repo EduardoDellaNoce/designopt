@@ -27,12 +27,15 @@ from designopt.point.methods.bayesian_optimization import (
     GaussianProcess,
     expected_improvement,
 )
+from designopt.point.problem import _as_real_array
 
 from .base import (
     PlotOptions,
     PlotResult,
     _close_new_figures_on_error,
     _finalize_plot,
+    _PlotWork,
+    _preflight_plot,
     _set_grid,
 )
 
@@ -74,11 +77,14 @@ def plot_bayesian(
         raise TypeError("result surrogate must provide predict.")
     model = cast(GaussianProcess, model)
     policy = (plot_options or PlotOptions()).resource_policy
-    policy.require_at_most(400, "maximum_samples", "Bayesian surrogate queries")
-    policy.require_at_most(
-        400 * 8 * 8 + 640 * 480 * 4 * 2,
-        "maximum_memory_estimate_bytes",
-        "Bayesian surrogate display buffers",
+    _preflight_plot(
+        _PlotWork(
+            samples=max(400, len(result.evaluated_points)),
+            panels=1,
+            memory_bytes=400 * 8 * 8 + 640 * 480 * 4 * 2,
+        ),
+        policy,
+        operation="Bayesian surrogate display",
     )
     grid = np.linspace(result.problem.bounds.lower[0], result.problem.bounds.upper[0], 400).reshape(
         -1, 1
@@ -233,7 +239,7 @@ def plot_bayesian_progress_1d(
     A separate y-axis prevents acquisition values from being interpreted as objective values.
     Frame stride reduces rendered iteration figures and always includes the final retained
     iteration.
-    Resource figure limits are checked against all retained iterations before stride selection.
+    Resource figure limits apply to the initial figure and the iterations selected by stride.
     """
 
     if (
@@ -256,25 +262,29 @@ def plot_bayesian_progress_1d(
         raise TypeError("save_options must be a mapping when supplied.")
     iterations = tuple(item for item in result.history if isinstance(item, BayesianIteration))
     policy = resource_policy or ResourceBudgetPolicy()
-    policy.require_at_most(len(iterations) + 1, "maximum_figures", "Bayesian progress figures")
-    policy.require_at_most(
-        int(number_evaluation_points), "maximum_evaluations", "Bayesian plot evaluations"
+    selected_figures = 1 + sum(
+        index % frame_stride == 0 or index == len(iterations) - 1
+        for index in range(len(iterations))
     )
-    policy.estimate_allocation(
-        len(iterations) + 1 if retain_figures else 1,
-        1800,
-        1200,
-        item_size=4,
-        operation="Bayesian figure buffers",
+    _preflight_plot(
+        _PlotWork(
+            samples=max(int(number_evaluation_points), len(result.evaluated_points)),
+            evaluations=int(number_evaluation_points),
+            panels=selected_figures,
+            memory_bytes=(selected_figures if retain_figures else 1) * 1800 * 1200 * 4
+            + int(number_evaluation_points) * 8 * 8,
+        ),
+        policy,
+        operation="Bayesian progress display",
     )
     grid = np.linspace(
         float(result.problem.bounds.lower[0]),
         float(result.problem.bounds.upper[0]),
         int(number_evaluation_points),
     ).reshape(-1, 1)
-    objective_values = np.asarray(result.problem.objective(grid), dtype=np.float64).reshape(-1)
-    if objective_values.size != grid.shape[0]:
-        raise ValueError("objective must return one scalar per evaluation point.")
+    objective_values = _as_real_array(result.problem.objective(grid), name="objective").reshape(-1)
+    if objective_values.size != grid.shape[0] or not np.all(np.isfinite(objective_values)):
+        raise ValueError("objective must return one finite scalar per evaluation point.")
     folder = None if save_folder is None else Path(save_folder)
     if folder is not None:
         folder.mkdir(parents=True, exist_ok=True)

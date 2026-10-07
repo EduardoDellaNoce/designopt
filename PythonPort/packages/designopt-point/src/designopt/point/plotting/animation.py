@@ -32,6 +32,8 @@ from .base import (
     AnimationOptions,
     SliderOptions,
     _close_new_figures_on_error,
+    _PlotWork,
+    _preflight_plot,
 )
 
 
@@ -165,7 +167,7 @@ def plot_create_gif_video_slider(
         figure.set_size_inches((float(size[0]), float(size[1])))
 
     policy = configuration.resource_policy
-    policy.require_at_most(int(frame_count), "maximum_samples", "animation frames")
+    _preflight_plot(_PlotWork(samples=int(frame_count)), policy, operation="animation frames")
     if configuration.individual_frames_path is not None or configuration.save_path is not None:
         size = figure.get_size_inches()
         effective_dpi = float(configuration.dpi) if configuration.save_path is not None else 0.0
@@ -180,8 +182,10 @@ def plot_create_gif_video_slider(
                 raise ValueError("frame_save_options dpi must be finite and positive or 'figure'")
             effective_dpi = max(effective_dpi, frame_dpi)
         pixels = int(np.ceil(size[0] * effective_dpi)) * int(np.ceil(size[1] * effective_dpi))
-        policy.estimate_allocation(
-            pixels, int(frame_count), item_size=4, operation="animation frame bytes"
+        _preflight_plot(
+            _PlotWork(memory_bytes=pixels * int(frame_count) * 4),
+            policy,
+            operation="animation frame bytes",
         )
 
     interval = 1000.0 / configuration.frames_per_second

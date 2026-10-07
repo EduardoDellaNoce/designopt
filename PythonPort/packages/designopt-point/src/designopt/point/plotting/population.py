@@ -34,12 +34,15 @@ from .base import (
     SliderOptions,
     _artist_options,
     _close_new_figures_on_error,
+    _contour_sample_count,
     _finalize_plot,
     _finite_limits,
     _objective_grid,
     _plot_contour,
+    _PlotWork,
     _population_iterations,
     _population_start,
+    _preflight_plot,
     _set_design_axis_limits,
     _set_grid,
     _variable_names,
@@ -255,12 +258,21 @@ def plot_population_progress(
     When no generation records exist, return a static initial/final population plot.
     """
 
-    if result.problem.bounds.dimension < 2:
-        if animate:
-            raise ValueError("animated population progress requires at least two variables.")
-        return _finalize_plot(plot_population(result), plot_options, "population_progress.png")
+    policy = (plot_options or PlotOptions()).resource_policy
+    if result.problem.bounds.dimension < 2 and animate:
+        raise ValueError("animated population progress requires at least two variables.")
     frames = _population_iterations(result)
-    if not frames:
+    if result.problem.bounds.dimension < 2 or not frames:
+        population_rows = len(result.initial_population) + len(result.final_population)
+        _preflight_plot(
+            _PlotWork(
+                samples=max(population_rows, len(result.history) + 1),
+                panels=2,
+                memory_bytes=population_rows * 2 * 8 * 2 + 2 * 500 * 400 * 4 * 2,
+            ),
+            policy,
+            operation="population history display",
+        )
         return _finalize_plot(plot_population(result), plot_options, "population_progress.png")
     resolved_stage = _resolve_population_stage(stage, frames)
     if resolved_stage != "none":
@@ -287,12 +299,23 @@ def plot_population_progress(
     dimension = result.problem.bounds.dimension
     names = _variable_names(dimension, variable_names)
     styles = style_options or ProgressStyleOptions()
-    policy = (plot_options or PlotOptions()).resource_policy
-    policy.require_at_most(
-        dimension * (dimension - 1), "maximum_pairs", "population coordinate pairs"
+    pair_count = dimension * (dimension - 1)
+    population_rows = max(
+        len(result.initial_population), *(len(item.population) for item in frames)
     )
-    policy.estimate_allocation(
-        dimension * (dimension - 1), 1500, 1300, item_size=4, operation="population figure buffers"
+    grid_rows = _contour_sample_count(contour_resolution) if show_contour and dimension == 2 else 0
+    _preflight_plot(
+        _PlotWork(
+            samples=max(2 * population_rows, grid_rows),
+            evaluations=pair_count * grid_rows,
+            pairs=pair_count,
+            panels=pair_count,
+            memory_bytes=pair_count * 1500 * 1300 * 4
+            + pair_count * population_rows * 2 * 8 * 4
+            + pair_count * grid_rows * (dimension + 3) * 8 * 2,
+        ),
+        policy,
+        operation="population display",
     )
     pairs = tuple(
         (row, column) for row in range(dimension) for column in range(dimension) if row != column

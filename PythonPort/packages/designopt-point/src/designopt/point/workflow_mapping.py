@@ -91,7 +91,9 @@ def optimize_quantities_of_interest(
         Bottom-up response provider returning performance, physical-feasibility,
         and optional metadata for full design rows.
     initial_design : object
-        Initial design point or starting population with one design per row.
+        Exactly one initial design, as a vector or a one-row sample-major matrix.
+        Population solvers generate candidates from this design and the bounds.
+        Fixed coordinates retain this design's values for every candidate.
     lower : object
         Per-variable lower bounds.
     upper : object
@@ -281,7 +283,9 @@ def optimize_performance_score(
     evaluator : DeficitEvaluator
         Provider of performance and physical-feasibility deficits with one sample per row.
     initial_design : object
-        Initial design point or starting population with one design per row.
+        Exactly one initial design, as a vector or a one-row sample-major matrix.
+        Population solvers generate candidates from this design and the bounds.
+        Fixed coordinates retain this design's values for every candidate.
     lower : object
         Per-variable lower bounds.
     upper : object
@@ -448,6 +452,7 @@ class _ResponseCache:
         self.fixed = fixed
         self.last_free: FloatArray | None = None
         self.last_record: ResponseRecord | None = None
+        self.last_rows: dict[tuple[float, ...], int | None] = {}
         self.history: list[ResponseRecord] = []
         self.retention = retention
         self.maximum_records = maximum_records
@@ -486,6 +491,9 @@ class _ResponseCache:
         Return the cached response for an identical free-coordinate matrix or uniquely matched rows.
         Otherwise evaluate and normalize a new full response.
         Duplicate coordinates in the cached batch prevent ambiguous row-subset reuse.
+        Index exact coordinate tuples once per new batch, then look up requested rows.
+        Equal numeric tuples share a key, including positive and negative zero.
+        This hash-table lookup avoids comparing every requested row with every cached row.
         Keep optional opaque metadata unchanged when selecting rows.
         Count only uncached model rows and retain records under none, metrics, or all policy.
         Metrics keeps the first and most recent records; a finite all-mode cap discards older
@@ -509,10 +517,10 @@ class _ResponseCache:
             self.last_served_free = free.copy()
             return self.last_record
         if self.last_free is not None and free.shape[0] > 0:
-            matches = np.all(free[:, None, :] == self.last_free[None, :, :], axis=2)
-            if np.all(np.sum(matches, axis=1) == 1):
+            indices = [self.last_rows.get(tuple(row)) for row in free]
+            if all(index is not None for index in indices):
                 assert self.last_record is not None
-                selected = np.argmax(matches, axis=1)
+                selected = np.asarray(indices, dtype=np.intp)
                 record = ResponseRecord(
                     self.last_record.designs[selected],
                     self.last_record.performance[selected],
@@ -527,6 +535,10 @@ class _ResponseCache:
         record = ResponseRecord(designs, performance, physical, metadata)
         self.last_free = free.copy()
         self.last_record = record
+        self.last_rows = {}
+        for index, row in enumerate(free):
+            key = tuple(row)
+            self.last_rows[key] = None if key in self.last_rows else index
         self.last_served_record = record
         self.last_served_free = free.copy()
         self.number_of_evaluations += designs.shape[0]

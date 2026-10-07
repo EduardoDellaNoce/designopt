@@ -11,8 +11,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from collections.abc import Sequence
-from itertools import combinations
-from typing import Any, cast
+from itertools import combinations, islice
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -38,13 +37,16 @@ from .base import (
     _artist_options,
     _close_new_figures_on_error,
     _constraint_grids,
+    _contour_sample_count,
     _design_limits,
     _finalize_plot,
     _history_renderer,
     _objective_grid,
     _plot_contour,
     _plot_history,
+    _PlotWork,
     _population_iterations,
+    _preflight_plot,
     _set_design_axis_limits,
     _set_grid,
     _variable_names,
@@ -250,13 +252,15 @@ def plot_objective_value_progress_nd(
         raise ValueError("arrow_scale must be finite and nonnegative.")
     styles = style_options or ProgressStyleOptions()
     policy = (plot_options or PlotOptions()).resource_policy
+    if panel_budget is not None and (
+        isinstance(panel_budget, bool)
+        or not isinstance(panel_budget, (int, np.integer))
+        or panel_budget < 1
+    ):
+        raise ValueError("panel_budget must be a positive integer.")
     pair_count = dimension * (dimension - 1) // 2 if selected_pairs is None else len(selected_pairs)
-    policy.require_at_most(pair_count, "maximum_pairs", "progress coordinate pairs")
-    pairs = (
-        tuple(combinations(range(dimension), 2))
-        if selected_pairs is None
-        else tuple(selected_pairs)
-    )
+    if panel_budget is not None:
+        pair_count = min(pair_count, int(panel_budget) - 1)
     if any(
         len(pair) != 2
         or pair[0] == pair[1]
@@ -264,21 +268,42 @@ def plot_objective_value_progress_nd(
             isinstance(i, bool) or not isinstance(i, (int, np.integer)) or i < 0 or i >= dimension
             for i in pair
         )
-        for pair in pairs
+        for pair in (() if selected_pairs is None else selected_pairs)
     ):
         raise ValueError("selected_pairs must contain distinct valid zero-based coordinate pairs.")
-    if panel_budget is not None:
-        if (
-            isinstance(panel_budget, bool)
-            or not isinstance(panel_budget, (int, np.integer))
-            or panel_budget < 1
-        ):
-            raise ValueError("panel_budget must be a positive integer.")
-        pairs = pairs[: panel_budget - 1]
-    panel_count = len(pairs) + 1
-    policy.require_at_most(panel_count, "maximum_figures", "progress panels")
-    policy.estimate_allocation(
-        panel_count, 1800, 1500, item_size=4, operation="progress figure buffers"
+    panel_count = pair_count + 1
+    grid_rows = _contour_sample_count(contour_resolution) if show_contour and pair_count else 0
+    population_result = result if isinstance(result, PopulationOptimizationResult) else None
+    population_frames = (
+        _population_iterations(population_result) if population_result and animate else ()
+    )
+    population_rows = 0
+    if population_result is not None and pair_count:
+        population_rows = len(population_result.final_population)
+        if animate:
+            population_rows = max(
+                population_rows,
+                len(population_result.initial_population),
+                *(len(item.population) for item in population_frames),
+            )
+    _preflight_plot(
+        _PlotWork(
+            samples=max(len(result.history) + 1 + population_rows, grid_rows),
+            evaluations=pair_count * grid_rows,
+            pairs=pair_count,
+            panels=panel_count,
+            memory_bytes=panel_count * 1800 * 1500 * 4
+            + pair_count * grid_rows * (dimension + 3) * 8 * 2
+            + pair_count * population_rows * 2 * 8 * 2
+            + (len(result.history) + 1) * dimension * 8 * 2,
+        ),
+        policy,
+        operation="progress display",
+    )
+    pairs = (
+        tuple(islice(combinations(range(dimension), 2), pair_count))
+        if selected_pairs is None
+        else tuple(islice(selected_pairs, pair_count))
     )
     figure, axes_array = plt.subplots(
         1,
@@ -381,9 +406,6 @@ def plot_objective_value_progress_nd(
     figure.tight_layout()
     if not animate:
         return _finalize_plot(PlotResult(figure, axes), plot_options, default_filename)
-
-    population_result = result if isinstance(result, PopulationOptimizationResult) else None
-    population_frames = _population_iterations(population_result) if population_result else ()
 
     def update(frame: int) -> tuple[Artist, ...]:
         """Draw the recorded data for one animation frame.
@@ -539,19 +561,36 @@ def plot_constraint_optimization_progress(
     The method name labels the figure; it does not start a solver.
     """
 
-    constraints = [
-        item.constraints for item in result.history if isinstance(item, ConstrainedIteration)
-    ]
-    if not constraints:
+    records = tuple(item for item in result.history if isinstance(item, ConstrainedIteration))
+    if not records:
         raise ValueError("result has no constrained-iteration trace.")
     if result.problem.bounds.dimension != 2:
         if animate:
             raise ValueError("animated constrained progress requires exactly two variables.")
-        return _constraint_history_plot(result, constraints, optimization_method, plot_options)
+        return _constraint_history_plot(records, optimization_method, plot_options)
     if not np.isfinite(arrow_scale) or arrow_scale < 0.0:
         raise ValueError("arrow_scale must be finite and nonnegative.")
     names = _variable_names(2, design_variable_names)
     styles = style_options or ProgressStyleOptions()
+    policy = (plot_options or PlotOptions()).resource_policy
+    query_rows = (
+        _contour_sample_count(contour_resolution)
+        if show_contour or show_constraint_boundaries
+        else 0
+    )
+    query_groups = int(show_contour) + int(
+        show_constraint_boundaries and result.problem.constraints is not None
+    )
+    _preflight_plot(
+        _PlotWork(
+            samples=max(len(result.history) + 1, query_rows),
+            evaluations=query_rows * query_groups,
+            panels=2,
+            memory_bytes=2 * 500 * 400 * 4 * 2 + query_rows * 5 * 8 * 2,
+        ),
+        policy,
+        operation="constraint progress display",
+    )
     figure, axes_array = plt.subplots(1, 2, figsize=(10.0, 4.0))
     axes = tuple(np.asarray(axes_array, dtype=object).reshape(-1))
     spatial_axis, history_axis = axes
@@ -576,7 +615,7 @@ def plot_constraint_optimization_progress(
         )
     if show_constraint_boundaries and result.problem.constraints is not None:
         points = np.column_stack((x_grid.reshape(-1), y_grid.reshape(-1)))
-        inequality, equality = _constraint_grids(result, points, None)
+        inequality, equality = _constraint_grids(result, points, None, resource_policy=policy)
         for index in range(inequality.shape[1]):
             _plot_contour(
                 spatial_axis,
@@ -660,9 +699,17 @@ def plot_constraint_optimization_progress(
         label="Objective",
         **_artist_options({"marker": "o"}, styles.objective_line),
     )[0]
-    violation_values = np.asarray([float(item.violation()[0]) for item in constraints])
+    violation_values = np.asarray([float(item.constraints.violation()[0]) for item in records])
+    violation_iterations = np.asarray([item.iteration for item in records])
+    constrained_frames = np.asarray(
+        [
+            index + 1
+            for index, item in enumerate(result.history)
+            if isinstance(item, ConstrainedIteration)
+        ]
+    )
     violation_line = history_axis.plot(
-        np.asarray([item.iteration for item in result.history]),
+        violation_iterations,
         violation_values,
         label="Constraint violation",
         **_artist_options({"marker": "s", "color": "tab:red"}, styles.violation_history),
@@ -702,9 +749,9 @@ def plot_constraint_optimization_progress(
         )
         iteration_coordinates = np.asarray([0, *(item.iteration for item in result.history)])
         objective_line.set_data(iteration_coordinates[:stop], objective_values[:stop])
-        violation_stop = min(frame, violation_values.size)
+        violation_stop = int(np.count_nonzero(constrained_frames <= frame))
         violation_line.set_data(
-            iteration_coordinates[1 : violation_stop + 1], violation_values[:violation_stop]
+            violation_iterations[:violation_stop], violation_values[:violation_stop]
         )
         figure.suptitle(f"{optimization_method or 'Constrained optimization'} - Iteration {frame}")
         return initial, intermediate, final, path_line, objective_line, violation_line
@@ -719,8 +766,7 @@ def plot_constraint_optimization_progress(
 
 
 def _constraint_history_plot(
-    result: OptimizationResult,
-    constraints: Sequence[object],
+    records: Sequence[ConstrainedIteration],
     optimization_method: str | None,
     plot_options: PlotOptions | None,
 ) -> PlotResult:
@@ -728,14 +774,39 @@ def _constraint_history_plot(
 
     Draw objective values associated with retained constraint records beside their aggregate
     violations.
-    Use record order as the horizontal iteration coordinate.
+    Use each record's stored iteration identifier for both channels.
+    Complete records keep objective and violation evidence attached to the same design.
+
+    Parameters
+    ----------
+    records : Sequence[ConstrainedIteration]
+        Selected records with aligned objectives, residuals, and retained iteration identifiers.
+    optimization_method : str | None
+        Optional method label for the figure.
+    plot_options : PlotOptions | None
+        Scoped formatting, output, and resource limits.
+
+    Returns
+    -------
+    PlotResult
+        Objective and violation histories against the same retained iteration coordinates.
     """
+    _preflight_plot(
+        _PlotWork(
+            samples=len(records),
+            panels=2,
+            memory_bytes=len(records) * 3 * 8 + 2 * 500 * 400 * 4 * 2,
+        ),
+        (plot_options or PlotOptions()).resource_policy,
+        operation="constraint history display",
+    )
     figure, axes_array = plt.subplots(1, 2, figsize=(10.0, 4.0))
     axes = tuple(np.asarray(axes_array, dtype=object).reshape(-1))
-    axes[0].plot(result.objective_history[1 : len(constraints) + 1], marker="o")
+    iterations = [item.iteration for item in records]
+    axes[0].plot(iterations, [item.objective_value for item in records], marker="o")
     axes[0].set_ylabel("Objective")
-    violation = [float(cast(Any, item).violation()[0]) for item in constraints]
-    axes[1].plot(violation, marker="o")
+    violation = [float(item.constraints.violation()[0]) for item in records]
+    axes[1].plot(iterations, violation, marker="o")
     axes[1].set_ylabel("Aggregate constraint violation")
     for axis in axes:
         axis.set_xlabel("Iteration")

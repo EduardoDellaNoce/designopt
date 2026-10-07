@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Validate recovered objective variation independently of a large constant offset.
+  Honor callback batch limits and admit complete recovery and validation work before calling user models.
+- Normalize line interpolation coordinates without changing the physical search.
+  Evaluate transformed batch merits without allocating decomposition records that callers discard.
+- Preserve the best qualified pattern-search candidate and truthful partial-poll completion signals.
+  Stabilize roulette selection, Pareto crowding, and Gaussian-process arithmetic on extreme finite values.
+  Calculate exact Pareto ranks without retaining the quadratic dominance graph.
+- Replace broadcast mapping-cache comparisons with row indexing. Preserve batch output order and avoid repeated model rows.
+  Count completed sequence stages separately from caller-supplied identifiers.
+- Expose read-only solver discovery. Check the selected plot work before allocating backgrounds or fronts.
+  Preserve teaching panels, renderer layouts, and scientific defaults.
+
 - Preserve explicit positive-infinity barrier rejection through nested objective evaluation and native differential evolution.
   Raw objective callbacks still require finite output.
 - Add independent logger ownership and scaled quadratic-programming constraint regressions.

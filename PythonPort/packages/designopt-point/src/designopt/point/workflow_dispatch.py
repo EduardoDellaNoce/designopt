@@ -259,6 +259,76 @@ _LEAST_SQUARES_SOLVERS = {
 }
 
 
+def list_solvers(
+    *, problem_family: Literal["scalar", "multiobjective", "residual"] | None = None
+) -> tuple[SolverSpec, ...]:
+    """Return immutable descriptions of bundled solvers without loading implementations.
+
+    Parameters
+    ----------
+    problem_family : {"scalar", "multiobjective", "residual"} | None
+        Return only this input family. None includes every bundled family.
+
+    Returns
+    -------
+    tuple[SolverSpec, ...]
+        Canonical names, aliases, import references, integer support, and problem families.
+        The tuple and each specification are immutable. Constraint support remains method-specific.
+
+    Raises
+    ------
+    ValueError
+        The requested problem family is unknown.
+
+    Notes
+    -----
+    Read the same specifications used by dispatch. Descriptions contain import strings,
+    so discovery does not import solver implementations or create a mutable plugin registry.
+    """
+    if problem_family not in {None, "scalar", "multiobjective", "residual"}:
+        raise ValueError("problem_family must be scalar, multiobjective, residual, or None.")
+    entries = (*_SOLVERS, *_LEAST_SQUARES_SOLVERS.values())
+    return tuple(
+        entry
+        for entry in entries
+        if problem_family is None or entry.problem_family == problem_family
+    )
+
+
+def describe_solver(name: str) -> SolverSpec:
+    """Return one bundled solver description from its canonical name or alias.
+
+    Parameters
+    ----------
+    name : str
+        Bundled solver name or alias. Case and underscore/hyphen forms follow solve.
+
+    Returns
+    -------
+    SolverSpec
+        Immutable description with lazy implementation and options import references.
+
+    Raises
+    ------
+    TypeError
+        name is not text.
+    ValueError
+        name does not identify a bundled solver.
+
+    Notes
+    -----
+    Resolve the existing registry metadata without executing a solver or loading its implementation.
+    A caller can use options_type to locate the options class before constructing a problem.
+    """
+    if not isinstance(name, str):
+        raise TypeError("solver name must be text.")
+    key = name.casefold().replace("_", "-")
+    entry = _SOLVER_NAMES.get(key) or _LEAST_SQUARES_SOLVERS.get(key)
+    if entry is None:
+        raise ValueError(f"unknown solver {name!r}.")
+    return entry
+
+
 def solve(
     problem: OptimizationProblem | LeastSquaresProblem,
     solver: str | SolverFunction | SolverSpec = "scipy-minimize",

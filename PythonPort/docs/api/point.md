@@ -1,6 +1,7 @@
 # Point application programming interface (API)
 
-Read the [generated module reference](../api.md) for signatures and source docstrings.
+Read the [`designopt.point` reference](modules/designopt/point.md) for signatures and source docstrings.
+Use the [source module index](modules/index.md) to find individual implementation modules.
 The sections below explain domain behavior and its mechanisms.
 
 ## Public entry points

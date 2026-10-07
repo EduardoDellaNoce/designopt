@@ -226,7 +226,7 @@ if TYPE_CHECKING:
         SequentialOptimizationResult,
     )
     from designopt.point.workflow_contracts import MappedOptimizationResult
-    from designopt.point.workflow_dispatch import SolverSpec, solve
+    from designopt.point.workflow_dispatch import SolverSpec, describe_solver, list_solvers, solve
     from designopt.point.workflow_logging import ConstraintLogger, ObjectiveLogger
     from designopt.point.workflow_mapping import (
         optimize_performance_score,
@@ -415,6 +415,8 @@ _EXPORT_MODULES = {
     "optimize_performance_score": "designopt.point.workflow_mapping",
     "optimize_quantities_of_interest": "designopt.point.workflow_mapping",
     "solve": "designopt.point.workflow_dispatch",
+    "describe_solver": "designopt.point.workflow_dispatch",
+    "list_solvers": "designopt.point.workflow_dispatch",
 }
 
 
@@ -540,6 +542,7 @@ __all__: list[str] = [
     "convergence_criterion_max_population_variance",
     "convergence_criterion_optimum_candidate_variance",
     "covariance_matrix_adaptation",
+    "describe_solver",
     "differential_evolution",
     "evaluate_optimization_constraint",
     "expected_improvement",
@@ -556,6 +559,7 @@ __all__: list[str] = [
     "is_negligible_step",
     "levenberg_marquardt",
     "limited_memory_bfgs",
+    "list_solvers",
     "logarithmic_barrier",
     "method_of_moving_asymptotes",
     "mma_subproblem",

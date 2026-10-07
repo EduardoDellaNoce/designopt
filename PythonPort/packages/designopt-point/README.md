@@ -93,6 +93,30 @@ The previous organization has no forwarding modules.
 Method-specific options and records stay beside their solver. `options` and `results` contain shared definitions only.
 The `solve` workflow selects and invokes a solver from its name or a supplied function. This selection is dispatch.
 
+Use `list_solvers(problem_family="scalar")` to discover bundled methods without running a solver.
+Use `describe_solver("optimization-genetic-algorithm-wrapper")` to resolve an alias to its canonical description.
+Each immutable `SolverSpec` contains the canonical name, aliases, options import reference, integer support, and problem family.
+Implementations remain unloaded until selection. Constraint support remains specific to each method.
+See [`workflow_dispatch.py`](src/designopt/point/workflow_dispatch.py) for these discovery operations.
+
+Mapped workflows require exactly one initial design, as a vector or one-row matrix.
+Population solvers generate candidate batches from this design and the supplied bounds.
+Fixed coordinates retain their initial values. See [`workflow_mapping.py`](src/designopt/point/workflow_mapping.py).
+The latest response uses an exact coordinate index to reuse uniquely identified observations.
+Equal signed zeros identify the same coordinate. Duplicate cached rows require reevaluation when their observation is ambiguous.
+
+Plot options apply explicit limits to selected samples, query rows, coordinate pairs, panels, and estimated memory.
+`panel_budget` selects progress views before pair limits are checked. Interactive defaults still show every permitted view.
+Objective and constraint backgrounds each consume query rows; disabling both avoids model work.
+Pareto plots count archive rows and only the visible population rows.
+The shared preflight in [`plotting/base.py`](src/designopt/point/plotting/base.py) checks known work before drawing.
+Its memory estimates cover known arrays and buffers, rather than all internal Matplotlib allocations.
+Plots reject complex callback values before numeric conversion, including complex values with zero imaginary parts.
+
+Combined search/refinement histories use completed search iterations to offset refinement identifiers.
+Each retained phase result keeps its original identifiers. Capped histories therefore preserve the combined time coordinate.
+Constraint plots align each objective and violation with its complete record's iteration identifier in every dimension.
+
 ## Read iteration records
 
 For a gradient method, each record describes this transition:

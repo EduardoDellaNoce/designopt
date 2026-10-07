@@ -19,6 +19,7 @@ import numpy as np
 from matplotlib.artist import Artist
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 
+from designopt.point.problem import _as_real_array
 from designopt.point.results import (
     OptimizationResult,
 )
@@ -33,6 +34,7 @@ from .base import (
     SliderOptions,
     _artist_options,
     _close_new_figures_on_error,
+    _contour_sample_count,
     _finalize_plot,
     _finite_limits,
     _gradient_iterations,
@@ -41,6 +43,8 @@ from .base import (
     _plot_contour,
     _plot_objective,
     _plot_spatial_line,
+    _PlotWork,
+    _preflight_plot,
     _set_grid,
     _set_spatial_limits,
     _set_spatial_line,
@@ -130,6 +134,19 @@ def plot_point_gradient_progress(
         raise ValueError("arrow_scale must be finite.")
     names = _variable_names(dimension, design_variable_names)
     styles = style_options or ProgressStyleOptions()
+    grid_rows = _contour_sample_count(contour_resolution) if show_contour and dimension == 2 else 0
+    _preflight_plot(
+        _PlotWork(
+            samples=max(len(result.history) + 1, grid_rows),
+            evaluations=grid_rows,
+            panels=2,
+            memory_bytes=2 * 550 * 500 * 4 * 2
+            + grid_rows * (dimension + 3) * 8 * 2
+            + (len(result.history) + 1) * dimension * 8 * 4,
+        ),
+        (plot_options or PlotOptions()).resource_policy,
+        operation="gradient progress display",
+    )
     figure = plt.figure(figsize=(11.0, 5.0))
     iteration_axis = figure.add_subplot(121, projection="3d" if dimension == 3 else None)
     progress_axis = figure.add_subplot(122, projection="3d" if dimension == 3 else None)
@@ -429,21 +446,24 @@ def plot_point_line_search_progress(
     curve_count = (
         int(objective_value_along_line_discretization) if plot_objective_value_along_line else 0
     )
-    policy.require_at_most(max(len(trace), curve_count), "maximum_samples", "line display samples")
-    policy.require_at_most(curve_count, "maximum_evaluations", "line-curve evaluations")
-    policy.require_at_most(
-        (curve_count * (result.problem.bounds.dimension + 2) + len(trace) * 4) * 8
-        + 640 * 480 * 4 * 2,
-        "maximum_memory_estimate_bytes",
-        "line display buffers",
+    _preflight_plot(
+        _PlotWork(
+            samples=max(len(trace), curve_count),
+            evaluations=curve_count,
+            panels=1,
+            memory_bytes=(curve_count * (result.problem.bounds.dimension + 2) + len(trace) * 4) * 8
+            + 640 * 480 * 4 * 2,
+        ),
+        policy,
+        operation="line display",
     )
     figure, axis = plt.subplots()
     if plot_objective_value_along_line:
         current_design = np.asarray(step.starting_point, dtype=np.float64).reshape(-1)
         line_steps = np.linspace(0.0, maximum_step, objective_value_along_line_discretization)
         line_designs = current_design + line_steps[:, None] * step.search_direction
-        line_objectives = np.asarray(
-            _plot_objective(result)(line_designs), dtype=np.float64
+        line_objectives = _as_real_array(
+            _plot_objective(result)(line_designs), name="objective"
         ).reshape(-1)
         if line_objectives.size != line_steps.size or np.any(~np.isfinite(line_objectives)):
             raise ValueError("objective must return one finite scalar per line sample.")

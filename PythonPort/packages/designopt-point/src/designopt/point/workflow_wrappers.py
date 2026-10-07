@@ -318,6 +318,8 @@ def optimization_pattern_search_local_wrapper(
     Run Python pattern search first, then use its returned design as the SLSQP refinement start.
     Retain both phase results and merge available counts and callback logs.
     The top-level candidate and status describe the final refinement phase.
+    Offset refinement history identifiers by completed search iterations in the combined result.
+    Each phase result keeps its original history identifiers, including sparse retained records.
 
     Both phase results are retained. The normalized top-level fields describe
     the local-refinement result.
@@ -388,7 +390,13 @@ def optimization_pattern_search_local_wrapper(
         ),
         initial_point=search.initial_point.copy(),
         initial_objective_value=search.initial_objective_value,
-        history=(*search.history, *refinement.history),
+        history=(
+            *search.history,
+            *(
+                replace(item, iteration=search.n_iterations + item.iteration)
+                for item in refinement.history
+            ),
+        ),
         objective_log=_merge_objective_logs(
             search.objective_log, refinement.objective_log, history_limit=log_history_limit
         ),

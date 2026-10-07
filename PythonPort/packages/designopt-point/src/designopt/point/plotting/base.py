@@ -36,7 +36,7 @@ from mpl_toolkits.mplot3d.axes3d import Axes3D
 from designopt.core.arrays import ImmutableArrayRecord
 from designopt.core.resources import ResourceBudgetPolicy
 from designopt.point.differentiation import finite_difference_gradient
-from designopt.point.problem import _as_real_scalar, normalize_constraint_matrix
+from designopt.point.problem import _as_real_array, _as_real_scalar, normalize_constraint_matrix
 from designopt.point.results import (
     GradientIteration,
     OptimizationResult,
@@ -451,7 +451,8 @@ class PlotOptions(ImmutableArrayRecord):
     title_font_size : float
         Font size, in points, applied to the axes title.
     resource_policy : ResourceBudgetPolicy
-        Sample, pair, panel and allocated-memory limits checked before plot work.
+        Sample, objective/constraint query, pair, panel, and estimated-memory limits.
+        Check selected work before callbacks and drawing. maximum_figures limits data panels.
 
     Notes
     -----
@@ -459,6 +460,9 @@ class PlotOptions(ImmutableArrayRecord):
     A save path without a suffix receives the plot function's default filename.
     Resource estimates use figure dimensions and output resolution before rendering or saving
     buffers.
+    Renderers count their selected rows and query groups explicitly.
+    Objective and constraint grids each consume query rows, including constraint-only backgrounds.
+    Memory estimates include known arrays and buffers, not every hidden Matplotlib allocation.
     """
 
     save_path: str | Path | None = None
@@ -718,6 +722,101 @@ class AnimationController:
         return target
 
 
+@dataclass(frozen=True, slots=True)
+class _PlotWork:
+    """Describe requested plot work before callbacks, arrays, and artists are created.
+
+    Each renderer counts its selected output and keeps layout decisions visible.
+    This immutable record carries estimates to one shared resource-policy check.
+
+    Parameters
+    ----------
+    samples : int
+        Rendered or queried sample rows, as defined by the renderer.
+    evaluations : int
+        Total objective and constraint query rows for the requested display.
+    pairs, panels : int
+        Selected coordinate pairs and allocated data panels.
+        Panel limits use ResourceBudgetPolicy.maximum_figures, as existing dashboards do.
+    memory_bytes : int
+        Estimated simultaneous owned arrays and rendering buffers, in bytes.
+        Estimates omit hidden Matplotlib allocations and arbitrary callback memory.
+
+    Notes
+    -----
+    Choose optional views before describing their work. Omitted views consume no budget.
+    A preflight check rejects oversized work before it starts.
+    It does not simplify scientific output.
+    """
+
+    samples: int = 0
+    evaluations: int = 0
+    pairs: int = 0
+    panels: int = 0
+    memory_bytes: int = 0
+
+
+def _preflight_plot(work: _PlotWork, policy: ResourceBudgetPolicy, *, operation: str) -> None:
+    """Enforce the shared limits for one renderer's planned work.
+
+    Parameters
+    ----------
+    work : _PlotWork
+        Nonnegative selected row, query, pair, panel, and byte estimates.
+    policy : ResourceBudgetPolicy
+        Explicit limits supplied by the caller; no global settings are changed.
+    operation : str
+        Operation name included in resource diagnostics.
+
+    Raises
+    ------
+    ValueError
+        An estimate is not a nonnegative integer.
+    OverflowError
+        A selected estimate exceeds its corresponding policy limit.
+
+    Notes
+    -----
+    Map the same estimates to the same policy fields across renderers.
+    Renderer-specific counts remain beside the drawing decisions that determine them.
+    """
+    for amount, limit in (
+        (work.samples, "maximum_samples"),
+        (work.evaluations, "maximum_evaluations"),
+        (work.pairs, "maximum_pairs"),
+        (work.panels, "maximum_figures"),
+        (work.memory_bytes, "maximum_memory_estimate_bytes"),
+    ):
+        policy.require_at_most(amount, limit, operation)
+
+
+def _contour_sample_count(resolution: int) -> int:
+    """Validate a square contour resolution and return its query row count.
+
+    Parameters
+    ----------
+    resolution : int
+        Number of grid positions per coordinate, at least two.
+
+    Returns
+    -------
+    int
+        resolution squared, calculated before grid allocation.
+
+    Raises
+    ------
+    TypeError
+        contour_resolution is not an integer.
+    ValueError
+        contour_resolution is smaller than two.
+    """
+    if isinstance(resolution, bool) or not isinstance(resolution, (int, np.integer)):
+        raise TypeError("contour_resolution must be an integer.")
+    if resolution < 2:
+        raise ValueError("contour_resolution must be at least two.")
+    return int(resolution) ** 2
+
+
 def _close_new_figures_on_error[**P, T](function: Callable[P, T]) -> Callable[P, T]:
     """Release only figures allocated by a failed plotting operation.
 
@@ -906,17 +1005,16 @@ def _objective_grid(
     Clip grid coordinates to the actual bounds, even when display limits include padding.
     Require one finite scalar per grid point. If evaluation is disabled, return a zero-valued grid.
     """
-    if isinstance(resolution, bool) or not isinstance(resolution, (int, np.integer)):
-        raise TypeError("contour_resolution must be an integer.")
-    if resolution < 2:
-        raise ValueError("contour_resolution must be at least two.")
     policy = resource_policy or ResourceBudgetPolicy()
-    count = int(resolution) ** 2
-    policy.require_at_most(count, "maximum_samples", "objective contour samples")
-    if evaluate_objective:
-        policy.require_at_most(count, "maximum_evaluations", "objective contour evaluations")
-    policy.estimate_allocation(
-        count, result.problem.bounds.dimension + 3, copies=2, operation="objective contour grid"
+    count = _contour_sample_count(resolution)
+    _preflight_plot(
+        _PlotWork(
+            samples=count,
+            evaluations=count if evaluate_objective else 0,
+            memory_bytes=count * (result.problem.bounds.dimension + 3) * 8 * 2,
+        ),
+        policy,
+        operation="objective contour grid",
     )
     x_limits = _design_limits(result, first, use_design_space_limits=use_design_space_limits)
     y_limits = _design_limits(result, second, use_design_space_limits=use_design_space_limits)
@@ -935,7 +1033,7 @@ def _objective_grid(
     grid[:, first] = x_grid.reshape(-1)
     grid[:, second] = y_grid.reshape(-1)
     values = (
-        np.asarray(_plot_objective(result)(grid), dtype=np.float64).reshape(-1)
+        _as_real_array(_plot_objective(result)(grid), name="objective").reshape(-1)
         if evaluate_objective
         else np.zeros(grid.shape[0])
     )
@@ -1049,13 +1147,23 @@ def _constraint_grids(
     result: OptimizationResult,
     points: np.ndarray,
     constraints: Callable[[np.ndarray], object] | None,
+    *,
+    resource_policy: ResourceBudgetPolicy | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Evaluate inequality and equality constraints on a contour grid.
 
     Use an explicit callback or the problem's constraint evaluator.
     Normalize inequalities and equalities into separate matrices with one row per sample.
     Represent an absent constraint kind with zero columns.
+    Check queried rows before the callback.
+    Caller preflight counts combined objective and constraint work.
     """
+    if constraints is not None or result.problem.constraints is not None:
+        _preflight_plot(
+            _PlotWork(samples=points.shape[0], evaluations=points.shape[0]),
+            resource_policy or ResourceBudgetPolicy(),
+            operation="constraint contour queries",
+        )
     if constraints is None:
         if result.problem.constraints is None:
             return np.empty((points.shape[0], 0)), np.empty((points.shape[0], 0))
@@ -1226,12 +1334,9 @@ def _finalize_plot(
     dpi = _as_real_scalar(effective_dpi, name="dpi")
     if not np.isfinite(dpi) or dpi <= 0.0:
         raise ValueError("dpi must be finite and positive")
-    options.resource_policy.estimate_allocation(
-        int(np.ceil(width * dpi)),
-        int(np.ceil(height * dpi)),
-        4,
-        item_size=1,
-        copies=2,
+    _preflight_plot(
+        _PlotWork(memory_bytes=int(np.ceil(width * dpi)) * int(np.ceil(height * dpi)) * 4 * 2),
+        options.resource_policy,
         operation="static figure buffers",
     )
     grid_mode = options.show_grid.casefold() if isinstance(options.show_grid, str) else None
