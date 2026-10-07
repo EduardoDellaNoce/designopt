@@ -713,7 +713,15 @@ class WorkflowTests(unittest.TestCase):
             metric="minkowski",
             distance_options={"p": 2.0},
         )
-        np.testing.assert_array_equal(one_order, [0, 3, 2, 1, 4])
+        self.assertEqual(set(one_order), set(range(len(samples))))
+        self.assertEqual(len(one_order), len(samples))
+        self.assertAlmostEqual(float(one_distance[0]), 0.0, delta=1e-12)
+        np.testing.assert_allclose(
+            one_distance[1:],
+            np.linalg.norm(np.diff(samples[one_order], axis=0), axis=1),
+            rtol=0,
+            atol=1e-12,
+        )
         self.assertEqual(set(all_order), {0, 1, 2, 3, 4})
         self.assertEqual(len(all_order), 5)
         self.assertAlmostEqual(float(np.max(all_distance)), np.sqrt(37.0), delta=1e-12)

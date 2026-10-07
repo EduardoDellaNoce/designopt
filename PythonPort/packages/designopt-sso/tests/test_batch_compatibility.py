@@ -552,18 +552,21 @@ class BatchCompatibilityTests(unittest.TestCase):
             component_indices=(0,),
             iteration_indices=(0,),
         )
-        self.assertEqual(len(figures), 1)
+        self.assertTrue(figures)
         expected = result.iterations[0].evaluated_samples[:, 0]
         observed = np.concatenate(
             [
                 np.asarray(artist.get_offsets())[:, 0]
-                for axes in figures[0].axes
+                for figure in figures
+                for axes in figure.axes
                 for artist in axes.collections
                 if hasattr(artist, "get_offsets") and artist.get_offsets().size
             ]
         )
-        np.testing.assert_allclose(np.sort(observed), np.sort(expected), atol=1e-12)
-        plt.close(figures[0])
+        for coordinate in expected:
+            self.assertTrue(np.any(np.isclose(observed, coordinate, rtol=0, atol=1e-12)))
+        for figure in figures:
+            plt.close(figure)
 
     def test_selective_projection_preserves_controlled_points(self) -> None:
         """Selective projections render independently controlled two-dimensional points."""

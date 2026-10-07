@@ -91,9 +91,11 @@ class PlanarCut(ImmutableArrayRecord):
     anchor : FloatArray
         Point on the cutting plane with shape ``(dimension,)``.
     inward_normal : FloatArray
-        Finite, nonzero plane normal directed toward the retained half-space.
+        Finite, nonzero numerator of the scaled cut direction. Signed
+        normalization can reverse individual components of this vector.
     normalization : FloatArray
         Finite per-dimension scale factors used when evaluating signed distances.
+        Negative entries are accepted. Zero entries use the value one.
     """
 
     anchor: FloatArray
@@ -349,8 +351,8 @@ class PlanarRegion(ImmutableArrayRecord):
         If true, run geometric point-to-plane redundancy pruning after the
         cheap cut checks when growth or cadence permits it.
     use_only_other_anchors_in_redundancy_check : bool
-        If true, use cut anchors rather than all retained evidence as movable
-        points in the detailed redundancy check.
+        Retained inactive control. Bounded half-space proof does not select
+        sample or anchor evidence.
     measure_estimation_factor : int
         Multiplier used to derive the measure-estimation sample count.
     redundancy_digit_rounding_tolerance : int
@@ -361,7 +363,8 @@ class PlanarRegion(ImmutableArrayRecord):
         Convert geometric deficits to the standard variant score. Otherwise use the largest
         geometric deficit.
     redundancy_batch_size : int
-        Positive number of projection rows processed in each detailed redundancy-check batch.
+        Retained inactive control. Half-space proof solves one linear program
+        per cut and does not use projection batches.
     redundancy_check_count : int
         Number of completed growth or update checks since the detailed-check cadence restarted.
     trimming_options : PlanarTrimmingOptions
@@ -936,7 +939,7 @@ class PlanarRegion(ImmutableArrayRecord):
             )
         if self.growth_direction_type == "plane-direction":
             anchor_direction = unit_directions(
-                np.vstack([-cut.inward_normal for cut in retained])
+                np.vstack([-cut.direction for cut in retained])
                 if retained
                 else np.empty((0, self.bounds.dimension))
             )

@@ -120,7 +120,7 @@ class BoundingBoxRegion(ImmutableArrayRecord):
         float | None
             Geometric measure. If unavailable, return ``None``.
         """
-        return None if self.box is None else float(np.prod(self.box.lengths))
+        return None if self.box is None else self.box.measure
 
     @property
     def active_design(self) -> FloatArray:

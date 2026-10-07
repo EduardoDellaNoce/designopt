@@ -149,6 +149,8 @@ class SsoResourcePolicy:
         Positive limits on evaluated batches, operation-total sampler proposals,
         assembled trimming rows, and reused rows. Proposal rows retain the
         sampler's reported units (local component proposals for independent sampling).
+        Supplemental padding counts full-design rows. Simple shape completion
+        counts generated local rows. All three share the operation-total allowance.
     maximum_trimming_candidates : int
         Operation limit on candidate cuts considered by one trimming search.
     maximum_diagnostics : int
@@ -250,3 +252,74 @@ class SsoResourcePolicy:
                 raise ValueError(f"{name} must be a nonnegative integer")
         if rows * (dimension * 8 + 8 + 5) * 3 > self.maximum_memory_bytes:
             raise OverflowError("SSO maximum_memory_bytes exceeded")
+
+
+@dataclass(slots=True)
+class _SamplingWork:
+    """Share proposal admission and counts across one component optimization.
+
+    Parameters
+    ----------
+    policy : SsoResourcePolicy
+        Operation-total proposal and owned-allocation limits.
+    proposals, batches : int
+        Completed sampler proposals and batches in their reported units.
+        Padding uses complete design rows. Simple shape completion uses local rows.
+    retained_rows : int
+        Other sample rows retained while constructing padding or shape augmentation.
+
+    Notes
+    -----
+    One state object covers candidates, padding, and complementary shape sampling.
+    Allocation checks use the same policy before owned arrays are assembled.
+    Custom samplers own their internal work; reported work is checked on return.
+    """
+
+    policy: SsoResourcePolicy
+    proposals: int = 0
+    batches: int = 0
+    retained_rows: int = 0
+
+    @property
+    def remaining(self) -> int:
+        """Return proposal rows still available in this operation."""
+        return self.policy.maximum_proposal_rows - self.proposals
+
+    def require(self, proposals: int) -> None:
+        """Admit known work before a sampler generates additional proposals.
+
+        Parameters
+        ----------
+        proposals : int
+            Nonnegative additional rows in the sampler's declared units.
+
+        Raises
+        ------
+        ValueError
+            If the proposal count is not a nonnegative integer.
+        OverflowError
+            If existing and requested proposals exceed the operation limit.
+        """
+        self.policy.require_rows(proposals, "maximum_proposal_rows")
+        self.policy.require_rows(self.proposals + proposals, "maximum_proposal_rows")
+
+    def charge(self, proposals: int, batches: int) -> None:
+        """Record completed sampling without losing its operation-total budget.
+
+        Parameters
+        ----------
+        proposals, batches : int
+            Actual nonnegative proposal rows and completed batches.
+
+        Raises
+        ------
+        ValueError
+            If the batch count is not a nonnegative integer.
+        OverflowError
+            If the reported proposals exceed the operation limit.
+        """
+        if isinstance(batches, bool) or not isinstance(batches, int) or batches < 0:
+            raise ValueError("batches must be a nonnegative integer")
+        self.require(proposals)
+        self.proposals += proposals
+        self.batches += batches

@@ -25,7 +25,10 @@ if TYPE_CHECKING:
 
 
 def _weighted_terms(
-    left: FloatArray, right: FloatArray, direction: FloatArray
+    left: FloatArray,
+    right: FloatArray,
+    direction: FloatArray,
+    divisors: FloatArray | None = None,
 ) -> tuple[FloatArray, np.ndarray]:
     """Return scaled weighted differences and one binary exponent per row.
 
@@ -33,6 +36,8 @@ def _weighted_terms(
     equal ``(left - right) * direction / 2**exponent``. Splitting operands into
     binary mantissas avoids overflowing a difference or an intermediate product.
     A mantissa is the fractional factor in a number's power-of-two representation.
+    Optional positive divisors scale each coordinate without first forming an
+    overflowing reciprocal. Trimming uses these ratios before normalizing directions.
     """
     with np.errstate(over="ignore", invalid="ignore"):
         difference = left - right
@@ -42,6 +47,10 @@ def _weighted_terms(
     coefficient, coefficient_exponent = np.frexp(direction)
     exponent = exponent + coefficient_exponent + extreme.astype(int)
     products = mantissa * coefficient
+    if divisors is not None:
+        divisor_mantissa, divisor_exponent = np.frexp(divisors)
+        products = products / divisor_mantissa
+        exponent = exponent - divisor_exponent
     exponent = np.where(products != 0.0, exponent, -10_000)
     row_exponent = np.max(exponent, axis=1)
     row_exponent = np.where(row_exponent == -10_000, 0, row_exponent)

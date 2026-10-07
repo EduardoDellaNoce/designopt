@@ -1,7 +1,6 @@
 """Construct sample-based cuts with read-only proposal settings.
 
-Each proposal returns one geometry description and one removal-mask column. Rows identify the
-affected
+Each proposal returns one geometry description and one removal-mask column. Rows identify affected
 samples.
 Region objects store the proposal settings. Component coordinators rank the resulting candidates.
 Planar and corner cuts use retained sample geometry to protect kept rows.
@@ -19,7 +18,8 @@ import numpy as np
 
 from designopt.core.arrays import BoolArray, FloatArray, as_float_array
 
-from .base import _binary_labels
+from ._planar_geometry import _weighted_terms, unit_directions
+from .base import TrimmingGeometryUnavailableError, _binary_labels
 
 if TYPE_CHECKING:
     from .corner import CornerCut
@@ -76,7 +76,7 @@ class TrimmingWorkPlan:
         if not isinstance(vectorized, bool):
             raise TypeError("vectorized must be bool")
         retained = rows * columns * 32 + columns * dimension * 65
-        transient = rows * (columns if vectorized else 1) * dimension * 24
+        transient = rows * (columns if vectorized else 1) * dimension * 32
         return cls(rows, dimension, columns, retained + transient)
 
     @classmethod
@@ -97,7 +97,10 @@ class TrimmingWorkPlan:
             if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                 raise ValueError(f"{name} must be a nonnegative integer")
         return cls(
-            rows, dimension, columns, rows * columns * 40 + (rows + 4 * columns) * dimension * 8
+            rows,
+            dimension,
+            columns,
+            rows * columns * 40 + (12 * rows + 16 * columns) * dimension * 8,
         )
 
     def enforce(self, maximum_candidates: int | None, maximum_work_bytes: int | None) -> None:
@@ -238,6 +241,41 @@ def _validate_slack(value: float) -> None:
         raise ValueError("trimming_slack must lie in [0, 1]")
 
 
+def _trimming_frame(points: FloatArray) -> tuple[FloatArray, int]:
+    """Return finite working coordinates and their common binary scale.
+
+    Parameters
+    ----------
+    points : FloatArray
+        Finite sample-major physical coordinates.
+
+    Returns
+    -------
+    tuple of numpy.ndarray and int
+        Working points and exponent E, with physical points equal to work * 2**E.
+        Ordinary coordinates retain E=0.
+
+    Raises
+    ------
+    TrimmingGeometryUnavailableError
+        A common rescaling would lose a nonzero coordinate.
+
+    A power-of-two rescaling preserves directions and anchor interpolation.
+    Use it only when spans or mean accumulation can overflow. This keeps the
+    scientific normalization choices separate from numerical representation.
+    """
+    maximum = float(np.max(np.abs(points)))
+    with np.errstate(over="ignore"):
+        widths = np.max(points, axis=0) - np.min(points, axis=0)
+    if np.all(np.isfinite(widths)) and maximum <= np.finfo(float).max / points.shape[0]:
+        return points, 0
+    exponent = int(np.frexp(maximum)[1])
+    working = np.ldexp(points, -exponent)
+    if np.any((points != 0.0) & (working == 0.0)):
+        raise TrimmingGeometryUnavailableError("trimming coordinates lose finite information")
+    return working, exponent
+
+
 def planar_cut_candidates(
     remove: object,
     keep: object,
@@ -260,6 +298,16 @@ def planar_cut_candidates(
     tuple[PlanarCut, ...]
         Candidate separating half-spaces. Costs are assigned independently by
         the configured cut-ranking strategy.
+
+    Raises
+    ------
+    TrimmingGeometryUnavailableError
+        A common coordinate scale cannot preserve nonzero finite input values.
+
+    Notes
+    -----
+    Wide coordinates use a common power-of-two scale before differences and
+    means. The normal-to-scale ratio preserves the physical half-space.
     """
 
     from .planar import PlanarCut
@@ -272,16 +320,18 @@ def planar_cut_candidates(
         raise ValueError("slack must lie in [0, 1]")
     if retained.shape[0] == 0:
         return ()
+    frame, coordinate_exponent = _trimming_frame(np.vstack((rejected[None, :], retained)))
+    rejected, retained = frame[0], frame[1:]
     center = np.mean(retained, axis=0)
     references = np.vstack((retained, center[None, :]))
     scale = np.ptp(retained, axis=0)
-    scale = np.where(scale != 0, scale, 1.0)
+    scale = np.where(scale != 0, scale, np.ldexp(1.0, -coordinate_exponent))
     cuts: list[PlanarCut] = []
     for reference in references:
         normal = reference - rejected
         if not np.any(normal != 0):
             continue
-        anchor = rejected * slack + reference * (1 - slack)
+        anchor = np.ldexp(rejected * slack + reference * (1 - slack), coordinate_exponent)
         cuts.append(PlanarCut(anchor, normal, scale))
     return tuple(cuts)
 
@@ -313,6 +363,16 @@ def corner_cut_candidates(
     tuple[CornerCut, ...]
         Candidate removed orthants. Costs are assigned independently by the
         configured cut-ranking strategy.
+
+    Raises
+    ------
+    TrimmingGeometryUnavailableError
+        A common coordinate scale cannot preserve nonzero finite input values.
+
+    Notes
+    -----
+    Wide coordinates use a common power-of-two scale before the centroid and
+    anchor interpolation. The resulting physical anchor keeps the same slack.
     """
 
     from .corner import CornerCut
@@ -323,8 +383,10 @@ def corner_cut_candidates(
         raise ValueError("remove/keep dimensions differ")
     if retained.shape[0] == 0:
         return ()
+    frame, coordinate_exponent = _trimming_frame(np.vstack((rejected[None, :], retained)))
+    rejected, retained = frame[0], frame[1:]
     center = np.mean(retained, axis=0)
-    anchor = rejected * slack + center * (1 - slack)
+    anchor = np.ldexp(rejected * slack + center * (1 - slack), coordinate_exponent)
     directions: tuple[BoolArray, ...]
     if away_only:
         directions = (rejected >= center,)
@@ -348,7 +410,7 @@ def planar_trimming_candidates(
     maximum_candidates: int | None = None,
     maximum_work_bytes: int | None = None,
 ) -> tuple[BoolArray, tuple[PlanarCut, ...]]:
-    """Return planar removal masks and definitions with every trimming option.
+    """Construct planar removal masks and cuts from labeled samples.
 
     Parameters
     ----------
@@ -380,6 +442,20 @@ def planar_trimming_candidates(
     -------
     tuple[BoolArray, tuple[PlanarCut, ...]]
         Per-row removal masks in cut order, and the corresponding planar cuts.
+
+    Raises
+    ------
+    TrimmingGeometryUnavailableError
+        Finite arithmetic cannot preserve proposal coordinates or directions.
+    ValueError
+        Samples, settings, or planned work exceed their input requirements.
+
+    Notes
+    -----
+    A common binary scale prevents overflow in wide coordinate differences and
+    means. Binary factors then form normalized directions and slack distances.
+    This representation preserves the selected variable normalization and
+    reference policy. Unavailable arithmetic cannot mean an empty proposal.
     """
 
     from .planar import PlanarCut
@@ -425,9 +501,11 @@ def planar_trimming_candidates(
     ) + 1
     plan = TrimmingWorkPlan.for_planar(points.shape[0], points.shape[1], reference_count)
     plan.enforce(maximum_candidates, maximum_work_bytes)
+    points, coordinate_exponent = _trimming_frame(points)
     retained = points[keep]
     scale = np.ptp(retained, axis=0) if normalize_variables else np.ones(points.shape[1])
-    scale = np.where(scale != 0, scale, 1.0)
+    zero_scale = np.ldexp(1.0, -coordinate_exponent) if normalize_variables else 1.0
+    scale = np.where(scale != 0, scale, zero_scale)
     mode = reference_designs.casefold().replace("_", "-")
     if mode == "all":
         references = np.delete(points, remove_index, axis=0)
@@ -446,18 +524,20 @@ def planar_trimming_candidates(
         )
     references = np.vstack((references, np.mean(retained, axis=0)))
     remove = points[remove_index]
-    normals = (references - remove) / scale
-    largest = np.max(np.abs(normals), axis=1)
-    normals = normals[largest > 0]
-    largest = largest[largest > 0]
-    normals = normals / largest[:, None]
-    normals = normals / np.linalg.norm(normals, axis=1)[:, None]
+    terms, _ = _weighted_terms(
+        references, np.broadcast_to(remove, references.shape), np.ones(remove.size), scale
+    )
+    normals = unit_directions(terms[np.any(terms != 0.0, axis=1)])
     if points.shape[1] == 1:
         normals = np.unique(np.sign(normals), axis=0)
     if normals.shape[0] == 0:
         return np.empty((points.shape[0], 0), dtype=bool), ()
 
-    distance = (remove - points) / scale
+    terms, exponents = _weighted_terms(
+        np.broadcast_to(remove, points.shape), points, np.ones(remove.size), scale
+    )
+    projection_exponent = int(np.max(exponents))
+    distance = np.ldexp(terms, exponents[:, None] - projection_exponent)
     dot_product = distance @ normals.T
     if tolerance is None:
         maximum = float(np.max(np.abs(distance))) if distance.size else 0.0
@@ -466,6 +546,14 @@ def planar_trimming_candidates(
         offset = float(tolerance)
         if not np.isfinite(offset):
             raise ValueError("tolerance must be finite or None")
+        # Unnormalized working distances carry the common coordinate scale.
+        with np.errstate(over="ignore", under="ignore"):
+            offset = float(
+                np.ldexp(
+                    offset,
+                    -projection_exponent - (coordinate_exponent if not normalize_variables else 0),
+                )
+            )
     dot_product -= offset
     anchors = np.broadcast_to(remove, (normals.shape[0], remove.size)).copy()
     if trimming_slack < 1:
@@ -477,10 +565,26 @@ def planar_trimming_candidates(
         slack_per_plane = np.where(np.isfinite(slack_per_plane), slack_per_plane, 0.0)
         displacement = (1 - trimming_slack) * slack_per_plane
         dot_product += displacement
-        anchors += normals * displacement[:, None] * scale
+        # Form the displacement through binary factors before applying its
+        # exponent. A large projection can multiply a small coordinate scale.
+        a, a_exp = np.frexp(normals)
+        b, b_exp = np.frexp(scale)
+        c, c_exp = np.frexp(displacement[:, None])
+        with np.errstate(over="ignore", under="ignore"):
+            shift = np.ldexp(a * b * c, a_exp + b_exp + c_exp + projection_exponent)
+            anchors += shift
+    with np.errstate(over="ignore", under="ignore"):
+        anchors = np.ldexp(anchors, coordinate_exponent)
+        physical_normals = (
+            np.ldexp(normals, -coordinate_exponent) if normalize_variables else normals
+        )
+    if np.any(~np.isfinite(anchors)) or np.any((normals != 0.0) & (physical_normals == 0.0)):
+        raise TrimmingGeometryUnavailableError("planar trimming arithmetic is unavailable")
     cuts = tuple(
-        PlanarCut(anchor, normal, scale) for anchor, normal in zip(anchors, normals, strict=True)
+        PlanarCut(anchor, normal, scale)
+        for anchor, normal in zip(anchors, physical_normals, strict=True)
     )
+    # Physical normals and working scales encode the original physical plane.
     return np.asarray(dot_product > 0, dtype=bool), cuts
 
 
@@ -497,7 +601,7 @@ def corner_removal_candidates(
     maximum_candidates: int | None = None,
     maximum_work_bytes: int | None = 256 * 1024**2,
 ) -> tuple[BoolArray, tuple[CornerCut, ...]]:
-    """Return corner-removal masks and anchors with every trimming option.
+    """Construct corner-removal masks and cuts from labeled samples.
     An orthant extends from its anchor in one selected direction on every coordinate axis.
     Vectorized operations calculate many candidate distances together as arrays. A mebibyte (MiB) is
     1,048,576 bytes.
@@ -531,6 +635,19 @@ def corner_removal_candidates(
     -------
     tuple[BoolArray, tuple[CornerCut, ...]]
         Per-corner removal mask and the corresponding corner cuts.
+
+    Raises
+    ------
+    TrimmingGeometryUnavailableError
+        Finite arithmetic cannot preserve proposal coordinates or anchors.
+    ValueError
+        Samples, settings, or planned work exceed their input requirements.
+
+    Notes
+    -----
+    A common binary scale prevents overflow before calculating distances and
+    slack. It preserves the selected corner search and normalization policy.
+    Unavailable arithmetic cannot mean an ordinary proposal that removes no rows.
     """
 
     from .corner import CornerCut
@@ -568,7 +685,6 @@ def corner_removal_candidates(
             isinstance(value, bool) or not isinstance(value, int) or value < 1
         ):
             raise ValueError(f"{name} must be a positive integer or None")
-    remove = points[remove_index]
     mode = corners_to_test.casefold().replace("_", "-")
     if mode not in {"all", "away"}:
         raise ValueError("corners_to_test must be all or away")
@@ -577,6 +693,8 @@ def corner_removal_candidates(
         points.shape[0], points.shape[1], candidate_count, use_vectorized_operations
     )
     plan.enforce(maximum_candidates, maximum_work_bytes)
+    points, coordinate_exponent = _trimming_frame(points)
+    remove = points[remove_index]
     if mode == "all":
         from .corner import all_corner_directions
 
@@ -642,6 +760,10 @@ def corner_removal_candidates(
         allowed_slack = np.where(np.isfinite(allowed_slack), allowed_slack, 0.0)
         anchors = remove + (1 - trimming_slack) * allowed_slack * sign
         maximum_distance, _ = distances(anchors)
+    with np.errstate(over="ignore", under="ignore"):
+        anchors = np.ldexp(anchors, coordinate_exponent)
+    if np.any(~np.isfinite(anchors)):
+        raise TrimmingGeometryUnavailableError("corner trimming arithmetic is unavailable")
     cuts = tuple(
         CornerCut(anchor, direction) for anchor, direction in zip(anchors, directions, strict=True)
     )

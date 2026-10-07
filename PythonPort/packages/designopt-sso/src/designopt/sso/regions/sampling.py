@@ -602,7 +602,7 @@ def _sample_uniform(
     if options:
         unknown = ", ".join(sorted(options))
         raise ValueError(f"uniform sampler does not accept options: {unknown}")
-    return rng.uniform(box.lower, box.upper, (number_samples, box.dimension))
+    return box.interpolate(rng.random((number_samples, box.dimension)))
 
 
 def _validate_sampling_limits(
@@ -669,6 +669,11 @@ def sample_set_hit_and_run(
     A chain is a sequence of accepted designs. A chord is the bounded segment along one sampled
     direction.
     Each step samples a position along that segment and tests membership before accepting it.
+    Default box draws and chord draws use stable endpoint interpolation. If a
+    finite box has an unrepresentable width, the default chord calculation keeps
+    finite physical ray steps before using unit coordinates. This preserves
+    small physical movement in narrow coordinates. Custom boundary locators
+    keep their physical signed-distance contract.
 
     Under the default rules, the next accepted point depends on the current point and newly sampled
     randomness. This is a Markov-chain walk. Finite walks and candidate selection can produce
@@ -883,7 +888,7 @@ def sample_set_hit_and_run(
                     count = min(count, resource_policy.maximum_evaluations - attempted)
                 if count <= 0:
                     raise RuntimeError("hit-and-run evaluation budget exhausted")
-                candidates = rng.uniform(box.lower, box.upper, (count, indices.size))
+                candidates = box.interpolate(rng.random((count, indices.size)))
                 attempted += candidates.shape[0]
                 inside = candidates[region.classify(candidates).is_inside]
                 if inside.shape[0]:
@@ -928,20 +933,32 @@ def sample_set_hit_and_run(
                     direction /= largest
                     norm = np.linalg.norm(direction)
                     direction /= norm
-                    chord_lower, chord_upper = locate_boundary(
-                        region,
-                        current,
-                        direction,
-                        box,
-                        boundary_refinement_steps,
-                    )
-                    if (
-                        not np.isfinite(chord_lower)
-                        or not np.isfinite(chord_upper)
-                        or chord_lower > chord_upper
-                    ):
-                        continue
-                    proposal = current + rng.uniform(chord_lower, chord_upper) * direction
+                    if boundary_locator is None and np.any(~np.isfinite(box.lengths)):
+                        left, right = _wide_chord_endpoints(
+                            region, current, direction, box, boundary_refinement_steps
+                        )
+                    else:
+                        chord_lower, chord_upper = locate_boundary(
+                            region,
+                            current,
+                            direction,
+                            box,
+                            boundary_refinement_steps,
+                        )
+                        if (
+                            not np.isfinite(chord_lower)
+                            or not np.isfinite(chord_upper)
+                            or chord_lower > chord_upper
+                        ):
+                            continue
+                        left = np.clip(current + chord_lower * direction, box.lower, box.upper)
+                        right = np.clip(current + chord_upper * direction, box.lower, box.upper)
+                    # One common fraction keeps the proposal on the chord. Stable
+                    # convex interpolation avoids forming a wide endpoint difference.
+                    fraction = rng.random()
+                    chord_box = Box(np.minimum(left, right), np.maximum(left, right))
+                    fractions = np.where(left <= right, fraction, 1.0 - fraction)[None, :]
+                    proposal = chord_box.interpolate(fractions)[0]
                     if region.classify(proposal[None, :]).is_inside[0]:
                         current = proposal
                         moved = True
@@ -974,6 +991,86 @@ def sample_set_hit_and_run(
             raise ValueError("selection_strategy returned invalid candidate indices")
         samples[:, indices] = chains[selected]
     return SamplingResult(samples, np.empty((0, layout.dimension)), attempted, batches, plan)
+
+
+def _wide_chord_endpoints(
+    region: CandidateRegion,
+    current: FloatArray,
+    direction: FloatArray,
+    box: Box,
+    refinement_steps: int,
+) -> tuple[FloatArray, FloatArray]:
+    """Find finite physical chord endpoints through bounded unit coordinates.
+
+    Parameters
+    ----------
+    region : CandidateRegion
+        Candidate whose membership bounds each endpoint.
+    current, direction : FloatArray
+        In-box physical chain point and a finite nonzero physical direction.
+    box : Box
+        Finite proposal bounds, possibly with an unrepresentable side length.
+    refinement_steps : int
+        Existing fixed bisection depth for excluded endpoints.
+
+    Returns
+    -------
+    tuple of numpy.ndarray and numpy.ndarray
+        Lower and upper physical endpoints on the same directed line.
+
+    First use physical ray distances when they are finite. A narrow coordinate
+    can bound the physical step even when another coordinate has a wide range.
+    Otherwise convert the direction with logarithmic width ratios, then clip
+    and refine inside [0,1]. Injected locators retain their physical contract.
+    """
+    with np.errstate(over="ignore"):
+        limits, _ = region_limit_line_search(
+            None,
+            np.vstack((current, current)),
+            np.vstack((-direction, direction)),
+            box,
+        )
+    if np.all(np.isfinite(limits)):
+        # Preserve small physical movement that unit-box coordinates can lose
+        # beside a much wider coordinate. The ray parameter remains finite.
+        with np.errstate(over="ignore"):
+            lower, upper = _region_chord(region, current, direction, box, refinement_steps)
+        return (
+            np.clip(current + lower * direction, box.lower, box.upper),
+            np.clip(current + upper * direction, box.lower, box.upper),
+        )
+    free = box.lower < box.upper
+    nonzero = free & (direction != 0.0)
+    widths = box.lengths
+    with np.errstate(divide="ignore"):
+        log_widths = np.log(widths)
+    wide = ~np.isfinite(widths)
+    log_widths[wide] = np.log(box.upper[wide] / 2.0 - box.lower[wide] / 2.0) + np.log(2.0)
+    magnitude = np.log(np.abs(direction[nonzero])) - log_widths[nonzero]
+    ray = np.zeros(box.dimension)
+    ray[nonzero] = np.sign(direction[nonzero]) * np.exp(magnitude - np.max(magnitude))
+    origin = box.unit_coordinates(current[None, :])[0]
+    limits, _ = region_limit_line_search(
+        None,
+        np.vstack((origin, origin)),
+        np.vstack((-ray, ray)),
+        Box(np.zeros(box.dimension), np.ones(box.dimension)),
+    )
+    endpoints = []
+    for signed_limit in (-float(limits[0]), float(limits[1])):
+        endpoint = np.clip(origin + signed_limit * ray, 0.0, 1.0)
+        if not region.classify(box.interpolate(endpoint[None, :])).is_inside[0]:
+            inside, outside = 0.0, 1.0
+            for _ in range(refinement_steps):
+                midpoint = (inside + outside) / 2.0
+                unit = origin + midpoint * (endpoint - origin)
+                if region.classify(box.interpolate(unit[None, :])).is_inside[0]:
+                    inside = midpoint
+                else:
+                    outside = midpoint
+            endpoint = origin + inside * (endpoint - origin)
+        endpoints.append(box.interpolate(endpoint[None, :])[0])
+    return endpoints[0], endpoints[1]
 
 
 def _region_chord(
@@ -1015,7 +1112,7 @@ def _region_chord(
         inside_t = 0.0
         outside_t = limit
         for _ in range(refinement_steps):
-            midpoint = (inside_t + outside_t) / 2
+            midpoint = inside_t / 2.0 + outside_t / 2.0
             point = current + midpoint * direction
             if region.classify(point[None, :]).is_inside[0]:
                 inside_t = midpoint

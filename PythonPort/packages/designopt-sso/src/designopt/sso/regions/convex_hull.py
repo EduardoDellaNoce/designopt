@@ -19,6 +19,8 @@ import numpy as np
 from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, as_float_array
 from designopt.core.geometry import Box, ConvexPolytope, convex_hull
 
+from .._geometry_policy import GeometryUnavailableError
+from ._planar_geometry import displacement_directions, unit_directions
 from .base import (
     RegionClassification,
     RegionDefinition,
@@ -201,6 +203,24 @@ class ConvexHullRegion(ImmutableArrayRecord):
         -------
         ConvexHullRegion
             Fitted hull and retained labeled evidence.
+
+        Raises
+        ------
+        GeometryUnavailableError
+            Physical facet coefficients cannot be represented without losing
+            a nonzero direction or changing the absolute tolerance convention.
+
+        Notes
+        -----
+        Normalized fitting scales hull volume with the domain measure. If the
+        intermediate product is unrepresentable, logarithms combine the hull
+        fraction and widths before exponentiation. Balanced widths can then
+        give a finite physical volume without an overflowing partial product.
+        Unit-domain coordinates also avoid forming overflowing physical widths
+        during fitting. Physical facet equations remain the stored membership
+        representation. Subnormal widths can require unrepresentable inverse
+        widths; these fits report arithmetic-unavailable instead of infinite
+        or arbitrarily rescaled planes.
         """
         points = _points(samples, bounds.dimension)
         labels = _binary_labels(is_inside, points.shape[0])
@@ -212,12 +232,38 @@ class ConvexHullRegion(ImmutableArrayRecord):
         if selected.shape[0] <= bounds.dimension:
             raise ValueError("a full-dimensional convex hull needs at least dimension + 1 points")
         scale = np.where(bounds.lengths > 0, bounds.lengths, 1.0)
-        hull_points = (selected - bounds.lower) / scale if normalize_variables else selected
+        hull_points = bounds.unit_coordinates(selected) if normalize_variables else selected
         hull = convex_hull(hull_points)
         equations = np.asarray(hull.equations, dtype=float).copy()
         if normalize_variables:
-            normal = equations[:, :-1] / scale
-            equations = np.column_stack((normal, equations[:, -1] - normal @ bounds.lower))
+            with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+                normal = equations[:, :-1] / scale
+                wide = ~np.isfinite(scale)
+                half_widths = bounds.upper[wide] / 2.0 - bounds.lower[wide] / 2.0
+                normal[:, wide] = (equations[:, :-1][:, wide] / half_widths) / 2.0
+                physical_equations = np.column_stack(
+                    (normal, equations[:, -1] - normal @ bounds.lower)
+                )
+            if np.any(~np.isfinite(physical_equations)) or np.any(
+                (equations[:, :-1] != 0.0) & (normal == 0.0)
+            ):
+                raise GeometryUnavailableError(
+                    "physical hull facet arithmetic is unavailable", status="arithmetic-unavailable"
+                )
+            equations = physical_equations
+        volume = hull.measure
+        if normalize_variables:
+            # Include the normalized fraction before exponentiation. Large widths
+            # can then cancel small widths without an overflowing intermediate product.
+            with np.errstate(over="ignore", under="ignore", divide="ignore"):
+                volume = hull.measure * bounds.measure
+                if hull.measure > 0.0 and (not np.isfinite(volume) or volume == 0.0):
+                    log_widths = np.log(bounds.lengths)
+                    wide = ~np.isfinite(bounds.lengths)
+                    log_widths[wide] = np.log(
+                        bounds.upper[wide] / 2.0 - bounds.lower[wide] / 2.0
+                    ) + np.log(2.0)
+                    volume = float(np.exp(np.log(hull.measure) + np.sum(log_widths)))
         selected_indices = np.flatnonzero(labels)
         shape = np.zeros(points.shape[0], dtype=bool)
         shape[selected_indices[np.unique(hull.facets)]] = True
@@ -225,7 +271,7 @@ class ConvexHullRegion(ImmutableArrayRecord):
             bounds,
             selected[np.unique(hull.facets)].copy(),
             equations,
-            hull.measure * float(np.prod(scale)) if normalize_variables else hull.measure,
+            volume,
             RegionDefinition(points, labels, shape),
             sampling_box_slack,
             normalize_variables,
@@ -520,6 +566,13 @@ class ConvexHullRegion(ImmutableArrayRecord):
         -------
         ConvexHullRegion
             New read-only region expanded within its design bounds.
+
+        Notes
+        -----
+        Vertex positions and clipping use unit-domain coordinates. Direction
+        normalization uses either unit-domain or physical displacement, according
+        to normalize_growth_direction. Maximum-magnitude scaling prevents tiny
+        nonzero directions and large physical directions from becoming zero.
         """
         if not np.isfinite(growth_rate) or growth_rate < 0:
             raise ValueError("growth_rate must be nonnegative and finite")
@@ -533,38 +586,25 @@ class ConvexHullRegion(ImmutableArrayRecord):
                 raise ValueError("hull growth exceeds maximum_candidates")
             points = np.asarray(list(product(*zip(box.lower, box.upper, strict=True))))
             return self.generated(points)
-        center = np.mean(self.vertices, axis=0)
-        direction = self.vertices - center
+        coordinates = self.bounds.unit_coordinates(self.vertices)
+        center_unit = np.mean(coordinates, axis=0)
         if self.normalize_growth_direction:
-            direction = direction / np.where(
-                self.bounds.lengths > np.finfo(float).eps,
-                self.bounds.lengths,
-                1.0,
-            )
-        norms = np.linalg.norm(direction, axis=1)
-        unit = np.divide(
-            direction,
-            norms[:, None],
-            out=np.zeros_like(direction),
-            where=norms[:, None] > np.finfo(float).eps,
-        )
-        growth = self.bounds.lengths * unit
+            unit = unit_directions(coordinates - center_unit)
+        else:
+            center = self.bounds.interpolate(center_unit[None, :])[0]
+            unit = displacement_directions(self.vertices, center)
         with np.errstate(divide="ignore", invalid="ignore"):
             distance = np.where(
-                growth > 0,
-                (self.bounds.upper - self.vertices) / growth,
+                unit > 0,
+                (1.0 - coordinates) / unit,
                 np.where(
-                    growth < 0,
-                    (self.bounds.lower - self.vertices) / growth,
+                    unit < 0,
+                    -coordinates / unit,
                     np.inf,
                 ),
             )
         steps = np.minimum(growth_rate, np.min(distance, axis=1))
-        expanded = np.clip(
-            self.vertices + steps[:, None] * growth,
-            self.bounds.lower,
-            self.bounds.upper,
-        )
+        expanded = self.bounds.interpolate(np.clip(coordinates + steps[:, None] * unit, 0.0, 1.0))
         expanded = np.unique(np.vstack((self.vertices, expanded)), axis=0)
         return ConvexHullRegion.fit(
             self.bounds,

@@ -20,9 +20,9 @@ import copy
 import csv
 import inspect
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, fields, replace
-from functools import wraps
+from functools import partial, wraps
 from numbers import Real
 from pathlib import Path
 from typing import Any, Protocol, cast
@@ -72,6 +72,7 @@ from .models import (
     TrimmingPasses,
 )
 from .regions import ComponentLayout, sample_individual_feasible
+from .regions.sampling import _validate_sampling_limits
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -182,6 +183,34 @@ class BatchSsoResult(ImmutableArrayRecord):
     solution_spaces: tuple[object, ...]
     metrics: tuple[SsoMetrics, ...]
     optimization_results: tuple[SsoResult, ...]
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class BatchSsoRun(ImmutableArrayRecord):
+    """One completed solution-space optimization (SSO) case delivered by an iterator.
+
+    Attributes
+    ----------
+    case : BatchCase
+        Case that produced the result.
+    solution_space : object
+        Final box or tuple of component regions.
+    metrics : BoxRunMetrics or ComponentRunMetrics
+        Scientific summaries calculated from the complete optimization result.
+    optimization_result : BoxOptimizationResult or ComponentOptimizationResult or None
+        Complete trace by default. Explicit metrics-only streaming returns ``None``.
+
+    Notes
+    -----
+    The iterator retains no collection of completed traces. Store this record when
+    later random access is needed. Discarding the trace preserves its final space
+    and summaries, but removes later sample-level analysis for that case.
+    """
+
+    case: BatchCase
+    solution_space: object
+    metrics: SsoMetrics
+    optimization_result: SsoResult | None
 
 
 def _parse_value(value: object, *, resource_policy: ResourceBudgetPolicy | None) -> object:
@@ -406,25 +435,25 @@ def _create_evaluator(
     return evaluator
 
 
-def run_batch(
+def iter_batch(
     cases: Sequence[BatchCase],
     runner: Callable[..., object],
     *,
     fixed_options: Mapping[str, object] | None = None,
     evaluator_factory: BatchEvaluatorFactory | None = None,
     seed: int | None = None,
-) -> BatchResult:
-    """Run generic cases with isolated evaluators and identical random number generator (RNG)
+) -> Iterator[BatchRun]:
+    """Yield generic cases with isolated evaluators and identical random number generator (RNG)
     starts.
 
     ``case.options`` overrides ``fixed_options``.  ``runner`` is called with
     keyword arguments ``evaluator`` and ``rng`` plus the merged options.  A new
     generator seeded with ``seed`` is created per case.
 
-    Returns
+    Yields
     -------
-    BatchResult
-        Runner outputs paired with their source cases in input order.
+    BatchRun
+        One complete runner output paired with its case, in input order.
 
     Parameters
     ----------
@@ -439,23 +468,192 @@ def run_batch(
         current case.
     seed : int | None
         Random-state input used to make operations that draw random samples reproducible.
+
+    Raises
+    ------
+    TypeError
+        If cases or evaluator factories violate their input or result contracts.
+    ValueError
+        If case identifiers are empty or duplicated.
+
+    Notes
+    -----
+    Creating the iterator performs no work. First advancement validates all case
+    identifiers. Each later advancement executes one case. Store yielded records
+    for random access, or process and release them to bound retained results.
+    Runner progress occurs during execution. A failure preserves its exception
+    type and receives a note identifying its case.
     """
 
     processed = _validate_batch_cases(cases)
     fixed = {} if fixed_options is None else dict(fixed_options)
     baseline = np.random.default_rng(seed)
-    runs: list[BatchRun] = []
     for case in processed:
         options = {
             **fixed,
             **{name: value for name, value in case.options.items() if value is not None},
         }
-        evaluator = (
-            None if evaluator_factory is None else _create_evaluator(evaluator_factory, case)
+        try:
+            evaluator = (
+                None if evaluator_factory is None else _create_evaluator(evaluator_factory, case)
+            )
+            result = runner(evaluator=evaluator, rng=_batch_generator(None, baseline), **options)
+            completed = BatchRun(case, result)
+        except Exception as error:
+            error.add_note(f"batch case ID: {case.id}")
+            raise
+        yield completed
+        del completed, result
+
+
+def batch_sso_stochastic_analysis(
+    cases: Sequence[BatchCase] | str | Path,
+    evaluator: DesignEvaluator,
+    initial_design: object,
+    design_space_lower: object,
+    design_space_upper: object,
+    *,
+    component_layout: ComponentLayout | None = None,
+    fixed_options: Mapping[str, object] | None = None,
+    evaluator_factory: BatchEvaluatorFactory | None = None,
+    box_optimizer: Callable[..., BoxOptimizationResult] = optimize_box,
+    box_postprocessor: Callable[[BoxOptimizationResult], BoxRunMetrics] = postprocess_box,
+    component_optimizer: Callable[..., ComponentOptimizationResult] = optimize_components,
+    component_postprocessor: Callable[[ComponentOptimizationResult], ComponentRunMetrics] = (
+        postprocess_components
+    ),
+    input_limits: WorkbookReadLimits | ResourceBudgetPolicy | None = None,
+    seed: int | None = None,
+) -> BatchSsoResult:
+    """Run reproducible box or component solution-space optimization (SSO) batches.
+
+    Parameters
+    ----------
+    cases : sequence of BatchCase or path-like
+        Constructed cases or a batch table accepted by :func:`read_batch_cases`.
+    evaluator : DesignEvaluator
+        Shared evaluator; ``evaluator_factory`` can create isolated instances.
+    initial_design : object
+        Initial design forwarded to the selected optimizer.
+    design_space_lower, design_space_upper : array-like, shape (n_variables,)
+        Full design-domain bounds.
+    component_layout : ComponentLayout or None
+        Select component SSO with a layout; otherwise select box SSO.
+    fixed_options : mapping or None
+        Options applied before each case's nonblank overrides.
+    evaluator_factory : callable or None
+        Zero-argument or case-aware factory creating isolated evaluators.
+    box_optimizer, component_optimizer : callable
+        Optimizers for the selected box or component workflow.
+    box_postprocessor, component_postprocessor : callable
+        Convert full optimization results into scientific metric summaries.
+    input_limits : WorkbookReadLimits or ResourceBudgetPolicy or None
+        Resource limits for input comma-separated values (CSV) or workbook tables.
+    seed : int or None
+        Identical independent random number generator (RNG) starts for all cases.
+
+    Returns
+    -------
+    BatchSsoResult
+        Aligned cases, final spaces, metrics, and all full optimization traces.
+
+    Raises
+    ------
+    TypeError
+        If the evaluator or an injected factory violates the evaluator protocol.
+    ValueError
+        If cases, bounds, or options are invalid. All options are checked before execution.
+
+    Notes
+    -----
+    Every case option is validated before model work. Cases use matched independent
+    RNG starts for controlled comparisons. Optimizer progress remains live.
+    This aggregate retains all completed traces for later scientific analysis.
+    Use :func:`iter_batch_sso_stochastic_analysis` to process cases immediately or
+    explicitly retain only metrics. That choice changes retained evidence, not
+    search thoroughness. Failures keep their original type and gain a case note.
+    """
+    processed: list[BatchCase] = []
+    solutions: list[object] = []
+    metrics: list[SsoMetrics] = []
+    optimization_results: list[SsoResult] = []
+    for completed in iter_batch_sso_stochastic_analysis(
+        cases,
+        evaluator,
+        initial_design,
+        design_space_lower,
+        design_space_upper,
+        component_layout=component_layout,
+        fixed_options=fixed_options,
+        evaluator_factory=evaluator_factory,
+        box_optimizer=box_optimizer,
+        box_postprocessor=box_postprocessor,
+        component_optimizer=component_optimizer,
+        component_postprocessor=component_postprocessor,
+        input_limits=input_limits,
+        seed=seed,
+    ):
+        processed.append(completed.case)
+        solutions.append(completed.solution_space)
+        metrics.append(completed.metrics)
+        optimization_results.append(cast(SsoResult, completed.optimization_result))
+    return BatchSsoResult(
+        tuple(processed), tuple(solutions), tuple(metrics), tuple(optimization_results)
+    )
+
+
+def run_batch(
+    cases: Sequence[BatchCase],
+    runner: Callable[..., object],
+    *,
+    fixed_options: Mapping[str, object] | None = None,
+    evaluator_factory: BatchEvaluatorFactory | None = None,
+    seed: int | None = None,
+) -> BatchResult:
+    """Run generic batch cases and retain every complete result.
+
+    Parameters
+    ----------
+    cases : Sequence[BatchCase]
+        Ordered cases. Nonblank case options override fixed options.
+    runner : callable
+        Receives ``evaluator``, ``rng``, and merged option keywords for each case.
+    fixed_options : mapping or None
+        Options supplied to every case before its own overrides.
+    evaluator_factory : callable or None
+        Zero-argument or case-aware factory producing each case evaluator.
+    seed : int or None
+        Identical independent random number generator starts for each case.
+
+    Returns
+    -------
+    BatchResult
+        Complete results paired with their cases in input order.
+
+    Raises
+    ------
+    TypeError
+        If cases or evaluator factories violate their input or result contracts.
+    ValueError
+        If case identifiers are empty or duplicated.
+
+    Notes
+    -----
+    This aggregate keeps all traces until return. Use :func:`iter_batch` to
+    process completed cases immediately. Both paths preserve live runner progress
+    and attach case identifiers to failures without changing exception types.
+    """
+    return BatchResult(
+        tuple(
+            iter_batch(
+                cases,
+                runner,
+                fixed_options=fixed_options,
+                evaluator_factory=evaluator_factory,
+                seed=seed,
+            )
         )
-        result = runner(evaluator=evaluator, rng=_batch_generator(None, baseline), **options)
-        runs.append(BatchRun(case, result))
-    return BatchResult(tuple(runs))
+    )
 
 
 _OPTION_NAME_ALIASES = {
@@ -866,6 +1064,9 @@ def _configure_callback(
     if not callable(callback):
         raise TypeError("callback options require a callable callback")
     configured_callback = cast(Callable[..., object], callback)
+    native_callback = inspect.unwrap(configured_callback)
+    while isinstance(native_callback, partial):
+        native_callback = inspect.unwrap(native_callback.func)
 
     try:
         parameters = tuple(inspect.signature(configured_callback).parameters.values())
@@ -897,14 +1098,32 @@ def _configure_callback(
             Value returned by the configured function after merging configured and call-site
             arguments.
         """
+        if native_callback is sample_individual_feasible:
+            _validate_sampling_limits(
+                0,
+                cast(int | None, configured.get("maximum_padding")),
+                1,
+                cast(int | None, configured.get("maximum_evaluations")),
+            )
         merged = {**kwargs, **configured}
         caller = dict(kwargs)
         for parameter, argument in zip(parameters, args, strict=False):
             caller[parameter.name] = argument
-        caller_cap = caller.get("maximum_passes")
-        if caller_cap is not None and configured.get("maximum_passes") is not None:
-            merged["maximum_passes"] = min(
-                cast(int, caller_cap), cast(int, configured["maximum_passes"])
+        for cap_name in (
+            "maximum_passes",
+            "maximum_evaluations",
+            "maximum_padding",
+            "maximum_shape_samples",
+        ):
+            if cap_name not in caller or cap_name not in configured:
+                continue
+            caller_cap, bound_cap = caller[cap_name], configured[cap_name]
+            merged[cap_name] = (
+                bound_cap
+                if caller_cap is None
+                else caller_cap
+                if bound_cap is None
+                else min(cast(int, caller_cap), cast(int, bound_cap))
             )
         for policy_name, policy_type in (
             ("resources", SsoResourcePolicy),
@@ -916,8 +1135,14 @@ def _configure_callback(
                 merged[policy_name] = replace(
                     bound_policy,
                     **{
-                        item.name: min(
-                            getattr(outer_policy, item.name), getattr(bound_policy, item.name)
+                        item.name: (
+                            getattr(bound_policy, item.name)
+                            if getattr(outer_policy, item.name) is None
+                            else getattr(outer_policy, item.name)
+                            if getattr(bound_policy, item.name) is None
+                            else min(
+                                getattr(outer_policy, item.name), getattr(bound_policy, item.name)
+                            )
                         )
                         for item in fields(bound_policy)
                     },
@@ -1020,7 +1245,7 @@ def _batch_generator(
     return np.random.default_rng(random_state)
 
 
-def batch_sso_stochastic_analysis(
+def iter_batch_sso_stochastic_analysis(
     cases: Sequence[BatchCase] | str | Path,
     evaluator: DesignEvaluator,
     initial_design: object,
@@ -1038,8 +1263,9 @@ def batch_sso_stochastic_analysis(
     ),
     input_limits: WorkbookReadLimits | ResourceBudgetPolicy | None = None,
     seed: int | None = None,
-) -> BatchSsoResult:
-    """Run a reproducible batch of box or component solution-space optimization (SSO) analyses.
+    retain_optimization_results: bool = True,
+) -> Iterator[BatchSsoRun]:
+    """Yield reproducible box or component solution-space optimization (SSO) analyses.
 
     Parameters
     ----------
@@ -1070,13 +1296,35 @@ def batch_sso_stochastic_analysis(
         Resource limits used only when ``cases`` is a comma-separated values (CSV) or workbook path.
     seed : int, optional
         Explicit identical seed for every case.
+    retain_optimization_results : bool, default=True
+        Include each full optimization trace. Explicit ``False`` retains final
+        spaces and metrics while yielding ``None`` for the trace. Optimization
+        and postprocessing still use complete evidence and unchanged options.
 
-    Returns
+    Yields
     -------
-    BatchSsoResult
-        Aligned cases, final solution spaces, postprocessed metrics, and full
-        optimization traces.
+    BatchSsoRun
+        One completed case, final space, metrics, and optionally its full trace.
+
+    Raises
+    ------
+    TypeError
+        If the retention flag is not Boolean or an evaluator violates its protocol.
+    ValueError
+        If cases, bounds, or options are invalid. Options are checked on first advancement.
+
+    Notes
+    -----
+    First advancement validates every case's options before any model work.
+    Subsequent advancement runs one case. Completed traces are not accumulated.
+    Retain yielded records for later sample-level analysis, or retain only metrics
+    for comparison plots. Metrics-only retention removes later trace analysis;
+    it does not reduce search thoroughness or change the optimized result.
+    Optimizer progress remains live. Failures receive case notes and stop the iterator.
     """
+
+    if not isinstance(retain_optimization_results, bool):
+        raise TypeError("retain_optimization_results must be Boolean")
 
     processed = (
         read_batch_cases(cases, limits=input_limits)
@@ -1090,9 +1338,6 @@ def batch_sso_stochastic_analysis(
         np.asarray(design_space_lower, dtype=float),
         np.asarray(design_space_upper, dtype=float),
     )
-    solutions: list[object] = []
-    metrics: list[SsoMetrics] = []
-    optimization_results: list[SsoResult] = []
     processed = _validate_batch_cases(processed)
     prepared_options = []
     for case in processed:
@@ -1108,46 +1353,56 @@ def batch_sso_stochastic_analysis(
         prepared_options.append(prepared)
     baseline = np.random.default_rng(seed)
     for case, prepared in zip(processed, prepared_options, strict=True):
-        current_evaluator = (
-            evaluator if evaluator_factory is None else _create_evaluator(evaluator_factory, case)
-        )
-        if component_layout is None:
-            box_options = cast(BoxSsoOptions, prepared)
-            generator = _batch_generator(
-                seed, baseline if box_options.random_state is None else box_options.random_state
+        try:
+            current_evaluator = (
+                evaluator
+                if evaluator_factory is None
+                else _create_evaluator(evaluator_factory, case)
             )
-            box_result = box_optimizer(
-                current_evaluator,
-                initial_design,
-                design_space,
-                options=box_options,
-                rng=generator,
-            )
-            solutions.append(box_result.candidate_box)
-            metrics.append(box_postprocessor(box_result))
-            optimization_results.append(box_result)
-        else:
-            component_options = cast(ComponentSsoOptions, prepared)
-            generator = _batch_generator(
-                seed,
-                baseline
-                if component_options.random_state is None
-                else component_options.random_state,
-            )
-            component_result = component_optimizer(
-                current_evaluator,
-                initial_design,
-                design_space,
-                component_layout,
-                options=component_options,
-                rng=generator,
-            )
-            solutions.append(component_result.candidate_regions)
-            metrics.append(component_postprocessor(component_result))
-            optimization_results.append(component_result)
-    return BatchSsoResult(
-        processed,
-        tuple(solutions),
-        tuple(metrics),
-        tuple(optimization_results),
-    )
+            if component_layout is None:
+                box_options = cast(BoxSsoOptions, prepared)
+                generator = _batch_generator(
+                    seed, baseline if box_options.random_state is None else box_options.random_state
+                )
+                box_result = box_optimizer(
+                    current_evaluator,
+                    initial_design,
+                    design_space,
+                    options=box_options,
+                    rng=generator,
+                )
+                completed = BatchSsoRun(
+                    case,
+                    box_result.candidate_box,
+                    box_postprocessor(box_result),
+                    box_result if retain_optimization_results else None,
+                )
+                del box_result
+            else:
+                component_options = cast(ComponentSsoOptions, prepared)
+                generator = _batch_generator(
+                    seed,
+                    baseline
+                    if component_options.random_state is None
+                    else component_options.random_state,
+                )
+                component_result = component_optimizer(
+                    current_evaluator,
+                    initial_design,
+                    design_space,
+                    component_layout,
+                    options=component_options,
+                    rng=generator,
+                )
+                completed = BatchSsoRun(
+                    case,
+                    component_result.candidate_regions,
+                    component_postprocessor(component_result),
+                    component_result if retain_optimization_results else None,
+                )
+                del component_result
+        except Exception as error:
+            error.add_note(f"batch case ID: {case.id}")
+            raise
+        yield completed
+        del completed

@@ -60,7 +60,7 @@ def _work_policy(policy: GeometryWorkPolicy, maximum_cells: int | None) -> Geome
     return (
         policy
         if maximum_cells is None
-        else GeometryWorkPolicy(_positive_integer(maximum_cells, "maximum_cells"))
+        else replace(policy, maximum_cells=_positive_integer(maximum_cells, "maximum_cells"))
     )
 
 
@@ -219,8 +219,18 @@ def _convex_vertices(region: CandidateRegion, maximum_cells: int) -> FloatArray:
             return _convex_vertices(
                 BoundingBoxRegion(region.bounds, region.sampling_box), maximum_cells
             )
+        if region.classification_tolerance is not None and region.classification_tolerance > 0.0:
+            raise GeometryUnavailableError(
+                "configured membership tolerance cannot be certified from nominal hull vertices",
+                status="membership-tolerance",
+            )
         points = vertices
     elif isinstance(region, PlanarRegion):
+        if region.cuts and region.tolerance is not None and region.tolerance > 0.0:
+            raise GeometryUnavailableError(
+                "configured membership tolerance cannot be certified from nominal planar geometry",
+                status="membership-tolerance",
+            )
         if region.definition is None:
             envelope = region.sampling_box
             region = replace(
@@ -257,6 +267,8 @@ def geometry_key(
     variable order, followed by sorted convex boundary vertices or canonical
     merged rectilinear faces. Smaller keys win exact
     objective ties. Redundant cuts and evidence rows do not change the key.
+    Explicit positive membership tolerance on cut or fitted-hull geometry raises
+    GeometryUnavailableError. Nominal vertices cannot certify its accepted set.
     """
     from .corner import CornerRemovalRegion
 
@@ -336,6 +348,51 @@ def _directed_convex_distance(source: FloatArray, target: FloatArray) -> float:
     return distance
 
 
+def _preflight_convex_distance(
+    source: FloatArray,
+    target: FloatArray,
+    policy: GeometryWorkPolicy,
+    *,
+    symmetric: bool,
+) -> None:
+    """Require convex proof work to fit the caller's optional limits.
+
+    Parameters
+    ----------
+    source, target : FloatArray
+        Normalized boundary matrices with one vertex per row.
+    policy : GeometryWorkPolicy
+        Optional linear-program count and owned numeric-array limits.
+    symmetric : bool
+        Count both directions when calculating a symmetric set change.
+
+    Raises
+    ------
+    GeometryUnavailableError
+        The planned solves or numeric arrays exceed an explicit work limit.
+
+    Each source vertex needs one linear program. Each target vertex adds one
+    convex weight. The array estimate includes stacked inequality construction,
+    objectives, equality rows, and query vectors. SciPy workspace is excluded.
+    """
+    if not source.shape[0] or not target.shape[0]:
+        return
+    solves = source.shape[0] + (target.shape[0] if symmetric else 0)
+    target_count = max(source.shape[0], target.shape[0]) if symmetric else target.shape[0]
+    dimension = source.shape[1]
+    numeric_bytes = (
+        4 * dimension * (target_count + 1) + 3 * (target_count + 1) + 4 * dimension
+    ) * 8
+    if policy.maximum_linear_programs is not None and solves > policy.maximum_linear_programs:
+        raise GeometryUnavailableError(
+            "convex comparison exceeds maximum_linear_programs", status="work-limit"
+        )
+    if policy.maximum_work_bytes is not None and numeric_bytes > policy.maximum_work_bytes:
+        raise GeometryUnavailableError(
+            "convex comparison exceeds maximum_work_bytes", status="work-limit"
+        )
+
+
 def geometry_change(
     prior: CandidateRegion,
     current: CandidateRegion,
@@ -354,6 +411,9 @@ def geometry_change(
     set.
     Face topology describes how boundary faces connect; changed connections use the conservative
     value one.
+    Positive configured membership tolerance on cut or fitted-hull geometry is
+    unavailable. The nominal boundary does not represent that accepted set.
+    Optional linear-program and numeric-array limits apply to the whole comparison.
     """
     from .bounding_box import BoundingBoxRegion
     from .corner import CornerRemovalRegion
@@ -385,6 +445,7 @@ def geometry_change(
     if isinstance(prior, CornerRemovalRegion) or isinstance(current, CornerRemovalRegion):
         raise ValueError("unsupported mixed candidate geometry comparison")
     first, second = _convex_vertices(prior, maximum_cells), _convex_vertices(current, maximum_cells)
+    _preflight_convex_distance(first, second, policy, symmetric=True)
     return max(_directed_convex_distance(first, second), _directed_convex_distance(second, first))
 
 
@@ -421,6 +482,10 @@ def geometry_is_subset(
     Corner comparisons check every cell and face in the common axis partition,
     within the explicit point-work cap. Mixed corner/convex containment raises an error instead of
     making an unproved containment claim.
+    Positive configured membership tolerance on cut or fitted-hull geometry
+    raises GeometryUnavailableError. Default and explicit zero tolerance use
+    nominal geometry. Empty proposed convex geometry is contained in any
+    matching-domain convex container.
     """
     from .corner import CornerRemovalRegion
 
@@ -464,4 +529,9 @@ def geometry_is_subset(
         raise ValueError("unsupported mixed trimmer geometry containment")
     source = _convex_vertices(proposed, maximum_cells)
     target = _convex_vertices(container, maximum_cells)
+    if not source.shape[0]:
+        return True
+    if not target.shape[0]:
+        return False
+    _preflight_convex_distance(source, target, policy, symmetric=False)
     return _directed_convex_distance(source, target) <= 1e-9

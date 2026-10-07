@@ -178,7 +178,7 @@ def _detailed_corner_prune(
                 ],
             ]
         )
-        axes.append(np.sort(np.r_[knots, knots[:-1] + (knots[1:] - knots[:-1]) / 2]))
+        axes.append(np.sort(np.r_[knots, knots[:-1] / 2.0 + knots[1:] / 2.0]))
     count = int(np.prod([axis.size for axis in axes], dtype=object))
     if count > maximum_cells:
         return tuple(selected)
@@ -276,13 +276,13 @@ class CornerRemovalRegion(ImmutableArrayRecord):
     redundancy_maximum_cells : int
         Maximum rectilinear proof points; insufficient work retains every cut.
     redundancy_batch_size : int
-        Positive number of projection rows processed in each detailed redundancy-check batch.
+        Positive number of exact partition points processed in each proof batch.
     perform_detailed_redundancy_check : bool
         If true, run geometric corner-cut redundancy pruning after the cheap
         checks when growth or cadence permits it.
     use_only_other_anchors_in_redundancy_check : bool
-        If true, use corner anchors rather than all retained evidence as
-        movable points in the detailed redundancy check.
+        Retained inactive control. Exact partition proof uses cells and faces,
+        rather than selected sample or anchor evidence.
     measure_estimation_factor : int
         Multiplier used to derive the measure-estimation sample count.
     use_3d_operations : bool

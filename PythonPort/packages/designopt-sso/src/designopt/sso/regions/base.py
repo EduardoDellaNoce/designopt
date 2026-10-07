@@ -44,7 +44,11 @@ leaves any caller-supplied generator untouched.
 
 
 class TrimmingGeometryUnavailableError(ValueError):
-    """A proposal leaves insufficient evidence to represent its region geometry."""
+    """Report trimming geometry that lacks sufficient evidence or reliable arithmetic.
+
+    An unavailable proposal cannot certify a removal mask or retained geometry.
+    It must not be treated as an ordinary proposal that removes no points.
+    """
 
 
 def _positive_integer(value: object, name: str) -> int:
@@ -284,7 +288,7 @@ def _estimate_measure(
     if maximum_evaluations is not None and count > maximum_evaluations:
         raise ValueError("measure estimate exceeds maximum_evaluations")
     box = region.sampling_box
-    points = np.random.default_rng(seed).uniform(box.lower, box.upper, (count, box.dimension))
+    points = box.interpolate(np.random.default_rng(seed).random((count, box.dimension)))
     fraction = float(np.mean(region.classify(points).is_inside))
     result = MeasureEstimate(
         box.measure * fraction,

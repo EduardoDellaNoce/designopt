@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Qualify family membership independently of engineering constraints. Apply equality and inequality tolerances once.
+  Keep the public constraint columns and positive engineering rejection signals unchanged.
+- Add an optional assignment-state cap and prune impossible required-member branches.
+  Reuse prepared assignment inputs independently of per-search geometry caches. Validate custom sampler rows before conversion.
+- Stabilize region measures, growth, sampling, and trimming on extreme finite coordinates.
+  Distinguish empty regions and unavailable tolerance-expanded geometry. Admit configured exact geometry work before allocation.
+- Attribute shared physical model work once across composite evaluators. Pass remaining limits through native sampling routes.
+  Preserve partial-scoring policy and include retained primary rows in padding admission.
+- Add batch iterators with explicit metrics-only retention. Keep aggregate batches and complete traces as the defaults.
+  Preserve matched random starts, complete option preflight, and live progress. Attach case identifiers to failures.
+- Load public SSO symbols when requested. Preserve the existing distribution and public entry points.
+  Reject stale X-Ray selections and validate paired projection outputs before committing them.
+
 - Resolve equal finite box measures with retained exclusion and viability evidence.
   Fixed coordinates can make different boxes have the same zero volume.
 - Mask fixed coordinates in set sampling. Preserve proposal budgets and remove redundant output clipping.

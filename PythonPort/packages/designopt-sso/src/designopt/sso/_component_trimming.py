@@ -72,6 +72,10 @@ class ComponentTrimResult(ImmutableArrayRecord):
     geometry_tie_evidence : tuple[GeometryEvidence, ...]
         Unavailable canonical geometry comparisons during exact ranking ties.
         Such ties retain the first candidate with the same primary ranking.
+    trimming_geometry_evidence : tuple[GeometryEvidence, ...]
+        Unavailable proposal or individual-trial geometry during the search. Each
+        reason has change=None and complete=False. Available proposals remain
+        eligible, but the incomplete search cannot certify convergence.
     """
 
     regions: tuple[CandidateRegion, ...]
@@ -87,6 +91,7 @@ class ComponentTrimResult(ImmutableArrayRecord):
     candidates_completed: int = 0
     diagnostics_generated: int = 0
     geometry_tie_evidence: tuple[GeometryEvidence, ...] = ()
+    trimming_geometry_evidence: tuple[GeometryEvidence, ...] = ()
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -829,11 +834,41 @@ def _apply_region_trimming(
     points: FloatArray,
     labels: BoolArray,
     information: Sequence[object],
+    *,
+    work: _TrimWork | None = None,
 ) -> CandidateRegion | None:
-    """Apply a region proposal. If geometry is unrepresentable, return an unavailable result."""
+    """Apply a proposal and optionally record unavailable individual-trial geometry.
+
+    Parameters
+    ----------
+    region : CandidateRegion
+        Component with object-owned trimming geometry.
+    points, labels : numpy.ndarray
+        Local sample rows and their desired membership labels.
+    information : sequence of object
+        Geometry descriptions from the region's proposal operation.
+    work : _TrimWork or None
+        Optional owner of unavailable individual-trial evidence.
+
+    Returns
+    -------
+    CandidateRegion or None
+        Applied geometry, or None when that geometry cannot be represented.
+
+    Evidence refresh and combined leanness trials omit work. Their safe fallback
+    can preserve geometry without omitting an individual proposal from ranking.
+    """
     try:
         return cast(TrimmableCandidateRegion, region).apply_trimming(points, labels, information)
-    except TrimmingGeometryUnavailableError:
+    except (TrimmingGeometryUnavailableError, GeometryUnavailableError) as error:
+        if work is not None:
+            status = (
+                error.status
+                if isinstance(error, GeometryUnavailableError)
+                else "arithmetic-unavailable"
+            )
+            if not any(item.status == status for item in work.trimming_unavailable):
+                work.trimming_unavailable.append(GeometryEvidence(None, False, status))
         return None
 
 
@@ -875,6 +910,7 @@ class _TrimWork:
     diagnostics_generated: int = 0
     exhausted: bool = False
     geometry_ties: list[GeometryEvidence] = field(default_factory=list)
+    trimming_unavailable: list[GeometryEvidence] = field(default_factory=list)
 
 
 def _prefer_geometry(
@@ -931,13 +967,25 @@ def _component_trim_pass(
         ] = []
         for component, (region, indices) in enumerate(zip(current, layout.indices, strict=True)):
             local = points[:, indices]
-            removal_masks, payloads = _region_removal_proposals(
-                region,
-                local,
-                inside_component[:, component],
-                combined_inside & viable,
-                int(remove_index),
-            )
+            try:
+                removal_masks, payloads = _region_removal_proposals(
+                    region,
+                    local,
+                    inside_component[:, component],
+                    combined_inside & viable,
+                    int(remove_index),
+                )
+            except (TrimmingGeometryUnavailableError, GeometryUnavailableError) as error:
+                # Preserve this component. Other components can still offer
+                # valid cuts, but omitted geometry cannot complete the search.
+                status = (
+                    error.status
+                    if isinstance(error, GeometryUnavailableError)
+                    else "arithmetic-unavailable"
+                )
+                if not any(item.status == status for item in work.trimming_unavailable):
+                    work.trimming_unavailable.append(GeometryEvidence(None, False, status))
+                continue
             work.proposed += len(payloads)
             proposal_best: tuple[float, ...] | None = None
             proposal_region: CandidateRegion | None = None
@@ -950,7 +998,7 @@ def _component_trim_pass(
                     break
                 work.completed += 1
                 labels = inside_component[:, component] & ~removal_masks[:, candidate_index]
-                proposal = _apply_region_trimming(region, local, labels, (cut,))
+                proposal = _apply_region_trimming(region, local, labels, (cut,), work=work)
                 if proposal is None:
                     continue
                 component_inside = (
@@ -1081,6 +1129,7 @@ def _component_trim_pass(
         final_viable_inside=int(np.count_nonzero(combined_inside & viable)),
         final_nonexcluded_inside=int(np.count_nonzero(combined_inside & ~exclude)),
         geometry_tie_evidence=tuple(work.geometry_ties),
+        trimming_geometry_evidence=tuple(work.trimming_unavailable),
     )
     return candidate, ranking, combined_inside
 
@@ -1138,6 +1187,13 @@ def trim_components(
     -------
     ComponentTrimResult
         Best read-only region tuple, measures, cuts, and cut diagnostics.
+
+    Notes
+    -----
+    Unavailable proposal or individual-trial arithmetic retains the affected component and records
+    trimming_geometry_evidence. Other proposals and requested passes still run.
+    The final search_complete value is False when any individual geometry is unavailable.
+    This differs from a completed proposal search that finds no useful cut.
     """
 
     if geometry_work is not None and not isinstance(geometry_work, GeometryWorkPolicy):
@@ -1281,7 +1337,7 @@ def trim_components(
         best_cuts,
         best_diagnostics,
         pass_count,
-        search_complete,
+        search_complete and not work.trimming_unavailable,
         int(np.count_nonzero(inside & excluded)),
         int(np.count_nonzero(inside & viable)),
         int(np.count_nonzero(inside & ~excluded)),
@@ -1289,6 +1345,7 @@ def trim_components(
         work.completed,
         work.diagnostics_generated,
         tuple(work.geometry_ties),
+        tuple(work.trimming_unavailable),
     )
 
 
@@ -1372,19 +1429,26 @@ def component_trimming_leanness(
     ------
     ValueError
         If the samples, mask, order, or region count are inconsistent.
+    TrimmingGeometryUnavailableError
+        A proposal cannot preserve finite geometry. This tuple-only interface
+        cannot report incomplete geometry evidence in its returned value.
     """
 
     if resources is not None and not isinstance(resources, SsoResourcePolicy):
         raise TypeError("resources must be SsoResourcePolicy or None")
-    return _component_leanness_pass(
+    work = _TrimWork(resources or SsoResourcePolicy(), GeometryWorkPolicy(), False)
+    result, _ = _component_leanness_pass(
         samples,
         is_keep,
         order,
         component_indices,
         regions,
         collect_diagnostics=False,
-        work=_TrimWork(resources or SsoResourcePolicy(), GeometryWorkPolicy(), False),
-    )[0]
+        work=work,
+    )
+    if work.trimming_unavailable:
+        raise TrimmingGeometryUnavailableError("leanness proposal geometry is unavailable")
+    return result
 
 
 def _component_leanness_pass(
@@ -1405,6 +1469,8 @@ def _component_leanness_pass(
     skips the region-measure work needed to build them.
     The supplied work counter may include preceding trimming work; candidate
     admission and concise counts then cover both stages without relaxing limits.
+    Unavailable proposal arithmetic preserves the affected component and records
+    work.trimming_unavailable. Other available component proposals still run.
     """
 
     points = np.asarray(samples)
@@ -1455,9 +1521,25 @@ def _component_leanness_pass(
                 work.exhausted = True
                 break
             region = current[component]
-            removal_masks, payloads = _region_removal_proposals(
-                region, local, inside_component[:, component], inside_all_keep, int(remove_index)
-            )
+            try:
+                removal_masks, payloads = _region_removal_proposals(
+                    region,
+                    local,
+                    inside_component[:, component],
+                    inside_all_keep,
+                    int(remove_index),
+                )
+            except (TrimmingGeometryUnavailableError, GeometryUnavailableError) as error:
+                # Keep the affected geometry. A completed lack of useful cuts
+                # and an unavailable proposal are distinct outcomes.
+                status = (
+                    error.status
+                    if isinstance(error, GeometryUnavailableError)
+                    else "arithmetic-unavailable"
+                )
+                if not any(item.status == status for item in work.trimming_unavailable):
+                    work.trimming_unavailable.append(GeometryEvidence(None, False, status))
+                continue
             work.proposed += len(payloads)
             proposals: list[tuple[object, CandidateRegion, BoolArray]] = []
             for candidate_index, cut in enumerate(payloads):
@@ -1466,7 +1548,7 @@ def _component_leanness_pass(
                     break
                 work.completed += 1
                 labels = inside_component[:, component] & ~removal_masks[:, candidate_index]
-                proposal = _apply_region_trimming(region, local, labels, (cut,))
+                proposal = _apply_region_trimming(region, local, labels, (cut,), work=work)
                 if proposal is None:
                     continue
                 actual_inside = proposal.classify(local).is_inside

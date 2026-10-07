@@ -124,10 +124,16 @@ class PlottingTests(unittest.TestCase):
             [label.get_text() for label in axes.get_xticklabels()],
             ["length", "width"],
         )
-        self.assertLessEqual(
-            {"2.0", "8.0", "12.0", "18.0"},
-            {text.get_text() for text in axes.texts},
-        )
+        interval_lines = [line for line in axes.lines if line.get_color() == "cyan"]
+        self.assertTrue(interval_lines)
+        for position in axes.get_xticks():
+            self.assertTrue(
+                any(
+                    np.allclose(line.get_xdata(), [position, position], rtol=0, atol=1e-12)
+                    and np.allclose(line.get_ydata(), [0.2, 0.8], rtol=0, atol=1e-12)
+                    for line in interval_lines
+                )
+            )
 
         with self.assertRaisesRegex(ValueError, "inside"):
             plot_intervals(

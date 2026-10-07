@@ -566,6 +566,9 @@ class ComponentIterationRecord(SsoIterationRecord):
         Unavailable changes are ``None`` and cannot certify convergence.
     geometry_tie_evidence : tuple[GeometryEvidence, ...]
         Reasons exact ranking ties could not use a canonical geometry key.
+    trimming_geometry_evidence : tuple[GeometryEvidence, ...]
+        Reasons trimming or leanness could not represent requested geometry.
+        Nonempty evidence makes the trimming search incomplete.
     """
 
     component_measure_before_trim: FloatArray = field(
@@ -591,6 +594,7 @@ class ComponentIterationRecord(SsoIterationRecord):
     trimming_diagnostics_generated: int = 0
     geometry_evidence: tuple[GeometryEvidence, ...] = ()
     geometry_tie_evidence: tuple[GeometryEvidence, ...] = ()
+    trimming_geometry_evidence: tuple[GeometryEvidence, ...] = ()
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -626,13 +630,20 @@ class SsoOptimizationResult(ImmutableArrayRecord):
 
 
 class SsoTerminationReason(StrEnum):
-    """Reason a stochastic search stopped; this is not a feasibility proof."""
+    """Reason a stochastic search stopped; this is not a feasibility proof.
+
+    ``geometry-unavailable`` means requested trimming or leanness arithmetic
+    could not preserve representable geometry. Safe available work is retained.
+    This reason differs from ``work-limit``, which reports resource exhaustion.
+    An unavailable trimming search cannot certify convergence.
+    """
 
     ITERATION_LIMIT = "iteration-limit"
     EVALUATION_LIMIT = "evaluation-limit"
     CONVERGED = "converged"
     NOT_RUN = "not-run"
     WORK_LIMIT = "work-limit"
+    GEOMETRY_UNAVAILABLE = "geometry-unavailable"
     INVALID_SAMPLE = "invalid-consolidation-sample"
 
 
@@ -674,6 +685,8 @@ class ComponentOptimizationResult(SsoOptimizationResult):
         Chronological read-only optimization iteration records.
     termination_reason : SsoTerminationReason
         Observed stopping condition, separate from sampled feasibility.
+        ``GEOMETRY_UNAVAILABLE`` retains safe regions when proposal arithmetic
+        is unavailable. It cannot certify convergence or imply resource exhaustion.
     final_measure : float | None
         Product measure of returned regions after final leanness, when known.
     final_component_measure : FloatArray | None
@@ -682,6 +695,9 @@ class ComponentOptimizationResult(SsoOptimizationResult):
         Boundary reconstruction status of each returned component. This is
         separate from a repeatable Monte Carlo measure estimate. Incomplete
         boundary work preserves the region and its available measure estimate.
+    trimming_geometry_evidence : tuple[GeometryEvidence, ...]
+        Trimming and leanness failures retained across all executed iterations.
+        Arithmetic-unavailable proposals stop further iterations after safe available work.
     """
 
     candidate_regions: tuple[object, ...]
@@ -691,6 +707,7 @@ class ComponentOptimizationResult(SsoOptimizationResult):
     final_measure: float | None = None
     final_component_measure: FloatArray | None = None
     final_geometry_evidence: tuple[GeometryEvidence, ...] = ()
+    trimming_geometry_evidence: tuple[GeometryEvidence, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)

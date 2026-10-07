@@ -1,7 +1,15 @@
 # Solution-space optimization (SSO) application programming interface (API)
 
-Read the [generated module reference](../api.md) for signatures and source docstrings.
+Read the [`designopt.sso` reference](modules/designopt/sso.md) for signatures and source docstrings.
+Use the [source module index](modules/index.md) to find individual implementation modules.
 The sections below explain domain behavior and its mechanisms.
+
+Importing `designopt.sso` alone does not load every implementation or plotting module.
+Requesting a public export loads the module that defines it.
+This deferred importing is lazy loading.
+Schema and protocol imports therefore avoid unrelated plotting imports.
+Required dependencies remain required.
+An unavailable dependency can raise an import error when its owning export is first requested.
 
 ## Solution-space optimization
 
@@ -29,6 +37,12 @@ A callback is a supplied function called by the algorithm. Bound
 `maximum_passes`, `resources`, and `geometry_work` policies intersect with caller
 hard limits; the tighter cap applies. Bound `retain_diagnostics` cannot enable
 history when the coordinating call disabled it.
+
+If a component trimming or leanness proposal cannot preserve representable geometry, optimization retains safe available work.
+It then stops further iterations with `SsoTerminationReason.GEOMETRY_UNAVAILABLE`.
+Read `result.trimming_geometry_evidence` for reasons across executed iterations.
+This differs from `WORK_LIMIT`, which reports resource exhaustion.
+Unavailable arithmetic can hide a useful cut, so the incomplete search cannot certify convergence.
 
 Selective projections retain raw deficit evidence and mask disabled performance
 and physical requirements with neutral negative infinity. Active-only margins

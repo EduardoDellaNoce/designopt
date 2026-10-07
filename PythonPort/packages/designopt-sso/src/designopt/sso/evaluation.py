@@ -21,6 +21,7 @@ from __future__ import annotations
 import inspect
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from functools import partial
 from typing import ClassVar, Literal, Protocol, cast, runtime_checkable
 
 import numpy as np
@@ -40,6 +41,7 @@ from designopt.core import requirement_space_labels as requirement_space_labels
 from designopt.core.arrays import ImmutableArrayRecord, as_float_array, as_samples
 from designopt.core.configuration import clone_configuration
 from designopt.core.evaluation import ScoreFunction, ScoreOptions, finite_solver_residuals
+from designopt.core.geometry import Box
 from designopt.core.mapping import Predictor
 from designopt.core.regions import prepare_distance_metric
 
@@ -1470,7 +1472,8 @@ class CompensationEvaluationOutput(ImmutableArrayRecord):
     number_initial_evaluations : IntArray | None
         Initial evaluation count, or ``None`` when it was not retained.
     number_of_evaluations : IntArray
-        Actual base-model rows per A-space row, always retained.
+        Actual leaf-model rows per A-space row, always retained. Composite base
+        evaluators contribute all submitted leaf rows. Cached evidence adds no work.
     final_evaluation_source : tuple[str, ...]
         Selected evidence source: initial, independently verified, or supplied function or object.
     """
@@ -1745,9 +1748,8 @@ def _minimum_distance_path(
         )
     points = np.asarray(samples, dtype=np.float64)
     if normalize_dimensions and points.shape[1]:
-        span = np.ptp(points, axis=0)
-        span[span <= 0.0] = 1.0
-        points = (points - np.min(points, axis=0)) / span
+        # Scale wide intervals before subtraction. Constant coordinates stay zero.
+        points = Box(np.min(points, axis=0), np.max(points, axis=0)).unit_coordinates(points)
     metric_options = dict(distance_options or {})
     if isinstance(metric, str) and number_samples > 1:
         metric, metric_options = prepare_distance_metric(
@@ -1886,10 +1888,13 @@ class CompensationEvaluator:
     scoring : CompensationScoring
         One policy for initial ranking, built-in objective, final ranking and
         retained score. Satisfaction checks use deficits independently of scores.
+        For the native optimizer, including ``functools.partial`` configuration,
+        this policy overrides optimizer-bound scoring options.
     use_additional_initial : bool, default=True
         Enable the additional-start source independently of the given start.
     noisy_repeats : bool, default=False
         Retain repeated starts and disable built-in optimizer cache reuse.
+        This setting also overrides the native optimizer's bound repeat policy.
     verify_optimizer_evaluation : bool, default=True
         Resolve each returned design against owned base-model evidence before
         decisions. Identical repeatable designs reuse owned evidence;
@@ -2303,7 +2308,7 @@ class CompensationEvaluator:
             input and result rules.
         """
         with _model_work_operation(self.model_work) as budget:
-            result = self._evaluate(samples)
+            result = self._evaluate(samples, budget)
             return replace(
                 result,
                 metadata=replace(
@@ -2311,8 +2316,22 @@ class CompensationEvaluator:
                 ),
             )
 
-    def _evaluate(self, samples: FloatArray) -> DesignEvaluation:
-        """Evaluate aligned compensation rows inside one shared work budget."""
+    def _evaluate(self, samples: FloatArray, budget: _ModelWorkBudget) -> DesignEvaluation:
+        """Evaluate aligned compensation rows and attribute actual nested model work.
+
+        Parameters
+        ----------
+        samples : FloatArray
+            A-space or explicitly enabled full-design rows.
+        budget : _ModelWorkBudget
+            Shared operation counter. Its change around each base query includes
+            every leaf model in a composed evaluator. Cached evidence adds no work.
+
+        Returns
+        -------
+        DesignEvaluation
+            Deficits and per-A-row actual model counts in input order.
+        """
         design_sample = as_samples(samples)
         full_input = design_sample.shape[1] == self.a_space_mask.size
         if full_input:
@@ -2402,9 +2421,19 @@ class CompensationEvaluator:
                 degenerate_distance_policy=self.a_space_degenerate_distance_policy,
             )
         optimizer_options = dict(self.optimizer_options)
-        if self.optimizer is scipy_compensation_optimizer:
+        native_optimizer = self.optimizer
+        while isinstance(native_optimizer, partial):
+            native_optimizer = native_optimizer.func
+        if native_optimizer is scipy_compensation_optimizer:
             optimizer_options["scoring"] = self.scoring
             optimizer_options["noisy_repeats"] = self.noisy_repeats
+        b_space_center = (
+            Box(self.b_space_lower_bound, self.b_space_upper_bound).interpolate(
+                np.full((1, self._b_indices.size), 0.5)
+            )[0]
+            if self.use_b_space_center
+            else None
+        )
 
         for original_index in path_order:
             a_current = a_samples[original_index]
@@ -2433,8 +2462,8 @@ class CompensationEvaluator:
                 starts.append(current_b[original_index])
             if self.use_given_initial and self.b_space_initial_design is not None:
                 starts.append(self.b_space_initial_design)
-            if self.use_b_space_center:
-                starts.append((self.b_space_lower_bound + self.b_space_upper_bound) / 2)
+            if b_space_center is not None:
+                starts.append(b_space_center)
             if self.use_additional_initial and self.additional_initial_designs is not None:
                 starts.extend(self.additional_initial_designs)
             unique_starts: list[FloatArray] = []
@@ -2467,8 +2496,9 @@ class CompensationEvaluator:
                 key = tuple(float(value) for value in point)
                 if not self.noisy_repeats and key in owned_cache:
                     return owned_cache[key]
+                before_work = budget.summary().total_rows
                 result = self._evaluate_pair(a_design, point)
-                evaluation_counts[row_index] += 1
+                evaluation_counts[row_index] += budget.summary().total_rows - before_work
                 if not self.noisy_repeats:
                     owned_cache[key] = result
                 return result
