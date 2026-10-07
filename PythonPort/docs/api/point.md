@@ -19,7 +19,10 @@ Gradient records describe a transition from `starting_point` to `point`.
 `starting_point`. Results use `initial_point` and `initial_objective_value` for
 the initial state. Method overviews explain population and acquisition timing.
 
-Every callback uses sample-major arrays: one design per row.
+Objective and constraint callbacks use sample-major arrays: one design per row.
+Local derivative and line-search callbacks receive one design vector.
+Stop callbacks receive the method's current iteration record.
+These interfaces separate batch model evaluation from single-design steps and progress decisions.
 Constraint matrices have exactly one row per requested design, including empty requests.
 `(0, k)` preserves the known width of an empty request.
 `None` or `[]` denotes an absent constraint channel, a group of returned constraint columns.
@@ -53,7 +56,7 @@ Rejected `+inf` residuals use weighted finite placeholders. A separate, unweight
 positive inequality preserves rejection, even when a custom mapper omits that response.
 Rejected objectives use the finite placeholder one. Final qualification keeps raw
 rejection authoritative. Ordinary objective and nonlinear residual callbacks still
-require finite values; `NaN` is invalid at every response boundary.
+require finite values; not-a-number (`NaN`) is invalid at every response boundary.
 
 Quantity mappers receive only nonrejected rows. Multiple objective columns retain
 the selected solver's scalarization. Mappers must support `(0, k)` response batches to discover unknown

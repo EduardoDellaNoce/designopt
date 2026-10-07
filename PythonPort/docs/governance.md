@@ -12,8 +12,9 @@ and qualification are self-contained.
 ### Search outcomes
 
 Bounded search has three outcomes: `FEASIBLE`, `CERTIFIED_INFEASIBLE`, and
-`SEARCH_MISS`. Use an infeasibility cache or prune containing subsets only when a mathematical or exhaustive certificate supports the decision.
+`SEARCH_MISS`. Use an infeasibility cache or prune larger requirement groups only when a mathematical or exhaustive certificate supports the decision.
 A cache stores previous results. Pruning removes searches proved unable to succeed.
+Adding requirements cannot create a feasible design for a certified infeasible group.
 The compatibility `feasible` property simplifies successful-result checks.
 It does not supply evidence for pruning.
 
@@ -68,7 +69,8 @@ Never overwrite a collision silently.
 
 ### Public API and release boundary
 
-Only names intentionally exported through reviewed `__all__` lists are public.
+Where a module defines `__all__`, it declares that module's intended exports.
+Other documented public definitions remain available from their owning source modules.
 Generated API references discover source modules, including their documented constants and types.
 Compatibility declarations belong to each owning `pyproject.toml`.
 Selected runtime and installation lanes provide evidence for the declared environments.

@@ -25,6 +25,27 @@ It does not certify every design in the returned region. Benchmark modules
 and `benchmarking_surrogate.py` expose plotting or sweep entry points. Select
 benchmarks, sample counts, and maximum repetition counts before a large study.
 Figures returned by plotting functions can be saved with `figure.savefig(path)`.
+For an interactive benchmark curve, supply a caller-owned figure with a graphical Matplotlib backend:
+
+```python
+import matplotlib.pyplot as plt
+from examples.simple_examples.visualize_benchmark_functions import (
+    compute_benchmark_statistics,
+    plot_benchmark_1d,
+)
+
+statistics = compute_benchmark_statistics("ForresterEtAl2008", n_samples_1d=100)
+figure = plt.figure()
+try:
+    plot_benchmark_1d(statistics, figure=figure)
+    plt.show()
+finally:
+    plt.close(figure)
+```
+
+The plot helper's default figure has no window controller and supports saving or embedding.
+Supplying a pyplot figure gives the backend a window to display; closing it releases that owned window.
+The two-dimensional surface and projection helpers accept the same `figure` option.
 A seed selects a reproducible initial state for the random number generator.
 Repeat scientific comparisons across seeds and report uncertainty.
 

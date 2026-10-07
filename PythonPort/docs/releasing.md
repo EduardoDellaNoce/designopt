@@ -342,7 +342,7 @@ This release attestation records their decisions and binds them to the exact rel
 Record their identities, review and approval references, decisions, and exact publication target.
 Record timezone-aware approval timestamps later than qualification.
 The default template denies both decisions. It is valid only for the report,
-commit, artifact hashes, and evidence hashes from which it was generated. Once
+source content identity, artifact hashes, and evidence hashes from which it was generated. Once
 the two people have reviewed and approved that exact release, the publication
 owner may explicitly invoke `--publish` after successful `--release-support` checks:
 

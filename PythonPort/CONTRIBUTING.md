@@ -131,9 +131,11 @@ Reports, logs, tested distributions, and their hashes remain under `--artifact-r
 
 Record component changes under `## Unreleased` in the owning
 `packages/<distribution>/CHANGELOG.md`; app changes belong in
-`apps/designopt-xray/CHANGELOG.md`. The root `CHANGELOG.md` describes the
-metadata-only umbrella's dependency selection. This umbrella installs component packages and has no numerical code of its own. Every project is independently
-versioned and released. Use
+`apps/designopt-xray/CHANGELOG.md`.
+The root `CHANGELOG.md` records workspace tooling, qualification policy, and example changes.
+It also records umbrella metadata and dependency selection.
+The umbrella installs component packages and has no numerical code of its own.
+Every project is independently versioned and released. Use
 `prepare_release.py <distribution> <version> --dry-run` to inspect a proposed
 metadata update, then run it without `--dry-run` when ready. The helper updates
 metadata and `uv.lock` only after an isolated candidate lock passes.

@@ -58,6 +58,11 @@ so later deliberate model refitting remains observable.
 
 ## Box solution spaces
 
+Purity is the fraction of sampled designs acceptable under the selected requirement space.
+A region measure scores its size using the selected measure function.
+The default box measure multiplies interval-length products by the fraction of samples labelled useful.
+This factor discounts geometry with fewer useful samples. Neither metric proves that every contained design is acceptable.
+
 `optimize_box(evaluator, initial_box, design_space, options=BoxSsoOptions())`
 grows a box outward from a feasible seed and trims it back whenever sampling
 finds unacceptable designs, alternating exploration and consolidation phases
@@ -165,6 +170,7 @@ SSO rejects it as an unsupported optimization candidate before evaluation.
 
 Corner enumeration also has built-in work-budget options: `maximum_candidates`
 can cap the proposed orthants, and `maximum_work_bytes` defaults to 256 mebibytes (MiB).
+An orthant selects a positive or negative coordinate direction for each variable relative to a reference point.
 The work preflight checks estimated work before both scalar and vectorized distance evaluation.
 Use `corners_to_test="away"` when a single orthant proposal is appropriate.
 
@@ -197,10 +203,15 @@ Logical evaluation counts refer to requested designs. Model-work counts include 
 built-in trimmers. Bound settings may tighten the limit. A capped custom
 trimmer must declare `maximum_passes` and return valid `passes_completed` and
 `search_complete` evidence; unsupported strategies reject at preflight.
-Incomplete trimming takes the work-limit reason even when rejected samples
-happen to be absent from the partial geometry. Convergence, invalid-sample,
-and incomplete-work reasons keep their precedence over final logical-budget
+If a resource cap prevents complete trimming, the run reports `WORK_LIMIT`.
+This reason applies even when the retained partial geometry contains no rejected sample.
+Convergence, invalid-sample, and incomplete-work reasons keep their precedence over final logical-budget
 classification in both workflows.
+
+If component proposal arithmetic cannot preserve finite geometry, the run keeps available safe work and stops further iterations.
+It reports `GEOMETRY_UNAVAILABLE` and retains reasons in `trimming_geometry_evidence`.
+The unavailable cut could still improve the region, so this stop cannot certify convergence.
+This arithmetic limitation differs from resource exhaustion.
 
 `SsoResourcePolicy` adapts the computational fields of `ResourceBudgetPolicy`
 and bounds dense arrays created by this implementation, sampler proposals, assembled trimming
@@ -263,7 +274,7 @@ trusted, explicitly unbounded traversal.
 
 Common-design search records `SearchOutcome.FEASIBLE`, `CERTIFIED_INFEASIBLE`, or `SEARCH_MISS` on `CommonDesignResult`.
 A bounded search miss means no feasible design was found; it does not prove none exists.
-Therefore, never cache a miss as an infeasible subset or use it to prune containing subsets.
+Therefore, never cache a miss as an infeasible requirement group or use it to prune larger requirement groups.
 A cache stores previous results. Pruning removes a search branch on the basis of earlier evidence. The
 legacy `feasible` Boolean remains convenient for successful-result checks, but
 callers deciding whether to prune or stop must inspect `outcome`.
@@ -278,6 +289,7 @@ Assignment enumeration and exhaustive product-family entry points default to
 100,000-scheme and 100,000-pattern work limits. A trusted caller may pass an
 explicit alternative (including the documented unlimited override), but
 should estimate the Bell-number/combinatorial workload before doing so.
+The Bell number counts ways to group items into disjoint, nonempty sets.
 
 CSV, general workbook, and batch inputs accept a `WorkbookReadLimits` policy.
 Its defaults cap one file at 50 MiB and one worksheet at 200,000 rows, 1,024

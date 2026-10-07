@@ -7,7 +7,7 @@ before selecting a method. The runnable recipes specify bounds, deficit signs, b
 
 | Your task | A small starting choice |
 | --- | --- |
-| One smooth design with bounds and `c(x) <= 0` constraints | [Constrained point recipe](examples/tutorials.md#choose-a-bounded-workflow), then the `scipy-minimize` SLSQP adapter. |
+| One smooth design with bounds and `c(x) <= 0` constraints | [Constrained point recipe](examples/tutorials.md#choose-a-bounded-workflow), then the `scipy-minimize` Sequential Least Squares Programming (SLSQP) adapter. |
 | One design with a nonsmooth or multimodal objective | [Point methods](point-optimization.md): pattern search for local polling, or seeded differential evolution for broader search. |
 | A region meeting inclusive response limits | [Seeded box recipe](examples/tutorials.md#choose-a-bounded-workflow); use the separate sample check before relying on the region. |
 | An expensive evaluator | [Surrogate lessons](examples/tutorials.md), then [surrogate evaluation and active learning](surrogates.md). |

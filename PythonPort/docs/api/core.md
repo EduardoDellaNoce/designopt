@@ -102,7 +102,7 @@ Circle, ellipse, sphere and ellipsoid plotters accept `resource_policy`.
 estimates before construction. The default surface grid therefore fits both
 limits; large trusted requests use an explicitly larger `ResourceBudgetPolicy`.
 `colormap_viridis` and `colormap_cmocean` apply the same limits to returned
-level counts and resampling arrays. GIF rotation export budgets predictable
+level counts and resampling arrays. Graphics Interchange Format (GIF) rotation export budgets predictable
 retained frame bytes before capture. These estimates exclude Matplotlib
 artists/renderers, interpolator internals, encoder/subprocess allocations,
 and user-supplied option data; they are not whole-process memory limits.

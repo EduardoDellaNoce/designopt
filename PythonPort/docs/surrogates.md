@@ -61,10 +61,11 @@ The cascade convenience factory also accepts this optimizer and its scoped
 
 `SklearnRegressorSurrogate.fit` and `train_svm_classifier` accept `sample_weight`
 and `FitMetadataPolicy`. Row metadata follows nonfinite-row filtering.
-Nonfinite values are NaN or positive or negative infinity. Regression
+Nonfinite values are not-a-number (NaN) or positive or negative infinity. Regression
 updates append matching row metadata; omitted observation weights become unit
 weights for that batch. Static controls and metadata keys must remain consistent
-across updates. Pipeline weights route to the final step by default; an explicit
+across updates. Chained preprocessing and estimator steps form a Pipeline.
+Pipeline weights route to the final step by default; an explicit
 `sample_weight_parameter` selects another fit keyword. Unsupported backend
 metadata raises through the selected implementation, and global sklearn routing is unchanged.
 

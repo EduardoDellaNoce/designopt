@@ -32,8 +32,12 @@ result = run()
 ```
 
 Pass `save_directory="my-results"` to export or `show=True` to display. All
-three crash quantities retain active upper limits: energy and deformation
-order have upper limit zero, and maximum acceleration lies in `[0, 320]`.
+three crash quantities retain active upper limits: signed energy margin and deformation
+order have upper limit zero, and second-stage acceleration lies in `[0, 320]` metres per second squared (m/s²).
+The energy margin subtracts available absorption from initial kinetic energy; nonpositive values satisfy the absorption requirement.
+The deformation-order response is first-stage force minus second-stage force.
+When first-stage force does not exceed second-stage force, second-stage acceleration is also the peak acceleration.
+The order constraint therefore enforces the intended collapse order and this peak interpretation.
 See [Box X-Ray](../xray.md) for readiness and export contracts.
 
 The drone example uses the adjacent

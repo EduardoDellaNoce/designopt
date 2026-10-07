@@ -32,6 +32,9 @@ Malformed inputs, resource failures, and numerical range errors still raise diag
 Surrogate training and predictions require finite physical data.
 Material-property results provide `.to_mapping_result()`.
 For example, given an application `definition` and a compatible design row:
+This example uses metres, newtons, and kilograms.
+Use pascals for Young's modulus and yield strength, and kilograms per cubic metre for density.
+Consistent units make stiffness, force, displacement, and mass calculations agree.
 
 ```python
 from designopt.core.mapping import CallableMapping
@@ -71,8 +74,9 @@ Use `PreparedTrussApplication(definition, work_policy=...)` to retain fixed
 geometry across separate five-property batches. Its `evaluate()` method and
 both fixed/dependent material wrappers accept the optional material-feasibility
 estimator, including callable objects whose Boolean value is false. Supplied
-channels retain their widths for empty batches. Coordinates with movable NaNs
-require the movable-node path, which prepares the changed geometry for each row.
+channels retain their widths for empty batches.
+Not-a-number (NaN) placeholders mark movable coordinates in the application definition.
+These coordinates require the movable-node path, which prepares the changed geometry for each row.
 
 `TrussWorkPolicy(resource_policy=ResourceBudgetPolicy(), batch_size=256)` limits
 owned assembly, QR workspace, output snapshots and convenience design expansion

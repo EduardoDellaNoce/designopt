@@ -242,7 +242,9 @@ uv run python prepare_release.py designopt-point 0.1.1.dev0
 Use `designopt-xray` instead when preparing the app.
 The helper updates the selected distribution's authoritative version and release notes.
 It rejects downgrades and validates a candidate lock before replacing checkout files.
-Real final-release preparation requires clean source.
+Preparation accepts current uncommitted source.
+It snapshots consulted metadata and lock bytes before candidate generation.
+If those inputs change during candidate work, it rejects the stale plan and preserves concurrent edits.
 Handled replacement failures restore the prior metadata and lock bytes.
 Candidate packaging generates the citation version from project metadata.
 Preparation does not build, tag, push, or publish.
@@ -253,11 +255,13 @@ consumer range, including the umbrella, before preparing its lock and artifacts.
 For first-run issues, see the [setup and workflow troubleshooting guide](docs/examples/tutorials.md#if-the-first-run-fails).
 
 After candidate checks, `publish_qualified_artifacts.py` verifies the report and tested stage outputs.
-It also checks output freshness, the SBOM, provenance, stage evidence, and retained hashes.
+It also checks output freshness, the software bill of materials (SBOM), provenance, stage evidence, and retained hashes.
+The SBOM inventories resolved dependencies. Provenance records source, inputs, and build steps.
 By default, it performs verification only.
 Publication requires `--publish`, successful `--release-support` evidence, and an attestation bound to the exact release bytes.
 The attestation requires an independent reviewer and a separate publication owner.
-The tool uploads the qualified bytes directly without rebuilding them.
+The tool verifies fresh private copies of the approved archives and uploads only those copies.
+It does not rebuild them.
 
 See [the architecture guide](docs/architecture.md) and
 [the distribution and release guide](docs/releasing.md) for details.

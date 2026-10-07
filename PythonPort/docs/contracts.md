@@ -65,6 +65,8 @@ conversion policy so predictions and evaluations share a score scale.
 Unavailable or unprocessed information remains `None`.
 Numeric zero is a processed value.
 Fixed-shape regression metrics use NaN when adjusted R-squared is unknown or has insufficient observations.
+R-squared compares prediction error with observed target variation.
+Adjusted R-squared also accounts for predictor count.
 The model or caller supplies `n_predictors`.
 Only positive-weight observations contribute to the sample count.
 Ordinary R-squared remains available when target variance is defined.
@@ -87,7 +89,8 @@ Certified infeasibility proves that no such design exists.
 A search miss means only that the search found no witness.
 Use infeasibility caches or superset pruning only when a certificate supports them.
 A cache stores previous results. Pruning removes searches that earlier evidence proves cannot succeed.
-A certified infeasible intersection makes every containing intersection infeasible.
+A certified infeasible requirement group has no design satisfying all of its requirements.
+Adding requirements cannot create a feasible design, so larger requirement groups can be pruned.
 Convergence does not prove feasibility.
 Verify returned bounds, constraints, values, and evaluation evidence together.
 If refinement fails, preserve an already verified incumbent design, the best feasible design recorded so far.

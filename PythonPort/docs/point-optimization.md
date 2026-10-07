@@ -16,12 +16,15 @@ Results expose the solver's decisions and retained evidence.
   `LinearConstraints`;
 - zero-based integer-variable indices, where the first index is 0.
 
+Combining objective columns into one merit value is scalarization.
+The selected weights or callback define how the objectives compete.
+
 Designs, bounds, coefficients, controls and numerical callback outputs must be
 real. Validation inspects the original values before conversion to float, so
 complex arrays and complex values in object arrays raise `ValueError` with the
 owning parameter name, including zero-imaginary complex values. Real numeric
 object arrays are accepted. Finiteness remains specific to each boundary:
-bounds allow infinite endpoints, scalarization targets retain documented NaN
+bounds allow infinite endpoints, scalarization targets retain documented not-a-number (NaN)
 sentinels, and barriers may signal an excluded point with positive infinity.
 
 Linear and nonlinear residuals are combined automatically.
@@ -127,9 +130,12 @@ not silently reinterpreted as residuals. Custom residual solvers are called
 directly. `to_optimization_problem()` explicitly exposes the scalar cost with
 unbounded variables for consumers that need it.
 
-Both methods record linearization data at the starting point and residuals at
-the accepted endpoint. Their method modules explain rank handling and step
-acceptance. Least-squares success means a stopping criterion was met; noisy or
+Both methods record residuals, Jacobians, and gradients at the starting point.
+Each record identifies the retained endpoint and the last trial separately.
+The result's `final_residuals` belongs to its final retained design.
+These separate states explain the local model even when a trial is rejected.
+Their method modules explain rank handling and step acceptance.
+Least-squares success means a stopping criterion was met; noisy or
 inconsistent data can leave a nonzero residual at a valid optimum.
 
 ## Workflow wrappers
@@ -179,6 +185,8 @@ native pattern solver retains every poll, mesh size, objective, violation, and
 accepted candidate. Pareto search returns a dedicated
 `MultiobjectiveOptimizationResult` with its feasible nondominated archive,
 population, constraints, evaluation counts, and generation histories.
+For minimization, one design dominates another if no objective is worse and at least one is better.
+The archive retains feasible designs not dominated by other compared designs.
 
 ## Visualization results
 
@@ -213,6 +221,7 @@ pairwise design projection plus objective history.
 All model callbacks consume sample-major arrays. Local analytic derivative and
 line-search callbacks instead consume one design vector. Bounds-aware numerical
 stencils use one-sided differences at endpoints and skip fixed coordinates.
+A stencil specifies nearby evaluation coordinates and weights used to estimate derivatives.
 
 | Solver family | Bounds | General constraints | Integers | Objective | Trace |
 | --- | --- | --- | --- | --- | --- |
@@ -228,7 +237,7 @@ stencils use one-sided differences at endpoints and skip fixed coordinates.
 | Pareto | Finite box | Feasible archive | Yes | Vector | Population/front archive |
 | Bayesian | Finite box | Feasibility-aware acquisition/selection | No | Scalar | Fitted surrogate and evaluated points |
 | HiGHS linear programming | Finite or infinite bounds | Affine | No | Linear | Backend status; no pivot tableaux |
-| Native simplex | Finite lower bounds | Affine | No | Linear | Optional pivot diagnostics |
+| Native simplex | Finite lower bounds | Affine | No | Linear | Complete pivot history |
 | Native active-set QP | Box | Affine | No | Convex quadratic, including semidefinite | Active set/multipliers and optional iteration records |
 | SciPy minimize | Method-dependent | Method-dependent | No | Scalar | Callback iterations |
 | SciPy differential evolution | Finite box | Supported SciPy constraints | Yes | Scalar | Callback iterations |
