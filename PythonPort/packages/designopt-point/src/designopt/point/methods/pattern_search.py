@@ -12,7 +12,7 @@ Among infeasible candidates, prefer lower violation and then an improving
 objective when violations are close.
 Complete polling selects the best improving evaluated candidate; default
 polling stops at the first improvement.
-Expand the mesh after acceptance and reduce it otherwise.
+Expand the mesh after acceptance and reduce it after a complete unsuccessful poll.
 Stop on mesh tolerance, no remaining bounded motion, a callback, or an
 evaluation/iteration budget.
 An infeasible endpoint cannot report convergence success.
@@ -79,7 +79,7 @@ class PatternSearchOptions(ImmutableArrayRecord):
     """Configure bounded coordinate polling, mesh changes, and stopping.
 
     Default to 100 iterations, 10000 objective rows, and initial_mesh_size=0.1.
-    Expand an accepted mesh by 2 and reduce an unsuccessful mesh by 0.5.
+    Expand an accepted mesh by 2 and reduce a complete unsuccessful mesh by 0.5.
     mesh_tolerance=1e-6 controls geometric stopping; objective_tolerance=0 controls
     required feasible objective improvement.
     Default polling stops at the first improving point and keeps a fixed
@@ -102,7 +102,7 @@ class PatternSearchOptions(ImmutableArrayRecord):
     mesh_expansion : float
         Factor by which the mesh size grows after a successful poll.
     mesh_contraction : float
-        Factor by which the mesh size shrinks after an unsuccessful poll.
+        Factor by which the mesh size shrinks after a complete unsuccessful poll.
     mesh_tolerance : float
         Mesh size below which the search is considered converged.
     objective_tolerance : float
@@ -111,6 +111,7 @@ class PatternSearchOptions(ImmutableArrayRecord):
     complete_poll : bool
         Whether every poll direction is evaluated before choosing the best,
         instead of stopping at the first improving direction.
+        Rank qualifying candidates without reapplying objective_tolerance.
     randomize_poll : bool
         Whether the order in which poll directions are tried is randomized
         each iteration.
@@ -227,6 +228,7 @@ def pattern_search(
     The mesh sets their relative step spacing.
     Expanding after improvement explores farther; contraction tests nearer designs after
     unsuccessful polls.
+    A budget-truncated unsuccessful poll cannot justify mesh convergence.
 
     Parameters
     ----------
@@ -278,6 +280,7 @@ def pattern_search(
         if options.randomize_poll:
             poll_points = poll_points[generator.permutation(poll_points.shape[0])]
         remaining = options.max_evaluations - evaluator.objective_evaluations
+        poll_complete = poll_points.shape[0] <= remaining
         poll_points = poll_points[:remaining]
         poll_objectives: list[float] = []
         poll_violations: list[float] = []
@@ -304,9 +307,10 @@ def pattern_search(
                     candidate_constraints,
                     poll_objectives[best_index],
                     poll_constraints[best_index],
-                    options.objective_tolerance,
+                    0.0,
                     constraint_tolerance,
                 ):
+                    # Qualify against the incumbent once, then rank qualified candidates.
                     best_index = index
                 if not options.complete_poll:
                     accepted_index = index
@@ -333,12 +337,17 @@ def pattern_search(
             )
         )
         _retain_history(history, options.history_stride, options.history_limit)
-        mesh_size *= (
-            options.mesh_expansion if accepted_index is not None else options.mesh_contraction
-        )
+        if accepted_index is not None:
+            mesh_size *= options.mesh_expansion
+        elif poll_complete:
+            mesh_size *= options.mesh_contraction
         if options.stop_callback is not None and options.stop_callback(history[-1]):
             status = OptimizationStatus.STOPPED
             message = "Stopped by callback."
+            break
+        if accepted_index is None and not poll_complete:
+            status = OptimizationStatus.MAX_EVALUATIONS
+            message = "Maximum objective evaluations reached before completing the poll."
             break
         if mesh_size <= options.mesh_tolerance:
             status = OptimizationStatus.CONVERGED

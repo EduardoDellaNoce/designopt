@@ -554,21 +554,50 @@ def _constrained_ranking(
 def _nondominated_ranks(objectives: FloatArray, tolerance: float) -> np.ndarray:
     """Assign successive integer Pareto-front ranks to objective rows.
 
-    Remove one nondominated front at a time, starting from rank zero.
-    Raise a numerical error if a nonempty remaining set produces no removable
-    front.
-    Lower rank means fewer dominating fronts precede that row.
+    Use finite validated objective rows and a nonnegative strict-improvement tolerance.
+    Sort rows lexicographically, comparing the first objective before later objectives.
+    Exact weak dominance places every dominator before the row it dominates.
+    At the first differing objective, the dominator has a smaller value.
+    A strict-improvement tolerance removes edges without changing this acyclic order.
+    Give a row rank zero if no earlier row dominates it. Otherwise, give it one
+    plus the highest dominating predecessor rank.
+    This longest-path rule matches successive removal of nondominated fronts.
+    Compare each earlier/later pair once, using quadratic work and linear input-sized
+    storage. Do not store a quadratic dominance graph.
+
+    Parameters
+    ----------
+    objectives : FloatArray
+        Finite matrix with one design per row and one objective per column.
+    tolerance : float
+        Validated nonnegative margin for strict improvement in any objective.
+
+    Returns
+    -------
+    np.ndarray
+        Integer front ranks aligned with the original rows, starting at zero.
+
+    Raises
+    ------
+    FloatingPointError
+        Ranking fails to identify a removable rank-zero front for nonempty input.
     """
-    remaining = np.arange(objectives.shape[0])
     ranks = np.empty(objectives.shape[0], dtype=np.int64)
-    rank = 0
-    while remaining.size:
-        front = nondominated_mask(objectives[remaining], tolerance=tolerance)
-        if not np.any(front):
-            raise FloatingPointError("Pareto ranking failed to produce a removable front.")
-        ranks[remaining[front]] = rank
-        remaining = remaining[~front]
-        rank += 1
+    order = np.lexsort(objectives.T[::-1])
+    ordered = objectives[order]
+    ordered_ranks = np.empty(objectives.shape[0], dtype=np.int64)
+    for position, candidate in enumerate(ordered):
+        previous = ordered[:position]
+        weakly_better = np.all(previous <= candidate, axis=1)
+        with np.errstate(over="ignore"):
+            strictly_better = np.any(previous < candidate - tolerance, axis=1)
+        dominators = weakly_better & strictly_better
+        ordered_ranks[position] = (
+            1 + int(np.max(ordered_ranks[:position][dominators])) if np.any(dominators) else 0
+        )
+    ranks[order] = ordered_ranks
+    if ranks.size and not np.any(ranks == 0):
+        raise FloatingPointError("Pareto ranking failed to produce a removable front.")
     return ranks
 
 
@@ -578,8 +607,21 @@ def _crowding_distance(objectives: FloatArray) -> FloatArray:
     Use the Non-dominated Sorting Genetic Algorithm II (NSGA-II) distance rule.
     Give boundary members infinite distance and sum normalized neighboring gaps for
     interior members.
+    Include every positive resolved span, regardless of objective units.
+    Rescale overflowing spans before subtraction to preserve finite normalized gaps.
     For at most two members, return infinite distance for every member.
     Larger distance favors wider objective-space coverage within the same rank.
+
+    Parameters
+    ----------
+    objectives : FloatArray
+        Finite objective-row matrix for one nondominated front.
+
+    Returns
+    -------
+    FloatArray
+        Dimensionless distances aligned with input rows. Boundary rows have
+        infinite distance. Constant columns contribute no interior distance.
     """
     count, objective_count = objectives.shape
     if count <= 2:
@@ -588,12 +630,15 @@ def _crowding_distance(objectives: FloatArray) -> FloatArray:
     for column in range(objective_count):
         order = np.argsort(objectives[:, column], kind="stable")
         distance[order[[0, -1]]] = np.inf
-        span = objectives[order[-1], column] - objectives[order[0], column]
-        if span > np.finfo(np.float64).eps:
+        values = objectives[order, column]
+        with np.errstate(over="ignore"):
+            span = values[-1] - values[0]
+        if np.isinf(span):
+            values = values / np.max(np.abs(values))
+            span = values[-1] - values[0]
+        if span > 0.0:
             interior = order[1:-1]
-            distance[interior] += (
-                objectives[order[2:], column] - objectives[order[:-2], column]
-            ) / span
+            distance[interior] += (values[2:] - values[:-2]) / span
     return distance
 
 

@@ -68,7 +68,6 @@ import numpy as np
 from numpy.random import Generator, default_rng
 from scipy.linalg import cho_factor, cho_solve
 from scipy.optimize import minimize
-from scipy.spatial.distance import cdist
 from scipy.stats import norm
 
 from designopt.core.arrays import ImmutableArrayRecord
@@ -859,6 +858,8 @@ class GaussianProcess(ImmutableArrayRecord):
     Use positive length_scale and nonnegative noise, defaulting to 1 and 1e-8.
     Center values on their empirical mean and factor the dense covariance with
     Cholesky decomposition.
+    Scale the mean reduction and kernel distances before arithmetic that can overflow.
+    Reject nonfinite centered values, factors, or fitted weights at construction.
     Noise adds observation variance to the training diagonal and response
     predictions.
     The isotropic kernel uses one length scale for every coordinate; caller
@@ -881,6 +882,14 @@ class GaussianProcess(ImmutableArrayRecord):
     noise : float
         Nonnegative observation-noise variance in squared response units. Added
         to the training kernel diagonal and to response predictive variance.
+
+    Raises
+    ------
+    ValueError
+        Training data or hyperparameters are invalid, or centered observations
+        and fitted weights exceed the finite numerical range.
+    numpy.linalg.LinAlgError
+        The covariance is not positive definite at the supplied noise variance.
     """
 
     training_points: FloatArray
@@ -906,15 +915,25 @@ class GaussianProcess(ImmutableArrayRecord):
             or self.noise < 0.0
         ):
             raise ValueError("length_scale must be positive and noise nonnegative.")
-        object.__setattr__(self, "training_points", points)
-        object.__setattr__(self, "training_values", values)
         kernel = _rbf_kernel(points, points, self.length_scale)
         kernel.flat[:: kernel.shape[0] + 1] += self.noise
         factor = cho_factor(kernel, lower=True, check_finite=False)
-        mean = float(np.mean(values))
+        if not np.all(np.isfinite(factor[0])):
+            raise ValueError(
+                "GaussianProcess covariance factor exceeds the finite numerical range."
+            )
+        mean, centered = _center_training_values(values)
+        with np.errstate(over="ignore", invalid="ignore"):
+            alpha = cho_solve(factor, centered, check_finite=False)
+        if not np.all(np.isfinite(alpha)):
+            raise ValueError(
+                "training_values produce fitted weights outside the finite numerical range."
+            )
+        object.__setattr__(self, "training_points", points)
+        object.__setattr__(self, "training_values", values)
         object.__setattr__(self, "_factor", factor)
         object.__setattr__(self, "_mean", mean)
-        object.__setattr__(self, "_alpha", cho_solve(factor, values - mean, check_finite=False))
+        object.__setattr__(self, "_alpha", alpha)
         ImmutableArrayRecord.__post_init__(self)
 
     def predict(
@@ -977,7 +996,8 @@ class GaussianProcess(ImmutableArrayRecord):
         """Return the centered training-data log marginal likelihood at fitted parameters.
 
         Use covariance fit, determinant, and Gaussian normalization terms.
-        If covariance factorization is singular, return negative infinity.
+        If covariance factorization is singular or fitted arithmetic exceeds the finite
+        numerical range, return negative infinity.
         This likelihood scores how well the fitted kernel explains the observed scalar
         variation.
 
@@ -989,7 +1009,7 @@ class GaussianProcess(ImmutableArrayRecord):
         -------
         float
             Log marginal likelihood of the centered training targets. A
-            singular covariance produces ``-inf``.
+            singular covariance or unrepresentable fit produces ``-inf``.
         """
 
         return _log_marginal_likelihood(
@@ -1117,14 +1137,80 @@ class GaussianProcess(ImmutableArrayRecord):
 def _rbf_kernel(left: FloatArray, right: FloatArray, length_scale: float) -> FloatArray:
     """Return an isotropic radial basis function (RBF) cross-covariance matrix.
 
-    Use squared Euclidean distances between left and right design rows and the
-    common length_scale.
-    Evaluate exp(-0.5*distance_squared/length_scale**2) without constructing a
-    three-dimensional coordinate-difference tensor.
+    Divide coordinate differences by length_scale before squaring them.
+    If subtraction overflows, divide the original coordinates before subtraction.
+    Infinite dimensionless distances represent zero correlation; reject indeterminate values.
+    Accumulate one coordinate at a time in two-dimensional distance storage.
+    Evaluate exp(-0.5*dimensionless_distance_squared), without a coordinate-difference tensor.
     Nearby designs therefore have higher prior correlation.
+
+    Parameters
+    ----------
+    left, right : FloatArray
+        Validated finite design-row matrices with the same coordinate width.
+    length_scale : float
+        Validated finite positive distance scale in the supplied coordinate units.
+
+    Returns
+    -------
+    FloatArray
+        Dimensionless covariance matrix with shape (n_left, n_right).
+
+    Raises
+    ------
+    ValueError
+        Kernel arithmetic produces an indeterminate value outside the finite numerical range.
     """
-    distance_squared = cdist(left, right, metric="sqeuclidean")
-    return np.asarray(np.exp(-0.5 * distance_squared / (length_scale**2)), dtype=np.float64)
+    distance_squared = np.zeros((left.shape[0], right.shape[0]), dtype=np.float64)
+    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+        for column in range(left.shape[1]):
+            difference = left[:, [column]] - right[:, column]
+            overflowed = np.isinf(difference)
+            difference /= length_scale
+            if np.any(overflowed):
+                scaled_difference = (
+                    left[:, [column]] / length_scale - right[:, column] / length_scale
+                )
+                difference[overflowed] = scaled_difference[overflowed]
+            np.square(difference, out=difference)
+            distance_squared += difference
+        distance_squared *= -0.5
+        np.exp(distance_squared, out=distance_squared)
+    if not np.all(np.isfinite(distance_squared)):
+        raise ValueError("GaussianProcess kernel exceeds the finite numerical range.")
+    return distance_squared
+
+
+def _center_training_values(values: FloatArray) -> tuple[float, FloatArray]:
+    """Return an overflow-safe empirical mean and centered finite observations.
+
+    Divide finite nonempty values by their largest magnitude before reducing their mean.
+    Restore response units after the reduction. This avoids overflow when a finite
+    constant response would overflow an unscaled sum.
+    Subtract the mean and reject centered responses beyond the finite numerical range.
+
+    Parameters
+    ----------
+    values : FloatArray
+        Nonempty finite scalar observation vector.
+
+    Returns
+    -------
+    tuple[float, FloatArray]
+        Empirical mean and aligned centered observations in the original response units.
+
+    Raises
+    ------
+    ValueError
+        Centered observations cannot be represented as finite float64 values.
+    """
+    scale = float(np.max(np.abs(values)))
+    mean = float(np.mean(values / scale) * scale) if scale > 0.0 else 0.0
+    with np.errstate(over="ignore", invalid="ignore"):
+        centered = values - mean
+    if not np.isfinite(mean) or not np.all(np.isfinite(centered)):
+        raise ValueError("training_values cannot be centered within the finite numerical range.")
+    return mean, centered
 
 
 def _validate_hyperparameter_bounds(bounds: tuple[float, float], name: str) -> tuple[float, float]:
@@ -1156,24 +1242,29 @@ def _log_marginal_likelihood(
 
     Add noise to the radial basis covariance diagonal and use a Cholesky solve.
     Combine the quadratic fit term, log determinant, and Gaussian normalization.
-    If factorization fails, return negative infinity so invalid covariance models
+    If factorization or finite fitting fails, return negative infinity so invalid covariance models
     cannot improve the fit.
     """
 
-    kernel = _rbf_kernel(training_points, training_points, length_scale)
-    kernel.flat[:: kernel.shape[0] + 1] += noise
-    centered = training_values - np.mean(training_values)
     try:
+        kernel = _rbf_kernel(training_points, training_points, length_scale)
+        kernel.flat[:: kernel.shape[0] + 1] += noise
+        _, centered = _center_training_values(training_values)
         factor, lower = cho_factor(kernel, lower=True, check_finite=False)
-        kernel_weights = cho_solve((factor, lower), centered, check_finite=False)
-    except np.linalg.LinAlgError:
+        with np.errstate(over="ignore", invalid="ignore"):
+            kernel_weights = cho_solve((factor, lower), centered, check_finite=False)
+    except (np.linalg.LinAlgError, ValueError):
+        return -np.inf
+    if not np.all(np.isfinite(factor)) or not np.all(np.isfinite(kernel_weights)):
         return -np.inf
     log_determinant_term = float(np.sum(np.log(np.diag(factor))))
-    return float(
-        -0.5 * centered @ kernel_weights
-        - log_determinant_term
-        - 0.5 * training_values.size * np.log(2.0 * np.pi)
-    )
+    with np.errstate(over="ignore", invalid="ignore"):
+        likelihood = float(
+            -0.5 * centered @ kernel_weights
+            - log_determinant_term
+            - 0.5 * training_values.size * np.log(2.0 * np.pi)
+        )
+    return likelihood if np.isfinite(likelihood) else -np.inf
 
 
 def _negative_log_marginal_likelihood(

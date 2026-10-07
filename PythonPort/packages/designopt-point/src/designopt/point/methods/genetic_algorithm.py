@@ -249,6 +249,8 @@ def roulette_wheel_selection(
     Draw the first member from all weights, then exclude it from the second draw.
     If remaining weights sum to zero, sample the other members uniformly.
     Different pairs can repeat the same members.
+    Rescale by the largest weight before normalization to prevent sum overflow.
+    Common positive weight scaling therefore preserves selection probabilities.
 
     Parameters
     ----------
@@ -281,16 +283,18 @@ def roulette_wheel_selection(
         raise ValueError("fitness must be a finite real numeric vector.")
     if np.any(values < 0.0):
         raise ValueError("fitness values must be nonnegative.")
-    total_fitness = float(np.sum(values))
-    if total_fitness <= 0.0:
+    maximum_fitness = float(np.max(values, initial=0.0))
+    if maximum_fitness <= 0.0:
         raise ValueError("the sum of fitness values must be positive.")
+    scaled_fitness = values / maximum_fitness
+    total_fitness = float(np.sum(scaled_fitness))
     couples = (
         values.size // 2 if number_of_couples is None else _number_of_couples(number_of_couples)
     )
     if couples > 0 and values.size < 2:
         raise ValueError("at least two individuals are required to form a pair.")
 
-    probabilities = values / total_fitness
+    probabilities = scaled_fitness / total_fitness
     first_parents = generator.choice(values.size, size=couples, replace=True, p=probabilities)
     pairs = np.empty((couples, 2), dtype=np.int64)
     pairs[:, 0] = first_parents
