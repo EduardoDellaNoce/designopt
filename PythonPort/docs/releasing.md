@@ -1,5 +1,9 @@
 # Distribution and releases
 
+Run the commands below from the `PythonPort` directory.
+They use single-line syntax for PowerShell and common Unix shells.
+Paste each command as one line.
+
 ## Independent release projects
 
 The root `designopt` project is an umbrella containing metadata only.
@@ -75,6 +79,14 @@ A transitive dependency is required by another dependency.
 ## Behavior tests and optional coverage
 
 `run_all_tests.py` discovers behavior tests and supports focused paths and marker selections.
+It streams output while tests run and owns their process lifetime.
+By default, it stops a selected suite after 1,800 seconds.
+Use `--timeout-seconds <positive-seconds>` to set another operational deadline.
+At the deadline, it terminates owned processes and returns exit code `124`.
+If descendants survive the main test process, it terminates them and returns exit code `125`.
+Descendants include child processes and the processes they create.
+A passing test summary alone does not establish completed process cleanup.
+The deadline bounds the run; it does not assess algorithm speed or numerical quality.
 Tests use controlled inputs and independently justified expectations.
 Analytic solutions, physical results, manual calculations, and invariants can establish those expectations.
 A tolerance permits arithmetic error appropriate to the calculation.
@@ -182,6 +194,8 @@ Use `designopt-xray` as the first argument for an app release. The command:
 6. reports that it did not build, tag, push, or publish anything.
 
 Atomic replacement makes each file's new bytes visible together.
+The version edit targets `[project].version` directly.
+Dependency and tool versions are separate fields.
 Preparation owns an exclusive workspace lock during planning, candidate generation, and replacement.
 The lock prevents another preparation process from updating the same workspace at that time.
 It snapshots consulted metadata and lock bytes before candidate work.
@@ -213,6 +227,9 @@ Run static checks first to find source problems before the longer behavior suite
 Both commands must pass against the source intended for review or release.
 If source changes after a check, repeat the affected checks.
 `--fail-on-skips` rejects runtime and collection skips with their reported causes.
+It removes ambient test-selection and import-redirection settings.
+Every selected test must produce an execution outcome.
+Ordinary diagnostic runs retain ambient pytest options for deliberate local selections.
 The ordinary suite excludes tests marked `slow`; dedicated integration lanes select those scenarios explicitly.
 Focused test paths establish behavior only for those selected tests.
 Ruff checks source style and common coding errors.
@@ -225,8 +242,7 @@ No central warning count or complete dependency-edge registry needs updating for
 Build and test the current candidate separately:
 
 ```shell
-uv run python run_pre_release_checks.py \
-  --artifact-root artifacts/pre-release/my-candidate-01
+uv run python run_pre_release_checks.py --artifact-root artifacts/pre-release/my-candidate-01
 ```
 
 This default run includes uncommitted source changes in one private snapshot.
@@ -253,8 +269,7 @@ Authored citation explanations remain intact.
 For public release support claims, add the applicable support lanes:
 
 ```shell
-uv run python run_pre_release_checks.py \
-  --artifact-root artifacts/pre-release/my-release-01 --release-support
+uv run python run_pre_release_checks.py --artifact-root artifacts/pre-release/my-release-01 --release-support
 ```
 
 `--release-support` adds security, documentation, selected runtimes, and dependency-range checks.
@@ -278,6 +293,10 @@ Publication requires successful support evidence for the tested candidate and se
 
 Execution files use a fresh temporary tree, separate from retained reports.
 The runner removes its own tree after success, failure, or cancellation.
+Successful results remain provisional while execution storage and ownership locks are cleaned.
+During this phase, `completion_pending` is true and the report's overall success flags are false.
+After both cleanup steps succeed, the runner atomically replaces the report with final successful evidence.
+Readers see complete report bytes because each replacement exposes the whole file together.
 If execution-storage or ownership-lock cleanup fails, the report records terminal failure.
 That candidate cannot qualify because the complete owned attempt did not finish successfully.
 Use `--environment-root <short-parent>` when a shorter local scratch parent is needed.
@@ -297,14 +316,17 @@ The release helper performs no network or registry operations.
 Verify the retained bytes without publishing:
 
 ```shell
-uv run python publish_qualified_artifacts.py \
-  --report artifacts/pre-release/my-release-01/pre-release-report.json
+uv run python publish_qualified_artifacts.py --report artifacts/pre-release/my-release-01/pre-release-report.json
 ```
 
 `publish_qualified_artifacts.py` verifies completed candidate checks and the tested artifact set.
+It rejects an active qualification ownership lock.
+An ownership lock marks an attempt that has not finished releasing its resources.
 A base candidate report can be verified or used to create an approval template.
 The verifier checks archive, log, retained lock, SBOM, and provenance hashes against the report.
 It uses the tested `qualification-inputs/uv.lock`, rather than later live-checkout lock bytes.
+SBOM names, versions, and package URLs must agree with that retained lock.
+A package URL identifies a dependency by ecosystem, name, and version.
 The stage specification defines required evidence; stage ordering is not a qualification rule.
 Automatic output records identify the files actually created by the run.
 They do not require manual inventory updates for normal source additions.
@@ -312,9 +334,7 @@ They do not require manual inventory updates for normal source additions.
 After verification, create a byte-bound template without publishing:
 
 ```shell
-uv run python publish_qualified_artifacts.py \
-  --report artifacts/pre-release/my-release-01/pre-release-report.json \
-  --write-attestation-template artifacts/pre-release/my-release-01/release-attestation.json
+uv run python publish_qualified_artifacts.py --report artifacts/pre-release/my-release-01/pre-release-report.json --write-attestation-template artifacts/pre-release/my-release-01/release-attestation.json
 ```
 
 An independent technical reviewer and a separate publication owner must complete the template.
@@ -327,15 +347,16 @@ the two people have reviewed and approved that exact release, the publication
 owner may explicitly invoke `--publish` after successful `--release-support` checks:
 
 ```shell
-uv run python publish_qualified_artifacts.py \
-  --report artifacts/pre-release/my-release-01/pre-release-report.json \
-  --attestation artifacts/pre-release/my-release-01/release-attestation.json --publish
+uv run python publish_qualified_artifacts.py --report artifacts/pre-release/my-release-01/pre-release-report.json --attestation artifacts/pre-release/my-release-01/release-attestation.json --publish
 ```
 
 Use a matching `--publish-url URL` both when approving a non-PyPI target and
 when invoking publication. The script never rebuilds archives.
-`uv publish` receives only retained paths whose hashes have been verified. Technical qualification, independent
-review, and publication-owner authorization are three distinct decisions.
+Before uploading, the publisher creates fresh private copies of the retained qualified archives.
+It verifies those copies against the approved hashes. `uv publish` receives only those verified copies.
+The publisher keeps the private copies until the uploader completes, then removes its private storage.
+Retained qualified archives remain review evidence.
+Technical qualification, independent review, and publication-owner authorization are three distinct decisions.
 The unsigned provenance is not a signing identity, and neither qualification
 nor template generation authorizes publication automatically.
 
@@ -379,10 +400,16 @@ reporting process and trust boundaries.
 ## Qualification source and completeness policy
 
 The executed stage specification is authoritative for the runner and publisher.
-Qualification rejects skipped tests, including collection skips. On Windows,
-the archive link-defense tests require symlink capability; an unavailable
-prerequisite fails qualification and remains visible in JUnit, the structured test-result report format. Ordinary local
-test runs may retain explicit skips for diagnostics.
+Qualification rejects skipped tests, including collection skips.
+On Windows, archive link-defense fixtures use directory junctions and file hard links.
+They do not require symbolic-link privileges.
+A junction redirects a directory path. A hard link gives the same file another filesystem name.
+These fixtures exercise linked-path defenses through ordinary filesystem operations.
+Portable Operating System Interface (POSIX) systems use native symbolic links, which redirect filesystem paths.
+The filesystem must support the selected link types.
+If fixture creation fails, qualification fails with a diagnostic.
+The failure remains visible in JUnit, the structured test-result report format.
+Ordinary local test runs may retain explicit skips for diagnostics.
 
 Dedicated integration sessions select slow scenarios explicitly.
 The report records resolved commands, source file inventories, and candidate snapshot digests.
@@ -414,10 +441,7 @@ Build a single project with `uv build --package designopt-point`. For a public
 release, use the retained qualified archives and existing review attestation:
 
 ```shell
-uv run python publish_qualified_artifacts.py \
-  --report artifacts/pre-release/my-release-01/pre-release-report.json \
-  --distribution designopt-point \
-  --attestation artifacts/pre-release/my-release-01/release-attestation.json --publish
+uv run python publish_qualified_artifacts.py --report artifacts/pre-release/my-release-01/pre-release-report.json --distribution designopt-point --attestation artifacts/pre-release/my-release-01/release-attestation.json --publish
 ```
 
 Repeat `--distribution` to select multiple projects. Omitting it selects all

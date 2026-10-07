@@ -35,6 +35,13 @@ points require the same practical explanations, even when they are omitted
 from the public API reference. Verify every documented statement against the
 Python implementation.
 
+Use link fragments that exist in the target's rendered document.
+A fragment is the `#...` part that selects a location within a page.
+Pages below `docs/`, including generated API pages, use the identifiers rendered by configured MkDocs extensions.
+Repository-facing Markdown uses GitHub-style heading identifiers, including suffixes for duplicate headings.
+An authored `{#custom}` anchor works in site pages only when a configured extension emits that identifier.
+The static check uses the target's rendering rules because heading text alone does not establish a valid fragment.
+
 Run all quality assurance (QA) checks locally from `PythonPort`.
 The workspace uses no hosted continuous integration (CI) workflow.
 Prepare the locked environment and run focused behavior tests while editing:
@@ -45,6 +52,8 @@ uv run python run_all_tests.py packages/designopt-core/tests
 ```
 
 The lock records exact dependency versions; `uv` installs and runs that environment.
+Static documentation checks need the `docs` dependency group as well as `dev`.
+If the Markdown or YAML renderer is unavailable, the static check reports an actionable dependency error.
 Tests control inputs and check observable outputs, errors, or cleanup.
 Use analytic results, physical expectations, manual calculations, and meaningful invariants.
 Use numerical tolerances appropriate to the arithmetic.
@@ -64,6 +73,17 @@ It checks source style, types, import contracts, calculated architecture, and st
 Run static checks first for earlier source diagnostics.
 The ordinary suite excludes tests marked `slow`; dedicated integration lanes select those scenarios explicitly.
 Focused tests establish behavior only for their selected scope.
+The behavior runner streams output while tests run and owns their process lifetime.
+By default, it stops a selected suite after 1,800 seconds.
+Use `--timeout-seconds <positive-seconds>` to set another operational deadline.
+At the deadline, it terminates owned processes and returns exit code `124`.
+If descendants survive the main test process, it terminates them and returns exit code `125`.
+Descendants include child processes and the processes they create.
+A passing test summary alone does not establish completed process cleanup.
+The deadline bounds the run; it does not assess algorithm speed or numerical quality.
+With `--fail-on-skips`, the runner removes ambient test-selection and import-redirection settings.
+It rejects selected tests without execution outcomes, including collection and runtime skips.
+Ordinary diagnostic runs retain ambient pytest options for deliberate local selections.
 Routine checks accept uncommitted work.
 All three runners and default tests inspect files directly without Git or Git repository metadata.
 Documented source rules exclude generated output, caches, and environments.
@@ -104,6 +124,9 @@ Qualification has no elapsed-time threshold or calibration baseline.
 Pre-release execution files use a fresh temporary tree.
 Use `--environment-root <short-parent>` when a shorter scratch parent is needed.
 The runner cleans its tree after success, failure, or cancellation.
+Successful results remain provisional until execution-storage and ownership-lock cleanup succeed.
+Only then does the runner replace the report with final successful evidence.
+If cleanup fails, the final report records failure.
 Reports, logs, tested distributions, and their hashes remain under `--artifact-root`.
 
 Record component changes under `## Unreleased` in the owning
@@ -123,6 +146,8 @@ Publication requires explicit `--publish`, successful `--release-support` eviden
 An attestation records the independent review and publication approval for those exact files.
 The attestation requires an independent reviewer and a separate publication owner.
 Do not rebuild archives between qualification and upload.
+The publisher verifies fresh private copies of the approved archives and uploads only those copies.
+It retains the private copies until the uploader completes. The qualified archives remain review evidence.
 Pass the exact fresh bundle's `--report <artifact-root>/pre-release-report.json`
 to every verification, template, and publication command.
 

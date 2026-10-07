@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Require execution outcomes in strict local behavior qualification. Ignore ambient pytest selection options in strict runs.
+  Own worker descendants and expose a configurable suite deadline. Keep diagnostic selection available separately.
+- Check documentation links in their rendered context. Literal code examples do not create links or heading anchors.
+  Add narrowly scoped docstring-presence lint and direct links to generated component API references.
+- Bind release preparation to the selected project version and retained dependency lock.
+  Finalize qualification only after owned cleanup. Upload verified private archive copies in the separate publication command.
+  Validate packaged legal-file bytes against their declared sources.
+- Stabilize the teaching cycloid and fleet formulas on extreme finite inputs. Preserve caller-owned figures and interactive analysis.
+  Document physical units and signed arithmetic in both independent Python crash-model entry points.
+
 - Remove the general performance qualification runner and its timing and scaling thresholds.
   Keep numerical correctness and explicit work-limit checks in component tests.
 

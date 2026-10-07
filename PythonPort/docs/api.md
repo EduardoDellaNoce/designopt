@@ -1,7 +1,7 @@
 # Application programming interface (API) reference
 
 Use the domain guides for behavior, examples, and the principles behind each operation.
-Use the generated module reference for signatures, types, and source docstrings.
+Use the [generated module reference](api/modules/index.md) for signatures, types, and source docstrings.
 The documentation build discovers public source modules automatically.
 `tooling/docs_api.py` generates their reference pages during the MkDocs build.
 MkDocs creates the documentation site from Markdown and source documentation.
