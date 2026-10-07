@@ -569,6 +569,16 @@ def validate_artifact_contents(path: Path, workspace_root: Path = PYTHON_ROOT) -
         )
     project_root = _project_source_root(workspace_root, distribution)
     with zipfile.ZipFile(path) as archive:
+        for legal_member in expected_dist_info:
+            if not legal_member.startswith("licenses/"):
+                continue
+            relative = legal_member.removeprefix("licenses/")
+            with (
+                archive.open(f"{dist_info_root}/{legal_member}") as stream,
+                (project_root / relative).open("rb") as source,
+            ):
+                if _stream_digest(stream) != _stream_digest(source):
+                    raise ValueError(f"Legal source bytes differ: {relative}")
         for package_member in actual_package:
             with (
                 archive.open(package_member) as stream,

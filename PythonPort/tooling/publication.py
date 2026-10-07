@@ -15,10 +15,12 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Mapping, Sequence
+import tomllib
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path, PurePosixPath
@@ -255,11 +257,13 @@ def _verify_stages(report: Mapping[str, Any], root: Path) -> list[Mapping[str, A
     return stages
 
 
-def _verify_sbom(path: Path, expected_lock: str) -> None:
+def _verify_sbom(path: Path, expected_lock: str, lock_file: Path) -> None:
     """Validate the retained software bill of materials (SBOM) and its dependency-link to the
     dependency-lock contents.
 
-    Check CycloneDX structure and dependency records against the release evidence.
+    Require each locked package name, version, and package URL once. Reject missing,
+    foreign, repeated, or malformed components. Read the retained candidate lock,
+    because the current workspace may have changed after qualification.
 
     A software bill of materials lists dependencies and their versions. CycloneDX
     defines the structured format used for that inventory.
@@ -279,6 +283,37 @@ def _verify_sbom(path: Path, expected_lock: str) -> None:
         raise ValueError("SBOM is not bound to the qualified uv.lock")
     if not isinstance(payload.get("components"), list) or not payload["components"]:
         raise ValueError("SBOM has no component inventory")
+    lock = tomllib.loads(lock_file.read_text(encoding="utf-8"))
+    packages = lock.get("package")
+    if not isinstance(packages, list) or not packages:
+        raise ValueError("SBOM candidate lock has no package inventory")
+    expected: set[tuple[str, str, str]] = set()
+    for package in packages:
+        record = _object(package, "SBOM locked package")
+        name, version = record.get("name"), record.get("version")
+        if not isinstance(name, str) or not name or not isinstance(version, str) or not version:
+            raise ValueError("SBOM locked package has an invalid name or version")
+        expected.add((name, version, f"pkg:pypi/{name}@{version}"))
+    actual: set[tuple[str, str, str]] = set()
+    for component in payload["components"]:
+        record = _object(component, "SBOM component")
+        name, version, purl = record.get("name"), record.get("version"), record.get("purl")
+        if (
+            record.get("type") != "library"
+            or not isinstance(name, str)
+            or not name
+            or not isinstance(version, str)
+            or not version
+            or not isinstance(purl, str)
+            or not purl
+        ):
+            raise ValueError("SBOM component has invalid package identity")
+        identity = (name, version, purl)
+        if identity in actual:
+            raise ValueError("SBOM repeats a package component")
+        actual.add(identity)
+    if actual != expected:
+        raise ValueError("SBOM components do not match the qualified uv.lock")
 
 
 def _verify_source_inventory(path: Path, source: Mapping[str, Any]) -> None:
@@ -409,6 +444,8 @@ def verify_release(report_file: Path) -> VerifiedRelease:
 
     report_path = report_file.resolve(strict=True)
     root = report_path.parent
+    if (root / ".qualification.lock").exists():
+        raise ValueError("qualification cleanup is pending")
     report = _object(json.loads(report_path.read_text(encoding="utf-8")), "report")
     if (
         report.get("qualification_policy_version") != QUALIFICATION_POLICY_VERSION
@@ -526,8 +563,10 @@ def verify_release(report_file: Path) -> VerifiedRelease:
     }
     if set(raw_fresh_files) != hash_bound_files:
         raise ValueError("fresh evidence paths do not match the hash-bound release evidence")
-    _verify_sbom(sbom_path, lock_digest)
+    _verify_sbom(sbom_path, lock_digest, root / "qualification-inputs" / "uv.lock")
     _verify_provenance(provenance_path, report, stages, artifact_digests)
+    if (root / ".qualification.lock").exists():
+        raise ValueError("qualification cleanup is pending")
     return VerifiedRelease(
         report=report,
         report_path=report_path,
@@ -726,11 +765,19 @@ def select_artifacts(artifacts: Sequence[Path], distributions: Sequence[str]) ->
     return selected
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    uploader: Callable[..., subprocess.CompletedProcess[Any]] | None = None,
+) -> int:
     """Verify retained release evidence and optionally publish its exact archives.
 
     If publication is requested, require selected release support checks, independent
     review, and publication-owner approval bound to the same release bytes.
+    Copy approved archives into private storage and verify their copied hashes.
+    Keep this storage until the uploader completes. Later changes to retained paths
+    cannot change the upload inputs. A supplied uploader receives the same command
+    and process options as the default subprocess executor.
     """
 
     options = _parser().parse_args(argv)
@@ -766,16 +813,31 @@ def main(argv: Sequence[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 2
-    command = ["uv", "publish"]
-    if options.publish_url:
-        command.extend(("--publish-url", options.publish_url))
-    command.extend(str(artifact) for artifact in selected)
     try:
-        completed = subprocess.run(command, cwd=PYTHON_ROOT, check=False)
+        with tempfile.TemporaryDirectory(prefix="designopt-publish-") as temporary:
+            copies: list[Path] = []
+            for artifact in selected:
+                copied = Path(temporary) / artifact.name
+                with artifact.open("rb") as source, copied.open("xb") as destination:
+                    shutil.copyfileobj(source, destination, length=1024 * 1024)
+                if _sha256(copied) != release.artifact_digests[artifact.name]:
+                    print(
+                        f"Publication aborted because copied bytes changed: {artifact}",
+                        file=sys.stderr,
+                    )
+                    return 2
+                copies.append(copied)
+            command = ["uv", "publish"]
+            if options.publish_url:
+                command.extend(("--publish-url", options.publish_url))
+            command.extend(str(artifact) for artifact in copies)
+            completed = (subprocess.run if uploader is None else uploader)(
+                command, cwd=PYTHON_ROOT, check=False
+            )
+            return completed.returncode
     except OSError as error:
         print(f"Publication launch failed: {error}", file=sys.stderr)
         return 127
-    return completed.returncode
 
 
 if __name__ == "__main__":

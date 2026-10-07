@@ -508,7 +508,7 @@ def test_publication_uses_only_attested_verified_paths(
     tmp_path: Path,
     selection: str | None,
 ) -> None:
-    """Verify that two distinct approvals permit only exact retained archives, without rebuild."""
+    """Verify that two approvals permit private copies of selected qualified archive bytes."""
 
     report_file, artifacts = _qualified_report(tmp_path)
     target = "https://index.test"
@@ -516,8 +516,13 @@ def test_publication_uses_only_attested_verified_paths(
     observed: dict[str, object] = {}
 
     def fake_run(command: list[str], *, cwd: Path, **_options: object) -> SimpleNamespace:
-        """Observe the actual upload target and retained archive selection."""
-        observed.update(command=command, cwd=cwd)
+        """Observe the upload target and bytes while private storage is owned."""
+        uploaded_paths = [Path(value) for value in command if value.endswith((".whl", ".tar.gz"))]
+        observed.update(
+            command=command,
+            cwd=cwd,
+            uploaded_bytes={path.name: path.read_bytes() for path in uploaded_paths},
+        )
         return SimpleNamespace(returncode=0)
 
     monkeypatch.setattr(publish_qualified_artifacts.subprocess, "run", fake_run)
@@ -538,12 +543,14 @@ def test_publication_uses_only_attested_verified_paths(
     command = observed["command"]
     assert command[command.index("--publish-url") + 1] == target
     expected = {
-        str(path)
+        path.name: path.read_bytes()
         for path in artifacts
         if selection is None or path.name.startswith("designopt_point-")
     }
-    uploaded = {value for value in command if value.endswith((".whl", ".tar.gz"))}
-    assert uploaded == expected
+    uploaded = {Path(value) for value in command if value.endswith((".whl", ".tar.gz"))}
+    assert observed["uploaded_bytes"] == expected
+    assert uploaded.isdisjoint(artifacts)
+    assert all(not path.exists() for path in uploaded)
     assert observed["cwd"] == publish_qualified_artifacts.PYTHON_ROOT
 
 

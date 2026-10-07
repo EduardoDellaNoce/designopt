@@ -140,16 +140,22 @@ def _metadata_workspace(root: Path, declarations: str = "") -> Path:
     return root
 
 
-def _metadata_wheel(root: Path, members: set[str]) -> Path:
+def _metadata_wheel(root: Path, members: set[str], *, workspace: Path | None = None) -> Path:
     """Create a wheel with independently specified metadata member names.
 
-    Placeholder bytes suffice because these tests exercise optional metadata membership.
-    Package source-byte validation has a separate controlled archive test.
+    Use placeholder bytes for generated metadata. If a workspace is supplied, copy
+    each legal member from its project-relative source path. This preserves both legal
+    member selection and the source bytes required by archive qualification.
     """
     wheel = root / "designopt-1.0-py3-none-any.whl"
     with zipfile.ZipFile(wheel, "w") as archive:
         for member in members:
-            archive.writestr(f"designopt-1.0.dist-info/{member}", b"metadata")
+            content = (
+                (workspace / member.removeprefix("licenses/")).read_bytes()
+                if workspace is not None and member.startswith("licenses/")
+                else b"metadata"
+            )
+            archive.writestr(f"designopt-1.0.dist-info/{member}", content)
     return wheel
 
 
@@ -236,9 +242,11 @@ def test_wheel_accepts_renamed_and_nested_license_files_from_declared_patterns(
         "licenses/legal/third-party.txt",
         "licenses/NOTICE-renamed",
     }
-    wheel = _metadata_wheel(tmp_path, members)
+    wheel = _metadata_wheel(tmp_path, members, workspace=workspace)
     noxfile.validate_artifact_contents(wheel, workspace)
-    wheel = _metadata_wheel(tmp_path, members - {"licenses/legal/third-party.txt"})
+    wheel = _metadata_wheel(
+        tmp_path, members - {"licenses/legal/third-party.txt"}, workspace=workspace
+    )
     with pytest.raises(ValueError, match=r"missing=.*legal/third-party\.txt"):
         noxfile.validate_artifact_contents(wheel, workspace)
 

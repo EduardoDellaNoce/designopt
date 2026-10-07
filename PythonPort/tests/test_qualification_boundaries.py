@@ -26,6 +26,7 @@ import pytest
 
 import noxfile
 from tests.release_evidence_support import _qualified_report
+from tooling import publication
 from tooling import qualification as checks
 from tooling.repository import repository_identity
 
@@ -400,6 +401,13 @@ def test_controlled_successful_stages_require_successful_cleanup(
         """Provide controlled private storage and an optional final cleanup failure."""
 
         yield tmp_path / "execution"
+        pending_report = tmp_path / "pre-release-report.json"
+        pending = json.loads(pending_report.read_text(encoding="utf-8"))
+        assert pending["release_qualified"] is False
+        assert pending["diagnostic_succeeded"] is False
+        assert pending["completion_pending"] is True
+        with pytest.raises(ValueError, match="cleanup"):
+            publication.verify_release(pending_report)
         if cleanup_failure == "storage":
             raise RuntimeError("controlled-cleanup-failure")
         if cleanup_failure == "ownership-lock":

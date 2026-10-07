@@ -35,7 +35,7 @@ from datetime import datetime
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from types import MappingProxyType
-from typing import Protocol
+from typing import Any, Protocol
 
 from packaging.version import InvalidVersion, Version
 
@@ -1034,6 +1034,7 @@ def write_report(
     candidate_drifted: bool = False,
     candidate_root: Path | None = None,
     timing: TimingRecorder | None = None,
+    deferred_report: dict[str, Any] | None = None,
 ) -> None:
     """Write stage outcomes and retained evidence, then derive qualification from the complete
     declared stage list.
@@ -1041,6 +1042,8 @@ def write_report(
     Accept a release only when required stages and their declared evidence satisfy the
     qualification interface rules.
     If timing is supplied, record report cost and reference its separate descriptive summary.
+    If deferred_report is supplied, keep final verdicts there and expose only provisional
+    evidence. The owning transaction publishes those verdicts after its cleanup succeeds.
     """
 
     if finished_at is None:
@@ -1093,6 +1096,7 @@ def write_report(
             candidate_drifted=candidate_drifted,
             candidate_root=candidate_root,
             timing=timing,
+            deferred_report=deferred_report,
         )
     except BaseException as exception:
         _write_terminal_failure(report_file, started_at, mode, stages, exception, timing=timing)
@@ -1161,6 +1165,7 @@ def _finalize_report(
     candidate_drifted: bool,
     candidate_root: Path | None,
     timing: TimingRecorder | None = None,
+    deferred_report: dict[str, Any] | None = None,
 ) -> None:
     """Write final qualification evidence after normal stage completion.
 
@@ -1299,6 +1304,17 @@ def _finalize_report(
             **({"timing_report_file": "pre-release-timing.json"} if timing else {}),
         }
         report_file.parent.mkdir(parents=True, exist_ok=True)
+        if deferred_report is not None:
+            deferred_report.clear()
+            deferred_report.update(payload)
+            payload = {
+                **payload,
+                "passed": False,
+                "release_qualified": False,
+                "support_qualified": False,
+                "diagnostic_succeeded": False,
+                "completion_pending": True,
+            }
         _atomic_json(report_file, payload)
 
 
@@ -1518,7 +1534,8 @@ def main(
         Caller-supplied process executor. None runs real subprocesses.
     execution_storage : context manager of pathlib.Path or None, optional
         Caller-supplied private execution storage. None allocates and removes temporary storage.
-        The context owns cleanup. Cleanup failure invalidates completed qualification.
+        The context owns cleanup. Success becomes available after storage and ownership
+        cleanup succeed. Cleanup failure produces terminal failure evidence.
 
     Returns
     -------
@@ -1550,6 +1567,7 @@ def main(
         artifact_root.mkdir(parents=True, exist_ok=True)
     lock_file = artifact_root / ".qualification.lock"
     retain_timing = False
+    deferred_report: dict[str, Any] = {}
     try:
         try:
             with timing.measure("Artifact ownership lock acquisition"):
@@ -1586,11 +1604,12 @@ def main(
                         else execution_storage
                     )
                     with storage as environment_root:
-                        return _execute_gate(
+                        result = _execute_gate(
                             options,
                             environment_root=environment_root,
                             stage_executor=stage_executor,
                             timing=timing,
+                            deferred_report=deferred_report,
                         )
                 except ExecutionPathError as error:
                     _write_terminal_failure(
@@ -1601,6 +1620,11 @@ def main(
         finally:
             with timing.measure("Artifact ownership lock cleanup"):
                 lock_file.unlink(missing_ok=True)
+        if deferred_report:
+            _atomic_json(existing, deferred_report)
+            if result == 0 and deferred_report.get("release_qualified") is True:
+                print(f"\nPre-release checks passed. Report: {existing}", flush=True)
+        return result
     except BaseException as error:
         if retain_timing:
             with timing.measure("Terminal report state check"):
@@ -1654,6 +1678,7 @@ def _execute_gate(
     environment_root: Path,
     stage_executor: StageExecutor | None = None,
     timing: TimingRecorder | None = None,
+    deferred_report: dict[str, Any] | None = None,
 ) -> int:
     """Run one qualification transaction with exclusive ownership of its evidence directory.
 
@@ -1741,6 +1766,7 @@ def _execute_gate(
             source_drifted=source_drifted,
             candidate_drifted=candidate_drifted,
             candidate_root=candidate_root,
+            deferred_report=deferred_report,
             timing=timing,
         )
         print(
@@ -1782,6 +1808,7 @@ def _execute_gate(
                 source_drifted=source_drifted,
                 candidate_drifted=candidate_drifted,
                 candidate_root=candidate_root,
+                deferred_report=deferred_report,
                 timing=timing,
             )
             continue
@@ -1848,6 +1875,7 @@ def _execute_gate(
             source_drifted=source_drifted,
             candidate_drifted=candidate_drifted,
             candidate_root=candidate_root,
+            deferred_report=deferred_report,
             timing=timing,
         )
         if result.return_code != 0:
@@ -1864,6 +1892,7 @@ def _execute_gate(
                 source_drifted=source_drifted,
                 candidate_drifted=candidate_drifted,
                 candidate_root=candidate_root,
+                deferred_report=deferred_report,
                 timing=timing,
             )
             print(
@@ -1886,11 +1915,16 @@ def _execute_gate(
         source_drifted=source_drifted,
         candidate_drifted=candidate_drifted,
         candidate_root=candidate_root,
+        deferred_report=deferred_report,
         timing=timing,
     )
     if mode == RELEASE_QUALIFICATION_MODE:
         with _timing_measure(timing, "Final qualification report read"):
-            final_report = json.loads(report_file.read_text(encoding="utf-8"))
+            final_report = (
+                deferred_report
+                if deferred_report is not None
+                else json.loads(report_file.read_text(encoding="utf-8"))
+            )
         if final_report.get("release_qualified") is not True:
             print(
                 "\nPre-release checks completed but required artifact "
@@ -1899,7 +1933,12 @@ def _execute_gate(
                 flush=True,
             )
             return 1
-        print(f"\nPre-release checks passed. Report: {report_file}", flush=True)
+        print(
+            "\nCandidate checks passed; finishing owned cleanup."
+            if deferred_report is not None
+            else f"\nPre-release checks passed. Report: {report_file}",
+            flush=True,
+        )
     else:
         print(
             f"\nDiagnostic checks completed; report is not release-qualified: {report_file}",

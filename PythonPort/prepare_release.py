@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import difflib
 import hashlib
+import math
 import os
 import re
 import shutil
@@ -28,7 +29,8 @@ import subprocess
 import sys
 import tempfile
 import tomllib
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -170,6 +172,29 @@ def canonical_version(value: str) -> str:
     return canonical
 
 
+def _toml_values_equal(before: object, after: object) -> bool:
+    """Compare parsed TOML values while treating not-a-number floats as equivalent.
+
+    Require the same types, mapping keys, and list elements. TOML permits nan values.
+    Independent parses create distinct not-a-number values, which ordinary equality
+    treats as unequal. Compare those values explicitly to preserve valid metadata.
+    """
+
+    if type(before) is not type(after):
+        return False
+    if isinstance(before, float) and isinstance(after, float):
+        return (math.isnan(before) and math.isnan(after)) or before == after
+    if isinstance(before, dict) and isinstance(after, dict):
+        return before.keys() == after.keys() and all(
+            _toml_values_equal(value, after[key]) for key, value in before.items()
+        )
+    if isinstance(before, list) and isinstance(after, list):
+        return len(before) == len(after) and all(
+            _toml_values_equal(left, right) for left, right in zip(before, after, strict=True)
+        )
+    return before == after
+
+
 def replace_project_version(text: str, version: str) -> str:
     """Replace the version inside the first Tom's Obvious Minimal Language (TOML) ``[project]``
     table.
@@ -189,19 +214,81 @@ def replace_project_version(text: str, version: str) -> str:
     Raises
     ------
     ValueError
-        If a uniquely replaceable project version is not present.
+        If metadata is invalid, or its project version cannot be replaced safely.
 
     Notes
     -----
-    Replace the version text in the project table once while preserving surrounding
-    metadata
-    text.
+    Preserve surrounding text and all other parsed metadata. Support ordinary quoted
+    version strings and an explicit project table. Reject multiline version values.
+    Ignore comments and quoted text when locating tables and keys. This lexical
+    masking prevents a description or another table from becoming the edit target.
+    Parse the result again and require the requested project version.
     """
 
-    pattern = re.compile(r'(?ms)^(\[project\]\s*.*?)^version\s*=\s*"[^"]+"')
-    replaced, count = pattern.subn(rf'\1version = "{version}"', text, count=1)
-    if count != 1:
-        raise ValueError("Could not locate a [project] version entry to replace.")
+    target = canonical_version(version)
+    metadata = tomllib.loads(text)
+    project = metadata.get("project")
+    if not isinstance(project, dict) or not isinstance(project.get("version"), str):
+        raise ValueError("project version must be a declared string")
+    tokens = re.compile(
+        r'"""(?:\\[\s\S]|(?!""")[^\\])*"{3,5}'
+        r"|'''(?:(?!''')[\s\S])*'{3,5}"
+        r'|"(?:\\[^\r\n]|[^"\\\r\n])*"'
+        r"|'[^'\r\n]*'|#[^\r\n]*"
+    )
+    masked = list(text)
+    strings = {}
+    for token in tokens.finditer(text):
+        start, end = token.span()
+        strings[start] = token.group()
+        # Quoted version keys are keys rather than value or description text.
+        line_start = text.rfind("\n", 0, start) + 1
+        key = token.group() in {'"version"', "'version'"} and (
+            not text[line_start:start].strip() and re.match(r"[ \t]*=", text[end:]) is not None
+        )
+        for index in range(start, end):
+            if masked[index] not in "\r\n":
+                masked[index] = " "
+        if key:
+            masked[start : start + len("version")] = "version"
+    visible = "".join(masked)
+    table_start = None
+    table_end = len(text)
+    offset = 0
+    depth = 0
+    for original, line in zip(
+        text.splitlines(keepends=True), visible.splitlines(keepends=True), strict=True
+    ):
+        header = None
+        if depth == 0 and line.lstrip().startswith("["):
+            with suppress(tomllib.TOMLDecodeError):
+                header = tomllib.loads(original)
+        if header is not None:
+            if table_start is not None:
+                table_end = offset
+                break
+            if header == {"project": {}}:
+                table_start = offset + len(original)
+        else:
+            depth += line.count("[") + line.count("{") - line.count("]") - line.count("}")
+        offset += len(original)
+    if table_start is None:
+        raise ValueError("project version requires an explicit project table")
+    assignments = list(re.finditer(r"(?m)^[ \t]*version[ \t]*=", visible[table_start:table_end]))
+    if len(assignments) != 1:
+        raise ValueError("project version requires one replaceable assignment")
+    value_start = table_start + assignments[0].end()
+    whitespace = re.match(r"[ \t]*", text[value_start:])
+    assert whitespace is not None
+    value_start += whitespace.end()
+    value = strings.get(value_start)
+    if value is None or value.startswith(('"""', "'''")):
+        raise ValueError("project version requires an ordinary quoted string")
+    quote = value[0]
+    replaced = text[:value_start] + quote + target + quote + text[value_start + len(value) :]
+    expected = {**metadata, "project": {**project, "version": target}}
+    if not _toml_values_equal(tomllib.loads(replaced), expected):
+        raise ValueError("project version replacement altered unrelated metadata")
     return replaced
 
 
@@ -499,7 +586,9 @@ def _preflight_writable_targets(
                 Path(temporary_name).unlink(missing_ok=True)
 
 
-def _validate_candidate_metadata(candidate_root: Path) -> None:
+def _validate_candidate_metadata(
+    candidate_root: Path, expected_versions: Mapping[str, str] | None = None
+) -> None:
     """Validate candidate project versions and the generated dependency
     lock (a file recording selected dependency versions).
 
@@ -509,6 +598,10 @@ def _validate_candidate_metadata(candidate_root: Path) -> None:
     projects = discover_projects(candidate_root)
     for project in projects.values():
         canonical_version(project.version)
+    if expected_versions is not None and {
+        name: project.version for name, project in projects.items()
+    } != dict(expected_versions):
+        raise RuntimeError("Candidate project versions do not match the prepared target versions.")
     lockfile = candidate_root / "uv.lock"
     try:
         lock_data = tomllib.loads(lockfile.read_text(encoding="utf-8"))
@@ -538,6 +631,9 @@ def _candidate_lock_bytes(
             relative = path.resolve().relative_to(source_root)
             candidate = candidate_root / relative
             candidate.write_text(new_text, encoding="utf-8")
+        expected_versions = {
+            name: project.version for name, project in discover_projects(candidate_root).items()
+        }
         for command in (
             (uv_executable, "lock"),
             (uv_executable, "lock", "--check"),
@@ -559,7 +655,7 @@ def _candidate_lock_bytes(
                 raise RuntimeError(
                     f"Candidate {' '.join(command[1:])} failed" + (f": {detail}" if detail else ".")
                 )
-        _validate_candidate_metadata(candidate_root)
+        _validate_candidate_metadata(candidate_root, expected_versions)
         return (candidate_root / "uv.lock").read_bytes()
 
 
