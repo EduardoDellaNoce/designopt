@@ -71,7 +71,24 @@ class ObjectiveFunction(Protocol):
     callback.
     """
 
-    def __call__(self, points: FloatArray, /) -> FloatArray | float | PenalizedObjectiveValues: ...
+    def __call__(self, points: FloatArray, /) -> FloatArray | float | PenalizedObjectiveValues:
+        """Return objective values for the supplied design rows.
+
+        Keep output rows aligned with input designs so each merit uses the correct model values.
+        The evaluator reduces multiple objective columns to one scalar when required.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Design matrix with shape (n_samples, n_variables).
+
+        Returns
+        -------
+        FloatArray | float | PenalizedObjectiveValues
+            Objective columns per design, or a scalar for one design.
+            Explicitly marked transformed values can preserve positive-infinity barrier rejection.
+        """
+        ...
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -119,7 +136,23 @@ class ConstraintFunction(Protocol):
     evaluation callback.
     """
 
-    def __call__(self, points: FloatArray, /) -> FloatArray | float: ...
+    def __call__(self, points: FloatArray, /) -> FloatArray | float:
+        """Return one constraint residual group for the supplied design rows.
+
+        Keep output rows aligned with designs. The consuming container applies inequality or
+        equality feasibility rules to this group.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Design matrix with shape (n_samples, n_variables).
+
+        Returns
+        -------
+        FloatArray | float
+            Residual columns per design, or a scalar for one design and one constraint.
+        """
+        ...
 
 
 @runtime_checkable
@@ -132,7 +165,24 @@ class CombinedConstraintFunction(Protocol):
     function-call syntax.
     """
 
-    def __call__(self, points: FloatArray, /) -> tuple[FloatArray | float, FloatArray | float]: ...
+    def __call__(self, points: FloatArray, /) -> tuple[FloatArray | float, FloatArray | float]:
+        """Return inequality and equality residual groups from one model evaluation.
+
+        Share callback work for both groups while preserving their separate feasibility rules.
+        Inequalities require nonpositive residuals; equalities require zero within their tolerances.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Design matrix with shape (n_samples, n_variables).
+
+        Returns
+        -------
+        tuple[FloatArray | float, FloatArray | float]
+            Inequality and equality residual columns in the supplied design-row order.
+            Empty groups retain the sample count with zero columns.
+        """
+        ...
 
 
 def _constraint_matrix(value: object | None, dimension: int, name: str) -> FloatArray:

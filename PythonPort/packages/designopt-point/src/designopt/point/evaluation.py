@@ -574,6 +574,37 @@ class ObjectiveEvaluator:
 
         return self._evaluate(points, include_records=True)
 
+    def values(self, points: object) -> FloatArray:
+        """Evaluate one or more designs without allocating decomposition records.
+
+        Return the same scalar merit values as evaluate, with the same callback counts.
+        Validate and scalarize each row through the shared evaluation policy.
+        Omit only the per-row records and their copied arrays.
+        Positive infinity remains available for explicitly marked barrier rejection.
+
+        Parameters
+        ----------
+        points : object
+            Design points with one sample per row, or one design vector.
+
+        Returns
+        -------
+        FloatArray
+            Scalar merits with shape (n_samples,), in the supplied design-row order.
+
+        Raises
+        ------
+        ValueError
+            Callback shapes, scalarization outputs, or raw numerical values are invalid.
+
+        See Also
+        --------
+        evaluate : Retain the decomposition of each scalar merit.
+        scalar : Evaluate exactly one design and return a Python float.
+        """
+        values, _ = self._evaluate(points, include_records=False)
+        return values
+
     def _evaluate(
         self, points: object, *, include_records: bool
     ) -> tuple[FloatArray, tuple[ObjectiveEvaluation, ...]]:

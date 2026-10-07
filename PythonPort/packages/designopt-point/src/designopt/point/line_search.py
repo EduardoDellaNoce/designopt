@@ -172,7 +172,8 @@ def golden_section_search(
     Parameters
     ----------
     objective : Callable[[FloatArray], float]
-        Objective callback evaluated at points with one sample per row.
+        Callback taking one design vector of shape (n_variables,) and returning one scalar.
+        Use ObjectiveEvaluator.scalar to adapt a problem objective that takes batches.
     starting_point : object
         Point from which the line search begins.
     direction : object
@@ -202,7 +203,7 @@ def golden_section_search(
     maximum = _as_real_scalar(maximum_step, name="maximum_step")
     if maximum < 0.0 or not np.isfinite(maximum):
         raise ValueError("maximum_step must be finite and nonnegative.")
-    if maximum == 0.0 or np.linalg.norm(search_direction) == 0.0:
+    if maximum == 0.0 or not np.any(search_direction):
         value = _as_real_scalar(objective(start), name="objective")
         record = LineSearchIteration(
             iteration=0,
@@ -427,10 +428,17 @@ def _quadratic_interpolation_step(
 
     Fit a quadratic to three objective samples and return a guarded minimizer.
     Use safeguards when curvature or the fitted step cannot provide an admissible improvement.
+    Center and scale the step coordinates before fitting. This preserves the parabola's minimum
+    while avoiding overflow from squaring very large line multipliers.
     """
 
-    matrix = np.column_stack((np.ones(3), steps, steps**2))
-    if not np.all(np.isfinite(objectives)) or np.linalg.cond(matrix) >= 1e12:
+    origin = float(steps[1])
+    width = float(np.max(np.abs(steps - origin)))
+    if width == 0.0 or not np.all(np.isfinite(objectives)):
+        return float(steps[int(np.argmin(objectives))])
+    coordinates = (steps - origin) / width
+    matrix = np.column_stack((np.ones(3), coordinates, coordinates**2))
+    if np.linalg.cond(matrix) >= 1e12:
         return float(steps[int(np.argmin(objectives))])
     coefficients = np.linalg.solve(matrix, objectives)
     quadratic = float(coefficients[2])
@@ -438,7 +446,7 @@ def _quadratic_interpolation_step(
     coefficient_tolerance = 10.0 * abs(float(np.spacing(scale)))
     if not np.isfinite(quadratic) or quadratic <= 0.0 or abs(quadratic) <= coefficient_tolerance:
         return float(steps[int(np.argmin(objectives))])
-    step = float(-coefficients[1] / (2.0 * quadratic))
+    step = float(origin + width * (-coefficients[1] / (2.0 * quadratic)))
     return step if np.isfinite(step) else float(fallback)
 
 
@@ -464,7 +472,8 @@ def backtracking_search(
     Parameters
     ----------
     objective : Callable[[FloatArray], float]
-        Objective callback evaluated at points with one sample per row.
+        Callback taking one design vector of shape (n_variables,) and returning one scalar.
+        Use ObjectiveEvaluator.scalar to adapt a problem objective that takes batches.
     starting_point : object
         Point from which the line search begins.
     direction : object

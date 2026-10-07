@@ -231,7 +231,7 @@ def _penalized_values(
     """
 
     samples = _as_real_array(points, name="points")
-    base = objective_evaluator.evaluate(samples)[0]
+    base = objective_evaluator.values(samples)
     residuals = constraints.evaluate(samples)
     if barrier:
         inequality = np.full(residuals.inequality.shape, np.inf)

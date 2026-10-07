@@ -436,7 +436,7 @@ class _AugmentedObjective:
         return float(self(point.reshape(1, -1))[0])
 
     def __call__(self, points: FloatArray) -> FloatArray:
-        base_values, _ = self.evaluator.evaluate(points)
+        base_values = self.evaluator.values(points)
         residuals = self.constraints.evaluate(points)
         equality_terms = residuals.equality @ self.equality_multipliers
         if self.penalty == 0.0:

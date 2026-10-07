@@ -20,6 +20,9 @@ from designopt.point.coefficients import (
     AffineCoefficients,
     CoefficientProbeOptions,
     QuadraticCoefficients,
+    _evaluate_outputs,
+    _objective_model_matches,
+    _program_probe_preflight,
     extract_affine_coefficients,
     extract_quadratic_coefficients,
 )
@@ -86,6 +89,8 @@ def optimization_linear_programming(
     probe_options : CoefficientProbeOptions | None
         Centered/scaled callback probes. Omitted, use the supplied design bounds;
         finite intervals and fixed coordinates stay within the declared domain.
+        Batch size covers recovery and validation. The evaluation limit covers
+        all objective and constraint callback rows before the solve begins.
 
     Returns
     -------
@@ -108,6 +113,13 @@ def optimization_linear_programming(
         raise TypeError("probe_options must be CoefficientProbeOptions or None.")
     if probes.bounds is None:
         probes = replace(probes, bounds=bounds)
+    _program_probe_preflight(
+        bounds.dimension,
+        False,
+        int(constraint_function is not None),
+        3 if validate_model else 0,
+        probes,
+    )
     rows = {"objective": 0, "constraints": 0}
     batches = {"objective": 0, "constraints": 0}
     objective_function = _count_callback(objective_function, "objective", rows, batches)
@@ -196,6 +208,8 @@ def optimization_quadratic_programming(
 
     probe_options : CoefficientProbeOptions | None
         Centered/scaled callback probes within the supplied design bounds.
+        Batch size covers recovery and validation. The evaluation limit covers
+        all objective and constraint callback rows before the solve begins.
 
     Returns
     -------
@@ -218,6 +232,13 @@ def optimization_quadratic_programming(
         raise TypeError("probe_options must be CoefficientProbeOptions or None.")
     if probes.bounds is None:
         probes = replace(probes, bounds=bounds)
+    _program_probe_preflight(
+        bounds.dimension,
+        True,
+        int(constraint_function is not None),
+        3 if validate_model else 0,
+        probes,
+    )
     rows = {"objective": 0, "constraints": 0}
     batches = {"objective": 0, "constraints": 0}
     objective_function = _count_callback(objective_function, "objective", rows, batches)
@@ -388,6 +409,7 @@ def _validate_callback_program(
 
     Compare callback outputs with coefficient objective and residual predictions at bounded
     representative points.
+    Evaluate each callback in bounded batches. Check objective changes separately from its constant.
     Use supplied relative and absolute tolerances; finite comparisons cannot establish a global
     polynomial identity.
     """
@@ -411,16 +433,28 @@ def _validate_callback_program(
         scale = np.asarray(probe_options.scale)
     normalized = np.vstack((base, -0.41 * base + 0.19, 0.57 * base - 0.23))
     points = program.bounds.clip(center + normalized * scale)
-    actual = _callback_matrix(objective, points, objective_options)[:, 0]
-    predicted = points @ program.linear + program.constant
-    if isinstance(program, QuadraticProgram):
-        predicted += np.einsum("ni,ij,nj->n", points, program.quadratic, points)
-    if not np.allclose(actual, predicted, rtol=tolerance, atol=tolerance):
+    values = _evaluate_outputs(
+        lambda batch: _callback_matrix(objective, batch, objective_options),
+        points,
+        None,
+        probe_options,
+    )[0]
+    if values.shape[1] != 1:
+        raise ValueError("objective_function must return one scalar per sample.")
+    hessian = 2.0 * program.quadratic if isinstance(program, QuadraticProgram) else None
+    if not _objective_model_matches(
+        points, values[:, 0], program.linear, program.constant, hessian, tolerance
+    ):
         raise ValueError("objective_function is not of the requested polynomial degree.")
     if constraints is None:
         return
-    inequality, equality, _ = evaluate_optimization_constraint(
-        constraints, points, **dict(constraint_options)
+    inequality, equality = _evaluate_outputs(
+        lambda batch: evaluate_optimization_constraint(
+            constraints, batch, **dict(constraint_options)
+        )[:2],
+        points,
+        None,
+        probe_options,
     )
     expected_inequality = points @ np.asarray(program.inequality_matrix).T - np.asarray(
         program.inequality_rhs
@@ -428,9 +462,13 @@ def _validate_callback_program(
     expected_equality = points @ np.asarray(program.equality_matrix).T - np.asarray(
         program.equality_rhs
     )
-    if not np.allclose(inequality, expected_inequality, rtol=tolerance, atol=tolerance):
+    if inequality.shape != expected_inequality.shape or not np.allclose(
+        inequality, expected_inequality, rtol=tolerance, atol=tolerance
+    ):
         raise ValueError("inequality constraints are not affine.")
-    if not np.allclose(equality, expected_equality, rtol=tolerance, atol=tolerance):
+    if equality.shape != expected_equality.shape or not np.allclose(
+        equality, expected_equality, rtol=tolerance, atol=tolerance
+    ):
         raise ValueError("equality constraints are not affine.")
 
 

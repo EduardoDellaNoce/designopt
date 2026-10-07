@@ -487,6 +487,58 @@ def _probe_preflight(count: int, dimension: int, options: CoefficientProbeOption
     policy.estimate_allocation(dimension, dimension, copies=2, operation="coefficient matrices")
 
 
+def _program_probe_preflight(
+    dimension: int,
+    quadratic: bool,
+    constraint_callbacks: int,
+    validation_rows: int,
+    options: CoefficientProbeOptions,
+) -> None:
+    """Reject a complete program recovery plan before any callback runs.
+
+    Count objective probes, affine constraint probes, and independent validation rows.
+    Count each supplied constraint callback separately, including callbacks with empty outputs.
+    Fixed coordinates need no independent coordinate probes.
+    The total limit covers the complete public operation rather than resetting at each phase.
+
+    Parameters
+    ----------
+    dimension : int
+        Number of design variables.
+    quadratic : bool
+        Recover a quadratic objective when true; otherwise recover an affine objective.
+    constraint_callbacks : int
+        Number of distinct constraint callbacks evaluated for every constraint probe.
+    validation_rows : int
+        Independent validation rows per callback, or zero when validation is disabled.
+    options : CoefficientProbeOptions
+        Physical probe geometry and operation resource limits.
+
+    Returns
+    -------
+    None
+        Return when the planned callback work fits the policy.
+
+    Raises
+    ------
+    OverflowError
+        The complete plan exceeds maximum_evaluations.
+    """
+    _, _, free = _probe_geometry(dimension, options)
+    affine_rows = 1 + len(free)
+    objective_rows = (
+        1 + 2 * len(free) + len(free) * (len(free) - 1) // 2 if quadratic else affine_rows
+    )
+    total_rows = (
+        objective_rows
+        + affine_rows * constraint_callbacks
+        + validation_rows * (1 + constraint_callbacks)
+    )
+    options.resource_policy.require_at_most(
+        total_rows, "maximum_evaluations", "program coefficient recovery and validation rows"
+    )
+
+
 def _probe_outputs(
     function: BatchedFunction | Sequence[BatchedFunction],
     descriptors: Sequence[tuple[tuple[int, float], ...]],
@@ -689,21 +741,12 @@ def extract_program_coefficients(
     tolerance = _as_real_scalar(tolerance, name="tolerance")
     if not np.isfinite(tolerance) or tolerance < 0.0:
         raise ValueError("tolerance must be nonnegative and finite")
-    _, _, free = _probe_geometry(n_dimension, probe_options)
-    affine_rows = 1 + len(free)
-    objective_rows = (
-        affine_rows if mode == "linear" else 1 + 2 * len(free) + len(free) * (len(free) - 1) // 2
-    )
     constraint_calls = sum(
         0 if function is None else len(function) if isinstance(function, Sequence) else 1
         for function in (inequality_constraints, equality_constraints)
     )
-    probe_options.resource_policy.require_at_most(
-        objective_rows
-        + affine_rows * constraint_calls
-        + (4 * (1 + constraint_calls) if validate else 0),
-        "maximum_evaluations",
-        "program coefficient recovery and validation rows",
+    _program_probe_preflight(
+        n_dimension, mode == "quadratic", constraint_calls, 4 if validate else 0, probe_options
     )
     objective_adapter = (
         evaluation_adapter if objective_evaluation_adapter is None else objective_evaluation_adapter
@@ -833,29 +876,17 @@ def _validate_program_model(
         center
         + np.vstack((np.zeros(n_dimension), base, -0.41 * base + 0.19, 0.67 * base - 0.23)) * scale
     )
-    objective_values = _evaluate_outputs(objective, points, objective_adapter)
+    objective_values = _evaluate_outputs(objective, points, objective_adapter, probe_options)
     if len(objective_values) != 1 or objective_values[0].shape[1] != 1:
         raise ValueError("objective must contain one scalar output")
-    predicted = points @ coefficients.linear + coefficients.constant
-    if coefficients.quadratic is not None:
-        predicted += 0.5 * np.einsum(
-            "ni,ij,nj->n",
-            points,
-            coefficients.quadratic,
-            points,
-        )
     actual = objective_values[0][:, 0]
-    differences = actual - actual[0]
-    expected_differences = (points - points[0]) @ coefficients.linear
-    if coefficients.quadratic is not None:
-        expected_differences += 0.5 * np.einsum(
-            "ni,ij,nj->n", points - points[0], coefficients.quadratic, points + points[0]
-        )
-    if not np.allclose(actual, predicted, rtol=tolerance, atol=tolerance) or not np.allclose(
-        differences,
-        expected_differences,
-        rtol=tolerance,
-        atol=tolerance * max(1.0, float(np.max(np.abs(differences)))),
+    if not _objective_model_matches(
+        points,
+        actual,
+        coefficients.linear,
+        coefficients.constant,
+        coefficients.quadratic,
+        tolerance,
     ):
         raise ValueError("objective is not of the requested polynomial degree")
     for function, matrix, bound, name in (
@@ -874,7 +905,9 @@ def _validate_program_model(
     ):
         if function is None or (isinstance(function, Sequence) and len(function) == 0):
             continue
-        actual = np.column_stack(_evaluate_outputs(function, points, constraint_adapter))
+        actual = np.column_stack(
+            _evaluate_outputs(function, points, constraint_adapter, probe_options)
+        )
         expected = points @ matrix.T - bound
         if actual.shape != expected.shape or not np.allclose(
             actual,
@@ -883,6 +916,65 @@ def _validate_program_model(
             atol=tolerance,
         ):
             raise ValueError(f"{name} is not affine")
+
+
+def _objective_model_matches(
+    points: FloatArray,
+    actual: FloatArray,
+    linear: FloatArray,
+    constant: float,
+    hessian: FloatArray | None,
+    tolerance: float,
+) -> bool:
+    """Compare objective levels and changes without hiding variation behind a constant.
+
+    Require agreement with ``constant + x @ linear + 0.5 * x @ hessian @ x``.
+    Compare changes from the first validation point separately from complete objective values.
+    A large constant then cannot enlarge the requested variation tolerance.
+    Allow floating-point rounding of the two callback values used in each difference.
+    Finite sampled agreement cannot prove a global polynomial identity.
+
+    Parameters
+    ----------
+    points : FloatArray
+        Validation designs with shape (n_samples, n_variables).
+    actual : FloatArray
+        Observed scalar objectives with shape (n_samples,).
+    linear : FloatArray
+        Linear coefficient vector with shape (n_variables,).
+    constant : float
+        Objective constant.
+    hessian : FloatArray | None
+        Quadratic Hessian, or None for an affine model.
+    tolerance : float
+        Relative and absolute comparison tolerance.
+
+    Returns
+    -------
+    bool
+        True when both objective levels and design-dependent changes agree.
+    """
+    predicted = points @ linear + constant
+    expected_differences = (points - points[0]) @ linear
+    if hessian is not None:
+        predicted += 0.5 * np.einsum("ni,ij,nj->n", points, hessian, points)
+        expected_differences += 0.5 * np.einsum(
+            "ni,ij,nj->n", points - points[0], hessian, points + points[0]
+        )
+    differences = actual - actual[0]
+    variation_tolerance = tolerance * max(1.0, float(np.max(np.abs(differences))))
+    rounding_tolerance = (
+        2.0 * np.finfo(np.float64).eps * np.maximum(np.abs(actual), abs(float(actual[0])))
+    )
+    return bool(
+        np.allclose(actual, predicted, rtol=tolerance, atol=tolerance)
+        and np.allclose(
+            differences,
+            expected_differences,
+            rtol=tolerance,
+            atol=variation_tolerance + rounding_tolerance,
+        )
+    )
 
 
 def _evaluate_functions(function: BatchedFunction, points: FloatArray) -> FloatArray:
@@ -904,15 +996,53 @@ def _evaluate_outputs(
     function: BatchedFunction | Sequence[BatchedFunction],
     points: FloatArray,
     adapter: FunctionEvaluationAdapter | None,
+    options: CoefficientProbeOptions,
 ) -> tuple[FloatArray, ...]:
-    """Coerce callback output to one row per sampled design point.
+    """Evaluate validation callbacks in bounded batches with stable output groups.
 
-    Return normalized output groups from the shared callback evaluation route.
-    The route supports an adapter without changing the coefficient recovery interface.
+    Return complete output groups in the supplied design-row order.
+    Submit at most batch_size rows to each callback or adapter.
+    Reject changing group counts or column widths before combining batches.
+    These checks preserve the sample and output meanings across chunk boundaries.
+
+    Parameters
+    ----------
+    function : BatchedFunction | Sequence[BatchedFunction]
+        Callback or nonempty callback sequence to evaluate.
+    points : FloatArray
+        Nonempty validation matrix with one design per row.
+    adapter : FunctionEvaluationAdapter | None
+        Optional callback evaluator with adapter-specific evidence.
+    options : CoefficientProbeOptions
+        Callback batch size and resource controls.
+
+    Returns
+    -------
+    tuple[FloatArray, ...]
+        Output matrices with the original row order and stable group widths.
+
+    Raises
+    ------
+    ValueError
+        Callback row counts, output groups, or column widths are inconsistent.
     """
-
-    outputs, _ = _evaluate_outputs_with_trace(function, points, adapter)
-    return outputs
+    parts: list[list[FloatArray]] | None = None
+    for start in range(0, points.shape[0], options.batch_size):
+        outputs, _ = _evaluate_outputs_with_trace(
+            function, points[start : start + options.batch_size], adapter
+        )
+        if parts is None:
+            parts = [[] for _ in outputs]
+        if len(parts) != len(outputs):
+            raise ValueError("function output groups must remain stable between validation batches")
+        for values, part in zip(outputs, parts, strict=True):
+            if part and part[0].shape[1] != values.shape[1]:
+                raise ValueError(
+                    "function output widths must remain stable between validation batches"
+                )
+            part.append(values)
+    assert parts is not None
+    return tuple(np.vstack(part) for part in parts)
 
 
 def _evaluate_outputs_with_trace(
