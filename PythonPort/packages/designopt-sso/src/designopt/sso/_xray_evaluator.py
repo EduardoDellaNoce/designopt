@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, fields, is_dataclass, replace
+from typing import Any
 
 import numpy as np
 
@@ -95,7 +96,7 @@ def evaluate_projection_batches(
     samples: np.ndarray,
     *,
     batch_size: int,
-    admit_channels: Callable[[Mapping[str, tuple[int, int]]], None] | None = None,
+    admit_channels: Callable[[Mapping[str, tuple[int, np.dtype[Any]]]], None] | None = None,
     cancel_requested: Callable[[], bool] | None = None,
 ) -> DesignEvaluation:
     """Evaluate sample rows in bounded batches and combine aligned results.
@@ -124,6 +125,7 @@ def evaluate_projection_batches(
     pieces: list[DesignEvaluation] = []
     raw: dict[str, list[np.ndarray | None]] = {name: [] for name in KNOWN_NUMERIC_CHANNELS}
     expected_widths: tuple[int, int] | None = None
+    expected_schema: dict[str, tuple[int, np.dtype[Any]]] | None = None
     for start in range(0, len(samples), batch_size):
         if cancel_requested is not None and cancel_requested():
             from ._xray_types import XRayEvaluationCancelledError
@@ -137,10 +139,10 @@ def evaluate_projection_batches(
         expected_widths = widths
         metadata = result.metadata
         schema = {
-            "performance_deficit": (widths[0], result.performance_deficit.dtype.itemsize),
+            "performance_deficit": (widths[0], result.performance_deficit.dtype),
             "physical_feasibility_deficit": (
                 widths[1],
-                result.physical_feasibility_deficit.dtype.itemsize,
+                result.physical_feasibility_deficit.dtype,
             ),
         }
         chunk_raw: dict[str, np.ndarray | None] = {}
@@ -168,7 +170,10 @@ def evaluate_projection_batches(
             if array.ndim != 2 or array.shape[0] != len(chunk):
                 raise ValueError(f"projection batch {name} must align with sample rows")
             chunk_raw[name] = array
-            schema[name] = (array.shape[1], array.dtype.itemsize)
+            schema[name] = (array.shape[1], array.dtype)
+        if expected_schema is not None and schema != expected_schema:
+            raise ValueError("projection batch numeric channel schema must remain consistent")
+        expected_schema = schema
         if admit_channels is not None:
             admit_channels(schema)
         owned_raw = {

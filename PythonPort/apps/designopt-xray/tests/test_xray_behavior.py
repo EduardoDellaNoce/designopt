@@ -210,6 +210,8 @@ def test_matplotlib_controller_is_complete_under_headless_backend(tmp_path: Path
         assert controller.view.draggable_vertical_lines[0]
         controller.sliders[0].set_val((3, 7))
         assert_allclose(domain.get_design_box(0), [[3], [7]])
+        assert controller.select_nearest((0, 1), 0, 0) is None
+        controller.refresh()
         selected = controller.select_nearest((0, 1), 0, 0)
         assert selected is not None
         assert runtime.selected_values is not None

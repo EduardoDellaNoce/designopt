@@ -75,9 +75,13 @@ class _BlockingEvaluator(_DeficitEvaluator):
 class _FailingEvaluator:
     """Raise a repeatable worker exception."""
 
+    def __init__(self) -> None:
+        """Retain the controlled exception for the worker handoff check."""
+        self.error = RuntimeError("worker model failed")
+
     def evaluate(self, _samples: np.ndarray) -> DesignEvaluation:
         """Raise the configured model failure."""
-        raise RuntimeError("worker model failed")
+        raise self.error
 
 
 class _ControlledTimer:
@@ -256,14 +260,16 @@ def test_optimization_cancellation_discards_the_isolated_proposal() -> None:
 
 def test_job_failure_and_optimization_results_are_handed_off_as_data() -> None:
     """Worker failures and optimization proposals never change live state."""
-    failed_session = _session(_FailingEvaluator(), dimensions=2)
+    evaluator = _FailingEvaluator()
+    failed_session = _session(evaluator, dimensions=2)
     service = XRayJobService()
     try:
         failed = service.submit_projection_evaluation(failed_session, number_samples=2)
         assert service.wait(failed, 5)
         failure = next(event for event in service.poll_events() if isinstance(event, XRayJobFailed))
         assert isinstance(failure.error, RuntimeError)
-        assert str(failure.error) == "worker model failed"
+        assert failure.error is evaluator.error
+        assert not failed_session.projections
 
         session = _session(_DeficitEvaluator(), dimensions=2)
         original_box = session.domain.solution_box

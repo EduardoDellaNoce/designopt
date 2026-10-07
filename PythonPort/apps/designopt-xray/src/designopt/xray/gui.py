@@ -16,8 +16,6 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import argparse
-import shutil
-import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -39,8 +37,10 @@ from matplotlib.widgets import Button, CheckButtons, RangeSlider, TextBox
 
 from designopt.sso.models import ProjectionEvaluation
 from designopt.sso.xray import XRayDomain, XRaySession, parse_xray_workbook
-from designopt.xray._services import _filename_component, _import_evaluator
+from designopt.xray._services import _filename_component, _import_evaluator, _record_index
 
+from ._editor import _design_editor_record, _qoi_editor_record
+from ._export import _staged_export
 from ._jobs import (
     XRayJobCancelled,
     XRayJobCompleted,
@@ -61,7 +61,7 @@ type SelectionCallback = Callable[[np.ndarray], None]
 _SESSION_CONTROLLERS: WeakValueDictionary[int, XRayController] = WeakValueDictionary()
 
 
-@dataclass(slots=True, weakref_slot=True)
+@dataclass(eq=False, slots=True, weakref_slot=True)
 class XRayController:
     """Coordinate an X-Ray domain, session, and Matplotlib graphical user interface (GUI).
 
@@ -116,6 +116,8 @@ class XRayController:
     A session owns one controller at a time. Reusing a session closes its previous
     controller before binding the new domain. Earlier windows and worker events
     therefore cannot change replacement session evidence.
+    Controllers use identity equality and hashing. Callback registries can therefore retain
+    weak references to these mutable owners without hashing their arrays or session fields.
     """
 
     domain: XRayDomain
@@ -369,12 +371,14 @@ class XRayController:
 
         Raises
         ------
-        IndexError
-            If ``variable`` is outside the configured design dimensions.
+        TypeError
+            If ``variable`` is not a non-Boolean integer.
         ValueError
-            If the interval violates the domain's box constraints.
+            If ``variable`` is outside the configured design dimensions.
+            Also raised if the interval violates the domain's box constraints.
         """
 
+        variable = _record_index(variable, len(self.domain.variables), name="variable")
         bounds = self.domain.get_design_box()
         bounds[:, variable] = (lower, upper)
         self.domain.set_solution_box(bounds)
@@ -394,13 +398,15 @@ class XRayController:
 
         Raises
         ------
-        IndexError
-            If ``variable`` is outside the configured design dimensions.
+        TypeError
+            If ``variable`` is not a non-Boolean integer.
         ValueError
-            If the new design space excludes part of the solution box or fails
+            If ``variable`` is outside the configured design dimensions.
+            Also raised if the new design space excludes part of the solution box or fails
             lower-level domain validation.
         """
 
+        variable = _record_index(variable, len(self.domain.variables), name="variable")
         current = self.domain.variables[variable]
         if lower > current.box_lower or upper < current.box_upper:
             raise ValueError("new design space must continue to contain the solution box")
@@ -423,12 +429,14 @@ class XRayController:
 
         Raises
         ------
-        IndexError
-            If ``quantity`` does not identify a configured quantity of interest (QoI).
+        TypeError
+            If ``quantity`` is not a non-Boolean integer.
         ValueError
-            If ``lower`` exceeds ``upper`` or a limit is otherwise invalid.
+            If ``quantity`` does not identify a configured quantity of interest (QoI).
+            Also raised if ``lower`` exceeds ``upper`` or a limit is otherwise invalid.
         """
 
+        quantity = _record_index(quantity, len(self.domain.quantities_of_interest), name="quantity")
         current = self.domain.quantities_of_interest[quantity]
         if hasattr(self.domain.evaluator, "evaluate"):
             raise ValueError("measure limits are unavailable for normalized-deficit evaluators")
@@ -448,6 +456,7 @@ class XRayController:
             Whether this requirement participates in goodness classification.
         """
 
+        quantity = _record_index(quantity, len(self.domain.quantities_of_interest), name="quantity")
         self.domain.update_quantities_of_interest_active_status(active, quantity)
         self.refresh()
 
@@ -462,6 +471,7 @@ class XRayController:
             Replacement parameter value passed to subsequent mapping calls.
         """
 
+        parameter = _record_index(parameter, len(self.domain.parameters), name="parameter")
         self.domain.update_design_parameters(value, parameter)
         self.refresh()
 
@@ -483,15 +493,19 @@ class XRayController:
         -------
         ndarray of shape (n_variables,) or None
             Defensive copy of the selected full design, or ``None`` when the
-            projection is unavailable or contains no samples.
+            projection is unavailable, stale, or contains no samples. An active job also
+            prevents selection.
 
         Notes
         -----
         Distance is normalized by each plotted design-space length, preventing
         a large-unit variable from dominating selection. Registered configured functions
         each receive their own copy of the selected row.
+        Replacing projection evidence clears the retained selection and its quantities.
         """
 
+        if not self.ready:
+            return None
         projection = next(
             (item for item in self.runtime.projections if item.dimensions == pair),
             None,
@@ -504,7 +518,7 @@ class XRayController:
         distance = np.linalg.norm((projection.samples[:, dimensions] - target) / scale, axis=1)
         row = int(np.argmin(distance))
         selected = cast(np.ndarray, projection.samples[row].copy())
-        self.runtime.selected_values = selected
+        self.runtime.selected_values = selected.copy()
         evaluation = self.runtime.evaluation_data[self.runtime.projections.index(projection)]
         metadata = getattr(evaluation, "metadata", None)
         quantities: dict[str, object] = {}
@@ -591,26 +605,12 @@ class XRayController:
                 f"Box X-Ray save requires an estimated {estimated_bytes:,} bytes; the "
                 f"configured maximum_output_bytes is {maximum_bytes:,}"
             )
-        root.mkdir(parents=True, exist_ok=True)
-        staging = root / f".{folder.name}.{uuid.uuid4().hex}.stage"
-        staging.mkdir()
-        try:
+        with _staged_export(folder, maximum_bytes=maximum_bytes) as staging:
             self.figure.savefig(staging / "projections.png", dpi=self.render_policy.export_dpi)
             self._save_axis_images(staging)
             if self.runtime.projections:
                 self.runtime.export_results_table(staging / "results.csv")
             self.runtime.export_npz(staging / "data.npz")
-            actual_bytes = sum(path.stat().st_size for path in staging.rglob("*") if path.is_file())
-            if actual_bytes > maximum_bytes:
-                raise ValueError(
-                    f"Box X-Ray save produced {actual_bytes:,} bytes; the configured "
-                    f"maximum_output_bytes is {maximum_bytes:,}"
-                )
-            staging.replace(folder)
-        except BaseException:
-            if staging.exists() and staging.resolve().parent == root.resolve():
-                shutil.rmtree(staging)
-            raise
         self.runtime.save_directory = root
         self._set_status(f"Saved to {folder}")
         return folder
@@ -1775,32 +1775,15 @@ class XRayController:
             evaluate = False
             if kind == "Design":
                 variables = list(self.domain.variables)
-                variables[row] = replace(
-                    variables[row],
-                    lower=float(text["space_lower"]),
-                    upper=float(text["space_upper"]),
-                    box_lower=float(text["box_lower"]),
-                    box_upper=float(text["box_upper"]),
-                )
+                variables[row] = _design_editor_record(variables[row], text)
                 self.domain.set_design_variables(variables)
                 self._rebuild_controls()
                 evaluate = True
             elif kind == "QoI":
-                color = tuple(float(value.strip()) for value in text["color"].split(","))
                 quantities = list(self.domain.quantities_of_interest)
-                quantities[row] = replace(
-                    quantities[row],
-                    lower=float(text["lower"]),
-                    upper=float(text["upper"]),
-                    violation_color=cast(tuple[float, float, float], color),
+                quantities[row] = _qoi_editor_record(
+                    quantities[row], text, normalized=hasattr(self.domain.evaluator, "evaluate")
                 )
-                if hasattr(self.domain.evaluator, "evaluate") and (
-                    quantities[row].lower != self.domain.quantities_of_interest[row].lower
-                    or quantities[row].upper != self.domain.quantities_of_interest[row].upper
-                ):
-                    raise ValueError(
-                        "measure limits are unavailable for normalized-deficit evaluators"
-                    )
                 previous = self.domain.quantities_of_interest[row]
                 evaluate = (
                     quantities[row].lower != previous.lower

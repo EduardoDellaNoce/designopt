@@ -14,7 +14,23 @@ import re
 from collections.abc import Callable
 from typing import Any, cast
 
+import numpy as np
+
+from designopt.core.arrays import as_integer_array
+
 _INVALID_FILENAME_CHARACTERS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+
+
+def _record_index(value: int, size: int, *, name: str) -> int:
+    """Validate one zero-based record index before controller state changes.
+
+    Reject Boolean, noninteger, negative, and out-of-range inputs. Return a Python integer.
+    Use the shared integer validator for the inclusive bounds check.
+    Python permits negative indexing; this application requires an explicit configured index.
+    """
+    if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)):
+        raise TypeError(f"{name} must be a zero-based integer")
+    return int(as_integer_array(value, name=name, ndim=0, minimum=0, maximum=size - 1))
 
 
 def _filename_component(name: str) -> str:

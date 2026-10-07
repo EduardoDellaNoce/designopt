@@ -73,6 +73,11 @@ Use Escape to close the editor.
 Nearest-sample selection uses cached quantities and does not evaluate the model again.
 `runtime.selected_values` exposes complete selected designs.
 `runtime.selected_quantities` exposes their raw and effective quantity arrays.
+The returned design and each observer's design are independent copies.
+Selection requires current projection evidence and no active model job.
+Replacing projections clears the previous selected design and its quantities.
+Before replacement, an input edit makes both the retained projections and selection historical.
+`runtime.result_configuration_status("projection")` reports their input freshness.
 
 Numeric editor changes redraw cached geometry and submit model work to the worker.
 Changes to the output destination require no model evaluation.
@@ -95,6 +100,10 @@ A full repository checkout includes `PythonPort/examples/application_examples/xr
 The application distribution does not include those scripts or workbooks.
 
 The controller stores its figures, widgets, and editor navigation in `XRayViewState`.
+Complete design and requirement editor rows are constructed and validated without widgets.
+The controller installs accepted records and chooses whether to submit new model work.
+An export-folder context owns staged files, checks their combined byte size, and removes failures.
+The controller retains figure rendering and selection of scientific output files.
 It creates and closes these windows. This responsibility is resource ownership.
 Pass `XRayRenderPolicy` to `create_xray_gui` to validate rendering work before drawing or saving.
 The policy limits panel count, physical size, dpi, and raster-buffer memory.

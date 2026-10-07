@@ -17,11 +17,11 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import numpy as np
 
-from designopt.core.arrays import ImmutableArrayRecord, snapshot_value
+from designopt.core.arrays import ImmutableArrayRecord, as_float_array, snapshot_value
 from designopt.core.configuration import (
     ConfigurationCapture,
     capture_configuration,
@@ -154,9 +154,10 @@ class XRaySession:
     save_directory : Path | None
         Directory used for saved session artifacts, or ``None`` when unsaved.
     selected_values : FloatArray | None
-        Current design vector selected by the interactive controls.
+        Last design vector selected from retained projections, or None after their replacement.
     selected_quantities : dict[str, object]
-        Available raw measures and deficits for the selected model row.
+        Raw measures and deficits for that same retained sample row. Cleared on replacement.
+        If inputs change before replacement, projection freshness also describes this selection.
     last_work_plan : XRayWorkPlan | None
         Validated estimate for the most recently committed projection result.
     last_optimization_work_plan : XRayOptimizationWorkPlan | None
@@ -392,9 +393,9 @@ class XRaySession:
         previous_numeric_bytes = _retained_projection_numeric_bytes(
             self.projections, self.evaluation_data
         )
-        channel_schema: dict[str, tuple[int, int]] | None = None
+        channel_schema: dict[str, tuple[int, np.dtype[Any]]] | None = None
 
-        def admit_channels(schema: Mapping[str, tuple[int, int]]) -> None:
+        def admit_channels(schema: Mapping[str, tuple[int, np.dtype[Any]]]) -> None:
             """Validate storage of numeric output arrays before copying or combining batches.
 
             Require every later batch column layout to match the first. Refine work_plan using
@@ -412,7 +413,7 @@ class XRaySession:
                     raise ValueError("evaluator numeric channel schema must remain consistent")
                 return
             channel_schema = dict(schema)
-            numeric_per_row = sum(width * itemsize for width, itemsize in schema.values())
+            numeric_per_row = sum(width * dtype.itemsize for width, dtype in schema.values())
             # Batch results, combined arrays, and read-only deficit copies can coexist.
             # Count four full numeric sets and two returned batches to conservatively
             # bound library-owned copies across all projection pairs.
@@ -426,7 +427,7 @@ class XRaySession:
                 + previous_numeric_bytes,
                 export_byte_estimate=base_plan.export_byte_estimate + 5 * numeric_bytes,
                 numeric_channel_layout=tuple(
-                    (name, width, itemsize) for name, (width, itemsize) in schema.items()
+                    (name, width, dtype.itemsize) for name, (width, dtype) in schema.items()
                 ),
                 retained_numeric_bytes=numeric_bytes,
                 temporary_numeric_bytes=3 * numeric_bytes
@@ -625,6 +626,8 @@ class XRaySession:
         -----
         Projection commitment replaces aligned results and operation metadata. Optimization
         commitment validates and installs candidate bounds before recording the result.
+        Replacing projections clears the selected design and its quantities. A selection belongs
+        to one retained sample set, even when the replacement uses unchanged inputs.
         All freshness checks run before changes. Background callers separately require the
         controller
         thread; this method does not create thread-coordination tools.
@@ -643,6 +646,8 @@ class XRaySession:
             raise ValueError("stale XRay result: declared model configuration changed")
         result.work_plan.validate(self.domain.resource_limits)
         if isinstance(result, XRayProjectionResult):
+            self.selected_values = None
+            self.selected_quantities.clear()
             self.projections = result.projections
             self.evaluation_data = result.evaluation_data
             self.last_work_plan = result.work_plan
@@ -959,14 +964,15 @@ class XRaySession:
 
         Notes
         -----
-        Custom samples must have shape ``(count, box.dimension)``, contain finite values, and
-        stay within inclusive box bounds.
+        Custom samples must be real, have shape ``(count, box.dimension)``, contain finite values,
+        and stay within inclusive box bounds. Reject complex values before floating-point
+        conversion, including values with zero imaginary parts.
         """
         sampler = domain.sampling_method
         if sampler is None:
             return rng.uniform(box.lower, box.upper, (count, box.dimension))
         raw = sampler(box, count, rng, **dict(domain.sampling_options))
-        samples = np.asarray(raw, dtype=float)
+        samples = as_float_array(raw, name="sampling_method", ndim=2)
         if samples.shape != (count, box.dimension) or np.any(~np.isfinite(samples)):
             raise ValueError("sampling_method must return a finite count-by-dimension array")
         if np.any(samples < box.lower) or np.any(samples > box.upper):

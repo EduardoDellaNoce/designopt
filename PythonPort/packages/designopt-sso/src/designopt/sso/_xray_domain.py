@@ -645,8 +645,9 @@ class XRayDomain:
 
         Notes
         -----
-        Pair normalization resolves names and requires two distinct valid variables. The
-        complete resource plan is checked before storage.
+        Pair normalization resolves names and requires two distinct valid variables. Reject
+        repeated ordered pairs. Reversed pairs remain distinct because they swap plotted axes.
+        Check the complete resource plan before storage.
         """
 
         normalized = _normalize_pairs(pairs, self.variables)
@@ -882,15 +883,15 @@ class XRayDomain:
         Notes
         -----
         Option normalization resolves None or empty text to the automatic-count setting.
-        For this setting, the work plan check uses the existing configured count and its fallback.
-        Subsequent sampling uses the automatic fallback after the new setting is stored.
+        Validate the proposed automatic fallback of 3000 samples before storing that setting.
+        If the proposed workload exceeds a resource limit, retain the previous count.
         """
 
         proposed = cast(
-            int,
+            int | None,
             self._validated_option("number_samples_per_plot", value),
         )
-        self._validate_resource_plan(number_samples=proposed)
+        self._validate_resource_plan(number_samples=3_000 if proposed is None else proposed)
         self.number_samples_per_plot = proposed
 
     def update_quantities_of_interest_lower_limits(
@@ -1917,7 +1918,7 @@ def _normalize_pairs(
     Notes
     -----
     Resolve names against the configured variable order. Require two distinct in-range
-    indices per pair. Preserve supplied pair order and orientation.
+    indices per pair. Reject duplicate ordered pairs. Preserve supplied order and orientation.
     """
     if raw_pairs is None:
         return tuple(combinations(range(len(variables)), 2))
@@ -1932,6 +1933,7 @@ def _normalize_pairs(
             return tuple(combinations(range(len(variables)), 2))
         names = {item.name: index for index, item in enumerate(variables)}
         result: list[tuple[int, int]] = []
+        seen: set[tuple[int, int]] = set()
         for raw_pair in candidates:
             pair_value: object
             if isinstance(raw_pair, Mapping):
@@ -1963,7 +1965,11 @@ def _normalize_pairs(
                 index < 0 or index >= len(variables) for index in indices
             ):
                 raise ValueError("desired pairs require two distinct valid variable indices")
-            result.append((indices[0], indices[1]))
+            normalized_pair = (indices[0], indices[1])
+            if normalized_pair in seen:
+                raise ValueError("desired pairs must not contain duplicate ordered pairs")
+            seen.add(normalized_pair)
+            result.append(normalized_pair)
         return tuple(result)
     raise TypeError("desired pairs must be a sequence, array, or None")
 
