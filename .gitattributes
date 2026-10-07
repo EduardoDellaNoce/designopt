@@ -32,3 +32,4 @@ PythonPort/uv.lock text eol=lf
 
 # Historical audit inputs retain their original bytes and recorded hashes.
 docs/history/2026-09-30-* -text
+docs/history/2026-10-06-python-* -text
