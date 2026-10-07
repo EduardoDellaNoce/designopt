@@ -1,8 +1,8 @@
 """Check archive metadata limits shared by workbook readers.
 
-Use controlled ZIP entries to test duplicate, encryption, expanded-size, compression,
-and
-member-count rules.
+Use controlled ZIP entries to test duplicates, encryption, expanded sizes, and compression.
+Also check explicit member-count limits.
+These metadata checks reject unsafe archives before readers expand workbook data.
 
 pytest.mark.parametrize runs a test once for each specified input case.
 

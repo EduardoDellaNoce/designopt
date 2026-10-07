@@ -1,8 +1,8 @@
 """Check that computational records retain independent, read-only array snapshots.
 
-Exercise nested containers, serialization (conversion of object state into saved data),
-and explicitly caller-owned payloads to distinguish
-their ownership interface rules.
+Exercise nested containers and serialization, the conversion of object state into saved data.
+Check caller-owned payloads separately because their ownership remains with the caller.
+Independent snapshots prevent later input changes from changing stored results.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

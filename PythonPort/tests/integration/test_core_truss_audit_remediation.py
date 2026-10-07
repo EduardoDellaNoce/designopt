@@ -13,6 +13,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 import logging
 import sys
 from collections.abc import Callable
+from contextlib import closing
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
@@ -110,7 +111,13 @@ def test_continuous_mapping_checks_structured_collaborator_rows() -> None:
     """Verify that functional mapping objects enforce the same row-count requirement."""
 
     class InvalidMapping:
+        """Return a deliberately incomplete response to exercise row validation."""
+
         def response(self, samples: np.ndarray) -> object:
+            """Return one response row even when the request contains two designs.
+
+            The wrapper must reject this mismatch to keep designs and responses paired.
+            """
             return MappingResult(np.array([[42.0]]))
 
     mapping = ContinuousVariableMapping(InvalidMapping(), (np.array([0.0, 1.0]),))
@@ -161,19 +168,24 @@ def test_functional_setup_rejects_invalid_value_bounds(bounds: object) -> None:
 
 
 @pytest.mark.parametrize(
-    "facets,equations",
+    "facets,equations,parameter",
     [
-        ([[0.5], [1]], [[-1, 0], [1, -1]]),
-        ([[0], [2]], [[-1, 0], [1, -1]]),
-        ([[0], [1]], [[np.nan, 0], [1, -1]]),
-        ([[0], [1]], [[0, 0], [1, -1]]),
-        ([[0], [1]], [[-1, 1], [1, -1]]),
-        (np.empty((0, 1)), np.empty((0, 2))),
+        ([[0.5], [1]], [[-1, 0], [1, -1]], "facets"),
+        ([[0], [2]], [[-1, 0], [1, -1]], "facets"),
+        ([[0], [1]], [[np.nan, 0], [1, -1]], "equations"),
+        ([[0], [1]], [[0, 0], [1, -1]], "equations"),
+        ([[0], [1]], [[-1, 1], [1, -1]], "equations"),
+        (np.empty((0, 1)), np.empty((0, 2)), "facets|equations"),
     ],
 )
-def test_direct_polytope_rejects_invalid_facets(facets: object, equations: object) -> None:
-    """Verify that direct construction cannot commit invalid classification geometry."""
-    with pytest.raises(ValueError):
+def test_direct_polytope_rejects_invalid_facets(
+    facets: object, equations: object, parameter: str
+) -> None:
+    """Verify that construction rejects invalid geometry and identifies its input parameter.
+
+    Facet indices and supporting equations must agree before they can classify designs.
+    """
+    with pytest.raises(ValueError, match=parameter):
         ConvexPolytope(np.array([[0.0], [1.0]]), facets, equations, 1)
 
 
@@ -181,16 +193,15 @@ def test_workbook_rejects_unpaired_design_and_measure_rows(tmp_path: Path) -> No
     """Verify that a missing response row in a real two-sheet workbook cannot silently misalign
     training.
     """
-    workbook = Workbook()
-    workbook.active.append(["design"])
-    workbook.active.append([1])
-    workbook.active.append([2])
-    response = workbook.create_sheet("response")
-    response.append(["measure"])
-    response.append([3])
     path = tmp_path / "unpaired.xlsx"
-    workbook.save(path)
-    workbook.close()
+    with closing(Workbook()) as workbook:
+        workbook.active.append(["design"])
+        workbook.active.append([1])
+        workbook.active.append([2])
+        response = workbook.create_sheet("response")
+        response.append(["measure"])
+        response.append([3])
+        workbook.save(path)
     with pytest.raises(ValueError, match="row"):
         read_workbook_model_data(path, has_header=True)
 
@@ -204,13 +215,19 @@ def test_single_sample_adapter_accepts_vector_outputs(vectorized: bool) -> None:
 
 
 def test_ode_rejects_overflow_in_requested_time_evolution() -> None:
-    """Verify that finite derivatives cannot silently overflow an evolving state."""
+    """Verify that an ordinary differential equation (ODE) rejects state overflow.
+
+    A finite derivative can still produce an unrepresentable update over a long interval.
+    """
     with np.errstate(over="ignore"), pytest.raises(ValueError, match="ODE state"):
         integrate_runge_kutta(lambda x, t: [1e308], [0, 2], [0])
 
 
 def test_single_time_ode_returns_initial_state_without_derivative_work() -> None:
-    """Verify that the selected single-time interface rules queries the supplied initial state."""
+    """Verify that a single-time request returns the supplied initial state.
+
+    No time interval exists, so no ordinary differential equation (ODE) step is needed.
+    """
 
     def unavailable_derivative(x: object, t: object) -> list[float]:
         """Fail if an initial-state query attempts derivative evaluation."""
@@ -239,6 +256,7 @@ def test_numerical_budgets_reject_before_callbacks(operation: str) -> None:
     """Verify that oversized work is rejected before invoking an expensive collaborator."""
 
     def forbidden(_: object) -> None:
+        """Fail if preflight invokes the model despite the declared evaluation limit."""
         pytest.fail("callback evaluated beyond resource policy")
 
     policy = ResourceBudgetPolicy(maximum_evaluations=1)

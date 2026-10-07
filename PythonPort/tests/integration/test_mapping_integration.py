@@ -1,8 +1,7 @@
 """Check surrogate mapping and evaluator composition across packages.
 
-Use linear predictions with formula-based deficits to verify metadata retention and
-prediction-range
-handling.
+Use linear predictions to verify deficits, metadata retention, and prediction-range handling.
+The fitted response is y=2x, so its normalized deficits have independent analytic values.
 
 unittest.TestCase groups tests with optional setUp preparation and tearDown cleanup
 before and after each test.

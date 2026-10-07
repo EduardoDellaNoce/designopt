@@ -1,9 +1,8 @@
 """Check immutable (cannot be changed) array ownership across optimization, surrogate, and
 truss results.
 
-Mutate caller inputs after construction to verify that result snapshots retain their
-original
-values.
+Mutate caller inputs after construction to verify that snapshots retain their original values.
+Snapshot copying must break shared storage to prevent later input changes from changing results.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
