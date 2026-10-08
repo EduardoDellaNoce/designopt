@@ -18,6 +18,7 @@ import unittest
 from itertools import combinations
 
 import numpy as np
+import pytest
 
 import examples.application_examples.xray_session as example
 
@@ -83,6 +84,7 @@ class XRaySessionExampleTests(unittest.TestCase):
                 evaluation.performance_deficit[:3], expected, rtol=1e-12, atol=1e-8
             )
 
+    @pytest.mark.slow
     def test_optimize_updates_the_retained_solution_box(self) -> None:
         """Requesting optimization retains a box Solution Space Optimization (SSO) trace on the
         session.
@@ -130,6 +132,7 @@ class XRaySessionExampleTests(unittest.TestCase):
                 projection.solution_box.upper, result.domain.solution_box.upper
             )
 
+    @pytest.mark.slow
     def test_save_directory_writes_the_full_restored_export_bundle(self) -> None:
         """save_directory produces per-axis images, a results table, and an archive."""
 
