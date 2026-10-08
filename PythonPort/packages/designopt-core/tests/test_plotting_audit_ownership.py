@@ -52,14 +52,30 @@ def test_unsupported_monochrome_export_raises_before_writing(
 
 
 def test_axes_grid_disable_and_minimum_tick_sizes_are_honored(figure: Figure) -> None:
-    """Formatting disables grids and preserves larger existing tick text."""
+    """Disable grids while preserving controlled ticks and larger tick text.
+
+    A minimum font size raises small text without removing ticks or shrinking
+    existing labels.
+
+    Parameters
+    ----------
+    figure : matplotlib.figure.Figure
+        Noninteractive figure owned by the restoring fixture.
+    """
     axis = figure.subplots()
+    axis.set_xticks([0.0, 0.5, 1.0])
+    axis.set_yticks([-1.0, 0.0, 1.0])
     axis.grid(True)
     style_axes(axis, grid=False)
     assert not any(line.get_visible() for line in axis.get_xgridlines())
+    assert not any(line.get_visible() for line in axis.get_ygridlines())
     axis.tick_params(labelsize=20)
     format_figure_text(figure, axes_font_size=11, use_minimum_font_size=True)
-    assert all(label.get_fontsize() >= 20 for label in axis.get_xticklabels())
+    assert_allclose(axis.get_xticks(), [0.0, 0.5, 1.0], atol=1e-12)
+    assert_allclose(axis.get_yticks(), [-1.0, 0.0, 1.0], atol=1e-12)
+    for labels in (axis.get_xticklabels(), axis.get_yticklabels()):
+        assert labels
+        assert all(label.get_visible() and label.get_fontsize() >= 20 for label in labels)
 
 
 def test_export_savefig_overrides_and_rotation_restore_camera(

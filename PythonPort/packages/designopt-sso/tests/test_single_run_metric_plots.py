@@ -174,13 +174,6 @@ class BoxMetricFigureSetTest(unittest.TestCase):
         _assert_series(figures, [6.0, 9.0])
         _assert_series(figures, [0.01, 0.02])
 
-    def test_metric_figures_are_saved_as_readable_images(self) -> None:
-        """``save_folder`` writes readable images of the metric plots."""
-
-        with tempfile.TemporaryDirectory() as folder:
-            plot_box_metrics(_box_metrics(), save_folder=folder)
-            _assert_saved_figures(Path(folder))
-
     def test_save_options_write_each_requested_image_format(self) -> None:
         """The ``formats`` option writes readable raster and vector images."""
 
@@ -193,7 +186,11 @@ class BoxMetricFigureSetTest(unittest.TestCase):
             _assert_saved_figures(Path(folder), ("png", "svg"))
 
     def test_close_after_saving_closes_every_figure(self) -> None:
-        """Saved figures are closed when requested. Caller-owned figures remain open."""
+        """Save readable metric images and close only the created figures.
+
+        Closing follows rendering. The decoded images and borrowed figure
+        therefore remain valid after the owned figures close.
+        """
 
         caller, axis = plt.subplots()
         axis.plot([0, 1], [2, 3])
@@ -204,7 +201,7 @@ class BoxMetricFigureSetTest(unittest.TestCase):
                 close_after_saving=True,
                 save_options={"dpi": 50},
             )
-            self.assertTrue(any(path.stat().st_size > 0 for path in Path(folder).glob("*.png")))
+            _assert_saved_figures(Path(folder))
         self.assertTrue(figures)
         self.assertTrue(all(not plt.fignum_exists(figure.number) for figure in figures))
         self.assertTrue(plt.fignum_exists(caller.number))
@@ -290,15 +287,12 @@ class ComponentMetricFigureSetTest(unittest.TestCase):
         _assert_series(figures, [6.0, 9.0])
         _assert_series(figures, [0.02, 0.03])
 
-    def test_metric_figures_are_saved_as_readable_images(self) -> None:
-        """``save_folder`` writes readable images of the metric plots."""
-
-        with tempfile.TemporaryDirectory() as folder:
-            plot_component_metrics(_component_metrics(), save_folder=folder)
-            _assert_saved_figures(Path(folder))
-
     def test_close_after_saving_closes_every_figure(self) -> None:
-        """Saved figures are closed when requested. Caller-owned figures remain open."""
+        """Save readable metric images and close only the created figures.
+
+        Closing follows rendering. The decoded images and borrowed figure
+        therefore remain valid after the owned figures close.
+        """
 
         caller, axis = plt.subplots()
         axis.plot([0, 1], [2, 3])
@@ -308,7 +302,7 @@ class ComponentMetricFigureSetTest(unittest.TestCase):
                 save_folder=folder,
                 close_after_saving=True,
             )
-            self.assertTrue(any(path.stat().st_size > 0 for path in Path(folder).glob("*.png")))
+            _assert_saved_figures(Path(folder))
         self.assertTrue(figures)
         self.assertTrue(all(not plt.fignum_exists(figure.number) for figure in figures))
         self.assertTrue(plt.fignum_exists(caller.number))

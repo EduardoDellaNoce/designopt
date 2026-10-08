@@ -16,6 +16,9 @@ import numpy as np
 import openpyxl
 import pytest
 from matplotlib.figure import Figure
+from mpl_toolkits.mplot3d import proj3d
+from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+from scipy.spatial import ConvexHull
 
 from designopt.core import DeficitScoringPolicy, ResourceBudgetPolicy
 from designopt.core.io import WorkbookReadLimits, parse_spreadsheet_value
@@ -572,19 +575,34 @@ def test_projection_empty_and_fully_disabled_channels_keep_neutral_score(size: i
 def test_slice_classification_batches_preserve_all_inside_geometry(
     plot_dimension: int, plotter: Callable[..., object], projection: str | None
 ) -> None:
-    """All slice paths deliver finite bounded batches and still render accepted geometry."""
+    """Classify bounded batches and render the full all-inside interval, square, or cube.
+
+    The batch cap limits each classifier request. It must not suppress classification
+    or truncate the accepted region.
+
+    Parameters
+    ----------
+    plot_dimension : int
+        Number of displayed design coordinates.
+    plotter : callable
+        Public slice plotter for the displayed dimension.
+    projection : str or None
+        Use three-dimensional axes for the cube and ordinary axes otherwise.
+    """
+    classified_batches = []
 
     class Region:
-        """Classify only bounded full-dimensional rows as inside."""
+        """Classify finite unit-domain rows and retain the actual requests."""
 
         bounds = Box(np.zeros(plot_dimension), np.ones(plot_dimension))
 
         def classify(self, samples: np.ndarray) -> object:
-            """Require the explicit batch cap and return observable membership."""
-            if len(samples) > 2:
-                raise ValueError("classification batch cap exceeded")
+            """Check the request cap and return membership for every supplied row."""
+            assert 0 < len(samples) <= 2
             assert samples.shape[1] == plot_dimension
             assert np.all(np.isfinite(samples))
+            assert np.all(self.bounds.classify(samples)[0])
+            classified_batches.append(samples.copy())
             return SimpleNamespace(is_inside=np.ones(len(samples), dtype=bool))
 
     figure = plt.figure()
@@ -595,7 +613,56 @@ def test_slice_classification_batches_preserve_all_inside_geometry(
         step_size=0.5,
         allocation_policy=SlicePlotPolicy(classification_batch_size=2),
     )
+    assert classified_batches
     assert artists
+    assert all(artist.axes is axis for artist in artists)
+    if plot_dimension == 1:
+        horizontal = np.concatenate([artist.get_xdata() for artist in artists])
+        vertical = np.concatenate([artist.get_ydata() for artist in artists])
+        assert horizontal.size
+        assert np.all((horizontal >= 0.0) & (horizontal <= 1.0))
+        np.testing.assert_allclose([horizontal.min(), horizontal.max()], [0.0, 1.0], atol=1e-12)
+        np.testing.assert_allclose(vertical, 0.0, atol=1e-12)
+    elif plot_dimension == 2:
+        vertices = np.concatenate(
+            [
+                artist.get_patch_transform().transform(artist.get_path().vertices)
+                for artist in artists
+            ]
+        )
+        assert vertices.size
+        assert np.all((vertices >= -1e-12) & (vertices <= 1.0 + 1e-12))
+        np.testing.assert_allclose(vertices.min(axis=0), [0.0, 0.0], atol=1e-12)
+        np.testing.assert_allclose(vertices.max(axis=0), [1.0, 1.0], atol=1e-12)
+    else:
+        assert all(isinstance(artist, Poly3DCollection) for artist in artists)
+        corners = np.array(
+            [
+                [0, 0, 0],
+                [0, 0, 1],
+                [0, 1, 0],
+                [0, 1, 1],
+                [1, 0, 0],
+                [1, 0, 1],
+                [1, 1, 0],
+                [1, 1, 1],
+            ],
+            dtype=float,
+        )
+        for elevation, azimuth in ((20.0, 15.0), (40.0, 110.0)):
+            axis.view_init(elev=elevation, azim=azimuth)
+            figure.canvas.draw()
+            vertices = np.concatenate(
+                [path.vertices for artist in artists for path in artist.get_paths()]
+            )
+            assert vertices.size and np.all(np.isfinite(vertices))
+            projected = np.column_stack(proj3d.proj_transform(*corners.T, axis.get_proj())[:2])
+            hull = ConvexHull(projected)
+            assert np.all(vertices @ hull.equations[:, :2].T + hull.equations[:, 2] <= 1e-8)
+            for corner in projected:
+                assert np.min(np.linalg.norm(vertices - corner, axis=1)) < 1e-8
+            np.testing.assert_allclose(vertices.min(axis=0), projected.min(axis=0), atol=1e-8)
+            np.testing.assert_allclose(vertices.max(axis=0), projected.max(axis=0), atol=1e-8)
 
 
 def test_empty_typed_batch_preserves_empty_result_channels_without_work() -> None:
