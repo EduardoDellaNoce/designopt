@@ -93,10 +93,22 @@ def test_root_errors_preserve_extreme_finite_magnitudes(scale: float) -> None:
 
 
 def test_extreme_common_sample_weight_scaling_preserves_errors() -> None:
-    """Equal huge weights keep the same normalized effective observations."""
+    """Equal huge weights retain literal errors and ordinary weighted statistics.
+
+    Normalized equal weights give equal observations. Their unscaled sum can
+    overflow without changing mean or median errors and the coefficient of determination.
+    """
+    ordinary = regression_metrics([1.0, 2.0], [2.0, 2.0], sample_weights=[1.0, 1.0])
     result = regression_metrics([1.0, 2.0], [2.0, 2.0], sample_weights=[1e308, 1e308])
     np.testing.assert_allclose(result.mse, [0.5], rtol=2e-14)
     np.testing.assert_allclose(result.mape, [50.0], rtol=2e-14)
+    np.testing.assert_allclose(result.mae, [0.5], atol=1e-12)
+    np.testing.assert_allclose(result.r_squared, [-1.0], atol=1e-12)
+    np.testing.assert_allclose(result.mae, ordinary.mae, atol=1e-12)
+    np.testing.assert_allclose(
+        result.median_absolute_error, ordinary.median_absolute_error, atol=1e-12
+    )
+    np.testing.assert_allclose(result.r_squared, ordinary.r_squared, atol=1e-12)
 
 
 def test_adjusted_r_squared_requires_a_model_or_caller_count() -> None:

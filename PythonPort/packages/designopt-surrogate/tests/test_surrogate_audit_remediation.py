@@ -14,6 +14,7 @@ from collections.abc import Callable
 
 import numpy as np
 import pytest
+from _surrogate_plot_assertions import assert_surface_projects_to_polygon
 from matplotlib import pyplot as plt
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
@@ -37,7 +38,6 @@ from designopt.surrogate.classifier_plotting import (
     plot_classifier_decision_boundary_2d,
     plot_classifier_decision_boundary_3d,
 )
-from designopt.surrogate.metrics import regression_metrics
 from designopt.surrogate.plotting import plot_surrogate_sections
 from designopt.surrogate.sampling import (
     sample_exploration_optimal_acquisition,
@@ -173,22 +173,34 @@ def test_resumed_multioutput_svm_broadcasts_scalar_limits_without_copying_model(
 
 
 def test_real_classifier_training_composes_with_boundary_plotting() -> None:
-    """The public support-vector machine (SVM) adapter exposes its decision boundary and raw support
-    vectors.
+    """Fit square-corner labels and render their separating line at x = 0.5.
 
-    Support vectors are selected training points that define the fitted support-vector
-    machine boundary.
+    The symmetric training data place the linear support-vector machine (SVM)
+    boundary halfway between the two x coordinates.
     """
     samples = np.array([[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]])
     classifier = train_svm_classifier(
         samples, samples[:, 0] > 0.5, two_class_options={"kernel": "linear"}
     )
+    np.testing.assert_array_equal(classifier.predict(samples).labels, [False, False, True, True])
     figure = Figure()
-    axis = figure.subplots()
-    handles = plot_classifier_decision_boundary_2d(axis, classifier, samples, resolution=8)
-    assert handles and handles[0].axes is axis
-    assert classifier.support_vectors_.shape[1] == 2
-    assert all(tuple(row) in {tuple(x) for x in samples} for row in classifier.support_vectors_)
+    FigureCanvasAgg(figure)
+    try:
+        axis = figure.subplots()
+        handles = plot_classifier_decision_boundary_2d(axis, classifier, samples, resolution=8)
+        assert handles and all(handle.axes is axis for handle in handles)
+        vertices = np.concatenate(
+            [path.vertices for handle in handles for path in handle.get_paths()]
+        )
+        assert vertices.size
+        assert_allclose(vertices[:, 0], 0.5, atol=1e-10)
+        assert_allclose([vertices[:, 1].min(), vertices[:, 1].max()], [0.0, 1.0], atol=1e-10)
+        assert classifier.support_vectors_.shape[1] == 2
+        assert classifier.support_vectors_.size
+        assert all(tuple(row) in {tuple(x) for x in samples} for row in classifier.support_vectors_)
+    finally:
+        figure.clear()
+        plt.close(figure)
 
 
 def test_surrogate_boundary_returns_usable_contour_and_interpolated_root() -> None:
@@ -210,21 +222,40 @@ def test_surrogate_boundary_returns_usable_contour_and_interpolated_root() -> No
 def test_three_dimensional_boundaries_survive_translation_and_scaling(
     origin: float, scale: float
 ) -> None:
-    """Equivalent affine planes retain nondegenerate rendered surfaces.
+    """Preserve the location and full extent of translated and scaled affine planes.
 
-    An affine response is a weighted sum of coordinates plus a constant.
+    The zero score occurs at normalized x = 0.5. Two camera projections
+    compare the drawn surface with that analytic plane without fixing triangulation.
+
+    Parameters
+    ----------
+    origin : float
+        Translation applied to every coordinate.
+    scale : float
+        Positive common scale applied to the unit cube.
     """
     samples = origin + scale * np.array([[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]])
+    corners = origin + scale * np.array(
+        [[0.5, 0.0, 0.0], [0.5, 0.0, 1.0], [0.5, 1.0, 0.0], [0.5, 1.0, 1.0]]
+    )
 
     class Plane:
-        def decision_function(self, points: np.ndarray) -> object:
+        """Expose the analytic score for the normalized x = 0.5 plane."""
+
+        def decision_function(self, points: np.ndarray) -> np.ndarray:
+            """Return signed distance along the normalized x coordinate."""
             return (points[:, 0] - origin) / scale - 0.5
 
     figure = Figure()
-    axis = figure.add_subplot(projection="3d")
-    handles = plot_classifier_decision_boundary_3d(axis, Plane(), samples, resolution=4)
-    FigureCanvasAgg(figure).draw()
-    assert handles and any(np.ptp(path.vertices, axis=0).max() > 0 for path in handles.get_paths())
+    FigureCanvasAgg(figure)
+    try:
+        axis = figure.add_subplot(projection="3d")
+        surface = plot_classifier_decision_boundary_3d(axis, Plane(), samples, resolution=4)
+        assert surface.axes is axis
+        assert_surface_projects_to_polygon(surface, corners)
+    finally:
+        figure.clear()
+        plt.close(figure)
 
 
 @pytest.mark.parametrize(
@@ -264,15 +295,6 @@ def test_top_down_rejects_nan_cadence() -> None:
             Box([0], [1]),
             individual_limit_cadence=np.nan,
         )
-
-
-def test_weighted_metrics_are_invariant_to_large_finite_rescaling() -> None:
-    """Extreme finite equal weights retain their ordinary statistical meaning."""
-    ordinary = regression_metrics([1.0, 2.0], [2.0, 2.0], sample_weights=[1.0, 1.0])
-    extreme = regression_metrics([1.0, 2.0], [2.0, 2.0], sample_weights=[1e308, 1e308])
-    assert_allclose(extreme.mae, ordinary.mae, atol=1e-12)
-    assert_allclose(extreme.median_absolute_error, ordinary.median_absolute_error, atol=1e-12)
-    assert_allclose(extreme.r_squared, ordinary.r_squared, atol=1e-12)
 
 
 @pytest.mark.parametrize("index", [0.9, True, np.inf])

@@ -121,73 +121,83 @@ class SurrogateBoundaryPlotTest(unittest.TestCase):
             plt.close(number)
 
     def test_one_dimensional_boundary_uses_the_requested_y_value(self) -> None:
-        """Crossing markers sit at ``y_value`` rather than at a hardcoded zero."""
+        """Place the analytic crossing at x = 0.5 and the requested y = 2.5.
 
+        The model predicts its input coordinate, so the response level is the root.
+        """
         model = LinearSurrogate(np.array([[0.0], [1.0]]))
         _, axes = plt.subplots()
         artists = plot_surrogate_boundary(axes, model, 0.5, y_value=2.5)
         boundary = next(artist for artist in artists if hasattr(artist, "get_ydata"))
+        horizontal = np.asarray(boundary.get_xdata(), dtype=float)
         vertical = np.asarray(boundary.get_ydata(), dtype=float)
-        self.assertTrue(vertical.size > 0)
-        np.testing.assert_allclose(vertical, 2.5)
+        self.assertGreater(horizontal.size, 0)
+        self.assertEqual(vertical.shape, horizontal.shape)
+        np.testing.assert_allclose(horizontal, 0.5, atol=1e-12)
+        np.testing.assert_allclose(vertical, 2.5, atol=1e-12)
 
     def test_one_dimensional_boundary_defaults_to_zero(self) -> None:
-        """The default vertical coordinate places one-dimensional crossing markers at zero."""
+        """Place a nonempty analytic crossing at x = 0.5 and default y = 0.
 
+        The model predicts its input coordinate, so the response level is the root.
+        """
         model = LinearSurrogate(np.array([[0.0], [1.0]]))
         _, axes = plt.subplots()
         artists = plot_surrogate_boundary(axes, model, 0.5)
         boundary = next(artist for artist in artists if hasattr(artist, "get_ydata"))
-        np.testing.assert_allclose(np.asarray(boundary.get_ydata(), dtype=float), 0.0)
+        horizontal = np.asarray(boundary.get_xdata(), dtype=float)
+        vertical = np.asarray(boundary.get_ydata(), dtype=float)
+        self.assertGreater(horizontal.size, 0)
+        self.assertEqual(vertical.shape, horizontal.shape)
+        np.testing.assert_allclose(horizontal, 0.5, atol=1e-12)
+        np.testing.assert_allclose(vertical, 0.0, atol=1e-12)
 
-    def test_three_free_dimensions_create_an_isosurface(self) -> None:
-        """Three free variables produce a marching-tetrahedra surface collection.
+    def test_three_free_dimensions_preserve_unrestricted_and_fixed_planes(self) -> None:
+        """Render the analytic sum plane with and without a fixed fourth coordinate.
 
-        Marching tetrahedra splits grid cells into four-corner solids and interpolates
-        crossed edges.
+        Fixing the fourth coordinate at 0.25 reduces the displayed coordinate sum
+        from 1.5 to 1.25. Both planes must retain their extent and supplied style.
         """
 
-        model = LinearSurrogate(np.array([[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]]))
-        figure = plt.figure()
-        axes = figure.add_subplot(projection="3d")
-        artists = plot_surrogate_boundary(
-            axes,
-            model,
-            1.5,
-            interpolation_points=6,
-            facecolor="red",
-            edgecolor="none",
-        )
-        surface = next(artist for artist in artists if isinstance(artist, Poly3DCollection))
-        self.assertIn(surface, axes.collections)
-        figure.canvas.draw()
-        self.assertTrue(surface.get_paths())
-
-    def test_three_free_dimensions_respect_fixed_variables(self) -> None:
-        """The queried fixed coordinate and displayed sliced plane agree."""
-
         class FixedSliceSurrogate(LinearSurrogate):
-            """Reject predictions that omit the caller's fixed fourth coordinate."""
+            """Reject queries outside the caller's fixed quarter-unit slice."""
 
             def predict(self, design_samples: FloatArray) -> Prediction:
-                """Evaluate the sum only on the requested quarter-unit slice."""
+                """Evaluate the coordinate sum on the requested fixed slice."""
                 np.testing.assert_allclose(design_samples[:, 3], 0.25, atol=1e-12)
                 return super().predict(design_samples)
 
-        model = FixedSliceSurrogate(np.zeros((2, 4)))
-        model.design_samples = np.array([[0.0, 0.0, 0.0, 0.0], [1.0, 1.0, 1.0, 1.0]])
-        figure = plt.figure()
-        axes = figure.add_subplot(projection="3d")
-        artists = plot_surrogate_boundary(
-            axes,
-            model,
-            1.5,
-            fixed_variables=np.array([np.nan, np.nan, np.nan, 0.25]),
-            interpolation_points=5,
-        )
-        surfaces = [artist for artist in artists if isinstance(artist, Poly3DCollection)]
-        self.assertTrue(surfaces)
-        assert_surface_projects_to_polygon(surfaces, _sum_plane_corners(1.25))
+        for dimension, displayed_sum, resolution in ((3, 1.5, 6), (4, 1.25, 5)):
+            with self.subTest(dimension=dimension):
+                samples = np.array([np.zeros(dimension), np.ones(dimension)])
+                model = LinearSurrogate(samples) if dimension == 3 else FixedSliceSurrogate(samples)
+                figure = plt.figure()
+                axes = figure.add_subplot(projection="3d")
+                options = (
+                    {}
+                    if dimension == 3
+                    else {"fixed_variables": np.array([np.nan, np.nan, np.nan, 0.25])}
+                )
+                artists = plot_surrogate_boundary(
+                    axes,
+                    model,
+                    1.5,
+                    interpolation_points=resolution,
+                    facecolor="red",
+                    edgecolor="none",
+                    **options,
+                )
+                surfaces = [artist for artist in artists if isinstance(artist, Poly3DCollection)]
+                self.assertTrue(surfaces)
+                for surface in surfaces:
+                    self.assertIs(surface.axes, axes)
+                    colors = surface.get_facecolor()[:, :3]
+                    self.assertGreater(colors.size, 0)
+                    np.testing.assert_allclose(
+                        colors, np.broadcast_to([1.0, 0.0, 0.0], colors.shape), atol=1e-12
+                    )
+                    self.assertEqual(np.asarray(surface.get_edgecolor()).size, 0)
+                assert_surface_projects_to_polygon(surfaces, _sum_plane_corners(displayed_sum))
 
     def test_more_than_three_free_dimensions_are_rejected(self) -> None:
         """Four free variables exceed the supported plotting dimensions and raise an error."""
