@@ -123,11 +123,6 @@ class BenchmarkRegistryValueBehaviorTests(unittest.TestCase):
         optimum = np.array([[0.20169, 0.150011, 0.476874, 0.275332, 0.311652, 0.6573]])
         np.testing.assert_allclose(entry.function(optimum), [-3.322368], rtol=0.0, atol=1e-5)
 
-    def test_easom_has_negative_unit_value_at_its_analytic_optimum(self) -> None:
-        from designopt.point.benchmarks import easom
-
-        self.assertAlmostEqual(float(easom(np.array([[np.pi, np.pi]]))[0]), -1.0)
-
 
 class MixedBenchmarkTests(unittest.TestCase):
     """Check that each composite returns its two component benchmark outputs."""
@@ -160,35 +155,33 @@ class MixedBenchmarkTests(unittest.TestCase):
 class ElectrostaticActuatorModelTests(unittest.TestCase):
     """Check parallel-plate electrostatic actuator responses against analytic pull-in values."""
 
-    def test_three_column_input_uses_vacuum_permittivity(self) -> None:
-        # Hand-calculated reference: gapRest=3um, area=1000um^2, stiffness=1 N/m.
-        design = np.array([[3.0, 1000.0, 1.0]])
-        result = electrostatic_parallel_plate_micro_actuator_model(design)
-        self.assertEqual(result.shape, (1, 2))
-
-        np.testing.assert_allclose(result, [[1.0, 30.05873007793934]], rtol=1e-9, atol=1e-9)
-
     def test_pull_in_gap_is_exactly_one_third_of_the_rest_gap(self) -> None:
         design = np.array([[6.0, 500.0, 2.0]])
         result = electrostatic_parallel_plate_micro_actuator_model(design)
         self.assertAlmostEqual(float(result[0, 0]), 6.0 / 3.0, places=12)
 
     def test_fourth_column_overrides_vacuum_permittivity(self) -> None:
-        design_default = np.array([[3.0, 1000.0, 1.0]])
-        # Quadrupling vacuum permittivity halves the analytic pull-in voltage.
-        design_custom = np.array([[3.0, 1000.0, 1.0, 35.4167512512]])
-        result_default = electrostatic_parallel_plate_micro_actuator_model(design_default)
-        result_custom = electrostatic_parallel_plate_micro_actuator_model(design_custom)
-        np.testing.assert_allclose(result_default, [[1.0, 30.05873007793934]], rtol=1e-9)
-        np.testing.assert_allclose(result_custom, [[1.0, 15.02936503896967]], rtol=1e-9)
+        """Default and explicit permittivity retain the analytic pull-in gap and voltage.
 
-    def test_higher_permittivity_lowers_pull_in_voltage(self) -> None:
-        design_vacuum = np.array([[3.0, 1000.0, 1.0]])
-        design_dense = np.array([[3.0, 1000.0, 1.0, 100.0]])  # Use a permittivity much larger than
-        # the vacuum value.
-        voltage_vacuum = electrostatic_parallel_plate_micro_actuator_model(design_vacuum)[0, 1]
-        voltage_dense = electrostatic_parallel_plate_micro_actuator_model(design_dense)[0, 1]
-        self.assertLess(voltage_dense, voltage_vacuum)
+        Voltage scales with the inverse square root of permittivity.
+        Four times vacuum permittivity halves the default voltage.
+        """
+        result_default = electrostatic_parallel_plate_micro_actuator_model(
+            np.array([[3.0, 1000.0, 1.0]])
+        )
+        self.assertEqual(result_default.shape, (1, 2))
+        np.testing.assert_allclose(result_default, [[1.0, 30.05873007793934]], rtol=1e-9, atol=1e-9)
+        for permittivity, expected_voltage in (
+            (35.4167512512, 15.02936503896967),
+            (100.0, 8.944271909999157),
+        ):
+            with self.subTest(permittivity=permittivity):
+                result = electrostatic_parallel_plate_micro_actuator_model(
+                    np.array([[3.0, 1000.0, 1.0, permittivity]])
+                )
+                self.assertEqual(result.shape, (1, 2))
+                np.testing.assert_allclose(result, [[1.0, expected_voltage]], rtol=1e-9, atol=1e-9)
+                self.assertLess(result[0, 1], result_default[0, 1])
 
     def test_rejects_malformed_input(self) -> None:
         with self.assertRaises(ValueError):

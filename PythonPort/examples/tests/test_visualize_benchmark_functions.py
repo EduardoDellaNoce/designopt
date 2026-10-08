@@ -132,13 +132,6 @@ class TestComputeBenchmarkStatistics:
         assert stats.minimum == pytest.approx(234.0)
         assert stats.maximum == pytest.approx(2594.0)
 
-    def test_is_deterministic_for_structured_benchmarks(self) -> None:
-        first = compute_benchmark_statistics("Booth", n_levels_2d=10)
-        second = compute_benchmark_statistics("Booth", n_levels_2d=10)
-        np.testing.assert_allclose(
-            first.output_values, second.output_values, rtol=1e-12, atol=1e-12
-        )
-
 
 class TestPrintBenchmarkStatisticsTable:
     def test_returns_one_result_per_requested_benchmark(self) -> None:

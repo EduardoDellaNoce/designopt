@@ -231,12 +231,34 @@ def test_missing_objective_column_rejects_but_explicit_zero_is_valid() -> None:
         ObjectiveEvaluator(problem).evaluate([[0.0]])
     zero = OptimizationProblem(lambda points: np.zeros(len(points)), [[0.0]], problem.bounds)
     assert scipy_minimize(zero).success
-    empty = ObjectiveEvaluator(
-        OptimizationProblem(lambda points: np.empty((0, 2)), [[0.0]], problem.bounds)
+
+
+@pytest.mark.parametrize("dimension", [1, 2])
+def test_empty_objective_batch_returns_aligned_values_and_no_records(dimension: int) -> None:
+    """Return aligned empty values and no records for either valid design width.
+
+    A vectorized objective can receive an empty batch and return known output columns.
+    With no design rows, those columns do not create values or retained records.
+
+    Parameters
+    ----------
+    dimension : int
+        Number of design variables in the controlled problem.
+    """
+
+    def empty_objective(points: np.ndarray) -> np.ndarray:
+        """Accept only the zero-row batch and expose two known objective columns."""
+        assert points.shape == (0, dimension)
+        return np.empty((0, 2))
+
+    problem = OptimizationProblem(
+        empty_objective,
+        np.zeros((1, dimension)),
+        Bounds(-np.ones(dimension), np.ones(dimension)),
     )
-    values, records = empty.evaluate(np.empty((0, 1)))
+    values, records = ObjectiveEvaluator(problem).evaluate(np.empty((0, dimension)))
     assert values.shape == (0,)
-    assert not records
+    assert records == ()
 
 
 def test_penalty_factor_and_single_column_policy_match_literal_merit() -> None:

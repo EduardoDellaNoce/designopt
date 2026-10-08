@@ -28,8 +28,6 @@ from designopt.point import (
     GoldenSectionOptions,
     ModifiedNewtonOptions,
     NonlinearConstraints,
-    ObjectiveEvaluator,
-    ObjectiveLogger,
     OptimizationProblem,
     OptimizationStatus,
     ParticleSwarmOptions,
@@ -207,19 +205,6 @@ class SamplingAndBayesianBehaviorTests(unittest.TestCase):
 class LocalAndPopulationBehaviorTests(unittest.TestCase):
     """Check local and population optimization at domain boundaries."""
 
-    def test_objective_evaluator_empty_batch_has_no_records(self) -> None:
-        """An empty requested batch returns no values or evaluation records."""
-
-        problem = OptimizationProblem.from_bounds(
-            lambda points: np.sum(points**2, axis=1),
-            np.array([0.0, 0.0]),
-            -np.ones(2),
-            np.ones(2),
-        )
-        values, records = ObjectiveEvaluator(problem).evaluate(np.empty((0, 2)))
-        self.assertEqual(values.shape, (0,))
-        self.assertEqual(records, ())
-
     def test_fletcher_reeves_handles_positive_and_zero_denominators(self) -> None:
         """Analytic gradient norms and zero denominator retain their coefficient policy."""
 
@@ -242,18 +227,6 @@ class LocalAndPopulationBehaviorTests(unittest.TestCase):
         )
         self.assertFalse(accepted)
         assert_allclose(unchanged, original)
-
-    def test_objective_logger_reset_clears_retained_inputs(self) -> None:
-        """Reset releases recorded calls after a controlled nonempty batch."""
-
-        problem = OptimizationProblem.from_bounds(
-            lambda points: np.sum(points**2, axis=1), [0.0, 0.0], [-1.0, -1.0], [1.0, 1.0]
-        )
-        logger = ObjectiveLogger(problem.objective)
-        logger(np.array([[0.0, 0.0], [1.0, 1.0]]))
-        self.assertEqual(logger.history.samples.shape, (2, 2))
-        logger.reset()
-        self.assertEqual(logger.history.inputs, ())
 
     def test_modified_newton_indefinite_hessian_falls_back_with_normalized_bounded_step(
         self,

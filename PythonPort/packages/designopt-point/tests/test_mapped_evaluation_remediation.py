@@ -199,19 +199,39 @@ def test_mapped_retention_limit_rejects_invalid_options_before_model_work(limit:
         )
 
 
-def test_objective_logger_bounds_calls_preserves_actual_rows_and_reset() -> None:
-    """Limit retained calls while preserving the count of all evaluated rows."""
-    logger = ObjectiveLogger(lambda points: np.sum(points**2, axis=1), history_limit=1)
+@pytest.mark.parametrize("history_limit", [None, 1])
+def test_objective_logger_retains_actual_rows_and_resets_for_reuse(
+    history_limit: int | None,
+) -> None:
+    """Preserve retained values and total evaluated rows through reset and reuse.
+
+    A retention limit discards earlier calls without reducing the evaluation count.
+    Reset clears evidence and counters while retaining the objective and limit.
+
+    Parameters
+    ----------
+    history_limit : int or None
+        Retain one call, or retain every call when None.
+    """
+    logger = ObjectiveLogger(lambda points: np.sum(points**2, axis=1), history_limit=history_limit)
     logger(np.array([[1.0], [2.0]]))
     logger(np.array([[3.0]]))
-    np.testing.assert_allclose(logger.history.samples, [[3]], atol=1e-12)
-    np.testing.assert_allclose(logger.history.objectives, [[9]], atol=1e-12)
+    expected_samples = [[1], [2], [3]] if history_limit is None else [[3]]
+    expected_objectives = [[1], [4], [9]] if history_limit is None else [[9]]
+    np.testing.assert_allclose(logger.history.samples, expected_samples, atol=1e-12)
+    np.testing.assert_allclose(logger.history.objectives, expected_objectives, atol=1e-12)
     assert logger.history.number_of_evaluations == 3
-    assert logger.history.truncated
+    assert logger.history.truncated is (history_limit is not None)
     logger.reset()
     assert logger.history.number_of_evaluations == 0
     assert not logger.history.truncated
     assert logger.history.inputs == ()
+    assert logger.history.objectives.size == 0
+    logger(np.array([[4.0]]))
+    np.testing.assert_allclose(logger.history.samples, [[4]], atol=1e-12)
+    np.testing.assert_allclose(logger.history.objectives, [[16]], atol=1e-12)
+    assert logger.history.number_of_evaluations == 1
+    assert not logger.history.truncated
 
 
 def test_constraint_logger_bounds_calls_preserves_actual_rows_and_reset() -> None:
