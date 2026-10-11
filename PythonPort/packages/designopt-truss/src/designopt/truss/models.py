@@ -711,14 +711,18 @@ def evaluate_movable_node_truss(
     Parameters
     ----------
     designs : array_like of shape (n_samples, n_movable_coordinates)
-        Finite replacements for NaN coordinates in ``definition.node_positions``.
+        One design per row. Supply finite replacements for NaN coordinates in
+        ``definition.node_positions``. Visit node rows first, then coordinate columns within
+        each row. Skip fixed coordinates. Use the same length unit as the fixed coordinates.
     definition : TrussApplicationDefinition
-        Base geometry, connectivity, loads, and supports.
+        Base geometry, connectivity, loads, and supports. Use consistent length and force units.
     cross_section_areas, young_moduli : array_like
-        Positive scalar or one value per element.
+        Positive scalar or one value per element. Areas use length squared. Young's modulus uses
+        force per area. These units must agree with coordinates and loads in ``definition``.
     density, moments_of_inertia : array_like, optional
         Positive scalar or per-element values used for mass and Euler buckling. Density uses mass
-        per volume; the second moment of area uses length to the fourth power.
+        per volume; the second moment of area uses length to the fourth power. Use the same
+        length unit as the geometry.
     available_measures_only : bool, default=False
         Omit unavailable mass and buckling columns. Use :func:`truss_performance_names`
         with the same availability flags for column metadata. The default preserves explicit
@@ -751,9 +755,24 @@ def evaluate_movable_node_truss(
     Fill NaN coordinate positions from each design row and prepare that geometry separately.
     Rebuild equilibrium for each design. Optional density and inertia determine whether mass and
     buckling output groups are available.
+
+    The Euler estimate treats each element as an ideal straight elastic column with pinned ends.
+    Pinned ends allow rotation without bending restraint. The compression instability load is
+    ``pi**2 * E * I / L**2``, where E is Young's modulus, I is the second moment of area,
+    and L is element length. Divide compression force by this load to obtain the buckling ratio.
+    Tension contributes zero compression demand. This estimate is separate from axial equilibrium
+    and does not solve post-buckling deformation.
+
     The default fixed column layout preserves unavailable properties as neutral upper-bound
     signals. Convert known structural failures to rejection signals only. Arithmetic range and
     resource failures still propagate, so they cannot masquerade as physical rejection.
+
+    Examples
+    --------
+    For ``definition.node_positions = [[0, NaN], [NaN, 2], [NaN, NaN]]``, the design row
+    ``[1, 3, 4, 5]`` gives ``[[0, 1], [3, 2], [4, 5]]``. The first replacement fills
+    node 0's second coordinate. The second fills node 1's first coordinate. The last two
+    fill node 2's coordinates in column order.
     """
 
     base = as_samples(definition.node_positions, name="node_positions", finite=False)

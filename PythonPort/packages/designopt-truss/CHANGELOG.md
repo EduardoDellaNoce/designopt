@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Document movable-coordinate ordering and ideal pinned Euler buckling assumptions and units.
+  Clarify that the force-scale test keeps stiffness fixed.
+
 - Explain compliance quadrature resolution and its work-accuracy tradeoff. State the large-system condition-estimate lower bound.
   Reuse the existing truss property-validation policy. Preserve mechanics, validation boundaries, and scientific defaults.
 - Add a one-bar learning path and clarify physical reference fixtures and stable connectivity diagnostics.

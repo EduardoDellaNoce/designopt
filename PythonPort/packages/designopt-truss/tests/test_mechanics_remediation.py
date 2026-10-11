@@ -294,7 +294,8 @@ def test_translated_unit_bar_keeps_local_response() -> None:
 def test_equilibrium_acceptance_uses_the_applied_force_scale(load: float) -> None:
     """Verify equilibrium checks use the applied force scale.
 
-    Scaling load and stiffness together preserves the linear displacement response.
+    The unit bar keeps axial stiffness E*A/L = 10 for both extreme loads.
+    Its displacement is load/10. The equilibrium check uses the applied force magnitude.
     """
     model = TrussModel([[0.0], [1.0]], [[0, 1]], 1.0, 10.0, [[0.0], [load]], [[True], [False]])
     result = analyze_truss(model)
