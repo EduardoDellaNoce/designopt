@@ -361,11 +361,13 @@ def test_missing_lock_tool_fails_before_writes(
         path: path.read_bytes() for path in (project / "pyproject.toml", citation, lockfile)
     }
     monkeypatch.setattr(prepare_release, "PYTHON_ROOT", tmp_path)
-    monkeypatch.setattr(
-        prepare_release,
-        "_require_executable",
-        lambda _name: (_ for _ in ()).throw(RuntimeError("uv unavailable")),
-    )
+
+    def unavailable_tool(_name: str) -> str:
+        """Reject tool lookup so preparation cannot start lock generation."""
+
+        raise RuntimeError("uv unavailable")
+
+    monkeypatch.setattr(prepare_release, "_require_executable", unavailable_tool)
 
     assert prepare_release.main(("designopt", "1.3.0.dev0")) == 2
     assert all(path.read_bytes() == content for path, content in originals.items())
@@ -419,3 +421,36 @@ def test_component_release_does_not_change_umbrella_or_siblings(
     assert selected / "CHANGELOG.md" in changes
     assert all(path.parent == selected for path in changes)
     assert umbrella / "pyproject.toml" not in changes
+
+
+@pytest.mark.parametrize(
+    "content,diagnostic",
+    [
+        pytest.param(None, "missing", id="missing-root-changelog"),
+        pytest.param("# Changelog\n", "heading", id="no-release-heading"),
+        pytest.param("# Changelog\n\n## 1.0.0\n", "Unreleased", id="released-heading-first"),
+    ],
+)
+def test_root_changelog_has_one_actionable_metadata_diagnostic(
+    tmp_path: Path, content: str | None, diagnostic: str
+) -> None:
+    """Report one actionable error for a missing or invalid root distribution changelog.
+
+    Other required metadata exists in this temporary workspace.
+    The distribution-local check owns the changelog diagnostic without a duplicate generic error.
+    """
+
+    _write_project(tmp_path, "designopt", "1.0.0")
+    for name in run_pre_release_checks.REQUIRED_METADATA_FILES:
+        if name != "CHANGELOG.md":
+            (tmp_path / name).write_text("controlled metadata\n", encoding="utf-8")
+    changelog = tmp_path / "CHANGELOG.md"
+    if content is None:
+        changelog.unlink()
+    else:
+        changelog.write_text(content, encoding="utf-8")
+
+    errors = run_pre_release_checks.release_metadata_errors(tmp_path)
+    assert len(errors) == 1
+    assert "CHANGELOG.md" in errors[0]
+    assert diagnostic in errors[0]

@@ -125,6 +125,12 @@ def test_security_default_argv_rejects_unknown_option() -> None:
         timeout=30,
     )
     assert result.returncode == 2
+
+
+def test_security_default_argv_displays_help() -> None:
+    """Display command-line help without running the source security checker."""
+
+    script = Path(__file__).resolve().parents[1] / "run_security_checks.py"
     help_result = subprocess.run(
         [sys.executable, str(script), "--help"],
         capture_output=True,

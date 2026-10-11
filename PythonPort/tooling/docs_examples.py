@@ -1,7 +1,7 @@
-"""Add downloadable example sources and short source excerpts to the documentation site.
+"""Add downloadable examples and their complete source to the documentation site.
 
-Read the maintained Python files so downloads and displayed source excerpts use the same
-source.
+Read each maintained Python file once for its complete source display. The download
+uses that same file, so readers can inspect and run the displayed example.
 MkDocs invokes the named event functions as callbacks during the build.
 A callback is a supplied function that another operation calls.
 Selecting callbacks for a build event is event dispatch.
@@ -57,7 +57,7 @@ def on_files(files: Files, config: MkDocsConfig) -> Files:
 
 
 def on_page_markdown(markdown: str, page: Page, config: MkDocsConfig, files: Files) -> str:
-    """Replace each example-source directive with a short source excerpt and a local download
+    """Replace each example-source directive with the complete source and a local download
     link.
 
     Reject unknown sources or downloads outside the prepared download directory. Read

@@ -482,9 +482,6 @@ def release_metadata_errors(python_root: Path) -> list[str]:
     root_project = _toml_project(root_pyproject)
     if root_project is None:
         return [f"Could not read a [project] name and version from {root_pyproject}."]
-    _root_name, root_version = root_project
-    _validate_version("root pyproject.toml", root_version)
-
     package_pyprojects = [
         python_root / "pyproject.toml",
         *sorted(python_root.glob("packages/*/pyproject.toml")),
@@ -493,7 +490,7 @@ def release_metadata_errors(python_root: Path) -> list[str]:
     project_versions: dict[str, str] = {}
     for pyproject in package_pyprojects:
         relative = pyproject.relative_to(python_root)
-        project = _toml_project(pyproject)
+        project = root_project if pyproject == root_pyproject else _toml_project(pyproject)
         if project is None:
             errors.append(f"Could not read a [project] name and version from {relative}.")
             continue
@@ -518,17 +515,9 @@ def release_metadata_errors(python_root: Path) -> list[str]:
                 f"{changelog_file.relative_to(python_root)} must begin with '## Unreleased'."
             )
 
-    changelog_file = python_root / "CHANGELOG.md"
-    if changelog_file.is_file():
-        changelog_text = changelog_file.read_text(encoding="utf-8")
-        changelog_match = re.search(r"(?m)^##\s+(\S+)", changelog_text)
-        if changelog_match is None:
-            errors.append(f"{changelog_file.name} has no '##' heading.")
-        elif changelog_match.group(1) != "Unreleased":
-            errors.append("The workspace CHANGELOG.md must begin with '## Unreleased'.")
-
     for name in REQUIRED_METADATA_FILES:
-        if not (python_root / name).is_file():
+        # Each distribution changelog was checked above, including the root project.
+        if name != "CHANGELOG.md" and not (python_root / name).is_file():
             errors.append(f"Required release metadata file is missing: {name}")
 
     return errors

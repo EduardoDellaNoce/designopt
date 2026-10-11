@@ -206,10 +206,10 @@ def test_descriptive_timing_write_failure_preserves_checker_exit(
 def test_optional_overhead_measurement_uses_supplied_clock() -> None:
     """Measure an optional phase from controlled clock samples without a speed requirement."""
 
-    samples = iter((10.0, 12.0, 15.0))
-    timing = TimingRecorder(clock=lambda: next(samples))
+    current_time = 12.0
+    timing = TimingRecorder(clock=lambda: current_time)
     with qualification._timing_measure(timing, "Controlled overhead"):
-        pass
+        current_time = 15.0
     summary = timing.summary(total_seconds=10.0)
     assert summary["measured_overhead_seconds"] == pytest.approx(3.0)
     assert summary["unmeasured_seconds"] == pytest.approx(7.0)

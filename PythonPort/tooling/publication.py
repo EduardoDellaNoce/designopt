@@ -873,7 +873,8 @@ def main(
     -------
     int
         Zero after verification, or the uploader's exit code after publication.
-        Invalid evidence or approval returns 2. Upload launch failures return 127.
+        Invalid evidence, approval, or private-storage failure returns 2.
+        Upload launch failures return 127. Storage cleanup can override an upload status.
 
     Raises
     ------
@@ -887,7 +888,9 @@ def main(
     review, and publication-owner approval bound to the same release bytes.
     Copy approved archives into private storage and verify their copied hashes.
     Keep this storage until the uploader completes. Later changes to retained paths
-    cannot change the upload inputs. A supplied uploader receives the same command
+    cannot change the upload inputs. Recheck and storage failures identify their
+    actual stage before returning failure. Only uploader launch failures return 127.
+    A supplied uploader receives the same command
     and process options as the default subprocess executor.
     """
 
@@ -916,39 +919,62 @@ def main(
     if not options.publish:
         print("Verification complete; no artifacts were published.")
         return 0
-    for artifact in selected:
-        expected = release.artifact_digests[artifact.name]
-        if _sha256(artifact) != expected:
-            print(
-                f"Publication aborted because verified bytes changed: {artifact}",
-                file=sys.stderr,
-            )
-            return 2
+    try:
+        for artifact in selected:
+            expected = release.artifact_digests[artifact.name]
+            if _sha256(artifact) != expected:
+                print(
+                    f"Publication aborted because verified bytes changed: {artifact}",
+                    file=sys.stderr,
+                )
+                return 2
+    except OSError as error:
+        print(f"Publication evidence recheck failed: {error}", file=sys.stderr)
+        return 2
+    storage_operation = "create private upload storage"
     try:
         with tempfile.TemporaryDirectory(prefix="designopt-publish-") as temporary:
-            copies: list[Path] = []
-            for artifact in selected:
-                copied = Path(temporary) / artifact.name
-                with artifact.open("rb") as source, copied.open("xb") as destination:
-                    shutil.copyfileobj(source, destination, length=1024 * 1024)
-                if _sha256(copied) != release.artifact_digests[artifact.name]:
-                    print(
-                        f"Publication aborted because copied bytes changed: {artifact}",
-                        file=sys.stderr,
+            try:
+                copies: list[Path] = []
+                for artifact in selected:
+                    storage_operation = f"copy approved archive {artifact.name}"
+                    copied = Path(temporary) / artifact.name
+                    with artifact.open("rb") as source, copied.open("xb") as destination:
+                        shutil.copyfileobj(source, destination, length=1024 * 1024)
+                    if _sha256(copied) != release.artifact_digests[artifact.name]:
+                        print(
+                            f"Publication aborted because copied bytes changed: {artifact}",
+                            file=sys.stderr,
+                        )
+                        return 2
+                    copies.append(copied)
+                command = ["uv", "publish"]
+                if options.publish_url:
+                    command.extend(("--publish-url", options.publish_url))
+                command.extend(str(artifact) for artifact in copies)
+                try:
+                    completed = (subprocess.run if uploader is None else uploader)(
+                        command, cwd=PYTHON_ROOT, check=False
                     )
-                    return 2
-                copies.append(copied)
-            command = ["uv", "publish"]
-            if options.publish_url:
-                command.extend(("--publish-url", options.publish_url))
-            command.extend(str(artifact) for artifact in copies)
-            completed = (subprocess.run if uploader is None else uploader)(
-                command, cwd=PYTHON_ROOT, check=False
-            )
-            return completed.returncode
+                except OSError as error:
+                    print(f"Publication launch failed: {error}", file=sys.stderr)
+                    return 127
+                return completed.returncode
+            except OSError as error:
+                print(
+                    f"Publication storage failed while trying to {storage_operation}: {error}",
+                    file=sys.stderr,
+                )
+                return 2
+            finally:
+                # The context now owns cleanup, even after an early failure return.
+                storage_operation = "remove private upload storage"
     except OSError as error:
-        print(f"Publication launch failed: {error}", file=sys.stderr)
-        return 127
+        print(
+            f"Publication storage failed while trying to {storage_operation}: {error}",
+            file=sys.stderr,
+        )
+        return 2
 
 
 if __name__ == "__main__":

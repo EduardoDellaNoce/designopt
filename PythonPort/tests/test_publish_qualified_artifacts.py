@@ -19,39 +19,8 @@ from typing import Any
 
 import pytest
 
-from tests.release_evidence_support import _qualified_report, _record
+from tests.release_evidence_support import _approved_attestation, _qualified_report, _record
 from tooling import publication as publish_qualified_artifacts
-
-
-def _approved_attestation(
-    report_file: Path,
-    path: Path,
-    *,
-    target: str = "pypi",
-) -> Path:
-    """Write a valid two-party attestation for a qualified release fixture.
-
-    An attestation records approval decisions and release content hashes.
-    A fixture supplies controlled evidence for a test; these approval identities are synthetic."""
-
-    release = publish_qualified_artifacts.verify_release(report_file)
-    attestation = publish_qualified_artifacts.attestation_template(release)
-    attestation["independent_review"] = {
-        "reviewer": "release-reviewer@example.test",
-        "independent": True,
-        "approved": True,
-        "reviewed_at": "2026-08-23T00:02:00+00:00",
-        "evidence": "ticket:review-42",
-    }
-    attestation["publication_owner"] = {
-        "owner": "publication-owner@example.test",
-        "approved": True,
-        "approved_at": "2026-08-23T00:03:00+00:00",
-        "target": target,
-        "evidence": "ticket:publish-43",
-    }
-    path.write_text(json.dumps(attestation), encoding="utf-8")
-    return path
 
 
 def test_verification_accepts_only_exact_qualified_bytes(tmp_path: Path) -> None:
@@ -442,8 +411,8 @@ def test_rehashed_source_inventory_retains_a_complete_unique_inventory(
         publish_qualified_artifacts.verify_release(report_file)
 
 
-def test_declared_output_and_safe_environment_contracts_fail_closed(tmp_path: Path) -> None:
-    """Verify that stage records cannot add a secret-shaped field or claim missing evidence."""
+def test_unsafe_stage_environment_is_rejected(tmp_path: Path) -> None:
+    """Reject a secret-shaped stage environment field before publication."""
 
     report_file, _ = _qualified_report(tmp_path)
     report = json.loads(report_file.read_text(encoding="utf-8"))
@@ -452,7 +421,11 @@ def test_declared_output_and_safe_environment_contracts_fail_closed(tmp_path: Pa
     with pytest.raises(ValueError, match="unsafe environment"):
         publish_qualified_artifacts.verify_release(report_file)
 
-    report_file, _ = _qualified_report(tmp_path / "second")
+
+def test_missing_declared_stage_evidence_is_rejected(tmp_path: Path) -> None:
+    """Reject a claimed stage output absent from the retained evidence."""
+
+    report_file, _ = _qualified_report(tmp_path)
     report = json.loads(report_file.read_text(encoding="utf-8"))
     report["stages"][0]["declared_outputs"] = ["missing-evidence.json"]
     provenance = report_file.parent / "qualification-provenance.intoto.json"
@@ -561,17 +534,31 @@ def test_publication_uses_only_attested_verified_paths(
     assert observed["cwd"] == workspace
 
 
+@pytest.mark.parametrize("mutation", ("changed", "missing", "directory"))
 def test_publication_rechecks_bytes_after_attestation(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    mutation: str,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Verify that a mutation during approval validation is caught before the uploader starts."""
+    """Reject changed or unreadable retained archives before uploader startup.
+
+    A restored approval collaborator creates a concurrent-filesystem scenario.
+    The public result must reject that evidence without invoking the supplied uploader.
+    """
 
     report_file, artifacts = _qualified_report(tmp_path)
     attestation = _approved_attestation(report_file, tmp_path / "approval.json")
 
     def mutate_after_verification(*_args: object, **_kwargs: object) -> None:
-        artifacts[0].write_bytes(b"changed after verification")
+        """Change the controlled retained file after its initial verification."""
+
+        if mutation == "changed":
+            artifacts[0].write_bytes(b"changed after verification")
+        else:
+            artifacts[0].unlink()
+            if mutation == "directory":
+                artifacts[0].mkdir()
 
     def forbidden_run(*_args: object, **_kwargs: object) -> None:
         raise AssertionError("publication must not start with changed bytes")
@@ -594,11 +581,12 @@ def test_publication_rechecks_bytes_after_attestation(
         )
         == 2
     )
+    if mutation != "changed":
+        assert "recheck" in capsys.readouterr().err
 
 
-def test_attestation_must_remain_bound_and_independent(tmp_path: Path) -> None:
-    """Verify that stale qualification hashes and identical approval identities reject
-    incomplete or invalid inputs."""
+def test_attestation_must_match_the_qualified_report(tmp_path: Path) -> None:
+    """Reject approval bound to a different qualification report hash."""
 
     report_file, _ = _qualified_report(tmp_path)
     path = _approved_attestation(report_file, tmp_path / "approval.json")
@@ -609,7 +597,13 @@ def test_attestation_must_remain_bound_and_independent(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="exact qualified release"):
         publish_qualified_artifacts.verify_attestation(path, release, None)
 
-    path = _approved_attestation(report_file, path)
+
+def test_attestation_requires_independent_approval_identities(tmp_path: Path) -> None:
+    """Reject the same identity acting as reviewer and publication owner."""
+
+    report_file, _ = _qualified_report(tmp_path)
+    path = _approved_attestation(report_file, tmp_path / "approval.json")
+    release = publish_qualified_artifacts.verify_release(report_file)
     payload = json.loads(path.read_text(encoding="utf-8"))
     payload["publication_owner"]["owner"] = payload["independent_review"]["reviewer"]
     path.write_text(json.dumps(payload), encoding="utf-8")

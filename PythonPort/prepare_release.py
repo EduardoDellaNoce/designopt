@@ -879,8 +879,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     Notes
     -----
-    Print proposed metadata diffs before applying a requested real transaction. The
-    candidate
+    Report the dependency-lock phase before its blocking work starts. Keep quiet
+    helpers usable without console output. Print proposed metadata diffs for a dry run.
+    The candidate
     lock and input snapshot (an independent saved state copy) validate the exact bytes
     that will be written.
     """
@@ -900,6 +901,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         uv_executable = _require_executable("uv") if lock_enabled else "uv"
         lockfile = PYTHON_ROOT / "uv.lock" if lock_enabled else None
         _preflight_writable_targets(changes, lockfile)
+        if lock_enabled:
+            print("Resolving and validating the isolated candidate dependency lock...", flush=True)
         if arguments.dry_run:
             candidate_lock = (
                 _candidate_lock_bytes(changes, PYTHON_ROOT, uv_executable) if lock_enabled else None

@@ -380,6 +380,8 @@ def test_controlled_successful_stages_require_successful_cleanup(
     """Qualify complete controlled evidence only when execution-storage cleanup succeeds.
 
     Stage success precedes cleanup. A later cleanup failure must invalidate the completed report.
+    The injected executor writes synthetic primary output bytes without running external checkers.
+    This fixture examines coordinator freshness, ownership, and cleanup rather than checker content.
     """
     source = tmp_path / "source-inputs"
     source.mkdir()
@@ -403,6 +405,7 @@ def test_controlled_successful_stages_require_successful_cleanup(
         """Provide controlled private storage and an optional final cleanup failure."""
 
         yield tmp_path / "execution"
+        # The provisional report stays nonqualifying before owned storage closes.
         pending_report = tmp_path / "pre-release-report.json"
         pending = json.loads(pending_report.read_text(encoding="utf-8"))
         assert pending["release_qualified"] is False
@@ -410,6 +413,7 @@ def test_controlled_successful_stages_require_successful_cleanup(
         assert pending["completion_pending"] is True
         with pytest.raises(ValueError, match="cleanup"):
             publication.verify_release(pending_report)
+        # Owned storage can still fail to close after every stage reports success.
         if cleanup_failure == "storage":
             raise RuntimeError("controlled-cleanup-failure")
         if cleanup_failure == "ownership-lock":
@@ -487,6 +491,7 @@ def test_controlled_successful_stages_require_successful_cleanup(
             )
             == 0
         )
+    # Final qualification follows storage closure and ownership-marker cleanup.
     report = json.loads((tmp_path / "pre-release-report.json").read_text(encoding="utf-8"))
     assert report["release_qualified"] is (cleanup_failure == "none")
     assert report["support_qualified"] is False

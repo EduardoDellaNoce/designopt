@@ -50,20 +50,72 @@ def test_foreign_or_malformed_artifact_is_rejected(filename: str) -> None:
         artifact_identity(filename, projects=("designopt",))
 
 
-def test_release_requires_a_matching_wheel_and_sdist_for_each_selected_project() -> None:
-    """Check that controlled candidate pairs reject duplicates, missing pairs, and foreign names."""
-    projects = ("first", "second")
-    complete = (
-        "first-1.0-py3-none-any.whl",
-        "first-1.0.tar.gz",
-        "second-2.0-py3-none-any.whl",
-        "second-2.0.tar.gz",
-    )
-    assert complete_artifact_set(reversed(complete), projects=projects)
-    assert not complete_artifact_set(complete[:-1], projects=projects)
-    assert not complete_artifact_set((*complete[:-1], complete[0]), projects=projects)
-    assert not complete_artifact_set((*complete, "first-2.0.tar.gz"), projects=projects)
-    assert not complete_artifact_set((*complete[:-1], "foreign-1.0.tar.gz"), projects=projects)
+@pytest.mark.parametrize(
+    "filenames,accepted",
+    [
+        pytest.param(
+            (
+                "second-2.0.tar.gz",
+                "second-2.0-py3-none-any.whl",
+                "first-1.0.tar.gz",
+                "first-1.0-py3-none-any.whl",
+            ),
+            True,
+            id="complete-independent-versions-reversed",
+        ),
+        pytest.param(
+            (
+                "first-1.0-py3-none-any.whl",
+                "first-1.0.tar.gz",
+                "second-2.0-py3-none-any.whl",
+            ),
+            False,
+            id="missing-source-archive",
+        ),
+        pytest.param(
+            (
+                "first-1.0-py3-none-any.whl",
+                "first-1.0-py3-none-any.whl",
+                "first-1.0.tar.gz",
+                "second-2.0-py3-none-any.whl",
+                "second-2.0.tar.gz",
+            ),
+            False,
+            id="duplicate-wheel",
+        ),
+        pytest.param(
+            (
+                "first-1.0-py3-none-any.whl",
+                "first-2.0.tar.gz",
+                "second-2.0-py3-none-any.whl",
+                "second-2.0.tar.gz",
+            ),
+            False,
+            id="within-project-version-mismatch",
+        ),
+        pytest.param(
+            (
+                "first-1.0-py3-none-any.whl",
+                "first-1.0.tar.gz",
+                "second-2.0-py3-none-any.whl",
+                "second-2.0.tar.gz",
+                "foreign-1.0.tar.gz",
+            ),
+            False,
+            id="foreign-extra-project",
+        ),
+    ],
+)
+def test_release_archive_pairs_apply_each_selected_project_rule(
+    filenames: tuple[str, ...], accepted: bool
+) -> None:
+    """Accept independent project versions only when each wheel and source archive agree.
+
+    A wheel is a built Python installation archive.
+    Each rejection fixture changes one rule while retaining the other projects' complete pairs.
+    Archive order does not affect a complete release.
+    """
+    assert complete_artifact_set(filenames, projects=("first", "second")) is accepted
 
 
 def test_discovery_and_install_closure_follow_project_dependencies(tmp_path: Path) -> None:

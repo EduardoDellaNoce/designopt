@@ -1,8 +1,8 @@
-"""Check release ownership, workspace discovery, and numerical correctness requirements.
+"""Check release ownership, workspace source selection, and native process containment.
 
-Use controlled metadata, file mutations, and process outcomes to verify rejection and
-cleanup
-behavior.
+Controlled metadata and file mutations exercise release-record and source-copy boundaries.
+Native process handshakes establish worker readiness before containment and cleanup checks.
+Independent processes remain outside the owned process scope.
 
 pytest.mark.parametrize runs a test once for each specified input case.
 

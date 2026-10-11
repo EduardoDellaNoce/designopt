@@ -11,11 +11,13 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import hashlib
+import json
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
+from tooling import publication as publish_qualified_artifacts
 from tooling import qualification as run_pre_release_checks
 from tooling.repository import repository_identity
 
@@ -68,6 +70,8 @@ def _qualified_report(
 
     Include selected support checks by default so publication tests can review uploads.
     The report writer runs no qualification stages and builds no packages.
+    Logs and primary outputs contain synthetic placeholder bytes bound by the report writer.
+    These bytes isolate release-record validation from the external checkers' own behavior.
     """
 
     distribution_root = root / "distributions"
@@ -152,3 +156,36 @@ def _qualified_report(
             },
         )
     return report_file, tuple(artifacts)
+
+
+def _approved_attestation(
+    report_file: Path,
+    path: Path,
+    *,
+    target: str = "pypi",
+) -> Path:
+    """Write a valid two-party attestation for a qualified release fixture.
+
+    An attestation records approval decisions and release content hashes.
+    These approval identities are synthetic controlled inputs, not real authorization.
+    The real attestation template binds them to the fixture release bytes.
+    """
+
+    release = publish_qualified_artifacts.verify_release(report_file)
+    attestation = publish_qualified_artifacts.attestation_template(release)
+    attestation["independent_review"] = {
+        "reviewer": "release-reviewer@example.test",
+        "independent": True,
+        "approved": True,
+        "reviewed_at": "2026-08-23T00:02:00+00:00",
+        "evidence": "ticket:review-42",
+    }
+    attestation["publication_owner"] = {
+        "owner": "publication-owner@example.test",
+        "approved": True,
+        "approved_at": "2026-08-23T00:03:00+00:00",
+        "target": target,
+        "evidence": "ticket:publish-43",
+    }
+    path.write_text(json.dumps(attestation), encoding="utf-8")
+    return path

@@ -14,16 +14,17 @@ import json
 import subprocess
 import tomllib
 import zipfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 import pytest
 
 import noxfile
 import prepare_release
-from tests.release_evidence_support import _qualified_report, _record
-from tests.test_publish_qualified_artifacts import _approved_attestation
+from tests.release_evidence_support import _approved_attestation, _qualified_report, _record
 from tooling import publication
 
 
@@ -154,7 +155,11 @@ def test_wheel_legal_bytes_match_owning_project(
     "mutation", ("missing", "foreign", "duplicate", "name", "version", "purl", "type", "malformed")
 )
 def test_rehashed_sbom_must_describe_retained_candidate_lock(tmp_path: Path, mutation: str) -> None:
-    """Reject semantic inventory changes even when their evidence hash is refreshed."""
+    """Reject software bill of materials (SBOM) inventory changes after its hash is refreshed.
+
+    The inventory must still describe every package in the retained dependency lock.
+    Synthetic hash-bound files isolate semantic validation from dependency installation.
+    """
 
     report, _ = _qualified_report(tmp_path)
     payload = json.loads(report.read_text(encoding="utf-8"))
@@ -181,7 +186,11 @@ def test_rehashed_sbom_must_describe_retained_candidate_lock(tmp_path: Path, mut
 
 
 def test_active_qualification_ownership_prevents_release_verification(tmp_path: Path) -> None:
-    """Reject otherwise valid release evidence while its owner is still active."""
+    """Reject hash-bound release evidence while its qualification owner is still active.
+
+    The shared fixture supplies synthetic bytes to test release-record validation.
+    Its ownership marker means cleanup and final qualification are still pending.
+    """
 
     report, _ = _qualified_report(tmp_path)
     lock = tmp_path / ".qualification.lock"
@@ -196,7 +205,11 @@ def test_active_qualification_ownership_prevents_release_verification(tmp_path: 
 def test_sbom_inventory_checks_every_locked_version_without_requiring_order(
     tmp_path: Path, complete: bool
 ) -> None:
-    """Accept reordered complete inventories and reject a nonempty incomplete inventory."""
+    """Check software bill of materials (SBOM) completeness against a dependency lock.
+
+    Every locked name-version pair must appear. Inventory order does not affect membership.
+    The controlled JSON inventory needs no dependency installation.
+    """
 
     lock = tmp_path / "uv.lock"
     lock.write_text(
@@ -271,3 +284,211 @@ def test_private_upload_inputs_survive_retained_path_mutation_and_cleanup(
     )
     assert result == (127 if upload_outcome == "launch-failure" else upload_outcome)
     assert uploaded and all(not path.exists() for path in uploaded)
+
+
+def test_publication_storage_creation_failure_prevents_upload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Return a private-storage failure before the uploader receives any archives.
+
+    A restored allocation collaborator raises an operating-system error.
+    This isolates the failure stage without platform-dependent permission changes.
+    """
+
+    report, artifacts = _qualified_report(tmp_path)
+    approval = _approved_attestation(report, tmp_path / "approval.json")
+    expected = {path.name: path.read_bytes() for path in artifacts}
+
+    def unavailable_storage(*_args: object, **_kwargs: object) -> None:
+        """Reject private storage creation with a controlled allocation failure."""
+        raise OSError("controlled-allocation-denial")
+
+    def forbidden_upload(*_args: object, **_kwargs: object) -> subprocess.CompletedProcess[Any]:
+        """Reject uploader dispatch after private storage creation failed."""
+        pytest.fail("uploader reached without private storage")
+
+    with monkeypatch.context() as restored:
+        restored.setattr(publication.tempfile, "TemporaryDirectory", unavailable_storage)
+        result = publication.main(
+            ("--report", str(report), "--attestation", str(approval), "--publish"),
+            uploader=forbidden_upload,
+        )
+
+    assert result == 2
+    error = capsys.readouterr().err
+    assert "storage" in error and "create" in error
+    assert {path.name: path.read_bytes() for path in artifacts} == expected
+
+
+def test_publication_partial_copy_failure_removes_owned_upload_storage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Reject a failed archive copy and remove its partial private destination.
+
+    The restored copy collaborator writes partial bytes before raising an operating-system error.
+    Real private-storage cleanup must remove those bytes without altering retained archives.
+    """
+
+    report, artifacts = _qualified_report(tmp_path)
+    approval = _approved_attestation(report, tmp_path / "approval.json")
+    expected = {path.name: path.read_bytes() for path in artifacts}
+    destinations: list[Path] = []
+
+    def failed_copy(source: BinaryIO, destination: BinaryIO, length: int = 0) -> None:
+        """Write a partial private archive, then reject further copying."""
+        del source, length
+        destinations.append(Path(destination.name))
+        destination.write(b"partial private archive")
+        raise OSError("controlled-write-denial")
+
+    def forbidden_upload(*_args: object, **_kwargs: object) -> subprocess.CompletedProcess[Any]:
+        """Reject uploader dispatch after an approved archive copy failed."""
+        pytest.fail("uploader reached after incomplete archive copy")
+
+    with monkeypatch.context() as restored:
+        restored.setattr(publication.shutil, "copyfileobj", failed_copy)
+        result = publication.main(
+            ("--report", str(report), "--attestation", str(approval), "--publish"),
+            uploader=forbidden_upload,
+        )
+
+    assert result == 2
+    error = capsys.readouterr().err
+    assert "storage" in error and "copy" in error
+    assert destinations and all(not path.exists() for path in destinations)
+    assert all(not path.parent.exists() for path in destinations)
+    assert {path.name: path.read_bytes() for path in artifacts} == expected
+
+
+@pytest.mark.parametrize("upload_outcome", (0, 9, "launch-failure"))
+def test_publication_cleanup_failure_overrides_the_upload_outcome(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    upload_outcome: int | str,
+) -> None:
+    """Report private-storage cleanup failure after any uploader outcome.
+
+    A restored context collaborator supplies real temporary files and rejects its cleanup.
+    An outer temporary owner always removes the controlled storage after the check.
+    Cleanup failure returns 2 even after success, uploader rejection, or a launch error.
+    """
+
+    report, artifacts = _qualified_report(tmp_path)
+    approval = _approved_attestation(report, tmp_path / "approval.json")
+    expected = {path.name: path.read_bytes() for path in artifacts}
+    uploaded: list[Path] = []
+    real_storage = publication.tempfile.TemporaryDirectory
+
+    def upload(command: list[str], **_options: object) -> subprocess.CompletedProcess[Any]:
+        """Read approved private bytes before returning the selected upload outcome."""
+        uploaded.extend(Path(value) for value in command if value.endswith((".whl", ".tar.gz")))
+        assert {path.name: path.read_bytes() for path in uploaded} == expected
+        if upload_outcome == "launch-failure":
+            raise OSError("controlled-launch-denial")
+        assert isinstance(upload_outcome, int)
+        return subprocess.CompletedProcess(command, upload_outcome)
+
+    with real_storage(prefix="controlled-cleanup-", dir=tmp_path) as owner:
+
+        @contextmanager
+        def unavailable_cleanup(*_args: object, **_kwargs: object) -> Iterator[str]:
+            """Supply private storage, then report its controlled cleanup failure."""
+            private = Path(owner) / "upload"
+            private.mkdir()
+            yield str(private)
+            raise OSError("controlled-access-denial")
+
+        with monkeypatch.context() as restored:
+            restored.setattr(publication.tempfile, "TemporaryDirectory", unavailable_cleanup)
+            result = publication.main(
+                ("--report", str(report), "--attestation", str(approval), "--publish"),
+                uploader=upload,
+            )
+
+    assert result == 2
+    error = capsys.readouterr().err
+    assert "storage" in error and "remove" in error
+    assert uploaded
+    assert {path.name: path.read_bytes() for path in artifacts} == expected
+
+
+def test_publication_cleanup_failure_after_copied_hash_rejection_prevents_upload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Report storage removal failure after rejecting changed private archive bytes.
+
+    A restored copy collaborator writes bytes outside the approved archive digest.
+    Hash rejection prevents upload before the controlled cleanup error occurs.
+    An outer temporary owner always removes the real fixture storage.
+    """
+
+    report, artifacts = _qualified_report(tmp_path)
+    approval = _approved_attestation(report, tmp_path / "approval.json")
+    expected = {path.name: path.read_bytes() for path in artifacts}
+    destinations: list[Path] = []
+    real_storage = publication.tempfile.TemporaryDirectory
+
+    def changed_copy(source: BinaryIO, destination: BinaryIO, length: int = 0) -> None:
+        """Write a private archive whose bytes differ from the approved source."""
+        del source, length
+        destinations.append(Path(destination.name))
+        destination.write(b"changed private archive")
+
+    def forbidden_upload(*_args: object, **_kwargs: object) -> subprocess.CompletedProcess[Any]:
+        """Reject uploader dispatch after copied archive hash verification failed."""
+        pytest.fail("uploader reached after copied archive hash rejection")
+
+    with real_storage(prefix="controlled-hash-cleanup-", dir=tmp_path) as owner:
+        private = Path(owner) / "upload"
+
+        @contextmanager
+        def unavailable_cleanup(*_args: object, **_kwargs: object) -> Iterator[str]:
+            """Supply private storage, then report failure during context exit."""
+            private.mkdir()
+            try:
+                yield str(private)
+            finally:
+                raise OSError("controlled-access-denial")
+
+        with monkeypatch.context() as restored:
+            restored.setattr(publication.shutil, "copyfileobj", changed_copy)
+            restored.setattr(publication.tempfile, "TemporaryDirectory", unavailable_cleanup)
+            result = publication.main(
+                ("--report", str(report), "--attestation", str(approval), "--publish"),
+                uploader=forbidden_upload,
+            )
+
+    assert result == 2
+    error = capsys.readouterr().err
+    assert "copied bytes" in error
+    assert "storage" in error and "remove" in error
+    assert destinations and all(not path.exists() for path in destinations)
+    assert not private.exists()
+    assert {path.name: path.read_bytes() for path in artifacts} == expected
+
+
+def test_publication_closes_private_storage_when_supplied_uploader_raises(tmp_path: Path) -> None:
+    """Propagate a supplied uploader failure after removing real private archive copies.
+
+    A non-operating-system exception remains the caller's error.
+    The private storage context still closes before that exception reaches the caller.
+    """
+
+    report, _ = _qualified_report(tmp_path)
+    approval = _approved_attestation(report, tmp_path / "approval.json")
+    uploaded: list[Path] = []
+
+    def failed_upload(command: list[str], **_options: object) -> subprocess.CompletedProcess[Any]:
+        """Retain supplied paths and raise a controlled uploader exception."""
+        uploaded.extend(Path(value) for value in command if value.endswith((".whl", ".tar.gz")))
+        raise RuntimeError("controlled-uploader-failure")
+
+    with pytest.raises(RuntimeError, match="controlled-uploader-failure"):
+        publication.main(
+            ("--report", str(report), "--attestation", str(approval), "--publish"),
+            uploader=failed_upload,
+        )
+
+    assert uploaded and all(not path.exists() for path in uploaded)
+    assert all(not path.parent.exists() for path in uploaded)
