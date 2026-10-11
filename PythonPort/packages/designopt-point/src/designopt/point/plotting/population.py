@@ -51,13 +51,22 @@ from .stages import _plot_population_stage_progress, _resolve_population_stage
 
 
 @_close_new_figures_on_error
-def plot_population(result: PopulationOptimizationResult) -> PlotResult:
+def plot_population(
+    result: PopulationOptimizationResult,
+    *,
+    style_options: ProgressStyleOptions | None = None,
+) -> PlotResult:
     """Plot initial and final populations beside best-objective history.
 
     Parameters
     ----------
     result : PopulationOptimizationResult
         Population result providing initial/final populations and best-objective history.
+    style_options : ProgressStyleOptions | None
+        Apply ``current_population`` styles to the initial population and ``final_population`` to
+        the final population.
+        Apply ``objective_line`` styles to best-objective history.
+        Caller labels override the defaults. Omitted styles retain Matplotlib's styles.
 
     Returns
     -------
@@ -72,26 +81,37 @@ def plot_population(result: PopulationOptimizationResult) -> PlotResult:
     """
 
     dimension = result.problem.bounds.dimension
+    styles = style_options or ProgressStyleOptions()
     figure, axes_array = plt.subplots(1, 2, figsize=(10.0, 4.0))
     axes = tuple(np.asarray(axes_array).reshape(-1))
     if dimension == 1:
         axes[0].scatter(
             result.initial_population[:, 0],
             np.zeros(result.initial_population.shape[0]),
-            label="initial",
+            **_artist_options({"label": "initial"}, styles.current_population),
         )
         axes[0].scatter(
-            result.final_population[:, 0], np.ones(result.final_population.shape[0]), label="final"
+            result.final_population[:, 0],
+            np.ones(result.final_population.shape[0]),
+            **_artist_options({"label": "final"}, styles.final_population),
         )
     else:
         axes[0].scatter(
-            result.initial_population[:, 0], result.initial_population[:, 1], label="initial"
+            result.initial_population[:, 0],
+            result.initial_population[:, 1],
+            **_artist_options({"label": "initial"}, styles.current_population),
         )
-        axes[0].scatter(result.final_population[:, 0], result.final_population[:, 1], label="final")
+        axes[0].scatter(
+            result.final_population[:, 0],
+            result.final_population[:, 1],
+            **_artist_options({"label": "final"}, styles.final_population),
+        )
     axes[0].legend()
     axes[0].grid(True)
     axes[1].plot(
-        [0, *[item.iteration for item in result.history]], result.objective_history, marker="o"
+        [0, *[item.iteration for item in result.history]],
+        result.objective_history,
+        **_artist_options({"marker": "o"}, styles.objective_line),
     )
     axes[1].set_xlabel("Iteration")
     axes[1].set_ylabel("Best objective")
@@ -258,6 +278,16 @@ def plot_population_progress(
     Stage plots instead use unordered coordinate pairs and recorded algorithm-specific decisions.
     Contours are available only for two-variable problems.
     When no generation records exist, return a static initial/final population plot.
+    That fallback uses ``current_population`` styles for initial markers and ``final_population``
+    styles for final markers.
+    Backgrounds prefer the saved ``result.merit_function`` and otherwise evaluate the problem
+    objective.
+    A merit value combines objectives into one scalar and applies the saved constraint penalty
+    policy.
+    See :class:`~designopt.point.results.OptimizationResult` for the ``evaluation_options``
+    contract.
+    Recorded scalar histories follow the method's evaluation policy at the full recorded designs.
+    Background evaluations can call user callbacks again; they do not alter completed solver counts.
     """
 
     policy = (plot_options or PlotOptions()).resource_policy
@@ -275,7 +305,11 @@ def plot_population_progress(
             policy,
             operation="population history display",
         )
-        return _finalize_plot(plot_population(result), plot_options, "population_progress.png")
+        return _finalize_plot(
+            plot_population(result, style_options=style_options),
+            plot_options,
+            "population_progress.png",
+        )
     resolved_stage = _resolve_population_stage(stage, frames)
     if resolved_stage != "none":
         return _plot_population_stage_progress(

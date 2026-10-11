@@ -1011,8 +1011,13 @@ def _plot_objective(result: OptimizationResult) -> Callable[[np.ndarray], object
     """Select the saved optimization merit callback or the configured objective.
 
     If a merit callback was retained, return that callback.
-    Otherwise return the problem objective. This preserves the function used by optimization
-    overlays.
+    Otherwise return the problem objective.
+    A merit value combines objectives into one scalar and applies the saved constraint penalty
+    policy.
+    The result's ``evaluation_options`` records this policy.
+    Later landscape evaluations can call user callbacks again without changing completed solver
+    counts.
+    Recorded scalar histories follow the method's evaluation policy at their full designs.
     """
     return result.merit_function if result.merit_function is not None else result.problem.objective
 
@@ -1032,6 +1037,14 @@ def _objective_grid(
     Vary the two selected coordinates and hold all others at the initial design.
     Clip grid coordinates to the actual bounds, even when display limits include padding.
     Require one finite scalar per grid point. If evaluation is disabled, return a zero-valued grid.
+    Prefer the saved merit callback; otherwise evaluate the problem objective.
+    Merit values combine objectives into one scalar and apply the saved constraint penalty policy.
+    These later callback evaluations do not alter completed solver counts.
+
+    The grid is a fixed coordinate slice. A projected path instead represents full recorded designs.
+    When omitted coordinates change, a path point's recorded scalar can differ from its background
+    value.
+    The result's ``evaluation_options`` documents the saved scalarization and penalty policy.
     """
     policy = resource_policy or ResourceBudgetPolicy()
     count = _contour_sample_count(resolution)
@@ -1218,8 +1231,12 @@ def _constraint_grids(
 def _objective_gradient(result: OptimizationResult, point: np.ndarray) -> np.ndarray:
     """Evaluate a bounds-aware finite-difference objective gradient.
 
-    Apply finite differences to the stored merit callback or problem objective.
+    Prefer the saved merit callback; otherwise apply finite differences to the problem objective.
+    A merit value combines objectives into one scalar and applies the saved constraint penalty
+    policy.
+    The result's ``evaluation_options`` records that policy.
     Pass the problem bounds so derivative probes remain within the domain.
+    These later callback evaluations do not alter completed solver counts.
     """
     return finite_difference_gradient(
         lambda value: float(

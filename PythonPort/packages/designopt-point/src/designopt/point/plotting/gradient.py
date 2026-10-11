@@ -124,6 +124,14 @@ def plot_point_gradient_progress(
     Feasible or projected stationarity, rather than raw-gradient length alone, tests those allowed
     directions.
     Optional contours apply only to two-variable problems.
+    Backgrounds prefer the saved ``result.merit_function`` and otherwise evaluate the problem
+    objective.
+    A merit value combines objectives into one scalar and applies the saved constraint penalty
+    policy.
+    See :class:`~designopt.point.results.OptimizationResult` for the ``evaluation_options``
+    contract.
+    Recorded scalar histories follow the method's evaluation policy at the full recorded designs.
+    Background evaluations can call user callbacks again; they do not alter completed solver counts.
     The method name labels the figure; it does not start a solver.
     """
 
@@ -428,8 +436,15 @@ def plot_point_line_search_progress(
     Failed backtracking retains the accepted zero step, displayed as a no-motion fallback.
     Its criterion was not satisfied; the rejected trial evidence remains visible.
     Missing objective values become ``NaN`` so they are not drawn as numeric samples.
-    The optional background evaluates the stored objective or merit callback along the saved search
-    direction.
+    The optional background evaluates the saved scalar policy along the recorded search direction.
+    Backgrounds prefer the saved ``result.merit_function`` and otherwise evaluate the problem
+    objective.
+    A merit value combines objectives into one scalar and applies the saved constraint penalty
+    policy.
+    See :class:`~designopt.point.results.OptimizationResult` for the ``evaluation_options``
+    contract.
+    Recorded scalar histories follow the method's evaluation policy at the full recorded designs.
+    Background evaluations can call user callbacks again; they do not alter completed solver counts.
     Animation reveals successive evaluations and shows the selected-step reference on the last
     frame.
     """

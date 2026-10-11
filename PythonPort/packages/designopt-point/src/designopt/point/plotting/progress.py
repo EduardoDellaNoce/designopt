@@ -126,8 +126,15 @@ def plot_objective_value_progress_2d(
     Notes
     -----
     Require exactly two design variables, then use the shared pairwise progress drawing routine.
-    Recorded objective values color trajectory points. Optional contours evaluate the objective or
-    stored merit callback.
+    Recorded scalar values color trajectory points.
+    Backgrounds prefer the saved ``result.merit_function`` and otherwise evaluate the problem
+    objective.
+    A merit value combines objectives into one scalar and applies the saved constraint penalty
+    policy.
+    See :class:`~designopt.point.results.OptimizationResult` for the ``evaluation_options``
+    contract.
+    Recorded scalar histories follow the method's evaluation policy at the full recorded designs.
+    Background evaluations can call user callbacks again; they do not alter completed solver counts.
     """
 
     if result.problem.bounds.dimension != 2:
@@ -239,6 +246,19 @@ def plot_objective_value_progress_nd(
     -----
     Use unordered coordinate pairs unless explicit pairs select other projections.
     Hold coordinates outside each contour pair at their initial values.
+    Each background is a fixed coordinate slice; the path projects full recorded designs onto that
+    pair.
+    When omitted coordinates change, recorded scalar values generally differ from the background at
+    the same projected coordinates.
+    Point colors and the objective-history panel show scalar values for the full recorded designs.
+    Backgrounds prefer the saved ``result.merit_function`` and otherwise evaluate the problem
+    objective.
+    A merit value combines objectives into one scalar and applies the saved constraint penalty
+    policy.
+    See :class:`~designopt.point.results.OptimizationResult` for the ``evaluation_options``
+    contract.
+    Recorded scalar histories follow the method's evaluation policy at the full recorded designs.
+    Background evaluations can call user callbacks again; they do not alter completed solver counts.
     The objective panel uses retained iteration numbers.
     A panel budget limits coordinate views while keeping the objective history.
     Animation reveals the trajectory and, for population results, the corresponding retained
@@ -541,7 +561,9 @@ def plot_constraint_optimization_progress(
     use_design_space_as_axis_limits : bool
         Use problem bounds instead of observed data to set axis limits.
     arrow_scale : float
-        Scale for the reference displacement arrow, relative to each coordinate display span.
+        Scale for the static schematic reference arrow, relative to each coordinate display span.
+        Normalize the lower-corner-to-second-retained-point direction, then stretch its components
+        by these spans.
     include_legend : bool
         Whether to add a legend for labeled artists.
     style_options : ProgressStyleOptions | None
@@ -573,6 +595,22 @@ def plot_constraint_optimization_progress(
     Two-variable results show spatial progress beside objective and violation histories.
     Other dimensions support static history panels only. Animation requires exactly two variables.
     Optional boundaries are zero contours of each constraint residual.
+    Backgrounds prefer the saved ``result.merit_function`` and otherwise evaluate the problem
+    objective.
+    A merit value combines objectives into one scalar and applies the saved constraint penalty
+    policy.
+    See :class:`~designopt.point.results.OptimizationResult` for the ``evaluation_options``
+    contract.
+    Recorded scalar histories follow the method's evaluation policy at the full recorded designs.
+    Background evaluations can call user callbacks again; they do not alter completed solver counts.
+    The reference arrow starts at ten percent of each coordinate span above the lower display
+    corner.
+    Let ``d`` run from that corner to the second retained path point and let ``s`` contain the
+    display spans.
+    The arrow displacement is ``arrow_scale * s * d / ||d||``; a zero direction gives zero
+    displacement.
+    This arrow remains fixed across animation frames and does not connect accepted iterates.
+    With unequal spans, component-wise stretching can change the arrow's direction in design units.
     The method name labels the figure; it does not start a solver.
     """
 

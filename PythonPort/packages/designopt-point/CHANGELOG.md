@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Explain Gaussian-process scale, mapped bounds, solver starting points, merit contours, and reference-arrow geometry.
+  Remove an ignored private convergence input. Preserve constraint-source feasibility tolerances.
+- Apply caller population styles through sparse-history plots. Compare displayed populations without fixing scatter order or grouping.
+  Name the genetic survivor regression after bounded populations and paired objective values.
+
 - Document exact callback layouts, output-major coefficient shapes, derivative scales, search assumptions, and phase budgets.
   Correct Pareto dominance, mapper outputs, scalarization selection, and recovered-program result meanings.
 - Show recorded line-search stages, including Armijo backtracking. Distinguish a failed no-motion fallback from criterion satisfaction.

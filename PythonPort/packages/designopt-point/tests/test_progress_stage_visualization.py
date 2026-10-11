@@ -98,6 +98,7 @@ def _styles(**overrides: dict[str, object]) -> ProgressStyleOptions:
         "selection_mutated_not_maintained",
         "individual_best_position",
         "global_best_position",
+        "velocities",
     )
     options = {name: {"gid": name, **overrides.get(name, {})} for name in names}
     options.update({name: value for name, value in overrides.items() if name not in options})
@@ -142,22 +143,11 @@ class DifferentialEvolutionStageTest(unittest.TestCase):
         current = result.history[-2].population
         donors = np.asarray(record.donor_vectors)
         use_donor = np.asarray(record.recombination_mask, dtype=bool)
-        np.testing.assert_allclose(
-            _scatter_by_id(plotted.axes[1], "donor_vector").get_offsets(), donors
-        )
-        np.testing.assert_allclose(
-            _scatter_by_id(plotted.axes[2], "population_not_in_trial").get_offsets(),
-            current[use_donor],
-        )
-        np.testing.assert_allclose(
-            _scatter_by_id(plotted.axes[2], "donor_not_in_trial").get_offsets(),
-            donors[~use_donor],
-        )
+        assert_xy_data((plotted.axes[1],), "donor_vector", donors)
+        assert_xy_data((plotted.axes[2],), "population_not_in_trial", current[use_donor])
+        assert_xy_data((plotted.axes[2],), "donor_not_in_trial", donors[~use_donor])
         accepted = np.asarray(record.accepted)
-        np.testing.assert_allclose(
-            _scatter_by_id(plotted.axes[3], "population_not_maintained").get_offsets(),
-            current[accepted],
-        )
+        assert_xy_data((plotted.axes[3],), "population_not_maintained", current[accepted])
         segments = next(
             artist for artist in plotted.axes[0].collections if isinstance(artist, LineCollection)
         ).get_segments()
@@ -216,10 +206,8 @@ class DifferentialEvolutionStageTest(unittest.TestCase):
         # Individual 0's donor equals its population vector by construction.
         # Its selection mask is False, so the donor is excluded.
         # Draw it among excluded donors. Do not classify it as a donor-derived trial.
-        excluded_donors = _scatter_by_id(plotted.axes[2], "donor_not_in_trial").get_offsets()
-        included_from_donor = _scatter_by_id(plotted.axes[2], "donor_vector").get_offsets()
-        self.assertTrue(np.any(np.all(np.isclose(excluded_donors, donors[0]), axis=1)))
-        self.assertFalse(np.any(np.all(np.isclose(included_from_donor, donors[0]), axis=1)))
+        assert_xy_data((plotted.axes[2],), "donor_not_in_trial", donors[~recombination_mask])
+        assert_xy_data((plotted.axes[2],), "donor_vector", donors[recombination_mask])
 
     def test_stage_style_options_override_every_stage_marker(self) -> None:
         """Caller style options control each differential evolution stage artist."""
@@ -334,22 +322,14 @@ class GeneticAlgorithmStageTest(unittest.TestCase):
         current = result.history[-2].population
         is_parent = np.zeros(current.shape[0], dtype=bool)
         is_parent[np.unique(np.asarray(record.parent_indices))] = True
-        np.testing.assert_allclose(
-            _scatter_by_id(plotted.axes[0], "selection_parents").get_offsets(),
-            current[is_parent],
-        )
-        np.testing.assert_allclose(
-            _scatter_by_id(plotted.axes[2], "mutation_population_mutated").get_offsets(),
-            np.asarray(record.mutated),
+        assert_xy_data((plotted.axes[0],), "selection_parents", current[is_parent])
+        assert_xy_data(
+            (plotted.axes[2],), "mutation_population_mutated", np.asarray(record.mutated)
         )
         use_new = np.asarray(record.survivor_is_new)
-        np.testing.assert_allclose(
-            _scatter_by_id(plotted.axes[3], "selection_population_not_maintained").get_offsets(),
-            current[use_new],
-        )
-        np.testing.assert_allclose(
-            _scatter_by_id(plotted.axes[3], "mutation_population_mutated").get_offsets(),
-            np.asarray(record.mutated)[use_new],
+        assert_xy_data((plotted.axes[3],), "selection_population_not_maintained", current[use_new])
+        assert_xy_data(
+            (plotted.axes[3],), "mutation_population_mutated", np.asarray(record.mutated)[use_new]
         )
 
     def test_stage_style_options_override_every_stage_marker(self) -> None:
@@ -408,28 +388,32 @@ class ParticleSwarmStageTest(unittest.TestCase):
         result = _particle_swarm_result()
         plotted = plot_particle_swarm_progress(result, show_contour=False, style_options=_styles())
         assert not isinstance(plotted, AnimationController)
-        quivers = [artist for artist in plotted.axes[0].collections if isinstance(artist, Quiver)]
+        quivers = [
+            artist
+            for artist in plotted.axes[0].collections
+            if isinstance(artist, Quiver) and artist.get_gid() == "velocities"
+        ]
         self.assertTrue(quivers)
         record = result.history[-1]
         previous = result.history[-2]
-        np.testing.assert_allclose(
-            _scatter_by_id(plotted.axes[0], "individual_best_position").get_offsets(),
-            np.asarray(previous.personal_best),
+        assert_xy_data(
+            (plotted.axes[0],), "individual_best_position", np.asarray(previous.personal_best)
         )
-        np.testing.assert_allclose(
-            _scatter_by_id(plotted.axes[0], "global_best_position").get_offsets(),
-            np.asarray(previous.point).reshape(1, -1),
+        assert_xy_data(
+            (plotted.axes[0],), "global_best_position", np.asarray(previous.point).reshape(1, -1)
         )
-        np.testing.assert_allclose(
-            _scatter_by_id(plotted.axes[0], "current_population").get_offsets(),
-            np.asarray(previous.population),
+        assert_xy_data((plotted.axes[0],), "current_population", np.asarray(previous.population))
+        assert_xy_data((plotted.axes[0],), "next_population", np.asarray(record.population))
+        actual_arrows = np.vstack(
+            [np.column_stack((arrow.get_offsets(), arrow.U, arrow.V)) for arrow in quivers]
         )
+        expected_arrows = np.column_stack((previous.population, record.velocities))
+        # Keep each origin paired with its displacement. Arrow grouping and row order can vary.
         np.testing.assert_allclose(
-            _scatter_by_id(plotted.axes[0], "next_population").get_offsets(),
-            np.asarray(record.population),
-        )
-        np.testing.assert_allclose(
-            np.column_stack((quivers[0].U, quivers[0].V)), np.asarray(record.velocities)
+            actual_arrows[np.lexsort(actual_arrows.T[::-1])],
+            expected_arrows[np.lexsort(expected_arrows.T[::-1])],
+            rtol=1e-9,
+            atol=1e-12,
         )
 
     def test_subplot_grid_honors_the_requested_rows_and_columns(self) -> None:
@@ -476,13 +460,9 @@ class ParticleSwarmStageTest(unittest.TestCase):
         assert isinstance(controller, AnimationController)
         controller.set_frame(0)
         axis = controller.figure.axes[0]
-        np.testing.assert_allclose(
-            _scatter_by_id(axis, "individual_best_position").get_offsets(),
-            np.asarray(result.initial_population),
-        )
-        np.testing.assert_allclose(
-            _scatter_by_id(axis, "global_best_position").get_offsets(),
-            np.asarray(result.initial_point).reshape(1, -1),
+        assert_xy_data((axis,), "individual_best_position", np.asarray(result.initial_population))
+        assert_xy_data(
+            (axis,), "global_best_position", np.asarray(result.initial_point).reshape(1, -1)
         )
         np.testing.assert_allclose(
             _face_color(_scatter_by_id(axis, "individual_best_position")),
@@ -507,51 +487,37 @@ class PopulationStageDispatchTest(unittest.TestCase):
         """Generic progress displays the previous and next populations."""
 
         result = _genetic_algorithm_result()
-        plotted = plot_population_progress(result, show_contour=False, style_options=_styles())
+        names = ("length", "width")
+        plotted = plot_population_progress(
+            result, show_contour=False, variable_names=names, style_options=_styles()
+        )
         assert not isinstance(plotted, AnimationController)
         for identifier, expected in (
             ("current_population", result.history[-2].population),
             ("next_population", result.history[-1].population),
         ):
-            artists = [
-                artist
-                for axis in plotted.axes
-                for artist in _scatters(axis)
-                if artist.get_gid() == identifier
-            ]
-            assert artists
-            for coordinates in (expected, expected[:, ::-1]):
-                assert any(
-                    artist.get_offsets().shape == coordinates.shape
-                    and np.allclose(artist.get_offsets(), coordinates, atol=1e-12)
-                    for artist in artists
-                )
+            for first, second in ((0, 1), (1, 0)):
+                pair_axes = [
+                    axis
+                    for axis in plotted.axes
+                    if (axis.get_xlabel(), axis.get_ylabel()) == (names[first], names[second])
+                ]
+                assert_xy_data(pair_axes, identifier, expected[:, [first, second]])
 
     def test_auto_stage_selects_the_renderer_of_each_recorded_algorithm(self) -> None:
         """Automatic stages display the algorithm's recorded proposal data."""
 
-        for result, identifier, attribute in (
-            (_differential_evolution_result(), "donor_vector", "donor_vectors"),
-            (_genetic_algorithm_result(), "crossover_offspring", "offspring"),
-            (_particle_swarm_result(), "next_population", "population"),
+        for result, identifier, attribute, panel in (
+            (_differential_evolution_result(), "donor_vector", "donor_vectors", 1),
+            (_genetic_algorithm_result(), "crossover_offspring", "offspring", 1),
+            (_particle_swarm_result(), "next_population", "population", 0),
         ):
             plotted = plot_population_progress(
                 result, stage="auto", show_contour=False, style_options=_styles()
             )
             assert not isinstance(plotted, AnimationController)
             expected = np.asarray(getattr(result.history[-1], attribute))
-            artists = [
-                artist
-                for axis in plotted.axes
-                for artist in _scatters(axis)
-                if artist.get_gid() == identifier
-            ]
-            assert artists
-            assert any(
-                artist.get_offsets().shape == expected.shape
-                and np.allclose(artist.get_offsets(), expected, atol=1e-12)
-                for artist in artists
-            )
+            assert_xy_data((plotted.axes[panel],), identifier, expected)
 
     def test_invalid_stage_requests_are_rejected(self) -> None:
         """Unknown stages and mismatched traces raise informative errors."""

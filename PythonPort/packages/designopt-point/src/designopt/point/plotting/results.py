@@ -84,6 +84,14 @@ def plot_results(
     Use retained iteration numbers for the design and objective histories.
     For a two-variable result, the optional third panel evaluates a contour grid and overlays the
     recorded path.
+    Backgrounds prefer the saved ``result.merit_function`` and otherwise evaluate the problem
+    objective.
+    A merit value combines objectives into one scalar and applies the saved constraint penalty
+    policy.
+    See :class:`~designopt.point.results.OptimizationResult` for the ``evaluation_options``
+    contract.
+    Recorded scalar histories follow the method's evaluation policy at the full recorded designs.
+    Background evaluations can call user callbacks again; they do not alter completed solver counts.
     """
 
     dimension = result.problem.bounds.dimension
@@ -180,12 +188,17 @@ def plot_line_search(result: OptimizationResult, iteration: int = -1) -> PlotRes
     Returns
     -------
     PlotResult
-        Figure with sampled objective values and the accepted-step reference line.
+        Figure with sampled objective values and the selected design-update step reference line.
 
     Notes
     -----
     Select one retained gradient iteration with ordinary Python indexing.
-    Draw its stored trial objective values against step sizes and mark the accepted step.
+    Draw stored trial objective values against step sizes and mark the selected design-update step.
+    The dashed reference does not certify that the line-search criterion was satisfied.
+    A failed search can select a zero step as a no-motion fallback.
+    Missing objective evidence becomes ``NaN`` and is not drawn as a numeric sample.
+    Use :func:`~designopt.point.plotting.plot_point_line_search_progress` for phase and completion
+    distinctions.
     """
 
     gradient_steps = [item for item in result.history if isinstance(item, GradientIteration)]
@@ -270,7 +283,9 @@ def plot_point_optimization_results(
         Arrange panels in a row, column, or two-column grid. The
         "separate" value is an alias for "grid"; all panels share one figure.
     gradient_arrow_scale : float
-        Nonnegative scale for the normalized finite-difference gradient arrow on the contour.
+        Nonnegative scale for the schematic finite-difference gradient arrow on the contour.
+        Normalize the gradient, then stretch each component by its coordinate grid span and this
+        scale.
     make_individual_design_variable_plots : bool
         Add value and final-value difference panels for each design variable.
     make_normalized_design_variable_plots : bool
@@ -297,8 +312,20 @@ def plot_point_optimization_results(
     observed range.
     Fixed intervals and constant histories map to zero.
     Contour and surface grids respect actual bounds even when display limits include padding.
-    The contour's gradient arrow uses a finite-difference gradient at a reference point inside the
-    display grid.
+    Backgrounds prefer the saved ``result.merit_function`` and otherwise evaluate the problem
+    objective.
+    A merit value combines objectives into one scalar and applies the saved constraint penalty
+    policy.
+    See :class:`~designopt.point.results.OptimizationResult` for the ``evaluation_options``
+    contract.
+    Recorded scalar histories follow the method's evaluation policy at the full recorded designs.
+    Background evaluations can call user callbacks again; they do not alter completed solver counts.
+    The arrow starts at the lower grid corner plus ten percent of each clipped coordinate span.
+    Let ``g`` be the finite-difference gradient there and ``s`` contain the coordinate grid spans.
+    The arrow displacement is ``gradient_arrow_scale * s * g / ||g||``.
+    A zero gradient produces a zero displacement.
+    Equal spans preserve the gradient direction in design units. Unequal spans can change it.
+    The arrow is a schematic direction cue; its displacement is not a recorded solver step.
     """
 
     dimension = result.problem.bounds.dimension
@@ -603,7 +630,10 @@ def plot_point_optimization_contour_2d(
     bounds : object
         Two-dimensional :class:`Bounds` defining the evaluation grid.
     figure : Figure | None
-        Matplotlib figure containing the rendered artists.
+        Figure to reuse. Overlay contours on its first ordinary two-dimensional axes, preserving
+        existing artists.
+        If omitted, create a new figure. Finalization can restyle, save, and close the supplied
+        figure.
     grid_relative_step_size : float
         Grid spacing as a fraction of each bound width, in ``(0, 1]``.
     contour_levels : int | Sequence[float]
@@ -635,7 +665,12 @@ def plot_point_optimization_contour_2d(
     Build a Cartesian grid with spacing based on each bound width.
     Evaluate one scalar objective value per point, then draw contour levels.
     Reuse the first ordinary two-dimensional axes of a supplied figure.
-    If no such axes exist, create them.
+    If no such axes exist, create them. Keep existing artists and overlay the new contours.
+    Update coordinate labels and grid visibility on the selected axes.
+    When requested, set bound-based limits and equal aspect, and add a colorbar.
+    Apply ``plot_options`` to the selected axes and figure; line options also affect existing lines
+    there.
+    If saving occurs with ``close_after_saving=True``, close the supplied figure after saving.
     """
 
     from designopt.point.problem import Bounds

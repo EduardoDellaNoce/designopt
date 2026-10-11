@@ -336,10 +336,7 @@ class VisualizationOptionBehaviorTests(unittest.TestCase):
                     ("current", result.history[-2].population),
                     ("next", result.history[-1].population),
                 ):
-                    artist = next(item for item in axis.collections if item.get_gid() == identifier)
-                    np.testing.assert_allclose(
-                        artist.get_offsets(), expected[:, [first, second]], atol=1e-12
-                    )
+                    assert_xy_data((axis,), identifier, expected[:, [first, second]])
         np.testing.assert_allclose(plotted.axes[0].get_xlim(), [-1.0, 1.0])
         np.testing.assert_allclose(plotted.axes[0].get_ylim(), [-1.0, 1.0])
 

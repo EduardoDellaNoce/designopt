@@ -204,17 +204,83 @@ def test_sparse_population_uses_explicit_pre_step_population() -> None:
         show_contour=False,
         style_options=ProgressStyleOptions(current_population={"gid": "controlled-start"}),
     )
-    artist = next(
-        item for item in plotted.axes[0].collections if item.get_gid() == "controlled-start"
-    )
-    np.testing.assert_allclose(artist.get_offsets(), [[2.0, 1.0], [4.0, 3.0]], atol=1e-12)
+    assert_xy_data((plotted.axes[0],), "controlled-start", [[2.0, 1.0], [4.0, 3.0]])
     empty = replace(result, history=(), n_iterations=0)
-    initial = plot_population_progress(empty, show_contour=False, animate=True)
-    assert isinstance(initial, PlotResult)
-    assert any(
-        np.allclose(item.get_offsets(), empty.initial_population)
-        for item in initial.axes[0].collections
+    initial = plot_population_progress(
+        empty,
+        show_contour=False,
+        animate=True,
+        style_options=ProgressStyleOptions(
+            current_population={"gid": "controlled-initial"},
+            final_population={"gid": "controlled-final"},
+        ),
     )
+    assert isinstance(initial, PlotResult)
+    assert_xy_data((initial.axes[0],), "controlled-initial", [[2.0, 1.0], [1.0, 2.0]])
+    assert_xy_data((initial.axes[0],), "controlled-final", [[0.0, 0.0], [1.0, 1.0]])
+
+
+@pytest.mark.parametrize("dimension", [1, 2])
+def test_population_fallback_styles_identify_both_populations_and_history(dimension: int) -> None:
+    """Caller styles identify displayed population multisets, including repeated coordinates.
+
+    One-variable plots separate initial and final populations onto rows zero and one.
+    Higher-dimensional plots project the first two coordinates.
+    The no-record progress fallback keeps styles attached to these distinct channels.
+    """
+    problem = OptimizationProblem.from_bounds(
+        lambda points: np.sum(points**2, axis=1),
+        np.zeros(dimension),
+        -np.ones(dimension),
+        np.ones(dimension),
+    )
+    initial = np.array([[0.5, 0.25], [0.5, 0.25], [-0.5, -0.25]])[:, :dimension]
+    final = np.array([[0.0, 0.0], [0.0, 0.0], [0.25, 0.5]])[:, :dimension]
+    result = PopulationOptimizationResult(
+        problem=problem,
+        status=OptimizationStatus.MAX_ITERATIONS,
+        success=False,
+        message="Controlled population display",
+        counts=EvaluationCounts(),
+        initial_point=initial[0],
+        initial_objective_value=0.25 if dimension == 1 else 0.3125,
+        point=final[0],
+        objective_value=0.0,
+        history=(),
+        n_iterations=0,
+        initial_population=initial,
+        initial_population_objectives=[0.25, 0.25, 0.25]
+        if dimension == 1
+        else [0.3125, 0.3125, 0.3125],
+        final_population=final,
+        final_population_objectives=[0.0, 0.0, 0.0625] if dimension == 1 else [0.0, 0.0, 0.3125],
+    )
+    plotted = plot_population_progress(
+        result,
+        show_contour=False,
+        style_options=ProgressStyleOptions(
+            current_population={"gid": "initial-members", "label": "seed members"},
+            final_population={"gid": "final-members", "label": "selected members"},
+            objective_line={"gid": "best-values"},
+        ),
+    )
+    assert isinstance(plotted, PlotResult)
+    expected_initial = (
+        [[0.5, 0.0], [0.5, 0.0], [-0.5, 0.0]]
+        if dimension == 1
+        else [[0.5, 0.25], [0.5, 0.25], [-0.5, -0.25]]
+    )
+    expected_final = (
+        [[0.0, 1.0], [0.0, 1.0], [0.25, 1.0]]
+        if dimension == 1
+        else [[0.0, 0.0], [0.0, 0.0], [0.25, 0.5]]
+    )
+    assert_xy_data((plotted.axes[0],), "initial-members", expected_initial)
+    assert_xy_data((plotted.axes[0],), "final-members", expected_final)
+    assert {"seed members", "selected members"}.issubset(
+        plotted.axes[0].get_legend_handles_labels()[1]
+    )
+    assert_xy_data((plotted.axes[1],), "best-values", [[0.0, 0.25 if dimension == 1 else 0.3125]])
 
 
 def _line_trace_result(
