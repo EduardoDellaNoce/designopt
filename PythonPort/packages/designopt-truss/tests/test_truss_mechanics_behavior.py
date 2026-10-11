@@ -93,10 +93,13 @@ class TrussTests(unittest.TestCase):
             np.array([[0.0, np.nan]]),
             np.array([[0.0, np.inf]]),
         ):
-            with self.subTest(connectivity=connectivity), self.assertRaises(ValueError):
+            with (
+                self.subTest(connectivity=connectivity),
+                self.assertRaisesRegex(ValueError, "connectivity"),
+            ):
                 truss_strain(positions, displacements, connectivity)
 
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, "connectivity"):
             TrussModel(
                 node_positions=positions,
                 connectivity=np.array([[0.0, 1.9]]),

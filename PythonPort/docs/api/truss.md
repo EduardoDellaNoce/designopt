@@ -90,6 +90,11 @@ Representable physical products use binary exponent scaling.
 Continuous compliance interpolates positive material profiles and integrates over a unit spatial coordinate.
 Local interpolation scales preserve small endpoints without normalizing the entire material profile.
 Compliance measures extension per unit force. Parallel stiffness sums the reciprocals of the two bar compliances.
+Configured quadrature counts set the uniform points used to approximate reciprocal-rigidity integrals.
+Increasing a count increases interpolation and integration work and can resolve more profile variation.
+The minimum valid count permits the numerical rule; it does not certify integration accuracy.
+The result supplies no quadrature error bound.
+Read the [truss model reference](modules/designopt/truss/models.md) for each profile's count and interpolation options.
 
 Sample tubes as radius plus wall fraction: `thickness = radius * wall_fraction`
 with `0 < wall_fraction <= 1`. Thin tube area uses

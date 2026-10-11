@@ -143,8 +143,10 @@ class TrussResult(ImmutableArrayRecord):
         available separately from :func:`truss_strain`.
     conditioning_estimate : float
         Estimated one-norm stiffness condition number, measuring sensitivity to small input
-        changes. It is one when no displacement coordinates are free. Estimates above 1e12
-        emit a conditioning warning; verified rigid systems remain supported.
+        changes. Up to 32 free coordinates, all basis vectors determine the inverse one-norm.
+        Above 32, fixed probes give a lower bound. A small bound cannot certify low sensitivity.
+        It is one when no coordinates are free. Estimates above 1e12 emit a conditioning warning.
+        Verified rigid systems remain supported. Equilibrium error is checked separately.
     equilibrium_backward_error : float
         Maximum dimensionless error checked separately for each equation in solved equations
         and recovered axial-force equilibrium. Accepted responses are at most 1e-8.

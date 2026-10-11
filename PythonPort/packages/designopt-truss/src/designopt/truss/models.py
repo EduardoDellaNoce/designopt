@@ -32,6 +32,7 @@ from designopt.truss.analysis import (
     TrussGeometry,
     TrussModel,
     TrussWorkPolicy,
+    _element_values,
     _row_norm,
     _validate_connectivity,
     analyze_truss,
@@ -284,7 +285,9 @@ def two_bar_continuous_stiffness(
     lengths : tuple[float, float]
         Positive finite bar lengths.
     interpolation_points : int
-        At least two integration points per bar.
+        At least two uniformly spaced integration points per bar. More points increase
+        compliance quadrature work and can resolve narrow low-rigidity regions better.
+        No error bound is returned. Repeat with a finer grid and check stiffness stability.
 
     Returns
     -------
@@ -347,7 +350,9 @@ def two_bar_continuous_area_stiffness(
     lengths, young_moduli : tuple[float, float]
         Positive bar lengths and constant moduli.
     interpolation_points : int
-        At least two quadrature-grid points.
+        At least two uniformly spaced integration points per bar. More points increase
+        compliance quadrature work and can resolve narrow low-rigidity regions better.
+        No error bound is returned. Repeat with a finer grid and check stiffness stability.
 
     Returns
     -------
@@ -375,7 +380,7 @@ def two_bar_continuous_area_stiffness(
     divisions = samples.shape[1] // 2
     area_1 = samples[:, :divisions]
     area_2 = samples[:, divisions:]
-    fixed_moduli = _single_element_property(young_moduli, 2, "young_moduli")
+    fixed_moduli = _element_values(young_moduli, 2, "young_moduli")
     modulus_1 = np.full_like(area_1, fixed_moduli[0])
     modulus_2 = np.full_like(area_2, fixed_moduli[1])
     return _parallel_stiffness(
@@ -763,15 +768,15 @@ def evaluate_movable_node_truss(
     ):
         raise ValueError("designs must supply one finite value per movable node coordinate")
     number_elements = _number_elements(definition)
-    areas = _single_element_property(cross_section_areas, number_elements, "cross_section_areas")
-    moduli = _single_element_property(young_moduli, number_elements, "young_moduli")
+    areas = _element_values(cross_section_areas, number_elements, "cross_section_areas")
+    moduli = _element_values(young_moduli, number_elements, "young_moduli")
     element_density = (
-        None if density is None else _single_element_property(density, number_elements, "density")
+        None if density is None else _element_values(density, number_elements, "density")
     )
     moments = (
         None
         if moments_of_inertia is None
-        else _single_element_property(moments_of_inertia, number_elements, "moments_of_inertia")
+        else _element_values(moments_of_inertia, number_elements, "moments_of_inertia")
     )
     policy = TrussWorkPolicy() if work_policy is None else work_policy
     _batch_estimate(policy, len(samples), 2 + 2 * number_elements, 0, number_elements)
@@ -941,7 +946,7 @@ def _parallel_stiffness(
     compliance. Its reciprocal is stiffness. Parallel bars share one extension, so their forces
     add and therefore their stiffnesses add.
     """
-    length_values = _single_element_property(lengths, 2, "lengths")
+    length_values = _element_values(lengths, 2, "lengths")
     if (
         isinstance(interpolation_points, (bool, np.bool_))
         or not isinstance(interpolation_points, (int, np.integer))
@@ -1324,41 +1329,6 @@ def _positive_samples(value: object, *, block_count: int) -> FloatArray:
     ):
         raise ValueError(f"designs must contain positive finite blocks divisible by {block_count}")
     return samples
-
-
-def _single_element_property(value: object, count: int, name: str) -> FloatArray:
-    """Expand a positive scalar or validate one positive value per element.
-
-    Parameters
-    ----------
-    value : array_like
-        Positive finite scalar or one value per element in the caller's property units.
-    count : int
-        Required element count.
-    name : str
-        Property name used in diagnostics.
-
-    Returns
-    -------
-    ndarray of shape (count,)
-        Expanded or validated values, retaining their units.
-
-    Raises
-    ------
-    ValueError
-        If values are not real, finite, positive, or scalar or element-sized.
-
-    Notes
-    -----
-    Repeat a scalar to all elements. Otherwise require exactly one finite positive value per
-    element.
-    """
-    array = as_float_array(value, name=name).reshape(-1)
-    if array.size == 1:
-        array = np.full(count, array[0])
-    if array.size != count or np.any(~np.isfinite(array)) or np.any(array <= 0.0):
-        raise ValueError(f"{name} must contain one positive value per element")
-    return array
 
 
 def _element_property(value: object, rows: int, columns: int, name: str) -> FloatArray:

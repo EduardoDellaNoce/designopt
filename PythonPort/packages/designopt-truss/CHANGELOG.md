@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Explain compliance quadrature resolution and its work-accuracy tradeoff. State the large-system condition-estimate lower bound.
+  Reuse the existing truss property-validation policy. Preserve mechanics, validation boundaries, and scientific defaults.
+- Add a one-bar learning path and clarify physical reference fixtures and stable connectivity diagnostics.
+
 - Explain profile integration, prepared geometry, failure diagnostics, and plotting ownership in practical help sections.
   Correct the profile guide. Test restored contexts through physical results and restore random and figure state after failure.
 

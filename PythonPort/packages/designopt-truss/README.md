@@ -8,6 +8,32 @@ In the source workspace, use `uv sync --package designopt-truss`.
 To install all DesignOpt components, including X-Ray and optional workbook and palette support, use `designopt`.
 See the [workspace documentation](../../README.md) for development and release procedures.
 
+## Analyze one supported bar
+
+This bar has one free axial coordinate. Its fixed end has zero displacement.
+Use a numeric NaN to mark the free coordinate.
+
+```python
+import numpy as np
+
+from designopt.truss import TrussModel, analyze_truss
+
+model = TrussModel(
+    node_positions=[[0.0], [2.0]],
+    connectivity=[[0, 1]],
+    cross_section_areas=2.0,
+    young_moduli=100.0,
+    node_forces=[[0.0], [10.0]],
+    prescribed_displacements=[[0.0], [np.nan]],
+)
+result = analyze_truss(model)
+print(result.displacements[1, 0])  # 0.1
+```
+
+Axial stiffness is E*A/L, where E is Young's modulus, A is area, and L is length.
+Here, stiffness is 100 and applied force F is 10. The extension F*L/(E*A) is 0.1.
+The fixed end reacts with force -10. Positive extension and stress indicate tension.
+
 ## Mechanical model and units
 
 The solver returns nodal displacements, support reactions, element forces, strain, and stress.
@@ -79,6 +105,8 @@ Condition estimation uses fixed vectors without random draws and preserves NumPy
 The same operator gives the same result under these fixed rules, so the estimate is deterministic.
 For more than 32 free coordinates, it returns a lower bound from evaluated vector norm ratios.
 For smaller systems, all basis vectors give the inverse one-norm used by the estimate.
+A low large-system estimate does not certify low sensitivity; the true condition number can be larger.
+The separate equilibrium backward error checks force balance at the returned displacement.
 
 `PreparedTrussApplication(definition, work_policy=TrussWorkPolicy(...))` prepares fixed geometry for repeated batches.
 Its `evaluate()` method and both material wrappers retain every supplied `material_feasibility_estimator`.
@@ -106,6 +134,10 @@ Interpolate positive modulus and area profiles over a unit spatial coordinate.
 Local profile scales retain small control values beside large neighbors.
 Compliance is extension per unit axial force; stiffness is its reciprocal.
 Integrating reciprocal axial rigidity gives each bar's compliance.
+The required `interpolation_points` count sets a uniform compliance quadrature grid for each bar.
+More points increase work and can better resolve narrow low-rigidity regions.
+A coarse grid can miss those regions, although they can dominate compliance.
+No quadrature error bound is returned. Repeat with a finer grid and check that stiffness stabilizes.
 Binary exponent arithmetic combines material factors before reconstructing the final parallel stiffness.
 Available calculated response output groups must be finite: they cannot contain NaN or infinity.
 Movable-node evaluation preserves unavailable mass and buckling as negative infinity by default.

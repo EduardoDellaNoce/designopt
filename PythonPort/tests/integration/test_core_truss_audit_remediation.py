@@ -1,8 +1,8 @@
-"""Check filtering, geometry, mapping, integration, and truss behavior with controlled
-inputs.
+"""Check core filtering, geometry, mapping composition, integration, and truss mechanics.
 
-Use formula-based results and domain invariants to detect numerical or input-validation
-regressions.
+Analytic fields and truss formulas supply independent expected numerical outputs.
+Controlled callbacks and resource limits examine batching and evaluation boundaries.
+These tests exercise Python subsystem composition with small authored inputs.
 
 pytest.mark.parametrize runs a test once for each specified input case.
 
