@@ -223,8 +223,8 @@ def test_sparse_history_keeps_its_own_starting_point(
         lower=[-5.0],
         upper=[5.0],
     )
-    # All four methods reach the same analytic minimum.
-    # The check does not depend on their different intermediate directions.
+    # The analytic minimum is zero, but this finite run need not reach it.
+    # Reconstruct each retained transition from its own origin and direction.
     options = (ModifiedNewtonOptions if solver is modified_newton else LocalOptions)(
         max_iterations=5,
         history_stride=3,

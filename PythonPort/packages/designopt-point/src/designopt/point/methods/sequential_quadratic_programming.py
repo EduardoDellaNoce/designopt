@@ -283,18 +283,36 @@ def sequential_quadratic_programming(
         Hessian model, initial multipliers, line search, subproblem budget,
         convergence, and outer iterations. If omitted, use :class:`SqpOptions` defaults.
     gradient_function : GradientFunction | None
-        Optional analytic objective-gradient callback.
+        Optional ``(scalar, copied_point) -> gradient`` callback for the
+        supplied scalar objective. Return one finite real component per variable;
+        the result is flattened to shape ``(n_variables,)``.
+        If omitted, use bound-aware finite differences under derivative_policy.
     hessian_function : Callable[[Callable[[FloatArray], float], FloatArray], FloatArray] | None
-        Optional Hessian callback for the supplied objective or Lagrangian scalar.
+        Optional ``(scalar, copied_point) -> Hessian`` callback, used when
+        use_bfgs is false. The supplied scalar is the objective or Lagrangian,
+        according to use_lagrangian_quadratic_formulation. Return a finite real
+        matrix with shape ``(n_variables, n_variables)``. The method symmetrizes it
+        and shifts negative curvature for the quadratic subproblem.
     jacobian_function : JacobianFunction | None
-        Optional analytic constraint-Jacobian callback.
+        Optional ``(problem, copied_point) -> (inequality, equality)`` callback.
+        Return finite real Jacobian matrices with one residual per row and
+        one variable per column. An absent family has shape ``(0, n_variables)``.
+        If omitted, use bound-aware finite differences under derivative_policy.
     quadratic_solver : QuadraticSubproblemSolver | None
-        Callback solving each quadratic Lagrangian model with linearized
-        constraints and returning step and multiplier estimates.
+        Optional ``(quadratic_program, initial_step) -> QuadraticProgrammingResult``
+        callback. The program uses displacement coordinates; initial_step is zero.
+        Return the displacement in point and the constraint multiplier estimates.
+        If omitted, use the package active-set quadratic-program solver.
     line_search_function : ConstraintLineSearch | None
-        Callback used to select a step along each search direction.
+        Optional ``(merit_scalar, point, direction, maximum_step)`` callback.
+        Return LineSearchResult. Treat design vectors as read-only.
+        Return a finite step_size within ``[0, maximum_step]``.
+        The selected multiplier is used even if the search reports nonconvergence.
     convergence_function : ConstraintConvergence | None
-        Optional callback implementing a custom convergence criterion.
+        Optional ``(previous, next, constraints, iteration, tolerance) -> bool``
+        callback. previous and next are consecutive scalar objective values;
+        constraints contains the next design's actual residuals in one row.
+        Iteration starts at one. A true decision triggers final verification.
 
     Returns
     -------

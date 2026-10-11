@@ -33,13 +33,17 @@ class GoldenSectionOptions:
     ``sectioning_relative_tolerance`` takes precedence when supplied.  New
     code should use the more descriptive field.
 
-    A bracket is an interval enclosing the sampled local minimum.
-    Sectioning reduces that interval by comparing interior objective samples.
+    A sampled bracket has a middle value no higher than its endpoint values.
+    Expansion can also reach the admissible upper endpoint while values still decrease.
+    Sectioning refines either interval by comparing interior objective samples.
 
     Attributes
     ----------
     max_iterations : int
-        Maximum number of algorithm iterations.
+        Separate positive iteration cap for bracketing and for sectioning.
+        The two phases can each use this many iterations. This is not an
+        objective-evaluation cap: initial and sectioning setup probes also evaluate
+        the objective, as does the optional final interpolated step.
     tolerance : float
         Relative sectioning tolerance, as a fraction of the bracket width,
         used when ``sectioning_relative_tolerance`` is not supplied.
@@ -99,13 +103,13 @@ class GoldenSectionOptions:
 
     @property
     def effective_sectioning_tolerance(self) -> float:
-        """Return the explicit tolerance or the legacy alias when supplied.
+        """Return the configured relative sectioning tolerance.
 
         Returns
         -------
         float
-            Positive relative sectioning tolerance. The legacy
-            ``sectioning_relative_tolerance`` overrides ``tolerance`` when set.
+            Positive relative sectioning tolerance. When set, the descriptive
+            ``sectioning_relative_tolerance`` field overrides ``tolerance``.
         """
 
         return (
@@ -169,15 +173,21 @@ def golden_section_search(
     """Minimize a scalar objective along a bounded nonnegative line.
 
     Return a nonnegative line step and its evaluation trace.
-    First bracket a local minimum, then refine the interval and try guarded quadratic interpolation.
+    Expand or shorten the initial step to find a sampled bracket or reach the admissible
+    upper endpoint. Refine that interval with golden-section comparisons.
+    Then try guarded quadratic interpolation.
+    Bracketing and sectioning have separate max_iterations caps.
+    Refinement still runs if bracketing exhausts its cap.
+    The trace retains every objective call and labels all three phases.
+    If final evaluation is disabled, the interpolation record has an unavailable objective value.
 
-    The search first expands or shortens an initial trial step until it
-    brackets a local minimum, sections that bracket with the golden ratio,
-    and finally uses a guarded quadratic interpolation.  The trace retains
-    every objective call and labels all three phases.
-
-    A bracket places a lower sampled value between two higher sampled values.
+    A sampled bracket has a middle value no higher than its endpoint values.
+    If values keep decreasing at maximum_step, the interval can contain an endpoint minimum instead.
+    Interval reduction assumes a single minimum: values decrease toward it and increase afterward.
+    This property is unimodality. It lets each interior comparison discard one interval section.
+    Noisy or multimodal values can violate this assumption and discard a better region.
     Quadratic interpolation fits a parabola through three values and proposes its minimum.
+    The fitted proposal is guarded and clipped to the retained interval.
 
     Parameters
     ----------
@@ -197,8 +207,10 @@ def golden_section_search(
     Returns
     -------
     LineSearchResult
-        Accepted scalar step, convergence flag, and every bracketing interval
-        and objective evaluation recorded during the search.
+        Selected scalar step and ordered search records. converged requires a
+        sampled bracket or reached upper endpoint, and a final interval width
+        within the relative sectioning tolerance. A zero-length line also converges.
+        This flag describes interval completion, not an optimality certificate.
     """
 
     options = GoldenSectionOptions() if options is None else options
@@ -491,7 +503,11 @@ def backtracking_search(
     maximum_step : float
         Largest admissible scalar step along the direction.
     gradient : FloatArray | None
-        Objective gradient at the current point.
+        Optional finite real objective gradient at starting_point, with shape
+        ``(n_variables,)``. If omitted, use finite differences without domain bounds.
+        These surrounding probes can leave the admissible line segment; maximum_step
+        restricts line trials only. Supply a gradient for callbacks with a restricted
+        domain. Derivative probes are not retained as line-search trial records.
     options : BacktrackingOptions | None
             Armijo decrease fraction, contraction factor, and iteration limit;
         :class:`BacktrackingOptions` defaults are used when omitted.

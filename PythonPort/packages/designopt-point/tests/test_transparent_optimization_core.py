@@ -212,13 +212,11 @@ class NumericalBuildingBlockTests(unittest.TestCase):
         )
 
     def test_compact_gaussian_process_and_acquisitions(self) -> None:
-        """The Gaussian process (GP) interpolates data and next-evaluation scores match known
-                Gaussian means
-        and variances.
+        """The Gaussian process (GP) interpolates stored data within numerical tolerance.
+        Acquisition scores match literal Gaussian reference values.
 
-                Gaussian means and variances give literal improvement references. Positive variance
-                represents uncertain predictions; zero variance represents one fixed predicted
-                value.
+        Prediction means and variances determine these next-evaluation scores.
+        Positive variance represents uncertainty. Zero variance represents a fixed predicted value.
         """
 
         points = np.array([[-1.0], [0.0], [1.0]])

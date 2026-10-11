@@ -418,6 +418,9 @@ class Bounds(ImmutableArrayRecord):
         Return the smallest bound-crossing step among moving coordinates in each row.
         Positive directions use upper bounds and negative directions use lower bounds.
         Return zero for an all-zero direction, and never return a negative step.
+        Starting points must already satisfy the bounds. This calculation does not check or repair
+        them.
+        A zero result therefore does not certify an out-of-bounds starting point.
 
         If either input has one row, reuse it across the other input rows. Its length-one sample
         axis is a singleton dimension. This repetition implements row broadcasting.
@@ -425,14 +428,15 @@ class Bounds(ImmutableArrayRecord):
         Parameters
         ----------
         points : object
-            Design points with one sample per row to evaluate.
+            In-bounds starting points, with one sample per row.
         directions : object
             One direction per point, or one row broadcast to every point.
 
         Returns
         -------
         ndarray of shape (n_samples,)
-            Largest feasible nonnegative scalar step for each point/direction row.
+            Largest admissible nonnegative step for each in-bounds starting row.
+            An all-zero direction uses the zero-step convention.
         """
 
         x = as_points(points, dimension=self.dimension)
@@ -471,9 +475,11 @@ class ConstraintValues(ImmutableArrayRecord):
     Attributes
     ----------
     inequality : FloatArray
-        Inequality values or coefficients; nonpositive values are feasible.
+        Evaluated inequality residuals, shape (n_samples, n_inequalities).
+        Nonpositive values satisfy the inequality before any tolerance allowance.
     equality : FloatArray
-        Equality values or coefficients; zero values are feasible.
+        Evaluated equality residuals, shape (n_samples, n_equalities).
+        Zero values satisfy the equality before any tolerance allowance.
     inequality_tolerance, equality_tolerance : FloatArray | float | None
         Optional finite nonnegative acceptance limits, one per residual column.
         A scalar broadcasts. Omitted limits use ``1e-6`` in :meth:`feasible`.
@@ -1026,13 +1032,15 @@ class OptimizationProblem(ImmutableArrayRecord):
     Attributes
     ----------
     objective : ObjectiveFunction
-        Objective callback or evaluated objective data.
+        Callback receiving design rows and returning one or more objective columns.
+        Evaluated values belong to result records, not this problem definition.
     initial_design : FloatArray
         Initial point or starting population with one design per row.
     bounds : Bounds
         Closed lower and upper limits for each design coordinate.
     constraints : NonlinearConstraints | None
-        Nonlinear residual callbacks or evaluated residual evidence for the current record.
+        Optional provider of nonlinear inequality and equality residuals for design rows.
+        Linear sources are combined with this provider while preserving source tolerances.
     linear_constraints : LinearConstraints | None
         Optional affine (linear terms plus a constant) residual coefficients merged with the
         nonlinear constraint sources.
@@ -1232,7 +1240,8 @@ class OptimizationProblem(ImmutableArrayRecord):
         upper : object
             Per-variable upper bounds.
         constraints : NonlinearConstraints | None
-            Constraint callbacks or evaluated constraint values.
+            Optional nonlinear residual provider evaluated at design rows.
+            Sampled residual values belong to ConstraintValues records.
         linear_constraints : LinearConstraints | None
             Optional affine (linear terms plus a constant) residual matrices merged with
             nonlinear constraints.

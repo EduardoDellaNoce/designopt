@@ -165,7 +165,8 @@ class MappedOptimizationResult(ImmutableArrayRecord):
     design : FloatArray
         Full reconstructed selected design with fixed coordinates restored.
     objective : float
-        Objective callback or evaluated objective data.
+        Selected scalar value copied from optimization.objective_value.
+        The solver scalarization and constraint terms determine its meaning.
     optimization : OptimizationResult
         Original solver result for the free coordinate problem.
     evaluations : tuple[ResponseRecord, ...]

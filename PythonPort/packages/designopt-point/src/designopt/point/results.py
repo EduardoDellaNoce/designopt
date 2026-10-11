@@ -151,7 +151,7 @@ class ObjectiveEvaluation(ImmutableArrayRecord):
     objective : float
         Final scalar after scalarization and configured constraint terms.
     constraints : ConstraintValues | None
-        Nonlinear residual callbacks or evaluated residual evidence for the current record.
+        Evaluated residual matrices for this design, or None when not retained.
     inequality_penalty : float
         Sum of inequality penalty values before penalty-factor scaling.
     equality_penalty : float
@@ -188,7 +188,7 @@ class LineSearchIteration(ImmutableArrayRecord):
     point : FloatArray
         Selected design point.
     objective : float | None
-        Objective callback or evaluated objective data.
+        Evaluated scalar at the trial point, or None when that value is unavailable.
     working_interval : tuple[float, float]
         Current scalar step interval during this evaluation.
     """
@@ -205,13 +205,16 @@ class LineSearchIteration(ImmutableArrayRecord):
 class LineSearchResult(ImmutableArrayRecord):
     """Accepted line-search step and its complete evaluation trace.
 
-    Store the accepted scalar step, ordered evaluations, and line search completion flag.
-    The trace preserves rejected trials even when no step satisfies the search rule.
+    Store the accepted scalar step, ordered evaluations, and line-search completion flag.
+    A failed backtracking search accepts zero for the design update, so the design does not move.
+    This no-motion fallback does not mean that a trial satisfied the search criterion.
+    The trace preserves rejected trials even when no trial satisfies that criterion.
 
     Attributes
     ----------
     step_size : float
-        Accepted multiplier of the supplied search direction.
+        Multiplier selected for the design update, including accepted zero on failed backtracking.
+        Use converged to distinguish criterion satisfaction from the no-motion fallback.
     iterations : tuple[LineSearchIteration, ...]
         Ordered line-search evaluation records, including bracketing and refinement.
     converged : bool
@@ -224,11 +227,11 @@ class LineSearchResult(ImmutableArrayRecord):
 
     @property
     def last_rejected_trial(self) -> LineSearchIteration | None:
-        """Last evaluated rejected trial when no step was accepted.
+        """Last noninitial trial when the search criterion was not satisfied.
 
         Return the final noninitial trial when the search did not converge, or None otherwise.
-        A failed search returns an accepted step of zero while this property preserves the rejected
-        evidence.
+        Failed backtracking returns an accepted step of zero, which preserves the starting design.
+        This property keeps the rejected trial separate from that no-motion fallback.
         """
         if not self.converged and self.iterations and self.iterations[-1].iteration > 0:
             return self.iterations[-1]
@@ -391,7 +394,9 @@ class OptimizationResult(ImmutableArrayRecord):
     constraint_log : object | None
         Optional exact constraint call history retained by a wrapper.
     feasibility_result : OptimizationResult | None
-        Optional initial recovery solve result, including its termination evidence.
+        Optional auxiliary violation-minimization result with its termination evidence.
+        Its problem uses violation as the objective; its feasible flag does not certify original
+        residuals.
     feasibility_options : object | None
         Effective scoped preparation policy retained when feasible-start recovery ran.
     feasible : bool | None
@@ -450,7 +455,7 @@ class OptimizationResult(ImmutableArrayRecord):
 
     @property
     def point_history(self) -> FloatArray:
-        """Initial point followed by the best point from each iteration.
+        """Initial point followed by each retained iteration point.
 
         Stack the initial design with each retained iteration design in record order.
         Sparse retention can omit intermediate movement even when completed work counts remain
@@ -459,7 +464,7 @@ class OptimizationResult(ImmutableArrayRecord):
         Returns
         -------
         ndarray of shape (len(history) + 1, n_dimensions)
-            Initial design followed by each iteration's recorded best design.
+            Initial design followed by each retained record's selected design.
         """
 
         values = [np.asarray(self.initial_point, dtype=np.float64).reshape(-1)]
@@ -468,7 +473,7 @@ class OptimizationResult(ImmutableArrayRecord):
 
     @property
     def objective_history(self) -> FloatArray:
-        """Initial objective followed by the best value from each iteration.
+        """Initial objective followed by each retained iteration value.
 
         Return the initial scalar objective followed by retained iteration objective values.
         Each value uses the method evaluation policy for its corresponding recorded design.
@@ -476,7 +481,7 @@ class OptimizationResult(ImmutableArrayRecord):
         Returns
         -------
         ndarray of shape (len(history) + 1,)
-            Initial objective followed by each iteration's best objective.
+            Initial objective followed by each retained record's scalar value.
         """
 
         return np.asarray(
@@ -586,8 +591,9 @@ class ParetoIteration(ImmutableArrayRecord):
 
     Retain the updated population, violation values, and feasible nondominated archive for one
     generation.
-    A design is nondominated when no competing design improves every minimized objective without
-    worsening another.
+    A design is nondominated when no competitor is no worse in every minimized objective
+    and strictly better in at least one objective. Equal values in other objectives do not prevent
+    dominance.
 
     The archive stores feasible tradeoffs found so far.
     Environmental selection means choosing survivors from the combined parent and offspring
@@ -686,7 +692,9 @@ class MultiobjectiveOptimizationResult(ImmutableArrayRecord):
     constraint_violation_feasible : float | None
         Optional violation objective value from initial feasibility preparation.
     feasibility_result : OptimizationResult | None
-        Optional initial recovery solve result, including its termination evidence.
+        Optional auxiliary violation-minimization result with its termination evidence.
+        Its problem uses violation as the objective; its feasible flag does not certify original
+        residuals.
     """
 
     problem: OptimizationProblem

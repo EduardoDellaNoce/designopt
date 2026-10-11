@@ -119,7 +119,7 @@ class BenchmarkRegistryValueBehaviorTests(unittest.TestCase):
     def test_hartman6_registry_entry_reaches_the_published_minimum(self) -> None:
         entry = get_benchmark("Hartman6")
         # Use the rounded published optimum: https://www.sfu.ca/~ssurjano/hart6.html.
-        # Input rounding limits precision. Compare the result to two decimal places.
+        # Allow an absolute value difference of 1e-5 for the rounded coordinates.
         optimum = np.array([[0.20169, 0.150011, 0.476874, 0.275332, 0.311652, 0.6573]])
         np.testing.assert_allclose(entry.function(optimum), [-3.322368], rtol=0.0, atol=1e-5)
 

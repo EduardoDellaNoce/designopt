@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Document exact callback layouts, output-major coefficient shapes, derivative scales, search assumptions, and phase budgets.
+  Correct Pareto dominance, mapper outputs, scalarization selection, and recovered-program result meanings.
+- Show recorded line-search stages, including Armijo backtracking. Distinguish a failed no-motion fallback from criterion satisfaction.
+  Preserve the returned zero-step contract. Use saved iteration identifiers in sparse teaching animations.
+- Clarify controlled numerical test expectations and use stable validation tokens. Preserve public plot and history contracts.
+
 - Show default line search and constraint-source tolerances directly in method decisions. Remove private forwarding layers.
   Clarify callbacks, validation, histories, and method theory. Compute plot merits without unused decomposition records.
   Replace incidental sampling and formatting expectations with numerical, feasibility, and ownership checks.

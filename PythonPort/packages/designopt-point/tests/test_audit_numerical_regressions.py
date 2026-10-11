@@ -226,11 +226,11 @@ def test_sampling_initial_record_belongs_to_the_first_evaluated_row() -> None:
 
 
 def test_rank_deficient_equalities_preserve_the_convex_optimum() -> None:
-    """Redundant affine (linear terms plus a constant) equalities do not prevent a valid quadratic
-    programming (QP) Karush-Kuhn-
-        Tucker (KKT) solution.
+    """Redundant affine equalities preserve the convex quadratic optimum.
 
-        Dependent equality rows describe the same feasible set and must not alter the solution.
+    An affine function contains linear terms plus a constant.
+    Dependent equality rows describe the same feasible set.
+    They must not alter the Karush-Kuhn-Tucker (KKT) solution.
     """
     program = QuadraticProgram(
         np.eye(2),

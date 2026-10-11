@@ -96,7 +96,8 @@ class FunctionEvaluation(ImmutableArrayRecord):
     Parameters
     ----------
     values : object
-        Numerical output structure copied into copied read-only storage.
+        Numerical output arrays copied into read-only storage. Each array uses
+        one sample per row; a tuple retains separate output groups.
     metadata : object | None
         Application-specific evaluator evidence retained as the same object when supplied.
     """
@@ -120,6 +121,8 @@ class CoefficientEvaluation(ImmutableArrayRecord):
     """Structured probe points, normalized callback outputs, and metadata.
 
     Retain physical probe coordinates, normalized output groups, and optional adapter metadata.
+    points has shape ``(n_samples, n_variables)``. Each outputs entry has shape
+    ``(n_samples, n_outputs_in_group)``. The tuple preserves separate output groups.
     These records explain which callback samples produced a recovered coefficient model.
     """
 
@@ -147,9 +150,10 @@ class AffineCoefficients(ImmutableArrayRecord):
     Attributes
     ----------
     linear : FloatArray
-        Linear coefficient vector.
+        Output-major coefficient matrix with shape ``(n_outputs, n_variables)``.
+        Row j contains the linear coefficients for output j.
     constant : FloatArray
-        Constant offset in the coefficient model.
+        Constant offsets with shape ``(n_outputs,)``, one for each output.
     """
 
     linear: FloatArray
@@ -172,16 +176,18 @@ class AffineCoefficients(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class QuadraticCoefficients(AffineCoefficients):
-    """Coefficients for ``f(x) = x.T @ quadratic @ x + linear @ x + constant``.
+    """Output-major quadratic, linear, and constant coefficients.
 
-    Store symmetric quadratic terms together with inherited linear and constant coefficients.
-    Symmetric cross terms represent the same scalar quadratic as their combined off-diagonal
-    contribution.
+    For output j, evaluate ``x.T @ quadratic[j] @ x + linear[j] @ x + constant[j]``.
+    Store one symmetric quadratic matrix for each output, with inherited linear rows and constants.
+    The model does not use the one-half factor of standard quadratic programs.
+    Symmetric off-diagonal terms together give the coefficient of a coordinate cross product.
 
     Attributes
     ----------
     quadratic : FloatArray
-        Symmetric quadratic coefficient matrix.
+        Tensor with shape ``(n_outputs, n_variables, n_variables)``.
+        Each ``quadratic[j]`` is a symmetric matrix for one output.
     """
 
     quadratic: FloatArray
@@ -285,21 +291,33 @@ def extract_affine_coefficients(
 
     Return models for each callback output group, expressed in the original design coordinates.
     Compute linear coefficients from differences between the center and one scaled probe per free
-    coordinate.
+    coordinate. Exact recovery assumes affine dependence on the free coordinates.
+    For other callbacks, the samples define an interpolating affine model rather than a
+    global identity.
     An absent callback or empty callback sequence returns empty coefficients.
 
-    Sequence means an ordered collection of callbacks, such as a list or tuple.
-    An evaluation adapter is a supplied function that controls callback evaluation and returned
-    evidence.
+    A callback takes rows with shape ``(n_samples, n_variables)``.
+    Return one output row per sample.
+    A one-dimensional result represents one scalar per row, not multiple outputs at one design.
+    A sequence of callbacks contributes columns to one output group.
+    A tuple returned by one callback instead defines separate output groups and coefficient models.
+    Output groups and column counts must remain stable between probe batches.
+    An evaluation adapter controls callback evaluation and optional evidence.
 
     Parameters
     ----------
     function : BatchedFunction | Sequence[BatchedFunction] | None
-        Scalar- or vector-valued callback to differentiate or evaluate.
+        Batched callback returning real values with shape ``(n_samples, n_outputs)``
+        or scalar-per-row shape ``(n_samples,)``. A callback may return a tuple
+        of these arrays for separate output groups. Each callback in a sequence
+        returns one such array; their columns are combined into one model.
     n_dimension : int
         Positive number of design variables.
     evaluation_adapter : FunctionEvaluationAdapter | None
-        Optional adapter used to evaluate callbacks at structured samples.
+        Optional ``(callback, points) -> values`` adapter for each probe batch.
+        Return the callback output layout, or FunctionEvaluation containing that
+        layout and metadata. points uses one design per row. If omitted, call
+        each callback directly.
     probe_options : CoefficientProbeOptions | None
         Domain, center/scale, chunk size, evidence retention and resource policy.
         Coefficients are returned in original coordinates. Fixed coordinates
@@ -309,7 +327,9 @@ def extract_affine_coefficients(
     Returns
     -------
     AffineCoefficients | tuple[AffineCoefficients, ...]
-        Recovered coefficient model or models matching the callback outputs.
+        One model for a single output group, or a tuple for multiple groups.
+        Each model stores linear shape ``(n_outputs, n_variables)`` and constant
+        shape ``(n_outputs,)`` for that group's output columns.
     """
 
     _validate_dimension(n_dimension)
@@ -342,18 +362,28 @@ def extract_quadratic_coefficients(
     Transform the recovered centered model back to original coordinates. Exactness depends on the
     polynomial assumption and floating-point arithmetic.
 
-    Sequence means an ordered collection of callbacks, such as a list or tuple.
-    An evaluation adapter is a supplied function that controls callback evaluation and returned
-    evidence.
+    A callback takes rows with shape ``(n_samples, n_variables)``.
+    Return one output row per sample.
+    A one-dimensional result represents one scalar per row, not multiple outputs at one design.
+    A sequence of callbacks contributes columns to one output group.
+    A tuple returned by one callback instead defines separate output groups and coefficient models.
+    Output groups and column counts must remain stable between probe batches.
+    An evaluation adapter controls callback evaluation and optional evidence.
 
     Parameters
     ----------
     function : BatchedFunction | Sequence[BatchedFunction] | None
-        Scalar- or vector-valued callback to differentiate or evaluate.
+        Batched callback returning real values with shape ``(n_samples, n_outputs)``
+        or scalar-per-row shape ``(n_samples,)``. A callback may return a tuple
+        of these arrays for separate output groups. Each callback in a sequence
+        returns one such array; their columns are combined into one model.
     n_dimension : int
         Positive number of design variables.
     evaluation_adapter : FunctionEvaluationAdapter | None
-        Optional adapter used to evaluate callbacks at structured samples.
+        Optional ``(callback, points) -> values`` adapter for each probe batch.
+        Return the callback output layout, or FunctionEvaluation containing that
+        layout and metadata. points uses one design per row. If omitted, call
+        each callback directly.
     probe_options : CoefficientProbeOptions | None
         Domain, center/scale, chunk size, evidence retention and resource policy.
         Coefficients are returned in original coordinates. Fixed coordinates
@@ -363,7 +393,9 @@ def extract_quadratic_coefficients(
     Returns
     -------
     QuadraticCoefficients | tuple[QuadraticCoefficients, ...]
-        Recovered coefficient model or models matching the callback outputs.
+        One model for a single output group, or a tuple for multiple groups.
+        Each model stores quadratic shape ``(n_outputs, n_variables, n_variables)``,
+        linear shape ``(n_outputs, n_variables)``, and constant shape ``(n_outputs,)``.
     """
 
     _validate_dimension(n_dimension)
@@ -983,21 +1015,6 @@ def _objective_model_matches(
             atol=variation_tolerance + rounding_tolerance,
         )
     )
-
-
-def _evaluate_functions(function: BatchedFunction, points: FloatArray) -> FloatArray:
-    """Call one callback directly and normalize its output to probe rows.
-
-    Evaluate a callback and require one output row for every probe design row.
-    Convert one-dimensional output to one objective column before shape validation.
-    """
-    values = _as_real_array(function(points), name="function")
-    if values.ndim == 1:
-        values = values[:, None]
-    result = as_samples(values, name="function values")
-    if result.shape[0] != points.shape[0]:
-        raise ValueError("function must return one row per evaluation point")
-    return result
 
 
 def _evaluate_outputs(

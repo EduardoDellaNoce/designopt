@@ -295,11 +295,15 @@ class ProgressStyleOptions(ImmutableArrayRecord):
         Dictionary-like setting names and values. Styling for points evaluated during the
         line search's bracketing phase.
     sectioning_point : Mapping[str, object] | None
-        Dictionary-like setting names and values. Styling for points evaluated during the
-        line search's sectioning phase.
+        Dictionary-like settings for sectioning trials and other saved line-search phases.
+    backtracking_point : Mapping[str, object] | None
+        Dictionary-like settings for sufficient-decrease backtracking trials, including Armijo
+        records.
+        If omitted, use sectioning_point overrides while keeping the distinct backtracking category.
     accepted_point : Mapping[str, object] | None
-        Dictionary-like setting names and values. Styling for the step ultimately accepted by the
-        line search.
+        Dictionary-like settings for the selected design-update step, including a zero no-motion
+        fallback.
+        The plot distinguishes criterion satisfaction from the selected fallback.
     stage_scatter : Mapping[str, object] | None
         Dictionary-like setting names and values. Shared marker options for every
         algorithm-stage scatter, applied before
@@ -388,6 +392,7 @@ class ProgressStyleOptions(ImmutableArrayRecord):
     individual_best_position: Mapping[str, object] | None = None
     global_best_position: Mapping[str, object] | None = None
     velocities: Mapping[str, object] | None = None
+    backtracking_point: Mapping[str, object] | None = None
 
     def __post_init__(self) -> None:
         """Require style mappings and retain independent read-only option containers.

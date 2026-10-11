@@ -111,15 +111,33 @@ class ScalarizationOptions(ImmutableArrayRecord):
         defaults to one when omitted.
     normalization : FloatArray | None
         Positive finite per-objective divisors used to scale lower/upper violation terms;
-        derived from ``nominal``/``lower``/``upper`` when omitted.
+        derived from target width and target magnitudes when omitted.
+        Only lower/upper violation terms use these divisors.
     nominal : FloatArray | None
-        Per-objective target values; the nominal term penalizes deviation
-        from these targets.
+        Per-objective target values for absolute deviation. NaN omits the nominal term.
+        A supplied non-NaN limit term takes priority over nominal deviation.
     lower : FloatArray | None
-        Per-objective lower target values; NaN or -infinity disables a target.
+        Per-objective lower targets. NaN omits a lower-limit term.
+        -infinity gives zero lower violation but retains limit-term selection.
     upper : FloatArray | None
-        Per-objective upper target values; NaN or +infinity disables a target.
+        Per-objective upper targets. NaN omits an upper-limit term.
+        +infinity gives zero upper violation but retains limit-term selection.
         Every finite paired lower/upper target must be ordered.
+
+    Notes
+    -----
+    Select one term per objective column before linear, quadratic, or worst-case aggregation.
+    If either limit is non-NaN, select its weighted violation; add both violations when both limits
+    exist.
+    Otherwise, select weighted absolute nominal deviation when the nominal value is non-NaN.
+    If no target term exists, select the weighted raw objective. This selection does not add all
+    four term families.
+
+    For an omitted divisor, try upper minus lower, absolute upper, absolute lower, then absolute
+    nominal.
+    Use the first positive finite value in that order. If none exists, use one.
+    For objective 3, nominal 2, lower 1, and upper 5, the selected limit violation is zero.
+    The nominal deviation of one is not selected. All values assume unit weight.
     """
 
     weights: FloatArray | None = None
@@ -371,7 +389,8 @@ def objective_base_terms(
     tuple[FloatArray, FloatArray, FloatArray, FloatArray]
         Weighted raw, nominal-deviation, lower-violation, and upper-violation
         matrices, in that order. Each has shape ``(n_samples, n_objectives)``;
-        absent lower or upper targets are marked with ``NaN`` in that term.
+        omitted or NaN targets produce NaN entries in the corresponding term.
+        Outward infinite limits produce zero violations, rather than omitted terms.
     """
 
     options = ScalarizationOptions() if options is None else options
@@ -443,6 +462,16 @@ def scalarize_linear(values: FloatArray, options: ScalarizationOptions | None = 
     FloatArray
         Weighted sum of selected objective terms for each sample, shape
         ``(n_samples,)``.
+
+    Notes
+    -----
+    A non-NaN limit term replaces nominal deviation and the raw objective in its column.
+    With both limits, add their weighted violations before summing columns.
+    Without limit terms, use weighted nominal deviation when available, otherwise the weighted raw
+    value.
+    This priority measures target satisfaction when limits exist. It does not also minimize the raw
+    value.
+    See ScalarizationOptions for derived divisors and NaN versus outward-infinity markers.
     """
 
     effective_options = ScalarizationOptions() if options is None else options
@@ -471,6 +500,16 @@ def scalarize_quadratic(
     FloatArray
         Sum of squared selected objective terms for each sample, shape
         ``(n_samples,)``.
+
+    Notes
+    -----
+    Select limit violation before nominal deviation before the raw value, independently for each
+    column.
+    Paired limit violations are added before squaring. Weights are applied before squaring.
+    Therefore, a weight w contributes a factor w**2 to the squared selected term.
+    This score emphasizes larger selected magnitudes; raw objectives can be negative before
+    squaring.
+    See ScalarizationOptions for limit selection, derived divisors, and inactive markers.
     """
 
     effective_options = ScalarizationOptions() if options is None else options
@@ -499,6 +538,14 @@ def scalarize_worst_case(
     FloatArray
         Greatest selected objective term for each sample, shape
         ``(n_samples,)``.
+
+    Notes
+    -----
+    Select limit violation before nominal deviation before the raw value, independently for each
+    column.
+    Paired limit violations are added before comparing columns.
+    The maximum compares signed weighted terms, not their absolute magnitudes.
+    See ScalarizationOptions for limit selection, derived divisors, and inactive markers.
     """
 
     effective_options = ScalarizationOptions() if options is None else options

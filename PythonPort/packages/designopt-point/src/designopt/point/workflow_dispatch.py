@@ -379,6 +379,28 @@ def solve(
     SolverResult
         Scalar :class:`OptimizationResult` or Pareto result returned by the
         selected solver, including its original termination status and histories.
+
+    Notes
+    -----
+    For custom solvers, call_style defines the positional inputs before extra solver_arguments:
+
+    - problem: (problem, *solver_arguments).
+    - unconstrained: (objective, initial_design, lower, upper, *solver_arguments).
+    - constrained: (objective, initial_design, lower, upper, constraints, *solver_arguments).
+    - custom: only solver_arguments.
+
+    Initial designs remain sample-major matrices, including a one-row initial point.
+    Array call styles receive copies of initial designs and bound vectors.
+    Unconstrained style rejects a problem with residual constraints instead of discarding them.
+    Pass options as a keyword only when non-None; other keywords come from solver_keyword_arguments.
+
+    Auto inspects positional parameters. A first parameter named problem or optimization_problem
+    selects problem style.
+    Otherwise, five or more positional parameters and residual constraints select constrained style.
+    At least four select unconstrained style when that constrained rule does not apply.
+    Remaining signatures use problem style. Parameter counts cannot establish the intended
+    scientific interface.
+    Select an explicit style when that inference does not describe your callback.
     """
 
     if isinstance(problem, LeastSquaresProblem):
@@ -499,7 +521,7 @@ def _call_custom_solver(
 
 
 def _infer_call_style(solver: SolverFunction, problem: OptimizationProblem) -> SolverCallStyle:
-    """Infer legacy function-style custom solver calls from positional parameter count.
+    """Infer a custom solver input representation from positional names and counts.
 
     Inspect positional parameter names and counts to select a custom solver parameter list.
     A first parameter named problem selects the problem-object interface; otherwise, positional

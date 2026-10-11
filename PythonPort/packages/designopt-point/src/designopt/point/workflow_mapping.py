@@ -99,11 +99,16 @@ def optimize_quantities_of_interest(
     upper : object
         Per-variable upper bounds.
     objective : Callable[[FloatArray, FloatArray], FloatArray | float]
-        Objective callback evaluated at points with one sample per row.
+        Mapper called as objective(performance, physical_feasibility).
+        Both inputs have the same usable design rows and one column per response quantity.
+        Return objective columns with one row per input row; one column defines a scalar objective.
+        Rejected rows are omitted. An empty batch can establish an unknown output width.
     inequality : Callable[[FloatArray, FloatArray], FloatArray | float] | None
-        Optional response-to-inequality mapper; values ``<= 0`` are feasible.
+        Optional mapper called with the same two response matrices as objective.
+        Return inequality residual columns; values <= 0 are feasible.
     equality : Callable[[FloatArray, FloatArray], FloatArray | float] | None
-        Optional response-to-equality mapper; zero values are feasible.
+        Optional mapper called with the same two response matrices as objective.
+        Return equality residual columns; zero values are feasible.
     fixed_variables : object | None
         Boolean mask with one entry per design variable; true entries stay fixed.
     solver : str | SolverFunction

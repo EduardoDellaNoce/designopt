@@ -310,9 +310,16 @@ def penalty_barrier(
         Reject a solver that requires finite objectives before model evaluation.
 
     gradient_function : GradientFunction | None
-        Optional scalar objective-gradient provider for final stationarity.
+        Optional ``(scalar, copied_point) -> gradient`` callback for final
+        stationarity. Differentiate the original evaluator scalar, not the inner
+        penalty or barrier objective. Return one finite real component per variable;
+        the result is flattened to shape ``(n_variables,)``.
     jacobian_function : JacobianFunction | None
-        Optional constraint-Jacobian provider for final stationarity.
+        Optional ``(problem, copied_point) -> (inequality, equality)`` callback
+        for final stationarity. Return finite real Jacobians with one actual
+        residual per row and one variable per column. An absent family has
+        shape ``(0, n_variables)``. If either provider is omitted, final
+        verification uses bound-aware finite differences under derivative_policy.
 
     Returns
     -------

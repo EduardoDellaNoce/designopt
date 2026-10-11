@@ -60,6 +60,9 @@ def optimization_linear_programming(
     Probe the callback within its design domain, convert residual constants to right-hand sides, and
     solve the coefficient model.
     Independent finite samples check the affine assumption but cannot prove it globally.
+    The returned problem evaluates the recovered coefficient model, not the original callback.
+    Its objective and residuals therefore describe that model; callback counts include recovery and
+    validation.
 
     Parameters
     ----------
@@ -178,6 +181,9 @@ def optimization_quadratic_programming(
     bounds before solving the convex
     coefficient model.
     Independent sample checks support the model assumption without proving polynomial degree.
+    The returned problem evaluates the validated symmetric coefficient model, not the original
+    callback.
+    The solver uses that effective model; callback counts include recovery and validation.
 
     Parameters
     ----------
@@ -213,8 +219,10 @@ def optimization_quadratic_programming(
     Returns
     -------
     QuadraticProgrammingResult
-        Optimal design/objective, inequality/equality multipliers, active-set
-        mask, termination data, and tableau history when retained.
+        Selected design and coefficient-model objective, inequality/equality multipliers,
+        active-set mask, termination evidence, and tableau history when retained.
+        Optimality requires the corresponding successful termination evidence.
+        Iteration-limit, infeasible, and unbounded outcomes do not certify an optimum.
     """
 
     initial = _as_real_array(initial_design, name="initial_design").reshape(-1)

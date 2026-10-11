@@ -251,14 +251,28 @@ def method_of_moving_asymptotes(
         convergence, and outer iteration controls. If omitted, use
         :class:`MmaOptions` defaults.
     gradient_function : GradientFunction | None
-        Optional analytic objective-gradient callback.
+        Optional ``(scalar, copied_point) -> gradient`` callback for the
+        supplied scalar objective. Return one finite real component per variable;
+        the result is flattened to shape ``(n_variables,)``.
+        If omitted, use bound-aware finite differences under derivative_policy.
     jacobian_function : JacobianFunction | None
-        Optional analytic constraint-Jacobian callback.
+        Optional ``(problem, copied_point) -> (inequality, equality)`` callback.
+        Return finite real Jacobian matrices with one residual per row and
+        one variable per column. An absent family has shape ``(0, n_variables)``.
+        If omitted, use bound-aware finite differences under derivative_policy.
     subproblem_solver : MmaSubproblemSolver | None
-        Callback minimizing each reciprocal MMA approximation; the bounded
-        SciPy SLSQP subproblem route is used when omitted.
+        Optional ``(reciprocal_scalar, point, bounds, constraints, tolerance) -> design``
+        callback. point is a copy. Return a finite real design vector with shape
+        ``(n_variables,)``, in absolute design coordinates. The method clips it
+        to the problem box before evaluating actual objective and residuals.
+        constraints is a tuple of SciPy constraint dictionaries: inequalities
+        require nonnegative values, and equalities require zero values.
+        If omitted, use bounded SciPy sequential least squares programming (SLSQP).
     convergence_function : ConstraintConvergence | None
-        Optional callback implementing a custom convergence criterion.
+        Optional ``(previous, next, constraints, iteration, tolerance) -> bool``
+        callback. previous and next are consecutive scalar objective values;
+        constraints contains the next design's actual residuals in one row.
+        Iteration starts at one. A true decision triggers final verification.
 
     Returns
     -------

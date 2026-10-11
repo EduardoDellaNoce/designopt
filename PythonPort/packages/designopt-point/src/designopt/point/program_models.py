@@ -191,8 +191,12 @@ class QuadraticProgram(ImmutableArrayRecord):
     Store a convex quadratic objective and affine (linear terms plus a constant) constraints.
     Validate the symmetric coefficient matrix as positive semidefinite after balancing its diagonal
     units.
-    Only the symmetric part affects x.T @ Q @ x, so storing it gives all solver paths one objective
+    Only the symmetric part affects x.T @ Q @ x, so all solver paths use that stored effective
     model.
+    The supplied raw matrix and its stored symmetric coefficients can differ.
+    Convexity checks allow floating-point roundoff in scaled eigenvalues; they are numerical
+    qualification.
+    Solvers still evaluate the stored matrix in the original design coordinates.
 
     Positive semidefinite means nonnegative quadratic curvature in every direction.
     Subnormal coefficients are representable floating-point values below the smallest normal

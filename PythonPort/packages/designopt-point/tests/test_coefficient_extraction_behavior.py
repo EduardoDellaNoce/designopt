@@ -88,8 +88,8 @@ class CoefficientTests(unittest.TestCase):
             )
 
     def test_evaluation_trace_and_route_specific_adapters_are_retained(self) -> None:
-        """Objective and constraint routes keep independent evaluator record of the evaluator and
-        its supplied data.
+        """Objective and constraint routes retain separate evaluation records.
+        Each route also retains its adapter metadata.
         """
 
         calls: list[str] = []

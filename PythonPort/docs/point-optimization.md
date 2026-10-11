@@ -32,6 +32,21 @@ Native genetic algorithm (GA), differential evolution (DE), particle swarm optim
 Continuous-only solvers reject integer metadata explicitly.
 
 Affine functions are weighted sums of variables plus constants.
+Coefficient-extraction callbacks receive sample-major design matrices with shape `(n_samples, n_variables)`.
+Their normalized values have shape `(n_samples, n_outputs)`, including one column for a scalar output.
+Returned coefficients use output-major arrays:
+
+| Record field | Shape |
+| --- | --- |
+| `AffineCoefficients.linear` | `(n_outputs, n_variables)` |
+| `AffineCoefficients.constant` | `(n_outputs,)` |
+| `QuadraticCoefficients.quadratic` | `(n_outputs, n_variables, n_variables)` |
+
+For output `j`, the quadratic model is `x.T @ quadratic[j] @ x + linear[j] @ x + constant[j]`.
+The quadratic matrix is symmetric. Its two off-diagonal terms together define each cross term.
+Batching limits designs per callback call. It does not change coefficient axis meanings.
+Read the [coefficient reference](api/modules/designopt/point/coefficients.md) for adapters, batching, and retained probe evidence.
+
 Affine, quadratic, and standard-form program coefficient extraction retains
 its structured probe points, normalized callback outputs, and adapter metadata
 on the returned coefficient records. Independent numeric validation checks affine
@@ -105,6 +120,49 @@ Complementarity requires each inequality's multiplier times its residual to be z
 An inactive inequality therefore has zero multiplier. Numerical checks apply the declared tolerances.
 Modified Newton and trust region expose `hessian_step`; quasi-Newton and SQP
 expose the independent relative Broyden–Fletcher–Goldfarb–Shanno (BFGS) `curvature_tolerance`, defaulting to 1e-12.
+
+The callback layouts differ by method family. Keep the selected method's layout when supplying a collaborator.
+
+| Collaborator | Call and returned value |
+| --- | --- |
+| Native local gradient | `gradient(scalar, point, relative_step)` returns a finite vector of length `n_variables`. |
+| SLP, SQP, or MMA gradient | `gradient(scalar, point)` returns a finite vector of length `n_variables`. |
+| SLP, SQP, or MMA constraint Jacobian | `jacobian(problem, point)` returns `(inequality_jacobian, equality_jacobian)`. |
+| Compact population convergence | `convergence(values, tolerance, iteration, convergence_options)` returns a Boolean stopping decision. |
+| Bayesian sampler | `sampler(bounds, count, generator, phase)` returns a sample-major design matrix. `phase` is `"initial"` or `"trial"`. |
+
+`point` is an independent copy of one design vector.
+A local gradient differentiates the evaluator scalar, including configured scalarization and constraint terms.
+A constrained-method gradient differentiates the scalarized objective; constraint derivatives use the separate Jacobian.
+Jacobian arrays have shapes `(n_inequalities, n_variables)` and `(n_equalities, n_variables)`.
+An absent constraint family returns shape `(0, n_variables)`.
+These separate channels let constrained methods construct their linearized constraints explicitly.
+
+A population convergence callable can instead receive all current and previous states:
+
+```python
+convergence(
+    optimum_candidate,
+    optimum_candidate_previous,
+    optimum_objective_value,
+    optimum_objective_value_previous,
+    population,
+    population_previous,
+    objective_value_population,
+    objective_value_population_previous,
+    **convergence_options,
+)
+```
+
+Array states are copies. Unavailable previous states can be `None`.
+A callable with at least eight positional parameters uses this layout.
+A parameter named `optimum_candidate` also selects this layout.
+Otherwise, dispatch uses the compact layout and passes the option mapping as its fourth argument.
+The full layout exposes population movement; the compact layout supports value-based stopping.
+Read the [differential-evolution reference](api/modules/designopt/point/methods/differential_evolution.md) for population callback details.
+Read the [steepest-descent](api/modules/designopt/point/methods/steepest_descent.md),
+[SQP](api/modules/designopt/point/methods/sequential_quadratic_programming.md), and
+[Bayesian](api/modules/designopt/point/methods/bayesian_optimization.md) references for their collaborator contracts.
 
 Python closures and `functools.partial` are preferred when a callback needs configuration.
 A closure retains surrounding variables. `functools.partial` fixes selected arguments in a reusable function. Mapping payloads are retained for population callbacks where
@@ -335,7 +393,10 @@ the QP multiplier magnitudes for restoration. Actual objective/residual evaluati
 and the final first-order stationarity check decide the returned convergence signal.
 
 Armijo accepts exact equality with the sufficient-decrease threshold.
-If backtracking fails, the accepted step is zero.
+If backtracking fails, the returned accepted step is zero and `converged` is false.
+This is a no-motion fallback. It does not mean a trial satisfied the sufficient-decrease condition.
+Line-search progress plots distinguish recorded backtracking, bracketing, and sectioning trials.
+Their failure annotation identifies an unsuccessful search without changing its zero-step return.
 `last_rejected_trial` separately exposes the last evaluated rejected design and value. BFGS safeguards use relative
 curvature, so changing objective units does not introduce a unit-floor rejection.
 Custom line searches must return a finite accepted multiplier within the

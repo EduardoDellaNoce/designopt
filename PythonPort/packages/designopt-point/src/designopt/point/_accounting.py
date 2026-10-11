@@ -93,6 +93,17 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
     solvers keep independent counters; the outer invocation includes their
     user-model work, feasibility searches, derivatives, and result selection.
     Linear coefficient arithmetic does not invoke a user model and is excluded.
+
+    Project the initial design into its bound and integer domain before invoking the solver.
+    Then qualify a scalar result against its domain and configured residual acceptance rules.
+    Reuse retained observation evidence when available, especially for noisy Bayesian observations.
+    Otherwise, final residual qualification can make another counted constraint call.
+    Qualification updates feasible and success together; converged infeasible results receive
+    INFEASIBLE status.
+    Result subclasses also keep useful_completion consistent with verified feasibility.
+
+    Save the effective scalarization and constraint merit for later landscape plots.
+    Those later plot callbacks occur after the invocation and do not increase its completed counts.
     """
 
     @wraps(solver)

@@ -243,6 +243,9 @@ def plot_objective_value_progress_nd(
     A panel budget limits coordinate views while keeping the objective history.
     Animation reveals the trajectory and, for population results, the corresponding retained
     populations.
+    Frame indices select stored states; axes and iteration captions use the saved
+    completed-iteration identifiers.
+    Sparse retention therefore does not renumber completed solver work.
     """
 
     dimension = result.problem.bounds.dimension
@@ -314,6 +317,7 @@ def plot_objective_value_progress_nd(
     axes = tuple(np.asarray(axes_array, dtype=object).reshape(-1))
     path = result.point_history
     objective_history = result.objective_history
+    iteration_coordinates = np.asarray([0, *(item.iteration for item in result.history)])
     path_scatters: list[PathCollection] = []
     path_lines: list[Line2D] = []
     population_scatters: list[PathCollection | None] = []
@@ -350,7 +354,7 @@ def plot_objective_value_progress_nd(
             path[:, first],
             path[:, second],
             c=objective_history,
-            label="best points",
+            label="Recorded points",
             **_artist_options({}, styles.optimum_candidate),
         )
         path_line = axis.plot(
@@ -388,7 +392,7 @@ def plot_objective_value_progress_nd(
     objective_axis = axes[-1]
     objective_artists = _plot_history(
         objective_axis,
-        np.asarray([0, *(item.iteration for item in result.history)], dtype=np.float64),
+        iteration_coordinates,
         objective_history,
         line_type=renderer,
         options=_artist_options(
@@ -403,7 +407,10 @@ def plot_objective_value_progress_nd(
     _set_grid(objective_axis, show_grid)
     if include_legend:
         objective_axis.legend()
-    figure.tight_layout()
+    if animate:
+        figure.tight_layout(rect=(0.0, 0.0, 1.0, 0.94))
+    else:
+        figure.tight_layout()
     if not animate:
         return _finalize_plot(PlotResult(figure, axes), plot_options, default_filename)
 
@@ -464,7 +471,6 @@ def plot_objective_value_progress_nd(
                 arrow_artists[index] = new_arrow
                 updated.append(new_arrow)
         if objective_line is not None:
-            iteration_coordinates = np.asarray([0, *(item.iteration for item in result.history)])
             objective_line.set_data(iteration_coordinates[:stop], objective_history[:stop])
             updated.append(objective_line)
             for artist in objective_artists:
@@ -479,7 +485,7 @@ def plot_objective_value_progress_nd(
                         ]
                     )
                     updated.append(artist)
-        figure.suptitle(f"{algorithm or 'Optimization'} - Iteration {frame}")
+        figure.suptitle(f"{algorithm or 'Optimization'} - Iteration {iteration_coordinates[frame]}")
         return tuple(updated)
 
     return plot_create_gif_video_slider(
@@ -557,7 +563,13 @@ def plot_constraint_optimization_progress(
 
     Notes
     -----
-    Use retained constraint records to calculate aggregate violation.
+    Use retained constraint records to calculate raw aggregate violation.
+    Sum positive inequality residuals and absolute equality residuals with zero tolerance allowance.
+    A positive raw aggregate can coexist with feasibility accepted under nonzero source tolerances.
+    Residual units and scaling affect this sum; it need not equal the solver merit or recovery
+    objective.
+    Recovery instead squares equality residuals. The displayed measure preserves the recorded
+    residual values.
     Two-variable results show spatial progress beside objective and violation histories.
     Other dimensions support static history panels only. Animation requires exactly two variables.
     Optional boundaries are zero contours of each constraint residual.
@@ -696,8 +708,9 @@ def plot_constraint_optimization_progress(
         spatial_axis.legend()
 
     objective_values = result.objective_history
+    iteration_coordinates = np.asarray([0, *(item.iteration for item in result.history)])
     objective_line = history_axis.plot(
-        np.asarray([0, *(item.iteration for item in result.history)]),
+        iteration_coordinates,
         objective_values,
         label="Objective",
         **_artist_options({"marker": "o"}, styles.objective_line),
@@ -753,13 +766,15 @@ def plot_constraint_optimization_progress(
         final.set_offsets(
             path[stop - 1 : stop, :2] if frame == path.shape[0] - 1 else np.empty((0, 2))
         )
-        iteration_coordinates = np.asarray([0, *(item.iteration for item in result.history)])
         objective_line.set_data(iteration_coordinates[:stop], objective_values[:stop])
         violation_stop = int(np.count_nonzero(constrained_frames <= frame))
         violation_line.set_data(
             violation_iterations[:violation_stop], violation_values[:violation_stop]
         )
-        figure.suptitle(f"{optimization_method or 'Constrained optimization'} - Iteration {frame}")
+        figure.suptitle(
+            f"{optimization_method or 'Constrained optimization'} - "
+            f"Iteration {iteration_coordinates[frame]}"
+        )
         return initial, intermediate, final, path_line, objective_line, violation_line
 
     return plot_create_gif_video_slider(

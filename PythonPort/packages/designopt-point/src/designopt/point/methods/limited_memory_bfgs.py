@@ -235,8 +235,11 @@ def limited_memory_bfgs(
     options : LimitedMemoryBFGSOptions | None
         Memory, Armijo search, evaluation, stationarity, and history controls.
     gradient_function : GradientFunction | None
-        Optional ``(scalar, point, relative_step) -> gradient`` callback;
-        bound-aware finite differences are used when omitted.
+        Optional ``(scalar, copied_point, relative_step) -> gradient`` callback.
+        Differentiate the complete evaluator scalar, including configured
+        scalarization and constraint terms. Return one finite real component per
+        variable; the result is flattened to shape ``(n_variables,)``.
+        If omitted, use bound-aware finite differences.
 
     Returns
     -------

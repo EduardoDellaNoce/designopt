@@ -133,7 +133,7 @@ def _bayesian_progress_frame(
     if not hasattr(model, "predict"):
         raise ValueError(
             "the result does not retain a surrogate for this frame; rerun the optimization "
-            "with a version that records per-iteration surrogates."
+            "with BayesianOptions(retain_surrogates=True) and retained iteration history."
         )
     prediction = cast(GaussianProcess, model).predict(grid)
     figure, axis = plt.subplots()
@@ -240,6 +240,11 @@ def plot_bayesian_progress_1d(
     Frame stride reduces rendered iteration figures and always includes the final retained
     iteration.
     Resource figure limits apply to the initial figure and the iterations selected by stride.
+    Enable BayesianOptions.retain_surrogates to retain the prediction models required by these
+    views.
+    Keep iteration history when per-iteration views are needed; its stride and cap limit the
+    available chronology.
+    Retaining figures here controls rendered figures, independently of solver evidence retention.
     """
 
     if (
@@ -330,7 +335,7 @@ def plot_bayesian_progress_1d(
         if not hasattr(previous_model, "predict"):
             raise ValueError(
                 "the result does not retain a surrogate for this frame; rerun the optimization "
-                "with a version that records per-iteration surrogates."
+                "with BayesianOptions(retain_surrogates=True) and retained iteration history."
             )
         improvement = expected_improvement(
             grid,

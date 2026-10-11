@@ -249,11 +249,15 @@ def trust_region(
     options : TrustRegionOptions | None
         Radius, stationarity, evaluation, retention, and stopping controls.
     gradient_function : GradientFunction | None
-        Optional ``(scalar, point, relative_step) -> gradient`` callback.
+        Optional ``(scalar, copied_point, relative_step) -> gradient`` callback.
+        Differentiate the complete evaluator scalar, including configured
+        scalarization and constraint terms. Return one finite real component per
+        variable; the result is flattened to shape ``(n_variables,)``.
     hessian_function : HessianFunction | None
-        Optional ``(scalar, point) -> Hessian`` callback. Numerical derivatives
+        Optional ``(scalar, copied_point) -> Hessian`` callback. Numerical derivatives
         are bound-aware. Analytic derivatives must differentiate the complete
-        evaluator scalar. A finite symmetric matrix is required.
+        evaluator scalar. Return a finite symmetric real matrix with shape
+        ``(n_variables, n_variables)``.
 
     Returns
     -------

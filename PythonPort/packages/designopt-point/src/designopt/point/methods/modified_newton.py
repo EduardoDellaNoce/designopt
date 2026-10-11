@@ -183,14 +183,25 @@ def modified_newton(
         iteration controls; :class:`ModifiedNewtonOptions` defaults are used
         when omitted.
     line_search : LineSearch | None
-        Line-search callback used to choose a step length.
+        Optional ``(scalar, point, direction, maximum_step) -> LineSearchResult``
+        callback. Treat point and direction as read-only design vectors.
+        Return a finite step_size within ``[0, maximum_step]``.
+        The selected multiplier is used even if the search reports nonconvergence.
     gradient_function : GradientFunction | None
-        Optional gradient callback for the evaluator scalar, including its
-        configured scalarization and constraint terms.
+        Optional ``(scalar, copied_point, relative_step) -> gradient`` callback.
+        Differentiate the complete evaluator scalar, including configured
+        scalarization and constraint terms. Return one finite real component
+        per design variable; the result is flattened to shape ``(n_variables,)``.
+        If omitted, use bound-aware finite differences.
     hessian_function : HessianFunction | None
-        Optional Hessian callback for the same evaluator scalar.
+        Optional ``(scalar, copied_point) -> Hessian`` callback for the same
+        complete evaluator scalar. Return a finite real matrix with shape
+        ``(n_variables, n_variables)``. If omitted, use bound-aware finite differences.
     convergence_function : ConvergenceFunction | None
-        Optional callback implementing a custom convergence criterion.
+        Optional ``(previous_value, next_value, iteration) -> bool`` callback.
+        Values are consecutive evaluator scalars; iteration starts at one.
+        Return true to request convergence. Search-failure and final feasibility
+        checks can override that decision.
 
     Returns
     -------

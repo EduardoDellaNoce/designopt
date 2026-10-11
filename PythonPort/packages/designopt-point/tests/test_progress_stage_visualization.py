@@ -452,11 +452,11 @@ class ParticleSwarmStageTest(unittest.TestCase):
         assert not isinstance(single_row, AnimationController)
         row_grid = single_row.axes[0].get_subplotspec().get_gridspec()
         self.assertEqual((row_grid.nrows, row_grid.ncols), (1, 6))
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, "subplot grid"):
             plot_particle_swarm_progress(
                 result, show_contour=False, number_of_rows=1, number_of_columns=2
             )
-        with self.assertRaises(TypeError):
+        with self.assertRaisesRegex(TypeError, "number_of_rows"):
             plot_particle_swarm_progress(result, show_contour=False, number_of_rows=1.5)
 
     def test_first_frame_uses_the_initial_swarm_and_style_overrides_apply(self) -> None:
@@ -557,11 +557,11 @@ class PopulationStageDispatchTest(unittest.TestCase):
         """Unknown stages and mismatched traces raise informative errors."""
 
         result = _particle_swarm_result()
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, "stage"):
             plot_population_progress(result, stage="unknown")  # type: ignore[arg-type]
-        with self.assertRaises(TypeError):
+        with self.assertRaisesRegex(TypeError, "population iteration trace"):
             plot_population_progress(result, stage="genetic_algorithm")
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, "number_of_rows"):
             plot_population_progress(
                 _genetic_algorithm_result(), stage="genetic_algorithm", number_of_rows=2
             )
@@ -719,9 +719,9 @@ class BayesianProgressTest(unittest.TestCase):
         """Dimension, grid-size, and save-option validation stay explicit."""
 
         result = self._result()
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, "number_evaluation_points"):
             plot_bayesian_progress_1d(result, number_evaluation_points=1)
-        with self.assertRaises(TypeError):
+        with self.assertRaisesRegex(TypeError, "save_options"):
             plot_bayesian_progress_1d(result, save_options=("dpi", 60))  # type: ignore[arg-type]
         multi_dimensional = OptimizationProblem.from_bounds(
             lambda points: np.sum(points**2, axis=1),
@@ -738,7 +738,7 @@ class BayesianProgressTest(unittest.TestCase):
                 generator=np.random.default_rng(32),
             ),
         )
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, "one design variable"):
             plot_bayesian_progress_1d(two_dimensional)
         with TemporaryDirectory() as folder:
             plot_bayesian(result, plot_options=PlotOptions(save_path=folder))

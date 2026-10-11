@@ -271,16 +271,30 @@ def sequential_linear_programming(
         If omitted, select :func:`relative_move_limits` or :func:`absolute_move_limits`
         with relative_move_limit.
     gradient_function : GradientFunction | None
-        Optional analytic objective-gradient callback.
+        Optional ``(scalar, copied_point) -> gradient`` callback for the
+        supplied scalar objective. Return one finite real component per variable;
+        the result is flattened to shape ``(n_variables,)``.
+        If omitted, use bound-aware finite differences under derivative_policy.
     jacobian_function : JacobianFunction | None
-        Optional analytic constraint-Jacobian callback.
+        Optional ``(problem, copied_point) -> (inequality, equality)`` callback.
+        Return finite real Jacobian matrices with one residual per row and
+        one variable per column. An absent family has shape ``(0, n_variables)``.
+        If omitted, use bound-aware finite differences under derivative_policy.
     linear_solver : LinearSubproblemSolver | None
-        Callback solving each bounded linearized objective/constraint subproblem;
-        the package linear-program solver is used when omitted.
+        Optional ``(linear_program) -> OptimizationResult`` callback for each
+        bounded linearized subproblem. The program uses displacement coordinates.
+        A successful result's point is the displacement, not the absolute design.
+        If omitted, use the package linear-program solver.
     line_search_function : ConstraintLineSearch | None
-        Callback used to select a step along each search direction.
+        Optional ``(merit_scalar, point, direction, maximum_step)`` callback.
+        Return LineSearchResult. Treat design vectors as read-only.
+        Return a finite step_size within ``[0, maximum_step]``.
+        The selected multiplier is used even if the search reports nonconvergence.
     convergence_function : ConstraintConvergence | None
-        Optional callback implementing a custom convergence criterion.
+        Optional ``(previous, next, constraints, iteration, tolerance) -> bool``
+        callback. previous and next are consecutive scalar objective values;
+        constraints contains the next design's actual residuals in one row.
+        Iteration starts at one. A true decision triggers final verification.
 
     Returns
     -------

@@ -514,23 +514,32 @@ def bayesian_optimization(
         Select probability of improvement instead of expected improvement when
         ``acquisition_function`` is omitted.
     sampling_function : BayesianSampler | None
-        Callback used to generate candidate design points.
+        Optional ``(bounds, count, generator, phase) -> samples`` callback.
+        phase is 'initial' or 'trial'. Return finite real in-box designs with
+        shape ``(count, n_variables)``. A zero count does not call the sampler.
+        If omitted, sample uniformly within bounds.
     acquisition_function : AcquisitionFunction | None
-        Optional acquisition callback evaluated as ``(points, model,
-        current_best, exploration)``. The selected built-in improvement measure
-        is used when omitted.
+        Optional ``(points, model, current_best, exploration) -> scores`` callback.
+        Accept one design vector or sample-major design rows. Return one finite
+        nonnegative score per design. Larger scores receive higher selection priority.
+        If omitted, use the selected built-in improvement measure.
     acquisition_optimizer : AcquisitionOptimizer | None
-        Optional callback that minimizes the negative acquisition from a trial
-        start under the supplied bounds and SciPy-style constraints. SLSQP is
-        used when omitted.
+        Optional ``(negative_acquisition, start, bounds, constraints) -> design``
+        callback. start is a copy. Minimize the supplied scalar and return a finite
+        real vector with shape ``(n_variables,)``. The method clips the design
+        to bounds before scoring it. constraints is a tuple of SciPy dictionaries:
+        inequalities require nonnegative values, and equalities require zero values.
+        If omitted, use sequential least squares programming (SLSQP).
     exploration_update : ExplorationUpdate | None
         Optional callback returning the next nonnegative exploration offset from
         its initial value, current value, and one-based (first index is 1) iteration. By default the
         offset is halved after the first iteration.
     model_trainer : ModelTrainer | None
-        Optional callback fitting a :class:`GaussianProcess` from points, scalar
-        responses, and the Bayesian options. The built-in GP fitter is used when
-        omitted.
+        Optional ``(copied_points, copied_values, options) -> GaussianProcess``
+        callback. Points have shape ``(n_samples, n_variables)`` and scalar
+        responses have shape ``(n_samples,)``. options is the BayesianOptions
+        record. Require a GaussianProcess instance with its prediction interface.
+        If omitted, use the built-in Gaussian-process (GP) fitter.
 
     Returns
     -------

@@ -630,9 +630,10 @@ def test_bayesian_budget_completion_is_feasible_with_or_without_harmless_constra
 
 
 def test_native_constrained_zero_iterations_preserve_an_honest_budget_result() -> None:
-    """Zero outer budget evaluates the initial design without claiming first-order optimality that
-        no
-    verification established."""
+    """A zero outer budget evaluates the initial design without claiming first-order optimality.
+
+    Evaluating a design alone cannot establish optimality without a stationarity check.
+    """
     problem = OptimizationProblem(
         lambda x: x[:, 0] ** 2,
         [[0.5]],

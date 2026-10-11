@@ -115,8 +115,13 @@ class ParetoSearchOptions(ImmutableArrayRecord):
         Number of consecutive iterations without front improvement allowed
         before the search stops.
     front_tolerance : float
-        Strict-dominance margin and maximum front-change distance counted
-        as an unchanged archive.
+        Strict-dominance margin in each raw objective coordinate, also used as
+        the maximum front-change distance counted as an unchanged archive.
+        Front change is the larger maximum nearest-neighbor Euclidean distance
+        in the two directions between raw objective fronts. Different front sizes
+        count as changed. Crowding selection separately normalizes objective spans.
+        Scaling an objective changes dominance and stalling; use coherent objective
+        scales when choosing this shared tolerance.
     generator : Generator | None
         NumPy Generator controlling random draws. Supply a generator rather than an integer seed.
     stop_callback : ParetoStopCallback | None
@@ -684,8 +689,8 @@ def _front_change(previous: FloatArray, current: FloatArray) -> float:
     """Return the symmetric nearest-neighbor distance between two objective fronts.
 
     If shapes differ or the previous front is empty, return positive infinity.
-    Otherwise, take the larger maximum nearest-neighbor distance in the two
-    directions.
+    Otherwise, take the larger maximum nearest-neighbor Euclidean distance in the two
+    directions. Use raw objective coordinates without crowding's per-objective normalization.
     This set-distance check detects archive changes without depending on row
     ordering.
     """

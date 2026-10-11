@@ -18,11 +18,13 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 from matplotlib.quiver import Quiver
+from point_plot_assertions import assert_xy_data
 
 from designopt.point.plotting import (
     AnimationController,
     PlotResult,
     ProgressStyleOptions,
+    plot_constraint_optimization_progress,
     plot_objective_value_progress_2d,
     plot_point_gradient_progress,
     plot_point_line_search_progress,
@@ -30,8 +32,9 @@ from designopt.point.plotting import (
     plot_population_progress,
     plot_results,
 )
-from designopt.point.problem import OptimizationProblem
+from designopt.point.problem import ConstraintValues, NonlinearConstraints, OptimizationProblem
 from designopt.point.results import (
+    ConstrainedIteration,
     EvaluationCounts,
     GradientIteration,
     LineSearchIteration,
@@ -212,3 +215,276 @@ def test_sparse_population_uses_explicit_pre_step_population() -> None:
         np.allclose(item.get_offsets(), empty.initial_population)
         for item in initial.axes[0].collections
     )
+
+
+def _line_trace_result(
+    search: LineSearchResult, point: list[float], value: float
+) -> OptimizationResult:
+    """Attach a controlled line trace to one recorded descent transition.
+
+    The scalar objective is x² + y². The search starts at [1, 0] along [-1, 0].
+    Literal trace coordinates describe the displayed evidence without running a solver.
+    """
+    base = _sparse_result()
+    record = GradientIteration(
+        iteration=6,
+        starting_point=np.array([1.0, 0.0]),
+        point=np.array(point),
+        objective_value=value,
+        gradient=np.array([2.0, 0.0]),
+        search_direction=np.array([-1.0, 0.0]),
+        step_size=search.step_size,
+        line_search=search,
+    )
+    return replace(base, point=record.point, objective_value=value, history=(record,))
+
+
+@pytest.mark.parametrize("search_type", ["backtracking", "Armijo"])
+@pytest.mark.parametrize("animate", [False, True])
+def test_line_trials_keep_backtracking_and_sectioning_geometry(
+    search_type: str, animate: bool
+) -> None:
+    """The saved search phase selects distinct styles without changing trial coordinates.
+
+    Backtracking tests sufficient decrease. Sectioning refines a bounded interval.
+    Their plotted categories must remain distinct even when both retain scalar trials.
+    """
+    search = LineSearchResult(
+        step_size=0.125,
+        converged=True,
+        iterations=(
+            LineSearchIteration(
+                iteration=0,
+                search_type="bracketing",
+                step_size=0.0,
+                point=np.array([1.0, 0.0]),
+                objective=1.0,
+                working_interval=(0.0, 1.0),
+            ),
+            LineSearchIteration(
+                iteration=1,
+                search_type=search_type,
+                step_size=0.5,
+                point=np.array([0.5, 0.0]),
+                objective=0.25,
+                working_interval=(0.0, 1.0),
+            ),
+            LineSearchIteration(
+                iteration=2,
+                search_type="sectioning",
+                step_size=0.25,
+                point=np.array([0.75, 0.0]),
+                objective=0.5625,
+                working_interval=(0.0, 0.5),
+            ),
+        ),
+    )
+    plotted = plot_point_line_search_progress(
+        _line_trace_result(search, [0.875, 0.0], 0.765625),
+        plot_objective_value_along_line=False,
+        animate=animate,
+        style_options=ProgressStyleOptions(
+            bracketing_point={"gid": "bracket"},
+            backtracking_point={"gid": "backtrack"},
+            sectioning_point={"gid": "section"},
+            accepted_point={"gid": "returned"},
+        ),
+    )
+    if animate:
+        assert isinstance(plotted, AnimationController)
+        plotted.set_frame(2)
+    assert_xy_data(plotted.figure.axes, "bracket", [[0.0, 1.0]])
+    assert_xy_data(plotted.figure.axes, "backtrack", [[0.5, 0.25]])
+    assert_xy_data(plotted.figure.axes, "section", [[0.25, 0.5625]])
+    assert_xy_data(plotted.figure.axes, "returned", [[0.125, 0.765625]])
+
+
+@pytest.mark.parametrize("animate", [False, True])
+def test_failed_line_search_keeps_zero_return_and_rejected_trial(animate: bool) -> None:
+    """A failed search returns no motion while its rejected trial remains visible.
+
+    The returned multiplier remains zero when the search criterion is not satisfied.
+    The trial merit 0.75 exceeds the Armijo bound 1 - 0.3*0.5*2 = 0.7.
+    Plotting must keep that selected endpoint separate from the recorded nonzero trial.
+    """
+    search = LineSearchResult(
+        step_size=0.0,
+        converged=False,
+        iterations=(
+            LineSearchIteration(
+                iteration=0,
+                search_type="backtracking",
+                step_size=0.0,
+                point=np.array([1.0, 0.0]),
+                objective=1.0,
+                working_interval=(0.0, 1.0),
+            ),
+            LineSearchIteration(
+                iteration=1,
+                search_type="backtracking",
+                step_size=0.5,
+                point=np.array([0.5, 0.0]),
+                objective=0.75,
+                working_interval=(0.0, 1.0),
+            ),
+        ),
+    )
+    result = _line_trace_result(search, [1.0, 0.0], 1.0)
+    result = replace(
+        result,
+        problem=replace(
+            result.problem,
+            objective=lambda points: (
+                points[:, 0] ** 2
+                + 8.0 * points[:, 0] ** 2 * (1.0 - points[:, 0]) ** 2
+                + points[:, 1] ** 2
+            ),
+        ),
+    )
+    plotted = plot_point_line_search_progress(
+        result,
+        plot_objective_value_along_line=False,
+        animate=animate,
+        style_options=ProgressStyleOptions(
+            backtracking_point={"gid": "rejected"},
+            accepted_point={"gid": "fallback"},
+        ),
+    )
+    if animate:
+        assert isinstance(plotted, AnimationController)
+        plotted.set_frame(1)
+    assert_xy_data(plotted.figure.axes, "fallback", [[0.0, 1.0]])
+    assert_xy_data(plotted.figure.axes, "rejected", [[0.5, 0.75]])
+
+
+@pytest.mark.parametrize("animate", [False, True])
+def test_failed_search_keeps_a_tiny_rejected_trial_separate_from_zero(animate: bool) -> None:
+    """A tiny rejected multiplier remains a trial rather than replacing zero fallback evidence.
+
+    The supplied trace has distinct initial and rejected scalar values.
+    Numerical closeness of multipliers cannot turn a failed trial into the selected no-motion point.
+    Plotting consumes these saved values without rerunning the search.
+    """
+    search = LineSearchResult(
+        step_size=0.0,
+        converged=False,
+        iterations=(
+            LineSearchIteration(
+                iteration=0,
+                search_type="backtracking-initial",
+                step_size=0.0,
+                point=np.array([1.0, 0.0]),
+                objective=1.0,
+                working_interval=(0.0, 1.0),
+            ),
+            LineSearchIteration(
+                iteration=1,
+                search_type="backtracking",
+                step_size=1e-15,
+                point=np.array([0.999999999999999, 0.0]),
+                objective=2.0,
+                working_interval=(0.0, 1.0),
+            ),
+        ),
+    )
+    result = replace(
+        _line_trace_result(search, [1.0, 0.0], 1.0),
+        merit_function=lambda points: np.where(points[:, 0] < 1.0, 2.0, 1.0),
+    )
+    plotted = plot_point_line_search_progress(
+        result,
+        plot_objective_value_along_line=False,
+        animate=animate,
+        style_options=ProgressStyleOptions(
+            backtracking_point={"gid": "tiny-rejected"},
+            accepted_point={"gid": "initial-fallback"},
+        ),
+    )
+    if animate:
+        assert isinstance(plotted, AnimationController)
+        plotted.set_frame(1)
+    assert_xy_data(plotted.figure.axes, "initial-fallback", [[0.0, 1.0]])
+    trial_data = [
+        np.asarray(artist.get_offsets())
+        for axis in plotted.figure.axes
+        for artist in axis.collections
+        if artist.get_gid() == "tiny-rejected"
+    ]
+    assert trial_data
+    # Relative tolerance preserves the supplied tiny multiplier without treating zero as equal.
+    np.testing.assert_allclose(np.vstack(trial_data), [[1e-15, 2.0]], rtol=1e-9, atol=0.0)
+
+
+def test_sparse_objective_animation_reveals_recorded_iteration_prefixes() -> None:
+    """Animation frame positions reveal stored iteration coordinates, including retention gaps.
+
+    Frames select retained records. Their iteration identifiers still describe completed work.
+    """
+    plotted = plot_objective_value_progress_2d(
+        _sparse_result(),
+        show_contour=False,
+        animate=True,
+        style_options=ProgressStyleOptions(objective_line={"gid": "objective"}),
+    )
+    assert isinstance(plotted, AnimationController)
+    plotted.set_frame(2)
+    assert_xy_data(plotted.figure.axes, "objective", [[0.0, 5.0], [1.0, 2.8125], [3.0, 0.703125]])
+    plotted.set_frame(3)
+    assert_xy_data(
+        plotted.figure.axes,
+        "objective",
+        [[0.0, 5.0], [1.0, 2.8125], [3.0, 0.703125], [6.0, 0.17578125]],
+    )
+
+
+def test_sparse_constraint_animation_aligns_mixed_record_channels() -> None:
+    """Constraint evidence appears only after its matching sparse record is reached.
+
+    A history can contain records without constraint evidence.
+    Frame position controls visibility; stored iteration identifiers preserve channel chronology.
+    """
+    base = _sparse_result()
+    history = (
+        ConstrainedIteration(
+            iteration=1,
+            point=np.array([1.5, 0.75]),
+            objective_value=2.8125,
+            constraints=ConstraintValues(np.array([[1.0]]), np.empty((1, 0))),
+        ),
+        base.history[1],
+        ConstrainedIteration(
+            iteration=6,
+            point=np.array([0.375, 0.1875]),
+            objective_value=0.17578125,
+            constraints=ConstraintValues(np.array([[-0.125]]), np.empty((1, 0))),
+        ),
+    )
+    result = replace(
+        base,
+        history=history,
+        problem=replace(
+            base.problem,
+            constraints=NonlinearConstraints(inequality=lambda points: points[:, [0]] - 0.5),
+        ),
+    )
+    plotted = plot_constraint_optimization_progress(
+        result,
+        show_contour=False,
+        contour_resolution=8,
+        animate=True,
+        style_options=ProgressStyleOptions(
+            objective_line={"gid": "objective"},
+            violation_history={"gid": "violation"},
+        ),
+    )
+    assert isinstance(plotted, AnimationController)
+    plotted.set_frame(2)
+    assert_xy_data(plotted.figure.axes, "objective", [[0.0, 5.0], [1.0, 2.8125], [3.0, 0.703125]])
+    assert_xy_data(plotted.figure.axes, "violation", [[1.0, 1.0]])
+    plotted.set_frame(3)
+    assert_xy_data(
+        plotted.figure.axes,
+        "objective",
+        [[0.0, 5.0], [1.0, 2.8125], [3.0, 0.703125], [6.0, 0.17578125]],
+    )
+    assert_xy_data(plotted.figure.axes, "violation", [[1.0, 1.0], [6.0, 0.0]])

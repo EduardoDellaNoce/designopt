@@ -104,6 +104,8 @@ Population solvers generate candidate batches from this design and the supplied 
 Fixed coordinates retain their initial values. See [`workflow_mapping.py`](src/designopt/point/workflow_mapping.py).
 The latest response uses an exact coordinate index to reuse uniquely identified observations.
 Equal signed zeros identify the same coordinate. Duplicate cached rows require reevaluation when their observation is ambiguous.
+Quantity mappers receive performance and physical-feasibility matrices, rather than design coordinates.
+Both matrices contain the same usable sample rows. Rejected model rows are omitted before mapping.
 
 Plot options apply explicit limits to selected samples, query rows, coordinate pairs, panels, and estimated memory.
 `panel_budget` selects progress views before pair limits are checked. Interactive defaults still show every permitted view.
@@ -116,6 +118,10 @@ Plots reject complex callback values before numeric conversion, including comple
 Combined search/refinement histories use completed search iterations to offset refinement identifiers.
 Each retained phase result keeps its original identifiers. Capped histories therefore preserve the combined time coordinate.
 Constraint plots align each objective and violation with its complete record's iteration identifier in every dimension.
+Animated captions also use those recorded identifiers. Slider frame indices still select retained states.
+The violation curve sums positive inequalities and absolute equalities without a tolerance allowance.
+Small positive values can therefore coexist with accepted feasibility under source tolerances.
+Residual scaling affects this raw sum; it is not necessarily the solver merit or recovery objective.
 
 ## Read iteration records
 
@@ -135,6 +141,7 @@ These two states make each retained transition understandable without the omitte
 Scalar results expose `point`, `objective_value`, `initial_point`, and `initial_objective_value`.
 A gradient method records an accepted endpoint. A population method selects an incumbent, its current best candidate.
 A selected candidate does not prove global optimality.
+Generic point and objective histories stack retained selected records; they do not calculate a best-so-far envelope.
 Pareto results expose `pareto_designs` and `pareto_objectives` because multiple objective tradeoffs do not define one best design.
 
 Conjugate gradient records contain `conjugacy_coefficient` and `restarted` for the recurrence and explicit non-descent restart.
@@ -149,6 +156,9 @@ Genetic fitness belongs to the parent population; the stored population follows 
 Bayesian acquisition scores use the model before candidate evaluation; the stored surrogate is the refitted model.
 A surrogate predicts objectives from observations. An acquisition score uses predicted improvement and uncertainty to choose another evaluation.
 Retained history can be shorter than the completed iteration count.
+Line-search plots retain bracketing, sectioning, and sufficient-decrease backtracking as distinct mechanisms.
+Armijo trials use the backtracking category. A failed search still returns the accepted zero update.
+The plot qualifies that selected point as a no-motion fallback, rather than criterion satisfaction.
 Records prevent field reassignment and retain independent, read-only numerical copies.
 These protected values are immutable snapshots. Unsupported supplied objects can remain shared.
 
@@ -160,6 +170,10 @@ These protected values are immutable snapshots. Unsupported supplied objects can
 - [`least_squares.py`](src/designopt/point/least_squares.py) defines residual problems, common residual evaluation, and least-squares results.
 - [`evaluation.py`](src/designopt/point/evaluation.py) defines scalarization and constraint merit terms.
   Methods using `ObjectiveEvaluator` differentiate and report its configured scalar, which can differ from the raw objective.
+  Scalarizers select limit violation before nominal deviation before raw value, separately for each objective column.
+  Paired limit violations are added. Derived divisors use target width, upper magnitude, lower magnitude, then nominal magnitude.
+  The first positive finite candidate is used; otherwise the divisor is one. Only limit violations use these divisors.
+  NaN omits a target term. Outward infinite limits yield zero violation but still select the limit term.
 - [`differentiation.py`](src/designopt/point/differentiation.py) and [`line_search.py`](src/designopt/point/line_search.py) contain shared numerical routines.
   Optimizers reuse these routines instead of maintaining copies.
 - [`options.py`](src/designopt/point/options.py) and [`results.py`](src/designopt/point/results.py) define common input and result rules.
@@ -221,6 +235,16 @@ For noisy repeated evaluations, set `allow_repeated_evaluations=True` explicitly
 Normalized constraint output groups use an equality violation weight of 1 by default.
 Armijo search accepts equality at the sufficient decrease threshold.
 If backtracking fails, the accepted step is zero and the last rejected trial remains separately available.
+The unchanged design is the no-motion fallback; it does not satisfy the failed search criterion.
+
+Wrapper feasible-start recovery attempts to minimize positive inequalities plus squared equalities.
+The main solver continues from the returned candidate even if recovery does not reach original constraint feasibility.
+The retained auxiliary result evaluates violation as its objective. Its domain feasibility does not certify original residual constraints.
+See [`workflow_wrappers.py`](src/designopt/point/workflow_wrappers.py) and [`options.py`](src/designopt/point/options.py) for recovery budgets and evidence.
+
+Bayesian progress views require saved prediction models. Keep `BayesianOptions(retain_surrogates=True)` and suitable iteration history.
+Solver history stride and caps limit available states. Plot figure retention controls rendered figures independently.
+See [`plotting/bayesian.py`](src/designopt/point/plotting/bayesian.py) for the saved-model learning views.
 
 The Python simplex method scales design movement ranges and constraint rows.
 It maintains an explicit constraint basis and one total pivot limit across both phases and cleanup.
@@ -241,6 +265,11 @@ Subnormal coefficients are floating-point values smaller than the smallest norma
 The validator balances diagonal units before checking positive semidefiniteness (PSD).
 A PSD matrix has nonnegative quadratic curvature in every direction.
 The stored model uses symmetric coefficients so canceling antisymmetric terms cannot corrupt objective evaluations or adapter records.
+These effective coefficients can differ from the supplied raw matrix; all solver paths use the stored symmetric model.
+Callback-based LP and QP workflows return the recovered coefficient problem, with callback recovery and validation counts.
+Read termination evidence before claiming an optimum. Finite sampled callback agreement cannot certify the model globally.
+A Pareto archive projected onto two objectives can contain dominated projections when the full problem has more objectives.
+Connecting archive points does not certify a continuous frontier or feasible intermediate designs.
 
 The method of moving asymptotes (MMA) supports fixed coordinates.
 Sequential quadratic programming (SQP) safeguards indefinite Hessians before passing them to its convex QP subsolver.

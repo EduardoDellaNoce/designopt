@@ -131,6 +131,10 @@ def plot_gradients(result: OptimizationResult) -> PlotResult:
     Filter retained records to gradient iterations.
     Plot Euclidean gradient norms and accepted line-search step sizes against their recorded
     iteration numbers.
+    Each gradient belongs to its record starting_point, before the accepted design update.
+    A raw gradient can remain nonzero at a bound-constrained optimum because the box blocks descent.
+    Projected stationarity tests only feasible descent directions. The norm curve is diagnostic
+    evidence, not an optimality certificate.
     """
 
     gradient_steps = [item for item in result.history if isinstance(item, GradientIteration)]
@@ -740,6 +744,10 @@ def plot_point_multiobjective_optimization_results(
     Plot the first two objective coordinates, even when the archive has more objectives.
     The design panel uses the first two design coordinates.
     For one design variable, plot that coordinate against the first objective value.
+    With more than two objectives, a full-space nondominated point can be dominated in this
+    projection.
+    Connecting stored points guides the eye; it does not certify a continuous frontier or feasible
+    intermediate designs.
     """
 
     objective_count = result.pareto_objectives.shape[1]

@@ -40,7 +40,10 @@ class FeasibleStartOptions(ImmutableArrayRecord):
     """Scoped recovery controls used before a wrapper's main solver.
 
     Set separate recovery work limits, randomness, and optional callback row limits.
-    The recovery phase minimizes constraint violation before the main solver starts.
+    The recovery phase minimizes positive inequality residuals plus squared equality residuals.
+    The main solver continues from the returned candidate even if the recovery attempt remains
+    infeasible.
+    Recovery termination and original residual feasibility are separate evidence.
 
     Polishing runs a local solver after population search.
     A random generator stores and advances the state used to produce reproducible draws.

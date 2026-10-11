@@ -490,7 +490,11 @@ def plot_differential_evolution_progress(
     Notes
     -----
     Project every unordered coordinate pair into four stage panels.
-    Saved donor indices and vectors show mutation. Coordinate masks show recombination.
+    Saved donor indices and vectors show mutation. Each recombination mask entry selects a whole
+    trial row.
+    True selects the donor row; false selects the target row. Coordinates are not selected
+    independently.
+    This saved decision distinguishes the Python whole-row variant from coordinate-wise crossover.
     Survivor decisions distinguish retained population members from accepted or rejected trials.
     The function draws saved decisions without rerunning differential evolution.
     """

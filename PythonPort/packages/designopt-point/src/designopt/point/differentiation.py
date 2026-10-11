@@ -79,6 +79,10 @@ def finite_difference_gradient(
     A stencil is a set of probe positions and derivative weights.
     Central probes use both sides of the point.
     One-sided probes use the side permitted by the bounds.
+    The weights differentiate a polynomial fitted through nearby callback values.
+    Assume local smoothness at the probe scale. Smaller steps reduce truncation error,
+    but they amplify floating-point rounding and callback noise. A smaller step is
+    therefore not always more accurate.
 
     Parameters
     ----------
@@ -87,7 +91,10 @@ def finite_difference_gradient(
     point : object
         Design point to evaluate.
     relative_step : float
-        Positive relative perturbation used for finite differences.
+        Positive finite perturbation scale. Coordinate i starts with step
+        ``relative_step * max(1, abs(point[i]))``. Near a bound, reduce the step
+        to fit two one-sided offsets in the available span. Three distinct finite
+        probe coordinates must be representable for each nonfixed variable.
     bounds : Bounds | None
         Optional callback domain. Endpoints use one-sided stencils and fixed
         coordinates have zero derivatives.
@@ -126,6 +133,10 @@ def finite_difference_jacobian(
     A stencil is a set of probe positions and derivative weights.
     Central probes use both sides of the point.
     One-sided probes use the side permitted by the bounds.
+    The weights differentiate a polynomial fitted through nearby callback values.
+    Assume local smoothness at the probe scale. Smaller steps reduce truncation error,
+    but they amplify floating-point rounding and callback noise. A smaller step is
+    therefore not always more accurate.
 
     Parameters
     ----------
@@ -134,7 +145,10 @@ def finite_difference_jacobian(
     point : object
         Design point to evaluate.
     relative_step : float
-        Positive relative perturbation used for finite differences.
+        Positive finite perturbation scale. Coordinate i starts with step
+        ``relative_step * max(1, abs(point[i]))``. Near a bound, reduce the step
+        to fit two one-sided offsets in the available span. Three distinct finite
+        probe coordinates must be representable for each nonfixed variable.
     bounds : Bounds | None
         Optional callback domain. Endpoints use one-sided stencils and fixed
         coordinates have zero derivatives.
@@ -189,6 +203,10 @@ def finite_difference_hessian(
     A stencil is a set of probe positions and derivative weights.
     Central probes use both sides of the point.
     One-sided probes use the side permitted by the bounds.
+    The weights differentiate a polynomial fitted through nearby callback values.
+    Assume local smoothness at the probe scale. Smaller steps reduce truncation error,
+    but they amplify floating-point rounding and callback noise. A smaller step is
+    therefore not always more accurate.
 
     Parameters
     ----------
@@ -197,7 +215,10 @@ def finite_difference_hessian(
     point : object
         Design point to evaluate.
     relative_step : float
-        Positive relative perturbation used for finite differences.
+        Positive finite perturbation scale. Coordinate i starts with step
+        ``relative_step * max(1, abs(point[i]))``. Near a bound, reduce the step
+        to fit two one-sided offsets in the available span. Three distinct finite
+        probe coordinates must be representable for each nonfixed variable.
     bounds : Bounds | None
         Optional callback domain. Endpoints use one-sided stencils and fixed
         coordinates have zero derivatives.
@@ -315,7 +336,10 @@ def bfgs_inverse_update(
     gradient_change : object
         Difference between consecutive objective gradients.
     curvature_tolerance : float
-        Threshold below which a BFGS curvature update is skipped.
+        Relative secant-curvature threshold t. Require
+        ``s.T @ y > t * norm(s) * norm(y)`` for displacement s and gradient change y.
+        This relative guard rejects insufficient positive curvature
+        and nearly orthogonal secant data.
 
     Returns
     -------
@@ -359,6 +383,8 @@ def bfgs_hessian_update(
 
     The direct secant relation is B @ s = y, where s is displacement and y is gradient change.
     Positive s.T @ y permits an update consistent with positive curvature.
+    The direct update also requires ``s.T @ B @ s > t * norm(s) * norm(B @ s)``.
+    This second guard protects the denominator associated with the current Hessian B.
 
     Parameters
     ----------
@@ -370,7 +396,10 @@ def bfgs_hessian_update(
     gradient_change : object
         Difference between consecutive objective gradients.
     curvature_tolerance : float
-        Threshold below which a BFGS curvature update is skipped.
+        Relative secant-curvature threshold t. Require
+        ``s.T @ y > t * norm(s) * norm(y)`` for displacement s and gradient change y.
+        This relative guard rejects insufficient positive curvature
+        and nearly orthogonal secant data.
 
     Returns
     -------

@@ -1,7 +1,7 @@
 """Draw local optimization steps and recorded line-search evaluations.
 
 Gradient views show derivative vectors, search directions, and accepted trajectories.
-Line-search views distinguish evaluated trials and the accepted step.
+Line-search views distinguish saved trial phases, selected steps, and failed no-motion fallbacks.
 Animations update saved evidence. Optional background curves evaluate the stored objective or merit
 callback.
 
@@ -17,6 +17,7 @@ from dataclasses import replace
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.artist import Artist
+from matplotlib.collections import PathCollection
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 
 from designopt.point.problem import _as_real_array
@@ -115,6 +116,13 @@ def plot_point_gradient_progress(
     -----
     The detail panel draws each stored gradient and search direction at the starting point.
     The path panel reveals accepted points through the selected frame.
+    A gradient measures local scalar increase; the method builds a direction to seek decrease.
+    Curvature, conjugacy, and bound projection can make that direction differ from the negative
+    gradient.
+    Display scaling changes arrow lengths, not their stored values or the method step.
+    A nonzero raw gradient can remain at a bound-constrained optimum when the box blocks descent.
+    Feasible or projected stationarity, rather than raw-gradient length alone, tests those allowed
+    directions.
     Optional contours apply only to two-variable problems.
     The method name labels the figure; it does not start a solver.
     """
@@ -408,16 +416,21 @@ def plot_point_line_search_progress(
     -------
     PlotResult | AnimationController
         Static trace for the selected line search, or a controller revealing one
-        evaluation and its category per frame.
+        evaluation and its saved phase per frame.
 
     Notes
     -----
     Select a retained gradient iteration with ordinary Python indexing, including negative indices.
-    Classify trace entries as bracketing, sectioning, or accepted trials.
+    Draw saved bracketing, sectioning, and backtracking phases separately.
+    Armijo records use the backtracking category because they test sufficient decrease.
+    Other saved phase names remain distinct instead of being classified as sectioning.
+    Highlight the selected design-update step separately from its trial phase.
+    Failed backtracking retains the accepted zero step, displayed as a no-motion fallback.
+    Its criterion was not satisfied; the rejected trial evidence remains visible.
     Missing objective values become ``NaN`` so they are not drawn as numeric samples.
     The optional background evaluates the stored objective or merit callback along the saved search
     direction.
-    Animation reveals successive evaluations and shows the accepted-step reference on the last
+    Animation reveals successive evaluations and shows the selected-step reference on the last
     frame.
     """
 
@@ -478,40 +491,81 @@ def plot_point_line_search_progress(
                 styles.line_search_curve,
             ),
         )
-    bracketing = np.asarray(
-        [item.search_type.casefold().startswith("bracket") for item in trace], dtype=bool
-    )
-    sectioning = ~bracketing
+    no_motion_fallback = not line_search.converged and line_search.step_size == 0.0
     accepted = np.zeros(len(trace), dtype=bool)
-    matches = np.flatnonzero(np.isclose(step_sizes, line_search.step_size, rtol=1e-12, atol=1e-14))
+    if no_motion_fallback:
+        # Zero identifies the unchanged design. A near-zero rejected trial is different evidence.
+        matches = np.flatnonzero(step_sizes == 0.0)
+    else:
+        matches = np.flatnonzero(
+            np.isclose(step_sizes, line_search.step_size, rtol=1e-12, atol=1e-14)
+        )
     if matches.size:
         accepted[matches[-1]] = True
-    sectioning[accepted] = False
-    bracketing[accepted] = False
-    bracketing_artist = axis.scatter(
-        step_sizes[bracketing],
-        objectives[bracketing],
-        label="Bracketing",
-        **_artist_options(
-            {"marker": "o", "s": 36.0, "color": "0.5", "edgecolor": "black"},
-            styles.bracketing_point,
-        ),
-    )
-    sectioning_artist = axis.scatter(
-        step_sizes[sectioning],
-        objectives[sectioning],
-        label="Sectioning",
-        **_artist_options(
-            {"marker": "o", "s": 36.0, "color": "tab:red", "edgecolor": "black"},
-            styles.sectioning_point,
-        ),
-    )
+
+    # Keep the saved mechanism visible. Backtracking tests sufficient decrease;
+    # sectioning refines an interval. Neither category implies trial acceptance.
+    phase_positions: dict[str, list[int]] = {}
+    for index, item in enumerate(trace):
+        if accepted[index]:
+            continue
+        saved_phase = item.search_type.casefold()
+        if saved_phase.startswith("bracket"):
+            phase = "Bracketing"
+        elif saved_phase.startswith(("backtracking", "armijo")):
+            phase = "Backtracking"
+        elif saved_phase.startswith("section"):
+            phase = "Sectioning"
+        else:
+            phase = item.search_type.replace("_", " ")
+        phase_positions.setdefault(phase, []).append(index)
+
+    phase_artists: list[tuple[np.ndarray, PathCollection]] = []
+    for phase, positions in phase_positions.items():
+        indices = np.asarray(positions, dtype=np.int64)
+        defaults: dict[str, object] = {
+            "marker": "o",
+            "s": 36.0,
+            "color": "tab:red",
+            "edgecolor": "black",
+        }
+        overrides = styles.sectioning_point
+        if phase == "Bracketing":
+            defaults["color"] = "0.5"
+            overrides = styles.bracketing_point
+        elif phase == "Backtracking":
+            defaults.update(marker="v", color="tab:orange")
+            overrides = styles.backtracking_point
+            if overrides is None:
+                overrides = styles.sectioning_point
+        artist = axis.scatter(
+            step_sizes[indices],
+            objectives[indices],
+            label=phase,
+            **_artist_options(defaults, overrides),
+        )
+        phase_artists.append((indices, artist))
+
+    if no_motion_fallback:
+        selection_label = "No-motion fallback"
+        reference_label = "Selected no-motion step"
+    elif not line_search.converged:
+        selection_label = "Accepted (criterion unmet)"
+        reference_label = selection_label
+    else:
+        selection_label = "Accepted"
+        reference_label = "Accepted step"
     accepted_artist = axis.scatter(
         step_sizes[accepted] if np.any(accepted) else [line_search.step_size],
         objectives[accepted] if np.any(accepted) else [step.objective_value],
-        label="Accepted",
+        label=selection_label,
         **_artist_options(
-            {"marker": "o", "s": 100.0, "color": "yellow", "edgecolor": "black"},
+            {
+                "marker": "o" if line_search.converged else "X",
+                "s": 100.0,
+                "color": "yellow" if line_search.converged else "0.6",
+                "edgecolor": "black",
+            },
             styles.accepted_point,
         ),
     )
@@ -520,10 +574,10 @@ def plot_point_line_search_progress(
     ]
     accepted_line = axis.axvline(
         line_search.step_size,
-        color="tab:red",
+        color="tab:red" if line_search.converged else "0.5",
         linestyle="--",
         linewidth=2.0,
-        label="Accepted step",
+        label=reference_label,
     )
     axis.set_xlim(*_finite_limits(0.0, maximum_step))
     axis.set_xlabel("Step size")
@@ -535,8 +589,12 @@ def plot_point_line_search_progress(
     if not animate:
         return _finalize_plot(PlotResult(figure, (axis,)), plot_options, "line_search_progress.png")
 
-    for artist in (bracketing_artist, sectioning_artist, accepted_artist, *evaluation_lines):
-        artist.set_visible(False)
+    for trace_artist in (
+        *(artist for _, artist in phase_artists),
+        accepted_artist,
+        *evaluation_lines,
+    ):
+        trace_artist.set_visible(False)
     accepted_line.set_visible(False)
 
     def update(frame: int) -> tuple[Artist, ...]:
@@ -550,23 +608,22 @@ def plot_point_line_search_progress(
         Returns
         -------
         tuple[Artist, ...]
-            Evaluation-category scatters, accepted-step line, and evaluation markers.
+            Saved-phase scatters, selected-step reference, and evaluation markers.
 
         Notes
         -----
         Reveal line-search trials through the selected frame with their recorded categories.
-        Show the accepted-step reference on the final frame.
+        Show the selected-step reference, with its completion qualification, on the final frame.
         Reuse the figure artists and masks captured here instead of rerunning objective evaluations.
         """
-        for marker in (bracketing_artist, sectioning_artist, accepted_artist):
-            marker.set_visible(True)
+        for indices, artist in phase_artists:
+            artist.set_visible(True)
+            visible_indices = indices[indices <= frame]
+            artist.set_offsets(
+                np.column_stack((step_sizes[visible_indices], objectives[visible_indices]))
+            )
+        accepted_artist.set_visible(True)
         visible = np.arange(len(trace)) <= frame
-        bracketing_artist.set_offsets(
-            np.column_stack((step_sizes[bracketing & visible], objectives[bracketing & visible]))
-        )
-        sectioning_artist.set_offsets(
-            np.column_stack((step_sizes[sectioning & visible], objectives[sectioning & visible]))
-        )
         accepted_artist.set_offsets(
             np.column_stack((step_sizes[accepted & visible], objectives[accepted & visible]))
             if np.any(accepted) or frame != len(trace) - 1
@@ -577,8 +634,7 @@ def plot_point_line_search_progress(
         accepted_line.set_visible(frame == len(trace) - 1)
         axis.set_title(f"Iteration {step.iteration} ({trace[frame].search_type})")
         return (
-            bracketing_artist,
-            sectioning_artist,
+            *(artist for _, artist in phase_artists),
             accepted_artist,
             accepted_line,
             *evaluation_lines,

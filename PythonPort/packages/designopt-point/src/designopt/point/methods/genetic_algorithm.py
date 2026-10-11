@@ -488,12 +488,26 @@ def genetic_algorithm(
         Dictionary-like named arguments forwarded to ``mutation_function``; omitted means no
         extra arguments.
     sampling_function : PopulationSampler | None
-        Callback used to generate candidate design points.
+        Optional ``(problem, missing_count, generator, sampling_options) -> samples``
+        callback. Keep supplied initial rows and request only missing rows.
+        Return finite real samples with shape ``(missing_count, n_variables)``.
+        The method projects all initial designs to box and integer restrictions.
+        If no rows are missing, the sampler is not called.
     sampling_options : Mapping[str, object] | None
         Dictionary-like option names and values passed as the sampling callback's fourth positional
         argument.
     convergence_function : PopulationConvergence | None
-        Optional callback implementing a custom convergence criterion.
+        Optional callback returning true to request convergence. The compact form
+        is ``(values, tolerance, iteration, convergence_options) -> bool``.
+        values contains current evaluator scalars; iteration starts at one.
+        The full form receives eight positional arguments in this order:
+        current best design, previous best design, current best scalar, previous
+        best scalar, current population, previous population, current population
+        scalars, and previous population scalars. Arrays are copies; unavailable
+        previous states are None. Full-form options are expanded as keywords.
+        Select the full form when the signature has at least eight positional
+        parameters or a parameter named optimum_candidate. Otherwise, use the
+        compact form. A convergence decision remains subject to final feasibility.
     convergence_options : Mapping[str, object] | None
         Dictionary-like setting names and values. For compact callbacks, pass this mapping
         as the fourth positional argument.

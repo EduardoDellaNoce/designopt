@@ -112,6 +112,9 @@ class PatternSearchOptions(ImmutableArrayRecord):
         Whether every poll direction is evaluated before choosing the best,
         instead of stopping at the first improving direction.
         Rank qualifying candidates without reapplying objective_tolerance.
+        Complete polling compares all qualifying directions at higher evaluation cost.
+        First improvement depends on poll order and can follow a different trajectory.
+        Neither policy guarantees a better global basin.
     randomize_poll : bool
         Whether the order in which poll directions are tried is randomized
         each iteration.

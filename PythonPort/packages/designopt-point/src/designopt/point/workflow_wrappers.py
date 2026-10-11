@@ -95,7 +95,9 @@ def optimization_constrained_local_wrapper(
         Maximum retained callback calls in each result log; None retains all calls.
         Evaluation counters include discarded records.
     find_feasible_initial_point : bool
-        Whether to repair an infeasible initial design before optimization.
+        Whether to attempt violation reduction before the main solve.
+        The main solver uses the returned candidate even if recovery does not satisfy the original
+        constraints.
     feasible_start : FeasibleStartOptions | None
         Scoped recovery settings and independent budget; omitted uses defaults.
         The main population generator is reused when recovery has no generator.
@@ -178,7 +180,9 @@ def optimization_genetic_algorithm_wrapper(
         Maximum retained callback calls in each result log; None retains all calls.
         Evaluation counters include discarded records.
     find_feasible_initial_point : bool
-        Whether to repair an infeasible initial design before optimization.
+        Whether to attempt violation reduction before the main solve.
+        The main solver uses the returned candidate even if recovery does not satisfy the original
+        constraints.
     feasible_start : FeasibleStartOptions | None
         Scoped recovery settings and independent budget; omitted uses defaults.
         The main population generator is reused when recovery has no generator.
@@ -260,7 +264,9 @@ def optimization_pattern_search_wrapper(
         Maximum retained callback calls in each result log; None retains all calls.
         Evaluation counters include discarded records.
     find_feasible_initial_point : bool
-        Whether to repair an infeasible initial design before optimization.
+        Whether to attempt violation reduction before the main solve.
+        The main solver uses the returned candidate even if recovery does not satisfy the original
+        constraints.
     feasible_start : FeasibleStartOptions | None
         Scoped recovery settings and independent budget; omitted uses defaults.
         The main population generator is reused when recovery has no generator.
@@ -339,7 +345,9 @@ def optimization_pattern_search_local_wrapper(
         Maximum retained callback calls in each result log; None retains all calls.
         Evaluation counters include discarded records.
     find_feasible_initial_point : bool
-        Whether to repair an infeasible initial design before optimization.
+        Whether to attempt violation reduction before the main solve.
+        The main solver uses the returned candidate even if recovery does not satisfy the original
+        constraints.
     feasible_start : FeasibleStartOptions | None
         Scoped recovery settings and independent budget; omitted uses defaults.
         The main population generator is reused when recovery has no generator.
@@ -436,6 +444,9 @@ def optimization_pareto_search_wrapper(
     an aggregate-violation problem is solved before the Pareto phase if any
     initial point is infeasible.  The recovered point and complete feasibility
     result remain available on the returned typed result.
+    Recovery is an attempt, not a feasibility certificate. The Pareto phase still uses its returned
+    candidate.
+    Check original residuals separately from the auxiliary recovery result feasibility flag.
 
     Parameters
     ----------
@@ -450,7 +461,9 @@ def optimization_pareto_search_wrapper(
         Maximum retained callback calls in each result log; None retains all calls.
         Evaluation counters include discarded records.
     find_feasible_initial_point : bool
-        Whether to repair an infeasible initial design before optimization.
+        Whether to attempt violation reduction before the main solve.
+        The main solver uses the returned candidate even if recovery does not satisfy the original
+        constraints.
     feasible_start : FeasibleStartOptions | None
         Scoped recovery settings and independent budget; omitted uses defaults.
         The main population generator is reused when recovery has no generator.
@@ -680,12 +693,17 @@ def _find_feasible_initial(
     """Minimize aggregate violation when a start exceeds the configured tolerance.
 
     Use an accepted initial row when available under the requested initial-population policy.
-    Otherwise minimize positive inequality and squared equality residuals from the least-violating
-    initial row.
+    Otherwise choose the initial row with the smallest sum of positive inequalities
+    and absolute equalities.
+    Minimize positive inequalities plus squared equalities from that row during recovery.
+    The initial ranking and the recovery objective therefore use distinct equality measures.
     Use Sequential Least Squares Programming (SLSQP) for continuous recovery.
     Use SciPy differential evolution for integer recovery.
-    Return the recovery candidate with its original constrained problem and retained recovery
-    evidence.
+    Return the original constrained problem with the selected recovery point as its new start.
+    Also return the auxiliary violation problem result and its termination evidence.
+    That result tests its bound domain; it does not certify the original residual constraints.
+    The caller continues from the returned point even when recovery stops without finding
+    feasibility.
     """
 
     controls = FeasibleStartOptions() if options is None else options
