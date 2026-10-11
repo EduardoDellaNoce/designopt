@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Document quantity-limit refusal for evaluators that own normalized deficits and the six-variable slider page.
+  Explain controller and projection workflows, evidence units, and supported learning paths without changing GUI behavior.
+- Test export failures with controlled filesystem inputs and separate independent input-validation concerns.
+
 - Explain job deadlines, actual worker return, cancellation, editor ownership, and render estimates in the application help.
   Preserve application behavior. Test seeded projections and numerical styles without fixing random draws or display formatting.
 
@@ -22,4 +26,5 @@
 - The Matplotlib X-Ray application is separate from the reusable `designopt.sso` engine.
 - The application provides the `designopt-xray` command and the `python -m designopt.xray` module command.
 - The application import package uses the shared `designopt.xray` import name.
-- The application depends on the consolidated `designopt[io]` library.
+- Early consolidation used `designopt[io]` as an intermediate dependency.
+  The current application depends on `designopt-core[io]` and `designopt-sso`.

@@ -259,27 +259,33 @@ def test_optimization_cancellation_discards_the_isolated_proposal() -> None:
         service.shutdown()
 
 
-def test_job_failure_and_optimization_results_are_handed_off_as_data() -> None:
-    """Worker failures and optimization proposals never change live state."""
+def test_projection_failure_is_handed_off_without_committing_results() -> None:
+    """A worker failure retains the supplied error and leaves live projection state unchanged."""
     evaluator = _FailingEvaluator()
-    failed_session = _session(evaluator, dimensions=2)
+    session = _session(evaluator, dimensions=2)
     service = XRayJobService()
     try:
-        failed = service.submit_projection_evaluation(failed_session, number_samples=2)
+        failed = service.submit_projection_evaluation(session, number_samples=2)
         assert service.wait(failed, 5)
         failure = next(event for event in service.poll_events() if isinstance(event, XRayJobFailed))
-        assert isinstance(failure.error, RuntimeError)
         assert failure.error is evaluator.error
-        assert not failed_session.projections
+        assert not session.projections
+    finally:
+        service.shutdown()
 
-        session = _session(_DeficitEvaluator(), dimensions=2)
-        original_box = session.domain.solution_box
-        options = BoxSsoOptions(
-            maximum_exploration_iterations=1,
-            maximum_consolidation_iterations=1,
-            number_samples=30,
-            apply_leanness=LeannessPolicy.NEVER,
-        )
+
+def test_optimization_proposal_is_handed_off_without_live_commitment() -> None:
+    """A completed worker optimization carries work evidence without changing the live box."""
+    session = _session(_DeficitEvaluator(), dimensions=2)
+    original_box = session.domain.solution_box
+    options = BoxSsoOptions(
+        maximum_exploration_iterations=1,
+        maximum_consolidation_iterations=1,
+        number_samples=30,
+        apply_leanness=LeannessPolicy.NEVER,
+    )
+    service = XRayJobService()
+    try:
         optimized = service.submit_optimization(
             session,
             options=options,

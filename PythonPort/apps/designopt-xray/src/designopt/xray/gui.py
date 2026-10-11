@@ -101,7 +101,8 @@ class XRayController:
     axes : dict[tuple[int, int], matplotlib.axes.Axes]
         Projection axes keyed by zero-based design-variable pairs.
     sliders : tuple[matplotlib.widgets.RangeSlider, ...]
-        One solution-bound slider per design variable.
+        Solution-bound sliders for the current variable page, with at most six per page.
+        Change the variable page to access the remaining design variables.
     buttons : dict[str, matplotlib.widgets.Button]
         Update, optimize, and save controls.
     qoi_checkboxes : matplotlib.widgets.CheckButtons or None
@@ -497,7 +498,11 @@ class XRayController:
         self.refresh()
 
     def set_qoi_limits(self, quantity: int, lower: float, upper: float) -> None:
-        """Set one quantity-of-interest acceptance interval and redraw.
+        """Set one raw-measure quantity-of-interest acceptance interval and redraw.
+
+        Require an ordinary evaluator callable or a response method returning raw measures.
+        Evaluators with an evaluate method control their own deficit conversion.
+        They reject this edit.
 
         Parameters
         ----------
@@ -514,6 +519,14 @@ class XRayController:
         ValueError
             If ``quantity`` does not identify a configured quantity of interest (QoI).
             Also raised if ``lower`` exceeds ``upper`` or a limit is otherwise invalid.
+            Evaluators with an ``evaluate`` method also reject changes to measure limits.
+
+        Notes
+        -----
+        A raw measure is an original model output. The domain compares it with these limits
+        to obtain a normalized deficit. A deficit at or below zero satisfies its requirement.
+        An evaluator's ``evaluate`` method already supplies deficits. Its owner controls the
+        underlying limits, so changing displayed measure limits cannot change that conversion.
         """
 
         quantity = _record_index(quantity, len(self.domain.quantities_of_interest), name="quantity")

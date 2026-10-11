@@ -116,6 +116,12 @@ class XRayJobProgress:
         Completed work units.
     total : int
         Total work units expected for the job.
+
+    Notes
+    -----
+    Projection work units count completed design-variable pairs. Optimization uses one unit:
+    zero before computation and one after it returns. Optimization progress does not report
+    completed iterations or evaluator rows. Its intermediate work remains unavailable here.
     """
 
     handle: XRayJobHandle

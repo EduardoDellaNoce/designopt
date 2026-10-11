@@ -189,32 +189,40 @@ class _Workbook:
         self.closed = True
 
 
-def test_matplotlib_controller_is_complete_under_headless_backend(tmp_path: Path) -> None:
-    domain = XRayDomain(
-        _DeficitEvaluator(),
-        _variables(),
-        (QuantityOfInterest("q", upper=0.5),),
-        number_samples_per_plot=20,
-    )
-    runtime = XRaySession(domain, save_directory=tmp_path)
-    controller = create_xray_gui(
-        domain,
-        runtime,
-        show=False,
-        rng=np.random.default_rng(2),
-    )
+def test_controller_widgets_attach_to_its_owned_figure(tmp_path: Path) -> None:
+    """Bounds controls belong to the controller figure and show the current solution box."""
+    controller = _editing_controller(tmp_path)
     try:
         assert (0, 1) in controller.axes
-        assert len(controller.sliders) >= len(domain.variables)
-        assert all(controller.sliders[index].ax.figure is controller.figure for index in (0, 1))
+        for slider, variable in zip(controller.sliders, controller.domain.variables, strict=True):
+            assert slider.ax.figure is controller.figure
+            assert_allclose(slider.val, [variable.box_lower, variable.box_upper], atol=1e-12)
         assert controller.view.draggable_vertical_lines[0]
+    finally:
+        controller.close()
+
+
+def test_slider_edit_requires_refresh_before_sample_selection(tmp_path: Path) -> None:
+    """Changing bounds makes old samples historical until refresh evaluates the edited domain."""
+    controller = _editing_controller(tmp_path)
+    try:
         controller.sliders[0].set_val((3, 7))
-        assert_allclose(domain.get_design_box(0), [[3], [7]])
+        assert_allclose(controller.domain.get_design_box(0), [[3], [7]], atol=1e-12)
         assert controller.select_nearest((0, 1), 0, 0) is None
         controller.refresh()
         selected = controller.select_nearest((0, 1), 0, 0)
         assert selected is not None
-        assert runtime.selected_values is not None
+        assert controller.runtime.selected_values is not None
+        assert_allclose(selected, controller.runtime.selected_values, atol=1e-12)
+    finally:
+        controller.close()
+
+
+def test_controller_exports_current_projection_evidence(tmp_path: Path) -> None:
+    """Image, table, and archive exports retain the current projection samples and deficits."""
+    controller = _editing_controller(tmp_path)
+    runtime = controller.runtime
+    try:
         controller.set_qoi_active(0, False)
         folder = controller.save(tmp_path)
         assert (folder / "projections.png").is_file()
@@ -223,10 +231,13 @@ def test_matplotlib_controller_is_complete_under_headless_backend(tmp_path: Path
         assert (folder / "plot_axis_x-x_y-y.png").is_file()
         with np.load(folder / "data.npz") as archive:
             for index, projection in enumerate(runtime.projections):
-                assert_allclose(archive[f"projection_{index}_samples"], projection.samples)
+                assert_allclose(
+                    archive[f"projection_{index}_samples"], projection.samples, atol=1e-12
+                )
                 assert_allclose(
                     archive[f"projection_{index}_performance_deficit"],
                     runtime.evaluation_data[index].performance_deficit,
+                    atol=1e-12,
                 )
     finally:
         controller.close()
@@ -359,12 +370,12 @@ def test_controller_setters_preserve_valid_state_after_rejected_edits(tmp_path: 
         assert_allclose(domain.get_design_box(0), [[3.0], [7.0]])
         controller.set_design_space(0, -1.0, 11.0)
         assert_allclose(domain.get_design_space(0), [[-1.0], [11.0]])
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="solution box"):
             controller.set_design_space(0, 4.0, 6.0)
         with pytest.raises(ValueError, match="normalized-deficit"):
             controller.set_qoi_limits(0, -2.0, 2.0)
         assert_allclose(domain.get_quantities_of_interest_limits(0), [[-1.0], [0.5]])
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="normalized-deficit"):
             controller.set_qoi_limits(0, 3.0, 2.0)
         controller.set_parameter(0, 5.0)
         assert_allclose(domain.get_design_parameters(), [5.0])
@@ -431,10 +442,15 @@ def test_controller_drag_events_update_only_the_selected_box_bound(tmp_path: Pat
 def test_controller_save_failure_is_recoverable(tmp_path: Path) -> None:
     """A failed export reports its exception and leaves controls usable."""
     controller = _editing_controller(tmp_path)
+    blocked_directory = tmp_path / "blocked"
+    blocked_directory.write_bytes(b"existing output parent")
+    prior_entries = set(tmp_path.iterdir())
+    prior_bytes = blocked_directory.read_bytes()
     try:
-        with patch.object(type(controller), "save", side_effect=RuntimeError("cannot save")):
-            assert controller.save_safely(tmp_path) is None
-        assert isinstance(controller.last_error, RuntimeError)
+        assert controller.save_safely(blocked_directory) is None
+        assert isinstance(controller.last_error, OSError)
+        assert set(tmp_path.iterdir()) == prior_entries
+        assert blocked_directory.read_bytes() == prior_bytes
         controller.set_solution_box(0, 3.0, 7.0)
         assert_allclose(controller.domain.get_design_box(0), [[3.0], [7.0]])
     finally:
@@ -473,37 +489,82 @@ def test_rebuilt_controls_use_updated_design_space_and_qoi_state(tmp_path: Path)
         controller.close()
 
 
-def test_controller_handles_empty_projections_and_evaluator_failures() -> None:
-    """Construction without a display keeps figures usable when projections are unavailable."""
-
+def test_controller_requires_a_domain() -> None:
+    """Reject an input that cannot provide X-Ray domain configuration."""
     with pytest.raises(TypeError, match="XRayDomain"):
         create_xray_gui(object(), show=False)  # type: ignore[arg-type]
+
+
+def test_controller_requires_at_least_one_design_variable() -> None:
+    """Reject an empty variable set because no solution bounds can be displayed."""
     empty = XRayDomain(_DeficitEvaluator())
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="design variable"):
         create_xray_gui(empty, show=False)
 
-    one_variable = XRayDomain(
+
+def test_single_variable_controller_has_no_projection_pairs() -> None:
+    """A single variable has no two-variable projection and therefore no selectable sample."""
+    domain = XRayDomain(
         _DeficitEvaluator(),
         (DesignVariable("x", 0.0, 1.0, 0.25, 0.75),),
     )
-    one_controller = create_xray_gui(one_variable, show=False)
+    controller = create_xray_gui(domain, show=False)
     try:
-        assert one_controller.axes == {}
-        assert one_controller.select_nearest((0, 1), 0.0, 0.0) is None
+        assert controller.axes == {}
+        assert controller.select_nearest((0, 1), 0.0, 0.0) is None
     finally:
-        one_controller.close()
+        controller.close()
 
-    class FailingEvaluator:
-        def evaluate(self, _samples: np.ndarray) -> DesignEvaluation:
-            raise RuntimeError("model unavailable")
 
-    failing = XRayDomain(FailingEvaluator(), _variables())
-    controller = create_xray_gui(failing, show=False)
+class _SwitchableEvaluator(_DeficitEvaluator):
+    """Provide valid initial data or one controlled model failure without patching methods."""
+
+    def __init__(self, *, fail: bool = False) -> None:
+        """Select initial availability and retain the exception returned to the controller."""
+        self.fail = fail
+        self.error = RuntimeError("model unavailable")
+
+    def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
+        """Raise the controlled exception when unavailable; otherwise return radial deficits."""
+        if self.fail:
+            raise self.error
+        return super().evaluate(samples)
+
+
+def test_controller_retains_initial_evaluator_failure() -> None:
+    """A failed initial evaluation returns a usable controller with the original error."""
+    evaluator = _SwitchableEvaluator(fail=True)
+    controller = create_xray_gui(XRayDomain(evaluator, _variables()), show=False)
     try:
-        assert isinstance(controller.last_error, RuntimeError)
+        assert controller.last_error is evaluator.error
+        assert controller.runtime.projections == ()
+    finally:
+        controller.close()
+
+
+def test_controller_retains_refresh_failure() -> None:
+    """A fresh evaluation failure returns no projections and retains its supplied exception."""
+    evaluator = _SwitchableEvaluator()
+    domain = XRayDomain(evaluator, _variables(), number_samples_per_plot=8)
+    controller = create_xray_gui(domain, show=False)
+    try:
+        evaluator.fail = True
         assert controller.refresh() == ()
+        assert controller.last_error is evaluator.error
+    finally:
+        controller.close()
+
+
+def test_controller_retains_optimization_failure() -> None:
+    """A model failure prevents optimization commitment and remains available to the caller."""
+    evaluator = _SwitchableEvaluator()
+    domain = XRayDomain(evaluator, _variables(), number_samples_per_plot=8)
+    controller = create_xray_gui(domain, show=False)
+    try:
+        evaluator.fail = True
         controller.optimize()
-        assert controller.last_error is not None
+        assert controller.last_error is evaluator.error
+        assert controller.runtime.optimization is None
     finally:
         controller.close()
 

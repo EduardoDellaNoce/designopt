@@ -15,9 +15,40 @@ The `designopt` distribution also includes this application.
 Before installing by package name from an index, verify the account that published the package and inspect its published files.
 The application can be released separately from the engine.
 
+## Create a small interactive study
+
+This example evaluates the squared distance from the origin for two design variables.
+An upper limit of 0.5 accepts points inside the corresponding disk.
+
 ```python
+import numpy as np
+
+from designopt.sso import DesignVariable, QuantityOfInterest, XRayDomain
 from designopt.xray import create_xray_gui
+
+
+def measures(samples):
+    return np.sum(samples**2, axis=1)[:, None]
+
+
+domain = XRayDomain(
+    measures,
+    (
+        DesignVariable("x", -1.0, 1.0, -0.5, 0.5),
+        DesignVariable("y", -1.0, 1.0, -0.5, 0.5),
+    ),
+    (QuantityOfInterest("squared_radius", upper=0.5),),
+    number_samples_per_plot=100,
+)
+controller = create_xray_gui(domain, rng=np.random.default_rng(4))
 ```
+
+Rows are designs; the returned column is a raw measure.
+The domain converts its limit violation into a normalized deficit.
+Deficits at or below zero satisfy the requirement. Positive deficits violate it.
+Projected variables span the design space. Other variables, when present, are sampled inside the solution box.
+Samples provide evidence; they do not prove that every unsampled design satisfies the requirements.
+Close the controller with `controller.close()` after programmatic use.
 
 Installation provides the `designopt-xray` console command, equivalent to `python -m designopt.xray`.
 It reads a Box X-Ray workbook, loads the evaluator selected by `--evaluator`, and opens the window.
@@ -41,6 +72,9 @@ Interactive canvases poll jobs automatically.
 Asynchronous calculations continue after the function returns.
 A worker thread executes model code independently within the same Python process.
 For asynchronous use without a display, call `controller.poll_jobs()` to read worker messages and apply complete results.
+Projection progress counts completed design-variable pairs.
+Optimization uses one work unit, completed only when computation returns.
+Its progress fraction does not report intermediate iterations or evaluated rows.
 
 Synchronous sampling advances the supplied random number generator (RNG).
 Background submission advances it once to reserve a child seed.
@@ -63,6 +97,10 @@ Use a trusted workbook and evaluator module.
 A quantity of interest (QoI) is a model output used to describe or classify a design.
 **Apply** validates the complete row and restores values that are rejected.
 Exact numeric fields retain 17-digit precision.
+Raw-measure callables and response methods permit quantity-limit edits.
+An `evaluate` method supplies normalized deficits and controls its own conversion limits.
+The controller therefore rejects measure-limit edits for that interface.
+Solution-bound sliders display at most six variables on the current page.
 
 The main keyboard shortcuts are E (edit), U (update), O (optimize), S (save), Escape (cancel), and Left/Right (QoI or variable pages).
 In an editor, use Tab/Shift+Tab to move between fields.
