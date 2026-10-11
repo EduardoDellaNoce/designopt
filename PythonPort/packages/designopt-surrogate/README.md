@@ -58,7 +58,16 @@ An acquisition function assigns each proposed design a score for choosing the ne
 ## Active-learning selection and work limits
 
 Active learning selects new designs from model predictions before invoking the expensive response evaluator.
-Limit routes seek uncertain requirement boundaries.
+Limit routes rank predicted response boundaries with a configurable acquisition score.
+The default score for each output is `k*sigma - d`.
+Here `k` is the exploration factor, `sigma` is predictive standard deviation, and `d` is nearest-boundary distance.
+Distance uses the absolute difference between the predicted mean and its nearest finite response limit.
+The design score is the largest output score. An output without finite limits contributes `k*sigma`.
+On bounded outputs, the default `k=0` favors means nearest a boundary, including means outside the response limits.
+At zero, an unbounded output can dominate negative bounded-output scores and produce tied design rankings.
+A positive factor expands an uncertainty band. For bounded outputs, a positive score means this band reaches across the nearest boundary.
+Positive infinity selects only the largest predictive deviation. This score is a margin, not a probability.
+`gaussian_misclassification_probability` calculates a separate probability score under Gaussian response assumptions.
 Exploration routes seek high uncertainty or designs far from known observations within a requested response region.
 After evaluation, workflows append accepted observations and update or refit the model.
 Known designs are not evaluated again by default.
@@ -98,8 +107,21 @@ Finite coordinates contain neither `NaN` (not a number) nor infinity.
 Convergence means the optimizer met its numerical convergence criteria. An iteration limit alone does not establish convergence.
 Useful coordinates can exist before convergence.
 The selected nonconvergence policy can accept useful candidates after an ordinary iteration limit or raise an error.
+The regional optimal samplers default to `nonconvergence="use_candidate"`; choose `"error"` to reject reported nonconvergence.
+Coordinate/objective-only callbacks provide no convergence evidence. Their valid bounded candidates remain usable under either policy.
 Configuration errors and callback failures still propagate to the caller.
 A callback is a caller-supplied function called during the workflow.
+
+All six regional samplers accept `resource_policy` to bound sample rows and estimated known arrays before allocation.
+The default allows 2,000,000 rows and 512 mebibytes of estimated arrays; exceeding a bound raises `OverflowError`.
+The estimate excludes collaborator and pairwise-distance implementation workspace.
+Proposal bounds can be narrower than historical training bounds. Line samplers project selected starts without changing observations.
+Their default start selector samples with replacement, so ray starts can use repeated training rows.
+Set `initial_point_selection_options={"replace": False}` for distinct indices when enough training rows are available.
+
+Top-down acquisition-state updates run before proposals on iterations two onward.
+The callback receives the current state and upcoming one-based iteration number, with configured keyword options.
+Budget checks occur first and can prevent an update. The workflow makes no final post-round update call.
 
 ## Classifier evaluation ledger and retry pools
 
@@ -168,16 +190,43 @@ Deterministic folds reproduce the same grouping for the same observations and se
 Grouped partitions keep related observations together, and custom scoring can apply a different loss.
 A loss is a scalar measure of prediction error; smaller values receive priority during model selection.
 
+Estimator search defaults to random selection of up to 20 configurations per output with `random_state=0`.
+Override `n_iter` and `random_state` through `search_options`. Grid search evaluates every configured combination.
+Increasing `n_iter` adds fitting work and can improve selection, but cannot guarantee a better fit.
+See the [scikit-learn randomized-search reference](https://scikit-learn.org/stable/modules/generated/sklearn.model_selection.RandomizedSearchCV.html) for sampling details.
+The neural-network wrapper supplies one hidden layer of 100 units, at most 1000 training iterations, and `random_state=0`.
+Override these through estimator keyword options. Wider layers add capacity and work; larger iteration caps permit more optimization.
+Neither change guarantees lower validation error, and an iteration cap alone does not establish convergence.
+The ensemble-tree wrapper supplies 100 trees and `random_state=0`. More trees add work and can reduce averaging variability.
+
+The SVM classifier supplies radial basis function (RBF) kernels and `gamma="scale"` for both fitting paths.
+RBF similarity decreases with squared coordinate distance; the scale setting uses training variance and input width.
+Two-class fitting uses `class_weight="balanced"`, increasing per-row penalties for rarer labels.
+See the [scikit-learn SVC reference](https://scikit-learn.org/stable/modules/generated/sklearn.svm.SVC.html) for class weighting.
+One-class fitting uses `nu=0.05`, controlling training-error and support-vector fractions.
+See the [scikit-learn one-class SVM reference](https://scikit-learn.org/stable/modules/generated/sklearn.svm.OneClassSVM.html) for these bounds.
+These classifier controls affect fitted boundaries; they do not certify accuracy on unseen designs.
+
 ## Regression metric behavior
 
 `regression_metrics` excludes zero-weight observations before weighted arithmetic, scale estimation, and logarithmic-domain checks.
 Maximum error remains the unweighted maximum across every supplied row.
 Normalized positive weights make weighted metrics independent of a common finite weight scale.
 
+Mean absolute percentage error (MAPE) averages absolute residuals divided by absolute observations, then multiplies by 100.
+Symmetric mean absolute percentage error (SMAPE) divides by the mean of absolute observed and predicted responses.
+It also multiplies by 100, giving a percentage range from zero to 200.
+Each denominator has a local floating-point spacing floor based on effective response magnitudes.
+The floor prevents division by zero. MAPE near zero can still be very large or infinite.
+The weighted median orders absolute residuals and locates half the cumulative positive weight.
+At a half-weight boundary within rounding tolerance, it averages the two adjacent residuals.
+
 Root metrics are calculated separately from squared metrics.
 Root mean squared error (RMSE) and residual standard deviation can therefore remain finite when squared values exceed float64 range.
 Mean squared logarithmic error (MSLE) and root mean squared logarithmic error (RMSLE) are undefined for negative effective observations.
-These metric outputs return `NaN` with a warning.
+They use natural-log residuals `log(1+observed) - log(1+predicted)`.
+This transform reduces the influence of large absolute response differences.
+Negative effective observations or predictions make these outputs return `NaN` with a warning.
 A zero-weight negative observation does not invalidate logarithmic metrics.
 
 `n_predictors=None` means the predictor count is unknown.

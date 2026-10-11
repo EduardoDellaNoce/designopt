@@ -55,8 +55,11 @@ type BoolArray = NDArray[np.bool_]
 
 @dataclass(slots=True)
 class StubSurrogate:
-    """Updatable deterministic (reproducible for the same inputs) multi-output model used by
-    workflow tests.
+    """Retain training rows and return controlled multi-output predictions.
+
+    Fit and update retain observations without learning a new prediction function.
+    This isolates workflow updates from model-fitting accuracy.
+    Default predictions repeat the first coordinate across outputs.
     """
 
     mean_function: Callable[[FloatArray, int], FloatArray] | None = None
@@ -156,9 +159,10 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
             plt.close(number)
 
     def test_random_limit_and_exploration_routes_cover_regions_and_options(self) -> None:
-        """Random routes honor counts, vector limits, maximin, and fallbacks.
+        """Random routes honor counts and vector limits for both outside regions.
 
-        Maximin chooses the candidate farthest from its nearest observed design.
+        The coordinate model makes each response equal to its design coordinate.
+        Inclusive limit boundaries and strict outside regions give analytic selections.
         """
 
         candidates = np.array([[0.1], [0.25], [0.5], [0.75], [0.9]])
@@ -218,10 +222,58 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
                 maximum_tolerance_cutoff=0.01,
             )
 
-    def test_point_model_exploration_bounds_pairwise_distance_blocks(self) -> None:
-        """Maximin fallback preserves exact scores without a full pairwise tensor.
+    def test_random_exploration_selects_the_farthest_eligible_candidate(self) -> None:
+        """Exploration ranks eligible candidates by their nearest-observation distance.
 
-        Maximin chooses the candidate farthest from its nearest observed design.
+        Maximin selects the largest such distance.
+        The distances for 0.25 and 0.4 are 0.25 and 0.1, respectively.
+        Both candidates lie inside the requested response interval.
+        """
+
+        candidates = np.array([[0.25], [0.4]])
+        selected = sample_exploration_random(
+            self.model,
+            self.box,
+            0,
+            0.2,
+            0.45,
+            2,
+            sampling_function=lambda box, count, rng: candidates.copy(),
+            region_growth_rate=1.0,
+        )
+        np.testing.assert_allclose(selected, [[0.25]], rtol=1e-12, atol=1e-12)
+
+    def test_random_routes_retain_the_candidate_closest_to_unreached_limits(self) -> None:
+        """Random routes retain a useful proposal when no regional candidate exists.
+
+        Responses 0.4 and 0.95 lie outside the requested interval [0.6, 0.8].
+        Their nearest-boundary distances are 0.2 and 0.15, respectively.
+        Neither meets the limit route's default maximum cutoff of 0.1.
+        Both routes therefore retain 0.95 as the closest predicted-region candidate.
+        This fallback does not guarantee region membership.
+        """
+
+        candidates = np.array([[0.4], [0.95]])
+        for function in (sample_limit_random, sample_exploration_random):
+            with self.subTest(function=function.__name__):
+                selected = function(
+                    self.model,
+                    self.box,
+                    0,
+                    0.6,
+                    0.8,
+                    2,
+                    sampling_function=lambda box, count, rng: candidates.copy(),
+                    region_growth_rate=1.0,
+                )
+                np.testing.assert_allclose(selected, [[0.95]], rtol=1e-12, atol=1e-12)
+
+    def test_point_model_exploration_selects_analytic_maximin_design_from_large_pools(self) -> None:
+        """Point-model exploration selects the analytic maximum nearest-observation distance.
+
+        All retained observations lie at the origin in a unit box.
+        Candidate distance therefore equals its first coordinate and reaches one at [1, 0].
+        These output checks establish numerical selection, not an allocation bound.
         """
 
         class PointSurrogate(StubSurrogate):
@@ -399,9 +451,12 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
             self.assertTrue(relation(float(first[0, 0])))
 
     def test_optimal_routes_forward_callbacks_and_filter_exploration_region(self) -> None:
-        """Optimal routes select maximum acquisition and mask infeasible optima.
+        """Optimal routes prefer regional candidates and retain a fallback when none qualify.
 
         Acquisition is a score used to choose the next expensive evaluation.
+        If any candidate meets the predicted region, exclude violating candidates.
+        If all candidates violate it, retain the bounded candidate with the largest acquisition.
+        Predicted-region membership is a preference, not a guaranteed result.
         """
 
         starts = np.array([[0.2], [0.8]])
@@ -462,6 +517,7 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
         )
         np.testing.assert_allclose(explored, [[0.5]], rtol=1e-12, atol=1e-12)
 
+        # Both starts violate [0.4, 0.6]; the best bounded candidate remains useful.
         all_infeasible = sample_exploration_optimal_acquisition(
             self.model,
             self.box,
@@ -738,6 +794,7 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
         self.assertIsNotNone(observed_training_options)
         assert observed_training_options is not None
         self.assertEqual(observed_training_options[0], {"C": 4.0})
+        self.assertEqual(observed_training_options[1], {"nu": 0.1})
         self.assertEqual(result.iterations[0].mapping_metadata, {"designs": [[0.49]]})
         np.testing.assert_allclose(result.iterations[0].performance, [[0.49]], atol=1e-12)
         np.testing.assert_allclose(result.iterations[0].physical_feasibility, [[0.51]], atol=1e-12)
@@ -794,7 +851,15 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
             )
 
     def test_uncertainty_score_search_records_checked_multioutput(self) -> None:
-        """Fully correct candidate classifications have no observed error threshold."""
+        """Checked classifications agree although the two predicted outputs are swapped.
+
+        Each output uses the interval [0, 0.6], whose width supplies the normalization divisor.
+        A positive deficit means a violated limit; each deficit uses the nearer active limit.
+        At x=0.25, the swapped predictions have deficits 0.25 and -5/12.
+        Shared limits and symmetric scoring preserve combined labels and scores after the swap.
+        The five-row pool fits the evaluation budget, so every candidate is checked.
+        NoErrorsObserved applies to those rows; it does not certify the continuous domain.
+        """
 
         model = StubSurrogate(
             mean_function=lambda samples, columns: np.column_stack(
@@ -958,6 +1023,7 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
         self.assertIn(("direction", 17), calls)
         self.assertIn(("sample", 19), calls)
         self.assertIn(("acquisition", 23), calls)
+        self.assertIn(("optimizer", 29), calls)
         self.assertEqual(selected.shape, (1, 1))
         self.assertTrue(np.all(selected >= self.box.lower))
         self.assertTrue(np.all(selected <= self.box.upper))
@@ -1401,7 +1467,7 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
         np.testing.assert_allclose(empty.measures, [[0.4]], atol=1e-12)
         self.assertEqual(empty.iterations[0].selected_designs.shape, (0, 1))
 
-    def test_top_down_mapping_deduplicates_all_sampling_batches_stably(self) -> None:
+    def test_top_down_mapping_deduplicates_all_sampling_batches(self) -> None:
         """Repeated regional proposals retain one evaluation per distinct design."""
 
         mapping = RecordingMapping()

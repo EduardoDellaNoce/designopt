@@ -30,7 +30,7 @@ from designopt.sso import (
 from designopt.surrogate import LinearSurrogate, Prediction
 
 
-class MappingEvaluatorBehaviorTests(unittest.TestCase):
+class MappingEvaluatorIntegrationTests(unittest.TestCase):
     """Check surrogate predictions, evaluation deficits, metadata, and extrapolation handling."""
 
     def test_surrogate_mapping_is_an_end_to_end_fast_forward_mapping(self) -> None:

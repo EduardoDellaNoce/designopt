@@ -764,11 +764,22 @@ def _validate_strategy_options(
 
 @dataclass(frozen=True, slots=True)
 class LimitCandidateStrategy:
-    """Select designs with greatest Gaussian limit-misclassification risk.
+    """Select designs with the largest configured limit-acquisition score.
 
-    A Gaussian prediction uses a normal distribution for uncertain responses.
-    Acquisition scores rank candidate designs by their predicted response-limit
-    uncertainty.
+    The default score subtracts nearest-boundary distance from exploration-scaled predictive
+    deviation.
+    Take the largest score across the requested outputs. At the default exploration factor zero,
+    bounded outputs favor means nearest a response boundary, on either side.
+    A positive factor adds uncertainty; positive infinity selects maximum predictive deviation.
+    Outputs without finite limits contribute exploration-scaled deviation. At factor zero,
+    their zero scores can dominate negative bounded-output scores and produce tied design rankings.
+
+    Increasing the factor expands a band around the predicted mean.
+    For a bounded output, a positive margin means this band reaches across the nearest response
+    boundary.
+    The Gaussian assumption models uncertain responses with normal distributions.
+    This default score is a margin, not a misclassification probability.
+    A custom acquisition_function defines its own ranking.
     """
 
     sampler: CandidateSampler = uniform_candidate_sampler
@@ -793,7 +804,7 @@ class LimitCandidateStrategy:
         )
 
     def __call__(self, request: CandidateRequest) -> CandidateSelection:
-        """Rank novel candidates by their predicted response-limit risk.
+        """Rank eligible candidates by the configured limit-acquisition score.
 
         Parameters
         ----------
@@ -804,8 +815,18 @@ class LimitCandidateStrategy:
         -------
         CandidateSelection
             Largest eligible gains, including eligible optimizer refinements. Remove
-            known rows before truncation when repeats are disabled. Limit uncertainty
-            measures the risk of assigning the wrong response-feasibility label.
+            known rows before truncation when repeats are disabled.
+
+        Notes
+        -----
+        The default acquisition subtracts nearest-boundary distance from exploration-scaled
+        deviation.
+        On bounded outputs, factor zero favors means nearest a response boundary, on either side.
+        A positive factor expands a band around the mean; this is a margin, not a probability.
+        Take the largest output score for each design. At zero, unbounded outputs can dominate
+        negative margins.
+        Unbounded outputs contribute exploration-scaled deviation. Positive infinity selects only
+        maximum deviation.
         """
         candidates = _validate_candidates(
             self.sampler(request.design_space, self.number_candidates, request.rng),
@@ -813,7 +834,7 @@ class LimitCandidateStrategy:
         )
 
         def acquisition(designs: FloatArray) -> FloatArray:
-            """Evaluate limit-misclassification scores for candidate designs.
+            """Evaluate the configured limit-acquisition scores for candidate designs.
 
             Parameters
             ----------
@@ -1121,8 +1142,8 @@ def train_top_down(
     iterations : int, default=30
         Nonnegative number of active-learning iterations.
     limit_strategy, exploration_strategy : callable, optional
-        Candidate strategies; built-in Gaussian-risk and uncertainty strategies
-        are used when omitted.
+        Candidate strategies. Defaults use a nearest-boundary margin for limit selection
+        and uncertainty or nearest-training distance for exploration.
     individual_limit_cadence, pure_exploration_cadence : int or inf, optional
         Positive iteration intervals. For limit sampling, infinity disables
         split-limit rounds but retains combined rounds; None disables all limit
@@ -1130,7 +1151,9 @@ def train_top_down(
     acquisition_parameters_initial : object, optional
         Initial state passed through candidate requests.
     acquisition_parameters_update_function : callable, optional
-        Updates acquisition state before iterations after the first.
+        Updates acquisition state before proposals on iterations two onward.
+        Receives the current state and upcoming one-based iteration number.
+        Budget checks occur first and can prevent an update. There is no final post-round call.
     initial_model : SurrogateModel, optional
         Fitted model whose retained samples replace ``initial_designs``.
         Retained observations can lie outside the current proposal bounds.
@@ -1869,7 +1892,10 @@ def train_top_down_mapping(
     acquisition_parameters_initial : object, optional
         Initial acquisition state passed to both regional routes.
     acquisition_parameters_update_function : callable, optional
-        Callback producing the next acquisition state after each iteration.
+        Callback updating acquisition state before proposals on iterations two onward.
+        Receives the current state and upcoming one-based iteration number, with configured keyword
+        options.
+        Budget checks occur first and can prevent an update. There is no final post-round call.
     acquisition_parameters_update_options : mapping, optional
         Keyword arguments forwarded to the acquisition-state update callback.
     sampling_common_options : mapping, optional

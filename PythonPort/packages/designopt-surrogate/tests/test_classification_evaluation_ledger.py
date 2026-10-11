@@ -322,7 +322,11 @@ def test_invalid_initial_evaluation_ledger_fails_before_physical_evaluation(know
 
 
 def test_classifier_truth_keeps_negative_infinity_neutral_for_upper_only_bounds() -> None:
-    """An inactive upper requirement is neutral without relaxing finite lower bounds."""
+    """A negative-infinity response satisfies an upper-only requirement.
+
+    The finite upper limit remains active in both calls.
+    Adding a finite lower bound rejects that response through the inclusive lower comparison.
+    """
     measures = np.array([[-np.inf], [0.2], [1.2]])
 
     assert_array_equal(classify_designs(measures, -np.inf, 1.0), [True, True, False])

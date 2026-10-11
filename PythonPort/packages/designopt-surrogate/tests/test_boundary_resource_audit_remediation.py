@@ -123,7 +123,11 @@ def test_marching_tetrahedra_stops_dense_triangle_retention_at_the_byte_limit() 
 def test_public_three_dimensional_boundary_uses_the_scoped_geometry_allowance(
     route: str, agg_figure: Figure
 ) -> None:
-    """Both public routes reject the formerly admitted dense grid and accept a larger allowance."""
+    """Both public routes admit the same dense grid only with sufficient byte allowance.
+
+    The allowance covers screening arrays and retained triangles.
+    The five nodes per axis stay fixed while the permitted storage changes.
+    """
     axes = agg_figure.add_subplot(projection="3d")
     field = GridField(np.array([[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]]), dense=True)
     for allowance, succeeds in ((20000, False), (200000, True)):
@@ -155,7 +159,10 @@ def test_public_three_dimensional_boundary_uses_the_scoped_geometry_allowance(
 def test_classifier_two_dimensional_policy_can_limit_and_admit_the_same_grid(
     agg_figure: Figure,
 ) -> None:
-    """The new explicit policy reaches the contour counterpart without changing resolution."""
+    """An eight-row allowance rejects the same three-by-three grid admitted by nine rows.
+
+    The sample limit controls grid admission while the scientific resolution stays fixed.
+    """
     axes = agg_figure.subplots()
     field = GridField(np.array([[0.0, 0.0], [1.0, 1.0]]))
     with pytest.raises(OverflowError, match="maximum_samples"):

@@ -210,8 +210,10 @@ class RegressionMetrics(ImmutableArrayRecord):
     MAE means mean absolute error; MSE means mean squared error; RMSE is its
     independently calculated square root.
     MAPE means mean absolute percentage error; SMAPE means symmetric mean absolute
-    percentage error.
-    MSLE means mean squared logarithmic error; RMSLE is its square root.
+    percentage error. Both use percentage units, with the denominator conventions in
+    regression_metrics.
+    MSLE means mean squared logarithmic error, using natural logarithms of one plus each response.
+    RMSLE is its square root.
     R-squared compares residual squared error with observed response variation; its
     adjusted form accounts for the predictor count.
     Mean bias is the signed average residual. Explained variance compares residual
@@ -294,6 +296,25 @@ def regression_metrics(
 
     Notes
     -----
+    Let y be an observed response, p its prediction, and r = y - p.
+    For each output, normalize positive observation weights w to sum to one.
+    Mean absolute percentage error (MAPE) is ``100*sum(w*abs(r)/max(abs(y), t_y))``.
+    The floor t_y is local floating-point spacing at the largest effective absolute observation.
+    Symmetric mean absolute percentage error (SMAPE) is
+    ``100*sum(w*abs(r)/max((abs(y)+abs(p))/2, t_s))``.
+    The floor t_s uses the largest effective absolute observation or prediction.
+    At the largest finite magnitude, use spacing to its lower neighbor.
+    These floors prevent zero denominators. MAPE near zero can still be very large or infinite.
+    SMAPE uses the mean of the two absolute magnitudes; its percentage range is zero to 200.
+
+    Mean squared logarithmic error (MSLE) uses residuals ``log(1+y) - log(1+p)``.
+    These natural logarithms reduce the influence of large absolute response differences.
+    Negative effective observations or predictions make this output unavailable.
+    The weighted median orders absolute residuals and finds half their cumulative positive weight.
+    If a cumulative boundary equals half within rounding tolerance, average its two adjacent
+    residuals.
+    Otherwise, use the residual at the first cumulative boundary reaching half.
+
     Form residuals only after selecting effective positive-weight observations.
     Normalize their weights and use scaled binary representations for extreme
     magnitudes. Adjusted R-squared additionally requires a known predictor count and

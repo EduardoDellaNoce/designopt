@@ -398,20 +398,26 @@ def gaussian_misclassification_acquisition(
         One score per prediction row. Larger values indicate a more promising
         limit crossing. Unavailable uncertainty raises ValueError.
 
-    In this acquisition definition, values nearest zero are on
-    the predicted boundary, and an increasing exploration factor expands the
-    uncertainty band. Positive infinity requests pure uncertainty.
+    At factor zero, each bounded output scores the negative distance to its nearest boundary.
+    This applies on either side. An unbounded output contributes zero and can dominate negative
+    scores.
+    Positive infinity requests pure uncertainty.
 
     Notes
     -----
-    Combine signed distance to the active response limits with the exploration-scaled
-    standard deviation. Select the largest margin across outputs to target the most
-    uncertain limit crossing.
+    For a finite exploration factor k, each output score is ``k*sigma - d``.
+    Here sigma is its predictive standard deviation. Distance d is the absolute distance
+    from its predicted mean to the nearest finite response boundary.
+    If an output has no finite boundary, its score is ``k*sigma``.
+    Return the largest output score for each design. With k equal to positive infinity,
+    return the largest predictive standard deviation instead.
 
-    An acquisition score ranks candidates for the next evaluation; it is not itself a
-    probability.
+    Increasing k expands the uncertainty band around the mean.
+    For a bounded output, a positive margin means this band reaches across the nearest boundary.
+    The margin sign does not indicate whether the mean satisfies the response limits.
     The Gaussian assumption models each uncertain response with a normal distribution.
-    A signed margin indicates which side of a response limit the prediction reaches.
+    This acquisition ranks candidates; it is not a misclassification probability.
+    ``gaussian_misclassification_probability`` calculates that separate probability quantity.
     """
     if options:
         names = ", ".join(sorted(options))
@@ -591,7 +597,7 @@ def train_active(
     work_policy: LearningWorkPolicy | None = None,
     trace_sink: Callable[[Any], None] | None = None,
 ) -> ActiveLearningResult:
-    """Train by repeatedly sampling the most uncertain requirement boundary.
+    """Train by selecting, evaluating, and refitting the largest acquisition score.
 
     Parameters
     ----------
@@ -624,7 +630,10 @@ def train_active(
         Function converting model predictions, measure limits, and the
         exploration factor into one finite score per candidate.
     exploration_factor : float, default=0.0
-        Value forwarded unchanged to ``acquisition_function``.
+        Value forwarded unchanged to ``acquisition_function``. The default acquisition
+        uses zero to score bounded outputs by negative distance to a response boundary. A positive
+        factor
+        adds predictive deviation; positive infinity requests only maximum deviation.
 
     allow_repeated_evaluations : bool, default=False
         Exclude already observed designs, including duplicate initial rows.
@@ -668,6 +677,13 @@ def train_active(
     acquisition score. Evaluate that design, append the observed response, and create a
     fresh fitted model. Work limits can stop proposals, fits, predictions, or evaluation
     rows independently.
+
+    The default acquisition subtracts nearest-boundary distance from exploration-scaled
+    predictive deviation, then takes the largest score across outputs. On bounded outputs,
+    factor zero favors means nearest a boundary, including means outside the response limits.
+    An output without finite limits contributes exploration-scaled deviation. At factor zero,
+    its zero score can dominate negative bounded-output scores and produce tied design rankings.
+    This score ranks evaluations; it does not give a misclassification probability.
 
     A model factory creates a fresh model. Acquisition assigns each candidate a score
     for the next evaluation.

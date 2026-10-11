@@ -28,6 +28,14 @@ Python model families are `LinearSurrogate`, `PolynomialSurrogate`,
 `stepwise_linear_surrogate` returns a stepwise model. Neither offers the generic
 search arguments. The kernel, tree, ensemble, neural-network, and support vector machine (SVM) regression factories return `SklearnRegressorSurrogate` and support `parameter_space`,
 `search_method`, and `search_options`. scikit-learn is a required dependency.
+The wrapper-owned defaults also affect work and fitted model flexibility.
+Randomized parameter search tests up to twenty configurations per output with seed zero.
+`search_options` can change that search budget and seed.
+The neural-network wrapper defaults to one hidden layer of one hundred units, one thousand training iterations, and seed zero.
+The random-forest wrapper defaults to one hundred trees and seed zero.
+Larger searches, networks, or iteration limits can increase fitting work; they do not guarantee better held-out predictions.
+Read the [sklearn wrapper reference](api/modules/designopt/surrogate/sklearn_models.md) for estimator-specific settings.
+
 `gaussian_process_search_surrogate` selects Python kernel/basis families using
 cross-validation and records candidate scores and the selected configuration.
 Cross-validation trains on some data groups and checks predictions on held-out groups called folds.
@@ -78,6 +86,14 @@ positive-for-True `decision_function`, and `support_vectors_` in original design
 coordinates, including models fitted through a standardizing Pipeline. These
 adapters work directly with the public classifier boundary/training-data plots.
 
+The classifier wrapper defaults to a radial basis function (RBF) kernel and `gamma="scale"`.
+Two-class fitting uses `class_weight="balanced"`; one-class fitting uses `nu=0.05`.
+The RBF kernel gives a smooth, nonlinear decision boundary.
+Gamma controls its spatial scale. Class weights change the relative influence of the two training classes.
+Nu sets an upper bound on the training-error fraction and a lower bound on the support-vector fraction.
+It does not certify prediction reliability.
+Read the [classifier reference](api/modules/designopt/surrogate/classification.md) before changing these estimator settings.
+
 `train_svm_active` supports continued training and broadcasts scalar requirement limits over every measured output.
 Broadcasting expands compatible length-one or missing array axes, so one scalar limit applies to every response column. It fills the maximum requested batch from
 ranked distinct candidates when available. `snapshot_policy` uses the shared
@@ -87,8 +103,34 @@ A trace sink is a caller-supplied function or object that accepts records for ex
 
 ## Active learning and history
 
-`train_active` selects the most uncertain point from a sampled candidate pool.
-`train_bayesian_uncertainty` instead uses a caller-supplied `UncertaintyOptimizer`
+`train_active` samples a candidate pool and selects the largest eligible acquisition score.
+An acquisition score ranks candidates for the next expensive evaluation.
+The default is `gaussian_misclassification_acquisition` with `exploration_factor=0.0`.
+This score is a signed limit-crossing margin, not a misclassification probability.
+
+| Exploration factor | Default acquisition behavior |
+| --- | --- |
+| `0.0`, the default | For limited outputs, rank by distance to the closest response limit. Predictive deviation does not affect ranking. |
+| A finite positive value | Add the factor times predictive standard deviation to the limit score. |
+| Positive infinity | Select the largest predictive standard deviation across response columns. |
+
+For each limited response, let `d` be its mean's absolute distance to the closest finite limit.
+The finite-factor score is `exploration_factor * standard_deviation - d`.
+A mean outside the permitted interval uses its distance to the nearer endpoint.
+The candidate score is the largest response score.
+An output without either finite limit contributes `exploration_factor * standard_deviation`.
+At zero, that output contributes zero and can outrank negative scores from limited outputs.
+The default acquisition still requires predictive standard deviations, even when their multiplier is zero.
+
+For a limited response, this formula expands an uncertainty band toward a response boundary.
+A negative margin means the band has not reached that boundary.
+Zero means it touches the boundary. A positive margin means it crosses the boundary.
+A larger finite factor gives more weight to uncertain predictions.
+Response units and output scales affect the score.
+This ranking rule does not certify prediction accuracy or limit satisfaction.
+Read the [active-learning reference](api/modules/designopt/surrogate/active_learning.md) for the full acquisition and trainer contracts.
+
+`train_bayesian_uncertainty` uses a caller-supplied `UncertaintyOptimizer`
 (default `scipy_uncertainty_optimizer`) to maximize each response's standard
 deviation. `BayesianMeasureSelection` records the selection outcome.
 `gaussian_misclassification_probability` and its acquisition wrapper are
@@ -107,7 +149,7 @@ rows. Set it to True for deliberate noisy repeats. Basic
 top-down iteration records additionally expose skipped-repeat counts. All three
 result families now retain actual `evaluated_rows`, `model_fits`, `stop_reason`,
 effective options and work evidence independently of trace retention. See the
-[result records](api/surrogates.md) for each route's available channels, the groups of retained values.
+[learning result records](api/surrogates.md#learning-result-records) for each route's available channels, the groups of retained values.
 Returned training data contains finite accepted observations.
 `logging_level=None` or `"off"` disables progress logging.
 
@@ -192,6 +234,20 @@ Final training matrices remain outside this trace and snapshot cap.
 
 ## Top-down sampling and plotting
 
+Regional ray samplers permit historical training designs outside the new proposal box.
+Selected training starts are projected into that box; retained observations are unchanged.
+The default start selector samples training-row indices with replacement, so repeated starts are allowed.
+With the default selector, pass `initial_point_selection_options={"replace": False}` to request distinct indices when enough rows exist.
+A smaller start pool reduces work and can miss useful boundary candidates.
+Read the [sampling reference](api/modules/designopt/surrogate/sampling.md) for ray and optimized-acquisition options.
+
+Top-down acquisition updates run before proposals from round two onward, after budget preflight.
+There is no update before round one and no final post-round update.
+The mapping wrapper forwards the upcoming one-based iteration number.
+An exhausted budget can prevent the next update call.
+This timing lets an update use completed evidence to configure the next proposal.
+Read the [top-down reference](api/modules/designopt/surrogate/top_down.md) for callback inputs and retained state.
+
 `train_top_down` and `train_top_down_mapping` accept candidate strategies and
 validate every selected design's width, finiteness, and box membership before
 calling the expensive evaluator. `individual_limit_cadence=None` disables all
@@ -244,6 +300,8 @@ weights remain valid when each held-out fold has positive diagnostic mass.
 The final fit uses all rows and their aligned fitting inputs. Work controls
 check known fold/prediction totals before work. `regression_metrics` normalizes finite
 sample weights without overflow.
+Metric names alone do not define percentage scales, near-zero denominators, logarithmic domains, or weighted medians.
+Read the [regression metric reference](api/modules/designopt/surrogate/metrics.md) for those conventions before comparing reported values.
 `find_uncertainty_score` scans score-stratified candidates within
 `maximum_evaluations` (default 500). `evaluation_batch_size` (default 64) limits
 physical rows per mapping call independently of the total physical-row budget.

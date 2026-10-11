@@ -209,13 +209,16 @@ def test_surrogate_boundary_returns_usable_contour_and_interpolated_root() -> No
         np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]), np.array([0.0, 1.0, 1.0])
     )
     figure = Figure()
-    axis = figure.subplots()
-    handles = plot_surrogate_boundary(axis, model, 0.5, interpolation_points=8)
-    assert handles and handles[0].axes is axis
-    assert any(path.vertices.size for path in handles[0].get_paths())
-    one = LinearSurrogate().fit(np.array([[0.0], [1.0]]), np.array([0.0, 1.0]))
-    line = plot_surrogate_boundary(axis, one, 0.5, interpolation_points=3)[0]
-    assert_allclose(line.get_xdata(), [0.5], atol=1e-12)
+    try:
+        axis = figure.subplots()
+        handles = plot_surrogate_boundary(axis, model, 0.5, interpolation_points=8)
+        assert handles and handles[0].axes is axis
+        assert any(path.vertices.size for path in handles[0].get_paths())
+        one = LinearSurrogate().fit(np.array([[0.0], [1.0]]), np.array([0.0, 1.0]))
+        line = plot_surrogate_boundary(axis, one, 0.5, interpolation_points=3)[0]
+        assert_allclose(line.get_xdata(), [0.5], atol=1e-12)
+    finally:
+        figure.clear()
 
 
 @pytest.mark.parametrize("origin,scale", [(0.0, 1.0), (1e6, 1.0), (0.0, 1e-8)])
@@ -376,14 +379,18 @@ def test_plotting_budget_and_failed_predictions_do_not_leak_figures() -> None:
     figures.
     """
     model = LinearSurrogate().fit(np.array([[0.0], [1.0]]), np.array([0.0, 1.0]))
-    with pytest.raises(OverflowError, match="maximum_samples"):
-        plot_surrogate_boundary(
-            Figure().subplots(),
-            model,
-            0.5,
-            interpolation_points=8,
-            resource_policy=ResourceBudgetPolicy(maximum_samples=1),
-        )
+    figure = Figure()
+    try:
+        with pytest.raises(OverflowError, match="maximum_samples"):
+            plot_surrogate_boundary(
+                figure.subplots(),
+                model,
+                0.5,
+                interpolation_points=8,
+                resource_policy=ResourceBudgetPolicy(maximum_samples=1),
+            )
+    finally:
+        figure.clear()
 
     class Broken:
         design_samples = model.design_samples

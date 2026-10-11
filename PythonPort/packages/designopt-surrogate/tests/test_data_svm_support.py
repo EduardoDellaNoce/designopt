@@ -6,7 +6,6 @@ Controlled planes, labels, and support vectors define the expected plot geometry
 
 Support vectors are selected training points that define the fitted support-vector
 machine boundary.
-Support vectors are selected training points that define the fitted classifier boundary.
 unittest.TestCase groups tests with optional setUp preparation and tearDown cleanup
 before and after each test.
 
@@ -70,8 +69,6 @@ class ClassifierPlotTests(unittest.TestCase):
 
         The caller creates the supplied axes and remains responsible for closing their
         figure.
-        The caller creates the supplied figure or axes and remains responsible for
-        closing the figure.
         """
         figure = plt.figure()
         self.addCleanup(plt.close, figure)

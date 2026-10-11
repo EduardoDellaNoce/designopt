@@ -348,6 +348,8 @@ def train_svm_classifier(
         Desired inclusive-limit classification labels.
     two_class_options, one_class_options : mapping, optional
         Estimator keyword overrides for ``SVC`` and ``OneClassSVM``.
+        Both default to ``kernel="rbf"`` and ``gamma="scale"``. Two-class fitting
+        supplies ``class_weight="balanced"``; one-class fitting supplies ``nu=0.05``.
     sample_weight : ndarray of shape (n_sample,), optional
         Nonnegative aligned observation weights.
     fit_metadata : FitMetadataPolicy, optional
@@ -375,7 +377,13 @@ def train_svm_classifier(
     A support-vector machine fits a separating boundary using selected observations
     called support vectors.
     The one-class initialization fits the region occupied by available observations
-    before both Boolean labels have been seen.
+    before both Boolean labels have been seen. Balanced class weights scale class penalties
+    inversely with training-label frequency, giving rarer labels greater per-row influence.
+    With default unit observation weights and ideal optimization, nu sets two fraction bounds.
+    It bounds the training-error fraction above and the support-vector fraction below.
+    These fitting bounds do not certify unseen-design accuracy.
+    The radial basis function (RBF) kernel decreases similarity with squared coordinate distance.
+    The scale setting chooses its coefficient from training-coordinate variance and input width.
     Option mappings store parameter names as keys and their settings as values.
     """
 

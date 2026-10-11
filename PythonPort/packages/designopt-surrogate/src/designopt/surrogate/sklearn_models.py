@@ -441,6 +441,7 @@ def hyperparameter_search_surrogate(
         Exhaustive grid search or randomized search strategy.
     search_options : mapping, optional
         Options forwarded to ``GridSearchCV`` or ``RandomizedSearchCV``.
+        Random search supplies ``n_iter=20`` and ``random_state=0`` unless overridden.
 
     Returns
     -------
@@ -451,7 +452,11 @@ def hyperparameter_search_surrogate(
     -----
     Compare candidate parameter settings on held-out folds. Grid search checks every
     configured combination; randomized search samples configured settings. Clone the
-    search wrapper separately for each response output.
+    search wrapper separately for each response output. Random search tries up to 20
+    configurations per output by default. Increase n_iter through search_options to
+    explore more configurations at added fitting cost. This can improve selection,
+    but it does not guarantee a better fit or an exhaustive search.
+    The zero random seed reproduces configuration choices for the same inputs.
 
     Hyperparameters are estimator settings chosen before fitting, such as penalty
     strengths.
@@ -573,8 +578,7 @@ def ensemble_tree_surrogate(
         Options forwarded to the selected scikit-learn search object.
     **estimator_options : object
         Options forwarded to ``RandomForestRegressor``; overrides the default
-        100 estimators and deterministic (reproducible for the same inputs) random state when
-        supplied.
+        ``n_estimators=100`` and ``random_state=0`` when supplied.
 
     Returns
     -------
@@ -587,7 +591,8 @@ def ensemble_tree_surrogate(
     observation and feature choices.
     A mapping stores parameter names and candidate values. Cross-validation assesses
     settings using groups withheld from fitting.
-    The random seed is the initial value that makes those random choices reproducible.
+    More trees require more fitting and prediction work. They can reduce averaging variability,
+    but do not guarantee lower error. The zero random seed reproduces choices for the same inputs.
     """
 
     try:
@@ -725,7 +730,9 @@ def neural_network_surrogate(
     search_options : mapping, optional
         Options forwarded to the selected scikit-learn search object.
     **estimator_options : object
-        Options forwarded to ``MLPRegressor`` after applying documented defaults.
+        Options forwarded to ``MLPRegressor``. Wrapper defaults are
+        ``hidden_layer_sizes=(100,)``, ``max_iter=1000``, and ``random_state=0``.
+        Supplied options override these defaults.
 
     Returns
     -------
@@ -740,6 +747,11 @@ def neural_network_surrogate(
     deviations.
     A mapping stores parameter names and candidate values. Cross-validation assesses
     settings using observations withheld from fitting.
+    The default network has one hidden layer with 100 units and at most 1000 training iterations.
+    Wider layers increase fitted capacity and work; a larger iteration cap permits more
+    optimization.
+    Neither change guarantees lower validation error. The cap alone does not establish convergence.
+    The zero random seed reproduces initial random choices for the same inputs.
     """
 
     try:

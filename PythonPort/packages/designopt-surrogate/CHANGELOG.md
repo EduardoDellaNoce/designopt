@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Explain acquisition factors through boundary distance and predictive deviation. Correct acquisition-update callback timing.
+  State that historical ray-sampling rows may lie outside proposal bounds and replacement-selected starts can repeat.
+- Document resource and nonconvergence policies, wrapper-owned scientific defaults, and regression metric conventions.
+  Explain analytic test references and forwarded callback options. Preserve models, histories, and search defaults.
+
 - Explain sampling, covariance, metrics, learning work, and validation contracts through behavior and theory.
   Keep numerical methods and defaults unchanged. Isolate model fixtures and use numerical tolerances and stable parameter diagnostics.
 

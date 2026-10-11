@@ -782,6 +782,11 @@ def sample_limit_random(
     rng : numpy.random.Generator, optional
         Generator controlling candidate sampling.
 
+    resource_policy : ResourceBudgetPolicy, optional
+        Bounds sample rows and estimated known array storage before allocation.
+        Defaults permit 2,000,000 rows and 512 mebibytes (MiB) of estimated arrays.
+        Exceeding a bound raises OverflowError. The estimate excludes collaborator
+        and pairwise-distance implementation workspace.
     evaluation_ledger : ndarray or None
         Previously evaluated coordinates supplied by a learning workflow.
     allow_repeated_evaluations : bool, default=True
@@ -883,6 +888,11 @@ def sample_exploration_random(
     rng : numpy.random.Generator, optional
         Generator controlling sampling.
 
+    resource_policy : ResourceBudgetPolicy, optional
+        Bounds sample rows and estimated known array storage before allocation.
+        Defaults permit 2,000,000 rows and 512 mebibytes (MiB) of estimated arrays.
+        Exceeding a bound raises OverflowError. The estimate excludes collaborator
+        and pairwise-distance implementation workspace.
     evaluation_ledger : ndarray or None
         Previously evaluated coordinates supplied by a learning workflow.
     allow_repeated_evaluations : bool, default=True
@@ -1091,7 +1101,7 @@ def sample_limit_line_search(
     model : RetainedPredictionModel
         Fitted surrogate retaining training designs and measures.
     design_space : Box
-        Bounded design region containing the retained training designs.
+        Bounds for new proposals. Historical training designs can lie outside them.
     measure_index : int
         Zero-based predicted-output column used for limit classification.
     lower_limit, upper_limit : array_like
@@ -1103,9 +1113,11 @@ def sample_limit_line_search(
     max_line_search_iterations : int
         Iteration limit for each regional ray search.
     initial_point_selector : InitialPointSelector, optional
-        Callback choosing distinct training-row indices as ray starts.
+        Callback choosing training-row indices as ray starts. The default samples with replacement.
+        Repeated indices are permitted; selected starts are projected into the proposal box.
     initial_point_selection_options : mapping, optional
-        Keyword settings forwarded to ``initial_point_selector``.
+        Keyword settings forwarded to ``initial_point_selector``. Set ``replace=False``
+        with the default selector for distinct indices when enough training rows are available.
     direction_sampling_function : DirectionSamplingFunction, optional
         Callback generating one direction vector per selected start.
     direction_sampling_options : mapping, optional
@@ -1119,6 +1131,11 @@ def sample_limit_line_search(
     rng : numpy.random.Generator, optional
         Generator controlling start and direction choices.
 
+    resource_policy : ResourceBudgetPolicy, optional
+        Bounds sample rows and estimated known array storage before allocation.
+        Defaults permit 2,000,000 rows and 512 mebibytes (MiB) of estimated arrays.
+        Exceeding a bound raises OverflowError. The estimate excludes collaborator
+        and pairwise-distance implementation workspace.
     evaluation_ledger : ndarray or None
         Previously evaluated coordinates supplied by a learning workflow.
     allow_repeated_evaluations : bool, default=True
@@ -1244,7 +1261,7 @@ def sample_exploration_line_search(
     model : RetainedPredictionModel
         Fitted surrogate retaining training designs and measures.
     design_space : Box
-        Bounded design region containing the retained training designs.
+        Bounds for new proposals. Historical training designs can lie outside them.
     measure_index : int
         Zero-based predicted-output column defining regional membership.
     lower_limit, upper_limit : array_like or None
@@ -1256,9 +1273,11 @@ def sample_exploration_line_search(
     max_line_search_iterations : int, default=20
         Positive iteration limit for each regional ray search.
     initial_point_selector : InitialPointSelector, optional
-        Callback choosing distinct training-row indices as ray starts.
+        Callback choosing training-row indices as ray starts. The default samples with replacement.
+        Repeated indices are permitted; selected starts are projected into the proposal box.
     initial_point_selection_options : mapping, optional
-        Keyword settings forwarded to ``initial_point_selector``.
+        Keyword settings forwarded to ``initial_point_selector``. Set ``replace=False``
+        with the default selector for distinct indices when enough training rows are available.
     direction_sampling_function : DirectionSamplingFunction, optional
         Callback generating one direction vector per selected start.
     direction_sampling_options : mapping, optional
@@ -1270,6 +1289,11 @@ def sample_exploration_line_search(
     rng : numpy.random.Generator, optional
         Generator controlling random choices and chord interpolation.
 
+    resource_policy : ResourceBudgetPolicy, optional
+        Bounds sample rows and estimated known array storage before allocation.
+        Defaults permit 2,000,000 rows and 512 mebibytes (MiB) of estimated arrays.
+        Exceeding a bound raises OverflowError. The estimate excludes collaborator
+        and pairwise-distance implementation workspace.
     evaluation_ledger : ndarray or None
         Previously evaluated coordinates supplied by a learning workflow.
     allow_repeated_evaluations : bool, default=True
@@ -1467,9 +1491,18 @@ def sample_limit_optimal_acquisition(
         Bounded optimizer invoked independently for every trial start.
     optimizer_options : mapping, optional
         Keyword settings forwarded to ``optimizer``.
+    nonconvergence : {"use_candidate", "error"}, default="use_candidate"
+        Accept finite in-box candidates after reported nonconvergence, or raise RuntimeError.
+        Coordinate/objective-only callbacks provide no convergence evidence and remain accepted.
+        Configuration and callback errors propagate under either policy.
     rng : numpy.random.Generator, optional
         Generator controlling trial starts and stochastic optimizers.
 
+    resource_policy : ResourceBudgetPolicy, optional
+        Bounds sample rows and estimated known array storage before allocation.
+        Defaults permit 2,000,000 rows and 512 mebibytes (MiB) of estimated arrays.
+        Exceeding a bound raises OverflowError. The estimate excludes collaborator
+        and pairwise-distance implementation workspace.
     evaluation_ledger : ndarray or None
         Previously evaluated coordinates supplied by a learning workflow.
     allow_repeated_evaluations : bool, default=True
@@ -1485,7 +1518,8 @@ def sample_limit_optimal_acquisition(
     -----
     Optimize the limit-acquisition callback from each supplied start.
     Choose the candidate with the lowest negative acquisition objective.
-    Apply the configured policy to reported nonconvergence.
+    Apply the configured policy to reported nonconvergence. A useful bounded candidate
+    can exist before convergence; accepting it does not certify acquisition optimality.
     Standalone calls permit repeats; workflow callers can exclude ledger coordinates.
 
     Acquisition assigns a score for the next evaluation; the negative score becomes the
@@ -1636,9 +1670,18 @@ def sample_exploration_optimal_acquisition(
         Constrained optimizer invoked independently for every trial start.
     optimizer_options : mapping, optional
         Keyword settings forwarded to ``optimizer``.
+    nonconvergence : {"use_candidate", "error"}, default="use_candidate"
+        Accept finite in-box candidates after reported nonconvergence, or raise RuntimeError.
+        Coordinate/objective-only callbacks provide no convergence evidence and remain accepted.
+        Configuration and callback errors propagate under either policy.
     rng : numpy.random.Generator, optional
         Generator controlling starts and stochastic optimization.
 
+    resource_policy : ResourceBudgetPolicy, optional
+        Bounds sample rows and estimated known array storage before allocation.
+        Defaults permit 2,000,000 rows and 512 mebibytes (MiB) of estimated arrays.
+        Exceeding a bound raises OverflowError. The estimate excludes collaborator
+        and pairwise-distance implementation workspace.
     evaluation_ledger : ndarray or None
         Previously evaluated coordinates supplied by a learning workflow.
     allow_repeated_evaluations : bool, default=True
@@ -1655,7 +1698,8 @@ def sample_exploration_optimal_acquisition(
     -----
     Optimize acquisition with the requested predicted-region constraint. Select eligible
     bounded candidates by gain, retaining optimizer status separately from their
-    usefulness.
+    usefulness. A useful bounded candidate can exist before convergence.
+    Accepting it does not certify acquisition optimality or predicted-region membership.
 
     Acquisition assigns a score for the next evaluation. A constraint residual at or
     below zero indicates predicted-region membership.

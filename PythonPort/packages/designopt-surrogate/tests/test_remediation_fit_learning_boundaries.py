@@ -59,7 +59,13 @@ def fixed_gp(**options: object) -> GaussianProcessSurrogate:
 
 
 def test_response_variance_adds_modeled_noise_to_latent_variance() -> None:
-    """Response/latent uncertainties identify different modeled quantities."""
+    """Response variance exceeds latent variance by the observation-noise variance of 0.25.
+
+    Latent uncertainty describes the underlying modeled response.
+    Response uncertainty also includes observation noise.
+    Independent observation noise adds its variance to latent variance.
+    At the single observation, the manual latent posterior variance is 1 - 1 / 1.25 = 0.2.
+    """
     model = fixed_gp(basis="zero", standardize=False, length_scale=1.0, noise=0.25).fit(
         np.array([[0.0]]), np.array([[0.0]])
     )
