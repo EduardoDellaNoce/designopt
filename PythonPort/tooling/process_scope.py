@@ -1,11 +1,14 @@
-"""Start qualification workers and remove their remaining child processes.
+"""Start qualification workers and remove their remaining owned processes.
 
 Use Windows job objects or Portable Operating System Interface (POSIX) process groups to
-own the complete process lifetime.
+own the lifetime of their member processes.
 
 A Windows job object groups processes for termination and membership checks.
 Retained native process handles provide a separate process-exit confirmation.
-A process group groups related processes for signaling on POSIX systems.
+On POSIX systems, children normally inherit the worker's process group.
+Ownership follows group membership, rather than descendant ancestry.
+Cleanup assumes workers do not detach descendants into another group or session.
+Detached descendants are outside these membership checks and termination signals.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -95,7 +98,7 @@ class _Accounting(ctypes.Structure):
 
 
 class ProcessScope:
-    """Own the worker and child processes for one qualification stage.
+    """Own the worker and its process-group or Windows job members for one qualification stage.
 
     Parameters
     ----------
@@ -113,6 +116,9 @@ class ProcessScope:
     If the worker cannot join that job, startup fails. On Portable Operating System
     Interface (POSIX) systems, start a new session and clean its process group.
     Clean the group even when the group leader has already exited.
+    POSIX ownership follows process-group membership. Children normally inherit that group.
+    Workers must not detach descendants into another group or session.
+    These checks do not detect or terminate descendants that leave the owned group.
     """
 
     def __init__(self, workspace: Path) -> None:
@@ -337,11 +343,13 @@ class ProcessScope:
             return False
 
     def finish(self, process: subprocess.Popen[str], /) -> bool:
-        """Remove remaining processes and return whether any survived the parent exit.
+        """Remove remaining owned processes and return whether members survived the parent exit.
 
         Query the Windows job or check the process group before terminating members.
         On Windows, wait until the owned job is empty before returning.
         Retained handles also confirm native exit; snapshots do not freeze membership.
+        On Portable Operating System Interface (POSIX) systems, check owned group members.
+        Descendants that leave that group are outside this result and cleanup.
         """
         if os.name == "nt":
             try:
@@ -357,7 +365,9 @@ class ProcessScope:
 
         On Windows, confirm empty job accounting and native exit of retained member handles.
         Members created and removed between snapshots have no retained handle guarantee.
-        Otherwise, request termination, then force termination after a bounded wait.
+        On Portable Operating System Interface (POSIX) systems, signal only the owned group.
+        Request termination, then force termination after a bounded wait.
+        Children normally inherit this group. Detached descendants are outside these signals.
         Wait for a running parent process to exit.
         """
         if os.name == "nt":

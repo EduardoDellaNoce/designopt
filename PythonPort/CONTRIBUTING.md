@@ -16,7 +16,10 @@ Sample-major arrays store one design per row and one variable per column.
 Pass an explicit `numpy.random.Generator` to stochastic functions, whose results can vary with random sampling.
 Do not change global random state.
 For each behavior change, add focused tests to the owning package.
-Put tests of cross-package workflows in `examples/tests`.
+Put tests of runnable example workflows in `examples/tests`.
+Put cross-component library contract tests in `tests/integration`.
+These tests check how public APIs from several components work together.
+See the [architecture ownership rules](docs/architecture.md#ownership-rules) for component boundaries.
 Use fixtures, controlled inputs and resources prepared for tests, to isolate each test's state.
 Register cleanup when allocating resources. This cleanup phase is teardown.
 Teardown must restore changed state and release owned resources after success or failure.

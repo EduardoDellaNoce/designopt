@@ -21,6 +21,7 @@ import sys
 import tempfile
 import tomllib
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path, PurePosixPath
@@ -746,7 +747,7 @@ def attestation_template(release: VerifiedRelease) -> dict[str, object]:
 
 
 def verify_attestation(path: Path, release: VerifiedRelease, publish_url: str | None) -> None:
-    """Validate independent review and separate publication-owner approval for this release.
+    """Validate recorded review and separate publication-owner approval for this release.
 
     Parameters
     ----------
@@ -766,8 +767,11 @@ def verify_attestation(path: Path, release: VerifiedRelease, publish_url: str | 
 
     Notes
     -----
-    Match both approvals to verified release digests and reject incomplete or unrelated
-    attestations.
+    Validate recorded approval declarations and their bindings to verified release bytes.
+    Match both approvals to release digests and reject incomplete or unrelated attestations.
+    These checks do not authenticate people or establish independence from the author.
+    The release owner must separately authenticate identities, review external evidence,
+    and establish reviewer independence. See ``docs/releasing.md`` for that release policy.
     """
 
     payload = _object(
@@ -858,6 +862,8 @@ def main(
     argv: Sequence[str] | None = None,
     *,
     uploader: Callable[..., subprocess.CompletedProcess[Any]] | None = None,
+    storage_factory: Callable[..., AbstractContextManager[str]] | None = None,
+    archive_copier: Callable[..., None] | None = None,
 ) -> int:
     """Verify retained release evidence and optionally publish its exact archives.
 
@@ -868,6 +874,13 @@ def main(
     uploader : callable or None, optional
         Blocking upload executor with the subprocess.run command and keyword interface.
         None starts uv publish. The executor must return after upload inputs are consumed.
+    storage_factory : callable or None, optional
+        Private-storage allocator with the tempfile.TemporaryDirectory keyword interface.
+        Return a context manager yielding a directory path and removing it on exit.
+        None uses tempfile.TemporaryDirectory.
+    archive_copier : callable or None, optional
+        Blocking binary-stream copier with the shutil.copyfileobj interface.
+        None uses shutil.copyfileobj. Complete each copy before returning.
 
     Returns
     -------
@@ -879,8 +892,8 @@ def main(
     Raises
     ------
     BaseException
-        If an injected uploader or cancellation raises a non-operating-system failure.
-        Private upload storage still closes before the exception propagates.
+        If a supplied collaborator or cancellation raises a non-operating-system failure.
+        Once allocated, private upload storage still closes before the exception propagates.
 
     Notes
     -----
@@ -933,14 +946,16 @@ def main(
         return 2
     storage_operation = "create private upload storage"
     try:
-        with tempfile.TemporaryDirectory(prefix="designopt-publish-") as temporary:
+        allocate = tempfile.TemporaryDirectory if storage_factory is None else storage_factory
+        copy_archive = shutil.copyfileobj if archive_copier is None else archive_copier
+        with allocate(prefix="designopt-publish-") as temporary:
             try:
                 copies: list[Path] = []
                 for artifact in selected:
                     storage_operation = f"copy approved archive {artifact.name}"
                     copied = Path(temporary) / artifact.name
                     with artifact.open("rb") as source, copied.open("xb") as destination:
-                        shutil.copyfileobj(source, destination, length=1024 * 1024)
+                        copy_archive(source, destination, length=1024 * 1024)
                     if _sha256(copied) != release.artifact_digests[artifact.name]:
                         print(
                             f"Publication aborted because copied bytes changed: {artifact}",

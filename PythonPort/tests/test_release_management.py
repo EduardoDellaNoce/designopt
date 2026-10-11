@@ -13,6 +13,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+import subprocess
 from datetime import date
 from pathlib import Path
 
@@ -175,13 +176,14 @@ def test_release_preparation_rejects_duplicate_release_heading(tmp_path: Path) -
         )
 
 
-def test_candidate_lock_failure_cannot_change_real_workspace(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    """Verify that lock generation runs in an isolated copy before any real metadata write."""
+def test_candidate_lock_failure_preserves_live_release_inputs(tmp_path: Path) -> None:
+    """Keep transaction inputs unchanged when the supplied candidate generator fails.
 
-    project = _write_project(tmp_path, "designopt", "1.2.0")
+    Candidate generation completes before any live replacement starts.
+    The preparation ownership lock must also close after the failure.
+    """
+
+    _write_project(tmp_path, "designopt", "1.2.0")
     (tmp_path / "CITATION.cff").write_text('version: "1.2.0"\n', encoding="utf-8")
     lockfile = tmp_path / "uv.lock"
     lockfile.write_bytes(b"lock-before\r\n")
@@ -191,36 +193,33 @@ def test_candidate_lock_failure_cannot_change_real_workspace(
         "1.3.0.dev0",
         date(2026, 8, 23),
     )
-    originals = {path: path.read_bytes() for path in changes}
-    originals[lockfile] = lockfile.read_bytes()
+    originals = {path: path.read_bytes() for path in (*changes, lockfile)}
 
     def fail_candidate(
-        _command: tuple[str, ...],
-        *,
-        cwd: Path,
-        **_options: object,
-    ) -> object:
-        """Simulate a lock failure inside the disposable candidate copy."""
+        _changes: dict[Path, tuple[str, str]], _python_root: Path, _uv_executable: str
+    ) -> bytes:
+        """Reject candidate generation before the transaction can replace live inputs."""
+        raise RuntimeError("controlled-candidate-lock-failure")
 
-        assert cwd != tmp_path
-        return type("Completed", (), {"returncode": 1, "stderr": "bad lock", "stdout": ""})()
+    with pytest.raises(RuntimeError, match="controlled-candidate-lock-failure"):
+        prepare_release.apply_changes(
+            changes, tmp_path, lock=True, candidate_lock_factory=fail_candidate
+        )
 
-    monkeypatch.setattr(prepare_release.subprocess, "run", fail_candidate)
-
-    with pytest.raises(RuntimeError, match="Candidate lock failed"):
-        prepare_release.apply_changes(changes, tmp_path, lock=True)
-
-    assert project.joinpath("pyproject.toml").read_bytes() == originals[project / "pyproject.toml"]
     assert all(path.read_bytes() == content for path, content in originals.items())
+    assert not (tmp_path / ".release-preparation.lock").exists()
 
 
-@pytest.mark.parametrize("check_succeeds", [True, False])
-def test_apply_changes_validates_candidate_lock_before_committing(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("failure_stage", (None, "generate", "check", "launch"))
+def test_candidate_lock_generation_validates_isolated_metadata(
     tmp_path: Path,
-    check_succeeds: bool,
+    failure_stage: str | None,
 ) -> None:
-    """Verify that both lock generation and lock checking see only prepared candidate metadata."""
+    """Generate lock bytes only from prepared candidate metadata and remove the private copy.
+
+    A supplied command executor sees the isolated workspace. Failed commands return no lock bytes.
+    Each outcome leaves live metadata and lock bytes unchanged.
+    """
 
     _write_project(tmp_path, "designopt", "1.2.0")
     (tmp_path / "CITATION.cff").write_text('version: "1.2.0"\n', encoding="utf-8")
@@ -235,42 +234,42 @@ def test_apply_changes_validates_candidate_lock_before_committing(
         date(2026, 8, 23),
     )
     originals = {path: path.read_bytes() for path in (*changes, tmp_path / "uv.lock")}
+    candidates: set[Path] = set()
+    expected_lock = b'version = 1\n\n[[package]]\nname = "designopt"\nversion = "1.3.0.dev0"\n'
 
-    def fake_uv(
+    def execute_uv(
         command: tuple[str, ...],
         *,
         cwd: Path,
         **_options: object,
-    ) -> object:
-        """Confirm the isolated candidate is prepared before both uv commands."""
-
+    ) -> subprocess.CompletedProcess[str]:
+        """Generate a controlled lock or reject the prepared candidate check."""
+        candidates.add(cwd)
         assert cwd != tmp_path
         assert 'version = "1.3.0.dev0"' in (cwd / "pyproject.toml").read_text(encoding="utf-8")
-        if "--check" in command:
-            return type(
-                "Completed",
-                (),
-                {
-                    "returncode": 0 if check_succeeds else 1,
-                    "stderr": "invalid candidate" if not check_succeeds else "",
-                    "stdout": "",
-                },
-            )()
-        (cwd / "uv.lock").write_text(
-            'version = 1\n\n[[package]]\nname = "designopt"\nversion = "1.3.0.dev0"\n',
-            encoding="utf-8",
-        )
-        return type("Completed", (), {"returncode": 0, "stderr": "", "stdout": ""})()
+        if failure_stage == "launch":
+            raise OSError("controlled-lock-launch-failure")
+        operation = "check" if "--check" in command else "generate"
+        if failure_stage == operation:
+            return subprocess.CompletedProcess(
+                command, 1, stdout="", stderr="controlled-lock-command-failure"
+            )
+        if operation == "generate":
+            (cwd / "uv.lock").write_bytes(expected_lock)
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
 
-    monkeypatch.setattr(prepare_release.subprocess, "run", fake_uv)
-    if check_succeeds:
-        prepare_release.apply_changes(changes, tmp_path, lock=True)
-        assert b"1.3.0.dev0" in (tmp_path / "uv.lock").read_bytes()
-        assert 'version = "1.3.0.dev0"' in (tmp_path / "pyproject.toml").read_text(encoding="utf-8")
+    if failure_stage is None:
+        candidate_lock = prepare_release._candidate_lock_bytes(
+            changes, tmp_path, "controlled-uv", command_executor=execute_uv
+        )
+        assert candidate_lock == expected_lock
     else:
-        with pytest.raises(RuntimeError, match="Candidate lock"):
-            prepare_release.apply_changes(changes, tmp_path, lock=True)
-        assert all(path.read_bytes() == content for path, content in originals.items())
+        with pytest.raises(RuntimeError, match="controlled-lock"):
+            prepare_release._candidate_lock_bytes(
+                changes, tmp_path, "controlled-uv", command_executor=execute_uv
+            )
+    assert all(path.read_bytes() == content for path, content in originals.items())
+    assert candidates and all(not candidate.exists() for candidate in candidates)
 
 
 def test_release_preparation_rolls_back_injected_commit_failure(

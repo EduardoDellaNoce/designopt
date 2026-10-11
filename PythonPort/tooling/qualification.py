@@ -1533,8 +1533,13 @@ def is_release_qualified(
 
     Notes
     -----
-    Check complete outcomes and evidence rather than relying on a single overall success
-    flag.
+    This predicate checks stage fields and archive filenames only. A True result supplies
+    part of the final release verdict. It does not verify archive or evidence bytes.
+    Stage statuses and archive names cannot establish byte integrity, freshness, or cleanup.
+    ``required_evidence_is_complete`` checks fresh, contained evidence for the required stages.
+    Report finalization also checks that the candidate source is unchanged.
+    ``main`` promotes the provisional verdict only after execution-storage and ownership-lock
+    cleanup succeed. These conditions are required for the final release verdict.
     """
 
     required_stages = tuple(stage for stage in stages if stage.required)

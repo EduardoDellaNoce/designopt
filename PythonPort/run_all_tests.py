@@ -318,7 +318,10 @@ def _run_owned_tests(
     """Run the selected suite with bounded ownership of its child processes.
 
     Stream output while tests run. Return 124 after a deadline and 125 for abandoned work.
-    A process scope groups the worker and descendants so cleanup survives parent exit.
+    ``ProcessScope`` owns the worker's Windows job or Portable Operating System Interface
+    (POSIX) process group so cleanup survives parent exit. Children normally inherit the group.
+    POSIX cleanup assumes workers do not detach descendants into another group or session.
+    Status 125 identifies surviving owned members. Detached descendants are outside these checks.
     Terminate owned work on success, failure, timeout, or cancellation.
     The deadline bounds an operation; it does not measure scientific performance.
     """
@@ -363,7 +366,7 @@ def main(
     int
         Zero when every selected test passes; otherwise return a nonzero status.
         With ``--fail-on-skips``, reject skipped or unexecuted selected tests.
-        Return 124 after the suite deadline and 125 for surviving descendants.
+        Return 124 after the suite deadline and 125 for surviving owned process members.
 
     Notes
     -----
@@ -373,6 +376,10 @@ def main(
     They do not impose pass/fail limits. Missing child timing remains unavailable.
     Strict runs discard ambient test and import redirectors through the shared environment.
     Diagnostic runs retain ambient pytest selection. Explicit paths and markers remain supported.
+    ``ProcessScope`` owns Windows job members or Portable Operating System Interface (POSIX)
+    process-group members. On POSIX systems, children normally inherit the worker's group.
+    Cleanup assumes workers do not detach descendants into another group or session.
+    Status 125 detects surviving owned members; detached descendants are outside these checks.
     """
 
     timing = TimingRecorder(clock=clock)

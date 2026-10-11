@@ -615,12 +615,43 @@ def _candidate_lock_bytes(
     changes: dict[Path, tuple[str, str]],
     python_root: Path,
     uv_executable: str,
+    *,
+    command_executor: Callable[..., subprocess.CompletedProcess[str]] | None = None,
 ) -> bytes:
-    """Generate and validate a dependency lock (a file recording selected dependency versions)
-    in an isolated candidate workspace.
+    """Generate and validate a dependency lock in an isolated candidate workspace.
 
-    Apply proposed metadata to the copy so lock generation cannot modify live release
-    inputs.
+    Parameters
+    ----------
+    changes : dict of pathlib.Path to tuple of str
+        Live metadata paths mapped to their original and prepared text.
+    python_root : pathlib.Path
+        Workspace copied before applying the prepared metadata.
+    uv_executable : str
+        Executable used to generate and check the candidate dependency lock.
+    command_executor : callable or None, optional
+        Blocking executor with the subprocess.run command and keyword interface.
+        None uses subprocess.run. Its working directory is the private candidate workspace.
+
+    Returns
+    -------
+    bytes
+        Validated candidate lock bytes. The private workspace closes before returning.
+
+    Raises
+    ------
+    RuntimeError
+        If a command cannot start or fails, candidate versions change, or the lock is invalid.
+    ValueError
+        If a metadata path is outside the workspace or candidate project metadata is invalid.
+    OSError
+        If candidate workspace creation, copying, writing, or cleanup fails.
+
+    Notes
+    -----
+    A dependency lock records selected dependency versions. Apply proposed metadata to
+    a private copy, then generate and check its lock before reading the resulting bytes.
+    This isolates lock generation from live release inputs. The supplied executor must
+    finish using the candidate files before returning so cleanup can remove them safely.
     """
 
     with tempfile.TemporaryDirectory(prefix="designopt-prepare-release-") as temporary:
@@ -639,7 +670,7 @@ def _candidate_lock_bytes(
             (uv_executable, "lock", "--check"),
         ):
             try:
-                completed = subprocess.run(
+                completed = (subprocess.run if command_executor is None else command_executor)(
                     command,
                     cwd=candidate_root,
                     check=False,
