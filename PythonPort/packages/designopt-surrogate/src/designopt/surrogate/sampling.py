@@ -643,7 +643,10 @@ def _margin_to_limits(measure: FloatArray, lower: float, upper: float) -> FloatA
 
     Notes
     -----
-    Response normalization uses the limits and the candidate response range.
+    ``measure_normalization_factor`` supplies one common divisor for the selected response.
+    Use a positive finite limit span first.
+    If that scale is unusable, try absolute upper limit, then absolute lower limit, then one.
+    This call leaves observation-based normalization disabled.
     A common divisor lets cutoff tolerances compare candidate proximity without units.
     The nearer limit controls the distance because either boundary can change feasibility.
     """
@@ -774,7 +777,9 @@ def sample_limit_random(
     region_growth_rate : float
         Nonnegative growth applied to the training-data bounding box.
     minimum_tolerance_cutoff, maximum_tolerance_cutoff : float
-        Positive adaptive limits for closeness to the response boundary.
+        Positive dimensionless thresholds for normalized distance to the response boundary.
+        Defaults are 1e-6 and 1e-1. The maximum limits threshold expansion.
+        If no candidate meets it, the nearest valid candidate remains available.
     distance_metric : str
         Metric used for maximin selection from training designs.
     distance_options : mapping, optional
@@ -796,19 +801,32 @@ def sample_limit_random(
     Returns
     -------
     ndarray of shape (0 or 1, n_dimensions)
-        Boundary-near candidate farthest from retained training points.
+        Candidate farthest from retained training points among those passing the adaptive cutoff.
+        If none meets the maximum cutoff, return the valid candidate nearest a response boundary.
 
     Notes
     -----
     Grow and clip the training box, predict a candidate pool, and retain designs near
-    either requested limit. Adapt the closeness threshold within its configured bounds,
-    then maximize distance to the nearest training design.
+    either requested limit. Apply the adaptive cutoff, then maximize distance to the nearest
+    training design.
+
+    Divide absolute predicted-response distance to the nearer limit by
+    ``measure_normalization_factor``. Cutoff values therefore have no response units.
+    The divisor first uses a positive finite limit span.
+    If that scale is unusable, try absolute upper limit, then absolute lower limit, then one.
+    Observation-based normalization is disabled for this calculation.
+    Start at ``minimum_tolerance_cutoff``.
+    If no candidate qualifies, increase the threshold tenfold, without exceeding
+    ``maximum_tolerance_cutoff``. If none meets that maximum, select the nearest valid candidate.
+    The maximum bounds threshold expansion. It does not bound the returned candidate's distance.
+    This fallback preserves a proposal when the candidate pool misses a narrow boundary region.
 
     The first output index is zero. Maximin chooses the candidate farthest from its
     nearest training design.
-    A mapping stores option names and values. Tolerance controls how close predicted
-    responses must be to a limit. Clipping restricts the grown box to the design space
-    by replacing bounds that extend beyond its coordinate intervals.
+    A mapping stores option names and values.
+    Tolerance sets the initial preference for closeness to a boundary.
+    Clipping restricts the grown box to the design space by replacing bounds beyond its coordinate
+    intervals.
     """
 
     count = _candidate_count(acquisition_parameters, resource_policy)
@@ -872,7 +890,10 @@ def sample_exploration_random(
     measure_index : int
         Zero-based predicted-output column defining the requested region.
     lower_limit, upper_limit : array_like or None
-        Region bounds; at least one side must be supplied.
+        Scalar or per-measure region limits; at least one must be supplied.
+        If both are supplied, target the interval, including both boundaries.
+        If only upper is supplied, target predictions strictly above it.
+        If only lower is supplied, target predictions strictly below it.
     acquisition_parameters : int or mapping
         Positive candidate count or mapping containing ``NumberOfCandidates``.
     sampling_function : BoxSamplingFunction, optional
@@ -906,9 +927,17 @@ def sample_exploration_random(
 
     Notes
     -----
-    Classify candidate predictions against the requested region. Prefer the eligible
-    candidate with the largest nearest-training distance; when no candidate is inside,
-    use the closest predicted-region candidate.
+    If training observations belong to the region, grow their design bounding box.
+    If none belong, grow the bounding box of all training observations.
+    Classify candidate predictions against the requested region.
+    If eligible candidates belong, choose the largest nearest-training distance among them.
+    If none belong, choose the candidate with the smallest predicted-response distance to the
+    region.
+    This fallback can return a one-sided boundary point, which is outside the strict region.
+
+    These one-sided requests explore rejected response regions outside an acceptable interval.
+    Learning these regions helps the surrogate distinguish acceptable and rejected designs.
+    Membership uses predictions; new evaluations can disagree with them.
 
     The first output index is zero. Maximin chooses the candidate farthest from its
     nearest training design.
@@ -1123,7 +1152,9 @@ def sample_limit_line_search(
     direction_sampling_options : mapping, optional
         Keyword settings forwarded to ``direction_sampling_function``.
     minimum_tolerance_cutoff, maximum_tolerance_cutoff : float
-        Adaptive response-boundary tolerance range.
+        Positive dimensionless thresholds for normalized distance to the response boundary.
+        Defaults are 1e-6 and 1e-1. The maximum limits threshold expansion.
+        If no candidate meets it, the nearest valid candidate remains available.
     distance_metric : str, default="euclidean"
         SciPy distance name used for the final maximin selection.
     distance_options : mapping, optional
@@ -1145,13 +1176,24 @@ def sample_limit_line_search(
     Returns
     -------
     ndarray of shape (0 or 1, n_dimensions)
-        Boundary candidate maximizing distance from training designs.
+        Candidate maximizing distance from training designs among those passing the adaptive cutoff.
+        If none meets the maximum cutoff, return the valid candidate nearest a response boundary.
 
     Notes
     -----
     Choose starts and normalized directions, search both rays for response-limit
-    crossings, and select the boundary candidate farthest from its nearest training
-    design.
+    crossings, and select a candidate passing the cutoff, farthest from its nearest training design.
+
+    Divide absolute predicted-response distance to the nearer limit by
+    ``measure_normalization_factor``. Cutoff values therefore have no response units.
+    The divisor first uses a positive finite limit span.
+    If that scale is unusable, try absolute upper limit, then absolute lower limit, then one.
+    Observation-based normalization is disabled for this calculation.
+    Start at ``minimum_tolerance_cutoff``.
+    If no candidate qualifies, increase the threshold tenfold, without exceeding
+    ``maximum_tolerance_cutoff``. If none meets that maximum, select the nearest valid candidate.
+    The maximum bounds threshold expansion. It does not bound the returned candidate's distance.
+    This fallback preserves a proposal when the candidate pool misses a narrow boundary region.
 
     Project selected training starts into the proposal box without changing observations.
     A ray extends from this bounded start along one normalized direction.
@@ -1265,7 +1307,10 @@ def sample_exploration_line_search(
     measure_index : int
         Zero-based predicted-output column defining regional membership.
     lower_limit, upper_limit : array_like or None
-        Bounds defining the prediction region; at least one is required.
+        Scalar or per-measure region limits; at least one must be supplied.
+        If both are supplied, target the interval, including both boundaries.
+        If only upper is supplied, target predictions strictly above it.
+        If only lower is supplied, target predictions strictly below it.
     acquisition_parameters : int or mapping
         Number of start/direction pairs.
     vector_norm : float, default=2.0
@@ -1307,9 +1352,18 @@ def sample_exploration_line_search(
 
     Notes
     -----
-    Find predicted-region chord endpoints along sampled directions. Interpolate
-    candidate points across the chords and choose the largest nearest-training distance
-    within the region.
+    If training observations belong to the region, choose ray starts from those observations.
+    If none belong, choose starts from all training observations.
+    Find predicted-region chord endpoints along sampled directions. Interpolate candidate points
+    across the chords.
+    If eligible points belong to the region, choose the largest nearest-training distance among
+    them.
+    If none belong, choose the point with the smallest predicted-response distance to the region.
+    This fallback can return a one-sided boundary point, which is outside the strict region.
+
+    These one-sided requests explore rejected response regions outside an acceptable interval.
+    Learning these regions helps the surrogate distinguish acceptable and rejected designs.
+    Membership uses predictions; new evaluations can disagree with them.
 
     A chord is the segment joining predicted-region endpoints along a sampled line.
     Project selected training starts into the proposal box without changing observations.
@@ -1652,7 +1706,10 @@ def sample_exploration_optimal_acquisition(
     measure_index : int
         Zero-based prediction column defining uncertainty and feasibility.
     lower_limit, upper_limit : array_like or None
-        Region bounds; omitted sides define one-sided exploration.
+        Scalar or per-measure region limits.
+        If both are supplied, target the interval, including both boundaries.
+        If only upper is supplied, target predictions at or above it.
+        If only lower is supplied, target predictions at or below it.
     acquisition_parameters : object, optional
         Accepted for the common strategy signature and otherwise ignored.
     sampling_function : BoxSamplingFunction, optional
@@ -1696,13 +1753,24 @@ def sample_exploration_optimal_acquisition(
 
     Notes
     -----
-    Optimize acquisition with the requested predicted-region constraint. Select eligible
-    bounded candidates by gain, retaining optimizer status separately from their
-    usefulness. A useful bounded candidate can exist before convergence.
+    Optimize acquisition with the requested predicted-region constraint.
+    If any eligible optimized candidate satisfies that constraint, rank only the satisfying
+    candidates by gain.
+    If all violate it, retain the eligible candidate with the lowest optimizer objective.
+    This fallback can return a prediction outside the requested region.
+    Retain optimizer status separately from candidate usefulness. A useful bounded candidate can
+    exist before convergence.
     Accepting it does not certify acquisition optimality or predicted-region membership.
 
+    These one-sided requests explore rejected response regions outside an acceptable interval.
+    Learning these regions helps the surrogate distinguish acceptable and rejected designs.
+    Membership uses predictions; new evaluations can disagree with them.
+
     Acquisition assigns a score for the next evaluation. A constraint residual at or
-    below zero indicates predicted-region membership.
+    below zero indicates predicted-region membership. This convention includes boundary points in
+    every regional case.
+    For one-sided requests, negate the interval deficit to constrain optimization to the
+    corresponding exterior.
     The first output index is zero. A mapping stores option names and their values.
     A stochastic optimizer uses random choices; its result depends on the supplied
     random generator state.

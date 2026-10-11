@@ -16,8 +16,11 @@ plots. `RetainedPredictionModel` is the narrower contract for sampling and
 validation that only read fitted data and predict. `predict_measures` works
 with prediction-only models. Predictions hold
 one row per design and one column per response. `select_prediction` accepts
-integer output indices, rejecting Boolean and fractional values, and preserves
-named uncertainty metadata. Prediction boundaries reject malformed batches from caller-supplied models
+zero-based integer output indices and preserves their requested order and repeats.
+`None` or an empty numeric sequence selects every output. A one-dimensional Boolean
+mask must contain one entry per output; true entries select columns in their original order.
+An all-false mask returns zero columns. Fractional indices are rejected.
+Selection preserves named uncertainty metadata. Prediction boundaries reject malformed batches from caller-supplied models
 before ranking or evaluation. Fitted wrappers accept `(0, d)` queries
 and return known-width empty results without calling their calculation implementation. Complex,
 Boolean, and nonnumeric designs and measures raise before float conversion.

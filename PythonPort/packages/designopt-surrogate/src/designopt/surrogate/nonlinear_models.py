@@ -76,10 +76,64 @@ class NonlinearSurrogate:
     callback outputs, configuration errors, and other callback exceptions
     propagate.
 
-    Least squares minimizes squared differences between predictions and observations.
+    Parameters
+    ----------
+    model_function : callable, default=quadratic_response
+        Response callback with signature ``model_function(parameters, design_samples)``.
+        Parameters form a vector of shape ``(n_parameters,)``. Design samples have shape
+        ``(n_samples, n_dimensions)`` in original design coordinates.
+        Return one finite real response per row, with shape ``(n_samples,)`` or
+        ``(n_samples, 1)``. The same callback is fitted separately to each output.
+        The default contains an intercept, each coordinate, and each coordinate's square.
+        It contains no cross-variable products.
+    initial_parameters : ndarray, sequence of ndarray, or None, default=None
+        Starting parameter values. One NumPy array supplies the same initial vector
+        to every output. A sequence supplies one vector per output, in output order.
+        Each vector must be nonempty and finite. Custom model callbacks require
+        explicit initial parameters. None initializes only the default quadratic model.
+        It fits an intercept-plus-linear least-squares seed and appends small
+        square-term coefficients. See Notes for their scale.
+    least_squares_options : mapping, optional
+        Keyword options passed to :func:`scipy.optimize.least_squares`, excluding
+        ``fun`` and ``x0``. An empty mapping retains SciPy defaults.
+        ``loss="linear"`` minimizes squared residuals. ``"soft_l1"``, ``"huber"``,
+        ``"cauchy"``, ``"arctan"``, or a callable loss changes the fitting objective.
+        ``f_scale`` sets the residual scale for nondefault losses, in response units.
+        Loss functions and method restrictions follow SciPy's contract; see References.
+    fit_failure_action : {"fallback", "error"}, default="fallback"
+        Use an intercept-plus-linear ordinary least-squares fallback after permitted
+        numerical failure or optimizer nonconvergence, or raise the failure.
+        Fallback always minimizes squared residuals, including when the nonlinear fit
+        requests a different loss. ``used_fallback``, ``fit_failures``, and
+        ``fit_failure_kinds`` report each output's result.
+    optimizer : callable or None, default=None
+        Optional optimizer replacing :func:`scipy.optimize.least_squares`.
+        Receive ``optimizer(residual, initial, **least_squares_options)`` once per output.
+        The residual callback returns prediction minus observation for each training row.
+        Return a result with ``success``, a finite parameter vector ``x``, and failure ``message``.
+        None uses SciPy's optimizer.
+
+    Notes
+    -----
+    The default seed uses ordinary least squares for the intercept and linear terms.
+    Every square-term seed is ``0.01 * std(y) / (max(std(x))**2 + eps)`` for that output.
+    Here, ``std`` uses population standard deviations and ``eps`` is floating-point machine epsilon.
+    A seed is the optimizer's starting parameter vector, not a random-generator seed.
+
+    The default quadratic response is nonlinear in design coordinates but linear in
+    its fitted coefficients. The optimizer can also fit custom responses nonlinear
+    in their parameters. A residual is a prediction minus its observed response.
+    The default loss minimizes the sum of squared residuals. Robust losses reduce
+    the influence of large residuals; custom losses follow their supplied definitions.
+    They can change the fitted parameters and prediction quality.
     The intercept is a constant response term.
     A fallback is the alternative linear fit used only when the configured numerical-
     failure policy permits it.
+
+    References
+    ----------
+    .. [1] SciPy, ``scipy.optimize.least_squares``, loss and ``f_scale`` contracts.
+       https://docs.scipy.org/doc/scipy/reference/generated/scipy.optimize.least_squares.html
     """
 
     model_function: NonlinearModelFunction = quadratic_response
@@ -186,8 +240,9 @@ class NonlinearSurrogate:
         or completed optimizer nonconvergence can use the configured linear fallback.
         Validate callback outputs before committing any replacement fitted state.
 
-        Least squares minimizes squared prediction errors. The fallback is an
-        alternative linear fit after permitted numerical failure.
+        The default loss minimizes squared prediction errors. Nondefault losses
+        change this objective according to ``least_squares_options``.
+        The fallback uses ordinary linear least squares after permitted numerical failure.
         A callback is a caller-supplied response function. Its output must meet the
         declared dimensions and numeric rules.
         """
@@ -238,8 +293,9 @@ class NonlinearSurrogate:
                     Notes
                     -----
                     Each difference between a prediction and its target is a residual.
-                    Least squares minimizes the sum of squared residuals. Either consistent sign
-                    convention gives the same loss.
+                    The default loss minimizes their squared sum. A configured robust or custom
+                    loss instead transforms their squares according to SciPy's contract.
+                    Either consistent residual sign convention gives the same loss.
                     """
                     prediction = _real_numeric_array(
                         self.model_function(beta, x), name="model_function"

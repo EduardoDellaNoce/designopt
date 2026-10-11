@@ -59,6 +59,12 @@ class SurrogateTests(unittest.TestCase):
         self.assertEqual(polynomial_exponents(2, 2).shape, (6, 2))
 
     def test_gaussian_process_interpolates_and_exposes_uncertainty(self) -> None:
+        """A low-noise Gaussian process nearly reproduces observations with small uncertainty.
+
+        The covariance model describes how responses at different designs vary together.
+        Conditioning this model on observations constrains predictions at their designs.
+        Small observation noise permits near interpolation. It leaves nonzero response uncertainty.
+        """
         x = np.linspace(-1, 1, 7)[:, None]
         y = np.sin(x)
         model = GaussianProcessSurrogate(length_scale=0.5, optimize_hyperparameters=False).fit(x, y)
@@ -68,11 +74,23 @@ class SurrogateTests(unittest.TestCase):
         self.assertTrue(np.all(prediction.standard_deviation < 2e-4))
 
     def test_metrics_constant_target_is_nan(self) -> None:
+        """A perfect constant-target fit has zero root mean squared error and undefined R-squared.
+
+        Every residual is zero, so the root mean squared error is zero.
+        A constant target has zero variance, so the R-squared denominator is zero.
+        An undefined R-squared reports the missing comparison scale, even though this fit is exact.
+        """
         metrics = regression_metrics(np.ones(3), np.ones(3), n_predictors=1)
         self.assertTrue(np.isnan(metrics.r_squared[0]))
         self.assertAlmostEqual(metrics.rmse[0], 0.0, delta=1e-12)
 
     def test_cross_validation_is_reproducible(self) -> None:
+        """Repeated seeded partitions predict the held-out linear response correctly.
+
+        A fold contains rows excluded from that fold's fitting data.
+        The remaining folds determine a linear model that exactly represents this response.
+        Equal generator seeds give both runs the same held-out partitions.
+        """
         x = np.arange(12, dtype=float)[:, None]
         y = 2 * x + 1
         first = cross_validate(LinearSurrogate, x, y, n_folds=3, rng=np.random.default_rng(4))
@@ -81,6 +99,13 @@ class SurrogateTests(unittest.TestCase):
         np.testing.assert_allclose(first.predictions, y, atol=1e-10)
 
     def test_misclassification_acquisition_peaks_at_limit(self) -> None:
+        """The response-limit design receives the highest acquisition ranking score.
+
+        The ranking score combines response-limit distance with predictive uncertainty.
+        It is not a probability. The default uncertainty multiplier is zero.
+        These equal-uncertainty rows therefore rank by negative distance.
+        The row at the lower limit has zero distance and therefore the largest score.
+        """
         prediction = Prediction(np.array([[-1.0], [0.0], [1.0]]), np.full((3, 1), 0.2))
         acquisition = gaussian_misclassification_acquisition(
             prediction, np.array([0.0]), np.array([np.inf])
@@ -207,7 +232,13 @@ class SurrogateTests(unittest.TestCase):
         np.testing.assert_allclose(result.design_samples, retained, atol=1e-12)
         np.testing.assert_allclose(result.measures, result.design_samples**2, atol=1e-12)
 
-    def test_uncertainty_threshold_finds_first_observed_misclassification(self) -> None:
+    def test_uncertainty_threshold_matches_single_observed_error_score(self) -> None:
+        """One observed classification error sets the threshold to its absolute predicted score.
+
+        Calibration uses the maximum absolute predicted score among all observed errors.
+        This fixture has one error, so its score defines the complete observed error envelope.
+        The threshold describes checked rows and does not certify unchecked predictions.
+        """
         model = LinearSurrogate().fit(np.array([[0.0], [1.0]]), np.zeros((2, 1), dtype=float))
         result = validate_uncertainty_threshold(
             model,

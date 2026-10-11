@@ -220,6 +220,30 @@ type DirectionSampler = Callable[
 class CandidateRequest(ImmutableArrayRecord):
     """Complete context passed to an injectable candidate strategy.
 
+    In exploration mode, ``region_lower`` and ``region_upper`` select a response region for
+    ``measure_index``.
+    If both are supplied, request the interval. If only upper is supplied, request its upper
+    exterior.
+    If only lower is supplied, request its lower exterior.
+    Random, line-search, and ``ExplorationCandidateStrategy`` include interval boundaries and
+    exclude one-sided boundaries.
+    Optimized acquisition includes boundaries through its nonpositive constraint-residual
+    convention.
+
+    If no eligible prediction belongs, random and line-search exploration choose the nearest
+    predicted region.
+    Optimized acquisition retains the lowest-objective candidate when all eligible candidates
+    violate the region.
+    With eligible candidates but no regional member, ``ExplorationCandidateStrategy`` uses
+    ordinary scores.
+    It ranks uncertainty or nearest-training distance and records ``used_region_fallback=True``.
+    If no eligible candidate remains, it returns an empty selection without activating fallback.
+    The selected strategy determines these policies.
+
+    Exploration samples both acceptable intervals and rejected exterior regions.
+    Learning both sides helps the surrogate distinguish acceptable and rejected designs.
+    Region membership uses predictions, which new observations can contradict.
+
     An acquisition assigns designs scores for their next evaluation. The strategy is a
     function or object supplied by the caller.
     The evaluation ledger contains known coordinates, including observations omitted
@@ -326,6 +350,16 @@ class RegionalSamplingFunction(Protocol):
 
     Limit sampling targets requirement boundaries. Exploration sampling targets a response
     region. Each route uses the Python sampling contract declared by this protocol.
+    With both limits, exploration targets the interval. Upper-only requests target the upper
+    exterior.
+    Lower-only requests target the lower exterior. This learns acceptable and rejected response
+    regions.
+    Random and line-search exploration include interval boundaries and exclude one-sided boundaries.
+    Optimized acquisition includes all boundaries through nonpositive constraint residuals.
+    For exploration, if no eligible candidate belongs, random and line-search routes choose the
+    nearest predicted region.
+    Optimized acquisition instead retains the lowest-objective eligible candidate when all violate
+    the region.
     """
 
     def __call__(
@@ -350,7 +384,12 @@ class RegionalSamplingFunction(Protocol):
         measure_index : int
             Zero-based selected response column.
         lower_limit, upper_limit : object
-            Regional response bounds. None selects a one-sided region.
+            Response limits for the selected output. Limit sampling targets their boundaries.
+            For exploration, both supplied limits target the interval.
+            Only upper targets the upper exterior; only lower targets the lower exterior.
+            Random and line-search routes include interval boundaries and exclude one-sided
+            boundaries.
+            Optimized acquisition includes boundaries through nonpositive constraint residuals.
         acquisition_parameters : object
             Current acquisition settings.
         rng : numpy.random.Generator or None
@@ -359,8 +398,16 @@ class RegionalSamplingFunction(Protocol):
         Returns
         -------
         ndarray of shape (n_candidates, n_dimensions)
-            Bounded candidate rows. The region uses model predictions rather than
-            confirmed responses at those new designs.
+            Bounded candidate rows. For exploration, if no eligible candidate belongs to the region,
+            random and line-search routes choose the nearest predicted region.
+            Optimized acquisition retains the lowest-objective candidate when all violate the
+            region.
+            Membership uses model predictions rather than confirmed responses at those new designs.
+
+        Notes
+        -----
+        Exploration samples exterior regions as well as acceptable intervals.
+        These observations help the surrogate distinguish acceptable and rejected designs.
         """
         ...
 
@@ -880,6 +927,22 @@ class LimitCandidateStrategy:
 class ExplorationCandidateStrategy:
     """Select maximum uncertainty, with maximin distance as a point-model fallback.
 
+    If both request bounds are supplied, prefer predictions in the interval, including its
+    boundaries.
+    If only ``region_upper`` is supplied, prefer predictions strictly above it.
+    If only ``region_lower`` is supplied, prefer predictions strictly below it.
+    If ``measure_index`` is None, apply no regional restriction.
+    Prefer eligible regional members across the combined sampled and refined pool.
+    If eligible candidates exist but none belong, rank them by ordinary uncertainty or
+    maximin scores.
+    Record ``used_region_fallback=True`` and false regional-membership labels for these
+    returned designs.
+    If no eligible candidate remains, return an empty selection without activating fallback.
+
+    Exterior exploration learns rejected responses as well as acceptable interval responses.
+    These observations help the surrogate distinguish the two regions.
+    Membership uses predictions; new evaluations can disagree with them.
+
     Maximin chooses the candidate farthest from its nearest training design.
     A point-prediction model returns means without predictive uncertainty.
     """
@@ -913,6 +976,22 @@ class ExplorationCandidateStrategy:
             Eligible exploratory designs and region-fallback evidence. Uncertainty ranks
             probabilistic models. Maximin distance ranks point-prediction models by their
             distance from the closest retained observation.
+            With eligible candidates but no regional member, return ordinary score winners
+            and record ``used_region_fallback=True``. An empty eligible pool returns no designs
+            without activating fallback.
+
+        Notes
+        -----
+        If both request bounds are supplied, prefer the interval, including its boundaries.
+        If only ``region_upper`` is supplied, prefer predictions strictly above it.
+        If only ``region_lower`` is supplied, prefer predictions strictly below it.
+        If ``measure_index`` is None, apply no regional restriction.
+        Prefer members across the combined sampled and refined pool.
+        If eligible candidates exist but none belong, rank them by uncertainty or maximin distance.
+        If no eligible candidate remains, return an empty selection without activating fallback.
+        Exterior exploration learns rejected responses as well as acceptable interval responses.
+        These observations help the surrogate distinguish the two regions; membership uses
+        predictions.
         """
         candidates = _validate_candidates(
             self.sampler(request.design_space, self.number_candidates, request.rng),
@@ -1865,8 +1944,11 @@ def train_top_down_mapping(
         must fit before physical initialization. Callback workspace is excluded.
         Default point-model candidates per route. Larger reviewed pools, including
         one million, require an explicit request. Acquisition state overrides it.
-    model_type : {"gaussian", "point-prediction"}
-        Built-in default model and regional sampling family.
+    model_type : {"gaussian", "point-prediction"}, default="gaussian"
+        Select the default model, regional samplers, and omitted acquisition state.
+        Gaussian uses ``GaussianProcessSurrogate`` and optimized acquisition samplers.
+        Point prediction uses ``CascadeForwardSurrogate`` and random maximin samplers.
+        See Notes for the named routes and their acquisition-state meanings.
     initial_model : SurrogateModel, optional
         Existing fitted model; suppresses initial bottom-up sampling.
     model_factory : ConfigurableModelFactory, optional
@@ -1891,6 +1973,13 @@ def train_top_down_mapping(
         disables that route.
     acquisition_parameters_initial : object, optional
         Initial acquisition state passed to both regional routes.
+        For Gaussian defaults, omission supplies exploration factor 0.5 to the limit sampler.
+        Regional Gaussian exploration ignores this state and maximizes pure predictive uncertainty.
+        For point defaults, the state specifies a positive candidate count for both random samplers.
+        Omission requests ``point_candidate_count`` or an automatically capped pool of 1000.
+        A mapping can supply ``ExplorationFactor`` or ``NumberOfCandidates`` for the respective
+        default route.
+        Custom samplers or strategies define their own acquisition-state meanings.
     acquisition_parameters_update_function : callable, optional
         Callback updating acquisition state before proposals on iterations two onward.
         Receives the current state and upcoming one-based iteration number, with configured keyword
@@ -1970,6 +2059,37 @@ def train_top_down_mapping(
     Select the requested bottom-up response group and configure its regional candidate
     routes. Merge common sampling options before route-specific overrides. Resume from
     retained observations when an initial model is supplied.
+
+    With ``model_type="gaussian"``, construct ``GaussianProcessSurrogate``.
+    Use ``sample_limit_optimal_acquisition`` for limit sampling and
+    ``sample_exploration_optimal_acquisition`` for regional exploration.
+    Both routes use local acquisition optimization from sampled trial starts.
+    The default limit state is exploration factor 0.5. Its score is ``0.5*sigma - d``.
+    Here sigma is predictive standard deviation; d is predicted-mean distance to the nearer finite
+    response boundary.
+    This factor balances uncertainty against boundary proximity; the score is a margin, not a
+    probability.
+    Regional exploration maximizes predictive uncertainty subject to its predicted-region constraint
+    and ignores the state.
+
+    With ``model_type="point-prediction"``, construct the nonlinear cascade-forward neural network
+    ``CascadeForwardSurrogate``.
+    Use ``sample_limit_random`` for limit sampling and ``sample_exploration_random`` for regional
+    exploration.
+    Both routes rank sampled candidates by distance from their nearest retained training design.
+    Limit sampling first applies a boundary-proximity cutoff; exploration first prefers the
+    requested response region.
+    If no exploration candidate belongs, choose the nearest predicted region instead.
+    The acquisition state is their candidate count. Omission requests 1000 candidates per route.
+    Automatic reduction respects row and estimated-memory caps with twenty percent memory headroom.
+    An explicit ``point_candidate_count`` replaces that request; supplied acquisition state takes
+    precedence over it.
+
+    A supplied ``model_factory`` overrides model construction; ``initial_model`` resumes an existing
+    fitted model.
+    Supplied regional samplers or candidate strategies override their corresponding default routes.
+    ``model_type`` still selects remaining default routes and the omitted acquisition state.
+    Choose overrides that support those remaining model and sampler contracts.
 
     A mapping stores option names as keys and their settings as values. A factory
     creates a new model.

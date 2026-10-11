@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Explain shared Gaussian-process covariance settings, conditional uncertainty, custom callbacks, nonlinear initialization, and loss choices.
+- Document one-sided exploration membership, normalized cutoff fallbacks, and top-down route defaults. Correct Boolean selector help.
+  Explain scientific test references and the observed-error calibration envelope.
+
 - Explain acquisition factors through boundary distance and predictive deviation. Correct acquisition-update callback timing.
   State that historical ray-sampling rows may lie outside proposal bounds and replacement-selected starts can repeat.
 - Document resource and nonconvergence policies, wrapper-owned scientific defaults, and regression metric conventions.

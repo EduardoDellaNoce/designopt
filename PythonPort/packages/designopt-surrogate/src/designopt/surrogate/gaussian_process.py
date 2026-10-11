@@ -164,9 +164,11 @@ class GaussianProcessSurrogate:
     workspace, and total process memory are excluded. The training cap applies to
     each dense covariance-sized array, including the native recovery buffer.
 
-    Response uncertainty is the default: ``noise`` is a covariance variance
-    in normalized response units. Explicit ``uncertainty_kind="latent"``
-    omits modeled observation noise. ``maximum_model_selection_fits`` (256)
+    Response uncertainty is the default. ``noise`` is observation-noise variance
+    in the response coordinates used for fitting. Standardization makes these
+    coordinates dimensionless; disabling it retains original response units.
+    Explicit ``uncertainty_kind="latent"`` omits modeled observation noise.
+    ``maximum_model_selection_fits`` (256)
     caps the product of kernel families, basis families, and scoring folds plus
     the final fit. Invalid pending configuration is rejected before refitting.
     ``model_selection_policy`` exposes grouped partitions, custom splitters,
@@ -175,8 +177,142 @@ class GaussianProcessSurrogate:
     error (MSE). Its row metadata matches
     accepted finite observations; configure a new policy when appending rows.
 
+    Parameters
+    ----------
+    kernel : str or callable, default="squared_exponential"
+        Covariance family: ``"squared_exponential"``, ``"exponential"``,
+        ``"matern32"``, ``"matern52"``, or ``"rational_quadratic"``.
+        A callable receives ``kernel(left, right, length_scale)``.
+        The design matrices have shapes ``(n_left, n_dimensions)`` and
+        ``(n_right, n_dimensions)``. The positive scale vector has shape
+        ``(n_dimensions,)``. Each design matrix stores one design per row.
+        Return a finite real covariance matrix of shape ``(n_left, n_right)``.
+        Its units are the variance units of the responses used for fitting.
+        When standardization is enabled, both design matrices use standardized
+        coordinates. Otherwise, they use original design coordinates.
+        The covariance must be positive semidefinite on every design set.
+        Finite entries, symmetry, and nonnegative diagonals alone do not establish
+        this property. See Notes for its meaning.
+    basis : str or callable, default="constant"
+        Mean-basis family. ``"zero"`` supplies no trend terms. ``"constant"``
+        supplies an intercept. ``"linear"`` adds each design coordinate.
+        ``"quadratic"`` also adds each coordinate's square, without cross products.
+        A callable receives ``basis(designs)`` in the kernel's design coordinates.
+        Return a finite real matrix of shape ``(n_samples, n_basis_terms)``.
+        A vector of shape ``(n_samples,)`` supplies one basis term.
+        Use the same basis terms and column order during fitting and prediction.
+    length_scale : float, sequence of float, or None, default=None
+        Positive finite correlation scales in the design coordinates used for fitting.
+        A scalar is repeated across coordinates. A vector must match the design width.
+        None starts every coordinate at ``max(sqrt(n_dimensions), 1)``.
+        Enabled optimization fits each coordinate's scale separately, including
+        when their initial values are equal. When primary fitting succeeds, disabled
+        optimization keeps these values. Recovery resets them; see ``fit_failure_action``.
+    noise : float, default=1e-8
+        Nonnegative finite initial observation-noise variance, shared across outputs.
+        With standardization, this variance is dimensionless. Without standardization,
+        the same numeric variance applies in each output's original squared units.
+        Fitting starts at ``max(noise, 1e-12)``. Enabled optimization can change it.
+        When primary fitting succeeds, disabled optimization retains that initial value.
+        Recovery raises it to at least ``1e-8``; see ``fit_failure_action``.
+    uncertainty_kind : {"response", "latent"}, default="response"
+        Default prediction uncertainty. Response variance includes fitted observation
+        noise. Latent variance describes the underlying modeled function without it.
+    standardize : bool, default=True
+        Center each design and response column using its accepted training mean.
+        Divide by its population standard deviation; constant columns use a unit divisor.
+        Kernel and basis callables receive these transformed designs.
+        Predictions are converted back to original response units.
+        False leaves design and response coordinates unchanged.
+    optimize_hyperparameters : bool, str, or sequence of str, default=True
+        True, ``"all"``, or ``"auto"`` optimizes length scales and noise.
+        False, ``"none"``, or ``"off"`` disables continuous optimization.
+        When primary fitting succeeds, disabled settings retain their initial values.
+        Numerical recovery can replace them; see ``fit_failure_action``.
+        A single name or sequence selects ``"length_scale"`` or ``"noise"``;
+        ``"kernelscale"`` and ``"sigma"`` are their respective aliases.
+        ``"sigma"`` selects noise variance, not standard deviation.
+        Names ignore case, underscores, and hyphens. An empty sequence disables both.
+        ``"basisfunction"`` and ``"kernelfunction"`` are accepted names but enable
+        neither continuous setting. Use candidate families for discrete selection.
+        One accepted training row disables continuous optimization.
+    optimizer_method : str, default="L-BFGS-B"
+        Method passed to :func:`scipy.optimize.minimize` for covariance optimization.
+    optimizer_options : mapping, optional
+        Method-specific options passed through the optimizer's ``options`` argument.
+        An empty mapping retains SciPy defaults.
+    length_scale_bounds : tuple of float, default=(exp(-8), exp(8))
+        Increasing positive finite bounds for each optimized length scale.
+        Fixed scales are not constrained by these optimization bounds.
+    noise_bounds : tuple of float, default=(exp(-25), 1)
+        Increasing positive finite bounds for optimized noise variance.
+        Fixed noise is not constrained by these optimization bounds.
+    rational_quadratic_alpha : float, default=1.0
+        Positive finite shape setting for the native rational-quadratic kernel.
+        Continuous optimization holds this setting fixed.
+    fit_failure_action : {"fallback", "error"}, default="fallback"
+        Recover from recognized numerical failure or optimizer nonconvergence with
+        one reduced squared-exponential fit, or raise. Invalid options and unrelated
+        callback errors propagate. Fallback preserves the fitted mean basis and data.
+        It resets every length scale to ``max(sqrt(n_dimensions), 1)`` and sets
+        noise variance to ``max(noise, 1e-8)``. These recovery settings apply even
+        when continuous optimization is disabled. ``used_fallback``, ``fit_failures``,
+        and ``fit_failure_kinds`` report recovery.
+    kernel_candidates : sequence of str or None, default=None
+        Nonempty kernel families to compare through cross-validation before the final fit.
+        None keeps the configured kernel family.
+    basis_candidates : sequence of str or None, default=None
+        Nonempty mean-basis families to compare through cross-validation.
+        None keeps the configured basis family.
+    model_selection_folds : int, default=5
+        Requested scoring-fold count, limited by the accepted training-row count.
+        With fewer than two folds, use the first candidate configuration without scoring.
+    model_selection_policy : ModelSelectionPolicy, optional
+        Partition, scorer, and weighting settings for discrete family selection.
+        Defaults use modulo folds and original-unit, unweighted mean squared error.
+    maximum_model_selection_fits : int, default=256
+        Positive bound on candidate-family scoring fits plus the final fit.
+    maximum_covariance_matrix_bytes : int, default=268435456
+        Positive byte cap for each dense training covariance-sized array.
+    prediction_working_memory_bytes : int, default=33554432
+        Positive byte cap used to choose exact prediction blocks. It must admit
+        one query against the fitted training rows. Returned prediction arrays are excluded.
+    optimizer : callable or None, default=None
+        Optional covariance optimizer replacing :func:`scipy.optimize.minimize`.
+        Receive ``optimizer(objective, initial, method=..., bounds=..., options=...)``.
+        The initial vector and bounds use logarithms of enabled positive settings.
+        Return a result with ``success``, finite ``x`` and ``fun``, and failure ``message``.
+        None uses SciPy's optimizer.
+
     Notes
     -----
+    Outputs share one covariance family, length-scale vector, and noise variance
+    in the response coordinates used for fitting. Continuous length-scale and noise
+    optimization minimizes the sum of negative log marginal likelihoods across outputs.
+    Discrete kernel and basis choices use the ``model_selection_policy`` cross-validation
+    score. Its default is original-unit, unweighted mean squared error.
+    Each output has separate trend coefficients, fitted by ordinary least squares
+    before covariance optimization. Marginal likelihood integrates over modeled
+    function values while holding these trend coefficients fixed.
+
+    Native kernels have unit prior diagonal and no separately fitted amplitude.
+    Predictions multiply each output's mean and standard deviation by its fitted
+    response scale. They add its mean offset to the predictive mean.
+    For variance, that scale is squared.
+    With standardization disabled, response scales are one and offsets are zero.
+    Custom kernels supply their own prior diagonal through self-covariance.
+
+    Returned deviations describe conditional model uncertainty given the observations,
+    fitted trend coefficients, and fitted covariance settings. Prediction holds these
+    fitted settings fixed. It adds no variance for estimating trend coefficients,
+    selecting kernel or basis families, or estimating continuous covariance settings.
+    These deviations therefore do not include uncertainty in those fitted choices.
+
+    Positive semidefiniteness means every weighted combination of modeled responses
+    has nonnegative variance. Observation noise can make a valid covariance positive
+    definite, so Cholesky factorization can proceed. Noise does not generally repair
+    an invalid custom covariance.
+
     The mean basis models the deterministic trend. Differences from that trend are
     residuals; covariance describes how these modeled differences vary together. Cholesky
     factorization gives posterior mean and variance without explicitly forming a
@@ -893,10 +1029,15 @@ class GaussianProcessSurrogate:
 
         Notes
         -----
-        Build the selected mean basis and covariance after validating the configuration.
-        Optimize enabled continuous parameters, factor covariance, and retain accepted
-        finite observations. Fit on an isolated candidate so failed refitting preserves
-        prior predictions. The candidate begins as a shallow copy: its fields initially
+        Build the selected mean basis after validating the configuration. Fit each
+        output's trend coefficients by ordinary least squares, then form its residuals.
+        Optimize enabled length scales and noise by minimizing the sum of negative
+        log marginal likelihoods across outputs. Discrete kernel and basis selection
+        uses the ``model_selection_policy`` cross-validation score, with mean squared
+        error as the default. All outputs share covariance settings in the response
+        coordinates used for fitting. Factor covariance and retain accepted finite observations.
+        Fit on an isolated candidate so failed refitting preserves prior predictions.
+        The candidate begins as a shallow copy: its fields initially
         reference the same values. Fitting replaces candidate state before installing it
         on the original mutable model, whose fitted fields can change.
         Recognized numerical failures and completed optimizer nonconvergence
@@ -1030,8 +1171,9 @@ class GaussianProcessSurrogate:
             Query designs matching the fitted input width.
         uncertainty_kind : {"response", "latent"}, optional
             Response uncertainty includes fitted observation noise. The default
-            is the model's ``uncertainty_kind`` (response). Noise is a variance
-            in standardized response units, and predictions use response units.
+            is the model's ``uncertainty_kind`` (response). With standardization,
+            noise is a dimensionless variance; otherwise, it uses original squared
+            response units. Returned means and deviations use original response units.
         measure_index : int, sequence of int, or Boolean vector, optional
             Zero-based output columns in requested order. None or an empty numeric
             sequence selects all outputs. A Boolean vector selects true entries.
@@ -1053,9 +1195,16 @@ class GaussianProcessSurrogate:
         Compute cross-covariance to training designs and use the fitted Cholesky factor
         to condition the prior. Process exact query blocks to bound temporary matrices.
         Add modeled observation-noise variance only for response uncertainty.
+        Compute one variance in the response coordinates used for fitting across selected outputs.
+        Convert its square root using each output's fitted response scale.
+        Native kernels start with unit prior variance; custom kernels supply their diagonal.
 
         Posterior means and variances condition the probability model on training
-        observations.
+        observations while holding fitted trend coefficients and covariance settings fixed.
+        Trend coefficients were fitted by ordinary least squares before covariance fitting.
+        Covariance fitting shares one length-scale vector and noise variance across outputs.
+        Returned deviations represent conditional model uncertainty. They exclude variance
+        from estimating those settings or selecting the trend and covariance families.
         Marginal standard deviations describe each output separately rather than joint
         correlations.
         Cross-covariance relates query designs to training designs; the Cholesky factor
@@ -1164,7 +1313,9 @@ def gaussian_process_search_surrogate(
     model_selection_folds : int, default=5
         Maximum number of folds used to score each discrete configuration.
     **model_options : object
-        Remaining options forwarded to ``GaussianProcessSurrogate``.
+        Remaining options forwarded to :class:`GaussianProcessSurrogate`.
+        Its Parameters section defines callback shapes, coordinate units, noise units,
+        and continuous optimization settings.
 
     Returns
     -------
@@ -1182,6 +1333,10 @@ def gaussian_process_search_surrogate(
     A validation fold is withheld from fitting, then used to assess each kernel and
     basis choice.
     Hyperparameters are covariance settings such as length scales and noise variance.
+
+    See Also
+    --------
+    GaussianProcessSurrogate : Constructor and conditional-uncertainty contracts.
     """
 
     return GaussianProcessSurrogate(
