@@ -595,9 +595,11 @@ class XRayController:
     def select_nearest(self, pair: tuple[int, int], x: float, y: float) -> np.ndarray | None:
         """Select the projected sample nearest an axes coordinate.
 
+        Show the clicked pair's named coordinates first, followed by up to two named quantities.
+        Raw measures show their configured units. Normalized deficits are dimensionless.
+        Report counts of omitted design coordinates and quantities. Retain all selected arrays.
         The independent row arrays are defensive copies: editing a returned row cannot change
-        retained selection data.
-        Functions called after selection are callbacks.
+        retained selection data. Functions called after selection are callbacks.
 
         Parameters
         ----------
@@ -656,21 +658,30 @@ class XRayController:
             values = np.asarray(getattr(evaluation, name))
             quantities[name] = values[row].copy()
         self.runtime.selected_quantities = quantities
-        text = ", ".join(
-            f"{name}={value:.17g}"
-            for name, value in list(
-                zip(self.domain.get_design_variable_names(), selected, strict=True)
-            )[:2]
-        )
+        shown_coordinates: list[str] = []
+        for index in pair:
+            variable = self.domain.variables[index]
+            label = _variable_label(variable.display_name, variable.unit)
+            shown_coordinates.append(f"{label}={selected[index]:.17g}")
+        text = ", ".join(shown_coordinates)
         if selected.size > 2:
             text += f" (+{selected.size - 2} design values)"
         raw = quantities["performance_measure"]
-        values = quantities["performance_deficit"] if raw is None else raw
-        prefix = "deficit" if raw is None else "measure"
-        text += "; " + ", ".join(
-            f"{prefix}_{index + 1}={value:.17g}"
-            for index, value in enumerate(cast(np.ndarray, values)[:2])
-        )
+        values = cast(np.ndarray, quantities["performance_deficit"] if raw is None else raw)
+        prefix = "normalized deficits (dimensionless)" if raw is None else "measures"
+        shown_quantities: list[str] = []
+        for index, value in enumerate(values[:2]):
+            if index < len(self.domain.quantities_of_interest):
+                quantity = self.domain.quantities_of_interest[index]
+                unit = "" if raw is None else quantity.unit
+                label = _variable_label(quantity.display_name, unit)
+            else:
+                label = f"quantity_{index + 1}"
+            shown_quantities.append(f"{label}={value:.17g}")
+        if shown_quantities:
+            text += "\n" + prefix + ": " + ", ".join(shown_quantities)
+        if values.size > 2:
+            text += f" (+{values.size - 2} quantities)"
         self._set_status(text)
         for callback in self.selection_callbacks:
             callback(selected.copy())

@@ -91,6 +91,68 @@ If output limits also rise, supply an explicit destination.
 Mandatory absolute caps still apply.
 Limits cannot be disabled with `None` or an environment variable.
 
+## Workbook schema
+
+`parse_xray_workbook` requires these five worksheet names exactly.
+Put column headers in each sheet's first row.
+All listed columns are required, even when their display metadata cells are blank.
+
+| Worksheet | Required columns |
+| --- | --- |
+| Design Variables | Variable Name; Display Name; Description; Unit; Design Space Lower Bound; Design Space Upper Bound; Solution Box Lower Bound; Solution Box Upper Bound |
+| Constant Parameters | Variable Name; Display Name; Description; Unit; Value |
+| Quantities of Interest | Variable Name; Display Name; Description; Unit; Critical Lower Value; Critical Upper Value; Text when violated; Color of points where violated |
+| Desired Plots | Design Variable x-axis; Design Variable y-axis |
+| Other Options | Description; Value |
+
+Header matching retains lowercase ASCII letters and digits.
+It ignores capitalization, spaces, and punctuation. Normalized headers must be unique.
+The parser skips fully blank rows and preserves other row order.
+Variable rows define design columns. Parameter rows define the constant parameter vector.
+Quantity rows define performance columns.
+At least one variable is required. The other sheets can contain only their headers.
+
+Populated variable and quantity rows require names.
+Populated parameter rows require names and finite values.
+Blank display names use the corresponding name.
+Blank descriptions, units, and violation text become empty text.
+Use bounds with the same units as their coordinate or raw performance measure.
+Numbers can be literal values or numeric text, including comma decimal separators.
+Numeric formula cells require usable cached results. Recalculate and save formulas before parsing.
+
+Design-space bounds must be finite and ordered.
+A blank solution lower bound selects the one-quarter point of that interval.
+A blank solution upper bound selects its three-quarter point.
+Together, these defaults select the central half interval.
+Supplied solution bounds must remain inside the design interval.
+A blank quantity lower or upper bound removes that side of its inclusive requirement.
+The parser uses negative or positive infinity for these absent limits.
+Imported quantities are active. Infinite limits preserve any requirement on the other side.
+
+Each desired plot row names two distinct design variables.
+The first name selects the horizontal axis. The second selects the vertical axis.
+Row order and orientation are preserved. Reversed pairs define distinct projections.
+With no pair rows, the domain selects every two-variable combination.
+
+Option descriptions accept `XRayDomain` field names or its accepted CamelCase option names.
+Nonempty values use bounded literal parsing, which reads stored values without executing expressions.
+A blank value selects that field's domain default.
+Rows with blank descriptions are ignored. Repeated normalized option names are rejected.
+Omitted options use new-domain defaults or retain supplied-domain configuration.
+
+Quantity colors use this precedence:
+
+1. An explicit color name, hexadecimal color, or RGB triple in `Color of points where violated`.
+2. A packed Excel color in the optional `Color of points where violated background` column.
+3. The color cell's fill, including its theme and tint.
+4. Red when no usable color is available.
+
+RGB means red, green, and blue. Each RGB component must lie in `[0, 1]`.
+The complete development workbook is
+`PythonPort/examples/application_examples/data/XRayInputCarCrash.xlsx` in a source checkout.
+Its five sheets demonstrate the required schema.
+Development workbooks are excluded from installable package archives.
+
 ## Sessions and projections
 
 `XRaySession` holds the runtime state for one domain: evaluated projections
@@ -211,6 +273,14 @@ before serialization. These bounds cover raster buffers and conservative copies,
 not allocations inside operating-system windows or the selected plotting implementation. The editor explicitly shows
 its native manager even when pyplot interactive mode is off; headless canvases
 continue to construct editors without native-window warnings.
+
+Click a projection sample to inspect its full design and cached quantities.
+The status shows the clicked pair's display names and coordinates first, including configured units.
+It then shows up to two named quantities. Raw measures include their configured physical units.
+Normalized deficits are identified as dimensionless because their conversion removes physical units.
+The status reports counts of omitted design values and quantities.
+`session.selected_values` and `session.selected_quantities` retain every selected column.
+Selection callbacks receive independent copies of the complete design row.
 
 After optimization and manual box edits, refresh the projections.
 Before saving a combined archive, use **Discard opt.** to remove obsolete optimizer evidence. The action

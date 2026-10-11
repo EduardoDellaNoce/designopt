@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Document the required workbook sheet schema and optional-cell defaults.
+- Report clicked-pair coordinates and named quantities with their units in selection status.
+  Preserve selection data and explain controlled workbook and application test collaborators.
+
 - Document quantity-limit refusal for evaluators that own normalized deficits and the six-variable slider page.
   Explain controller and projection workflows, evidence units, and supported learning paths without changing GUI behavior.
 - Test export failures with controlled filesystem inputs and separate independent input-validation concerns.

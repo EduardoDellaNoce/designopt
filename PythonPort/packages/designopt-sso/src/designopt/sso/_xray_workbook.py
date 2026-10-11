@@ -14,7 +14,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from colorsys import hls_to_rgb, rgb_to_hls
 from dataclasses import dataclass
 from numbers import Real
@@ -75,7 +75,8 @@ def parse_xray_workbook(
     Parameters
     ----------
     filename : str | Path
-        Input workbook path.
+        Path to the workbook described in Notes. Append ``.xlsx`` when the path has no suffix.
+        Numeric formula cells require usable results cached when the workbook was saved.
     domain_configuration : XRayDomain | None
         Existing domain to update after the complete workbook validates.
     gui_runtime_state : XRaySession | None
@@ -97,6 +98,62 @@ def parse_xray_workbook(
     model-dependent runtime state and preserve its save directory.
     If no evaluator override is supplied, retain the existing evaluator when an existing
     domain is given.
+
+    Workbook schema
+        Require these five sheet names exactly. The first row contains column headers.
+        Every listed column must exist, including display metadata columns with blank cells.
+
+        * ``Design Variables``: ``Variable Name``, ``Display Name``, ``Description``,
+          ``Unit``, ``Design Space Lower Bound``, ``Design Space Upper Bound``,
+          ``Solution Box Lower Bound``, and ``Solution Box Upper Bound``.
+        * ``Constant Parameters``: ``Variable Name``, ``Display Name``, ``Description``,
+          ``Unit``, and ``Value``.
+        * ``Quantities of Interest``: ``Variable Name``, ``Display Name``, ``Description``,
+          ``Unit``, ``Critical Lower Value``, ``Critical Upper Value``,
+          ``Text when violated``, and ``Color of points where violated``.
+        * ``Desired Plots``: ``Design Variable x-axis`` and ``Design Variable y-axis``.
+        * ``Other Options``: ``Description`` and ``Value``.
+
+        Header matching ignores capitalization, spaces, and punctuation. It retains only
+        lowercase ASCII letters and digits. Normalized headers must be unique.
+        Ignore fully blank rows and retain the order of other rows. Variable rows define
+        design columns. Parameter rows define the constant parameter vector. Quantity rows
+        define performance columns. At least one variable is required. The remaining sheets
+        can contain only headers.
+
+        Variable and quantity names are required. Parameter names and finite values are
+        required for populated parameter rows. Blank display names use the corresponding name.
+        Blank descriptions, units, and violation text become empty text. Bounds use the same
+        units as the corresponding design coordinate or raw performance measure.
+        Accept literal numbers and numeric text with comma decimal separators.
+
+        Design-space bounds must be finite and ordered. A blank solution lower or upper bound
+        selects the corresponding one-quarter or three-quarter point of the design interval.
+        Supplied solution bounds must remain inside that interval. A blank quantity lower or
+        upper bound removes that side of its inclusive requirement by using infinity.
+        Imported quantities are active. These infinite limits leave the other side unchanged.
+
+        Desired plot rows name two distinct variables. The first name selects the horizontal
+        axis; the second selects the vertical axis. Retain row order and orientation.
+        Reversed pairs remain distinct. With no pair rows, select every two-variable combination.
+
+        Option descriptions use XRayDomain field names or accepted CamelCase option names.
+        Nonempty values use bounded literal parsing. A blank value selects that field's domain
+        default. Ignore rows with blank descriptions. Reject repeated normalized option names.
+        Omitted options use new-domain defaults or retain supplied-domain configuration.
+
+        Quantity colors prefer explicit color text or a three-component red-green-blue (RGB)
+        value in ``Color of points where violated``. Next, use the optional
+        ``Color of points where violated background`` packed Excel color column.
+        Otherwise, resolve the color cell's fill, including its theme and tint. Use red when
+        no color is available. RGB components must lie in [0, 1].
+
+    Examples
+    --------
+    The source checkout includes a complete development workbook at
+    ``PythonPort/examples/application_examples/data/XRayInputCarCrash.xlsx``.
+    Its five worksheets illustrate this schema. Development workbooks are excluded from
+    installable package archives.
     """
 
     if domain_configuration is not None and not isinstance(domain_configuration, XRayDomain):
@@ -382,29 +439,56 @@ class _WorksheetData:
 def _read_workbook(
     path: Path,
     limits: XRayResourceLimits,
+    *,
+    workbook_loader: Callable[..., Any] | None = None,
 ) -> dict[str, _WorksheetData]:
     """Read all required worksheets and their theme colors.
 
-    Require the optional workbook reader dependency and every required sheet. Return
-    normalized worksheet data keyed by sheet name.
+    Require every required sheet and return normalized worksheet data keyed by sheet name.
     The reader uses numeric formula results previously saved by Excel and does not recalculate
     formulas. These stored results form a formula cache.
+
+    Parameters
+    ----------
+    path : pathlib.Path
+        Validated workbook path whose archive admission checks have already passed.
+    limits : XRayResourceLimits
+        Worksheet, archive, text, and theme resource limits.
+    workbook_loader : callable or None
+        Optional reader factory called with the path, ``read_only=True``, and ``data_only=True``.
+        Return a reader with ``sheetnames``, named sheet access, and ``close()``.
+        Omission uses the optional OpenPyXL dependency. The operation owns the returned reader.
+
+    Returns
+    -------
+    dict[str, _WorksheetData]
+        Normalized worksheet values and cell styles, indexed by required worksheet name.
+
+    Raises
+    ------
+    ImportError
+        If no loader is supplied and the optional workbook reader dependency is unavailable.
+    ValueError
+        If required worksheets are missing or workbook content exceeds the resource limits.
 
     Notes
     -----
     Check worksheet dimensions before reading data, open the workbook read-only, and use cached
-    formula values. Always close it after row extraction.
+    formula values. Always close the reader after successful extraction or a parsing failure.
+    Supplying the factory controls reader ownership without changing process-wide module state.
     """
-    try:
-        from openpyxl import load_workbook
-    except ImportError as error:
-        raise ImportError(
-            "Box X-Ray workbook parsing requires: pip install 'designopt-core[io]'"
-        ) from error
+    if workbook_loader is None:
+        try:
+            from openpyxl import load_workbook
+        except ImportError as error:
+            raise ImportError(
+                "Box X-Ray workbook parsing requires: pip install 'designopt-core[io]'"
+            ) from error
+        workbook_loader = load_workbook
     info = {
         item.title: item for item in preflight_workbook_worksheets(path, _reader_limits(limits))
     }
-    workbook = cast(Any, load_workbook(path, read_only=True, data_only=True))
+    workbook = workbook_loader(path, read_only=True, data_only=True)
     try:
         missing = [name for name in _SHEET_NAMES if name not in workbook.sheetnames]
         if missing:

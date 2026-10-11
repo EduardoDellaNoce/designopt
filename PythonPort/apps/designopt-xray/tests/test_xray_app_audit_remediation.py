@@ -8,6 +8,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from threading import Event
 
@@ -15,7 +16,7 @@ import numpy as np
 import pytest
 from matplotlib.backend_bases import KeyEvent, MouseEvent
 
-from designopt.sso.models import Box
+from designopt.sso.models import Box, DesignEvaluation
 from designopt.sso.xray import DesignParameter, DesignVariable, QuantityOfInterest, XRayDomain
 from designopt.xray import XRayRenderPolicy, create_xray_gui
 from designopt.xray._editor import _design_editor_record, _qoi_editor_record
@@ -42,6 +43,146 @@ def _domain() -> XRayDomain:
         number_samples_per_plot=2,
         sampling_method=_samples,
     )
+
+
+def _selection_samples(box: Box, count: int, rng: np.random.Generator) -> np.ndarray:
+    """Return two literal designs inside the three-variable selection box.
+
+    Different coordinate scales expose confusion between full-design order and projection order.
+    The supplied random generator remains unused because these tests control the candidate rows.
+    """
+    return np.array([[0.25, 12.5, 125.0], [0.75, 17.5, 175.0]])
+
+
+def _selection_measures(samples: np.ndarray) -> np.ndarray:
+    """Return three raw quantities with manually calculable values for each controlled design.
+
+    Scale the first coordinate by eight, the second by two, and shift the third by 100.
+    The first candidate therefore has raw quantities [2, 25, 25].
+    """
+    return np.column_stack((8 * samples[:, 0], 2 * samples[:, 1], samples[:, 2] - 100))
+
+
+class _SelectionDeficits:
+    """Supply dimensionless deficits with an acceptance boundary at the box midpoint.
+
+    Divide each signed distance from the midpoint by its half interval width.
+    The first controlled design has three deficits of -0.5 and no physical constraints.
+    """
+
+    def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
+        """Return normalized midpoint deficits and a zero-column physical-feasibility array."""
+        deficits = (samples - [0.5, 15, 150]) / [0.5, 5, 50]
+        return DesignEvaluation(deficits, np.empty((len(samples), 0)))
+
+
+def _selection_domain(*, normalized: bool = False) -> XRayDomain:
+    """Build one later projection with three named quantities and deliberately different units.
+
+    Raw functions produce physical measures. An evaluate method supplies normalized deficits.
+    Keep the same quantity metadata in both modes to detect physical-unit labels on deficits.
+    """
+    return XRayDomain(
+        _SelectionDeficits() if normalized else _selection_measures,
+        (
+            DesignVariable("x", 0, 1, 0, 1, display_name="Width", unit="m"),
+            DesignVariable("y", 10, 20, 10, 20, display_name="Chord", unit="cm"),
+            DesignVariable("z", 100, 200, 100, 200, display_name="Height", unit="mm"),
+        ),
+        (
+            QuantityOfInterest("mass", upper=4, display_name="Mass", unit="kg"),
+            QuantityOfInterest("temperature", upper=30, display_name="Temperature", unit="K"),
+            QuantityOfInterest("reserve", upper=50, display_name="Reserve", unit="Pa"),
+        ),
+        desired_pairs=((1, 2),),
+        number_samples_per_plot=2,
+        sampling_method=_selection_samples,
+    )
+
+
+def _displayed_selection_value(text: str, name: str) -> float:
+    """Read the numerical value associated with a named field in rendered selection text.
+
+    Allow ordinary or scientific notation and optional unit metadata between the label and value.
+    Tests compare numerical meaning without requiring one complete display-format string.
+    """
+    match = re.search(rf"\b{re.escape(name)}\b[^=]*=\s*([-+0-9.eE]+)", text)
+    assert match is not None, f"missing displayed selection value for {name}"
+    return float(match.group(1))
+
+
+def test_later_projection_selection_shows_clicked_coordinates_and_named_raw_units() -> None:
+    """A click on dimensions (1, 2) shows their coordinates and physical quantity units.
+
+    The nearest literal row is [0.25, 12.5, 125]. Its three raw quantities are [2, 25, 25].
+    The status shows two coordinates and two quantities, while the session retains all columns.
+    """
+    controller = create_xray_gui(
+        _selection_domain(), show=False, render_policy=XRayRenderPolicy(render_dpi=40)
+    )
+    try:
+        selected = controller.select_nearest((1, 2), 12.5, 125)
+        assert selected is not None
+        displayed = " ".join(artist.get_text() for artist in controller.figure.texts)
+        assert displayed.index("Chord") < displayed.index("Height") < displayed.index("Mass")
+        assert "Width" not in displayed
+        assert "Reserve" not in displayed
+        assert "cm" in displayed and "mm" in displayed
+        assert "kg" in displayed and "K" in displayed
+        np.testing.assert_allclose(
+            [_displayed_selection_value(displayed, name) for name in ("Chord", "Height")],
+            [12.5, 125],
+            atol=1e-12,
+        )
+        np.testing.assert_allclose(
+            [_displayed_selection_value(displayed, name) for name in ("Mass", "Temperature")],
+            [2, 25],
+            atol=1e-12,
+        )
+        assert re.search(r"\b1\s+quantit", displayed)
+        np.testing.assert_allclose(selected, [0.25, 12.5, 125], atol=1e-12)
+        np.testing.assert_allclose(
+            controller.runtime.selected_quantities["performance_measure"], [2, 25, 25], atol=1e-12
+        )
+    finally:
+        controller.close()
+
+
+def test_normalized_selection_shows_dimensionless_deficits_and_retains_all_columns() -> None:
+    """Named normalized deficits omit physical units and keep all retained quantity columns.
+
+    Each first-candidate coordinate lies one-quarter interval below the midpoint boundary.
+    Dividing by the half interval width gives deficits -0.5.
+    There is no raw measure metadata, so the status must identify the dimensionless convention.
+    """
+    controller = create_xray_gui(
+        _selection_domain(normalized=True),
+        show=False,
+        render_policy=XRayRenderPolicy(render_dpi=40),
+    )
+    try:
+        selected = controller.select_nearest((1, 2), 12.5, 125)
+        assert selected is not None
+        displayed = " ".join(artist.get_text() for artist in controller.figure.texts)
+        assert "dimensionless" in displayed and "deficit" in displayed
+        assert "kg" not in displayed and "K" not in displayed
+        assert "Mass" in displayed and "Temperature" in displayed
+        np.testing.assert_allclose(
+            [_displayed_selection_value(displayed, name) for name in ("Mass", "Temperature")],
+            [-0.5, -0.5],
+            atol=1e-12,
+        )
+        assert re.search(r"\b1\s+quantit", displayed)
+        assert controller.runtime.selected_quantities["performance_measure"] is None
+        np.testing.assert_allclose(
+            controller.runtime.selected_quantities["performance_deficit"],
+            [-0.5, -0.5, -0.5],
+            atol=1e-12,
+        )
+        physical = controller.runtime.selected_quantities["physical_feasibility_deficit"]
+        assert isinstance(physical, np.ndarray) and physical.size == 0
+    finally:
+        controller.close()
 
 
 def test_returned_selection_and_observer_rows_have_independent_storage() -> None:

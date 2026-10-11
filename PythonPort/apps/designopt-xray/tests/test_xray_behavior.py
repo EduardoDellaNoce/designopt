@@ -34,12 +34,28 @@ from designopt.xray.gui import main, wrap_text_to_limit
 
 
 class _DeficitEvaluator:
+    """Supply a controlled normalized radial deficit without physical constraints.
+
+    The squared radius minus 0.5 is accepted at or below zero. Its boundary is radius sqrt(0.5).
+    These are already-normalized deficits. The domain therefore omits raw-measure limit conversion.
+    """
+
     def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
+        """Return one radial deficit per design and an empty physical-feasibility channel.
+
+        Each sample row contributes the sum of its squared coordinates minus 0.5.
+        The zero-column physical array declares no separate physical requirements.
+        """
         performance = (np.sum(samples**2, axis=1) - 0.5)[:, None]
         return DesignEvaluation(performance, np.empty((samples.shape[0], 0)))
 
 
 def _variables() -> tuple[DesignVariable, ...]:
+    """Return two nested intervals with different units and display metadata.
+
+    The outer intervals define projection distance scaling. Inner intervals provide editable
+    solution bounds. The first unit and second display-name override exercise record metadata.
+    """
     return (
         DesignVariable("x", 0, 10, 2, 8, description="first", unit="m"),
         DesignVariable("y", -1, 1, -0.5, 0.5, display_name="Y"),
@@ -47,7 +63,12 @@ def _variables() -> tuple[DesignVariable, ...]:
 
 
 def _write_mock_reader_xlsx(path: Path) -> None:
-    """Write valid metadata/relationships for the caller-supplied styled-cell reader."""
+    """Write minimal XLSX ZIP metadata for the separate styled-cell reader doubles.
+
+    Declare the five worksheet names, relationships, and empty worksheet content for preflight.
+    The workbook double supplies row values, cell fills, and theme data during styled-cell reads.
+    These separate inputs isolate archive admission from styled-value interpretation.
+    """
     titles = (
         "Design Variables",
         "Constant Parameters",
@@ -96,22 +117,43 @@ def test_wrap_text_to_limit_preserves_word_boundaries() -> None:
 
 
 class _Cell:
+    """Provide the reader protocol for a value and mutable Excel fill metadata.
+
+    Start with no fill. A workbook fixture can set a color source to exercise style resolution.
+    """
+
     def __init__(self, value: object) -> None:
+        """Store the supplied value and an initially absent foreground fill color."""
         self.value = value
         color = SimpleNamespace(type=None, rgb=None, indexed=None, theme=None, tint=0.0)
         self.fill = SimpleNamespace(fill_type=None, fgColor=color)
 
 
 class _Sheet:
+    """Expose literal worksheet rows through the styled-cell reader protocol.
+
+    Cells retain fill metadata, so the parser can read values and colors from the same row.
+    """
+
     def __init__(self, values: list[list[object]]) -> None:
+        """Wrap the supplied header and data rows in styled-cell doubles."""
         self._rows = tuple(tuple(_Cell(value) for value in row) for row in values)
 
     def iter_rows(self, **options: object) -> tuple[tuple[_Cell, ...], ...]:
+        """Return the controlled rows; this small fixture needs no reader option filtering."""
         return self._rows
 
 
 class _Workbook:
+    """Provide five configured sheets, a theme-colored quantity, and explicit close state.
+
+    This double supplies styled cells and theme data after the ZIP fixture passes preflight.
+    Comma-decimal text, blank bounds, and a theme fill exercise workbook value interpretation.
+    It implements the reader protocol without opening Excel or a graphical window.
+    """
+
     def __init__(self) -> None:
+        """Build literal records and a five-color theme whose accent colors the quantity."""
         self._sheets = {
             "Design Variables": _Sheet(
                 [
@@ -183,9 +225,11 @@ class _Workbook:
         """
 
     def __getitem__(self, name: str) -> _Sheet:
+        """Return the configured styled-cell sheet for the exact worksheet name."""
         return self._sheets[name]
 
     def close(self) -> None:
+        """Record reader closure so tests can observe resource ownership."""
         self.closed = True
 
 
@@ -594,6 +638,12 @@ def test_command_line_entry_point_binds_workbook_evaluator_and_seed(tmp_path: Pa
         rng: np.random.Generator | None = None,
         synchronous_initial: bool | None = None,
     ) -> object:
+        """Evaluate projections synchronously and record a controller without a window.
+
+        Use the console's bound domain, session, and generator to compute real projection samples.
+        Return show/close methods that record lifecycle actions. This isolates startup inputs and
+        reproducible sampling from graphical display and background job scheduling.
+        """
         captured.update(domain=domain, session=session, rng=rng)
         assert session is not None
         assert rng is not None
@@ -604,9 +654,11 @@ def test_command_line_entry_point_binds_workbook_evaluator_and_seed(tmp_path: Pa
             """Capture console creation and closure without opening a window."""
 
             def show(self, *, block: bool | None = None) -> None:
+                """Record the console's request to show its constructed controller."""
                 captured["shown"] = True
 
             def close(self, *, wait: bool | None = None) -> None:
+                """Record the console's final release of its controller."""
                 captured["closed"] = True
 
         return Controller()

@@ -6,15 +6,15 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
-from unittest.mock import patch
+from types import SimpleNamespace
 from zipfile import ZIP_DEFLATED, ZipFile
 
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose
+from openpyxl import Workbook, load_workbook
+from openpyxl.styles import Color, PatternFill
 
 from designopt.sso import (
     DesignEvaluation,
@@ -26,6 +26,7 @@ from designopt.sso import (
     XRaySession,
     parse_xray_workbook,
 )
+from designopt.sso._xray_workbook import _read_workbook
 from designopt.sso.xray import _theme_colors, _worksheet_rows
 
 
@@ -37,72 +38,72 @@ class _DeficitEvaluator:
         return DesignEvaluation(performance, np.empty((samples.shape[0], 0)))
 
 
-class _Workbook:
-    """Supply controlled workbook values, styles, themes, and observable close state.
+def _write_xray_workbook(
+    path: Path,
+    *,
+    monitor: object = "2",
+    number_samples: object = "11",
+    qoi_lower: object = "",
+    qoi_upper: object = "1",
+    omit_options: bool = False,
+) -> None:
+    """Write a small styled workbook with literal Box X-Ray schema values.
 
-    The separate ZIP fixture controls archive admission. These reader records control parsed data.
+    Decimal-comma strings, blank metadata, and one theme fill exercise the public parser's inputs.
+    Values and styles live in the same workbook archive that the parser admits and reads.
     """
-
-    def __init__(self) -> None:
-        self._sheets = {
-            "Design Variables": _Sheet(
-                [
-                    [
-                        "Variable Name",
-                        "Display Name",
-                        "Description",
-                        "Unit",
-                        "Design Space Lower Bound",
-                        "Design Space Upper Bound",
-                        "Solution Box Lower Bound",
-                        "Solution Box Upper Bound",
-                    ],
-                    ["x", "", "test", "m", "0", "10", "", "8"],
-                    ["y", "Y", "", "", "-1", "1", "-0,5", "0,5"],
-                ]
-            ),
-            "Constant Parameters": _Sheet(
-                [
-                    ["Variable Name", "Display Name", "Description", "Unit", "Value"],
-                    ["p", "P", "constant", "s", "2,5"],
-                ]
-            ),
-            "Quantities of Interest": _Sheet(
-                [
-                    [
-                        "Variable Name",
-                        "Display Name",
-                        "Description",
-                        "Unit",
-                        "Critical Lower Value",
-                        "Critical Upper Value",
-                        "Text when violated",
-                        "Color of points where violated",
-                    ],
-                    ["q", "Q", "response", "N", "", "1", "too high", None],
-                ]
-            ),
-            "Desired Plots": _Sheet(
-                [
-                    ["Design Variable x-axis", "Design Variable y-axis"],
-                    ["x", "y"],
-                ]
-            ),
-            "Other Options": _Sheet(
-                [
-                    ["Description", "Value"],
-                    ["Number Of Samples Per Plot", "11"],
-                    ["Monitor", "2"],
-                ]
-            ),
-        }
-        self.sheetnames = list(self._sheets)
-        self.closed = False
-        color_cell = self._sheets["Quantities of Interest"]._rows[1][7]
-        color_cell.fill.fill_type = "solid"
-        color_cell.fill.fgColor.type = "theme"
-        color_cell.fill.fgColor.theme = 4
-        self.loaded_theme = b"""
+    tables = {
+        "Design Variables": [
+            [
+                "Variable Name",
+                "Display Name",
+                "Description",
+                "Unit",
+                "Design Space Lower Bound",
+                "Design Space Upper Bound",
+                "Solution Box Lower Bound",
+                "Solution Box Upper Bound",
+            ],
+            ["x", "", "test", "m", "0", "10", "", "8"],
+            ["y", "Y", "", "", "-1", "1", "-0,5", "0,5"],
+        ],
+        "Constant Parameters": [
+            ["Variable Name", "Display Name", "Description", "Unit", "Value"],
+            ["p", "P", "constant", "s", "2,5"],
+        ],
+        "Quantities of Interest": [
+            [
+                "Variable Name",
+                "Display Name",
+                "Description",
+                "Unit",
+                "Critical Lower Value",
+                "Critical Upper Value",
+                "Text when violated",
+                "Color of points where violated",
+            ],
+            ["q", "Q", "response", "N", qoi_lower, qoi_upper, "too high", None],
+        ],
+        "Desired Plots": [["Design Variable x-axis", "Design Variable y-axis"], ["x", "y"]],
+        "Other Options": [
+            ["Description", "Value"],
+            ["Number Of Samples Per Plot", number_samples],
+            ["Monitor", monitor],
+        ],
+    }
+    workbook = Workbook()
+    try:
+        workbook.remove(workbook.active)
+        for title, rows in tables.items():
+            if omit_options and title == "Other Options":
+                continue
+            sheet = workbook.create_sheet(title)
+            for row in rows:
+                sheet.append(row)
+        workbook["Quantities of Interest"]["H2"].fill = PatternFill(
+            fill_type="solid", fgColor=Color(theme=4)
+        )
+        workbook.loaded_theme = b"""
         <a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
           <a:themeElements><a:clrScheme name="fixture">
             <a:dk1><a:srgbClr val="000000"/></a:dk1>
@@ -113,11 +114,27 @@ class _Workbook:
           </a:clrScheme></a:themeElements>
         </a:theme>
         """
+        workbook.save(path)
+    finally:
+        workbook.close()
 
-    def __getitem__(self, name: str) -> _Sheet:
-        return self._sheets[name]
+
+class _ClosingReader:
+    """Forward real workbook data while exposing whether the owning operation closed it."""
+
+    def __init__(self, workbook: Workbook) -> None:
+        self.workbook = workbook
+        self.sheetnames = workbook.sheetnames
+        self.loaded_theme = workbook.loaded_theme
+        self.closed = False
+
+    def __getitem__(self, name: str) -> object:
+        """Return the named worksheet from the actual workbook reader."""
+        return self.workbook[name]
 
     def close(self) -> None:
+        """Release the backing archive and record the reader's close state."""
+        self.workbook.close()
         self.closed = True
 
 
@@ -127,66 +144,6 @@ def _variables() -> tuple[DesignVariable, ...]:
         DesignVariable("x", 0, 10, 2, 8, description="first", unit="m"),
         DesignVariable("y", -1, 1, -0.5, 0.5, display_name="Y"),
     )
-
-
-class _Sheet:
-    """Expose manually supplied rows as styled cells for the controlled workbook reader."""
-
-    def __init__(self, values: list[list[object]]) -> None:
-        self._rows = tuple(tuple(_Cell(value) for value in row) for row in values)
-
-    def iter_rows(self, **options: object) -> tuple[tuple[_Cell, ...], ...]:
-        return self._rows
-
-
-def _write_mock_reader_xlsx(path: Path) -> None:
-    """Write a small real ZIP archive for preflight metadata and worksheet admission.
-
-    Empty worksheet payloads keep the archive small. The supplied reader separately provides
-    values and styles through _Workbook records, so archive admission and parsing stay controlled.
-    """
-    titles = (
-        "Design Variables",
-        "Constant Parameters",
-        "Quantities of Interest",
-        "Desired Plots",
-        "Other Options",
-    )
-    sheets = "".join(
-        f'<sheet name="{title}" sheetId="{index}" r:id="rId{index}"/>'
-        for index, title in enumerate(titles, 1)
-    )
-    relationships = "".join(
-        f'<Relationship Id="rId{index}" Target="/xl/worksheets/sheet{index}.xml"/>'
-        for index in range(1, 6)
-    )
-    with ZipFile(path, "w", compression=ZIP_DEFLATED) as archive:
-        archive.writestr("[Content_Types].xml", "<Types/>")
-        archive.writestr(
-            "xl/workbook.xml",
-            '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>'
-            + sheets
-            + "</sheets></workbook>",
-        )
-        archive.writestr(
-            "xl/_rels/workbook.xml.rels",
-            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-            + relationships
-            + "</Relationships>",
-        )
-        for index in range(1, 6):
-            archive.writestr(
-                f"xl/worksheets/sheet{index}.xml", "<worksheet><sheetData/></worksheet>"
-            )
-
-
-class _Cell:
-    """Hold one parsed value and mutable fill style for controlled workbook input."""
-
-    def __init__(self, value: object) -> None:
-        self.value = value
-        color = SimpleNamespace(type=None, rgb=None, indexed=None, theme=None, tint=0.0)
-        self.fill = SimpleNamespace(fill_type=None, fgColor=color)
 
 
 def _mutable_domain() -> XRayDomain:
@@ -262,6 +219,11 @@ def test_domain_option_aliases_normalize_configuration() -> None:
 
 
 def test_raw_function_mapping_receives_parameters_and_active_qoi_limits() -> None:
+    """Pass the offset parameter and classify normalized raw responses against active limits.
+
+    The mapping returns 3 and 5. Against upper limit four, division by four gives -0.25 and 0.25.
+    Disabling that requirement neutralizes its deficit even when the raw response exceeds four.
+    """
     calls: list[np.ndarray] = []
 
     def mapping(samples: np.ndarray, parameters: np.ndarray) -> np.ndarray:
@@ -284,6 +246,11 @@ def test_raw_function_mapping_receives_parameters_and_active_qoi_limits() -> Non
 
 
 def test_session_honors_sampling_method_options_and_resets_runtime() -> None:
+    """Sample the selected pair from design-space bounds and reset model-dependent runtime state.
+
+    Bounds [0, 10] and [-1, 1] give coordinates 2.5 and -0.5 at fraction 0.25.
+    These samples use the full design space rather than the narrower solution box.
+    """
     calls: list[tuple[int, float]] = []
 
     def midpoint_sampler(
@@ -322,30 +289,25 @@ def test_session_honors_sampling_method_options_and_resets_runtime() -> None:
 
 
 def test_excel_parser_reads_the_workbook_schema_and_reuses_objects(tmp_path: Path) -> None:
-    """Parse styled cell values into existing domain/session objects and close the supplied reader.
+    """Parse a real styled workbook into existing domain and session objects.
 
-    Archive metadata admits the real ZIP container. Controlled reader records then test decimal
-    parsing, theme colors, missing-bound defaults, and stale projection invalidation.
+    Decimal strings and theme fills supply domain values directly from the admitted archive.
+    Blank bounds use defaults. Successful parsing invalidates the session's stale projections.
     """
-    workbook = _Workbook()
-    module = ModuleType("openpyxl")
-    module.load_workbook = lambda *_args, **_kwargs: workbook  # type: ignore[attr-defined]
     filename = tmp_path / "box.xlsx"
-    _write_mock_reader_xlsx(filename)
+    _write_xray_workbook(filename)
     existing = XRayDomain(_DeficitEvaluator())
     runtime = XRaySession(existing, save_directory=tmp_path)
     runtime.projections = cast_projection_sentinel = (object(),)
 
-    with patch.dict(sys.modules, {"openpyxl": module}):
-        domain, parsed_runtime = parse_xray_workbook(
-            filename.with_suffix(""),
-            existing,
-            runtime,
-        )
+    domain, parsed_runtime = parse_xray_workbook(
+        filename.with_suffix(""),
+        existing,
+        runtime,
+    )
 
     assert domain is existing
     assert parsed_runtime is runtime
-    assert workbook.closed
     assert_allclose(domain.get_design_box(), [[2.5, -0.5], [8, 0.5]])
     assert domain.get_design_variable_display_names() == ("x", "Y")
     assert_allclose(domain.get_design_parameters(), [2.5])
@@ -437,7 +399,7 @@ def test_declared_sheet_cap_rejects_before_reader_allocation(tmp_path: Path) -> 
 def test_declared_worksheet_row_cap_rejects_before_reader_allocation(tmp_path: Path) -> None:
     """The declared A1:B11 range exceeds the configured ten-row cap."""
     declared = tmp_path / "declared-large.xlsx"
-    _write_mock_reader_xlsx(declared)
+    _write_xray_workbook(declared)
     with ZipFile(declared) as archive:
         members = {name: archive.read(name) for name in archive.namelist()}
     members["xl/worksheets/sheet1.xml"] = (
@@ -474,23 +436,48 @@ def test_unsafe_theme_declarations_produce_no_color_evidence() -> None:
 @pytest.mark.parametrize("optional", [None, "", "[]"])
 def test_blank_optional_workbook_options_restore_defaults(tmp_path: Path, optional: object) -> None:
     """Absent optional monitor/sample cells restore defaults before option validation."""
-    workbook = _Workbook()
-    workbook._sheets["Other Options"] = _Sheet(
-        [
-            ["Description", "Value"],
-            ["Monitor", optional],
-            ["Number Of Samples Per Plot", optional],
-        ]
-    )
-    workbook._sheets["Quantities of Interest"]._rows[1][4].value = "NaN"
-    workbook._sheets["Quantities of Interest"]._rows[1][5].value = "Infinity"
-    module = ModuleType("openpyxl")
-    module.load_workbook = lambda *_args, **_kwargs: workbook
     filename = tmp_path / "defaults.xlsx"
-    _write_mock_reader_xlsx(filename)
-    with patch.dict(sys.modules, {"openpyxl": module}):
-        domain, _ = parse_xray_workbook(filename)
+    _write_xray_workbook(
+        filename,
+        monitor=optional,
+        number_samples=optional,
+        qoi_lower="NaN",
+        qoi_upper="Infinity",
+    )
+    domain, _ = parse_xray_workbook(filename)
     assert domain.monitor == 1
     assert domain.number_samples_per_plot is None
     assert np.isneginf(domain.quantities_of_interest[0].lower)
     assert np.isposinf(domain.quantities_of_interest[0].upper)
+
+
+@pytest.mark.parametrize("omit_options", [False, True])
+def test_workbook_reader_closes_real_archive_after_success_or_missing_sheet(
+    tmp_path: Path, omit_options: bool
+) -> None:
+    """Close the owned reader after extracting rows or rejecting a missing required worksheet.
+
+    The injected factory forwards an actual workbook reader and observes its resource state.
+    Both outcomes must release the reader because extraction owns its backing archive.
+    """
+    filename = tmp_path / "reader-close.xlsx"
+    _write_xray_workbook(filename, omit_options=omit_options)
+    reader: _ClosingReader | None = None
+
+    def loader(path: Path, *, read_only: bool, data_only: bool) -> _ClosingReader:
+        """Open the controlled file using the owning operation's supplied reading modes."""
+        nonlocal reader
+        reader = _ClosingReader(load_workbook(path, read_only=read_only, data_only=data_only))
+        return reader
+
+    try:
+        if omit_options:
+            with pytest.raises(ValueError, match="missing sheets"):
+                _read_workbook(filename, XRayResourceLimits(), workbook_loader=loader)
+        else:
+            _read_workbook(filename, XRayResourceLimits(), workbook_loader=loader)
+        assert reader is not None
+        assert reader.closed
+    finally:
+        if reader is not None:
+            reader.close()
