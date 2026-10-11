@@ -58,6 +58,21 @@ scorers and their options. Their `convert` and `score` methods use the same
 validated public conversion/scoring functions. Satisfaction labels come from
 deficits independently of a custom score's sign. Scorer names and option
 containers are validated even when a batch or its good/bad subset is empty.
+Conversion normalization factors contain one positive value per response column.
+An explicit factor takes precedence. For an automatic factor, try the finite limit span, then absolute upper and lower limits.
+If those scales are unusable and `normalize_with_measure=True`, try the observed response range, then absolute mean.
+The final fallback is one. This option uses response statistics, not geometric region measure.
+Positive scaling changes deficit magnitude without changing its satisfaction sign.
+
+Directional conversion weights apply differently to satisfying margins and violations.
+For normalized one-sided deficit `d` and positive weight `w`, return `d / w` when `d <= 0`.
+When `d > 0`, return `w * d`.
+The converted response deficit is the maximum of its weighted lower- and upper-limit deficits.
+Increasing a weight moves a satisfying margin toward zero and increases a violation.
+It can change ranking and the controlling limit while preserving satisfaction signs.
+These conversion weights are separate from `DeficitScoringPolicy` ranking weights.
+Read the [core evaluation reference](api/modules/designopt/core/evaluation.md) for the selected conversion and scoring rules.
+
 When observed data supplies normalization factors, derive them once from a
 chosen reference batch, then reuse the returned factors in an explicit
 conversion policy so predictions and evaluations share a score scale.
@@ -95,6 +110,13 @@ Convergence does not prove feasibility.
 Verify returned bounds, constraints, values, and evaluation evidence together.
 If refinement fails, preserve an already verified incumbent design, the best feasible design recorded so far.
 Report partial completion and actual completed and skipped work.
+`CommonDesignResult.budget` is the configured iteration or generation limit, including evaluation-row stops.
+`evaluations` counts actual score rows; the reason identifies the stopping condition.
+Exhaustive family `complete` means that the requested discrete assignment traversal finished.
+It does not certify global continuous optimality or that every unresolved common-design group is infeasible.
+A bounded witness miss can prevent an assignment's continuous solve.
+The default continuous solver is local. Best-result selection requires an eligible finite witness.
+Read the [family guide](solution-space-optimization.md#batch-analysis-and-product-families) for search choices and retained outcomes.
 
 Bayesian `success` requires a feasible design meeting the requested objective
 threshold. Separate `useful_completion` identifies a finite feasible incumbent,
@@ -111,9 +133,13 @@ This D32 selection is recorded in the complete checkout's
 `docs/history/2026-10-01-audit-decision-addendum.md`; the original decision
 register is preserved as a historical snapshot.
 
-Solution-space convergence requires small normalized geometry change plus the
-required purity, including changed cuts and equal-volume movement. Bounds or
-volume alone are insufficient. Repeatable geometry tie-breaking compares standardized
+Solution-space phase convergence is disabled by the default fixed-iteration switches.
+Set `fixed_exploration_iterations=False` or `fixed_consolidation_iterations=False` to enable the corresponding early-stop criterion.
+Exploration requires successful trimming, sufficient purity, and small normalized geometry change.
+Component geometry comparisons must be complete. Bounds or volume alone are insufficient for those shape comparisons.
+Consolidation uses its configured purity threshold without the exploration geometry-change criterion.
+Read the [phase guide](solution-space-optimization.md#phase-stopping-and-growth) for both policies and their selected defaults.
+Repeatable geometry tie-breaking compares standardized
 normalized geometry in declared-variable order. Candidate generation replaces
 geometry; update is incremental. Full-product viable retention precedes rejected
 point removal. Consolidation accepts a box already meeting purity before trimming.
@@ -126,14 +152,21 @@ Compensation starts reject out-of-bounds values and deduplicate by default;
 explicit noisy repeats remain distinct work. An empty trusted model range
 raises a project-defined error by default, with a named reject-all alternative.
 Exact Armijo threshold equality is accepted. Failed backtracking returns
-accepted step zero and retains the last
-rejected trial separately. Python solver substitutions can produce different
+accepted step zero with `converged=False` and retains the last
+rejected trial separately. That zero step is a no-motion fallback, not a successful sufficient-decrease trial.
+Progress plots distinguish this failed-search return from a successful trial without changing the numerical step.
+Python solver substitutions can produce different
 trajectories while meeting the same observable problem contract.
 
 Gaussian process (GP) predictions use response uncertainty by default.
 Latent uncertainty is also available explicitly.
 Response uncertainty includes observation noise. Latent uncertainty describes the underlying function without that noise.
 Acquisition evidence identifies the selected uncertainty quantity and its variance or standard-deviation units.
+Basic active learning defaults to a signed limit-crossing margin with `exploration_factor=0.0`.
+For limited outputs, default ranking uses response-boundary distance rather than predictive deviation.
+A finite positive factor adds a standard-deviation band; positive infinity requests pure maximum deviation.
+The score is not a misclassification probability.
+Read the [acquisition guide](surrogates.md#active-learning-and-history) for its formula, unlimited-output behavior, and route choices.
 A one-point grid uses its midpoint.
 A one-color palette uses the first supplied color.
 Single-time ordinary differential equation (ODE) integration returns the initial state without calling the derivative.

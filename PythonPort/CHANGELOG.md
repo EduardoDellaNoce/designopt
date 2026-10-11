@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Correct publication failure stages. Missing or unreadable retained archives and private-storage failures return status 2.
+  Uploader launch failures still return status 127. Preserve approval, byte verification, private copies, and cleanup.
+- Report isolated dependency-lock preparation before its blocking work starts. Remove duplicate root metadata diagnostics.
+  Describe complete example-source displays accurately. Keep static, behavior, and package qualification separate.
+- Expand scientific explanations across guides, tutorials, and examples. Preserve selected defaults and independent Python distributions.
+  Use focused, controlled behavior fixtures instead of redundant assertions and incidental implementation assumptions.
+
 - Allow caller-supplied benchmark figures for interactive learning. Keep unmanaged, headless figures as the automated default.
   Explain signed crash responses in the example workbook without changing its numerical settings.
 - Clarify local execution, archive, and release contracts. Remove unused private forwarding layers.
