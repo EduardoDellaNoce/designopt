@@ -25,6 +25,7 @@ from examples.simple_examples.benchmarking_surrogate import (
 )
 from examples.simple_examples.visualize_benchmark_functions import (
     _sample_design_batches,
+    _SamplingOptions,
     compute_benchmark_statistics,
     plot_benchmark,
     plot_benchmark_2d_surface,
@@ -45,10 +46,7 @@ def test_grid_batch_generator_bounds_work_and_covers_joint_coordinate_pairs() ->
     batches = list(
         _sample_design_batches(
             BENCHMARK_REGISTRY["Booth"],
-            n_samples_1d=3,
-            n_levels_2d=3,
-            n_samples_high_d=3,
-            batch_size=2,
+            options=_SamplingOptions(3, 3, 3, 2),
             rng=np.random.default_rng(17),
         )
     )
@@ -98,8 +96,8 @@ def test_batch_partitions_preserve_statistics_and_retained_values(
     assert first.per_output[0].std == pytest.approx(second.per_output[0].std)
 
 
-def test_retention_keeps_full_evaluation_statistics_and_domain_endpoints() -> None:
-    """Nine Booth rows include one good interior point even when only two bad corners remain."""
+def test_retention_keeps_full_statistics_and_spread_paired_evidence() -> None:
+    """All nine manual Booth observations contribute; bounded retained rows remain paired."""
     result = compute_benchmark_statistics("Booth", n_levels_2d=3, maximum_projection_points=2)
     assert result.number_evaluations == 9
     assert result.number_good == 1
@@ -107,8 +105,34 @@ def test_retention_keeps_full_evaluation_statistics_and_domain_endpoints() -> No
     assert result.per_output[0].minimum == pytest.approx(74.0)
     assert result.per_output[0].median == pytest.approx(314.0)
     assert result.per_output[0].mean == pytest.approx(6666 / 9)
-    assert not np.any(result.is_within_desired_limits)
-    np.testing.assert_allclose(result.design_samples, [[-10, -10], [10, 10]], atol=1e-12)
+    sources = np.array(
+        [
+            [-10, -10],
+            [-10, 0],
+            [-10, 10],
+            [0, -10],
+            [0, 0],
+            [0, 10],
+            [10, -10],
+            [10, 0],
+            [10, 10],
+        ]
+    )
+    responses = np.array([2594, 914, 234, 954, 74, 194, 314, 234, 1154])
+    accepted = np.array([False, False, False, False, True, False, False, False, False])
+    assert 0 < len(result.design_samples) <= 2
+    assert len(np.unique(result.design_samples, axis=0)) == len(result.design_samples)
+    source_indices = []
+    for design, output, label in zip(
+        result.design_samples, result.output_values, result.is_within_desired_limits, strict=True
+    ):
+        matches = np.flatnonzero(np.all(np.isclose(sources, design, atol=1e-12), axis=1))
+        assert matches.size
+        source_index = int(matches[0])
+        source_indices.append(source_index)
+        np.testing.assert_allclose(output, [responses[source_index]], atol=1e-12)
+        assert label == accepted[source_index]
+    assert np.ptp(source_indices) >= 4
 
 
 def test_retained_projection_remains_renderable_without_inventing_a_surface() -> None:
@@ -125,7 +149,7 @@ def test_retained_projection_remains_renderable_without_inventing_a_surface() ->
                 for collection in axes.collections:
                     displayed.extend(map(tuple, collection.get_offsets()))
         np.testing.assert_allclose(
-            sorted(displayed), [(-10.0, -10.0), (10.0, 10.0)], rtol=1e-12, atol=1e-12
+            sorted(displayed), sorted(map(tuple, result.design_samples)), rtol=1e-12, atol=1e-12
         )
     finally:
         for figure in figures:

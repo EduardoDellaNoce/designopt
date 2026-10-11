@@ -62,6 +62,23 @@ def run() -> dict[str, OptimizationResult]:
         Results by method name, with immutable (cannot be changed) histories for further
         exploration.
         CMA-ES uses a local seeded generator so the example is repeatable.
+
+    Notes
+    -----
+    Trust-region predicted reduction is the local quadratic model's expected objective decrease.
+    Actual reduction is the observed decrease. Their ratio measures model agreement and guides
+    acceptance and the next region radius when the prediction is positive.
+    L-BFGS stores a step and its gradient change when they provide usable positive curvature.
+    Nelder-Mead moves a simplex, a set of dimension-plus-one vertices, through reflection,
+    expansion, contraction, or shrinkage to replace poor vertices without derivatives.
+    CMA-ES covariance eigenvalues describe relative squared spread along principal sampling axes.
+    The global step size also scales that spread; eigenvalues alone are not physical variances.
+    The equality multiplier balances the objective gradient against the constraint gradient.
+    Here it enforces the design value one even though the unconstrained minimum is two.
+    Gauss-Newton solves the linearized residual problem. Jacobian rank two means both line
+    parameters can be determined from these observations.
+    Levenberg-Marquardt adds damping to this solve. More damping gives a more cautious step;
+    the before/after values show the response to the trial's agreement with the residual model.
     """
     box_problem = OptimizationProblem.from_bounds(
         objective=lambda points: np.sum((points - [0.25, -0.5]) ** 2, axis=1),
@@ -110,28 +127,35 @@ def run() -> dict[str, OptimizationResult]:
     for name, result in results.items():
         print(name, result.status.value, result.point, "objective", result.objective_value)
 
+    print("Trust-region: model agreement guides trial acceptance and the next region radius.")
     trust_step = cast(TrustRegionIteration, trust.history[0])
     print(
         "Trust model: predicted/actual reduction",
         trust_step.predicted_reduction,
         trust_step.actual_reduction,
     )
+    print("L-BFGS: a usable positive-curvature pair updates the approximate inverse Hessian.")
     memory_step = cast(LimitedMemoryBFGSIteration, limited_memory.history[0])
     print("L-BFGS: curvature pair retained", memory_step.update_applied)
+    print("Nelder-Mead: the operation moves or shrinks simplex vertices to improve the objective.")
     simplex_step = cast(NelderMeadIteration, simplex.history[0])
     print("Nelder-Mead: first simplex operation", simplex_step.operation)
+    print("CMA-ES: covariance eigenvalues show relative squared spread along sampling axes.")
     evolution_step = cast(CovarianceMatrixAdaptationIteration, evolution.history[-1])
     print(
         "CMA-ES: normalized covariance eigenvalues", np.linalg.eigvalsh(evolution_step.covariance)
     )
+    print("Augmented Lagrangian: the multiplier keeps x=1 while the objective favors x=2.")
     multiplier_step = cast(AugmentedLagrangianIteration, constrained.history[-1])
     print("Augmented Lagrangian: equality multiplier", multiplier_step.equality_multipliers)
+    print("Gauss-Newton: rank two identifies both slope and intercept of the observed line.")
     gauss_step = cast(GaussNewtonIteration, gauss.history[0])
     print(
         "Gauss-Newton: Jacobian rank and accepted parameters",
         gauss_step.jacobian_rank,
         gauss_step.point,
     )
+    print("Levenberg-Marquardt: larger damping makes the residual-model step more cautious.")
     damped_step = cast(LevenbergMarquardtIteration, damped.history[0])
     print(
         "Levenberg-Marquardt: damping before/after trial",

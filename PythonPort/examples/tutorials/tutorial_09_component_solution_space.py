@@ -50,6 +50,15 @@ def run() -> ComponentOptimizationResult:
     -----
     A factory is a function or object that creates a new geometry. The Cartesian product
     combines one design from each component region.
+    Planar trimming retains the side of a plane supported by kept samples.
+    Its slack of 0.5 places the cut halfway through the displacement allowed by the evidence.
+    Corner removal excludes an axis-aligned corner beyond its anchor in every coordinate.
+    In one dimension, both geometries trim interval ends. Their difference becomes clearer
+    in a two-variable component, where an oblique plane differs from an axis-aligned corner.
+    To explore that difference interactively, group two variables in one component and
+    define the corresponding system measures before comparing factories.
+    The sample and iteration limits keep this first lesson small. Returned feasibility
+    fractions describe sampled combinations; they do not certify the full Cartesian product.
     """
     evaluator = MappingEvaluator(
         lambda designs: np.column_stack((designs[:, 0] ** 2, designs[:, 1] ** 2)),

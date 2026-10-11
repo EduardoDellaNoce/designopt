@@ -30,12 +30,14 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from functools import partial
 
 import numpy as np
 
 from designopt.core.arrays import ImmutableArrayRecord, as_float_array
-from designopt.point.benchmarks import BENCHMARK_REGISTRY
+from designopt.point.benchmarks import BENCHMARK_REGISTRY, BenchmarkDefinition
 from designopt.surrogate.active_learning import (
+    ActiveLearningIteration,
     ActiveLearningResult,
     gaussian_misclassification_acquisition,
     train_active,
@@ -162,44 +164,45 @@ def _error_rate(
     return float(np.mean(predicted_labels != test_labels))
 
 
+@dataclass(frozen=True, slots=True)
+class _CurveOptions:
+    """Share one benchmark definition and checkpoint schedule between both sampling policies.
+
+    benchmark owns the exact response, design bounds, and inclusive requirement limits.
+    budgets contains validated cumulative training counts in increasing order.
+    Sharing this record keeps paired policies on the same scientific problem and schedule.
+    """
+
+    benchmark: BenchmarkDefinition
+    budgets: tuple[int, ...]
+
+
 def _random_gp_curve(
     *,
-    function: Callable[[np.ndarray], np.ndarray],
-    lower_bounds: np.ndarray,
-    upper_bounds: np.ndarray,
-    lower_limits: np.ndarray,
-    upper_limits: np.ndarray,
-    budgets: Sequence[int],
+    options: _CurveOptions,
     test_points: np.ndarray,
     test_labels: np.ndarray,
     rng: np.random.Generator,
+    progress: Callable[[str, int], None] | None = None,
 ) -> tuple[ConvergencePoint, ...]:
     """Return classification errors for nested prefixes of one random training sample set.
 
-    Evaluate the largest requested sample set once. Fit a Gaussian-process (GP) model to
-    each
-    requested prefix.
-    Retaining earlier samples reduces unrelated changes between training counts within
-    this run.
-
+    Evaluate the largest requested sample set once. Fit a Gaussian-process (GP) model to each
+    requested prefix. Retaining earlier observations reduces unrelated sampling changes.
     A prefix contains the first requested number of rows from the largest training set.
 
     Parameters
     ----------
-    function : callable
-        Exact benchmark mapping accepting one design per row and returning response rows.
-    lower_bounds, upper_bounds : ndarray of shape (n_variables,)
-        Finite coordinate bounds for uniform training samples.
-    lower_limits, upper_limits : ndarray of shape (n_outputs,)
-        Inclusive benchmark response limits.
-    budgets : sequence of int
-        Validated positive cumulative training counts.
+    options : _CurveOptions
+        Shared benchmark callback, design bounds, response limits, and checkpoint counts.
     test_points : ndarray of shape (n_test_samples, n_variables)
         Independent validation rows shared across checkpoints and policies.
     test_labels : ndarray of shape (n_test_samples,)
         Exact reference labels for those validation rows.
     rng : numpy.random.Generator
         Generator advanced by the uniform training sample draw.
+    progress : callable, optional
+        Receive ``("random-fit", requested_rows)`` before each fit. Omitted is quiet.
 
     Returns
     -------
@@ -208,58 +211,56 @@ def _random_gp_curve(
 
     Notes
     -----
-    All checkpoints use prefixes of one training sample set. Earlier observations stay in
-    later fits, while the validation inputs remain fixed. This isolates the effect of adding
-    training observations within this run.
+    Earlier observations stay in later fits while validation inputs remain fixed.
+    This isolates the effect of adding training observations within this run.
+    A Gaussian process models unknown responses through covariance between designs.
     """
-
+    entry = options.benchmark
     points: list[ConvergencePoint] = []
-    all_x = rng.uniform(lower_bounds, upper_bounds, size=(max(budgets), lower_bounds.size))
-    all_y = as_float_array(function(all_x), name="benchmark output")
-    for budget in budgets:
+    all_x = rng.uniform(
+        entry.design_space_lower_bound,
+        entry.design_space_upper_bound,
+        size=(max(options.budgets), entry.design_space_lower_bound.size),
+    )
+    all_y = as_float_array(entry.function(all_x), name="benchmark output")
+    for budget in options.budgets:
+        if progress is not None:
+            progress("random-fit", budget)
         x = all_x[:budget]
         y = all_y[:budget]
         if y.ndim == 1:
             y = y[:, None]
         model = GaussianProcessSurrogate().fit(x, y)
-        error = _error_rate(model, test_points, test_labels, lower_limits, upper_limits)
+        error = _error_rate(
+            model,
+            test_points,
+            test_labels,
+            entry.desired_output_lower_limit,
+            entry.desired_output_upper_limit,
+        )
         points.append(ConvergencePoint(budget, error))
     return tuple(points)
 
 
 def _active_learning_curve(
     *,
-    function: Callable[[np.ndarray], np.ndarray],
-    lower_bounds: np.ndarray,
-    upper_bounds: np.ndarray,
-    lower_limits: np.ndarray,
-    upper_limits: np.ndarray,
-    budgets: Sequence[int],
+    options: _CurveOptions,
     test_points: np.ndarray,
     test_labels: np.ndarray,
     rng: np.random.Generator,
     training_function: Callable[..., ActiveLearningResult],
+    progress: Callable[[str, int], None] | None = None,
 ) -> tuple[ConvergencePoint, ...]:
     """Return classification errors along one active-learning sample sequence.
 
-    Start with the smallest requested random design and acquire points up to the largest
-    budget.
-    Fit a Gaussian-process model to each requested prefix and evaluate it on the same
-    test set.
-
-    A Gaussian process models unknown responses through covariance between designs.
-    The budget is the maximum cumulative number of training designs.
+    Start with the smallest requested random design and acquire points up to the largest budget.
+    Fit a Gaussian-process (GP) model to each available prefix and evaluate the same test set.
+    Acquisition is a score used to choose the next expensive evaluation.
 
     Parameters
     ----------
-    function : callable
-        Exact benchmark mapping accepting sample-major design rows.
-    lower_bounds, upper_bounds : ndarray of shape (n_variables,)
-        Finite coordinate bounds for initial samples and acquired designs.
-    lower_limits, upper_limits : ndarray of shape (n_outputs,)
-        Inclusive benchmark response limits.
-    budgets : sequence of int
-        Validated positive cumulative training counts.
+    options : _CurveOptions
+        Shared benchmark callback, design bounds, response limits, and checkpoint counts.
     test_points : ndarray of shape (n_test_samples, n_variables)
         Independent validation rows shared by all checkpoints.
     test_labels : ndarray of shape (n_test_samples,)
@@ -267,7 +268,12 @@ def _active_learning_curve(
     rng : numpy.random.Generator
         Generator advanced by initialization and passed to the active learner.
     training_function : callable
-        Active learner with the train_active interface. Its result retains observed design rows.
+        Active learner with the train_active interface, including its optional trace_sink.
+        Its result retains actual observed design rows.
+    progress : callable, optional
+        Receive ``(stage, count)`` during work. active-learning starts the requested final count;
+        active-round reports completed acquisition rounds; active-fit starts a checkpoint fit.
+        Omitted is quiet and adds no trace callback to the learner.
 
     Returns
     -------
@@ -282,36 +288,63 @@ def _active_learning_curve(
 
     Notes
     -----
-    Gaussian misclassification acquisition favors designs with uncertain requirement labels.
-    Each checkpoint refits on the available prefix of the same acquired sequence. Requested
-    counts cannot replace missing observations after an early stop.
+    A Gaussian process models unknown responses through covariance between designs.
+    The acquisition uses the trainer's unchanged zero exploration factor: signed limit margins
+    rank predicted means nearest the requirement boundary. It does not maximize deviation alone.
+    Each checkpoint refits on the available prefix of the same acquired sequence.
+    Requested counts cannot replace missing observations after an early stop.
     """
+    entry = options.benchmark
+    n_initial = min(options.budgets)
+    initial_design = rng.uniform(
+        entry.design_space_lower_bound,
+        entry.design_space_upper_bound,
+        size=(n_initial, entry.design_space_lower_bound.size),
+    )
+    max_budget = max(options.budgets)
+    training_options: dict[str, Callable[[ActiveLearningIteration], None]] = {}
+    if progress is not None:
+        progress("active-learning", max_budget)
+        completed_rounds = 0
 
-    n_initial = min(budgets)
-    initial_design = rng.uniform(lower_bounds, upper_bounds, size=(n_initial, lower_bounds.size))
-    max_budget = max(budgets)
+        def report_round(_record: ActiveLearningIteration) -> None:
+            """Count completed acquisition rounds while the learner is still running."""
+            nonlocal completed_rounds
+            completed_rounds += 1
+            progress("active-round", completed_rounds)
+
+        training_options["trace_sink"] = report_round
     result = training_function(
         lambda **_options: GaussianProcessSurrogate(),
-        function,
+        entry.function,
         initial_design,
-        lower_bounds=lower_bounds,
-        upper_bounds=upper_bounds,
-        lower_limits=lower_limits,
-        upper_limits=upper_limits,
+        lower_bounds=entry.design_space_lower_bound,
+        upper_bounds=entry.design_space_upper_bound,
+        lower_limits=entry.desired_output_lower_limit,
+        upper_limits=entry.desired_output_upper_limit,
         iterations=max_budget - n_initial,
         acquisition_function=gaussian_misclassification_acquisition,
         rng=rng,
+        **training_options,
     )
     if result.model is None or len(result.design_samples) == 0:
         raise ValueError(f"active learning model unavailable: {result.stop_reason}")
 
     points: list[ConvergencePoint] = []
-    for budget in budgets:
+    for budget in options.budgets:
+        if progress is not None:
+            progress("active-fit", budget)
         observed = min(budget, len(result.design_samples))
         x = result.design_samples[:observed]
         y = result.measures[:observed]
         model = GaussianProcessSurrogate().fit(x, y)
-        error = _error_rate(model, test_points, test_labels, lower_limits, upper_limits)
+        error = _error_rate(
+            model,
+            test_points,
+            test_labels,
+            entry.desired_output_lower_limit,
+            entry.desired_output_upper_limit,
+        )
         points.append(ConvergencePoint(observed, error, budget))
     return tuple(points)
 
@@ -323,6 +356,7 @@ def run_surrogate_sweep(
     n_test_samples: int = 2_000,
     seed: int = 13,
     active_learning_function: Callable[..., ActiveLearningResult] = train_active,
+    progress: Callable[[str, str, int], None] | None = None,
 ) -> tuple[BenchmarkSurrogateResult, ...]:
     """Return random-sampling and active-learning error curves for each benchmark.
 
@@ -350,6 +384,11 @@ def run_surrogate_sweep(
         Active learner with the train_active interface. An unavailable model stops the
         study with its termination reason. Early stopping records actual observations
         separately from requested training counts.
+    progress : callable, optional
+        Receive ``(benchmark_key, stage, count)`` synchronously while work occurs.
+        random-fit and active-fit start requested checkpoints; active-learning starts the
+        requested acquisition target in rows; active-round reports completed acquisition rounds.
+        Omitted keeps imported studies quiet. Callback exceptions stop the study.
 
     Returns
     -------
@@ -406,28 +445,22 @@ def run_surrogate_sweep(
             test_measure = test_measure[:, None]
         test_labels = _classify(test_measure, lower_limits, upper_limits)
 
+        curve_options = _CurveOptions(entry, ordered_budgets)
+        curve_progress = None if progress is None else partial(progress, key)
         random_curve = _random_gp_curve(
-            function=entry.function,
-            lower_bounds=lower_bounds,
-            upper_bounds=upper_bounds,
-            lower_limits=lower_limits,
-            upper_limits=upper_limits,
-            budgets=ordered_budgets,
+            options=curve_options,
             test_points=test_points,
             test_labels=test_labels,
             rng=np.random.default_rng(seed + 1),
+            progress=curve_progress,
         )
         active_curve = _active_learning_curve(
-            function=entry.function,
-            lower_bounds=lower_bounds,
-            upper_bounds=upper_bounds,
-            lower_limits=lower_limits,
-            upper_limits=upper_limits,
-            budgets=ordered_budgets,
+            options=curve_options,
             test_points=test_points,
             test_labels=test_labels,
             rng=np.random.default_rng(seed + 1),
             training_function=active_learning_function,
+            progress=curve_progress,
         )
         results.append(
             BenchmarkSurrogateResult(key, entry.display_name, random_curve, active_curve)
@@ -466,5 +499,7 @@ def print_surrogate_summary(results: Sequence[BenchmarkSurrogateResult]) -> None
 
 
 if __name__ == "__main__":
-    sweep_results = run_surrogate_sweep()
+    sweep_results = run_surrogate_sweep(
+        progress=lambda key, stage, count: print(f"{key}: {stage}, count={count}", flush=True)
+    )
     print_surrogate_summary(sweep_results)

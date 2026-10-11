@@ -378,16 +378,26 @@ def quadrotor_uav_model(
     Parameters
     ----------
     designs : array_like of shape (n_samples, 13)
-        Rows follow the model column layout: motor speed constant in revolutions
-        per minute per volt
-        ``[rpm/V]``,
-        maximum current ``[A]``, and mass ``[g]``; frame size ``[inch]`` and
-        mass ``[g]``; Electronic speed controller (ESC) current rating ``[A]`` and mass ``[g]``;
-        battery
-        capacity in milliampere-hours ``[mAh]``, maximum discharge current ``[A]``, and mass
-        ``[g]``;
-        and propeller diameter ``[inch]``, pitch ``[inch]``, and total mass of
-        four propellers ``[g]``.
+        Each row uses this zero-based column order. Speed constant uses revolutions per minute
+        per volt (rpm/V). Capacity uses milliampere-hours (mAh).
+
+        ====== ======================================= ========
+        Column Variable                                Unit
+        ====== ======================================= ========
+        0      Motor speed constant                    rpm/V
+        1      Motor maximum current                   A
+        2      Motor mass                              g
+        3      Frame size                              inch
+        4      Frame mass                              g
+        5      Electronic speed controller current     A
+        6      Electronic speed controller mass        g
+        7      Battery capacity                        mAh
+        8      Battery maximum discharge current       A
+        9      Battery mass                            g
+        10     Propeller diameter                      inch
+        11     Propeller pitch                         inch
+        12     Total mass of four propellers           g
+        ====== ======================================= ========
     payload_mass : float
         Real scalar payload mass in grams. It must be finite and nonnegative.
     feasibility_data_folder : pathlib.Path, optional

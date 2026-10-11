@@ -124,8 +124,10 @@ def run(
         interest before
         export.
         Remaining energy and deformation order have upper bounds of zero;
-        their unavailable lower limits remove only those bounds. Maximum
-        acceleration is constrained to the interval ``[0, 320]``.
+        their unavailable lower limits remove only those bounds. Second-stage acceleration
+        ``F2 / mass`` is constrained to ``[0, 320]``. This equals the model's peak acceleration
+        only when ``F1 <= F2`` gives the intended collapse order. The separate order requirement
+        enforces that assumption.
     save_directory : str | Path | None
         When given, writes a timestamped export folder below this directory.
     show : bool, default=False

@@ -225,13 +225,25 @@ def _plot_entry(statistics: BenchmarkStatistics, dimensions: int) -> BenchmarkDe
     return entry
 
 
+@dataclass(frozen=True, slots=True)
+class _SamplingOptions:
+    """Keep validated sample and batch counts together for one statistics computation.
+
+    n_samples_1d sets the one-variable grid count. n_levels_2d sets levels on each grid axis.
+    n_samples_high_d sets the random count for more variables. batch_size limits yielded rows.
+    These controls bound work while preserving the requested grid or random sample sequence.
+    """
+
+    n_samples_1d: int
+    n_levels_2d: int
+    n_samples_high_d: int
+    batch_size: int
+
+
 def _sample_design_batches(
     entry: BenchmarkDefinition,
     *,
-    n_samples_1d: int,
-    n_levels_2d: int,
-    n_samples_high_d: int,
-    batch_size: int,
+    options: _SamplingOptions,
     rng: np.random.Generator,
 ) -> Iterator[tuple[int, np.ndarray]]:
     """Yield bounded regular-grid or uniform batches with their starting row identities.
@@ -243,14 +255,9 @@ def _sample_design_batches(
     ----------
     entry : BenchmarkDefinition
         Benchmark bounds defining the coordinate domain.
-    n_samples_1d : int
-        Positive total number of equally spaced rows for one variable.
-    n_levels_2d : int
-        Positive number of levels per axis for two variables. The total is its square.
-    n_samples_high_d : int
-        Positive total number of uniform random designs for more than two variables.
-    batch_size : int
-        Positive maximum number of rows in each yielded batch.
+    options : _SamplingOptions
+        Validated positive grid counts, higher-dimensional random count, and batch row cap.
+        A two-variable grid has n_levels_2d squared rows.
     rng : numpy.random.Generator
         Caller-supplied generator used only for higher-dimensional designs.
 
@@ -273,21 +280,25 @@ def _sample_design_batches(
     upper = entry.design_space_upper_bound
     dimensions = lower.shape[0]
     count = (
-        n_samples_1d if dimensions == 1 else n_levels_2d**2 if dimensions == 2 else n_samples_high_d
+        options.n_samples_1d
+        if dimensions == 1
+        else options.n_levels_2d**2
+        if dimensions == 2
+        else options.n_samples_high_d
     )
-    for start in range(0, count, batch_size):
-        stop = min(count, start + batch_size)
+    for start in range(0, count, options.batch_size):
+        stop = min(count, start + options.batch_size)
         indices = np.arange(start, stop)
         if dimensions > 2:
             designs = rng.uniform(lower, upper, size=(stop - start, dimensions))
-        elif (n_samples_1d if dimensions == 1 else n_levels_2d) == 1:
+        elif (options.n_samples_1d if dimensions == 1 else options.n_levels_2d) == 1:
             designs = np.broadcast_to(lower / 2.0 + upper / 2.0, (stop - start, dimensions)).copy()
         elif dimensions == 1:
-            unit = indices[:, None] / (n_samples_1d - 1)
+            unit = indices[:, None] / (options.n_samples_1d - 1)
             designs = lower + unit * (upper - lower)
         else:
-            ranks = np.column_stack((indices // n_levels_2d, indices % n_levels_2d))
-            designs = lower + ranks / (n_levels_2d - 1) * (upper - lower)
+            ranks = np.column_stack((indices // options.n_levels_2d, indices % options.n_levels_2d))
+            designs = lower + ranks / (options.n_levels_2d - 1) * (upper - lower)
         yield start, designs
 
 
@@ -363,6 +374,7 @@ def compute_benchmark_statistics(
         _positive_count(value, name)
     if maximum_projection_points is not None:
         _positive_count(maximum_projection_points, "maximum_projection_points")
+    sampling_options = _SamplingOptions(n_samples_1d, n_levels_2d, n_samples_high_d, batch_size)
     entry = BENCHMARK_REGISTRY[key]
     generator = np.random.default_rng() if rng is None else rng
     dimensions = len(entry.design_space_lower_bound)
@@ -381,10 +393,7 @@ def compute_benchmark_statistics(
     output_values = np.empty((count, len(entry.desired_output_lower_limit)))
     for start, designs in _sample_design_batches(
         entry,
-        n_samples_1d=n_samples_1d,
-        n_levels_2d=n_levels_2d,
-        n_samples_high_d=n_samples_high_d,
-        batch_size=batch_size,
+        options=sampling_options,
         rng=generator,
     ):
         batch_output = as_float_array(entry.function(designs), name="benchmark output")

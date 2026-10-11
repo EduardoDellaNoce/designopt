@@ -136,9 +136,23 @@ Batch analysis supports option-sensitivity studies and algorithm tuning.
 Apply all four `RequirementSpace` values, Omega-0 through Omega-3, to the same designs.
 Use `requirement_space_labels` to inspect acceptable and useful labels under each rule.
 
-Performance satisfaction and physical feasibility are separate Boolean conditions.
-Each Omega rule combines these conditions differently.
-The rule changes the evaluator's classification without changing the underlying measures.
+Performance satisfaction (`good`) and physical feasibility (`feasible`) are separate Boolean conditions.
+Acceptable labels control trimming and sampled purity, the fraction of accepted rows.
+Useful labels support retained geometry during leanness and determine useful sampled measure.
+Leanness removes geometry unsupported by useful samples.
+
+| Rule | Acceptable | Useful | Interpretation |
+| --- | --- | --- | --- |
+| Omega-0 | `good` | `true` | Judge performance and keep every row useful. |
+| Omega-1 | `good & feasible` | `true` | Accept only rows meeting both conditions. |
+| Omega-2 | `good` | `feasible` | Judge performance and usefulness separately. |
+| Omega-3 | `good | ~feasible` | `feasible` | Judge performance only where the design is physically feasible. |
+
+`true` includes every row; `~` means logical NOT; `&` means AND; `|` means OR.
+The returned row order is good/feasible, good/infeasible, bad/feasible, and bad/infeasible.
+Omega-3 accepts infeasible rows so their performance does not force trimming.
+Those rows remain not useful and cannot support useful geometry.
+The rule changes labels without changing responses or proving physical feasibility.
 
 **Prerequisites:** Tutorial 01.
 
@@ -156,6 +170,13 @@ Each component retains its own candidate geometry.
 The optimizer evaluates combinations from the components' Cartesian product against system requirements.
 A Cartesian product contains all combinations of points from the component regions.
 This representation supports modular design and separate team ownership while checking the combined system.
+
+The first factory trims with planes and uses slack 0.5, half the allowed evidence-based displacement.
+The second removes axis-aligned corners beyond an anchor in every coordinate.
+Each component has one variable here, so both geometries trim interval ends.
+To see their geometric difference, use a two-variable component in an interactive extension.
+An oblique planar cut can retain different points from an axis-aligned corner cut.
+Keep the bounded first lesson: its sampled feasibility estimates do not certify every combined design.
 
 **Prerequisites:** Tutorial 02.
 

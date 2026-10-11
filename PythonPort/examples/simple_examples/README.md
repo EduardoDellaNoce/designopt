@@ -35,13 +35,34 @@ Finite samples cannot prove that every point in the box meets the requirement.
 | Example | Purpose | Output when run directly |
 | --- | --- | --- |
 | [visualize_benchmark_functions.py](visualize_benchmark_functions.py) | Inspect analytical test functions before comparing algorithms. | A statistics table; import its plotting functions to create curves, surfaces, or classification projections. |
-| [benchmarking_solution_compensation_spaces.py](benchmarking_solution_compensation_spaces.py) | Compare two evaluator configurations that adjust some variables to compensate for fixed choices in others. | Feasible/infeasible sample summaries across a benchmark selection. Read tutorial 05 first. |
+| [benchmarking_solution_compensation_spaces.py](benchmarking_solution_compensation_spaces.py) | Compare two evaluator configurations that adjust some variables to compensate for fixed choices in others. | Found-satisfying and returned-violating compensation counts across a benchmark selection. Read tutorial 05 first. |
 | [benchmarking_surrogate.py](benchmarking_surrogate.py) | Compare random sampling and active learning when training Gaussian-process approximations. | Classification-error curves printed as tables across training-set sizes. Read tutorial 03 first. |
 
 The library's `designopt.point.benchmarks.BENCHMARK_REGISTRY` is a stored list that defines objectives, bounds, output limits, and variable partitions.
 The study scripts run selected benchmark configurations with modest work limits.
 They may take longer than the small examples.
-Import `run_compensation_sweep` or `run_surrogate_sweep` to select benchmarks and sample counts.
+Direct script execution reports current work before printing the final tables.
+Imported `run_compensation_sweep` and `run_surrogate_sweep` calls stay quiet by default.
+Select benchmarks and sample counts explicitly for a bounded study.
+For live surrogate progress in a session, supply a callback:
+
+```python
+from examples.simple_examples.benchmarking_surrogate import run_surrogate_sweep
+
+results = run_surrogate_sweep(
+    benchmark_keys=("Booth",),
+    budgets=(10, 15),
+    n_test_samples=200,
+    progress=lambda key, stage, count: print(key, stage, count, flush=True),
+)
+```
+
+The callback receives a benchmark key, stage, and count while work occurs.
+`random-fit` and `active-fit` start requested training-row checkpoints.
+`active-learning` starts the requested training-row target; `active-round` reports completed acquisition rounds.
+The compensation callback receives `(benchmark_key, mode_name, repetition)` before evaluating each mode.
+Repetition is one-based. Callback exceptions stop the study.
+Neither callback changes the selected scientific policy.
 The compensation example has no million-point validation and saves no archived plots.
 The surrogate example compares random Gaussian-process sampling with active learning only.
 
@@ -114,7 +135,16 @@ finally:
 ```
 
 Each compensation repetition creates fresh evaluators, so cached candidates do not pass between repetitions.
+A found satisfying compensation supplies a B-space witness for the sampled fixed A-space choice.
+A returned violating compensation shows that the returned candidate fails a requirement.
+It does not prove that every allowed B-space choice fails, or certify the A-space choice as infeasible.
+ModeA reuses one successful nearby candidate and leaves optimization attempts uncapped.
+ModeB reuses all nearby candidates, including unsuccessful ones, and caps attempts at three.
+Three attempts can reduce work and the chance of finding a satisfying compensation.
+These modes change cache and search policies together; they do not isolate the cap's effect.
 Surrogate comparisons use nested random sample sets and paired initial designs.
+The unchanged zero exploration factor ranks signed predicted-mean margins near the requirement boundary.
+It does not select designs solely by largest Gaussian-process deviation.
 Active-learning checkpoints report actual observed training rows and requested rows separately.
 If initialization returns no model, the benchmark study stops with the learner's termination reason.
 An early acquisition stop cannot appear to have reached every requested training count.

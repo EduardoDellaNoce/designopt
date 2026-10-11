@@ -31,6 +31,11 @@ Read tutorial 02 before searching for acceptable regions.
 Each model function documents its input units and output columns.
 Keep those units when modifying a design.
 
+The truss solve assumes pin joints, axial bar action, linear elasticity, and small displacements.
+A positive bar force means tension; a negative force means compression.
+The tube study compares compressive axial force with an ideal Euler buckling load.
+Joint restraint, imperfections, bending, and large displacements can require a different model.
+
 ## Car-crash workbook and figures
 
 [data/XRayInputCarCrash.xlsx](data/XRayInputCarCrash.xlsx) configures the X-Ray

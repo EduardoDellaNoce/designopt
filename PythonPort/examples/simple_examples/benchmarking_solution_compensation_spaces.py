@@ -11,7 +11,10 @@ optimizations per sample.
 Each repetition uses fresh evaluator configurations and the same Latin hypercube A-space
 samples for
 both modes.
-Return and print counts of satisfied and violated designs.
+Return and print counts of found satisfying and returned violating compensations.
+A violating returned candidate does not prove that all allowed B-space choices fail.
+ModeB changes cache reuse and the search cap together, so this is a combined-policy comparison.
+Its three-start cap can reduce work and the chance of finding a satisfying compensation.
 It does not validate the results with a million-point B-space sample, and it writes no
 figures or archives.
 
@@ -25,7 +28,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -55,18 +58,19 @@ class CompensationModeResult(ImmutableArrayRecord):
     A-space contains fixed design choices. B-space contains the variables optimized to
     compensate
     for them.
-    Divide satisfied-design count by total sample count to estimate this configuration's
-    feasible
-    fraction.
+    Divide the satisfying-compensation count by the sample count to estimate this policy's
+    observed success fraction. A returned violating candidate is a search miss, not proof
+    that the fixed A-space choice has no satisfying B-space compensation.
 
     Attributes
     ----------
     mode_name : str
         Configuration label (``"ModeA"`` or ``"ModeB"``).
     good_feasible_count : int
-        Number of compensated designs that satisfied every requirement.
+        Number of A-space samples for which a satisfying compensation was found.
     bad_infeasible_count : int
-        Number of compensated designs that violated at least one requirement.
+        Number of A-space samples whose returned compensation violated a requirement.
+        The historical field name does not certify mathematical infeasibility.
     n_samples : int
         Total number of A-space samples evaluated across all runs.
     """
@@ -78,7 +82,7 @@ class CompensationModeResult(ImmutableArrayRecord):
 
     @property
     def feasible_fraction(self) -> float:
-        """Return the fraction of samples that compensated to feasibility.
+        """Return the observed fraction with a found satisfying compensation.
 
         Returns
         -------
@@ -122,8 +126,9 @@ def _compensation_evaluator_modes(
     B-space values to
     compensate for them.
     ModeA uses one cached candidate and no optimization cap. ModeB uses the full cache
-    and caps
-    optimization attempts at three.
+    and caps optimization attempts at three. ModeB also admits unsuccessful cached designs.
+    These changes can supply different starts and reduce search work or solution quality.
+    The comparison does not isolate the cap's effect from the cache policy's effect.
     The cache stores previously evaluated designs so nearby A-space inputs can reuse
     candidate B-space starts. These starts guide new searches; they are not certificates
     that the new A-space sample is feasible.
@@ -179,6 +184,7 @@ def run_compensation_sweep(
     n_points_per_run: int = 20,
     n_runs: int = 2,
     seed: int = 13,
+    progress: Callable[[str, str, int], None] | None = None,
 ) -> tuple[CompensationBenchmarkResult, ...]:
     """Return feasibility counts for both compensation configurations on each requested
     benchmark.
@@ -188,8 +194,11 @@ def run_compensation_sweep(
     Create fresh modes for every repetition so cached candidate state does not pass
     between
     repetitions.
-    Finite sampled counts describe the configured runs and do not establish region-wide
-    feasibility.
+    Counts describe found satisfying and returned violating compensations for this policy.
+    A returned violation does not certify infeasibility of the A-space choice.
+    Finite A-space samples also cannot establish region-wide feasibility.
+    The two modes change cache selection and optimization limits together.
+    The three-attempt policy may use less work and miss a compensation a longer search finds.
 
     Parameters
     ----------
@@ -202,6 +211,10 @@ def run_compensation_sweep(
         Number of independent Monte Carlo runs per benchmark.
     seed : int, default=13
         Base seed; run ``i`` uses ``seed + i``.
+    progress : callable, optional
+        Receive ``(benchmark_key, mode_name, repetition)`` immediately before each mode's work.
+        Repetition is one-based. Omitted keeps imported study calls quiet.
+        The callback runs synchronously; its exceptions stop the study.
 
     Returns
     -------
@@ -247,6 +260,8 @@ def run_compensation_sweep(
             a_samples = latin_hypercube_sample(a_space_box, n_points_per_run, rng=rng)
             for name, evaluator in modes.items():
                 counters.setdefault(name, [0, 0, 0])
+                if progress is not None:
+                    progress(key, name, run_index + 1)
                 evaluation = evaluator.evaluate(a_samples)
                 feasible = np.all(evaluation.performance_deficit <= 0, axis=1)
                 if evaluation.physical_feasibility_deficit.shape[1] > 0:
@@ -264,7 +279,7 @@ def run_compensation_sweep(
 
 
 def print_compensation_summary(results: Sequence[CompensationBenchmarkResult]) -> None:
-    """Print a per-benchmark, per-mode summary table.
+    """Print observed compensation success and returned-violation counts for each policy.
 
     Parameters
     ----------
@@ -277,12 +292,16 @@ def print_compensation_summary(results: Sequence[CompensationBenchmarkResult]) -
         for mode in result.mode_results:
             print(
                 f"  {mode.mode_name:>6s}: "
-                f"{mode.good_feasible_count}/{mode.n_samples} feasible "
+                f"{mode.good_feasible_count}/{mode.n_samples} found satisfying "
                 f"({100.0 * mode.feasible_fraction:5.1f}%), "
-                f"{mode.bad_infeasible_count} infeasible"
+                f"{mode.bad_infeasible_count} returned violating (not certified infeasible)"
             )
 
 
 if __name__ == "__main__":
-    sweep_results = run_compensation_sweep()
+    sweep_results = run_compensation_sweep(
+        progress=lambda key, mode, repetition: print(
+            f"Starting {key}: {mode}, repetition {repetition}", flush=True
+        )
+    )
     print_compensation_summary(sweep_results)

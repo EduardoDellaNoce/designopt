@@ -21,6 +21,7 @@ from designopt.point.benchmarks import (
     hartman6,
     shekel,
 )
+from designopt.sso import MappingEvaluator
 from examples.application_examples.engineering_applications import (
     bead_slide_time,
     solve_brachistochrone,
@@ -62,15 +63,21 @@ def test_independent_validation_requires_positive_integer_count(count: object) -
 
 
 def test_five_well_shekel_has_meaningful_signed_feasibility() -> None:
-    """A well and separated point match independent signed reciprocal values."""
-    values = shekel(np.array([[4, 4, 4, 4], [1, 1, 1, 1], [0, 0, 0, 0]], dtype=float))
+    """Analytic anchors lie below, inside, and above the negative requirement band."""
+    designs = np.array([[4, 4, 4, 4], [1, 1, 1, 1], [0, 0, 0, 0]], dtype=float)
+    values = shekel(designs)
     np.testing.assert_allclose(
         values, [-10.153195850979, -5.055195641291981, -0.27311533579304], rtol=1e-13, atol=2e-13
     )
     benchmark = get_benchmark("Shekel")
-    np.testing.assert_array_equal(benchmark.desired_output_lower_limit, [-8])
-    np.testing.assert_array_equal(benchmark.desired_output_upper_limit, [-5])
-    assert values[1] >= -8 and values[1] <= -5
+    evaluation = MappingEvaluator(
+        benchmark.function,
+        performance_lower=benchmark.desired_output_lower_limit,
+        performance_upper=benchmark.desired_output_upper_limit,
+    ).evaluate(designs)
+    np.testing.assert_array_equal(
+        np.all(evaluation.performance_deficit <= 0, axis=1), [False, True, False]
+    )
 
 
 def test_hartman_variants_retain_their_declared_normalization() -> None:

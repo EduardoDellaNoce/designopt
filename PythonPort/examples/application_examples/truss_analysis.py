@@ -32,6 +32,9 @@ def run() -> TrussResult:
     displacement.
     ``NaN (not a number)`` marks a free degree of freedom in prescribed_displacements.
     The assembled bar stiffness equations determine nodal motion and support reactions.
+    Bar forces act along each bar. Positive force means tension; negative force means compression.
+    This relation assumes pin joints, axial bar action, linear elasticity, and small displacements.
+    Bending and large changes in geometry require a different structural model.
 
     Returns
     -------
@@ -83,6 +86,9 @@ def run_tube_designs(*, number_samples: int = 4) -> TrussBarEvaluation:
     Area controls axial stiffness and mass.
     The bending moment of inertia controls buckling resistance.
     Stress-to-yield and buckling ratios no greater than one satisfy those strength requirements.
+    The stiffness solve assumes axial, linearly elastic bars with small displacements.
+    The buckling ratio compares compressive axial force with the model's ideal Euler limit.
+    Joint restraint, imperfections, and large deflection can change real buckling resistance.
     A seed sets the random generator's initial state. Sampling uses no global random state.
     """
     if (
