@@ -114,7 +114,8 @@ class CommonDesignResult(ImmutableArrayRecord):
     reason : str | None
         Optional stable diagnostic reason for the outcome.
     budget : int | None
-        Optional configured search-iteration budget.
+        Optional configured search-iteration limit. For the default solver, this limits generations.
+        Score-row limits and cancellation keep this unit. ``reason`` identifies those stops.
     certificate : object | None
         Optional proof or diagnostic object for certified infeasibility.
 
@@ -272,7 +273,9 @@ class SearchDiagnostics:
     backtracking_steps : int
         Number of search steps that returned to an earlier partial group.
     singleton_fallbacks : int
-        Number of searches that fell back to singleton-region checks.
+        Number of clique-selection passes that completed a singleton query while multiple variants
+        remained. Count each pass once, including cached queries. A lone remaining variant does not
+        count as a fallback.
     cache_entries : int
         Number of retained answers in the search cache.
     requested_method : str | None
@@ -603,7 +606,8 @@ class ExhaustiveFamilyResult:
     diagnostics : SearchDiagnostics
         Search operation counts and stopping details.
     complete : bool
-        Whether every requested assignment was processed.
+        Whether every requested discrete assignment was processed. This does not certify global
+        continuous optimality. Bounded common-design searches can still miss feasible assignments.
     stop_reason : str | None
         Stable cancellation/budget reason, or None after complete execution.
     """

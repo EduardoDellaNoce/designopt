@@ -367,7 +367,11 @@ def test_genetic_records_restore_immutable_array_snapshots_after_pickle() -> Non
 
 @pytest.mark.parametrize("family", ["box", "component"])
 def test_default_family_optimizer_accepts_scoped_slsqp_settings(family: str) -> None:
-    """Box and component family paths solve a hand-known bounded quadratic."""
+    """Box and component paths solve a bounded quadratic with optimum at one quarter.
+
+    Sequential least squares programming (SLSQP) receives the selected finite-difference
+    Jacobian rule, accuracy target, and thirty-iteration cap.
+    """
     kwargs = dict(
         assignment_schemes=[AssignmentScheme((0,))],
         optimizer_options={"options": {"maxiter": 30, "ftol": 1e-10}, "jacobian": "3-point"},
@@ -393,7 +397,10 @@ def test_default_family_optimizer_accepts_scoped_slsqp_settings(family: str) -> 
 
 
 def test_slsqp_adapter_validates_controls_and_enforces_an_iteration_cap() -> None:
-    """Unknown solver settings fail clearly and an explicit iteration cap is honored."""
+    """Unknown solver settings fail clearly and an explicit iteration cap is honored.
+
+    Sequential least squares programming (SLSQP) must stop after at most one solver iteration.
+    """
     with pytest.raises(ValueError, match="unsupported"):
         scipy_bounded_optimizer(lambda x: x[0] ** 2, [0.5], [0], [1], None, options={"unknown": 3})
     result = scipy_bounded_optimizer(

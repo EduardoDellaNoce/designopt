@@ -1,7 +1,9 @@
 """Select product-family assignments that satisfy commonality restrictions.
 
-Sharing patterns identify which product variants may use the same component.
-Filters reject prohibited sharing and can require listed patterns.
+Valid listed patterns permit their selected variants to share a component.
+They do not force sharing.
+Invalid listed patterns prohibit that sharing. If unspecified patterns are invalid, unlisted
+nonsingleton subsets also prohibit sharing.
 The pruned search rejects invalid partial groups before it constructs complete assignments.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
@@ -50,8 +52,9 @@ def assignment_schemes_from_commonality(
 ) -> tuple[AssignmentScheme, ...]:
     """Filter assignment schemes for one component type.
 
-    A sharing pattern is satisfied when its selected variants all have one group label. Invalid
-    patterns therefore reject any assignment containing that shared subset. If unspecified patterns
+    A sharing pattern is satisfied when its selected variants all have one group label.
+    A valid listed pattern permits this sharing. Those variants may instead use different groups.
+    Invalid patterns reject any assignment containing that shared subset. If unspecified patterns
     are invalid, every nonsingleton subset inside a group must also be listed.
 
     Parameters
@@ -114,8 +117,9 @@ def assignment_schemes_from_commonality(
 ) -> ComponentAssignmentSchemes:
     """Filter assignment schemes for multiple component types.
 
-    A sharing pattern is satisfied when its selected variants all have one group label. Invalid
-    patterns therefore reject any assignment containing that shared subset. If unspecified patterns
+    A sharing pattern is satisfied when its selected variants all have one group label.
+    A valid listed pattern permits this sharing. Those variants may instead use different groups.
+    Invalid patterns reject any assignment containing that shared subset. If unspecified patterns
     are invalid, every nonsingleton subset inside a group must also be listed.
 
     Parameters
@@ -178,8 +182,9 @@ def assignment_schemes_from_commonality(
 ) -> tuple[AssignmentScheme, ...] | ComponentAssignmentSchemes:
     """Filter assignment schemes using valid and invalid sharing patterns.
 
-    A sharing pattern is satisfied when its selected variants all have one group label. Invalid
-    patterns therefore reject any assignment containing that shared subset. If unspecified patterns
+    A sharing pattern is satisfied when its selected variants all have one group label.
+    A valid listed pattern permits this sharing. Those variants may instead use different groups.
+    Invalid patterns reject any assignment containing that shared subset. If unspecified patterns
     are invalid, every nonsingleton subset inside a group must also be listed.
 
     A pattern is satisfied when all selected product variants use the same

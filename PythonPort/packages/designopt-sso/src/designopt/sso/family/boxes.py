@@ -184,9 +184,14 @@ def group_intervals(intervals: FloatArray) -> IntervalGrouping:
     """Greedily find the minimum stabbing-point grouping for intervals.
 
     Select the largest remaining lower endpoint and group all remaining intervals that contain it.
-    Repeating this endpoint rule gives a minimum interval grouping with a shared stabbing point in
-    each group.
-    A stabbing point is a scalar contained in every interval assigned to its group.
+    Repeat on the remaining intervals. Each group has a shared stabbing point: a scalar contained
+    in every interval assigned to that group.
+
+    Any solution must hit the interval with the largest lower endpoint at or to the right of that
+    endpoint. Move its hitting point left to the endpoint. Every remaining interval hit by the old
+    point still contains the endpoint: its lower bound is no larger, and its upper bound reaches
+    the old point. Remove all intervals hit there, then apply the same argument to the remainder.
+    This exchange argument proves the minimum group count for one-dimensional intervals.
 
     Parameters
     ----------
@@ -391,7 +396,7 @@ def optimize_box_product_family_exhaustive(
     result_budget: int | None = None,
     cancellation_function: Callable[[], bool] | None = None,
 ) -> BoxExhaustiveResult:
-    """Optimize every assignment scheme independently for each box component.
+    """Process requested discrete assignment schemes independently for each box component.
 
     Intersect member boxes for each assignment group, concatenate the group design blocks, and
     optimize the family cost. Empty intersections reject assignments before continuous optimization.
@@ -399,9 +404,14 @@ def optimize_box_product_family_exhaustive(
     Final inequality residuals and absolute equality residuals each have a 1e-8 allowance.
     Normalize those allowances once, then qualify the proposal against zero adjusted residuals.
 
-    ``boxes`` has shape ``(2, n_dimensions, n_product_variants)``. Each
-    component selects one or more dimensions, and each assignment membership
-    contributes one flattened common-intersection design block.
+    ``boxes`` has shape ``(2, n_dimensions, n_product_variants)``.
+    Each component selects dimensions. Each assignment membership contributes one flattened
+    common-intersection design block.
+
+    Exhaustive means traversal of the requested discrete assignments. Exact box intersections reject
+    empty groups, but the continuous solve can still miss a better design. The default solver uses
+    local Sequential Least Squares Programming (SLSQP), which does not certify a global minimum.
+    Complete traversal therefore does not certify global continuous optimality.
 
     Parameters
     ----------
@@ -442,7 +452,9 @@ def optimize_box_product_family_exhaustive(
     Returns
     -------
     BoxExhaustiveResult
-        Optimization result including the best design and retained diagnostics.
+        Per-component candidates and diagnostics. Completion describes discrete traversal only.
+        ``best_by_component`` selects each component's lowest-cost eligible finite candidate.
+        It raises ValueError if a component has none.
 
     Raises
     ------

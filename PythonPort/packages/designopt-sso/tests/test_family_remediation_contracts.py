@@ -18,6 +18,7 @@ from designopt.sso.family import (
     CommonDesignResult,
     OptimizationResult,
     SearchCache,
+    SearchOutcome,
     clique_compatible_groups,
     common_bounds,
     exhaustive_score_compatible_groups,
@@ -67,7 +68,13 @@ def test_disjoint_sampling_proposals_do_not_certify_empty_common_region() -> Non
 
 @pytest.mark.parametrize("method", ["pure-backtracking", "depth-level", "repeat-search"])
 def test_witnessed_pairs_guide_a_two_group_cover(method: str) -> None:
-    """Four literal sites admit a two-group cover despite unresolved pair searches."""
+    """Four literal sites admit a two-group cover despite unresolved pair searches.
+
+    Bit i in each mask admits site i. Site zero covers variants 0, 2, 4, and 5;
+    site two covers variants 0, 1, and 3. These two witnesses cover all six variants.
+    Variant 4 admits only site zero, while variant 3 admits sites two and three.
+    They cannot share one witness, so two groups are necessary.
+    """
     sites = np.array([0.125, 0.375, 0.625, 0.875])
     regions = []
     for mask in [7, 6, 3, 12, 1, 9]:
@@ -329,3 +336,159 @@ def test_nonfinite_true_cost_preserves_finite_incumbent(kind: str) -> None:
         )
     np.testing.assert_allclose(result.best.optimization.design, [0.5], atol=1e-12)
     assert result.best.optimization.cost == pytest.approx(0.25)
+
+
+@pytest.mark.parametrize("stop", ["row-cap", "cancellation"])
+def test_common_design_stops_keep_the_configured_iteration_budget(stop: str) -> None:
+    """A score-row cap or cancellation preserves the seven-iteration budget field.
+
+    One scored row has a positive deficit, so stopping retains an unresolved search result.
+    Evaluation count records actual row work; it must not replace the configured iteration limit.
+    """
+    scored_rows = []
+
+    def score(points: np.ndarray) -> np.ndarray:
+        """Retain admitted row observations and return a positive unresolved score."""
+        scored_rows.extend(points.copy())
+        return np.ones(len(points))
+
+    result = find_common_design(
+        (BoundingBoxRegion(Box([0.0], [1.0])),),
+        known_designs=[[0.25], [0.5], [0.75]],
+        check_existing_samples=False,
+        check_score_optimization=False,
+        maximum_iterations=7,
+        maximum_evaluations=1 if stop == "row-cap" else 3,
+        cancellation=(lambda: bool(scored_rows)) if stop == "cancellation" else None,
+        score_function=score,
+    )
+    assert result.budget == 7
+    assert result.evaluations == 1
+    assert not result.feasible and not result.certified_infeasible
+    assert result.reason == ("maximum-evaluations" if stop == "row-cap" else "cancelled")
+    np.testing.assert_allclose(result.design, [0.25], rtol=0, atol=1e-12)
+
+
+@pytest.fixture
+def singleton_witness_problem() -> tuple[tuple[BoundingBoxRegion, ...], Callable]:
+    """Supply feasible singleton witnesses while leaving every joint search unresolved.
+
+    All domains contain one half. The controlled finder deliberately misses larger groups,
+    which forces clique selection to use its singleton fallback rather than certify infeasibility.
+    """
+    regions = tuple(BoundingBoxRegion(Box([0.0], [1.0])) for _ in range(3))
+
+    def finder(selected: Sequence[CandidateRegion]) -> CommonDesignResult:
+        """Return one half for a singleton and an unresolved search miss for larger groups."""
+        if len(selected) == 1:
+            return CommonDesignResult(True, np.array([0.5]), -1.0, 1)
+        return CommonDesignResult(False, None, np.inf, 1)
+
+    return regions, finder
+
+
+@pytest.mark.parametrize("method", ["pure-backtracking", "depth-level", "repeat-search"])
+@pytest.mark.parametrize(("number_variants", "expected_fallbacks"), [(3, 2), (1, 0)])
+def test_clique_fallback_counts_completed_passes_including_cached_queries(
+    method: str,
+    number_variants: int,
+    expected_fallbacks: int,
+    singleton_witness_problem: tuple[tuple[BoundingBoxRegion, ...], Callable],
+) -> None:
+    """Three unresolved variants require two fallback passes; a lone variant requires none.
+
+    Each pass counts once after completing a singleton query while several variants remain.
+    Repeating the same public operation with its cache still completes those selection passes.
+    """
+    available, finder = singleton_witness_problem
+    regions = available[:number_variants]
+    first = clique_compatible_groups(
+        regions, common_design_finder=finder, options=CliqueSearchOptions(method=method)
+    )
+    assert first.complete
+    assert first.assignment.groups == tuple(range(number_variants))
+    assert first.diagnostics.singleton_fallbacks == expected_fallbacks
+    for index, region in enumerate(regions):
+        assert region.classify(first.designs[first.assignment.groups[index]][None, :]).is_inside[0]
+    repeated = clique_compatible_groups(
+        regions,
+        common_design_finder=finder,
+        cache=first.cache,
+        options=CliqueSearchOptions(method=method),
+    )
+    assert repeated.complete
+    assert repeated.diagnostics.singleton_fallbacks == 2 * expected_fallbacks
+    assert repeated.diagnostics.cache_hits > first.diagnostics.cache_hits
+
+
+@pytest.mark.parametrize("method", ["pure-backtracking", "depth-level", "repeat-search"])
+@pytest.mark.parametrize("stop", ["query-cap", "cancellation"])
+def test_clique_interrupted_before_singleton_query_does_not_count_fallback(
+    method: str,
+    stop: str,
+    singleton_witness_problem: tuple[tuple[BoundingBoxRegion, ...], Callable],
+) -> None:
+    """An operation stopped before its singleton query reports no completed fallback pass."""
+    regions, finder = singleton_witness_problem
+    result = clique_compatible_groups(
+        regions,
+        common_design_finder=finder,
+        options=CliqueSearchOptions(
+            method=method,
+            maximum_common_design_evaluations=0 if stop == "query-cap" else None,
+            cancellation=(lambda: True) if stop == "cancellation" else None,
+        ),
+    )
+    assert not result.complete
+    assert result.diagnostics.singleton_fallbacks == 0
+
+
+@pytest.mark.parametrize("method", ["pure-backtracking", "depth-level", "repeat-search"])
+@pytest.mark.parametrize("stop", ["query-cap", "cancellation"])
+def test_clique_interrupted_at_singleton_admission_does_not_count_fallback(
+    method: str, stop: str
+) -> None:
+    """A completed pair proof followed by denied singleton admission produces no fallback count.
+
+    The two admitted intervals [0.2, 0.3] and [0.7, 0.8] are disjoint inside a shared proposal box.
+    Their joint search supplies a manual infeasibility certificate. A one-query cap or cancellation
+    then stops the first singleton query within each selected clique method.
+    """
+    sites = np.array([[0.25], [0.75]])
+    regions = tuple(
+        AnalyticalRegion(
+            Box([0.0], [1.0]),
+            score_function=lambda points, center=center: np.abs(points[:, 0] - center) - 0.05,
+        )
+        for center in (0.25, 0.75)
+    )
+    joint_completed = False
+
+    def finder(selected: Sequence[CandidateRegion]) -> CommonDesignResult:
+        """Certify disjoint intervals; a singleton uses its admitted literal site."""
+        nonlocal joint_completed
+        if len(selected) > 1:
+            joint_completed = True
+            return CommonDesignResult(
+                False,
+                None,
+                np.inf,
+                1,
+                outcome=SearchOutcome.CERTIFIED_INFEASIBLE,
+                certificate="disjoint-site-intervals",
+            )
+        inside = selected[0].classify(sites).is_inside
+        return CommonDesignResult(True, sites[np.flatnonzero(inside)[0]], -0.05, 1)
+
+    result = clique_compatible_groups(
+        regions,
+        common_design_finder=finder,
+        options=CliqueSearchOptions(
+            method=method,
+            maximum_common_design_evaluations=1 if stop == "query-cap" else None,
+            cancellation=(lambda: joint_completed) if stop == "cancellation" else None,
+        ),
+    )
+    assert joint_completed
+    assert not result.complete
+    assert result.diagnostics.singleton_fallbacks == 0

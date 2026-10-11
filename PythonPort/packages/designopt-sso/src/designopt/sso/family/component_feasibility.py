@@ -358,7 +358,9 @@ def find_common_design(
     Returns
     -------
     CommonDesignResult
-        Common-design search result for the selected region indices.
+        Common-design search result for the selected region indices. ``budget`` records the
+        configured iteration limit, including when a score-row cap or cancellation stops the search.
+        ``evaluations`` counts score rows. ``reason`` identifies the stopping condition.
 
     Raises
     ------
@@ -518,7 +520,7 @@ def find_common_design(
             upper,
             outcome=SearchOutcome.FEASIBLE if feasible else SearchOutcome.SEARCH_MISS,
             reason=reason,
-            budget=maximum_evaluations,
+            budget=maximum_iterations,
         )
 
     candidate_parts: list[FloatArray] = []

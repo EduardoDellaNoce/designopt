@@ -187,7 +187,7 @@ def optimize_component_product_family_exhaustive(
     result_budget: int | None = None,
     cancellation_function: Callable[[], bool] | None = None,
 ) -> ExhaustiveFamilyResult:
-    """Optimize every feasible component-family assignment scheme.
+    """Process the requested discrete component-family assignment schemes.
 
     Evaluate assignments in order and solve their continuous design subproblems. Common-design
     witnesses initialize group blocks, and independent validation checks returned candidates before
@@ -197,9 +197,14 @@ def optimize_component_product_family_exhaustive(
     Final qualification permits inequality residuals through 1e-8 and absolute equality residuals
     through 1e-8. Each allowance is applied once. Common-design inequalities remain strict.
 
-    The continuous cost solver and commonality-search solver have independent
-    configured functions and option mappings.  The two cache mappings can likewise be
-    supplied independently for reuse across related searches.
+    Exhaustive means traversal of the requested discrete assignments. A bounded common-design search
+    can miss a feasible group and prevent its continuous solve. The default continuous solver uses
+    local Sequential Least Squares Programming (SLSQP). Its result need not be a global minimum.
+    Complete traversal therefore gives neither global optimality nor proof that all rejected groups
+    are infeasible. Search quality depends on the common-design budget and the supplied solvers.
+
+    The continuous cost solver and commonality-search solver have independent configured functions
+    and option mappings. The two cache mappings can also be reused independently across searches.
 
     Parameters
     ----------
@@ -257,7 +262,9 @@ def optimize_component_product_family_exhaustive(
     Returns
     -------
     ExhaustiveFamilyResult
-        Optimization result including the best design and retained diagnostics.
+        Retained candidates and diagnostics. ``complete`` describes discrete traversal only.
+        ``best`` selects the lowest-cost eligible finite candidate.
+        If none exists, it raises ValueError.
 
     Raises
     ------

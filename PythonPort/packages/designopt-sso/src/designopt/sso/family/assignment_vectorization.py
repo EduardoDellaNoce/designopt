@@ -201,16 +201,20 @@ def _vectors_for_assignment_scheme_single(
             raise ValueError("patterns must be unique")
         row_by_pattern[key] = row
     outputs: list[np.ndarray] = []
+    selected_rows: list[int] | None = None
     for value in pattern_values:
         array = np.asarray(value)
         if array.ndim != 2 or array.shape[0] != binary.shape[0]:
             raise ValueError("pattern values must have one matrix row per pattern")
-        blocks: list[np.ndarray] = []
-        for membership in assignment.memberships:
-            key = tuple(index in membership for index in range(len(assignment.groups)))
-            if key not in row_by_pattern:
-                raise ValueError("assignment membership is absent from the supplied patterns")
-            blocks.append(array[row_by_pattern[key]])
+        if selected_rows is None:
+            # Resolve memberships after the first value matrix validates, then reuse the row order.
+            selected_rows = []
+            for membership in assignment.memberships:
+                key = tuple(index in membership for index in range(len(assignment.groups)))
+                if key not in row_by_pattern:
+                    raise ValueError("assignment membership is absent from the supplied patterns")
+                selected_rows.append(row_by_pattern[key])
+        blocks = [array[row] for row in selected_rows]
         outputs.append(np.concatenate(blocks) if blocks else np.empty(0, dtype=array.dtype))
     return tuple(outputs)
 

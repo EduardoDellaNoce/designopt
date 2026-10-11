@@ -966,9 +966,12 @@ def _generate_allowed_assignment_schemes(
         column_masks.append(mask)
     if any(mask == 0 for mask in column_masks):
         return []
+    # Each bit identifies one allowed pattern row. Prefix masks identify rows containing any
+    # variant already assigned before the next position.
     assigned_rows = [0]
     for mask in column_masks:
         assigned_rows.append(assigned_rows[-1] | mask)
+    # Exact-size masks validate completed groups. Minimum-size masks keep groups that can grow.
     size_eq = [0] * (n_variants + 2)
     for row, size in enumerate(np.sum(allowed, axis=1).tolist()):
         size_eq[size] |= 1 << row
@@ -978,6 +981,8 @@ def _generate_allowed_assignment_schemes(
 
     schemes: list[tuple[int, ...]] = []
     current = [0] * n_variants
+    # Each group's mask keeps rows that contain its members and exclude all assigned nonmembers.
+    # Unassigned variants can still extend those rows.
     compatible: list[int] = [column_masks[0]]
     group_size: list[int] = [1]
 
@@ -1025,6 +1030,7 @@ def _generate_allowed_assignment_schemes(
             )
             column = column_masks[position]
             if next_group < n_groups:
+                # The selected group must contain this variant; every other group must exclude it.
                 new_compatible = compatible[next_group] & column
                 new_size = group_size[next_group] + 1
                 candidates = tuple(
@@ -1049,6 +1055,7 @@ def _generate_allowed_assignment_schemes(
                         )
                     )
             else:
+                # A new group contains this variant and none of the previously assigned variants.
                 new_compatible = column & ~assigned_rows[position]
                 candidates = tuple(mask & ~column for mask in compatible)
                 if new_compatible and all(candidates):
@@ -1061,6 +1068,7 @@ def _generate_allowed_assignment_schemes(
                     )
             continue
 
+        # Restore the parent masks and size before its saved continuation tries the next group.
         if undo_append:
             compatible[:] = undo_compatible
             group_size.pop()

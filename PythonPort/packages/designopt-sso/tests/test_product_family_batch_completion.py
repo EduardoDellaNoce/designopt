@@ -86,7 +86,12 @@ class ProductFamilyCommonalityCompletionTests(unittest.TestCase):
     """Verify multicomponent bounds, assignment grouping, and Bell-number results."""
 
     def test_bell_result_exposes_row_and_complete_stirling_table(self) -> None:
-        """One typed result retains assignment bounds, component groups, and variant groups."""
+        """Return fifteen partitions and the Stirling counts for one through four groups.
+
+        Stirling numbers count partitions into a fixed number of nonempty groups.
+        The row 1, 7, 6, 1 sums to the Bell number 15. Preceding rows retain
+        smaller-set counts; the empty set has one partition.
+        """
 
         result = compute_bell_number(4)
         self.assertIsInstance(result, BellNumberResult)

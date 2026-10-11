@@ -189,7 +189,11 @@ class AssignmentGeneticOutput(ImmutableArrayRecord):
     best_cost : float
         Lowest objective cost found across all evaluated chromosomes.
     best_cost_history : FloatArray
-        Best population cost recorded after each generation.
+        Lowest evaluated cost found so far. Entry zero describes the initial population.
+        Entry ``g`` includes that population and all completed generations through ``g``.
+        The fixed-assignment case has one entry and zero completed generations.
+        With zero elites, a later population can lose its best candidate while this history retains
+        its cost.
     final_population : IntArray
         Final assignment population with one chromosome per row.
     final_costs : FloatArray

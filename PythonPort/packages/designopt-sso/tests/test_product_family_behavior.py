@@ -604,8 +604,12 @@ class ProductFamilyBehaviorTests(unittest.TestCase):
                 auto_depth_level_maximum_variants=8,
             )
 
-    def test_clique_auto_thresholds_and_unresolved_singleton_errors(self) -> None:
-        """Automatic methods report unresolved singleton search without fabricated designs."""
+    def test_clique_auto_thresholds_select_three_method_ranges(self) -> None:
+        """Two thresholds divide variant counts into three automatic method ranges.
+
+        Counts up to two use repeat search; three or four use depth-level search.
+        Larger counts use pure backtracking.
+        """
 
         options = CliqueSearchOptions(
             auto_repeat_search_maximum_variants=2, auto_depth_level_maximum_variants=4

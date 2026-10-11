@@ -100,13 +100,19 @@ class CliqueSelectionMethod(StrEnum):
 class CliqueSearchOptions:
     """Selection method and automatic problem-size thresholds.
 
-    Automatic mode selects a search depth from the variant-count thresholds. Pattern and finder-call
-    limits count separate operations, so cached queries consume only the pattern limit.
+    Automatic mode uses the original input variant count. Defaults select repeat search through
+    eight variants, depth-level search through thirty, and pure backtracking above thirty.
+    Repeat search considers more subsets. The other modes restrict candidates to a greedy clique
+    and can return more groups. None guarantees a globally minimum cover.
+    Pattern and finder-call limits count separate operations. Cached queries consume only the
+    pattern limit.
 
     Attributes
     ----------
     method : CliqueSelectionMethod
-        Requested grouping or search strategy name.
+        Requested strategy. Repeat search tests pairwise-eligible subsets largest first.
+        Depth-level search tests seed-preserving subsets of one greedy clique, largest first.
+        Pure backtracking repeatedly removes its last-added member. AUTO selects by variant count.
     auto_repeat_search_maximum_variants : int
         Largest variant count assigned to repeat search in AUTO mode.
     auto_depth_level_maximum_variants : int
@@ -306,11 +312,18 @@ def clique_compatible_groups(
     Independently verify their common designs. A feasible clique cover need not minimize the total
     number of groups.
 
-    Pairwise compatibility builds the graph. Witnessed pairs rank before unresolved pairs when
-    selecting the seed and extending a greedy clique; if its complete intersection
-    is infeasible, subsets are tried in descending size and lexical order.
-    Graph vertices represent variants. Edges connect pairs with compatible regions.
-    Degree counts a vertex's edges. The seed is the first variant selected for a proposed group.
+    Repeat search tests pairwise-eligible remaining subsets, largest first and lexically within each
+    size. Depth-level search tests largest-first subsets of one greedy clique while retaining its
+    seed. Its same-size order follows the greedy member order. Pure backtracking tests that clique,
+    then repeatedly removes the last-added member. Restricting candidates saves work but can produce
+    more groups. Automatic defaults use repeat search through eight input variants, depth-level
+    through thirty, and pure backtracking above thirty. The original input count selects the mode.
+
+    Graph vertices represent variants. Edges connect pairs that have a witness or remain unresolved.
+    Degree counts a vertex's edges. Witnessed pairs rank before unresolved pairs when selecting the
+    seed and extending a greedy clique. The seed is the first variant selected for a proposed group.
+    Pairwise intersections need not give a common intersection for the whole group. Each accepted
+    group therefore needs a verified common design. A finite search can miss a feasible subset.
     Backtracking removes or replaces group members when no shared design is verified.
 
     Parameters
@@ -676,6 +689,7 @@ def _select_feasible_clique(
     witness.
     """
     if method is CliqueSelectionMethod.REPEAT_SEARCH:
+        singleton_checked = False
         for size in range(len(remaining), 0, -1):
             for members in combinations(remaining, size):
                 if size > 1 and not all(
@@ -691,6 +705,9 @@ def _select_feasible_clique(
                     rng,
                     work,
                 )
+                if size == 1 and len(remaining) > 1 and not singleton_checked:
+                    cache.diagnostics.singleton_fallbacks += 1
+                    singleton_checked = True
                 if result.feasible:
                     return members, result
                 cache.diagnostics.backtracking_steps += 1
@@ -792,6 +809,8 @@ def _pure_backtracking_clique(
             rng,
             work,
         )
+        if len(clique) == 1 and len(remaining) > 1:
+            cache.diagnostics.singleton_fallbacks += 1
         if result.feasible:
             return tuple(sorted(clique)), result
         cache.diagnostics.backtracking_steps += 1
@@ -833,6 +852,8 @@ def _depth_level_clique(
                 rng,
                 work,
             )
+            if size == 1 and len(remaining) > 1:
+                cache.diagnostics.singleton_fallbacks += 1
             if result.feasible:
                 return members, result
             cache.diagnostics.backtracking_steps += 1

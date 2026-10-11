@@ -229,11 +229,11 @@ class ProductFamilyTests(unittest.TestCase):
     def test_eager_enumeration_limits_reject_over_budget_requests(self) -> None:
         """Public limits on complete enumeration reject excessive result sets."""
 
-        with self.assertRaises(OverflowError):
+        with self.assertRaisesRegex(OverflowError, "limit"):
             all_assignment_schemes(5, maximum_schemes=10)
-        with self.assertRaises(OverflowError):
+        with self.assertRaisesRegex(OverflowError, "limit"):
             all_commonality_patterns(5, maximum_patterns=10)
-        with self.assertRaises(OverflowError):
+        with self.assertRaisesRegex(OverflowError, "limit"):
             all_binary_vectors(20, 10, maximum_vectors=100)
 
         self.assertEqual(len(all_assignment_schemes(4, maximum_schemes=15)), 15)
@@ -277,9 +277,9 @@ class ProductFamilyTests(unittest.TestCase):
         """Implicit box and interval pattern generation shares the public guard."""
 
         intervals = np.vstack((np.zeros(3), np.ones(3)))
-        with self.assertRaises(OverflowError):
+        with self.assertRaisesRegex(OverflowError, "limit"):
             interval_commonality(intervals, maximum_patterns=6)
-        with self.assertRaises(OverflowError):
+        with self.assertRaisesRegex(OverflowError, "limit"):
             box_commonality(intervals[:, None, :], maximum_patterns=6)
 
     def test_component_commonality_limits_precede_search(self) -> None:
@@ -436,6 +436,11 @@ class ProductFamilyOptimizationTests(unittest.TestCase):
     """Verify exhaustive optimality, caller-supplied functions, pruning, reuse, and fallback."""
 
     def test_box_exhaustive_selects_global_assignment_optimum(self) -> None:
+        """The shared design at one has zero quadratic cost and pays one group penalty.
+
+        The separate assignment pays two group penalties. The supplied midpoint solver reaches
+        the analytic optimum for both bounded subproblems in this fixture.
+        """
         boxes = np.array([[[0.0, 0.0]], [[2.0, 2.0]]])
 
         def cost(design: NDArray[np.float64], assignment: AssignmentScheme) -> float:
@@ -451,6 +456,10 @@ class ProductFamilyOptimizationTests(unittest.TestCase):
         self.assertEqual(len(result.components[0].candidates), 2)
 
     def test_component_exhaustive_rejects_infeasible_sharing(self) -> None:
+        """Disjoint intervals cannot share a design, so two separate groups cost two.
+
+        An empty common interval certifies that the shared assignment is infeasible.
+        """
         regions = (
             BoxRegion(np.array([0.0]), np.array([1.0])),
             BoxRegion(np.array([2.0]), np.array([3.0])),
