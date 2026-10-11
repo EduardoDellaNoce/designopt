@@ -426,7 +426,6 @@ def method_of_moving_asymptotes(
             options.tolerance,
             convergence_function,
             require_feasible=True,
-            constraint_tolerance=constraints.tolerance,
         )
         previous_two, previous_one = previous_one, current
         current, current_objective_value, current_constraints = (

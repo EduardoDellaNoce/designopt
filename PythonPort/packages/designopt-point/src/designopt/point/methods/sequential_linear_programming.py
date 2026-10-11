@@ -410,7 +410,6 @@ def sequential_linear_programming(
             options.tolerance,
             convergence_function,
             require_feasible=False,
-            constraint_tolerance=constraints.tolerance,
         )
         current, current_objective_value, current_constraints = (
             candidate,

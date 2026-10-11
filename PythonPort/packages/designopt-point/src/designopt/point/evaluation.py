@@ -202,14 +202,24 @@ class EvaluationOptions(ImmutableArrayRecord):
         ``c`` strengthens barriers and weakens penalties. Zero disables both,
         while Lagrange and merit-weight terms still apply. Default is zero.
     inequality_penalty : PenaltyFunction | None
-        Custom penalty applied to inequality residuals, used in place of the
-        default squared-violation penalty.
+        Custom penalty applied to inequality residuals, replacing the default
+        squared-violation penalty.
+        Receive residuals with shape (n_samples, n_constraints).
+        Return finite values with the same shape.
+        The evaluator sums returned constraint columns for each design row.
     equality_penalty : PenaltyFunction | None
-        Custom penalty applied to equality residuals, used in place of the
-        default squared-residual penalty.
+        Custom penalty applied to equality residuals, replacing the default
+        squared-residual penalty.
+        Receive residuals with shape (n_samples, n_constraints).
+        Return finite values with the same shape.
+        The evaluator sums returned constraint columns for each design row.
     inequality_barrier : PenaltyFunction | None
         Custom interior-point barrier applied to inequality residuals instead
         of a penalty, active only when ``inequality_penalty`` is unset.
+        Receive residuals with shape (n_samples, n_constraints).
+        Return values with the same shape.
+        Return finite values or positive infinity to reject a row when penalty_constant is positive.
+        The evaluator sums returned constraint columns for each design row.
     inequality_lagrange : FloatArray | float
         Per-constraint (or scalar) Lagrange multiplier added linearly to the
         merit for each inequality residual.

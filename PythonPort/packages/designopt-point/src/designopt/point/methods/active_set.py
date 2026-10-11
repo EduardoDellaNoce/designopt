@@ -86,13 +86,16 @@ class ActiveSetOptions(ImmutableArrayRecord):
     console diagnostics.
     Require at least one iteration; scaled feasibility and dual-gap checks qualify
     reported optimality.
-    Inequality multiplier tolerance controls whether an active constraint must be
-    released.
+    When the direction is small, release an active inequality whose multiplier
+    is below -lagrange_tolerance.
+    Tolerate a small negative multiplier at or above that threshold.
 
     The primal value is the candidate objective.
     The dual value is a lower bound obtained from multipliers.
     The gap measures their difference.
     Complementary slackness requires each inequality multiplier times its residual to vanish.
+    A negative inequality multiplier indicates that releasing the active constraint
+    can allow objective improvement.
 
     Attributes
     ----------
@@ -101,8 +104,10 @@ class ActiveSetOptions(ImmutableArrayRecord):
     tolerance : float
         Relative scaled-coordinate feasibility and primal/dual gap tolerance.
     lagrange_tolerance : float
-        Tolerance below which a Lagrange multiplier is treated as nonnegative
-        when checking Karush-Kuhn-Tucker optimality in normalized objective/constraint units.
+        Nonnegative release tolerance in normalized objective/constraint units.
+        When the direction is small, a multiplier below -lagrange_tolerance
+        requires release of its active inequality.
+        A small negative multiplier at or above that threshold passes the multiplier-sign check.
         Returned multipliers are converted to the caller's coefficient units.
     save_tableau : bool
         Whether accepted active-set iterates are retained in the result.

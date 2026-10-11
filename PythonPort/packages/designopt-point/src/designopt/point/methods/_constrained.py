@@ -240,7 +240,6 @@ def _constrained_has_converged(
     convergence_function: ConstraintConvergence | None,
     *,
     require_feasible: bool,
-    constraint_tolerance: float | None = None,
 ) -> bool:
     """Compare successive objective values and optionally require constraint
     feasibility.
@@ -250,8 +249,6 @@ def _constrained_has_converged(
     Otherwise, require absolute objective change no larger than tolerance.
     If require_feasible is true, also use the constraint values' own feasibility
     tolerances.
-    The constraint_tolerance argument is accepted but does not change this
-    comparison.
     Objective stagnation alone does not rule out feasible first-order descent.
     Final result verification supplies that separate stationarity check.
     """

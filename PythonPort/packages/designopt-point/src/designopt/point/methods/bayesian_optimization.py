@@ -114,6 +114,14 @@ class BayesianOptions(ImmutableArrayRecord):
     solver budget.
     These budgets control surrogate-guided exploration rather than an optimality
     certificate.
+    The objective GP and each surrogate constraint GP fix prior signal variance at one.
+    Center each response column without normalizing its variance.
+    With fixed kernel settings, rescaling responses rescales predicted means
+    but leaves noise-free process (latent) deviations unchanged.
+    The unit-amplitude covariance sets the uncertainty scale.
+    Thus response units affect noise relative to that scale.
+    They also affect the balance between improvement and uncertainty.
+    Hyperparameter fitting adjusts length scale and noise, but does not fit signal variance.
 
     Attributes
     ----------
@@ -153,8 +161,9 @@ class BayesianOptions(ImmutableArrayRecord):
     kernel_length_scale : float
         Initial length scale of the Gaussian-process kernel.
     noise : float
-        Observation noise variance added to the Gaussian-process kernel
-        diagonal for numerical stability.
+        Observation noise variance in squared response units, relative to a fixed
+        prior signal variance of one. Add it to the kernel diagonal and response
+        predictive variance.
     use_surrogate_constraints : bool
         If true, constrain acquisition with predicted constraint means.
         Otherwise, evaluate constraints directly. Actual residuals determine final
@@ -878,8 +887,9 @@ class GaussianProcess(ImmutableArrayRecord):
 
     Require nonempty finite design rows with one scalar training value per row.
     Use positive length_scale and nonnegative noise, defaulting to 1 and 1e-8.
-    Center values on their empirical mean and factor the dense covariance with
-    Cholesky decomposition.
+    Keep prior signal variance fixed at one in squared response units.
+    Center values on their empirical mean without variance normalization.
+    Factor the dense covariance with Cholesky decomposition.
     Scale the mean reduction and kernel distances before arithmetic that can overflow.
     Reject nonfinite centered values, factors, or fitted weights at construction.
     Noise adds observation variance to the training diagonal and response
@@ -890,6 +900,11 @@ class GaussianProcess(ImmutableArrayRecord):
 
     A Gaussian process is a probabilistic function model specified by mean and covariance.
     Isotropic means one distance scale is shared by all design coordinates.
+    The RBF covariance is exp(-0.5 * squared scaled distance), without a signal-amplitude factor.
+    With fixed length_scale and noise, rescaling training values rescales predicted means
+    but leaves noise-free process (latent) deviations unchanged.
+    Choose response units and noise together.
+    Noise is measured against the fixed unit prior variance.
     Cholesky factorization writes a positive definite covariance as a triangular matrix times its
     transpose.
 

@@ -70,7 +70,8 @@ def optimization_linear_programming(
         Scalar callback with one sample per row, assumed affine in the design variables.
         Affine means linear terms plus a constant.
     initial_design : object
-        One initial design point matching the bound dimension.
+        One design point used only to validate design width and membership in the supplied bounds.
+        This point does not seed HiGHS or select coefficient recovery points.
     lower_bound : object
         Per-variable lower bounds.
     upper_bound : object
@@ -89,6 +90,7 @@ def optimization_linear_programming(
         Relative and absolute tolerance for callback-versus-coefficient comparisons.
 
     probe_options : CoefficientProbeOptions | None
+        Control coefficient recovery points independently of initial_design.
         Centered/scaled callback probes. Omitted, use the supplied design bounds;
         finite intervals and fixed coordinates stay within the declared domain.
         Batch size covers recovery and validation. The evaluation limit covers
@@ -99,6 +101,12 @@ def optimization_linear_programming(
     LinearProgrammingResult
         HiGHS design/objective, slack values, translated termination status,
         and evaluation counts. Pivot history is empty; use simplex for tableaux.
+
+    Notes
+    -----
+    HiGHS solves the recovered coefficient model independently of initial_design.
+    CoefficientProbeOptions and the design bounds determine the callback probes.
+    The supplied point must satisfy the bounds but does not control the linear-program search.
     """
 
     initial = _as_real_array(initial_design, name="initial_design").reshape(-1)
@@ -190,7 +198,10 @@ def optimization_quadratic_programming(
     objective_function : Callable[..., object]
         Scalar callback with one sample per row, assumed quadratic in the design variables.
     initial_design : object
-        One initial design point matching the bound dimension.
+        One initial design point matching the bound dimension and lying within the supplied bounds.
+        Pass this point to the active-set solver.
+        If its constraints are infeasible, that solver repairs the starting point when possible.
+        CoefficientProbeOptions controls recovery points independently of this starting point.
     lower_bound : object
         Per-variable lower bounds.
     upper_bound : object

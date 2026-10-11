@@ -537,7 +537,7 @@ def nonlinear_constraint_violation(
     points : object
         Design points with one sample per row to evaluate.
     constraints : NonlinearConstraints
-        Constraint callbacks or evaluated constraint values.
+        Constraint provider whose evaluate method calculates residuals for the supplied design rows.
     equality_penalty_factor : float
         Nonnegative multiplier applied to the sum of squared equality residuals.
 

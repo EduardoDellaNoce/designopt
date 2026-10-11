@@ -507,7 +507,6 @@ def sequential_quadratic_programming(
             options.tolerance,
             convergence_function,
             require_feasible=True,
-            constraint_tolerance=constraints.tolerance,
         )
         previous_point, previous_gradient = current, update_gradient
         current, current_objective_value, current_constraints = (

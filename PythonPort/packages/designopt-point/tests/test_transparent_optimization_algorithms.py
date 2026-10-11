@@ -126,8 +126,11 @@ class LocalOptimizationTests(unittest.TestCase):
 class PopulationOptimizationTests(unittest.TestCase):
     """Check bounded designs and monotone best values with explicit random generators."""
 
-    def test_genetic_algorithm_regression_keeps_mutable_evaluation_records(self) -> None:
-        """Replacing survivors must not attempt assignment into an evaluator tuple."""
+    def test_genetic_survivor_updates_keep_bounded_populations_and_paired_objectives(self) -> None:
+        """Two generations exercise survivor replacement and preserve consistent population history.
+
+        Returned populations stay within bounds and retain the quadratic objective for each design.
+        """
 
         result = genetic_algorithm(
             _quadratic_problem(),

@@ -95,9 +95,12 @@ def optimize_quantities_of_interest(
         Population solvers generate candidates from this design and the bounds.
         Fixed coordinates retain this design's values for every candidate.
     lower : object
-        Per-variable lower bounds.
+        Lower bounds for every design coordinate or only the nonfixed coordinates.
+        For nonfixed-only bounds, use their original design coordinate order.
+        For nonfixed-only input, the initial design supplies fixed-coordinate lower bounds.
     upper : object
-        Per-variable upper bounds.
+        Upper bounds with the same width and coordinate order as lower.
+        The initial design supplies the fixed-coordinate upper bounds for nonfixed-only input.
     objective : Callable[[FloatArray, FloatArray], FloatArray | float]
         Mapper called as objective(performance, physical_feasibility).
         Both inputs have the same usable design rows and one column per response quantity.
@@ -110,7 +113,8 @@ def optimize_quantities_of_interest(
         Optional mapper called with the same two response matrices as objective.
         Return equality residual columns; zero values are feasible.
     fixed_variables : object | None
-        Boolean mask with one entry per design variable; true entries stay fixed.
+        Boolean mask with one entry per design variable; true entries stay at their initial values.
+        None leaves every coordinate free. At least one coordinate must remain free.
     solver : str | SolverFunction
         Optimization solver invoked by the workflow.
     options : SolverOptions | None
@@ -131,6 +135,14 @@ def optimize_quantities_of_interest(
     MappedOptimizationResult
             Reconstructed full candidate, scalar objective, free-coordinate solver result, and
         retained mapping response records.
+
+    Notes
+    -----
+    For initial_design=[2, 5, 7] and fixed_variables=[False, True, False],
+    lower=[0, 3] and upper=[4, 9] bound coordinates 0 and 2.
+    Coordinate 1 stays at 5; both reconstructed bounds for that coordinate equal 5.
+    The solver varies only the free coordinates.
+    The mapping receives reconstructed full designs.
     """
 
     return _optimize_mapped_quantities(
@@ -292,15 +304,19 @@ def optimize_performance_score(
         Population solvers generate candidates from this design and the bounds.
         Fixed coordinates retain this design's values for every candidate.
     lower : object
-        Per-variable lower bounds.
+        Lower bounds for every design coordinate or only the nonfixed coordinates.
+        For nonfixed-only bounds, use their original design coordinate order.
+        For nonfixed-only input, the initial design supplies fixed-coordinate lower bounds.
     upper : object
-        Per-variable upper bounds.
+        Upper bounds with the same width and coordinate order as lower.
+        The initial design supplies the fixed-coordinate upper bounds for nonfixed-only input.
     performance_weight : object
         Strictly positive scalar or per-performance weight used in the deficit score.
     physical_feasibility_weight : object
         Strictly positive scalar or per-constraint multiplier for feasibility residuals.
     fixed_variables : object | None
-        Boolean mask with one entry per design variable; true entries stay fixed.
+        Boolean mask with one entry per design variable; true entries stay at their initial values.
+        None leaves every coordinate free. At least one coordinate must remain free.
     score_good, score_bad : callable or {"worst-case", "max"}, optional
         Custom scoring rule forwarded to
         :func:`designopt.core.evaluation.deficit_to_label_score` for
@@ -326,6 +342,14 @@ def optimize_performance_score(
     MappedOptimizationResult
             Full selected candidate, weighted deficit score, original solver result, and retained
         evaluator response records.
+
+    Notes
+    -----
+    For initial_design=[2, 5, 7] and fixed_variables=[False, True, False],
+    lower=[0, 3] and upper=[4, 9] bound coordinates 0 and 2.
+    Coordinate 1 stays at 5; both reconstructed bounds for that coordinate equal 5.
+    The solver varies only the free coordinates.
+    The evaluator receives reconstructed full designs.
     """
 
     class EvaluatorMapping:
