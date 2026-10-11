@@ -61,7 +61,10 @@ class PlanarHullEvidence(ImmutableArrayRecord):
         Free-coordinate vertices and facet indices. ``None`` means unavailable.
         Empty arrays describe a completed reconstruction of an empty region.
     measure : float | None
-        Slice measure, or ``None`` when reconstruction is unavailable.
+        Measure in the returned free-coordinate space, or ``None`` when
+        unavailable. A nonempty lower-dimensional slice has zero measure.
+        A feasible fully fixed point has measure one by the zero-dimensional
+        convention; an infeasible point has zero.
     complete : bool
         Whether reconstruction completed within the work and arithmetic limits.
     status : str
@@ -195,12 +198,18 @@ def prune_planar_cuts(
         Candidate half-spaces in a common dimension.
     bounds : Box
         Bounded domain used by the redundancy linear programs.
-    parallel_tolerance, redundancy_tolerance : float
-        Nonnegative tolerances in unit-box projection coordinates.
+    parallel_tolerance : float
+        Maximum Euclidean difference between normalized directions when ``digit_rounding``
+        is None. Otherwise direction equality uses decimal rounding instead.
+    redundancy_tolerance : float
+        Nonnegative threshold tolerance in unit-box projection coordinates.
+        Applies to parallel dominance and detailed linear-program checks.
     detailed : bool, default=True
         Enable bounded geometric redundancy checks after parallel pruning.
     digit_rounding : int, optional
-        Decimal rounding applied for compatibility before comparison.
+        Number of decimal places used to compare normalized directions.
+        When supplied, rounded equality replaces ``parallel_tolerance``.
+        None uses the direction-difference tolerance.
 
     Returns
     -------
@@ -407,13 +416,17 @@ class PlanarRegion(ImmutableArrayRecord):
     measure_estimation_factor : int
         Multiplier used to derive the measure-estimation sample count.
     redundancy_digit_rounding_tolerance : int
-        Numerical tolerance used for redundancy digit rounding comparisons.
+        Number of decimal places used for cheap normalized-direction equality,
+        default ten. This replaces a direction-difference tolerance in that
+        pass. Detailed checks use the defaults of :func:`prune_planar_cuts`.
     growth_direction_type : str
         ``plane-direction`` uses the outward cut direction. ``away-from-center`` uses the
         displacement from the inside centroid, in unit-domain or physical coordinates.
     compute_variant_score : bool
-        Convert geometric deficits to the standard variant score. Otherwise use the largest
-        geometric deficit.
+        If false, use the largest cut deficit, default false. If true, use
+        negative geometric mean of inside margins or Euclidean norm of positive
+        outside violations. Both preserve membership; :meth:`classify` combines
+        the cut score with the selected box score.
     redundancy_batch_size : int
         Retained inactive control. Half-space proof solves one linear program
         per cut and does not use projection batches.
@@ -694,12 +707,27 @@ class PlanarRegion(ImmutableArrayRecord):
             If true, also restrict membership to the tight box around retained
             definition evidence; if false, apply only outer bounds and cuts.
         distance_to_plane_tolerance : float | None
-            Numerical tolerance used for distance to plane comparisons.
+            Nonnegative additive tolerance in projected plane coordinates.
+            Its scale follows the stored cut direction; it need not be a
+            physical distance.
 
         Returns
         -------
         RegionClassification
-            Planar-cut membership mask and worst cut residual per sample row.
+            Membership mask and one ranking score per row. Nonpositive scores
+            identify accepted rows. The configured cut score is combined with
+            the selected box score through a maximum.
+
+        Notes
+        -----
+        Let ``d_j`` be the tolerance-adjusted deficit for cut j. With
+        ``compute_variant_score=False``, the cut score is ``max(d_j)``.
+        With true, inside rows use the negative geometric mean of margins
+        ``-d_j``. Outside rows use the Euclidean norm of positive ``d_j`` values.
+        See :func:`designopt.core.evaluation.deficit_to_label_score`.
+        Both modes require every cut deficit to be nonpositive. The selected
+        box also constrains membership and the final score. Cut scaling and
+        the box maximum mean scores need not be physical distances.
         """
         points = _points(samples, self.bounds.dimension)
         include_bounding_box = _strict_logical(include_bounding_box, "include_bounding_box")
@@ -841,9 +869,13 @@ class PlanarRegion(ImmutableArrayRecord):
         prune_redundant : bool
             Whether to discard cuts made redundant by the combined geometry.
         parallel_tolerance : float
-            Absolute tolerance used to identify parallel planar cuts.
+            Accepted direction-difference tolerance. The cheap update pass
+            always uses ``redundancy_digit_rounding_tolerance`` decimal places,
+            so this value does not determine its direction comparisons.
         redundancy_tolerance : float
-            Numerical feasibility tolerance used by redundancy checks.
+            Threshold tolerance for cheap parallel dominance in unit-box
+            projection coordinates. Detailed checks use the default 1e-10
+            tolerances of :func:`prune_planar_cuts`, not this value.
         detailed_redundancy : bool
             Whether cadence-triggered pruning may run the detailed check.
 
@@ -851,6 +883,16 @@ class PlanarRegion(ImmutableArrayRecord):
         -------
         PlanarRegion
             Read-only region containing the retained cuts and merged evidence.
+
+        Notes
+        -----
+        Cheap pruning compares directions after decimal rounding. Replace a
+        matching cut only if the new threshold exceeds its stored threshold by
+        more than ``redundancy_tolerance``. Cadence and
+        ``perform_detailed_redundancy_check`` control the detailed opportunity.
+        That separate pass uses bounded half-space linear programs with default
+        parallel and redundancy tolerances of 1e-10 and no decimal rounding.
+        Finite sample evidence does not certify a cut as redundant.
         """
         combined = self.cuts + tuple(cuts)
         new_points = (
@@ -1117,15 +1159,31 @@ class PlanarRegion(ImmutableArrayRecord):
         Returns
         -------
         tuple[FloatArray, IntArray, float | None]
-            Free-coordinate vertices, facet indices, and slice measure. An empty
-            region has empty arrays and zero measure. Undefined geometry has
-            ``None`` measure. Resource or arithmetic limits raise
-            :class:`GeometryUnavailableError`; :meth:`convex_hull_evidence`
-            reports these limits without discarding the candidate.
+            Free-coordinate vertices, facet indices, and measure in that
+            free-coordinate space. An empty region has empty arrays and zero
+            measure. A nonempty slice with fewer dimensions also has zero
+            measure. Undefined geometry has ``None`` measure. Resource or
+            arithmetic limits raise :class:`GeometryUnavailableError`;
+            :meth:`convex_hull_evidence` reports limits without discarding the
+            candidate.
 
-        Reconstruction solves plane intersections in unit-box coordinates.
-        Cuts satisfied throughout the proposal box are removed before counting
-        intersections. Thus physical units do not determine rank or feasibility.
+        Notes
+        -----
+        Reconstruction uses unit-box coordinates. Let d count free coordinates
+        with nonzero proposal width. At a bounded-polytope vertex, d independent
+        boundary equations fix those coordinates. Enumerate d-plane combinations,
+        skip rank-deficient systems, and retain intersections satisfying every
+        half-space and box bound. With m remaining planes, this can require
+        ``m choose d`` intersections. ``maximum_candidates`` bounds that work.
+        Cuts satisfied throughout the proposal box are removed before counting.
+        Physical units therefore do not determine rank or feasibility.
+
+        Measure uses all returned free coordinates, not the slice's intrinsic
+        dimension. A line with two free coordinates has zero area. Fixing one
+        coordinate can instead return its length in one free coordinate.
+        A feasible fully fixed slice returns one point with zero coordinates
+        and measure one, the zero-dimensional counting convention. An infeasible
+        fixed slice remains empty with measure zero.
         """
 
         if self.definition is None:

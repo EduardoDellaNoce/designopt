@@ -61,7 +61,9 @@ class ConvexHullRegion(ImmutableArrayRecord):
     definition : RegionDefinition | None
         Retained region data. ``None`` means the region has not been generated.
     sampling_box_slack : float
-        Fraction used to relax the tight evidence box toward outer bounds.
+        Interpolation fraction in [0, 1], default zero. Zero uses tight inside
+        evidence; one uses relaxed evidence. Without definition evidence, one
+        uses outer bounds. This changes proposals, not fitted membership.
     normalize_variables : bool
         If true, fit the hull in unit-domain coordinates before transforming
         its facet equations back to physical design coordinates.
@@ -69,8 +71,10 @@ class ConvexHullRegion(ImmutableArrayRecord):
         If true, scale vertex-to-center directions by the design-domain widths
         before normalizing hull-growth directions.
     classification_tolerance : float | None
-        Absolute facet acceptance tolerance. None derives local roundoff; outer
-        design bounds remain hard. Copies retain this membership policy.
+        Nonnegative acceptance tolerance in stored facet-projection units.
+        None derives local roundoff. Projection scale depends on normal length;
+        this is a physical distance only for a unit normal. Outer bounds remain
+        hard. Copies retain this membership policy.
     sampling_bounds : Box | None
         Explicit proposal envelope before a hull exists. ``None`` uses the outer domain.
     trimming_options : PlanarTrimmingOptions
@@ -188,7 +192,9 @@ class ConvexHullRegion(ImmutableArrayRecord):
         is_inside : object
             Boolean membership mask with exactly one entry per sample row.
         sampling_box_slack : float
-            Fraction used to relax the tight evidence box toward outer bounds.
+            Fraction in [0, 1], default zero. Zero uses the tight inside-evidence
+            box; one uses the relaxed evidence box. Projected outside evidence
+            or data extrema set its faces. One need not reach outer bounds.
         normalize_variables : bool
             If true, fit the hull in unit-domain coordinates before transforming
             its facet equations back to physical design coordinates.
@@ -197,7 +203,9 @@ class ConvexHullRegion(ImmutableArrayRecord):
             widths before normalizing hull-growth directions.
 
         classification_tolerance : float | None
-            Absolute facet tolerance; None uses local roundoff estimation.
+            Acceptance tolerance in stored facet-projection units; None uses
+            local roundoff. Normalized fitting does not renormalize physical
+            normals, so the tolerance need not represent a physical distance.
         trimming_options : PlanarTrimmingOptions | None
             Owned proposal settings; None selects the default read-only record.
 
@@ -214,6 +222,10 @@ class ConvexHullRegion(ImmutableArrayRecord):
 
         Notes
         -----
+        Normalized fitting transforms facet coefficients back to physical
+        coordinates without making their normals unit length. A signed facet
+        projection therefore scales with its stored normal. Only unit normals
+        make that projection a signed physical distance.
         Normalized fitting scales hull volume with the domain measure. If the
         intermediate product is unrepresentable, logarithms combine the hull
         fraction and widths before exponentiation. Balanced widths can then
@@ -288,10 +300,23 @@ class ConvexHullRegion(ImmutableArrayRecord):
     def sampling_box(self) -> Box:
         """Return a slack-relaxed box around the active hull evidence.
 
+        Zero slack uses the tight inside-evidence box. One uses the relaxed
+        evidence box. Without definition evidence, interpolate the vertex box
+        toward outer bounds. Before fitting, use ``sampling_bounds`` when set;
+        otherwise use the outer domain.
+
         Returns
         -------
         Box
             Axis-aligned proposal limits around the retained hull evidence.
+
+        Notes
+        -----
+        Each relaxed face reaches the nearest outside row whose other
+        coordinates project inside the tight box. If no such row exists, data
+        extrema set that face. Outer bounds clip both evidence boxes.
+        The interpolation changes sampling proposals while hull equations still
+        define membership.
         """
         if self.vertices is None:
             return self.bounds if self.sampling_bounds is None else self.sampling_bounds
@@ -424,10 +449,13 @@ class ConvexHullRegion(ImmutableArrayRecord):
         return self.generated(points, labels)
 
     def classify(self, samples: object) -> RegionClassification:
-        """Classify points by the maximum signed facet violation.
+        """Classify points by adjusted facet violations and hard outer bounds.
 
-        For a generated hull, each facet inequality retains one side of a plane, a half-space. Their
-        intersection defines the convex hull.
+        Subtract an explicit classification tolerance from the largest facet
+        residual. Clamp positive roundoff accepted by the hull test to zero.
+        Return the maximum of this adjusted score and the outer-box score.
+        Membership requires both the hull test and the hard outer bounds.
+        Before fitting, use the sampling-box classification.
 
         Parameters
         ----------
@@ -437,7 +465,17 @@ class ConvexHullRegion(ImmutableArrayRecord):
         Returns
         -------
         RegionClassification
-            Hull-membership mask and maximum half-space residual per row.
+            Hull-and-box membership mask and one adjusted ranking score per row.
+            Nonpositive scores identify accepted rows; positive scores identify
+            violations. Scores need not be raw residuals or physical distances.
+
+        Notes
+        -----
+        A facet inequality retains one side of a plane, a half-space. Their
+        intersection defines the convex hull. Stored normal length sets the
+        projection scale. A unit normal gives signed physical distance before
+        score adjustments. Normalized fitting transforms normals without
+        renormalizing them, and the final box maximum adds its own score scale.
         """
         points = _points(samples, self.bounds.dimension)
         if self.equations is None:

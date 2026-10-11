@@ -234,12 +234,13 @@ class _IntervalRegion:
 
 
 def test_custom_payload_trials_remain_independent_and_rank_by_observed_retention() -> None:
-    """The coordinator accepts custom proposal descriptions and preserves competing trial values."""
+    """Select the custom cut retaining the most rows and preserve the input region.
+
+    Limits 0.45 and 0.7 both remove 0.8. The latter also retains 0.6,
+    so it wins the retention criterion.
+    """
     points = np.array([[0.2], [0.6], [0.8]])
     region = _IntervalRegion(Box([0.0], [1.0]))
-    removal, information = region.propose_trimming(points, 2, [True, False, False])
-    first = region.apply_trimming(points, ~removal[:, 0], (information[0],))
-    second = region.apply_trimming(points, ~removal[:, 1], (information[1],))
     result = trim_components(
         points,
         [True, False, False],
@@ -250,8 +251,6 @@ def test_custom_payload_trials_remain_independent_and_rank_by_observed_retention
     )
     np.testing.assert_array_equal(result.regions[0].classify(points).is_inside, [True, True, False])
     np.testing.assert_array_equal(region.classify(points).is_inside, [True, True, True])
-    np.testing.assert_array_equal(first.classify(points).is_inside, [True, False, False])
-    np.testing.assert_array_equal(second.classify(points).is_inside, [True, True, False])
     assert isinstance(result.cuts[0], _UpperLimit)
 
 

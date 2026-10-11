@@ -336,6 +336,8 @@ def test_simple_trimming_helpers_place_separators_at_the_analytic_midpoint(width
     domain = Box([-width], [width])
     plane_cuts = planar_cut_candidates([width], [[-width]])
     corner_cuts = corner_cut_candidates([width], [[-width]])
+    assert plane_cuts, "distinct endpoints require a separating plane proposal"
+    assert corner_cuts, "distinct endpoints require a separating corner proposal"
     for cut in plane_cuts:
         np.testing.assert_allclose(cut.anchor / width, [0.0], atol=1e-12)
         region = PlanarRegion(domain).generated(domain.as_array(), (cut,))

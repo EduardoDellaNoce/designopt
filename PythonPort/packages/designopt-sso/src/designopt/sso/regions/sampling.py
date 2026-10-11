@@ -2,7 +2,7 @@
 
 Uniform rejection sampling retains inside proposals and can preserve rejected rows as padding.
 Individual sampling assembles accepted local rows into complete designs. Hit-and-run sampling
-proposes points along box chords.
+proposes points along approximate retained chords inside proposal boxes.
 All methods enforce configured work limits before additional sampling.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
@@ -738,13 +738,23 @@ def sample_set_hit_and_run(
 ) -> SamplingResult:
     """Sample component regions with bounded set hit-and-run walks.
 
-    Each component uses independent chains. Known active designs seed chains;
-    when no definition point is available, bounded rejection sampling locates a
-    seed. Proposals are uniform along the current box chord and retained only
-    when they lie in the candidate region.
-    A chain is a sequence of accepted designs. A chord is the bounded segment along one sampled
-    direction.
-    Each step samples a position along that segment and tests membership before accepting it.
+    Each component runs separately seeded chains. Known active designs supply
+    seeds; if none is available, bounded rejection sampling locates a seed.
+    A chain is a sequence of designs. A chord is a bounded line segment along
+    a sampled direction. Each proposal draws a uniform position between the
+    locator's chord endpoints, then must pass candidate-region membership.
+
+    The default locator starts with box-ray endpoints. If an endpoint is
+    outside the region, membership bisection shortens that ray to an approximate
+    inside endpoint. This is a retained-chord approximation under a convex,
+    single-interval assumption. Nonconvex searches do not enumerate disconnected
+    line intervals. Holes can cause rejected proposals, and separated intervals
+    can remain unexplored even though every returned point passes membership.
+
+    Each chain requests up to ``steps_per_sample`` transitions. If attempts fail
+    to find a valid proposal, end that chain early and return its current point.
+    The result can repeat points or return an unchanged seed. Feasibility does
+    not establish that every requested transition occurred.
     Default box draws and chord draws use stable endpoint interpolation. If a
     finite box has an unrepresentable width, the default chord calculation keeps
     finite physical ray steps before using unit coordinates. This preserves
@@ -766,20 +776,27 @@ def sample_set_hit_and_run(
     rng : numpy.random.Generator
         Generator for seeds, directions, chord positions, and selection.
     number_chains, number_candidate_samples : int, optional
-        Alias controls for the candidate chain count; the latter takes
-        precedence and must be at least ``number_samples``.
+        Alias controls for the candidate chain count per component. The latter
+        takes precedence and must be at least ``number_samples``. If both are
+        omitted, use ``10 * number_samples`` chains. More chains increase walk
+        work and the selection pool; they do not guarantee better coverage.
     steps_per_sample : int, default=3
-        Hit-and-run transitions per chain.
+        Maximum requested transitions per chain. Failed direction/proposal
+        attempts end the chain early at its current point, possibly its seed.
     maximum_direction_attempts : int, default=100
         Limit for finding each valid direction/proposal and any initial seed.
     boundary_refinement_steps : int, default=8
-        Bisection iterations used by the default boundary locator.
+        Bisection iterations used when a box-ray endpoint lies outside the
+        region. More iterations cost more membership checks and refine the
+        detected chord endpoint; they do not find all disconnected intervals.
     sample_design_space : bool, default=False
         If true, initialize and bound chains with each region's outer design
         bounds instead of its potentially tighter sampling box.
     direction_sampler : callable, optional
-        Direction sampler receiving a unit box, count, and generator. This is
-        the preferred name for the legacy ``sampler`` argument.
+        Direction sampler receiving a centered box with lower -1 and upper 1
+        on every component coordinate, a count, and the generator. Returned
+        directions are normalized before chord construction. This is the
+        preferred name for the legacy ``sampler`` argument.
     sampler : callable, optional
         Legacy alias for ``direction_sampler``; supplying both raises an error.
     sampling_method_options : mapping, optional
@@ -791,7 +808,10 @@ def sample_set_hit_and_run(
         Returns lower and upper signed chord distances for a region, current
         point, unit direction, bounding box, and refinement-step count.
     selection : {"max_distance", "random"}, default="max_distance"
-        Built-in policy for reducing candidate chains to requested samples.
+        Policy for reducing chain endpoints to requested samples. Max-distance
+        greedily chooses the largest nearest distance to seeds and earlier
+        selections. Random chooses distinct chain indices without that coverage
+        preference. Neither guarantees independent uniform finite-walk output.
     selection_strategy : callable, optional
         Custom selector returning ``number_samples`` distinct zero-based
         indices into the candidate-chain rows.
@@ -800,6 +820,9 @@ def sample_set_hit_and_run(
     selection_distance_options : sequence or mapping, optional
         Name-value controls for maximum-distance selection, including
         normalization, SciPy metric name, and metric keyword arguments.
+        Defaults use Euclidean distance after scaling pooled seeds and chain
+        endpoints by each coordinate range. Equal fractions of nonzero ranges
+        then have equal weight; changing this policy can change selected rows.
 
     resource_policy : ResourceBudgetPolicy or None
         Optional variable, output-byte and generated-proposal-row controls.
@@ -811,7 +834,8 @@ def sample_set_hit_and_run(
     Returns
     -------
     SamplingResult
-        Selected full designs, no padding rows, and proposal/chain diagnostics.
+        Selected feasible full designs, no padding rows, and proposal/chain
+        diagnostics. Repeated designs and unchanged seeds can occur.
 
     Raises
     ------
@@ -820,6 +844,19 @@ def sample_set_hit_and_run(
     ValueError
         If limits, layout, strategy options, or caller-supplied configured function outputs are
         invalid.
+
+    Notes
+    -----
+    The default selection uses
+    :func:`designopt.core.regions.select_max_distance`. It first compares every
+    candidate with the seed set, then updates nearest distances after each
+    choice. This greedy rule seeks spread without globally optimizing the final
+    set. More chains increase these distance comparisons as well as walk work.
+    Random selection removes this explicit coverage objective and its distance
+    work, while retaining the same finite-walk limitations.
+    Longer walks can explore farther but cost more direction and membership
+    work. Their finite length does not establish convergence to a uniform
+    distribution. Disconnected or narrow geometry can restrict exploration.
     """
 
     if (

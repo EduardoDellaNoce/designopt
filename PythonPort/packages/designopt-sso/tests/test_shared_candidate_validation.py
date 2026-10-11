@@ -105,11 +105,11 @@ def test_variable_bound_updates_are_indexed_and_atomic(
     assert getattr(domain.variables[0], attribute) == pytest.approx(value + 0.5)
     assert domain.variables[1] == original[1]
     prior, revision = domain.variables, domain.revision
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="bound"):
         setter([value, invalid], [2, 0])
     assert domain.variables == prior
     assert domain.revision == revision
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="finite"):
         setter(np.nan)
     assert domain.variables == prior
     setter(value)

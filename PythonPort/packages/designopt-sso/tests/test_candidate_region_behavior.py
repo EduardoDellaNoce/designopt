@@ -68,7 +68,12 @@ class CandidateRegionGeometryBehaviorTests(unittest.TestCase):
                 constructor(invalid)
 
     def test_bounding_box_generation_slack_update_and_growth(self) -> None:
-        """Match strict/relaxed boxes, shape evidence, replacement, and growth."""
+        """Generation encloses the two kept points; slack expands only the sampling proposal.
+
+        The kept corners [0, 0] and [2, 1] define area two. Unit slack permits the full supplied
+        proposal domain. Replacement evidence moves the retained upper endpoint to two.
+        Growth by one quarter of the five-unit domain adds 1.25 on each side, clipped at minus one.
+        """
 
         points = np.array(
             [[0, 0], [2, 1], [-1, 0], [3, 1], [0, -2], [2, 4]],
@@ -158,7 +163,12 @@ class CandidateRegionGeometryBehaviorTests(unittest.TestCase):
                         self.assertGreater(classification.score[1], 0.0)
 
     def test_planar_generation_growth_update_measure_and_shape(self) -> None:
-        """Planar cuts change interval membership, sampling bounds, and measure consistently."""
+        """Track a planar half-interval through growth and an added lower cut.
+
+        The first cut retains [-2, 0], with length two. Ten-percent domain growth moves its boundary
+        by 0.4, giving length 2.4. Adding the opposite cut retains [0, 0.4], with length 0.4.
+        Membership, proposal bounds, and refreshed shape evidence must describe that same region.
+        """
 
         samples = np.array([[-2.0], [-0.8], [0.0], [0.9], [2.0]])
         bounds = Box(np.array([-2.0]), np.array([2.0]))
@@ -270,7 +280,13 @@ class CandidateRegionGeometryBehaviorTests(unittest.TestCase):
             clipped.get_convex_hull(fixed_variables=[np.nan, 0.5, 0.75])
 
     def test_corner_generation_vectorization_variant_update_and_growth(self) -> None:
-        """Check corner membership, score, redundancy, shape, and growth behavior."""
+        """Scalar and vectorized calculations remove the same lower-left corner geometry.
+
+        Both false direction flags remove points below the anchor on every coordinate.
+        A larger lower-left removal makes the earlier smaller corner redundant after update.
+        Diagonal growth moves the anchor toward the removed corner.
+        Its displacement on each axis is 0.1 divided by square root two.
+        """
 
         bounds = Box(np.zeros(2), np.ones(2))
         samples = np.array(

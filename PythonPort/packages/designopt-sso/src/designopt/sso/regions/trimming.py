@@ -4,7 +4,9 @@ Each proposal returns one geometry description and one removal-mask column. Rows
 samples.
 Region objects store the proposal settings. Component coordinators rank the resulting candidates.
 Planar and corner cuts use retained sample geometry to position proposed boundaries.
-Removal masks report affected kept rows before the coordinator chooses a proposal.
+Removal masks report affected sample rows before the coordinator chooses a proposal.
+A proposal need not remove its target or preserve every preferred keep row.
+Inspect target removal and preferred-row loss before selecting a cut.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -129,18 +131,29 @@ class PlanarTrimmingOptions:
 
     These settings choose reference rows, displacement limits, and work admission.
     Each reference direction can define a different retained half-space.
+    Keep labels supply preferred evidence, not a guarantee that every row survives.
+    Inspect the returned removal masks before selecting a proposal.
 
     Parameters
     ----------
     reference_designs : str
-        References defining candidate normals: all, keep, boundary,
-        boundary-center, or center. A retained-row centroid is always included.
+        ``all`` uses every row except the target, including nonkeep rows.
+        ``keep`` uses preferred keep rows, the default. ``boundary`` and
+        ``boundary-center`` use kept coordinate extrema. ``center`` uses only
+        their centroid. Every mode appends that centroid, so the two boundary
+        spellings currently select the same references.
+        See :func:`planar_trimming_candidates` for candidate-count bounds.
     trimming_slack : float
-        Fraction in [0, 1] interpolating toward the rejected sample.
+        Fraction in [0, 1], default 0.5. Zero reaches the nearest allowed
+        retained-side projection; 0.5 uses half that displacement; one leaves
+        the anchor at the target, which the inclusive plane retains.
     consider_only_keep_in_slack : bool
-        Restrict limiting displacement evidence to retained rows.
+        If true, only preferred keep rows limit displacement, default true.
+        If false, other rows, including the target, can prevent its removal.
     normalize_variables : bool
-        Scale distances by retained-row variable spans. A zero span uses physical scale one.
+        If true, scale by kept-row spans, default true. Equal fractions of
+        nonzero variable ranges then have equal weight. A zero span uses
+        physical scale one. This can change normals and selected geometry.
     tolerance : float | None
         Nonnegative distance offset; None selects a scale-aware offset.
     maximum_candidates, maximum_work_bytes : int | None
@@ -194,15 +207,24 @@ class CornerTrimmingOptions:
     Parameters
     ----------
     corners_to_test : str
-        Enumerate all orthants or only the orthant away from the kept centroid.
+        ``all`` tests ``2**dimension`` orientations, the default. ``away`` tests
+        one orientation selected from the target and kept centroid. The cheaper
+        restricted search can miss an alternative with less preferred-row loss.
     trimming_slack : float
-        Fraction in [0, 1] interpolating toward the rejected sample.
+        Fraction in [0, 1], default 0.5. Zero reaches each allowed limiting face
+        or sample bound; 0.5 uses half that displacement; one leaves the anchor
+        at the target, which the open corner retains.
     consider_only_keep_in_slack : bool
-        Restrict limiting displacement evidence to retained rows.
+        If true, only preferred keep rows limit displacement, default true.
+        If false, other rows, including the target, can prevent its removal.
     normalize_variables : bool
-        Scale distances by all supplied variable spans. A zero span uses working scale one.
+        If true, scale by all supplied spans, default true. Equal fractions of
+        nonzero variable ranges then have equal weight when selecting limiting
+        faces. A zero span uses working scale one. Geometry can change.
     use_vectorized_operations : bool
-        Compute all candidate distances together instead of one cut at a time.
+        If true, use sample-by-corner-by-coordinate temporary arrays, default
+        true. False processes one corner at a time with smaller coordinate
+        workspace. Both retain sample-by-corner distances and removal masks.
     maximum_candidates : int | None
         Optional orthant enumeration cap; None permits any candidate count.
     maximum_work_bytes : int | None
@@ -428,20 +450,31 @@ def planar_trimming_candidates(
     samples : object
         Values with samples on the first axis.
     remove_index : int
-        Zero-based index of the sample row to exclude.
+        Zero-based index of the target row proposed for removal. Removal is
+        not guaranteed; inspect its entries in the returned mask.
     is_keep : object
-        One Boolean entry per sample. Retain rows whose entries are true.
+        One Boolean entry per sample. True identifies preferred keep evidence,
+        not a guarantee of survival under every proposed cut.
     reference_designs : str
-        Reference selector: ``all``, ``keep``, ``boundary``, ``boundary-center``, or ``center``. The
-        kept-row center is always included.
+        ``all`` uses all n rows except the target. ``keep``, the default, uses
+        preferred keep rows. ``boundary`` and ``boundary-center`` use kept
+        coordinate minima/maxima. ``center`` uses only their centroid, the
+        coordinate-wise mean. Every mode appends that centroid. See the table
+        below for candidate counts and search breadth.
     trimming_slack : float
-        Fractional cut interpolation between rejected and retained evidence.
+        Fraction in [0, 1], default 0.5. Zero uses the full allowed displacement
+        to limiting retained-side evidence; 0.5 uses half; one leaves the anchor
+        at the target. This is not interpolation to the centroid.
     consider_only_keep_in_slack : bool
-        If true, only rows selected by ``is_keep`` limit plane displacement;
-        otherwise every row on the retained side may limit it.
+        If true, only preferred keep rows limit plane displacement, default
+        true. Otherwise every retained-side row may limit it. The target itself
+        can then limit displacement and remain retained.
     normalize_variables : bool
         If true, divide planar distances by the retained rows' per-variable
-        spans before constructing and positioning the cuts. A zero span uses physical scale one.
+        spans before constructing and positioning the cuts, default true.
+        Equal fractions of nonzero ranges receive equal weight. This can change
+        normals, ranking, and retained geometry. A zero span uses physical scale
+        one; normalization is a scientific weighting choice as well as scaling.
     tolerance : float | None
         Nonnegative numerical tolerance. If ``None``, use a default based on the numeric scale.
 
@@ -453,6 +486,8 @@ def planar_trimming_candidates(
     -------
     tuple[BoolArray, tuple[PlanarCut, ...]]
         Removal matrix with shape ``(n_samples, n_cuts)`` and aligned planar cuts.
+        True marks a removed sample, whether preferred keep evidence or the
+        target. Inspect target removal and preferred-row loss for each column.
         Coincident references can produce zero columns without an arithmetic failure.
 
     Raises
@@ -468,8 +503,34 @@ def planar_trimming_candidates(
     means. Binary factors then form normalized directions and slack distances.
     This representation preserves the selected variable normalization and
     reference policy. Unavailable arithmetic cannot mean an empty proposal.
-    Normals point from the rejected row toward reference rows. Slack moves each anchor toward
-    its nearest allowed retained-side row. Positive projected deficits select removal-mask entries.
+    Normals point from the target toward reference rows. For each normal,
+    limiting evidence supplies the nearest allowed retained-side projection,
+    with the configured distance offset. Anchor displacement is that allowed
+    distance times ``1 - trimming_slack``. If no limiting projection is
+    available, displacement is zero. Slack one leaves the target on the plane;
+    inclusive planar membership retains it. Other allowed evidence can also
+    prevent target removal. Positive projected deficits mark removal.
+
+    The reference modes have these candidate-count upper bounds. Here n is the
+    sample count, k is the preferred keep count, and d is the dimension.
+
+    ================= ============================== =====================
+    Mode              References before centroid     Candidate upper bound
+    ================= ============================== =====================
+    all               Every row except target        n
+    keep              Preferred keep rows            k + 1
+    boundary          Kept coordinate extrema        min(2*d, k) + 1
+    boundary-center   Kept coordinate extrema        min(2*d, k) + 1
+    center            None                           1
+    ================= ============================== =====================
+
+    Coordinate extrema select one row attaining each kept minimum or maximum.
+    They do not enumerate a complete geometric boundary. The centroid is always
+    appended, so both boundary spellings currently use the same evidence.
+    Coincident references can reduce the actual count. More references require
+    more sample-by-proposal comparisons and can reveal a different retained
+    half-space. Restricted modes save work but can miss useful cuts. Even all
+    examines only these sample-derived directions, not every possible plane.
     """
 
     from .planar import PlanarCut
@@ -626,21 +687,32 @@ def corner_removal_candidates(
     samples : object
         Values with samples on the first axis.
     remove_index : int
-        Zero-based index of the sample row to exclude.
+        Zero-based index of the target row proposed for removal. Removal is
+        not guaranteed; inspect its entries in the returned mask.
     is_keep : object
-        One Boolean entry per sample. Retain rows whose entries are true.
+        One Boolean entry per sample. True identifies preferred keep evidence,
+        not a guarantee of survival under every proposed cut.
     corners_to_test : str
-        ``all`` enumerates every orthant. ``away`` selects the orthant away from the kept centroid.
+        ``all`` tests ``2**dimension`` orientations, the default. ``away`` tests
+        one orientation away from the kept centroid, the coordinate-wise mean.
+        See the table below for the search and work tradeoff.
     trimming_slack : float
-        Fractional cut interpolation between rejected and retained evidence.
+        Fraction in [0, 1], default 0.5. Zero uses the full allowed displacement
+        on each limiting face, capped by sample bounds; 0.5 uses half. One
+        leaves the anchor at the target. This is not centroid interpolation.
     consider_only_keep_in_slack : bool
-        If true, only rows selected by ``is_keep`` limit corner displacement;
-        otherwise every row outside a proposed corner may limit it.
+        If true, only preferred keep rows limit corner displacement, default
+        true. Otherwise every row outside the open corner may limit it. The
+        target itself can then block displacement on a face and remain retained.
     normalize_variables : bool
         If true, divide corner distances by each variable's full sample span
-        when determining limiting dimensions and slack. A zero span uses working scale one.
+        when determining limiting dimensions and slack, default true. Equal
+        fractions of nonzero ranges receive equal weight. This can change
+        limiting faces and retained geometry. A zero span uses working scale one.
     use_vectorized_operations : bool
-        Whether to classify all candidate corners in one vectorized operation.
+        If true, use arrays with axes (samples, corners, coordinates), default
+        true. Coordinate workspace grows as their product. False processes one
+        corner at a time. Both retain sample-by-corner distances and masks.
     maximum_candidates : int | None
         Optional orthant enumeration cap; None permits any candidate count.
     maximum_work_bytes : int | None
@@ -650,6 +722,8 @@ def corner_removal_candidates(
     -------
     tuple[BoolArray, tuple[CornerCut, ...]]
         Removal matrix with shape ``(n_samples, n_cuts)`` and aligned corner cuts.
+        True marks a removed sample. Inspect target removal and preferred-row
+        loss for each column; neither outcome is guaranteed by the input labels.
 
     Raises
     ------
@@ -663,9 +737,27 @@ def corner_removal_candidates(
     A common binary scale prevents overflow before calculating distances and
     slack. It preserves the selected corner search and normalization policy.
     Unavailable arithmetic cannot mean an ordinary proposal that removes no rows.
-    Each sample's largest signed coordinate distance identifies its limiting face.
-    Slack moves the anchor toward the nearest allowed evidence or sample bound on that face.
-    Strict corner inequalities leave the cut boundary included.
+    Each sample's largest signed coordinate distance identifies its limiting
+    face. For each axis, choose the nearest allowed evidence on that limiting
+    face, capped by the corresponding full-sample bound. Move the anchor by
+    that displacement times ``1 - trimming_slack``. Thus zero uses the full
+    allowance and 0.5 uses half; neither means centroid interpolation.
+    Slack one leaves the target at the anchor. Strict corner inequalities retain
+    that target and every boundary face. Other allowed evidence can also prevent
+    target removal. Preferred keep labels guide placement without certifying
+    that every preferred row survives.
+
+    ======= ================================== =====================
+    Mode    Orientations                       Candidate count
+    ======= ================================== =====================
+    all     Every Boolean direction            2**dimension
+    away    One direction away from centroid   1
+    ======= ================================== =====================
+
+    All exhausts orientations for this anchor construction, not every possible
+    corner placement. Its count grows exponentially with dimension. Away saves
+    distance work and memory but can miss an orientation with a better retained
+    region or less preferred-row loss. Resource caps apply before enumeration.
     """
 
     from .corner import CornerCut

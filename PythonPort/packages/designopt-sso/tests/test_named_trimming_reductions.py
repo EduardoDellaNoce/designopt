@@ -29,7 +29,15 @@ from designopt.sso._component_trimming import (
 def test_named_counts_use_each_candidates_component_membership(
     criterion: str, expected: list[int], broadcast_expected: list[int]
 ) -> None:
-    """A component-local mask broadcasts; component-choice masks retain distinct columns."""
+    """A component-local mask broadcasts; component-choice masks retain distinct columns.
+
+    Viable rows are 0, 1, and 4; excluded rows are 2, 3, and 5. Proposal zero
+    removes rows 0, 2, and 3. Proposal one removes rows 2 and 5. Costs negate
+    retained viable counts or removed excluded counts, so larger counts rank first.
+    For NumberInsideViable, the respective retained viable rows are {1} and {0, 1},
+    giving -1 and -2. NumberViable omits membership; Inside criteria use its mask.
+    NumberInsideNotExclude counts retained nonexcluded rows by the same rule.
+    """
     points = np.arange(6.0)[:, None]
     viable = np.array([True, True, False, False, True, False])
     exclude = ~viable

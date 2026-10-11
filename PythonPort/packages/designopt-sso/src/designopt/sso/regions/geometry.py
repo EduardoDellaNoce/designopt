@@ -323,7 +323,8 @@ def geometry_key(
 
     Each lower endpoint immediately precedes its upper endpoint in declared
     variable order, followed by sorted convex boundary vertices or canonical
-    merged rectilinear faces. Smaller keys win exact
+    merged rectilinear faces. Built-in boundary coordinates are rounded to
+    twelve decimal places in normalized domain coordinates. Smaller keys win exact
     objective ties. Redundant cuts and evidence rows do not change the key.
     Explicit positive membership tolerance on cut or fitted-hull geometry raises
     GeometryUnavailableError. Nominal vertices cannot certify its accepted set.
@@ -506,15 +507,23 @@ def geometry_change(
 ) -> float:
     """Compare bounded sets in normalized domain coordinates.
 
-    Convex sets use symmetric L-infinity Hausdorff distance. Rectilinear sets
-    compare canonical exposed faces; changed face topology conservatively
-    returns one, otherwise maximum face endpoint movement is used. Unsupported
-    analytical/custom geometry raises rather than certifying convergence.
+    Two boxes use the largest corresponding endpoint difference. Other convex
+    sets use symmetric L-infinity Hausdorff distance. Two corner-removal regions
+    compare canonical exposed-face arrays. Return one if their array shapes or
+    face-axis columns differ. Otherwise return the largest difference between
+    corresponding face coordinates. Empty matching arrays return zero.
+    Unsupported analytical/custom geometry raises rather than certifying
+    convergence.
+
     L-infinity distance uses the largest absolute coordinate difference.
-    Hausdorff distance takes the largest distance from either set to its nearest point in the other
-    set.
-    Face topology describes how boundary faces connect; changed connections use the conservative
-    value one.
+    Hausdorff distance takes the largest distance from either set to its nearest
+    point in the other set. The corner face rule is a representation-based
+    surrogate, not an explicit connectivity test or a Hausdorff calculation.
+    Matching row counts and axes do not establish matching face connections.
+    Canonical corner faces and convex vertices use twelve-decimal rounding in
+    normalized domain coordinates. Box-to-box comparison uses direct normalized
+    endpoints without that rounding. These paths therefore differ in metric
+    and precision.
     Positive configured membership tolerance on cut or fitted-hull geometry is
     unavailable. The nominal boundary does not represent that accepted set.
     Optional linear-program and numeric-array limits apply to the whole comparison.
@@ -538,7 +547,8 @@ def geometry_change(
     Raises
     ------
     GeometryUnavailableError
-        Work, arithmetic, or configured membership prevents a certified comparison.
+        Work, arithmetic, or configured membership prevents completion of the
+        selected geometry comparison.
     ValueError
         Domains differ, custom output is invalid, or a representation combination is unsupported.
     """

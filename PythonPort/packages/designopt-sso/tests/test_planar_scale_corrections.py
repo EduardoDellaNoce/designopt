@@ -192,8 +192,9 @@ def test_unavailable_hull_does_not_mean_empty_or_converged() -> None:
     )
     with pytest.raises(GeometryUnavailableError, match="maximum_candidates"):
         region.convex_hull(maximum_candidates=1)
-    with pytest.raises(GeometryUnavailableError):
+    with pytest.raises(GeometryUnavailableError) as unavailable:
         geometry_is_subset(region, region, policy=policy)
+    assert unavailable.value.status == "work-limit"
 
 
 def test_trimming_tie_keeps_usable_candidate_and_records_work_limit() -> None:
@@ -238,8 +239,9 @@ def test_unrepresentable_projection_is_explicitly_unavailable() -> None:
     evidence = geometry_change_evidence(region, region)
     assert not evidence.complete and evidence.status == "arithmetic-unavailable"
     assert evidence.change is None
-    with pytest.raises(GeometryUnavailableError):
+    with pytest.raises(GeometryUnavailableError) as unavailable:
         planar_deficits(region.cuts, np.array([[1.0, 0.0]]), None)
+    assert unavailable.value.status == "arithmetic-unavailable"
 
 
 @pytest.mark.parametrize("width", [1e-16, 1.0, 1e300])

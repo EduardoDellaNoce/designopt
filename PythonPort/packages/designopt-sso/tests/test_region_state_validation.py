@@ -43,11 +43,11 @@ class StateValidationRemediationTests(unittest.TestCase):
         """Planar cuts require finite vectors and a nonzero inward normal."""
 
         for normal in (np.zeros(2), np.array([np.nan, 1.0]), np.array([np.inf, 1.0])):
-            with self.subTest(normal=normal), self.assertRaises(ValueError):
+            with self.subTest(normal=normal), self.assertRaisesRegex(ValueError, "inward_normal"):
                 PlanarCut(np.zeros(2), normal, np.ones(2))
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, "anchor"):
             PlanarCut(np.array([np.nan]), np.ones(1), np.ones(1))
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, "normalization"):
             PlanarCut(np.zeros(1), np.ones(1), np.array([np.inf]))
 
         anchor = np.array([0.0, 1.0])
@@ -66,7 +66,7 @@ class StateValidationRemediationTests(unittest.TestCase):
 
         with self.assertRaisesRegex(TypeError, "Boolean"):
             CornerCut(np.zeros(2), np.array([0, 1]))
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, "anchor"):
             CornerCut(np.array([np.nan]), np.array([True]))
 
         anchor = np.array([0.0, 1.0])

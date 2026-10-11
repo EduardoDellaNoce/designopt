@@ -43,14 +43,21 @@ from .trimming import CornerTrimmingOptions
 class CornerCut(ImmutableArrayRecord):
     """Axis-aligned corner-removal anchor and orientation.
 
-    An orthant extends from its anchor in one selected direction on every coordinate axis.
+    Remove a point only when every directed coordinate inequality holds.
+    True requires ``point[j] > anchor[j]``; false requires ``point[j] < anchor[j]``.
+    Equality on any face remains retained. These strict inequalities define an
+    open orthant, extending from the anchor in one direction on every axis.
+
+    For anchor ``(2, 5)`` and direction ``(True, False)``, remove points with
+    ``x > 2`` and ``y < 5``. Points with ``x == 2`` or ``y == 5`` remain retained.
 
     Attributes
     ----------
     anchor : FloatArray
         Removed-corner anchor with shape ``(dimension,)``.
     corner_direction : BoolArray
-        Strictly Boolean per-axis direction mask identifying the removed orthant.
+        Boolean per-axis mask: true removes above the anchor; false removes
+        below it. All coordinate inequalities must hold for removal.
     """
 
     anchor: FloatArray
@@ -321,13 +328,18 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         If true, mark evidence rows equal to corner-cut anchors as boundary
         shape rows in addition to coordinate extrema.
     normalize_growth_direction : bool
-        If true, scale evidence and anchor-growth calculations by the
-        design-domain widths before computing directions.
+        If true, scale evidence displacements by design-domain widths for
+        evidence growth and proportional/isotropic comparisons, default true.
+        Widths no larger than machine epsilon use one. This flag does not
+        change corner-direction or diagonal anchor weights.
     growth_direction_type : str
         ``proportional`` weights axes by limiting-face counts from inside evidence.
         ``isotropic`` selects axes with negative directed inside displacement.
-        ``corner-direction`` uses distances to the removed corner's domain limits.
-        ``diagonal`` uses equal axis weights.
+        ``corner-direction`` uses physical distances to the removed corner's
+        domain limits, independently of ``normalize_growth_direction``.
+        ``diagonal`` uses equal weights, also independently of that flag.
+        Every policy converts normalized signed weights to physical anchor
+        movement by multiplying by the design-domain widths.
     check_redundant_trimming_growth : bool
         If true, prune dominated, duplicate, and optionally geometrically
         redundant corner cuts after moving their anchors during growth.
@@ -356,10 +368,17 @@ class CornerRemovalRegion(ImmutableArrayRecord):
     measure_estimation_factor : int
         Multiplier used to derive the measure-estimation sample count.
     use_3d_operations : bool
-        Whether three-dimensional vectorized corner operations are enabled.
+        If true, use temporary arrays with axes (samples, cuts, coordinates).
+        This supports any coordinate count, not only three-variable geometry.
+        Temporary coordinate storage scales as samples times cuts times
+        coordinates. False, the default, processes one cut at a time and limits
+        that workspace to samples times coordinates. Both retain a sample-by-cut
+        deficit matrix.
     compute_variant_score : bool
-        Convert geometric deficits to the standard variant score. Otherwise use the largest
-        geometric deficit.
+        If false, use the largest cut deficit, default false. If true, use
+        negative geometric mean of inside margins or Euclidean norm of positive
+        outside violations. Both preserve membership; :meth:`classify` combines
+        the cut score with the selected box score.
     redundancy_check_count : int
         Number of completed growth or update checks since the detailed-check cadence restarted.
     trimming_options : CornerTrimmingOptions
@@ -575,7 +594,21 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         Returns
         -------
         RegionClassification
-            Corner-cut membership mask and worst cut residual per sample row.
+            Membership mask and one ranking score per row. Nonpositive scores
+            identify accepted rows. The configured cut score is combined with
+            the selected box score through a maximum.
+
+        Notes
+        -----
+        A cut's deficit is the smallest directed coordinate difference from its
+        anchor. Positive means every strict inequality holds and removes the row.
+        With ``compute_variant_score=False``, use the largest cut deficit.
+        With true, inside rows use the negative geometric mean of deficit
+        margins. Outside rows use the Euclidean norm of positive deficits.
+        See :func:`designopt.core.evaluation.deficit_to_label_score`.
+        Both modes preserve the corner membership rule. The selected box also
+        constrains membership and the final score. These aggregate scores need
+        not be distances to the retained region, especially with unequal units.
         """
         points = _points(samples, self.bounds.dimension)
         include_bounding_box = _strict_logical(include_bounding_box, "include_bounding_box")
@@ -893,8 +926,18 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         Notes
         -----
         Moving an anchor toward its removed corner enlarges the retained region.
-        The selected direction policy sets axis weights; corner signs orient that movement.
-        Definition evidence also moves away from and toward its inside centroid.
+        The selected policy sets axis weights; corner signs orient movement.
+        Proportional and isotropic policies compare inside evidence with each
+        anchor. ``normalize_growth_direction`` scales those comparisons and
+        evidence-to-centroid directions. Proportional weights count limiting
+        faces; isotropic weights use signs of directed evidence displacements.
+        Corner-direction instead uses physical distances to domain faces.
+        Diagonal uses equal weights. Neither anchor policy uses that flag.
+        Every anchor step normalizes its weight vector, then multiplies each
+        coordinate by the domain width and ``growth_rate``. Evidence steps also
+        use domain widths after direction normalization. This expresses step
+        size as a fraction of the corresponding variable's range.
+        Definition evidence moves away from and toward its inside centroid.
         All moved coordinates are clipped to the outer domain before membership is recomputed.
         """
         if not np.isfinite(growth_rate) or growth_rate < 0:
@@ -1030,6 +1073,14 @@ def all_corner_directions(dimension: int) -> tuple[BoolArray, ...]:
     -------
     tuple[BoolArray, ...]
         ``2**dimension`` Boolean vectors, each with shape ``(dimension,)``.
+        Under :class:`CornerCut`, true removes strictly above its anchor and
+        false removes strictly below it. Removal requires every coordinate
+        inequality; equality remains retained.
+
+    Notes
+    -----
+    Each coordinate has two possible orientations. Their Cartesian product
+    therefore contains ``2**dimension`` open orthants.
     """
 
     return tuple(

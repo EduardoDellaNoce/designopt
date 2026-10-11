@@ -39,8 +39,8 @@ class BoundingBoxRegion(ImmutableArrayRecord):
 
     ``box=None`` denotes an uninitialized region and classifies points inside the outer domain
     as inside. ``sampling_box_slack`` interpolates the strict candidate
-    bounds toward relaxed evidence/design bounds: zero is tight and one is
-    maximally relaxed.
+    bounds toward the relaxed evidence box. Zero uses the candidate box; one uses
+    the relaxed box, which can remain smaller than the design space.
 
     Attributes
     ----------
@@ -51,7 +51,9 @@ class BoundingBoxRegion(ImmutableArrayRecord):
     definition : RegionDefinition | None
         Retained region data. ``None`` means the region has not been generated.
     sampling_box_slack : float
-        Fraction used to relax the tight evidence box toward outer bounds.
+        Interpolation fraction in [0, 1], default zero. With definition evidence,
+        interpolate toward its relaxed box. Without evidence, use outer bounds.
+        This changes sampling proposals, not candidate membership.
     trimming_options : PlanarTrimmingOptions
         Read-only validated removal-proposal settings owned by this region.
     """
@@ -87,10 +89,23 @@ class BoundingBoxRegion(ImmutableArrayRecord):
     def sampling_box(self) -> Box:
         """Return the proposal box interpolated by sampling-box slack.
 
+        Zero slack uses the candidate box. One uses the relaxed evidence box,
+        enlarged where needed to contain the candidate box. Without definition
+        evidence, the relaxed endpoint is the outer design box. An uninitialized
+        candidate uses the outer box for every slack value.
+
         Returns
         -------
         Box
             Axis-aligned proposal limits in design-variable order.
+
+        Notes
+        -----
+        Relaxed evidence faces reach the nearest outside row whose other
+        coordinates project inside the tight inside-evidence box. If no such row
+        exists, data extrema set that face. Outer bounds clip the result.
+        Endpoint interpolation widens the proposal envelope while preserving
+        the fitted membership test.
         """
         if self.box is None:
             return self.bounds
@@ -159,7 +174,9 @@ class BoundingBoxRegion(ImmutableArrayRecord):
         is_inside : object
             Boolean membership label for each sample row.
         sampling_box_slack : float
-            Fraction used to relax the tight evidence box toward outer bounds.
+            Fraction in [0, 1], default zero. Zero uses the fitted box; one uses
+            the relaxed evidence box. Outside projected evidence or data extrema
+            set its faces, so one need not reach the outer design bounds.
 
         trimming_options : PlanarTrimmingOptions | None
             Owned proposal settings; None selects the default read-only record.
