@@ -181,7 +181,11 @@ class CommonDesignOptions(ImmutableArrayRecord):
     score_optimizer : Callable[..., OptimizationResult] | None
         Optional bounded optimizer used for continuous common-design search.
     score_optimizer_options : Mapping[str, object] | None
-        Keyword arguments forwarded to the score optimizer.
+        With a supplied ``score_optimizer``, forward these keyword arguments directly to that
+        solver.
+        With ``score_optimizer=None``, forward them to ``scipy.optimize.differential_evolution``.
+        Supplied ``maxiter``, ``polish``, and ``seed`` override automatic defaults:
+        ``maximum_iterations``, ``True``, and a seed drawn from ``rng``.
     use_variant_score : bool
         Whether to apply the shared deficit-to-variant-score transform before aggregation.
     constraint_function : Callable[..., object] | None
@@ -192,7 +196,10 @@ class CommonDesignOptions(ImmutableArrayRecord):
     rng : np.random.Generator | None
         Random generator used by operations that draw random samples.
     maximum_iterations : int
-        Maximum generations for the default differential-evolution score optimizer.
+        Default differential-evolution generation limit, unless ``score_optimizer_options`` supplies
+        ``maxiter``.
+        ``CommonDesignResult.budget`` records this value even when ``maxiter`` overrides it.
+        A supplied score optimizer receives only its option mapping, without this automatic limit.
     constraint_penalty : ConstraintPenaltyPolicy
         Owned weight and positive divisors for the default exterior penalty.
     maximum_evaluations : int or None
@@ -330,7 +337,11 @@ def find_common_design(
         Optional bounded optimizer for the common-design score search. ``None`` selects the default
         optimizer.
     score_optimizer_options : Mapping[str, object] | None
-        Keyword options forwarded only to ``score_optimizer``.
+        With a supplied ``score_optimizer``, forward these keyword arguments directly to that
+        solver.
+        With ``score_optimizer=None``, forward them to ``scipy.optimize.differential_evolution``.
+        Supplied ``maxiter``, ``polish``, and ``seed`` override automatic defaults:
+        ``maximum_iterations``, ``True``, and a seed drawn from ``rng``.
     use_variant_score : bool
         Whether to convert per-region deficits to the standard variant score.
     constraint_function : Callable[..., object] | None
@@ -344,7 +355,10 @@ def find_common_design(
         Random generator used for sampling. Sampling advances its state. If omitted, create a new
         generator without a specified seed.
     maximum_iterations : int
-        Maximum differential-evolution generations when using the default optimizer.
+        Default differential-evolution generation limit, unless ``score_optimizer_options`` supplies
+        ``maxiter``.
+        The result's ``budget`` records this argument even when ``maxiter`` overrides it.
+        A supplied score optimizer receives only its option mapping, without this automatic limit.
     constraint_penalty : ConstraintPenaltyPolicy
         Quadratic exterior weight and positive per-constraint divisors. Only the default
         optimizer uses this policy; caller-supplied optimizers receive built-in Python constraints.
@@ -358,8 +372,9 @@ def find_common_design(
     Returns
     -------
     CommonDesignResult
-        Common-design search result for the selected region indices. ``budget`` records the
-        configured iteration limit, including when a score-row cap or cancellation stops the search.
+        Common-design search result for the selected region indices.
+        ``budget`` records ``maximum_iterations``, including after a score-row cap or cancellation.
+        It does not report an overriding ``score_optimizer_options['maxiter']`` value.
         ``evaluations`` counts score rows. ``reason`` identifies the stopping condition.
 
     Raises

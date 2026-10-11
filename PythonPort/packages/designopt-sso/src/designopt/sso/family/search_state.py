@@ -114,8 +114,10 @@ class CommonDesignResult(ImmutableArrayRecord):
     reason : str | None
         Optional stable diagnostic reason for the outcome.
     budget : int | None
-        Optional configured search-iteration limit. For the default solver, this limits generations.
-        Score-row limits and cancellation keep this unit. ``reason`` identifies those stops.
+        Optional reported search-iteration setting. ``find_common_design`` stores its
+        ``maximum_iterations`` argument, even when ``score_optimizer_options['maxiter']`` overrides
+        the default solver's generation limit. It is not necessarily the effective solver cap.
+        Score-row limits and cancellation keep this meaning. ``reason`` identifies those stops.
     certificate : object | None
         Optional proof or diagnostic object for certified infeasibility.
 

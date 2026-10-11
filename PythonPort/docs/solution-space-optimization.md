@@ -117,7 +117,10 @@ or `box_measure_minimum_length`), and the trimming passes
 (`TrimmingPasses`). `trim_box`, `sample_box`, `make_box_lean`, and
 `trimming_order` are the individual operations `optimize_box` composes;
 `trimming_order` defaults to `TrimmingOrderMode.BOTH`, the
-`OrderPreference='score'` two-direction search. `postprocess_box` and
+`OrderPreference='score'` two-direction search.
+The ascending and descending score orders use independent stable sorts.
+When scores tie, both orders retain the input sample order.
+`postprocess_box` and
 `plot_box_metrics` summarize a `BoxOptimizationResult` (purity, measure,
 growth rate, and cumulative evaluations/time per iteration).
 
@@ -134,20 +137,31 @@ Exploration convergence requires successful trimming, `exploration_purity`, and 
 The default exploration purity is `0.95`.
 Component comparisons also require complete geometry evidence for every component.
 Unavailable evidence cannot establish convergence.
+For two corner-removal regions, geometry change compares canonical exposed-face arrays in normalized domain coordinates.
+Canonicalization rounds coordinates to twelve decimal places.
+If array shapes or face-axis columns differ, the reported change is one.
+Otherwise, change is the largest corresponding face-coordinate difference; matching empty arrays give zero.
+The face representation supplies a proxy for geometry change.
+It does not explicitly test connectivity or calculate Hausdorff distance.
+Hausdorff distance measures the largest distance from either set to its nearest point in the other set.
+Read the [geometry reference](api/modules/designopt/sso/regions/geometry.md) for the comparison rules.
 Consolidation uses `consolidation_purity`, default `1.0`, without the exploration geometry-change criterion.
 An already-pure consolidation sample can avoid trimming.
 This separates evidence of stable exploration geometry from evidence of consolidation purity.
 Read the [SSO options reference](api/modules/designopt/sso/models.md) for thresholds and schedule rules.
 
 `adaptive_growth=True` adjusts the exploration growth rate after sampled work.
-The default `growth_rate` is `0.1` and its permitted interval is `[0.0, 0.2]`.
+The default initial `growth_rate` is `0.1`. An initial rate must be finite and nonnegative.
+The default adapted-rate clipping interval is `[0.0, 0.2]`.
+This interval does not clip the initial rate.
 Adaptation clips sampled purity, then the growth factor, then the resulting growth rate to their separate configured intervals.
 Clipping replaces an out-of-range value with the nearest interval endpoint.
 `target_accepted_fraction`, default `0.7`, guides the built-in growth adaptation.
-With `do_not_adapt_on_full_purity=True`, full sampled purity leaves the rate unchanged before these adaptation steps.
+With `do_not_adapt_on_full_purity=True`, full sampled purity retains the preceding rate before any adaptation or clipping.
+That retained rate can therefore lie outside the adapted-rate interval.
 During adaptive exploration, purity below `minimum_purity_reset`, default `0.15`, restores the preceding geometry.
 This rollback protects the retained candidate from a growth step with insufficient acceptance evidence.
-Growth bounds limit expansion work; the purity and factor bounds limit adaptation sensitivity.
+Adapted-rate bounds limit subsequent adapted expansion; the purity and factor bounds limit adaptation sensitivity.
 Changing these controls can change both work and the final sampled solution space.
 
 ### Trimming search breadth
@@ -282,7 +296,11 @@ Read the [component trimming reference](api/modules/designopt/sso/component.md) 
 `PlanarTrimmingOptions` configures reference designs, geometric slack,
 normalization, keep-only slack protection, and tolerance. `CornerTrimmingOptions`
 configures corners to test, geometric slack, normalization, keep-only protection,
-and the vectorized calculation implementation, which processes arrays of samples together. Supply these records through each region's
+and the vectorized calculation implementation, which processes arrays of samples together.
+`CornerTrimmingOptions` and `CornerRemovalRegion` default to `use_vectorized_operations=False`, processing one corner at a time.
+Direct `corner_removal_candidates` calls default to `True`, using arrays with sample, corner, and coordinate axes.
+Both paths retain sample-by-corner distances and removal masks. Vectorization adds larger coordinate workspace.
+Supply these records through each region's
 `trimming_options`. With `trimming_slack=1`, an anchor can remain at the rejected target.
 The planar or corner boundary retains that target, so the proposal need not remove it.
 Protection by keep evidence can also limit displacement and retain a target.
@@ -475,9 +493,14 @@ callers deciding whether to prune or stop must inspect `outcome`.
 actual score rows across known-design checks, optimizer work, and final
 scoring. A bounded search retains an available feasible incumbent and reports
 its search outcome without certifying an incomplete search as infeasible.
-`CommonDesignResult.budget` reports the configured iteration or generation limit.
+With no supplied score optimizer, `find_common_design` forwards `score_optimizer_options` to SciPy differential evolution.
+Supplied `maxiter`, `polish`, and `seed` values override the automatic generation limit, polishing, and generator-derived seed.
+Those automatic defaults are `maximum_iterations`, `True`, and a seed drawn from the configured random generator.
+With a supplied score optimizer, the mapping passes directly to that solver without these automatic defaults.
+`CommonDesignResult.budget` records the `maximum_iterations` argument even when `maxiter` overrides the effective generation cap.
+For example, `maximum_iterations=100` with `score_optimizer_options={"maxiter": 2}` reports `budget=100` with a two-generation cap.
 Its `evaluations` field reports actual score rows. The stopping reason identifies an evaluation-row cap separately.
-These units remain distinct when a work limit ends the search.
+These meanings remain distinct when a work limit ends the search.
 
 Exhaustive family optimization processes the requested discrete assignment schemes.
 Its `complete` flag describes that traversal, not a global continuous optimum or a proof for every scheme.

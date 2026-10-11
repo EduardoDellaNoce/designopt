@@ -112,6 +112,13 @@ class ProductFamilyTests(unittest.TestCase):
     """Verify combinatorial counts, ordering, geometry, and sharing."""
 
     def test_stirling_and_bell_numbers(self) -> None:
+        """Count partitions by group count and by their total.
+
+        A Stirling count gives partitions into a specified number of nonempty, unlabeled groups.
+        Four variants give counts (1, 7, 6, 1), whose sum is the Bell count 15.
+        The Bell count for five variants is 52.
+        """
+
         self.assertEqual(stirling_numbers(4), (1, 7, 6, 1))
         self.assertEqual(bell_number(5), 52)
         self.assertEqual(len(all_assignment_schemes(4)), 15)
@@ -308,6 +315,12 @@ class ProductFamilyTests(unittest.TestCase):
         self.assertEqual(finder_calls, 0)
 
     def test_binary_vectors_and_patterns(self) -> None:
+        """Enumerate two-of-four choices and shared subsets of three variants.
+
+        Choosing two positions from four gives six binary vectors.
+        Three variants have three shared pairs and one shared triple after removing singletons.
+        """
+
         self.assertEqual(all_binary_vectors(4, 2).shape, (6, 4))
         self.assertEqual(all_commonality_patterns(3, exclude_singletons=True).shape, (4, 3))
         vectors = all_binary_vectors(4, 2)
@@ -321,6 +334,12 @@ class ProductFamilyTests(unittest.TestCase):
         )
 
     def test_interval_commonality_and_grouping(self) -> None:
+        """Share the first two intervals and assign the third interval its own group.
+
+        Their common interval is [0.5, 1.0], from the largest lower and smallest upper bounds.
+        The third interval [2.0, 3.0] is disjoint, so at least two groups are necessary.
+        """
+
         intervals = np.array([[0.0, 0.5, 2.0], [1.0, 1.5, 3.0]])
         pattern = np.array([[1, 1, 0], [1, 0, 1]], dtype=bool)
         valid, intersection = interval_commonality(intervals, pattern)
@@ -332,6 +351,12 @@ class ProductFamilyTests(unittest.TestCase):
         np.testing.assert_allclose(grouping.bounds, [[0.5, 2.0], [1.0, 3.0]], atol=1e-12)
 
     def test_box_commonality_uses_every_component_dimension(self) -> None:
+        """Reject sharing when one coordinate has disjoint intervals.
+
+        The first coordinate intersects at [0.5, 1.0], but the second has [0, 1] and [2, 3].
+        A common multidimensional design must satisfy every coordinate simultaneously.
+        """
+
         boxes = np.array(
             [
                 [[0.0, 0.5], [0.0, 2.0]],
@@ -342,6 +367,12 @@ class ProductFamilyTests(unittest.TestCase):
         self.assertEqual(result.patterns.shape[0], 0)
 
     def test_common_design(self) -> None:
+        """Find a design in the shared interval [0.5, 1.0].
+
+        Both region memberships hold only between the largest lower and smallest upper bounds.
+        The search may return any point in that interval.
+        """
+
         regions = [
             BoxRegion(np.array([0.0]), np.array([1.0])),
             BoxRegion(np.array([0.5]), np.array([1.5])),
@@ -416,7 +447,9 @@ class ProductFamilyTests(unittest.TestCase):
         self.assertEqual(observed_markers, {17})
         np.testing.assert_allclose(result.design, [0.75], atol=1e-12)
 
-    def test_common_design_can_disable_both_search_stages(self) -> None:
+    def test_common_design_retains_existing_samples_when_score_optimization_is_disabled(
+        self,
+    ) -> None:
         """Disabling score search retains the best infeasible existing sample."""
 
         regions = (
@@ -913,7 +946,13 @@ class ProductFamilyOptimizationTests(unittest.TestCase):
         self.assertAlmostEqual(second.best.optimization.cost, 0.25)
         self.assertFalse(cache.is_failed_superset((0, 1)))
 
-    def test_clique_search_backtracks_from_infeasible_triple(self) -> None:
+    def test_clique_search_falls_back_after_unresolved_triple_search(self) -> None:
+        """Use two groups when the supplied finder misses the overlapping triple.
+
+        All three intervals share [0, 1], so geometry does not prove the triple infeasible.
+        The injected finder deliberately returns an unresolved search miss for that triple.
+        """
+
         regions = tuple(BoxRegion(np.array([0.0]), np.array([1.0])) for _ in range(3))
 
         def finder(selected: Sequence[BoxRegion]) -> CommonDesignResult:

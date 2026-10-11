@@ -277,16 +277,25 @@ def worst_incompatible_score_groups(
 ) -> CliqueGroupingResult:
     """Run the score heuristic with explicit built-in Python options.
 
-    Attempt a common design for the remaining variants. If the attempt fails, remove the variant
-    with the worst score at the returned design and retry. This heuristic can discard a useful
-    member because one unsuccessful search does not prove infeasibility.
+    Attempt a common design for the remaining variants. If the attempt fails, rank variants at the
+    returned design. If no design is available, use the midpoint of their all-inclusive bounding
+    envelope.
+    This envelope uses the smallest lower bound and largest upper bound in each coordinate.
+    Remove the variant with the largest individual region score and retry.
+    Tied largest scores remove the first selected variant, in ascending original variant-index
+    order.
 
-    Every pass first attempts to share a component among all remaining
-    product variants.  When that search is infeasible, the candidate-region
-    score at the optimizer's best point is computed separately and the worst
-    incompatible product variant is removed before retrying.  Optimizer,
-    cumulative-score, constraint, and random number generator (RNG) settings are forwarded through
-    ``common_design_options`` without being collapsed.
+    The envelope midpoint can lie outside every selected region. It supplies only a heuristic
+    ranking.
+    Direct cross-region score comparisons require comparable score scales.
+    A larger scale can determine removal independently of the difficulty of sharing a component.
+    This heuristic can discard a useful member because one unsuccessful search does not prove
+    infeasibility.
+
+    Every pass first attempts to share a component among all remaining product variants.
+    Optimizer, cumulative-score, constraint, and random number generator (RNG) settings are
+    forwarded
+    through ``common_design_options`` without being collapsed.
 
     This removal heuristic is unreliable.  It uses local search results, proves
     no optimality, and can give incorrect or suboptimal groupings.  Prefer

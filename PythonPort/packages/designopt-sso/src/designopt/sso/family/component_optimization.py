@@ -189,9 +189,9 @@ def optimize_component_product_family_exhaustive(
 ) -> ExhaustiveFamilyResult:
     """Process the requested discrete component-family assignment schemes.
 
-    Evaluate assignments in order and solve their continuous design subproblems. Common-design
-    witnesses initialize group blocks, and independent validation checks returned candidates before
-    caching or comparison.
+    Evaluate assignments in order and solve their continuous design subproblems. By default,
+    common-design witnesses initialize group blocks. Supplied assignment bounds replace that witness
+    preparation. Independent validation checks returned candidates before caching or comparison.
     Every group must pass native region membership, independently of its ranking score.
     User arrays represent inequalities; two-item tuples contain inequality and equality arrays.
     Final qualification permits inequality residuals through 1e-8 and absolute equality residuals
@@ -209,10 +209,14 @@ def optimize_component_product_family_exhaustive(
     Parameters
     ----------
     cost_function : FamilyCostFunction
-        Function or object that can be called that scores each continuous design and discrete
-        assignment.
+        Called as ``cost_function(design, assignment)`` and returns a scalar family cost.
+        ``design`` is a one-dimensional vector with
+        ``n_region_variables * assignment.number_of_groups`` entries.
+        Concatenate one region-variable block per canonical group, in group-label order.
+        Each block follows the region-variable order. See the layout example below.
     regions : Sequence[CandidateRegion]
-        Candidate regions in component order.
+        One candidate region per product variant, in variant order.
+        All regions use the same region-variable order and width.
     optimizer : BoundedOptimizer | Callable[..., OptimizationResult]
         Bounded continuous optimization strategy.
     optimizer_options : Mapping[str, object] | None
@@ -220,9 +224,18 @@ def optimize_component_product_family_exhaustive(
     assignment_schemes : Sequence[AssignmentScheme] | None
         Schemes to optimize in caller order; ``None`` enumerates every scheme.
     assignment_bounds : Sequence[tuple[object, object]] | None
-        Optional lower/upper continuous bounds aligned with ``assignment_schemes``.
+        Optional lower/upper vector pairs, one pair per explicit ``assignment_schemes`` entry.
+        Each vector uses the cost-function block order and requires
+        ``n_region_variables * assignment.number_of_groups`` entries for that scheme.
+        Supplying bounds skips common-design witness preparation.
+        Without ``initial_designs``, use each bound pair's midpoint as the initial design.
+        Final region membership and constraints still qualify the optimizer result.
     initial_designs : Sequence[object] | None
-        Optional initial continuous design vector for each assignment scheme.
+        Optional starting vectors, one per explicit ``assignment_schemes`` entry, in scheme order.
+        Each vector uses the cost-function block order and requires
+        ``n_region_variables * assignment.number_of_groups`` entries for that scheme.
+        Each starting vector must lie within its assignment bounds.
+        Without supplied bounds, common-design witnesses still establish those bounds.
     constraint_function : VariantConstraint | None
         Optional constraint function. Values at or below zero are feasible.
         Negative infinity is inactive. Positive infinity rejects the design.
@@ -274,6 +287,14 @@ def optimize_component_product_family_exhaustive(
         Region, cache, search, assignment, or prepared-input contracts are invalid.
     OverflowError
         Complete assignment enumeration exceeds maximum_schemes.
+
+    Notes
+    -----
+    For assignment ``(0, 1, 0)`` with two region variables ``(x, y)``, use
+    ``design = [x_group_0, y_group_0, x_group_1, y_group_1]``.
+    Variants 0 and 2 share the first block. Variant 1 uses the second block.
+    Prepared bounds and initial designs use this same four-entry layout.
+    Explicit schemes preserve the alignment between each scheme and its prepared arrays.
     """
 
     if not regions:
@@ -430,13 +451,26 @@ def optimize_component_product_family_metaheuristic(
     Parameters
     ----------
     cost_function : FamilyCostFunction
-        Function or object that can be called that scores each continuous design and discrete
-        assignment.
+        Called as ``cost_function(design, assignment)`` and returns a scalar family cost.
+        ``design`` is a one-dimensional vector with
+        ``n_region_variables * assignment.number_of_groups`` entries.
+        Concatenate one region-variable block per canonical group, in group-label order.
+        Each block follows the region-variable order. See the layout example below.
     regions : Sequence[CandidateRegion]
-        Candidate regions in component order.
-    metaheuristic : object
-        Assignment-search object or function or object that can be called used to explore discrete
-        schemes.
+        One candidate region per product variant, in variant order.
+        All regions use the same region-variable order and width.
+    metaheuristic : AssignmentMetaheuristic | Callable[..., AssignmentMetaheuristicResult] | None
+        Called as ``metaheuristic(objective, lower_bounds, upper_bounds, **options)``.
+        ``None`` selects the built-in integer genetic algorithm.
+        For ``n_variants`` regions, integer bounds contain ``n_variants - 1`` entries.
+        Lower bounds are all zero. Upper bounds are ``[1, 2, ..., n_variants - 1]``.
+        These reduced group labels omit the first variant's label, fixed to zero.
+        The objective accepts reduced labels or a full ``n_variants`` label vector.
+        Return ``AssignmentMetaheuristicResult`` with either layout in ``assignment_values``.
+        Reduced labels must satisfy the supplied bounds; zero is prepended before canonicalization.
+        Full labels must be nonnegative integers; the reduced upper bounds do not apply to them.
+        Both layouts are relabeled by first appearance, preserving group membership.
+        For example, reduced ``[0, 2]`` becomes full ``[0, 0, 2]``, then canonical ``(0, 0, 1)``.
     metaheuristic_options : AssignmentGeneticOptions | Mapping[str, object] | None
         Built-in Python genetic options or keywords for a caller-supplied assignment solver.
     optimizer : BoundedOptimizer | Callable[..., OptimizationResult]
@@ -482,6 +516,14 @@ def optimize_component_product_family_metaheuristic(
         A region or injected solver has the wrong capability, result type, or options type.
     ValueError
         Region, cache, search, or assignment contracts are invalid.
+
+    Notes
+    -----
+    For assignment ``(0, 1, 0)`` with two region variables ``(x, y)``, the cost receives
+    ``[x_group_0, y_group_0, x_group_1, y_group_1]``.
+    Variants 0 and 2 share the first block. Variant 1 uses the second block.
+    Canonical labels start at zero and introduce new groups in first-appearance order.
+    This removes label-name differences so equivalent groupings reuse one cached subproblem.
     """
 
     if not regions:
@@ -533,7 +575,8 @@ def optimize_component_product_family_metaheuristic(
         Parameters
         ----------
         values : NDArray[np.int64]
-            Candidate assignment chromosome using zero-based region indices.
+            Candidate group labels in reduced or full product-variant order.
+            Labels identify shared groups, not region indices.
 
         Returns
         -------
@@ -630,9 +673,63 @@ def _optimize_component_assignment(
 ) -> OptimizationResult:
     """Optimize one assignment's continuous shared-component design.
 
-    Reuse a cached result for the same problem. Otherwise obtain a feasible witness and bounds for
-    every group, concatenate the design blocks, and run the bounded optimizer. Independently
-    validate its result and retain a better feasible initial design when available.
+    Reuse a cached result for the same problem and prepared inputs. Without supplied bounds,
+    obtain a feasible witness and bounds for each group. Otherwise skip witness preparation and use
+    the supplied bounds. Run the bounded optimizer, independently validate its result, and retain a
+    better feasible initial design when available.
+
+    Parameters
+    ----------
+    cost_function : FamilyCostFunction
+        Called with the flattened continuous design and its assignment; returns a scalar cost.
+        The vector contains one region-width block per canonical group, in group-label order.
+    regions : Sequence[CandidateRegion]
+        One region per product variant. All regions have the same variable order and width.
+    assignment : AssignmentScheme
+        Canonical group labels in product-variant order.
+    optimizer : BoundedOptimizer | Callable[..., OptimizationResult]
+        Continuous solver receiving objective, initial design, bounds, and constraints.
+    optimizer_options : Mapping[str, object] | None
+        Keyword options passed only to the continuous solver.
+    constraint_function : VariantConstraint | None
+        Optional user constraints evaluated independently on every group block.
+    constraint_options : Mapping[str, object] | None
+        Keyword options passed only to the user constraints.
+    use_variant_score : bool
+        Whether to transform region scores before aggregation. Native membership remains required.
+    common_design_finder : CommonDesignFinder | None
+        Shared-design search used to prepare witnesses and bounds when bounds are absent.
+    cache : SearchCache
+        Reusable verified results. This operation binds and updates the cache and its diagnostics.
+    rng : np.random.Generator
+        Generator forwarded to common-design preparation. Sampling advances its state.
+    precomputed_bounds : tuple[object, object] | None
+        Lower and upper vectors, each with
+        ``n_region_variables * assignment.number_of_groups`` entries in group-block order.
+        Supplied bounds replace witness preparation. Final membership checks remain active.
+    precomputed_initial : object | None
+        Starting vector with the same width and block order, inside the effective bounds.
+        If omitted, concatenate witnesses or use supplied bounds' midpoint.
+
+    Returns
+    -------
+    OptimizationResult
+        Verified feasible candidate and raw cost, or unavailable design with infinite cost.
+        Preserve the continuous solver's diagnostics.
+
+    Raises
+    ------
+    TypeError
+        A region or solver lacks the required capability or returns an invalid result type.
+    ValueError
+        Assignment, cache configuration, prepared vectors, bounds, or solver candidates are invalid.
+
+    Notes
+    -----
+    Canonical group ``g`` owns entries ``g * n_region_variables`` through
+    ``(g + 1) * n_region_variables - 1``. Sharing uses the same block for all group members.
+    The cost and constraints therefore evaluate a design for each shared component, not each
+    variant.
     """
     if len(assignment.groups) != len(regions):
         raise ValueError("assignment width must match the number of product variants")
@@ -847,9 +944,32 @@ def _assignment_from_metaheuristic(
 ) -> AssignmentScheme:
     """Convert bounded integer search values to a canonical assignment.
 
-    Accept either all variant labels or the reduced labels with the first variant omitted. For
-    reduced labels, enforce the supplied bounds and prepend zero. Relabel groups by first appearance
-    so equivalent label vectors share one assignment.
+    Accept full variant labels or reduced labels with the first variant omitted. For reduced labels,
+    enforce the supplied bounds and prepend zero. Relabel both layouts by first appearance.
+    This preserves memberships and gives equivalent groupings the same cache key.
+
+    Parameters
+    ----------
+    values : object
+        Finite, real integer vector with ``n_variants`` or ``n_variants - 1`` entries.
+        Entries are group labels, not region indices. Full labels must be nonnegative.
+    n_variants : int
+        Number of product variants, including the first variant omitted from reduced input.
+    lower_bounds, upper_bounds : NDArray[np.int64]
+        Reduced integer bounds. The family workflow supplies zero lower bounds and
+        upper bounds ``[1, 2, ..., n_variants - 1]``.
+        Full labels bypass these reduced-coordinate bounds.
+
+    Returns
+    -------
+    AssignmentScheme
+        Canonical labels in product-variant order. First appearances receive labels 0, 1, and so on.
+
+    Raises
+    ------
+    ValueError
+        Labels are not a finite real integer vector of an accepted width, violate reduced bounds,
+        or contain negative full labels.
     """
     raw = np.asarray(values)
     if raw.ndim != 1 or np.iscomplexobj(raw) or not np.all(np.isfinite(raw)):

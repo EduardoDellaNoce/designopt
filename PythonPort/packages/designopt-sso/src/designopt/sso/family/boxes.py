@@ -243,9 +243,17 @@ def group_boxes(
 ) -> tuple[BoxGrouping, ...]:
     """Greedily group intersecting product boxes for each component.
 
-    Apply coordinate-wise endpoint grouping to each selected component. Every accepted group has a
-    nonempty box intersection. This multidimensional greedy rule does not guarantee a minimum number
-    of groups.
+    Start each group with all remaining variants. Process coordinates in the supplied component
+    order. In each coordinate, choose the largest lower endpoint among currently selected boxes.
+    Remove boxes whose upper endpoint is smaller than that endpoint. Group the retained boxes,
+    remove them from the remaining variants, and repeat.
+    The component coordinate order affects the grouping because earlier removals change later
+    endpoint choices.
+
+    Every retained box contains each chosen endpoint: its lower endpoint is no larger, and its
+    upper endpoint survived the pruning check. Later removals preserve these earlier checks.
+    The vector of chosen endpoints therefore lies in the group's shared intersection.
+    This multidimensional greedy rule does not guarantee a minimum number of groups.
 
     Parameters
     ----------
@@ -253,7 +261,8 @@ def group_boxes(
         Finite ordered bounds with shape (2, n_dimensions, n_variants).
         Axis 0 selects lower or upper bounds.
     component_indices : tuple[tuple[int, ...], ...] | None
-        Coordinate-index tuples selecting each component.
+        Coordinate-index tuples selecting each component and its sequential pruning order.
+        Reordering coordinates within a component can change its sharing assignment.
         If omitted or empty, treat each coordinate as a separate component.
 
     Returns
@@ -265,6 +274,12 @@ def group_boxes(
     ------
     ValueError
         Box bounds or component coordinate selections are invalid.
+
+    Notes
+    -----
+    Consider ``A = [0, 3] x [0, 3]``, ``B = [2, 3] x [0, 1]``, and
+    ``C = [0, 1] x [2, 3]``. Coordinate order ``(0, 1)`` groups A with B first.
+    Coordinate order ``(1, 0)`` groups A with C first. Both choices have nonempty intersections.
     """
 
     values = as_float_array(boxes, name="boxes")
