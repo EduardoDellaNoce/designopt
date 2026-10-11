@@ -59,20 +59,35 @@ def sharing_cost(design: np.ndarray, assignment: AssignmentScheme) -> float:
 def run() -> tuple[BoxGrouping, BoxExhaustiveResult]:
     """Return heuristic interval grouping and exhaustive product-family optimization results.
 
-    Three products have one-dimensional feasible intervals. Products can share a
-    component value
-    where their intervals intersect.
-    The heuristic proposes compatible groups. The exhaustive optimizer considers every
-    allowed
-    assignment using sharing_cost.
+    Three products have one-dimensional feasible intervals: ``[0, 1]``, ``[0.5, 1.5]``,
+    and ``[2, 3]``. Products can share a component value where their intervals intersect.
+    The heuristic proposes compatible groups.
+    For this single component, enumerate all product-to-group assignments and solve each
+    feasible continuous design problem using :func:`sharing_cost`.
 
     Returns
     -------
     grouping : BoxGrouping
         First heuristic grouping proposed for the single component.
     optimization : BoxExhaustiveResult
-        Exhaustive results, including the best assignment and continuous
-        component design for each requested component count.
+        Assignment candidates and diagnostics per component.
+        ``best_by_component`` selects the lowest-cost eligible candidate for each component.
+        This example requests one component; the result is not a cost curve over variant counts.
+
+    Notes
+    -----
+    Exhaustive means enumerating the discrete assignments.
+    For each feasible assignment, the default continuous solver uses local Sequential Least
+    Squares Programming (SLSQP). It does not certify global optimality for arbitrary costs.
+
+    This toy problem has an independent analytic optimum.
+    Products 0 and 1 share ``0.5``; product 2 uses ``2.0``.
+    Their shared interval is ``[0.5, 1]``; product 2 cannot share with either product.
+    At least two groups are therefore necessary.
+    Within these nonnegative intervals, the positive quadratic term is smallest at each lower bound.
+    The two-group cost is ``2 + 0.01 * (0.5**2 + 2.0**2) = 2.0425``.
+    Every three-group cost is at least three, so this two-group design is the global optimum here.
+    The printed optimal labels refer to this analytic reference, not a general solver guarantee.
     """
 
     boxes = np.array(

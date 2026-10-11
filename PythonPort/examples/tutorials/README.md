@@ -89,8 +89,13 @@ It leaves unselected approximate results unchanged, so its accuracy depends on t
 
 Split variables with `CompensationEvaluator` and inspect `CompensationEvaluationOutput`.
 A-space contains fixed early choices; B-space contains variables optimized for each A-space sample.
-The example holds ``a`` fixed and searches ``b`` to meet ``a + b = 1``.
+The example holds `a` fixed and searches `b` within `[0, 1]` for a satisfying candidate.
+It accepts squared error `(a + b - 1)**2 <= 0.01` around the target `a + b = 1`.
 
+Taking the square root gives the equivalent absolute-error band `abs(a + b - 1) <= 0.1`.
+A satisfying compensation lies within this band; it need not satisfy exact equality.
+A nonnegative `performance_upper` sets the squared-error limit.
+Its square root sets the band's half-width.
 A-space variables define the reported solution space and stay fixed during each compensation evaluation.
 The search changes B-space values to restore requirement satisfaction.
 This permits feasible A-space choices that would fail if every variable remained fixed.

@@ -13,7 +13,6 @@ from __future__ import annotations
 import numpy as np
 import pytest
 from matplotlib.backends.backend_agg import FigureCanvasAgg
-from matplotlib.colors import to_rgba
 from matplotlib.figure import Figure
 from mpl_toolkits.mplot3d import proj3d
 
@@ -50,6 +49,49 @@ def _assert_booth_surface(figure: Figure) -> None:
         )
         for artist in surfaces
     )
+
+
+def _projection_points_by_class(
+    statistics: BenchmarkStatistics, figure: Figure
+) -> dict[bool, list[np.ndarray]]:
+    """Return plotted points grouped by their source-data requirement class.
+
+    Match coordinates to source rows within numerical tolerance.
+    Require each nonempty collection to contain one class.
+    Drawing order and palette are unrestricted.
+
+    Parameters
+    ----------
+    statistics : BenchmarkStatistics
+        Source designs and their accepted or rejected labels. Designs must be distinct.
+    figure : Figure
+        Projection figure whose public collection offsets contain displayed designs.
+
+    Returns
+    -------
+    dict[bool, list[ndarray]]
+        Displayed coordinates grouped by accepted (True) or rejected (False) source labels.
+    """
+    displayed: dict[bool, list[np.ndarray]] = {True: [], False: []}
+    for axes in figure.axes:
+        for collection in axes.collections:
+            points = np.asarray(collection.get_offsets())
+            if not len(points):
+                continue
+            matches = np.all(
+                np.isclose(
+                    points[:, None, :],
+                    statistics.design_samples[None, :, :],
+                    rtol=1e-12,
+                    atol=1e-12,
+                ),
+                axis=2,
+            )
+            assert np.all(np.sum(matches, axis=1) == 1)
+            labels = statistics.is_within_desired_limits[np.argmax(matches, axis=1)]
+            assert np.all(labels == labels[0])
+            displayed[bool(labels[0])].extend(points)
+    return displayed
 
 
 class TestComputeBenchmarkStatistics:
@@ -164,24 +206,19 @@ class TestPlotBenchmark:
     def test_2d_projection_figure_partitions_every_sample(
         self, request: pytest.FixtureRequest
     ) -> None:
+        """Every source design appears once in its class, independent of palette and grouping."""
         statistics = compute_benchmark_statistics("Booth", n_levels_2d=10)
         figure = plot_benchmark_2d_projection(statistics, max_points=1000)
         request.addfinalizer(figure.clear)
-        scatters = figure.axes[0].collections
-        for within, color in ((True, "tab:green"), (False, "tab:red")):
+        displayed = _projection_points_by_class(statistics, figure)
+        for within in (True, False):
             expected = statistics.design_samples[statistics.is_within_desired_limits == within]
-            displayed = [
-                point
-                for artist in scatters
-                if np.allclose(artist.get_facecolor(), to_rgba(color))
-                for point in artist.get_offsets()
-            ]
             np.testing.assert_allclose(
-                sorted(map(tuple, displayed)), sorted(map(tuple, expected)), atol=1e-12
+                sorted(map(tuple, displayed[within])),
+                sorted(map(tuple, expected)),
+                rtol=1e-12,
+                atol=1e-12,
             )
-        assert sum(len(artist.get_offsets()) for artist in scatters) == len(
-            statistics.design_samples
-        )
 
     def test_projection_subsamples_when_above_the_point_limit(
         self, request: pytest.FixtureRequest
@@ -192,18 +229,9 @@ class TestPlotBenchmark:
             statistics, max_points=50, rng=np.random.default_rng(3)
         )
         request.addfinalizer(figure.clear)
-        total_points = sum(
-            collection.get_offsets().shape[0] for collection in figure.axes[0].collections
-        )
-        assert total_points == 50
-        shown = []
-        for collection in figure.axes[0].collections:
-            within = np.allclose(collection.get_facecolor(), to_rgba("tab:green"))
-            eligible = statistics.design_samples[statistics.is_within_desired_limits == within]
-            points = np.asarray(collection.get_offsets())
-            for point in points:
-                assert np.any(np.all(np.isclose(eligible, point, rtol=1e-12, atol=1e-12), axis=1))
-            shown.extend(points)
+        displayed = _projection_points_by_class(statistics, figure)
+        shown = [point for points in displayed.values() for point in points]
+        assert len(shown) == 50
         shown_array = np.asarray(shown)
         separation = np.linalg.norm(shown_array[:, None, :] - shown_array[None, :, :], axis=2)
         assert np.all(separation[np.triu_indices(len(shown), k=1)] > 1e-12)

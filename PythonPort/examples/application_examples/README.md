@@ -85,3 +85,5 @@ Use `feasibility_data_folder` to select another compatible catalogue directory.
 File identity, size, or timestamp changes cause the next evaluation to reload that catalogue.
 For edits that preserve this metadata, call `refresh_component_catalogues()` before the next evaluation.
 The cache stores previously read convex hulls, which enclose each catalogue's component-property points.
+Read the [catalogue-hull limitation](data/quadrotor_catalogues/README.md) when interpreting physical-feasibility scores.
+Hull membership does not establish commercial availability.

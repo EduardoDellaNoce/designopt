@@ -10,6 +10,9 @@ Use `feasibility_data_folder` to supply another compatible directory.
 The snapshots contain facet points and normals for motor, frame, electronic speed controller (ESC), battery, and propeller catalogues.
 A convex hull encloses the available catalogue points.
 Facet normals define its boundary planes and support physical-feasibility scores for candidate component properties.
+Nonpositive scores mean that the properties lie inside or on the catalogue hull.
+Hull membership does not prove that a sold component has those properties.
+The convex region includes property combinations between observed catalogue points.
 Eduardo Rodrigues Della Noce compiled the catalogue in October and November 2025 from product specifications listed on getfpv.com and rotorriot.com.
 [provenance.json](provenance.json) records snapshot hashes and unresolved ownership and permission fields.
 Provenance is the record of source and permissions. A hash is a fingerprint calculated from file bytes.

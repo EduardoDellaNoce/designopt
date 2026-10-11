@@ -21,7 +21,9 @@ from designopt.sso import (
 def run() -> DesignEvaluation:
     """Optimize ``b`` for four fixed values of ``a`` and return their deficits.
 
-    The target is ``a + b = 1``. Search ``b`` within ``[0, 1]`` for each row.
+    Search ``b`` within ``[0, 1]`` for each fixed ``a``.
+    Accept squared error ``(a + b - 1)**2 <= 0.01`` around the target ``a + b = 1``.
+    Compensation seeks a satisfying candidate within this band.
     A-space is the fixed early-variable space. B-space is the optimized later-variable
     space.
     Append optimized full designs to the reuse set for subsequent evaluations.
@@ -37,6 +39,10 @@ def run() -> DesignEvaluation:
     -----
     Metadata is additional evaluation data. A deficit is a signed requirement-violation
     measure; nonpositive values satisfy the selected limit.
+    Taking the square root gives the equivalent absolute-error band ``abs(a + b - 1) <= 0.1``.
+    Satisfaction therefore does not require exact equality.
+    A nonnegative ``performance_upper`` sets the squared-error limit.
+    Its square root sets the band's half-width.
     """
 
     base_evaluator = MappingEvaluator(

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Explain compensation acceptance bands, catalogue-hull limits, and family search guarantees in learning examples.
+  Check projection classes through plotted data without prescribing a palette.
+- Clarify release evidence, approval identity checks, POSIX process groups, and cross-package test destinations.
+  Supply release and publication failure collaborators at their operation boundaries. Preserve default execution and cleanup.
+
 - Correct publication failure stages. Missing or unreadable retained archives and private-storage failures return status 2.
   Uploader launch failures still return status 127. Preserve approval, byte verification, private copies, and cleanup.
 - Report isolated dependency-lock preparation before its blocking work starts. Remove duplicate root metadata diagnostics.
