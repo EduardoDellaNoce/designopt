@@ -154,18 +154,24 @@ class SamplingBehaviorTests(unittest.TestCase):
     def test_hit_and_run_option_ordering_and_types_are_validated(self) -> None:
         """Validate radius and acceptance controls against their documented bounds."""
 
-        invalid_options: tuple[dict[str, object], ...] = (
-            {"ball_walk_minimum_radius_factor": 0.2, "ball_walk_initial_radius_factor": 0.1},
-            {
-                "ball_walk_minimum_acceptance_ratio": 0.8,
-                "ball_walk_maximum_acceptance_ratio": 0.2,
-            },
-            {"ball_walk_target_acceptance_ratio": 0.0},
-            {"ball_walk_ensure_in_box": 1},
-            {"burn_in_steps": False},
+        invalid_options = (
+            (
+                {"ball_walk_minimum_radius_factor": 0.2, "ball_walk_initial_radius_factor": 0.1},
+                "radius factors",
+            ),
+            (
+                {
+                    "ball_walk_minimum_acceptance_ratio": 0.8,
+                    "ball_walk_maximum_acceptance_ratio": 0.2,
+                },
+                "minimum acceptance ratio",
+            ),
+            ({"ball_walk_target_acceptance_ratio": 0.0}, "acceptance ratios"),
+            ({"ball_walk_ensure_in_box": 1}, "ball_walk_ensure_in_box"),
+            ({"burn_in_steps": False}, "burn_in_steps"),
         )
-        for option in invalid_options:
-            with self.subTest(option=option), self.assertRaises(ValueError):
+        for option, token in invalid_options:
+            with self.subTest(option=option), self.assertRaisesRegex(ValueError, token):
                 HitAndRunOptions(**option)  # type: ignore[arg-type]
 
     def test_sampling_callbacks_validate_boolean_cardinality(self) -> None:

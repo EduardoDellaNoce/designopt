@@ -16,7 +16,6 @@ import re
 from collections.abc import Mapping, Sequence
 from functools import lru_cache
 from importlib.resources import files
-from pathlib import Path
 from typing import Final, Literal
 
 import numpy as np
@@ -885,7 +884,8 @@ def colormap_viridis(
     number_levels : int, optional
         Positive output row count. ``None`` preserves the base table.
     interpolation_options : str, sequence, or mapping, optional
-        Interpolation method and SciPy options.
+        Resampling method and accepted SciPy options. The default method is ``"linear"``.
+        These controls apply when ``number_levels`` is supplied. See Notes for supported choices.
     resource_policy : ResourceBudgetPolicy, optional
         Limit output levels and known resampling allocations before creating
         resolution-dependent arrays. Exclude internal allocations made by third-party
@@ -907,12 +907,28 @@ def colormap_viridis(
 
     Notes
     -----
-    If ``number_levels`` is ``None``, return packaged base data without interpolation. Select
-    the interpolation method with a text option or a positional option sequence.
-    Dictionary-like option mappings use SciPy ``interp1d`` keyword names and can also contain
-    ``method`` or ``kind``.
-    Map equally spaced output positions across the source rows. Interpolate each channel
-    separately and clip spline overshoot to [0, 1]. One output level selects the first source row.
+    If ``number_levels`` is ``None``, return packaged base data without interpolation.
+    Select a method name, an ordered ``(method, fill_value)`` sequence, or a mapping.
+    A sequence value ``"extrap"`` selects SciPy's extrapolation spelling ``"extrapolate"``.
+    Mappings accept ``method`` or ``kind``.
+    Additional accepted options are ``bounds_error``, ``fill_value``, ``assume_sorted``,
+    and ``copy``.
+
+    The default ``"linear"`` method joins adjacent channel values with straight segments.
+    ``"nearest"``, ``"nearest-up"``, ``"previous"``, ``"next"``, and ``"zero"`` use constant pieces.
+    ``"slinear"``, ``"quadratic"``, and ``"cubic"`` use separate polynomials in each interval.
+    Their degrees are one, two, and three, respectively.
+    ``"spline"`` is an alias for ``"cubic"``.
+    ``"pchip"`` fits cubic pieces matching values and estimated slopes at support locations.
+    This piecewise cubic Hermite interpolation preserves monotonic channel intervals.
+    ``"makima"`` estimates slopes from neighboring intervals and fits cubic pieces.
+    This is modified Akima interpolation.
+    When resampling multiple levels, ``"pchip"`` and ``"makima"`` reject extra ``interp1d`` options.
+
+    Map equally spaced output positions across the source rows.
+    Interpolate each channel separately.
+    Higher-order interpolation can exceed the channel range. Clip interpolated channels to [0, 1].
+    One output level selects the first source row.
     """
 
     normalized_name = map_name.casefold()
@@ -955,7 +971,8 @@ def colormap_cmocean(
     invert : bool, default=False
         Reverse the palette using its inverted source or colormap.
     interpolation_options : str, sequence, or mapping, optional
-        Resampling method and options.
+        Resampling method and accepted SciPy options. The default method is ``"linear"``.
+        These controls apply when ``number_levels`` is supplied. See Notes for supported choices.
     resource_policy : ResourceBudgetPolicy, optional
         Limit output levels and known resampling allocations before creating
         resolution-dependent arrays. Exclude cmocean base data and internal third-party
@@ -983,6 +1000,29 @@ def colormap_cmocean(
     Source working directories and installed distributions use the optional cmocean package's
     public color-map interface. Read packaged color tables through package resources. Do not
     search parent directories for data.
+
+    If ``number_levels`` is ``None``, preserve the source table without interpolation.
+    Select a method name, an ordered ``(method, fill_value)`` sequence, or a mapping.
+    A sequence value ``"extrap"`` selects SciPy's extrapolation spelling ``"extrapolate"``.
+    Mappings accept ``method`` or ``kind``.
+    Additional accepted options are ``bounds_error``, ``fill_value``, ``assume_sorted``,
+    and ``copy``.
+
+    The default ``"linear"`` method joins adjacent channel values with straight segments.
+    ``"nearest"``, ``"nearest-up"``, ``"previous"``, ``"next"``, and ``"zero"`` use constant pieces.
+    ``"slinear"``, ``"quadratic"``, and ``"cubic"`` use separate polynomials in each interval.
+    Their degrees are one, two, and three, respectively.
+    ``"spline"`` is an alias for ``"cubic"``.
+    ``"pchip"`` fits cubic pieces matching values and estimated slopes at support locations.
+    This piecewise cubic Hermite interpolation preserves monotonic channel intervals.
+    ``"makima"`` estimates slopes from neighboring intervals and fits cubic pieces.
+    This is modified Akima interpolation.
+    When resampling multiple levels, ``"pchip"`` and ``"makima"`` reject extra ``interp1d`` options.
+
+    Map equally spaced output positions across the source rows.
+    Interpolate each channel separately.
+    Higher-order interpolation can exceed the channel range. Clip interpolated channels to [0, 1].
+    One output level selects the first source row.
     """
 
     if not isinstance(invert, bool):
@@ -1052,16 +1092,6 @@ def _cached_colormap(folder: str, filename: str) -> NDArray[np.float64] | None:
         raise ValueError("invalid packaged colormap data")
     data.setflags(write=False)
     return data
-
-
-def _read_colormap_file(path: Path) -> NDArray[np.float64]:
-    """Read comma-separated value (CSV) viridis data or whitespace-separated cmocean data."""
-
-    is_csv = path.suffix.casefold() == ".csv"
-    data = np.loadtxt(path, delimiter="," if is_csv else None, skiprows=1 if is_csv else 0)
-    if data.ndim != 2 or data.shape[1] != 3 or np.any(~np.isfinite(data)):
-        raise ValueError(f"invalid colormap data in {path}")
-    return np.asarray(data, dtype=np.float64)
 
 
 def _positive_level_count(value: object) -> int:

@@ -1149,9 +1149,11 @@ class ContinuousVariableMapping:
 
         Parameters
         ----------
-        system_function : BottomUpMapping or callable
-            Function or response object that evaluates the generated interpolation
-            functions.
+        system_function : FunctionalDesignMapping or callable
+            Evaluate a batch of functional designs. Each design is a tuple containing one
+            generated interpolation function per functional variable. Return one measure
+            row per design in each supplied output group, as described by
+            :class:`FunctionalDesignMapping`.
         base_variable_bounds : array_like
             Finite, strictly ordered location bounds of shape ``(2,
             n_functional_variables)``.

@@ -240,7 +240,8 @@ class ConvexPolytope(ImmutableArrayRecord):
             was found.
         score : numpy.ndarray
             Categorical values ``-1`` for feasible, ``1`` for infeasible, and NaN when the
-            solver returns another status.
+            solver returns another status. NaN is inconclusive; it does not prove that the
+            query is outside the hull.
 
         A query is inside when it can be represented as a convex combination of ``points``.
         Scores are ``-1`` for feasible, ``1`` for infeasible, and NaN when the linear solver
@@ -569,8 +570,12 @@ def is_in_convex_hull_linear_programming(
 
     Returns
     -------
-    inside, score : numpy.ndarray
-        Membership mask and categorical ``-1``/``1``/NaN solver score.
+    inside : numpy.ndarray
+        True when the solver finds nonnegative weights representing the query.
+        False for infeasible or inconclusive solver outcomes.
+    score : numpy.ndarray
+        Categorical ``-1`` for feasible, ``1`` for infeasible, and NaN for another solver status.
+        NaN is inconclusive; it does not prove that the query is outside the hull.
 
     Generators may form a segment, plane, or a single point in the space of the supplied
     coordinates. Facet construction is not required. Solver options are fixed for the operation,

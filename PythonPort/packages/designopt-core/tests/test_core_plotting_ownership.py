@@ -43,19 +43,32 @@ class PlottingTests(unittest.TestCase):
         for number in set(plt.get_fignums()) - self.original_figures:
             plt.close(number)
 
-    def test_figure_activation_and_legend_filter_removed_artists(self) -> None:
-        """Invalid graphics values fail and removed artists do not enter legends."""
+    def test_figure_activation_returns_the_supplied_axes(self) -> None:
+        """Activating axes returns the caller's existing graphics object."""
 
-        from designopt.core.plotting import activate_graphics_object, legend_valid
+        from designopt.core.plotting import activate_graphics_object
+
+        _figure, axes = plt.subplots()
+        self.assertIs(activate_graphics_object(axes), axes)
+
+    def test_figure_activation_rejects_invalid_graphics_objects(self) -> None:
+        """A non-graphics input identifies the graphics_object parameter."""
+
+        from designopt.core.plotting import activate_graphics_object
+
+        with self.assertRaisesRegex(TypeError, "graphics_object"):
+            activate_graphics_object(42)  # type: ignore[arg-type]
+
+    def test_legend_excludes_missing_and_removed_artists(self) -> None:
+        """Only attached artists contribute their supplied labels to the legend."""
+
+        from designopt.core.plotting import legend_valid
 
         _figure, axes = plt.subplots()
         first = axes.plot([0, 1], [0, 1])[0]
         removed = axes.plot([0, 1], [1, 0])[0]
         second = axes.plot([0, 1], [2, 3])[0]
         removed.remove()
-        activate_graphics_object(axes)
-        with self.assertRaises(TypeError):
-            activate_graphics_object(42)  # type: ignore[arg-type]
         accepted_labels = ("increasing sample", "shifted sample")
         rejected_labels = ("unavailable sample", "detached sample")
         legend = legend_valid(
@@ -70,8 +83,8 @@ class PlottingTests(unittest.TestCase):
         self.assertTrue(set(accepted_labels).issubset(visible_labels))
         self.assertTrue(set(rejected_labels).isdisjoint(visible_labels))
 
-    def test_figure_text_size_position_and_print_option_contracts(self) -> None:
-        """Figure controls validate options and apply formatting to the selected figure."""
+    def test_figure_text_formatting_applies_title_size_and_interpreter(self) -> None:
+        """The selected title receives its explicit font size and literal-text setting."""
 
         figure, axes = plt.subplots()
         axes.plot([0, 1], [0, 1], label="series")
@@ -89,9 +102,19 @@ class PlottingTests(unittest.TestCase):
         )
         np.testing.assert_allclose(axes.title.get_fontsize(), 11, rtol=1e-12)
         self.assertFalse(axes.title.get_parse_math())
+
+    def test_figure_size_uses_requested_pixel_dimensions(self) -> None:
+        """Pixel size converts through the selected figure's dots-per-inch resolution."""
+
+        figure, _axes = plt.subplots()
         set_figure_size(figure, [320, 240], units="pixels", position=[20, 30])
-        assert_allclose = np.testing.assert_allclose
-        assert_allclose(figure.get_size_inches() * figure.dpi, [320, 240])
+        np.testing.assert_allclose(figure.get_size_inches() * figure.dpi, [320, 240])
+
+    def test_print_export_creates_each_requested_format(self) -> None:
+        """A single request writes both raster PNG and vector PDF output files."""
+
+        figure, axes = plt.subplots()
+        axes.plot([0, 1], [0, 1])
         with tempfile.TemporaryDirectory() as folder:
             created = save_print_figure(
                 figure,
@@ -101,38 +124,27 @@ class PlottingTests(unittest.TestCase):
             )
             self.assertEqual({path.suffix for path in created}, {".png", ".pdf"})
             self.assertTrue(all(path.is_file() for path in created))
-            with self.assertRaisesRegex(ValueError, "page_layout"):
-                save_print_figure(
-                    figure,
-                    Path(folder) / "unsupported-page",
-                    print_format=("pdf",),
-                    page_layout="bestfit",
-                )
-            with self.assertRaisesRegex(ValueError, "require PDF"):
-                save_print_figure(
-                    figure,
-                    Path(folder) / "bad-page",
-                    print_format=("png",),
-                    page_layout="fillpage",
-                )
-            with self.assertRaisesRegex(ValueError, "EPS-specific"):
-                save_print_figure(
-                    figure,
-                    Path(folder) / "bad-eps",
-                    print_format=("png",),
-                    eps_level=2,
-                )
-            with self.assertRaisesRegex(ValueError, "renderer"):
-                save_print_figure(
-                    figure,
-                    Path(folder) / "bad-renderer",
-                    print_format=("pdf",),
-                    renderer="painters",
-                    content_type="vector",
-                )
 
-    def test_rotation_gif_options_frame_validation_and_state_restoration(self) -> None:
-        """Check animation timing, view controls, and option validation."""
+    def test_print_export_rejects_unsupported_option_combinations(self) -> None:
+        """Each invalid request identifies its unsupported layout, format, or renderer policy."""
+
+        figure, _axes = plt.subplots()
+        invalid_options = (
+            ({"print_format": ("pdf",), "page_layout": "bestfit"}, "page_layout"),
+            ({"print_format": ("png",), "page_layout": "fillpage"}, "PDF"),
+            ({"print_format": ("png",), "eps_level": 2}, "EPS"),
+            (
+                {"print_format": ("pdf",), "renderer": "painters", "content_type": "vector"},
+                "renderer",
+            ),
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            for options, token in invalid_options:
+                with self.subTest(token=token), self.assertRaisesRegex(ValueError, token):
+                    save_print_figure(figure, Path(folder) / "invalid", **options)
+
+    def test_rotation_gif_encodes_timing_and_restores_view(self) -> None:
+        """The requested frames encode timing while export restores the caller's view."""
 
         figure = plt.figure()
         axes = figure.add_subplot(111, projection="3d")
@@ -164,18 +176,20 @@ class PlottingTests(unittest.TestCase):
                     frames.append(pixels.copy())
                 self.assertFalse(np.array_equal(frames[0], frames[1]))
         np.testing.assert_allclose((axes.elev, axes.azim), original, rtol=1e-12, atol=1e-12)
-        with self.assertRaisesRegex(ValueError, "at least one"):
-            save_gif_video_3d_azimuth_rotation(
-                figure, "unused", axes=axes, save_gif=False, save_video=False
-            )
-        with self.assertRaisesRegex(ValueError, "rounded frame count"):
-            save_gif_video_3d_azimuth_rotation(
-                figure, "unused", axes=axes, duration=0.1, frames_per_second=1
-            )
-        with self.assertRaisesRegex(ValueError, "name/value"):
-            save_gif_video_3d_azimuth_rotation(
-                figure, "unused", axes=axes, gif_writer_options=("Quality",)
-            )
+
+    def test_rotation_export_rejects_invalid_options(self) -> None:
+        """Missing output formats, zero frames, and malformed writer options fail validation."""
+
+        figure = plt.figure()
+        axes = figure.add_subplot(111, projection="3d")
+        invalid_options = (
+            ({"save_gif": False, "save_video": False}, "at least one"),
+            ({"duration": 0.1, "frames_per_second": 1}, "rounded frame count"),
+            ({"gif_writer_options": ("Quality",)}, "name/value"),
+        )
+        for options, token in invalid_options:
+            with self.subTest(token=token), self.assertRaisesRegex(ValueError, token):
+                save_gif_video_3d_azimuth_rotation(figure, "unused", axes=axes, **options)
 
     def test_rotation_video_profile(self) -> None:
         """In the optional slow test group, require FFmpeg and decode the exported MPEG-4 frame."""

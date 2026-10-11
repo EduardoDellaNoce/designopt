@@ -50,6 +50,8 @@ class EvaluationTests(unittest.TestCase):
     """Check requirement deficits, scores, and requirement-space labels."""
 
     def test_normalization_fallback_sequence(self) -> None:
+        """Use limit magnitude, observed range, then absolute mean for a positive scale."""
+
         measure = np.array([[2.0, 4.0, 2.0], [4.0, 8.0, 2.0]])
         factor = measure_normalization_factor(
             measure,
@@ -57,6 +59,8 @@ class EvaluationTests(unittest.TestCase):
             [10.0, 0.0, np.inf],
             normalize_with_measure=True,
         )
+        # The first upper limit gives 10. The zero second limit falls back to range 8 - 4.
+        # The third column has no finite limit or positive range, so its mean gives 2.
         assert_allclose(factor, [10.0, 4.0, 2.0])
 
     def test_measure_to_deficit_applies_asymmetric_weights(self) -> None:

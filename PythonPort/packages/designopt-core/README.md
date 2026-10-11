@@ -34,6 +34,8 @@ A convex-hull facet is a boundary face.
 Facet construction requires points that span every coordinate direction.
 Linear-programming (LP) membership also supports segments, planes, and single-point hulls.
 The LP method tests whether nonnegative weights that sum to one can express each query as a convex combination.
+LP membership scores are `-1` for feasible, `1` for infeasible, and `NaN` for another solver status.
+A false membership label with `NaN` is inconclusive. It does not prove that the query is outside the hull.
 
 Distance selection, boundary extraction, and path traversal estimate missing variances or covariance once from the pooled operation population.
 Variance measures squared spread along one coordinate. Covariance measures how coordinates vary together.
@@ -47,6 +49,17 @@ A pseudoinverse inverts its nonzero directions and leaves unresolved directions 
 Supplied variance and inverse-covariance arrays must pass validation. The functions do not repair invalid parameters.
 `designopt.core.regions.prepare_distance_metric` exposes the same pooled parameters to consumers that process one row or block at a time.
 
+`region_limit_line_search` returns a sampled and refined bracket of different membership states along each bounded ray.
+The default `first_search="bracketing"` probes exponentially increasing steps before repeated interval halving, called bisection.
+The `"linear"` policy probes equally spaced steps; `"none"` probes only the box boundary before refinement.
+A nearest-boundary interpretation requires one membership transition along the ray.
+Multiple transitions or narrow intervals can fall between probes. No sampled change does not prove that no transition exists.
+
+`grow_positive_label_region` normalizes radial directions by the sum of absolute coordinates, the L1 or Manhattan norm.
+Before box truncation, a nonzero ray move has L1 length `growth_rate`.
+Labeling separately compares nearest-positive-sample distances under the selected metric, which defaults to Euclidean distance.
+The same `growth_rate` supplies that distance threshold. Changing the metric can change labels without changing radial moves.
+
 `ResourceBudgetPolicy` sets maximum known memory and work estimates for coordinates, outputs, grids, and sampling.
 It also bounds derivative stencils: the offsets where finite differences evaluate the function.
 The estimates exclude hidden NumPy and SciPy workspace and workspace in arbitrary user-supplied functions.
@@ -59,6 +72,8 @@ Repeated fixed constraints with equal values merge. Conflicting values at the sa
 A fully fixed functional variable exposes zero free values and still produces a callable interpolation function.
 Interpolation estimates values between support locations. Extrapolation evaluates beyond the outer support locations.
 This keeps the function available while removing independent values that cannot change.
+`ContinuousVariableMapping.from_design_spaces` accepts `FunctionalDesignMapping` or a callable receiving functional designs.
+Each design is a tuple of interpolation functions. Each supplied output group must return one measure row per design.
 
 For a single-time state query, `integrate_runge_kutta` returns the initial state without calling the derivative.
 To request validated auxiliary data at that time, set `evaluate_auxiliary_outputs=True`.
@@ -84,9 +99,19 @@ Surrogate predictions remain finite; numerical prediction failures cannot become
 `finite_solver_residuals` supplies a finite solver view while raw evaluations retain the original signals.
 Adapters must also keep an unweighted rejection inequality and independently qualify the returned raw model result.
 A deficit is a signed distance from the allowed measure limits: positive violates a limit; nonpositive satisfies it.
+`measure_to_deficit` applies each positive weight `w` to the corresponding normalized limit difference `d`.
+It uses `w*d` when `d > 0` and `d/w` otherwise, then selects the larger weighted lower/upper difference.
+For weight 2, differences -2 and 2 become -1 and 4.
+Increasing a weight raises violations and moves satisfying margins toward zero.
+Positive weights preserve feasibility signs in exact arithmetic. Rankings and the controlling limit can change.
 Geometric weights are normalized over active requirements in each row.
 Every built-in good scorer returns `-1` when all requirements are inactive or the row has no requirements.
 Scaling all geometric weights by the same positive factor leaves the score unchanged because their relative weights stay equal.
 Violation norms use absolute weights and stable reductions to preserve representable extreme magnitudes.
 Classification ratios scale only the counts that participate in the ratio.
 These count ratios return `NaN` when their denominator is zero.
+
+`colormap_viridis` and `colormap_cmocean` return ordered red, green, and blue (RGB) channels normalized to [0, 1].
+Both preserve the source table when `number_levels=None` and use linear interpolation by default for requested levels.
+Their function help lists constant, polynomial, and slope-based interpolation choices and the accepted SciPy options.
+Higher-order interpolation can exceed the channel range; the result clips each channel to [0, 1].

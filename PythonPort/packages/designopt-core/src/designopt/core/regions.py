@@ -660,10 +660,10 @@ def region_limit_line_search(
     first_search: str = "bracketing",
     tolerance: float | None = None,
 ) -> tuple[FloatArray, FloatArray | None]:
-    """Search bounded rays for the last unchanged predicate state and first changed state.
+    """Search bounded rays for an interval with different membership states at its endpoints.
 
-    Initial bracketing finds steps with different membership states. Repeatedly halving that
-    interval is bisection. It narrows the boundary bracket to the tolerance or iteration limit.
+    Find two steps with different membership states, then refine their interval.
+    Return the initial-state endpoint first and the changed-state endpoint second.
 
     The predicate is a callback returning true or false for region membership. It receives all
     candidate rows in one call, called vectorized evaluation.
@@ -681,18 +681,34 @@ def region_limit_line_search(
         Maximum iterations in the initial search and binary refinement (repeated interval
         halving).
     first_search : {"bracketing", "linear", "none"}, default="bracketing"
-        Strategy used to find a criterion-state change before bisection.
+        Initial probing strategy. ``"bracketing"`` starts at the box-boundary step divided
+        by ``2**max_iterations`` and doubles toward that boundary. ``"linear"`` uses steps
+        spaced by the box-boundary step divided by ``max_iterations``. ``"none"`` probes
+        only the box boundary before refinement.
     tolerance : float, optional
         Positive absolute step-width stopping tolerance for bisection.
 
     Returns
     -------
     inside_step : numpy.ndarray
-        Last step retaining the initial predicate state, or the box-boundary step if no
-        state change was found.
+        Refined endpoint retaining the initial predicate state.
+        If no sampled state change was found, return the box-boundary step.
     outside_step : numpy.ndarray or None
-        First step with a changed state. Rows without a change are NaN. ``None`` is returned
-        when ``region_criterion`` is absent.
+        Refined endpoint with a changed state. Rows without a sampled change are NaN.
+        If ``region_criterion`` is absent, return ``None``.
+
+    Notes
+    -----
+    Repeatedly halving the detected interval is bisection.
+    It preserves the endpoint states and narrows their bracket to the tolerance or iteration limit.
+    The initial state can be true or false.
+    Endpoint names refer to agreement with that initial state.
+
+    To interpret the bracket as the nearest boundary, membership must change only once along
+    the bounded ray.
+    Multiple crossings or narrow intervals can lie between probes.
+    The search can then skip an earlier transition or miss every transition.
+    No sampled state change does not prove constant membership along the ray.
     """
 
     initial = as_samples(initial_points)
@@ -788,11 +804,6 @@ def grow_positive_label_region(
     Use normalized box coordinates for displacements and nearest-sample labeling so coordinate
     units do not change the result.
 
-    Replacing coordinates below or above an allowed interval with its nearest endpoint is
-    clipping. Coordinatewise clipping is the Euclidean projection onto an axis-aligned box: it
-    returns the nearest in-box point in that coordinate system. Here final clipping corrects
-    rounding after the ray moves have already been bounded.
-
     Parameters
     ----------
     samples : array_like
@@ -802,9 +813,11 @@ def grow_positive_label_region(
     design_space : Box
         Bounds used for direction scaling and clipping.
     growth_rate : float
-        Nonnegative radial displacement and labeling radius in normalized box coordinates.
+        Nonnegative maximum sum of absolute coordinate changes, called L1 length, for each
+        normalized radial move. Also the labeling distance threshold under ``metric``.
     metric : str, default="euclidean"
-        Distance metric for assigning labels to expanded points.
+        Distance metric for assigning labels to expanded points. It does not change the
+        radial direction normalization.
     resource_policy : ResourceBudgetPolicy, optional
         Bounds expanded rows, known coordinate arrays, and labeling comparisons.
     degenerate_distance_policy : {"error", "euclidean", "pseudoinverse"}, default="error"
@@ -816,6 +829,24 @@ def grow_positive_label_region(
         Unique original, outward-grown, and inward-shrunk points.
     expanded_labels : numpy.ndarray
         Labels based on normalized distance to the nearest original positive sample.
+
+    Notes
+    -----
+    Divide each centroid offset by the sum of its absolute coordinates to form a radial direction.
+    This sum is the L1 or Manhattan norm. Each nonzero direction has L1 norm one.
+    An unrestricted ray move therefore has L1 length ``growth_rate``.
+    Its Euclidean length can be smaller.
+    A direction [0.5, 0.5] with growth_rate 0.2 moves by [0.1, 0.1].
+    Box boundaries shorten moves, and points at the centroid keep zero displacement.
+
+    Compare each expanded point with its nearest original positive sample under ``metric``.
+    The same ``growth_rate`` is the acceptance threshold for that separate distance calculation.
+    Changing ``metric`` can change labels without changing the radial moves.
+
+    Replacing coordinates below or above an allowed interval with its nearest endpoint is
+    clipping. Coordinatewise clipping is the Euclidean projection onto an axis-aligned box: it
+    returns the nearest in-box point in that coordinate system. Here final clipping corrects
+    rounding after the ray moves have already been bounded.
     """
 
     points = as_samples(samples)

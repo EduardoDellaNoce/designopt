@@ -85,6 +85,24 @@ The method tries the leading rows in a repeatable order.
 The result remains a permutation of all input rows, with first segment distance zero.
 The budget diagnostic reports the effective start count so the caller can choose a smaller count.
 
+### Boundary searches and radial growth
+
+`region_limit_line_search` returns a sampled and refined state-change bracket along a bounded ray.
+Its first search uses exponential probes, uniform probes, or only the box endpoint.
+Bisection refines a detected pair with different membership states.
+Finite probes can miss a narrow interval or skip an earlier crossing.
+A nearest-boundary interpretation requires a single membership transition along the ray.
+A box-endpoint result means no sampled change was found; it does not prove that no interior transition exists.
+
+`grow_positive_label_region` scales directions by the sum of absolute normalized coordinate offsets.
+This sum is the L1, or Manhattan, norm.
+Before box truncation, a nonzero move has L1 length `growth_rate`.
+For direction `[0.5, 0.5]` and rate `0.2`, the move is `[0.1, 0.1]`.
+Labeling uses a separate selected distance metric, defaulting to Euclidean distance.
+Changing that metric changes labels, not the L1 direction scaling.
+Box truncation can shorten a move; a zero offset produces no radial displacement.
+Read the [region utilities reference](api/modules/designopt/core/regions.md) for search policies and growth controls.
+
 Structured scalar grids live in `designopt.core.grid`. One `role` determines
 the callback convention: `"scalar"` returns a scalar channel, `"objective"`
 also permits `(values, metadata)`, and `"constraint"` also permits

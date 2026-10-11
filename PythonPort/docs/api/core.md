@@ -108,6 +108,13 @@ artists/renderers, interpolator internals, encoder/subprocess allocations,
 and user-supplied option data; they are not whole-process memory limits.
 Artists are Matplotlib drawing objects. Renderers and encoders turn them into images or video files.
 
+Palette functions return normalized red, green, and blue (RGB) rows with shape `(n_levels, 3)`.
+With `number_levels=None`, Viridis and cmocean functions preserve their source table resolution.
+An explicit level count requests resampling, with linear interpolation by default.
+Other supported interpolation choices can change intermediate colors and require more work.
+`colormap_cmocean(invert=True)` uses its dedicated inverted palette data.
+Read the [color reference](modules/designopt/core/plotting/colors.md) for accepted interpolation options and palette families.
+
 Paul Tol's nightfall and iridescent intermediate colors follow his
 [Figure 14 and Figure 20 definitions](https://sronpersonalpages.nl/~pault/).
 Palette values use one authoritative hexadecimal representation.

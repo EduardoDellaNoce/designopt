@@ -162,9 +162,7 @@ def test_nan_mapping_keys_keep_ambiguous_evidence_unverifiable() -> None:
     first_nan, second_nan = float("nan"), float("nan")
     value = {first_nan: 3.0, second_nan: 7.0}
     producing = capture_configuration(value)
-    assert_allclose(sum(value.values()), 10.0, atol=1e-12)
     value[first_nan] = 30.0
-    assert_allclose(sum(value.values()), 37.0, atol=1e-12)
     status = configuration_status(capture_configuration(value), producing)
     assert not status["provenance_verifiable"]
     assert not status["inputs_match"]
@@ -252,9 +250,7 @@ def test_undeclared_scalar_and_container_state_remains_unverifiable() -> None:
     for value in values:
         value.offset = 2.0
         producing = capture_configuration(value)
-        assert_allclose(value.offset, 2.0, atol=1e-12)
         value.offset = 5.0
-        assert_allclose(value.offset, 5.0, atol=1e-12)
         status = configuration_status(capture_configuration(value), producing)
         assert not status["provenance_verifiable"]
         assert not status["inputs_changed"]

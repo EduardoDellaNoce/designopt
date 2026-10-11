@@ -12,3 +12,8 @@ Option F: rocket
 Option G: mako
 Option H: turbo
 
+Each comma-separated value (CSV) table starts with a red, green, and blue (RGB) header.
+Each following numeric row contains three channel values normalized to [0, 1].
+The row order defines the palette sequence consumed by `designopt.core.plotting.colormap_viridis`.
+Resampling interpolates positions across that sequence.
+

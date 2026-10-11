@@ -401,18 +401,33 @@ class GeometryCompatibilityTests(unittest.TestCase):
         self.assertIs(set_figure_size(figure, [10, 5], units="centimeters"), figure)
         np.testing.assert_allclose(figure.get_size_inches(), np.array([10, 5]) / 2.54)
 
-    def test_color_palettes_and_converters(self) -> None:
-        """Named palettes, hexadecimal widths, and colormaps return normalized red, green, and blue
-        (RGB).
-        """
+    def test_ibm_named_palette_has_known_blue_channels(self) -> None:
+        """The authored blue has known red, green, and blue (RGB) channels.
 
+        Division by 255 normalizes their eight-bit values into the unit interval.
+        """
         np.testing.assert_allclose(color_palette_ibm("blue"), np.array([[100, 143, 255]]) / 255)
+
+    def test_okabe_ito_named_palette_has_known_orange_channels(self) -> None:
+        """The authored orange has known red, green, and blue (RGB) channels.
+
+        Division by 255 normalizes their eight-bit values into the unit interval.
+        """
         np.testing.assert_allclose(
             color_palette_okabe_ito("orange"), np.array([[230, 159, 0]]) / 255
         )
+
+    def test_tum_lpl_named_palette_has_known_blue_channels(self) -> None:
+        """The authored TUM blue has known red, green, and blue (RGB) channels.
+
+        Division by 255 normalizes their eight-bit values into the unit interval.
+        """
         np.testing.assert_allclose(
             color_palette_tum_lpl("TUM-blue"), np.array([[0, 101, 189]]) / 255
         )
+
+    def test_tol_palette_preserves_named_anchors_and_cyclic_indices(self) -> None:
+        """Named colors retain their anchors, and cyclic sunset indices select the same anchor."""
         np.testing.assert_allclose(
             color_palette_tol(["blue", "red"]),
             np.array([[68, 119, 170], [238, 102, 119]]) / 255,
@@ -421,21 +436,43 @@ class GeometryCompatibilityTests(unittest.TestCase):
             color_palette_tol([0, 12], "sunset"),
             np.array([[54, 75, 154], [54, 75, 154]]) / 255,
         )
+
+    def test_tol_smooth_rainbow_contains_finite_unit_rgb_channels(self) -> None:
+        """The smooth palette has one RGB triplet per color, with each channel in [0, 1]."""
         rainbow = color_palette_tol(palette_type="smooth-rainbow")
         self.assertEqual(rainbow.shape[1], 3)
         self.assertTrue(np.all(np.isfinite(rainbow)))
         self.assertTrue(np.all((rainbow >= 0.0) & (rainbow <= 1.0)))
+
+    def test_hex_color_predicate_accepts_complete_rgb_triplets(self) -> None:
+        """A six-digit triplet is valid, while an incomplete channel grouping is invalid."""
         self.assertTrue(is_hex_color("#FF8000"))
         self.assertFalse(is_hex_color("#FFFF"))
+
+    def test_hex_converter_normalizes_each_eight_bit_channel(self) -> None:
+        """Hexadecimal FF, 80, and 00 represent channels 255, 128, and zero."""
         np.testing.assert_allclose(convert_hexcode_to_rgb("#FF8000"), [[1, 128 / 255, 0]])
+
+    def test_base10_converter_uses_the_low_byte_for_red(self) -> None:
+        """Packed integer 255 sets the red byte and leaves green and blue zero."""
         np.testing.assert_allclose(convert_base10hexcode_to_rgb(255), [1, 0, 0])
+
+    def test_color_converter_accepts_names_and_hex_codes_together(self) -> None:
+        """A mixed request preserves input order and produces normalized RGB rows."""
         np.testing.assert_allclose(
             convert_color_name_or_hexcode_to_rgb(["red", "00FF00"]),
             [[1, 0, 0], [0, 1, 0]],
         )
+
+    def test_default_colormap_loading_honors_requested_resolution(self) -> None:
+        """The default map returns the requested number of red, green, and blue rows."""
         self.assertEqual(colormap_viridis(number_levels=5).shape, (5, 3))
-        self.assertEqual(colormap_viridis("rocket", 7).shape, (7, 3))
-        self.assertEqual(colormap_viridis("mako", 9).shape, (9, 3))
+
+    def test_named_colormap_loading_honors_each_requested_resolution(self) -> None:
+        """Each named map returns the requested number of red, green, and blue rows."""
+        for name, levels in (("rocket", 7), ("mako", 9)):
+            with self.subTest(name=name):
+                self.assertEqual(colormap_viridis(name, levels).shape, (levels, 3))
 
 
 if __name__ == "__main__":

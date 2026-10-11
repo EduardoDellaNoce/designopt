@@ -23,7 +23,6 @@ from contextlib import contextmanager
 from io import StringIO
 from pathlib import Path
 from threading import Barrier
-from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -165,6 +164,8 @@ class DifferentiationTests(unittest.TestCase):
         self.assertEqual(result.shape, (0, 2, 3))
 
     def test_hessian_quadratic(self) -> None:
+        """For symmetric matrix A, the quadratic x^T A x has gradient 2Ax and Hessian 2A."""
+
         matrix = np.array([[2.0, 0.5], [0.5, 3.0]])
 
         def function(points: np.ndarray) -> np.ndarray:
@@ -290,8 +291,15 @@ class SpreadsheetAndArchiveTests(unittest.TestCase):
         self.assertEqual(parse_spreadsheet_value(malicious), malicious)
 
     def test_malformed_literals_raise(self) -> None:
-        for literal in ("[1 2", "[1; 2 3]", "{1,}", "{1;2,3}"):
-            with self.subTest(literal=literal), self.assertRaises(ValueError):
+        """Incomplete delimiters, empty cells, and unequal row widths identify the grammar error."""
+
+        for literal, token in (
+            ("[1 2", "square brackets"),
+            ("[1; 2 3]", "equal width"),
+            ("{1,}", "elements"),
+            ("{1;2,3}", "equal width"),
+        ):
+            with self.subTest(literal=literal), self.assertRaisesRegex(ValueError, token):
                 parse_spreadsheet_value(literal)
 
     def test_spreadsheet_literal_resource_limits(self) -> None:
@@ -309,12 +317,22 @@ class SpreadsheetAndArchiveTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "elements"):
             parse_spreadsheet_value("{1, {2, 3}}", maximum_elements=2)
 
-    def test_run_archive_collision_logging_and_traversal(self) -> None:
+    def test_run_directory_creation_preserves_existing_collisions(self) -> None:
+        """Repeated directory requests return distinct paths inside the supplied root."""
+
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             first = create_run_directory(root, "case")
             second = create_run_directory(root, "case")
             self.assertNotEqual(first, second)
+            self.assertTrue(first.is_dir())
+            self.assertTrue(second.is_dir())
+
+    def test_run_archive_captures_logging_and_restores_console_streams(self) -> None:
+        """The diary contains supplied markers and exit restores the original console streams."""
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
             logger = logging.getLogger("sso-test-run-archive")
             self.addCleanup(logger.setLevel, logger.level)
             logger.setLevel(logging.INFO)
@@ -332,8 +350,15 @@ class SpreadsheetAndArchiveTests(unittest.TestCase):
             self.assertIn("recorded", diary)
             self.assertIn("standard output marker", diary)
             self.assertIn("standard error marker", diary)
-            with self.assertRaises(ValueError):
-                create_run_directory(root, "../escape")
+
+    def test_run_directory_rejects_parent_traversal(self) -> None:
+        """A folder name cannot escape the supplied root through a parent path component."""
+
+        with (
+            tempfile.TemporaryDirectory() as temporary,
+            self.assertRaisesRegex(ValueError, "folder_name"),
+        ):
+            create_run_directory(Path(temporary), "../escape")
 
     def test_run_directory_creation_is_atomic_under_concurrency(self) -> None:
         """Concurrent callers receive distinct directories without a gap between checking and
@@ -434,36 +459,36 @@ class SpreadsheetAndArchiveTests(unittest.TestCase):
                 archive_files(run, ("escape/data.txt",), (search,))
             self.assertEqual(sentinel.read_text(encoding="utf-8"), "outside")
 
-    def test_archive_files_rolls_back_a_failed_copy_batch(self) -> None:
-        """After a controlled copy failure, preserve all previously archived files."""
+    def test_archive_files_preserves_prior_bytes_after_a_conflicting_batch(self) -> None:
+        """A destination cannot be both file and directory; failure leaves prior bytes intact."""
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             search = root / "search"
+            second_search = root / "second-search"
             run = root / "run"
             search.mkdir()
+            (second_search / "entry").mkdir(parents=True)
             run.mkdir()
             (search / "prior.txt").write_text("prior", encoding="utf-8")
             archive_files(run, ("prior.txt",), (search,))
             prior_tree = _archive_tree(run)
             (search / "first.txt").write_text("first", encoding="utf-8")
-            (search / "second.txt").write_text("second", encoding="utf-8")
+            (search / "entry").write_text("file", encoding="utf-8")
+            (second_search / "entry" / "child.txt").write_text("child", encoding="utf-8")
 
-            def failing_copy(source: Path, target: Path) -> None:
-                """Fail for one controlled source independently of copy ordering."""
-                if Path(source).resolve() == (search / "second.txt").resolve():
-                    raise OSError("injected copy failure")
-                target.write_bytes(source.read_bytes())
-
-            with (
-                patch("designopt.core.io.run_archive.shutil.copy2", side_effect=failing_copy),
-                self.assertRaisesRegex(OSError, "injected copy failure"),
-            ):
-                archive_files(run, ("first.txt", "second.txt"), (search,))
+            # Both source paths exist. Their destinations conflict regardless of copy order.
+            # A real filesystem failure exercises atomic batch behavior without replacing copy2.
+            with self.assertRaisesRegex(OSError, "entry"):
+                archive_files(
+                    run,
+                    ("first.txt", "entry", "entry/child.txt"),
+                    (search, second_search),
+                )
 
             self.assertEqual((run / "Files" / "prior.txt").read_text(encoding="utf-8"), "prior")
             self.assertFalse((run / "Files" / "first.txt").exists())
-            self.assertFalse((run / "Files" / "second.txt").exists())
+            self.assertFalse((run / "Files" / "entry").exists())
             self.assertEqual(_archive_tree(run), prior_tree)
 
     @pytest.mark.slow
@@ -502,8 +527,8 @@ class SpreadsheetAndArchiveTests(unittest.TestCase):
             self.assertFalse((run / "Files" / "uncommitted.txt").exists())
             self.assertEqual(_archive_tree(run), prior_tree | {Path("Files/added.txt"): b"added"})
 
-    def test_archive_files_serializes_same_run_updates_and_rejects_existing_links(self) -> None:
-        """Preserve concurrent additions and reject archive trees that already contain links."""
+    def test_archive_files_serializes_same_run_updates(self) -> None:
+        """Concurrent additions retain both files rather than replacing each other's state."""
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -529,6 +554,17 @@ class SpreadsheetAndArchiveTests(unittest.TestCase):
             self.assertEqual((run / "Files" / "first.txt").read_text(), "first")
             self.assertEqual((run / "Files" / "second.txt").read_text(), "second")
 
+    def test_archive_files_rejects_existing_archive_links(self) -> None:
+        """A redirected archive subtree is rejected without altering its outside target."""
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            search = root / "search"
+            run = root / "run"
+            search.mkdir()
+            run.mkdir()
+            (search / "prior.txt").write_text("prior", encoding="utf-8")
+            archive_files(run, ("prior.txt",), (search,))
             outside = root / "outside"
             outside.mkdir()
             sentinel = outside / "sentinel.txt"

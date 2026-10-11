@@ -180,7 +180,7 @@ def test_lp_membership_supports_lower_dimensional_convex_sets(
     labels, scores = is_in_convex_hull_linear_programming(generators, queries)
     assert_array_equal(labels, expected)
     assert_allclose(scores, np.where(expected, -1, 1), rtol=1e-12, atol=1e-12)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="ambient dimension"):
         convex_hull(generators)
 
 

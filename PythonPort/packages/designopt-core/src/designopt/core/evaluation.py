@@ -220,13 +220,23 @@ class DeficitConversionPolicy(ImmutableArrayRecord):
     normalization_factor : array_like, optional
         Positive finite divisors, or NaN for automatic limit-based factors.
     weight : array_like, default=1.0
-        Positive finite common limit weights.
+        Positive finite common limit weights. Multiply positive normalized differences by
+        these weights. Divide nonpositive normalized differences by these weights.
     weight_lower_limit, weight_upper_limit : array_like or None, optional
         Direction-specific weights overriding ``weight``.
     normalize_with_measure : bool, default=False
         Permit observed statistics in automatic normalization. For comparable batches,
         retain the factors returned from a reference batch and create a policy with those
         explicit factors before converting other batches.
+
+    Notes
+    -----
+    A positive normalized difference violates a limit. A nonpositive difference satisfies it.
+    For difference ``d`` and weight ``w``, use ``w*d`` when ``d > 0`` and ``d/w`` otherwise.
+    The larger weighted lower/upper difference determines the deficit.
+    Increasing a weight raises violations and moves satisfying margins toward zero.
+    Positive weights preserve feasibility signs in exact arithmetic.
+    They can change rankings and the controlling limit.
     """
 
     lower_limit: object = -np.inf
@@ -459,8 +469,8 @@ def measure_to_deficit(
 ) -> tuple[FloatArray, FloatArray]:
     """Convert each measure to a weighted deficit relative to its limits.
 
-    Normalize each limit difference and select the larger signed violation. Positive deficits
-    violate a limit.
+    Normalize each active limit difference, apply sign-dependent weights, and select the larger
+    weighted difference. Positive deficits violate a limit.
 
     Per-measure vectors match the final axis of the measure matrix and apply to every sample
     row. NumPy performs this shape expansion during arithmetic, called broadcasting. A row shape
@@ -479,7 +489,8 @@ def measure_to_deficit(
         Positive factor per measure. NaN entries are computed with
         :func:`measure_normalization_factor`.
     weight : array_like, default=1.0
-        Common scalar or per-measure penalty weight used for both limits.
+        Positive finite scalar or per-measure weight used for both limits. Multiply positive
+        normalized differences by this weight. Divide nonpositive differences by this weight.
     weight_lower_limit, weight_upper_limit : array_like, optional
         Direction-specific weights overriding ``weight``.
     normalize_with_measure : bool, default=False
@@ -500,6 +511,19 @@ def measure_to_deficit(
         If measures contain NaN, shapes are incompatible, limits are reversed, factors are
         invalid, or weights are not positive and finite. Nonfinite converted deficits from
         finite observations and finite active limits also raise a range diagnostic.
+
+    Notes
+    -----
+    For a lower limit, the normalized difference is ``d = (lower_limit - measure) / factor``.
+    For an upper limit, it is ``d = (measure - upper_limit) / factor``.
+    Here ``factor`` is the positive normalization factor for that measure.
+    Weight each difference as ``w*d`` when ``d > 0`` and ``d/w`` otherwise.
+    Select the larger weighted lower/upper difference.
+
+    Increasing a weight raises violations and moves satisfying margins toward zero.
+    Positive weights preserve feasibility signs in exact arithmetic.
+    They can change rankings and the controlling limit.
+    For example, normalized differences -2 and 2 with weight 2 become -1 and 4.
 
     Empty batches are valid and return an empty deficit matrix with the same column count plus
     one validated normalization factor per measure. Skip inactive limits before subtraction,

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Explain sign-dependent deficit weights, ray-transition assumptions, growth-distance norms, and linear-constraint scores.
+  Correct the functional-design factory help. Document packaged palette inputs and remove its unused private file reader.
+- Check workbook conversion and failed archive batches with controlled files. Keep lifecycle, ownership, and serialization checks.
+
 - Explain numerical, mapping, sampling, input, and plotting contracts through their implemented behavior and mathematical assumptions.
   Preserve extension hooks and scientific defaults. Test observable values and ownership with failure-safe resource cleanup.
 
