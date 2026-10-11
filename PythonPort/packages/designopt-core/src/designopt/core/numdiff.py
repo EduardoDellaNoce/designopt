@@ -321,6 +321,17 @@ def gradient(
 
     Notes
     -----
+    When ``step_size`` is omitted, the base step is ``epsilon**(1/m)``. Here ``epsilon`` is
+    float64 machine precision. The degree ``m`` identifies the first uncancelled stencil moment
+    beyond the reproduced polynomial degrees. A stencil moment is the sum of each weight times
+    its offset raised to that degree. For a smooth function, this moment produces leading
+    first-derivative approximation error proportional to ``h**(m-1)``. Response rounding error
+    grows roughly as ``epsilon/h``. Balancing these terms gives ``h`` proportional to
+    ``epsilon**(1/m)``. The three-point centered stencil ``(-1, 0, 1)`` has ``m=3`` and a cube-root
+    scale. The two-point forward stencil ``(0, 1)`` has ``m=2`` and a square-root scale.
+    This heuristic omits unknown derivative magnitudes, response scale, and function noise;
+    it does not guarantee an accurate derivative or an optimal step.
+
     The evaluation order is sample-first: an optional base point, then perturbations grouped by
     dimension. Coefficients numerically equal to zero are omitted from the evaluation set. Steps
     that collapse, overflow, or differ materially from their requested offsets raise
@@ -952,6 +963,17 @@ def _step_sizes(
     ------
     ValueError
         If explicit step shape/values are invalid or relative scaling overflows.
+
+    Notes
+    -----
+    For inferred steps, inspect the moment at the stencil size and increase its degree if it
+    cancels numerically. A moment sums each coefficient times its offset raised to that degree.
+    If the first uncancelled moment has degree ``m``, smooth first-derivative approximation error
+    scales as ``h**(m-1)``. Response rounding error grows roughly as ``epsilon/h``, where
+    ``epsilon`` is float64 machine precision. Balancing these terms gives ``h`` proportional to
+    ``epsilon**(1/m)``. The centered stencil ``(-1, 0, 1)`` gives a cube-root scale; the forward
+    stencil ``(0, 1)`` gives a square-root scale. This heuristic omits unknown derivative
+    magnitudes, response scale, and function noise. It does not replace representability checks.
     """
     if step_size is None:
         leading_degree = relative.size

@@ -647,7 +647,7 @@ def point_hit_and_run_sample(
 ) -> FloatArray:
     """Sample a feasible box region with a hybrid hit-and-run and adaptive ball-walk chain.
 
-    Alternate bounded directional moves with local ball proposals. Acceptance-rate feedback
+    Alternate bounded directional moves with local shell proposals. Acceptance-rate feedback
     adjusts the ball radius within the configured bounds.
 
     Each transition proposes a candidate from the current point. Under a fixed proposal rule,
@@ -685,8 +685,19 @@ def point_hit_and_run_sample(
     Notes
     -----
     Hit-and-run chooses a random line through the current point and moves within its feasible
-    interval. A ball walk proposes a local displacement; its scale can differ by coordinate. The
-    chain mixes these moves and adapts the ball radius to observed acceptance. Burn-in means
+    interval. The chain maps free coordinates to the interval [0, 1] before proposing moves.
+    Free coordinates have nonzero box width; fixed coordinates remain unchanged. For a local
+    ball-walk move, it draws a uniform unit direction ``u`` over the free coordinates, then
+    proposes ``current + radius * u`` with elementwise multiplication.
+    The radius vector scales each coordinate direction. In physical coordinates, box lengths
+    also scale the move. Proposals lie on this scaled sphere's surface, called a shell;
+    the method does not draw a random interior radius. Normalizing independent Gaussian
+    coordinates gives uniform directions because their joint distribution is rotation-invariant.
+    With ``ball_walk_ensure_in_box=True``, ray truncation shortens moves that cross the box
+    boundary.
+    The region criterion can still reject the shortened proposal.
+
+    The chain mixes these moves and adapts the ball radius to observed acceptance. Burn-in means
     discarded initial moves. Under ``"max-distance"`` thinning, one intermediate state is
     selected to improve separation from previously returned rows.
     """

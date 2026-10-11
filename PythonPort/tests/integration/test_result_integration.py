@@ -35,9 +35,11 @@ def test_solution_space_value_objects_copy_and_freeze_arrays() -> None:
     )
     source[:] = 8.0
 
-    np.testing.assert_array_equal(box.lower, [0.0, 1.0])
-    np.testing.assert_array_equal(evaluation.performance_deficit[:, 0], [0.0, 1.0])
-    np.testing.assert_array_equal(labels.score, [0.0, 1.0])
+    np.testing.assert_allclose(box.lower, [0.0, 1.0], rtol=1e-14, atol=1e-14)
+    np.testing.assert_allclose(
+        evaluation.performance_deficit[:, 0], [0.0, 1.0], rtol=1e-14, atol=1e-14
+    )
+    np.testing.assert_allclose(labels.score, [0.0, 1.0], rtol=1e-14, atol=1e-14)
     for array in (
         box.lower,
         box.upper,
@@ -58,8 +60,8 @@ def test_cross_package_results_do_not_alias_caller_arrays() -> None:
     truss = TrussResult(source, source, source, source[0], source[0])
     source[:] = 9.0
 
-    np.testing.assert_array_equal(active.design_samples, [[1.0, 2.0]])
-    np.testing.assert_array_equal(truss.displacements, [[1.0, 2.0]])
+    np.testing.assert_allclose(active.design_samples, [[1.0, 2.0]], rtol=1e-14, atol=1e-14)
+    np.testing.assert_allclose(truss.displacements, [[1.0, 2.0]], rtol=1e-14, atol=1e-14)
     for array in (
         active.design_samples,
         active.measures,

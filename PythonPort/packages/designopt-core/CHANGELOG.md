@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Explain local shell proposals, inferred derivative-step error balance, and failed figure-export window behavior.
+  Preserve sampling, derivative, and export defaults.
+- Supply workbook loaders for controlled lifecycle checks. Keep default loading and archive admission unchanged.
+  Explain numerical test expectations and use explicit tolerances for copied floating-point evidence.
+
 - Explain sign-dependent deficit weights, ray-transition assumptions, growth-distance norms, and linear-constraint scores.
   Correct the functional-design factory help. Document packaged palette inputs and remove its unused private file reader.
 - Check workbook conversion and failed archive batches with controlled files. Keep lifecycle, ownership, and serialization checks.

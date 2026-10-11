@@ -18,6 +18,17 @@ Declare design dimensions with an `(0, dimensions)` step matrix.
 Gradients infer the default absolute step from their finite-difference stencil.
 Hessians use the default absolute step `1e-4`.
 A stencil specifies the offset points and weights used to estimate a derivative.
+The inferred gradient base step is `epsilon**(1/m)`, where `epsilon` is float64 machine precision.
+The degree `m` identifies the first uncancelled stencil moment beyond the reproduced polynomial degrees.
+A stencil moment sums each weight times its offset raised to that degree.
+For smooth functions, this moment produces first-derivative approximation error proportional to `h**(m-1)`.
+Response rounding error grows roughly as `epsilon/h`.
+Balancing these terms gives `h` proportional to `epsilon**(1/m)`.
+The three-point centered stencil `(-1, 0, 1)` has `m=3` and a cube-root scale.
+The two-point forward stencil `(0, 1)` has `m=2` and a square-root scale.
+This heuristic omits unknown derivative magnitudes, response scale, and function noise.
+It does not guarantee an accurate derivative or an optimal step.
+
 Floating-point coordinates can make a small absolute step disappear or round substantially.
 Both routines validate actual offsets before calling the function.
 They raise a `step_size` error if an offset collapses, overflows, or differs by more than `1e-4` of its requested magnitude.

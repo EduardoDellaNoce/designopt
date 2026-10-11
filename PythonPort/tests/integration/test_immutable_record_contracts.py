@@ -142,13 +142,13 @@ def test_recursive_snapshots_break_aliases_and_reject_nested_mutation() -> None:
 
     source[:] = -1.0
     payload["history"][0][:] = -2.0  # type: ignore[index]
-    np.testing.assert_array_equal(record.samples, np.arange(6.0).reshape(3, 2))
+    np.testing.assert_allclose(record.samples, np.arange(6.0).reshape(3, 2), rtol=1e-14, atol=1e-14)
     assert isinstance(record.payload, Mapping)
     history = record.payload["history"]
     assert isinstance(history, tuple)
     nested = history[0]
     assert isinstance(nested, np.ndarray)
-    np.testing.assert_array_equal(nested, np.array([[2.0, 3.0], [4.0, 5.0]]))
+    np.testing.assert_allclose(nested, np.array([[2.0, 3.0], [4.0, 5.0]]), rtol=1e-14, atol=1e-14)
     assert not record.samples.flags.writeable
     assert record.samples.flags.owndata
     assert not nested.flags.writeable
@@ -208,8 +208,12 @@ def test_native_gp_training_and_prediction_exposure_is_read_only() -> None:
     measures[:] = -1.0
 
     assert model.design_samples is not None and model.measures is not None
-    np.testing.assert_array_equal(model.design_samples[:, 0], np.array([0.0, 1.0, 2.0]))
-    np.testing.assert_array_equal(model.measures[:, 0], np.array([0.0, 1.0, 4.0]))
+    np.testing.assert_allclose(
+        model.design_samples[:, 0], np.array([0.0, 1.0, 2.0]), rtol=1e-14, atol=1e-14
+    )
+    np.testing.assert_allclose(
+        model.measures[:, 0], np.array([0.0, 1.0, 4.0]), rtol=1e-14, atol=1e-14
+    )
     assert not model.design_samples.flags.writeable
     assert not model.measures.flags.writeable
     with pytest.raises(ValueError):

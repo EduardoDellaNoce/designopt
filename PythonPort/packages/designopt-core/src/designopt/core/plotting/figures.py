@@ -454,8 +454,10 @@ def save_print_figure(
 ) -> tuple[Path, ...]:
     """Save a figure using supported portable print controls.
 
-    Validate controls before changing the figure. After a failed export, restore the changed
-    properties and preserve completed files. Successful exports retain the selected figure settings.
+    Validate controls before changing the figure. After a failed export, restore figure size,
+    background color, and properties selected through ``figure_options``. Preserve completed files.
+    Supported graphical user interface (GUI) window movement can remain after failure.
+    Successful exports retain the selected figure settings.
 
     Parameters
     ----------
@@ -522,7 +524,10 @@ def save_print_figure(
     temporary files before committing completed outputs. Handled rendering or commit failures
     preserve prior destination bytes and remove newly created outputs. Recovery failures retain
     backups as described by :func:`designopt.core.io.outputs.staged_output_files`. A failed
-    export restores the figure properties changed by this operation.
+    export restores figure size, background color, and properties selected through
+    ``figure_options``. Supported GUI window movement can remain after export failure.
+    The exporter stores those property values for recovery but does not store the GUI window
+    position.
     """
 
     normalized_content = content_type.casefold()

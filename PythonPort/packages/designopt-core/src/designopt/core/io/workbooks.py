@@ -205,6 +205,7 @@ def read_workbook_model_data(
     quantity_columns: Integral | Sequence[object] = (),
     has_header: bool,
     limits: WorkbookReadLimits | ResourceBudgetPolicy | None = None,
+    workbook_loader: Callable[..., object] | None = None,
 ) -> WorkbookModelData:
     """Read paired design and measure samples from a one- or two-sheet ``.xlsx`` workbook.
 
@@ -214,7 +215,8 @@ def read_workbook_model_data(
     Parameters
     ----------
     filename : path_like
-        Existing Excel ``.xlsx`` workbook accepted by OpenPyXL.
+        Path to an Excel ``.xlsx`` workbook. The default OpenPyXL loader requires an
+        existing file. A supplied loader receives this path.
     quantity_columns : int or sequence of int, optional
         In one-sheet mode, unique measure-column indices starting at zero for the first
         column. Ignored when two worksheets are present.
@@ -223,6 +225,10 @@ def read_workbook_model_data(
         ``Column2``, and so on.
     limits : WorkbookReadLimits or ResourceBudgetPolicy or None, optional
         Resource policy. ``None`` selects conservative default limits.
+    workbook_loader : callable or None, optional
+        Load a workbook with the keyword arguments ``filename``, ``read_only=True``, and
+        ``data_only=True``. Return an object exposing ``worksheets`` and ``close()``.
+        The reader closes that object after success or failure. ``None`` uses OpenPyXL.
 
     Returns
     -------
@@ -234,7 +240,7 @@ def read_workbook_model_data(
     ImportError
         If optional OpenPyXL or safe XML parsing support is unavailable or incomplete.
     TypeError
-        If has_header, quantity_columns, or limits has an unsupported type.
+        If has_header, quantity_columns, limits, or workbook_loader has an unsupported type.
     ValueError
         If workbook metadata, resource limits, sheet counts, row pairing, or column selection
         is invalid.
@@ -246,10 +252,11 @@ def read_workbook_model_data(
     first sheet contains designs and the second measures. Every cell is converted independently
     to ``float`` and unparseable or empty values become ``NaN``.
 
-    OpenPyXL is imported only when this function is called. Install the ``designopt-core[io]``
-    extra to enable it.
+    Without a supplied loader, import OpenPyXL only when this function is called. Install the
+    ``designopt-core[io]`` extra to enable it. A supplied loader controls workbook creation at
+    the file-reading boundary. Existing files still receive archive and coordinate checks.
 
-    The loader closes the workbook after success or failure. Checked worksheet extents prevent
+    The reader closes the workbook after success or failure. Checked worksheet extents prevent
     misleading dimension metadata from truncating values or expanding sparse cells without limits.
     """
 
@@ -265,6 +272,8 @@ def read_workbook_model_data(
     )
     if not isinstance(resource_limits, WorkbookReadLimits):
         raise TypeError("limits must be WorkbookReadLimits, ResourceBudgetPolicy, or None")
+    if workbook_loader is not None and not callable(workbook_loader):
+        raise TypeError("workbook_loader must be callable or None")
     path = Path(filename)
     if path.is_file() and path.stat().st_size > resource_limits.maximum_file_bytes:
         raise ValueError(
@@ -272,16 +281,19 @@ def read_workbook_model_data(
             f"{resource_limits.maximum_file_bytes:,} bytes"
         )
     worksheet_info = preflight_workbook_worksheets(path, resource_limits) if path.is_file() else ()
-    try:
-        openpyxl = import_module("openpyxl")
-    except ImportError as error:
-        raise ImportError(
-            "Excel workbook support requires the optional 'designopt-core[io]' extra"
-        ) from error
-    load_workbook_object = openpyxl.__dict__.get("load_workbook")
-    if not callable(load_workbook_object):
-        raise ImportError("the installed OpenPyXL package does not expose load_workbook")
-    load_workbook = cast(Callable[..., object], load_workbook_object)
+    if workbook_loader is None:
+        try:
+            openpyxl = import_module("openpyxl")
+        except ImportError as error:
+            raise ImportError(
+                "Excel workbook support requires the optional 'designopt-core[io]' extra"
+            ) from error
+        load_workbook_object = openpyxl.__dict__.get("load_workbook")
+        if not callable(load_workbook_object):
+            raise ImportError("the installed OpenPyXL package does not expose load_workbook")
+        load_workbook = cast(Callable[..., object], load_workbook_object)
+    else:
+        load_workbook = workbook_loader
     workbook = cast(
         _Workbook,
         load_workbook(filename=path, read_only=True, data_only=True),

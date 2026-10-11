@@ -1,7 +1,7 @@
 """Check workbook column selection, numeric conversion, and resource cleanup.
 
-Tiny real workbooks verify paired data and sheet-count validation. Scoped loader substitution
-checks explicit workbook closure because the public reader does not expose an owned handle.
+Tiny real workbooks verify paired data and sheet-count validation. An explicit loader supplies
+controlled workbook resources so lifecycle tests can observe closure after success or failure.
 A fixture supplies workbook data that sets up the controlled test conditions.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
@@ -12,10 +12,9 @@ from __future__ import annotations
 
 import tempfile
 import unittest
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
-from unittest.mock import patch
+from types import SimpleNamespace
 
 import numpy as np
 from numpy.testing import assert_allclose
@@ -66,16 +65,14 @@ class _FakeWorksheet:
         return (tuple(SimpleNamespace(value=value) for value in row) for row in self._rows)
 
 
-def _openpyxl_module(workbook: _FakeWorkbook) -> ModuleType:
-    """Supply a controlled loader for explicit lifecycle checks only."""
-    module = ModuleType("openpyxl")
+def _workbook_loader(workbook: _FakeWorkbook) -> Callable[..., _FakeWorkbook]:
+    """Supply the workbook resource that a lifecycle test needs to observe."""
 
     def load_workbook(**_: object) -> _FakeWorkbook:
         """Return the controlled workbook without constraining loader options."""
         return workbook
 
-    module.__dict__["load_workbook"] = load_workbook
-    return module
+    return load_workbook
 
 
 class WorkbookDataTests(unittest.TestCase):
@@ -158,12 +155,9 @@ class WorkbookDataTests(unittest.TestCase):
     def test_reader_closes_workbook_after_success(self) -> None:
         """A returned numeric result does not retain the loader's workbook resource."""
         workbook = _FakeWorkbook([_FakeWorksheet((("x",), (2,)))])
-        # Patch only this reader's dependency lookup. The context restores it on every exit.
-        with patch(
-            "designopt.core.io.workbooks.import_module",
-            return_value=_openpyxl_module(workbook),
-        ):
-            data = read_workbook_model_data(self.path, has_header=True)
+        data = read_workbook_model_data(
+            self.path, has_header=True, workbook_loader=_workbook_loader(workbook)
+        )
         assert_allclose(data.design_samples, [[2]])
         self.assertTrue(workbook.closed)
 
@@ -177,6 +171,13 @@ class WorkbookDataTests(unittest.TestCase):
             ),
             (_FakeWorkbook([_FakeWorksheet(()) for _ in range(3)]), {}, "sheets"),
             (
+                _FakeWorkbook(
+                    [_FakeWorksheet((("x",), (1,), (2,))), _FakeWorksheet((("y",), (3,)))]
+                ),
+                {},
+                "row counts",
+            ),
+            (
                 _FakeWorkbook([_FakeWorksheet((("A",), (1,), (2,)))]),
                 {"limits": WorkbookReadLimits(maximum_rows=2)},
                 "maximum_rows",
@@ -188,13 +189,20 @@ class WorkbookDataTests(unittest.TestCase):
             ),
         )
         for workbook, options, token in cases:
-            with (
-                self.subTest(token=token),
-                patch(
-                    "designopt.core.io.workbooks.import_module",
-                    return_value=_openpyxl_module(workbook),
-                ),
-                self.assertRaisesRegex(ValueError, token),
-            ):
-                read_workbook_model_data(self.path, has_header=True, **options)
+            with self.subTest(token=token), self.assertRaisesRegex(ValueError, token):
+                read_workbook_model_data(
+                    self.path,
+                    has_header=True,
+                    workbook_loader=_workbook_loader(workbook),
+                    **options,
+                )
             self.assertTrue(workbook.closed)
+
+    def test_noncallable_loader_is_rejected_before_workbook_access(self) -> None:
+        """Reject an unusable loader before opening a nonexistent workbook path."""
+        with self.assertRaisesRegex(TypeError, "workbook_loader"):
+            read_workbook_model_data(
+                self.path,
+                has_header=True,
+                workbook_loader=3,  # type: ignore[arg-type]
+            )

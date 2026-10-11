@@ -104,6 +104,14 @@ class EvaluationTests(unittest.TestCase):
             measure_to_deficit(measure, weight=[1.0, 0.0, 1.0])
 
     def test_deficit_scores_and_unbounded_entries(self) -> None:
+        """Check satisfaction labels and scores for finite margins and inactive requirements.
+
+        Nonpositive deficits satisfy each requirement. Equal weights give the negative geometric
+        mean of margins. For two margins, this mean is the square root of their product:
+        -sqrt(0.5 * 0.25). The Euclidean violation norm is the square root of summed squared
+        positive deficits, here sqrt(3**2) = 3.
+        Negative infinity marks an inactive requirement. A zero margin gives a zero good score.
+        """
         label, score = deficit_to_label_score(
             [[-0.5, -0.25], [3.0, -np.inf], [0.0, -1.0]], [1.0, 1.0]
         )
@@ -307,6 +315,13 @@ class SamplingTests(unittest.TestCase):
         assert_allclose(sample, [[0, 0], [1, 0], [0, 1], [1, 1]])
 
     def test_seeded_random_and_latin_hypercube(self) -> None:
+        """Check reproducible in-box draws and equal-interval coverage by Latin samples.
+
+        Strata are equal coordinate intervals after scaling each box dimension to [0, 1].
+        Ten Latin samples occupy each of ten strata once in every dimension. Strength two
+        also covers each pair of coarse strata once. Nine samples use three strata per axis,
+        so the two-dimensional coarse grid contains 3 * 3 = 9 pairs.
+        """
         box = Box(np.array([-1.0, 2.0]), np.array([1.0, 4.0]))
         first = random_sample(box, 10, rng=np.random.default_rng(123))
         second = random_sample(box, 10, rng=np.random.default_rng(123))
@@ -315,6 +330,7 @@ class SamplingTests(unittest.TestCase):
         assert_allclose(first, second)
         latin = latin_hypercube_sample(box, 10, rng=np.random.default_rng(321))
         self.assertTrue(np.all(box.classify(latin)[0]))
+        # Multiplication by ten converts each normalized coordinate to its fine stratum index.
         normalized = (latin - box.lower) / box.lengths
         for dimension in range(2):
             assert_array_equal(np.sort((normalized[:, dimension] * 10).astype(int)), np.arange(10))
@@ -327,6 +343,7 @@ class SamplingTests(unittest.TestCase):
         )
         self.assertEqual(orthogonal.shape, (9, 2))
         self.assertTrue(np.all(box.classify(orthogonal)[0]))
+        # Every coordinate pair must cover a different cell of the three-by-three coarse grid.
         coarse_strata = np.floor(3 * (orthogonal - box.lower) / box.lengths).astype(int)
         self.assertEqual(
             set(map(tuple, coarse_strata)),

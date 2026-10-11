@@ -93,6 +93,9 @@ If filesystem recovery fails, an exception group identifies retained backups for
 The contract does not provide process-crash recovery, reader isolation, or locks.
 Archive hierarchies use their separate transaction protocol.
 Caller-supplied figures remain open.
+After a failed export, `save_print_figure` restores figure size, background color, and properties selected through `figure_options`.
+Supported graphical user interface (GUI) window movement can remain after export failure.
+The exporter stores the selected property values for recovery but does not store the GUI window position.
 Rotation export restores the original camera view.
 Matplotlib's `savefig_options` override basic export defaults, including dots per inch (DPI).
 

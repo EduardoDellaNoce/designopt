@@ -95,6 +95,12 @@ class DifferentiationTests(unittest.TestCase):
     """Check finite-difference point patterns and arrays with samples on the first axis."""
 
     def test_coefficients_and_polynomial_signal(self) -> None:
+        """Check centered first-derivative weights and the analytic derivative of a cubic signal.
+
+        Unit offsets [-1, 0, 1] give (f(1) - f(-1)) / 2, hence weights [-0.5, 0, 0.5].
+        The five-point local polynomial rule differentiates a cubic exactly apart from roundoff.
+        For the controlled signal f(x) = x**3, the independent derivative is 3 * x**2.
+        """
         assert_allclose(finite_difference_coefficients([-1, 0, 1], 1), [-0.5, 0.0, 0.5])
         coordinates = np.linspace(-2.0, 2.0, 9)
         derivative = signal_derivative(coordinates**3, coordinates, 1, 5)
@@ -108,6 +114,13 @@ class DifferentiationTests(unittest.TestCase):
         assert_allclose(derivative, 3.0 * coordinates**2, rtol=2e-10, atol=2e-10)
 
     def test_gradient_vector_outputs(self) -> None:
+        """Check two output gradients at two controlled sample points.
+
+        Derivative axes are sample, output, and variable, in that order. For f1 = x**2 + y,
+        the variable derivatives are [2*x, 1]. For f2 = x*y, they are [y, x]. Substitution
+        at (2, 3) and (1, -2) gives the two literal output-gradient blocks below.
+        """
+
         def function(points: np.ndarray) -> np.ndarray:
             return np.column_stack((points[:, 0] ** 2 + points[:, 1], points[:, 0] * points[:, 1]))
 
@@ -187,6 +200,13 @@ class IntegrationTests(unittest.TestCase):
     """Check Runge--Kutta states, extra outputs, and inputs held constant per interval."""
 
     def test_rk4_exponential_and_auxiliary_output(self) -> None:
+        """Check fourth-order Runge--Kutta states and the extra output at stored times.
+
+        The ordinary differential equation x' = x with x(0) = 1 has the analytic solution exp(t).
+        The fixed 0.01 intervals make fourth-order integration accurate to the stated tolerance.
+        The supplied extra output is x + t and must use the state at each stored time.
+        """
+
         def ode(state: np.ndarray, time: float) -> tuple[np.ndarray, np.ndarray]:
             return state, np.array([state[0] + time])
 
@@ -198,6 +218,13 @@ class IntegrationTests(unittest.TestCase):
         assert_allclose(result.outputs[:, 0], result.states[:, 0] + times)
 
     def test_external_input_is_held_during_stages(self) -> None:
+        """Check that each interval uses its left endpoint's input at every internal stage.
+
+        For x' = u and x(0) = 0, a held input changes the state by u times the interval length.
+        Inputs 1 and 2 act on [0, 1] and [1, 2], giving states 0, 1, and 3. The final input
+        100 has no later interval, so it does not change the final state.
+        """
+
         def ode(
             state: np.ndarray,
             input_value: np.ndarray,
