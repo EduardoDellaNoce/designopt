@@ -4,8 +4,11 @@ Batch tables use exact ``ID`` and ``ReferenceID`` columns to identify cases. Eve
 an option.
 Python snake-case names and public CamelCase names map to typed solution-space optimization
 (SSO) options.
-Each case receives a separate random generator with the same initial state.
-This shared initial state supports controlled comparisons and sensitivity studies.
+By default, cases receive separate copies of one baseline random-generator state.
+An explicit SSO batch seed overrides each case's random_state. Without that seed, explicit case
+states control their starts and can differ. Matched starts support controlled comparisons.
+Matching initial states does not ensure identical later draws when cases consume randomness
+differently.
 Snake-case names join lowercase words with underscores. CamelCase names join words with capital
 letters.
 A typed options object stores validated named fields instead of unrestricted option keys.
@@ -172,7 +175,8 @@ class BatchSsoResult(ImmutableArrayRecord):
     cases : tuple[BatchCase, ...]
         Ordered cases retained for downstream processing.
     solution_spaces : tuple[object, ...]
-        Ordered box collection aligned with the corresponding variants or runs.
+        One box per box SSO case, or one region tuple per component SSO case,
+        aligned with case order.
     metrics : tuple[SsoMetrics, ...]
         Processed metrics aligned with the batch cases.
     optimization_results : tuple[SsoResult, ...]
@@ -550,7 +554,9 @@ def batch_sso_stochastic_analysis(
     input_limits : WorkbookReadLimits or ResourceBudgetPolicy or None
         Resource limits for input comma-separated values (CSV) or workbook tables.
     seed : int or None
-        Identical independent random number generator (RNG) starts for all cases.
+        A non-None seed initializes every case independently and overrides its
+        prepared ``random_state``. ``None`` uses each explicit case state, or a
+        copy of the common baseline state when that case state is also None.
 
     Returns
     -------
@@ -566,8 +572,14 @@ def batch_sso_stochastic_analysis(
 
     Notes
     -----
-    Every case option is validated before model work. Cases use matched independent
-    RNG starts for controlled comparisons. Optimizer progress remains live.
+    Every case option is validated before model work. By default, cases start from
+    separate copies of one baseline random number generator (RNG) state. An explicit
+    batch seed takes precedence over every prepared case ``random_state``.
+    Without a batch seed, each explicit case state controls that case; supplied generators
+    are copied. Different case states can intentionally remove matching.
+    Matched starts control initial sampling variation, not later random-draw sequences.
+    Use an explicit seed or case state to reproduce starts across batch invocations.
+    Optimizer progress remains live.
     This aggregate retains all completed traces for later scientific analysis.
     Use :func:`iter_batch_sso_stochastic_analysis` to process cases immediately or
     explicitly retain only metrics. That choice changes retained evidence, not
@@ -1230,9 +1242,9 @@ def _batch_generator(
 ) -> np.random.Generator:
     """Construct a case generator from a seed or copied generator state.
 
-    With a seed or supplied generator, each case receives the same independent starting state.
-    This controlled state makes sampling reproducible for identical inputs.
-    Without either, each case receives a fresh unseeded generator.
+    A non-None seed takes precedence. Otherwise, copy a supplied generator or initialize
+    from the selected integer state. If both inputs are None, create an unseeded generator.
+    Copying prevents case draws from advancing the supplied generator's starting state.
     """
 
     if seed is not None:
@@ -1282,8 +1294,8 @@ def iter_batch_sso_stochastic_analysis(
     fixed_options : mapping, optional
         Options applied to every case before case-specific overrides.
     evaluator_factory : callable, optional
-        Factory called with each case to create an isolated evaluator. When
-        omitted, the shared ``evaluator`` instance is reused.
+        Zero-argument or case-aware factory creating an isolated evaluator.
+        When omitted, the shared ``evaluator`` instance is reused.
     box_optimizer : callable
         Box-SSO optimizer used when ``component_layout`` is omitted.
     box_postprocessor : callable
@@ -1295,7 +1307,9 @@ def iter_batch_sso_stochastic_analysis(
     input_limits : WorkbookReadLimits or ResourceBudgetPolicy or None, optional
         Resource limits used only when ``cases`` is a comma-separated values (CSV) or workbook path.
     seed : int, optional
-        Explicit identical seed for every case.
+        A non-None seed initializes every case independently and overrides its
+        prepared ``random_state``. ``None`` uses each explicit case state, or a
+        copy of the common baseline state when that case state is also None.
     retain_optimization_results : bool, default=True
         Include each full optimization trace. Explicit ``False`` retains final
         spaces and metrics while yielding ``None`` for the trace. Optimization
@@ -1317,6 +1331,13 @@ def iter_batch_sso_stochastic_analysis(
     -----
     First advancement validates every case's options before any model work.
     Subsequent advancement runs one case. Completed traces are not accumulated.
+    An explicit batch seed overrides each prepared case ``random_state``.
+    Without that seed, an explicit case state controls its start; a case with no state
+    receives a copy of the common baseline state. Supplied generators are copied.
+    The default therefore matches initial random number generator (RNG) states across cases.
+    Different explicit case states can remove matching. Matched starts do not guarantee
+    identical later draws when cases consume randomness differently. Use an explicit seed
+    or case state to reproduce starts across batch invocations.
     Retain yielded records for later sample-level analysis, or retain only metrics
     for comparison plots. Metrics-only retention removes later trace analysis;
     it does not reduce search thoroughness or change the optimized result.

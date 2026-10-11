@@ -4,6 +4,8 @@ Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
+import logging
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import partial
@@ -14,6 +16,7 @@ import pytest
 
 from designopt.sso import (
     BatchCase,
+    BoundingBoxRegion,
     Box,
     CompensationEvaluator,
     CompensationScoring,
@@ -748,7 +751,10 @@ def test_compensation_path_has_unit_separation_for_finite_extreme_a_coordinates(
 
 
 def test_generic_stream_delivers_completed_cases_with_matched_random_starts() -> None:
-    """Advancement executes one case; equivalent cases receive identical RNG starts."""
+    """Advancement executes one case with matched random number generator (RNG) starts.
+
+    Equivalent controlled cases receive identical initial generator states.
+    """
     executed = []
 
     def runner(*, evaluator: object, rng: np.random.Generator, scale: float) -> FloatArray:
@@ -916,3 +922,79 @@ def test_generic_stream_retains_completed_output_before_later_failure() -> None:
         next(stream)
     assert caught.value is error
     assert any("variant" in note for note in error.__notes__)
+
+
+@pytest.mark.parametrize("case", ["trim", "rollback", "satisfied-purity"])
+def test_component_progress_measure_matches_the_accepted_iteration_state(
+    case: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Progress reports the accepted trimmed measure, or the prior measure when no trim occurs.
+
+    The unit interval has measure one. A controlled cut retains [0, 0.4], with measure 0.4.
+    Adaptive exploration rolls back low-purity samples.
+    Satisfied consolidation purity skips trimming.
+    Both cases retain the prior interval instead.
+    """
+    domain = Box([0.0], [1.0])
+
+    def sampler(
+        regions: Sequence[object], layout: ComponentLayout, count: int, rng: np.random.Generator
+    ) -> SamplingResult:
+        """Return one retained point and one rejected point inside the input interval."""
+        del regions, layout, count, rng
+        return SamplingResult(np.array([[0.2], [0.8]]), np.empty((0, 1)), 2, 1)
+
+    def evaluate(points: np.ndarray) -> DesignEvaluation:
+        """Return mixed labels for trimming/rollback, or satisfied labels for the no-trim case."""
+        deficit = -np.ones((len(points), 1)) if case == "satisfied-purity" else points - 0.5
+        return DesignEvaluation(deficit, np.empty((len(points), 0)))
+
+    def trimmer(
+        samples: object,
+        viable: object,
+        order: object,
+        regions: Sequence[object],
+        layout: ComponentLayout,
+        **options: object,
+    ) -> ComponentTrimResult:
+        """Return a substantial controlled interval reduction with matching geometric measure."""
+        del samples, viable, order, regions, layout, options
+        return ComponentTrimResult(
+            (BoundingBoxRegion(domain, Box([0.0], [0.4])),), np.array([0.4]), (None,)
+        )
+
+    with caplog.at_level(logging.INFO, logger="designopt.sso.component"):
+        result = optimize_components(
+            evaluate,
+            domain,
+            domain,
+            ComponentLayout((np.array([0]),), 1),
+            options=ComponentSsoOptions(
+                maximum_exploration_iterations=0 if case == "satisfied-purity" else 1,
+                maximum_consolidation_iterations=1 if case == "satisfied-purity" else 0,
+                number_samples=2,
+                growth_rate=0.0,
+                adaptive_growth=case == "rollback",
+                minimum_purity_reset=0.75 if case == "rollback" else 0.0,
+                candidate_factories=BoundingBoxRegion,
+                candidate_sampler=sampler,
+                trimmer=trimmer,
+                use_shape_samples_exploration=False,
+                use_shape_samples_consolidation=False,
+                apply_leanness=LeannessPolicy.NEVER,
+                logging_level="info",
+            ),
+        )
+    measures = [
+        float(match.group(1))
+        for record in caplog.records
+        if record.name == "designopt.sso.component" and record.levelno == logging.INFO
+        if (match := re.search(r"\bmeasure=([-+0-9.eE]+)", record.getMessage()))
+    ]
+    assert measures, "component progress must include its semantic numeric measure"
+    expected = 0.4 if case == "trim" else 1.0
+    record = result.iterations[0]
+    assert record.measure_after_trim == pytest.approx(expected, abs=1e-12)
+    assert result.candidate_regions[0].measure == pytest.approx(expected, abs=1e-12)
+    # Progress uses six significant digits; allow its documented display precision.
+    np.testing.assert_allclose(measures, record.measure_after_trim, rtol=1e-6, atol=1e-6)

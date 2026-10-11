@@ -402,14 +402,28 @@ def plot_batch_box_metrics(
     scatter_options : PlotOptions | None
         Matplotlib keyword options for the scatter graphics.
     sensitivity_all_options : PlotOptions | None
-        Options for the aggregate sensitivity plot.
+        Style options for comparisons that can vary several recorded options.
     sensitivity_individual_options : PlotOptions | None
-        Options for per-run sensitivity plots.
+        Style options for comparisons changing only the selected recorded option.
 
     Returns
     -------
     tuple[Figure, ...]
         Figures in creation order for individual, collated, scatter, and sensitivity plots.
+
+    Notes
+    -----
+    Sensitivity plots group cases by an existing reference case. Only finite
+    numeric option values are plotted. All includes related cases even when
+    other options change. Individual includes the reference and cases changing
+    the selected option while all other recorded option values and presence match.
+    Groups without their reference case are omitted.
+
+    These comparisons use the last sampled pre-trim measure, last sampled
+    purity, and total evaluated-design count. Individual controls other
+    recorded options; All can mix their effects. Interpretation also depends
+    on matching unrecorded problem inputs. The plots compare executed runs,
+    not an exact response curve or the independently measured returned geometry.
     """
 
     _require_lengths(cases, results)
@@ -517,9 +531,9 @@ def plot_batch_component_metrics(
     scatter_options : PlotOptions | None
         Matplotlib keyword options for the scatter graphics.
     sensitivity_all_options : PlotOptions | None
-        Options for the aggregate sensitivity plot.
+        Style options for comparisons that can vary several recorded options.
     sensitivity_individual_options : PlotOptions | None
-        Options for per-run sensitivity plots.
+        Style options for comparisons changing only the selected recorded option.
     box_measure_comparison : float | None
         Geometric or sampled candidate-space measure in the underlying design units.
     box_result : BoxMetricsInput | None
@@ -534,6 +548,20 @@ def plot_batch_component_metrics(
     -------
     tuple[Figure, ...]
         Figures in creation order for individual, collated, scatter, and sensitivity plots.
+
+    Notes
+    -----
+    Sensitivity plots group cases by an existing reference case. Only finite
+    numeric option values are plotted. All includes related cases even when
+    other options change. Individual includes the reference and cases changing
+    the selected option while all other recorded option values and presence match.
+    Groups without their reference case are omitted.
+
+    These comparisons use the last sampled pre-trim measure, last sampled
+    purity, and total evaluated-design count. Individual controls other
+    recorded options; All can mix their effects. Interpretation also depends
+    on matching unrecorded problem inputs. The plots compare executed runs,
+    not an exact response curve or the independently measured returned geometry.
     """
 
     _require_lengths(cases, results)

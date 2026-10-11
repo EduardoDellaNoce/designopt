@@ -24,7 +24,10 @@ class CompensationEvaluatorBehaviorTests(unittest.TestCase):
     """Check compensation starts, partitioned inputs, and retained evaluation results."""
 
     def test_sample_and_given_initial_design_sources_are_independent(self) -> None:
-        """Full-row B values and configured B starts can be enabled separately."""
+        """Full-row B values and configured B starts can be enabled separately.
+
+        A is the caller-fixed coordinate. B is the coordinate adjusted during compensation.
+        """
 
         class TargetEvaluator:
             def __init__(self, target: float) -> None:
@@ -72,17 +75,12 @@ class CompensationEvaluatorBehaviorTests(unittest.TestCase):
         np.testing.assert_allclose(given.metadata.b_space_optimal, [[0.7]])
         np.testing.assert_array_equal(given.metadata.number_initial_evaluations, [1])
 
-    def test_path_ordering_returns_a_permutation_and_caps_all_starts(self) -> None:
-        """Greedy ordering visits every row and guards unbounded start searches."""
+    def test_path_ordering_rejects_all_starts_above_the_configured_cap(self) -> None:
+        """Three possible starting rows exceed the explicit two-start limit.
 
-        samples = np.random.default_rng(8).normal(size=(300, 3))
-        order, distance = _minimum_distance_path(samples)
-        self.assertEqual(order.shape, (300,))
-        self.assertEqual(distance.shape, (300,))
-        np.testing.assert_array_equal(np.sort(order), np.arange(300))
-        self.assertTrue(np.all(np.isfinite(distance)))
-        self.assertTrue(np.all(distance >= 0.0))
-
+        None requests a search from every row. The cap bounds that repeated path work.
+        """
+        samples = np.array([[0.0, 0.0], [1.0, 0.0], [4.0, 0.0]])
         with self.assertRaisesRegex(ValueError, "limit"):
             _minimum_distance_path(samples, number_initial_points=None, maximum_initial_points=2)
 
@@ -102,7 +100,10 @@ class CompensationEvaluatorBehaviorTests(unittest.TestCase):
         np.testing.assert_allclose(np.sort(distance), [0.0, 0.25, 0.75], rtol=1e-12, atol=1e-12)
 
     def test_full_space_rows_keep_paired_starts_during_path_ordering(self) -> None:
-        """Path traversal changes evaluation order without mismatching B values."""
+        """Path traversal changes evaluation order without mismatching adjusted B-space values.
+
+        A-space values stay caller-fixed. Each B-space starting value stays paired with its A row.
+        """
 
         class PairedEvaluator:
             """Encode both coordinates in a satisfying response to detect mismatched starts."""
@@ -279,8 +280,10 @@ class CompensationEvaluatorBehaviorTests(unittest.TestCase):
     def test_constructor_partitions_full_space_inputs(self) -> None:
         """Full-design bounds, initial design, and components split into A/B space.
 
-        The mask selects columns zero and two for A-space.
-        Column one supplies the B-space bounds and initial design.
+        A-space columns zero and two remain fixed by the caller.
+        B-space column one can change within its bounds.
+        Its compensation search starts at the supplied value.
+        The Boolean mask assigns these coordinate roles before checking their independent inputs.
         """
 
         class CountingEvaluator:

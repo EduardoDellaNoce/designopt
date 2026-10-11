@@ -231,30 +231,42 @@ def plot_candidate_space_1d(
     y_value: float = 0.0,
     **kwargs: object,
 ) -> tuple[object, ...]:
-    """Plot all connected intervals in a one-dimensional candidate-space slice.
+    """Plot sampled inside intervals in a one-dimensional candidate-space slice.
 
     Parameters
     ----------
     axes : Axes
         Matplotlib axes supplied by the caller. The function draws into these axes.
     region : CandidateRegion
-        Candidate region to query or update.
+        Candidate region whose membership is classified on the slice grid.
     step_size : float
-        Positive fractional grid spacing relative to each coordinate span.
+        Positive fractional spacing limit within each coordinate span. The grid uses
+        ``ceil(1 / step_size)`` equal segments, with at least one segment.
     fixed_variables : object | None
-        Values held fixed for dimensions not shown on the one-dimensional axes.
+        One value per region coordinate. Use NaN for the one displayed
+        coordinate and finite in-bounds values for all fixed coordinates.
+        ``None`` displays the entire region when its dimension is 1.
     y_value : float
         Vertical coordinate used to display the one-dimensional region.
     allocation_policy : SlicePlotPolicy
         Grid, embedded-design byte and classification batch limits.
     **kwargs : object
-        Matplotlib line properties for every connected interval; supplied
+        Matplotlib line properties for every sampled inside interval; supplied
         values override the default black color and two-point line width.
 
     Returns
     -------
     tuple[object, ...]
-        Matplotlib artists representing the region and its retained evidence.
+        Line artists for sampled inside intervals. The tuple is empty when
+        no grid position is classified inside.
+
+    Notes
+    -----
+    Classify an inclusive regular grid using the region's membership and tolerance rules.
+    Draw each consecutive inside run from its first to its last sampled coordinate.
+    These endpoints do not interpolate the true boundary. A single inside position gives
+    coincident line endpoints. Features and gaps narrower than the spacing can be missed.
+    Finer spacing can resolve smaller features and requires more classification work.
     """
 
     _slice_grid_size(region.bounds.dimension, 1, step_size, allocation_policy)
@@ -287,28 +299,39 @@ def plot_candidate_space_2d(
     allocation_policy: SlicePlotPolicy = _DEFAULT_SLICE_PLOT_POLICY,
     **kwargs: object,
 ) -> object:
-    """Plot the zero boundary of a two-dimensional candidate-space slice.
+    """Plot a grid approximation of a two-dimensional candidate-space boundary.
 
     Parameters
     ----------
     axes : Axes
         Matplotlib axes supplied by the caller. The function draws into these axes.
     region : CandidateRegion
-        Candidate region to query or update.
+        Candidate region whose membership is classified on the slice grid.
     step_size : float
-        Positive fractional grid spacing relative to each coordinate span.
+        Positive fractional spacing limit within each coordinate span. The grid uses
+        ``ceil(1 / step_size)`` equal segments, with at least one segment.
     fixed_variables : object | None
-        Values held fixed for dimensions not shown on the two-dimensional axes.
+        One value per region coordinate. Use NaN for the two displayed
+        coordinates and finite in-bounds values for all fixed coordinates.
+        ``None`` displays the entire region when its dimension is 2.
     allocation_policy : SlicePlotPolicy
         Grid, embedded-design byte and classification batch limits.
     **kwargs : object
-        Matplotlib contour properties, or box-artist properties when the whole
-        sampled slice lies inside the candidate region.
+        Matplotlib contour properties, or box-artist properties when every
+        grid position is classified inside the candidate region.
 
     Returns
     -------
     object
-        A contour set, or box artists when the entire slice is inside.
+        A contour set, or box artists when every grid position is inside.
+
+    Notes
+    -----
+    Classify an inclusive regular grid using the region's membership and tolerance rules.
+    Interpolate the binary membership values at level 0.5 to draw the sampled boundary.
+    This contour approximates the region boundary; it is not an exact zero level of a
+    continuous region function. Features and gaps narrower than the spacing can be missed.
+    Finer spacing increases resolution, classification work, and rendering allocations.
     """
 
     _slice_grid_size(region.bounds.dimension, 2, step_size, allocation_policy)
@@ -351,11 +374,14 @@ def plot_candidate_space_3d(
     axes : Axes
         Matplotlib axes supplied by the caller. The function draws into these axes.
     region : CandidateRegion
-        Candidate region to query or update.
+        Candidate region whose membership is classified on the slice grid.
     step_size : float
-        Positive fractional grid spacing relative to each coordinate span.
+        Positive fractional spacing limit within each coordinate span. The grid uses
+        ``ceil(1 / step_size)`` equal segments, with at least one segment.
     fixed_variables : object | None
-        Values held fixed for dimensions not shown on the three-dimensional axes.
+        One value per region coordinate. Use NaN for the three displayed
+        coordinates and finite in-bounds values for all fixed coordinates.
+        ``None`` displays the entire region when its dimension is 3.
     allocation_policy : SlicePlotPolicy
         Grid, embedded-design byte and classification batch limits.
     **kwargs : object
@@ -365,7 +391,14 @@ def plot_candidate_space_3d(
     Returns
     -------
     tuple[object, ...]
-        Matplotlib artists representing the three-dimensional region and evidence.
+        Voxel face artists for occupied grid cells.
+
+    Notes
+    -----
+    Fill each cell when its center is classified inside under the region's membership rules.
+    The displayed cell faces approximate the region boundary. Features and gaps thinner
+    than the spacing can be missed. Finer spacing can resolve smaller features and uses
+    more classification work and rendering memory.
     """
 
     _slice_grid_size(region.bounds.dimension, 3, step_size, allocation_policy)
@@ -412,13 +445,19 @@ def plot_region(
     axes : Axes
         Matplotlib axes supplied by the caller. The function draws into these axes.
     region : CandidateRegion
-        Candidate region to query or update.
+        Candidate region whose membership is classified on the slice grid.
     dimensions : tuple[int, ...] | None
-        Ordered unique zero-based coordinates shown on the axes.
+        Ordered unique zero-based coordinates shown on the axes. When supplied,
+        omitted coordinates default to their bounding-box midpoints.
     fixed_variables : object | None
-        Values held fixed for dimensions omitted from the selected projection.
+        Without ``dimensions``, supply one value per region coordinate: NaN for
+        each displayed coordinate and finite in-bounds values for fixed coordinates.
+        With ``dimensions``, supply either this full vector or only the omitted
+        coordinate values, in increasing index order. ``None`` uses midpoint defaults
+        when coordinates are omitted, or displays the full one-to-three-dimensional region.
     step_size : float | None
-        Positive fractional grid spacing relative to each coordinate span.
+        Positive fractional spacing limit within each coordinate span. The grid uses
+        ``ceil(1 / step_size)`` equal segments, with at least one segment.
     allocation_policy : SlicePlotPolicy
         Grid, full-dimensional byte and classification batch policy shared by all slice paths.
     **kwargs : object
@@ -428,7 +467,18 @@ def plot_region(
     Returns
     -------
     object
-        Axes containing the region projection selected by its dimension.
+        The selected renderer's artists: a tuple of line artists in one dimension,
+        a contour set or box-artist tuple in two dimensions, or a voxel-artist tuple
+        in three dimensions. The function draws into the supplied axes.
+
+    Notes
+    -----
+    Fixing omitted coordinates gives a cross-section of the region, called a slice.
+    All renderers classify finite grids, so the displayed geometry is approximate.
+    Smaller ``step_size`` can reveal smaller features and increases work and memory.
+    For small spacing and k displayed coordinates, grid work grows roughly as
+    ``step_size ** (-k)``. ``None`` selects 0.001 in one or two dimensions and 0.01
+    in three dimensions. The allocation policy checks grid limits before classification.
     """
 
     if dimensions is not None:
@@ -628,6 +678,11 @@ def evaluate_selective_projection(
     physical_feasibility_upper_limit: float | FloatArray = 0.0,
 ) -> tuple[ProjectionEvaluation, ...]:
     """Evaluate selected projections with configurable sampling and requirement masks.
+
+    For each pair, sample its coordinates over the design space and all other coordinates
+    within the solution box. Keep performance, physical feasibility, and rejection diagnostics
+    separate in the returned records.
+
     A channel is a named numeric output array, such as raw measures or deficits.
     Each channel must keep one result row per design sample. Inactive deficit columns receive
     neutral values.
@@ -647,7 +702,10 @@ def evaluate_selective_projection(
         Positive number of full-dimensional designs generated independently
         for each selected variable pair.
     requirement_space : RequirementSpace
-        Policy used to combine performance and feasibility labels.
+        Rule used for intermediate acceptance and usefulness labels. Projection
+        records retain separate performance/feasibility masks and performance scores.
+        For the same evaluated samples, this rule does not change those masks,
+        scores, or rendered diagnostic categories.
     rng : np.random.Generator | None
         Random generator used for sampling. Sampling advances its state.
     sampling_method : Callable[..., object] | None
@@ -655,10 +713,11 @@ def evaluate_selective_projection(
     sampling_options : Mapping[str, object] | None
         Keyword options forwarded only to the configured sampler.
     marker_colors_criterion : Literal['worst', 'random']
-        Use the worst violated requirement or a randomly selected violated requirement to color each
-        unacceptable sample.
+        Assign the worst active performance violation or a randomly selected
+        active violation to each performance-bad row. Model-rejected rows receive
+        no ordinary violation index. This marker does not encode Omega acceptance.
     performance_active : object | None
-        Boolean vector selecting performance-deficit columns for acceptable
+        Boolean vector selecting performance-deficit columns for good-performance
         labels and violation indices; ``None`` selects every column.
         Explicit positive-infinity rejection remains active regardless of this mask.
     performance_scoring, physical_scoring : DeficitScoringPolicy or None
@@ -689,7 +748,15 @@ def evaluate_selective_projection(
     Returns
     -------
     tuple[ProjectionEvaluation, ...]
-        Evaluated projection samples and row-aligned diagnostics.
+        Evaluated samples, separate performance/feasibility masks, performance
+        scores, and row-aligned violation and model-rejection diagnostics.
+
+    Notes
+    -----
+    Each displayed point represents one sampled full-design completion of its coordinates.
+    It does not establish that every completion satisfies the requirements or certify an
+    exact projected boundary. Increasing ``number_samples`` supplies more sample evidence
+    and uses more model work. Explicit rejection remains distinct from an ordinary violation.
     """
 
     from ._xray_evaluator import evaluate_projection_batches
@@ -910,7 +977,7 @@ def plot_projection(
     axis_label_options: Mapping[str, Any] | None = None,
     fix_navigation: bool = True,
 ) -> tuple[PathCollection, ...]:
-    """Plot requirement-specific, infeasible, and acceptable projection samples.
+    """Plot separate performance, physical-feasibility, and model-rejection diagnostics.
 
     Parameters
     ----------
@@ -926,11 +993,12 @@ def plot_projection(
         Draw vertical and horizontal guides at the projected solution-box
         lower and upper limits.
     good_options : Mapping[str, Any] | None
-        Matplotlib keyword options for acceptable projection points.
+        Matplotlib options for rows with good performance, physical feasibility,
+        and no model rejection.
     bad_options : Mapping[str, Any] | None
-        Matplotlib keyword options for unacceptable projection points.
+        Matplotlib options for rows with an assigned performance-violation index.
     infeasible_options : Mapping[str, Any] | None
-        Matplotlib keyword options for physically infeasible points.
+        Matplotlib options for physically infeasible or model-rejected rows.
     interval_options : Mapping[str, Any] | None
         Matplotlib keyword options for requirement-limit guides.
     box_options : Mapping[str, Any] | None
@@ -943,7 +1011,19 @@ def plot_projection(
     Returns
     -------
     tuple[PathCollection, ...]
-        Scatter collections for each plotted classification category.
+        Scatter collections for each plotted diagnostic category.
+
+    Notes
+    -----
+    Default green points require good performance, physical feasibility, and no rejection.
+    Default gray points combine physical infeasibility and model rejection. A model rejection
+    does not itself establish physical infeasibility. Requirement-colored points show assigned
+    performance violations. A physically infeasible row can also have a violation marker.
+
+    These categories expose independent diagnostics rather than the selected Omega acceptance set.
+    Under default Omega2, a performance-good but infeasible row is acceptable and not useful;
+    this renderer groups it with the gray points. Requirement-space rules combine labels,
+    while this plot preserves their separate performance and physical-feasibility meanings.
     """
 
     x, y = projection.dimensions
@@ -1098,7 +1178,10 @@ def plot_selective_projection(
         False retains only projected coordinates, labels and scores; raw
         arrays, deficits and configured function metadata are explicitly unavailable.
     requirement_space : RequirementSpace
-        Policy used to combine performance and feasibility labels.
+        Rule used for intermediate acceptance and usefulness labels. Projection
+        records retain separate performance/feasibility masks and performance scores.
+        For the same evaluated samples, this rule does not change those masks,
+        scores, or rendered diagnostic categories.
     rng : np.random.Generator | None
         Random generator used for sampling. Sampling advances its state.
     sampling_method : Callable[..., object] | None
@@ -1106,10 +1189,11 @@ def plot_selective_projection(
     sampling_options : Mapping[str, object] | None
         Keyword options forwarded only to the configured sampler.
     marker_colors_criterion : Literal['worst', 'random']
-        Use the worst violated requirement or a randomly selected violated requirement to color each
-        unacceptable sample.
+        Assign the worst active performance violation or a randomly selected
+        active violation to each performance-bad row. Model-rejected rows receive
+        no ordinary violation index. This marker does not encode Omega acceptance.
     performance_active : object | None
-        Boolean vector selecting performance-deficit columns for acceptable
+        Boolean vector selecting performance-deficit columns for good-performance
         labels and violation indices; ``None`` selects every column.
     performance_scoring, physical_scoring : DeficitScoringPolicy or None
         Independent ranking policies; disabled requirements are neutral negative infinity.
@@ -1170,6 +1254,13 @@ def plot_selective_projection(
     tuple or SelectiveProjectionPlotResult
         Figure and projection evaluations, optionally with layout and
         reproducibility metadata.
+
+    Notes
+    -----
+    Each point shows one sampled full-design completion. Other completions of its displayed
+    coordinates can have different labels. The finite point cloud does not certify an exact
+    boundary or satisfaction for every completion. More samples provide more evidence and
+    use more model work. Colors show the independent diagnostics defined by :func:`plot_projection`.
     """
 
     generator = np.random.default_rng() if rng is None else rng
@@ -1940,9 +2031,10 @@ def plot_component_evolution(
         Retained component indices, design-space bounds, and per-iteration
         region states, evaluated samples, and classification labels.
     component_indices : Sequence[int] | None
-        Zero-based indices selecting entries from the corresponding array or component sequence.
+        Zero-based component indices. Each selected component must have one,
+        two, or three coordinates. ``None`` selects every component.
     iteration_indices : Sequence[int] | None
-        Zero-based indices selecting entries from the corresponding array or component sequence.
+        Zero-based iteration indices. ``None`` selects every retained iteration.
     grid_style : str
         Grid selection: ``"major"``, ``"minor"``, or ``"both"``.
     plot_title : bool
@@ -1993,6 +2085,35 @@ def plot_component_evolution(
     tuple[Figure, ...]
         One figure per selected component and iteration, ordered first by
         component and then by iteration.
+
+    Notes
+    -----
+    Enable region retention before optimization with ``ComponentSsoOptions(save_spaces=True)``.
+    For evaluated points, also enable ``save_evaluated_samples`` and ``save_is_acceptable``
+    or their grouped alternatives ``save_samples`` and ``save_labels``.
+    Standard compact traces omit this evidence. The plot cannot reconstruct discarded states.
+    Retained regions and sample arrays use additional history storage.
+    For geometry alone, retain spaces and set ``plot_evaluated_points=False``.
+    The default missing-evidence policy checks all selected records before figure creation.
+
+    Examples
+    --------
+    Prepare the inputs for :func:`designopt.sso.optimize_components`, then retain plot evidence::
+
+        from designopt.sso import ComponentSsoOptions, optimize_components, plot_component_evolution
+
+        options = ComponentSsoOptions(
+            save_spaces=True,
+            save_evaluated_samples=True,
+            save_is_acceptable=True,
+        )
+        result = optimize_components(
+            evaluator, initial_design, design_space, component_layout, options=options
+        )
+        figures = plot_component_evolution(result)
+
+    For a geometry-only history, use ``ComponentSsoOptions(save_spaces=True)`` when running
+    optimization, then call ``plot_component_evolution(result, plot_evaluated_points=False)``.
     """
 
     if grid_style not in {"major", "minor", "both"}:

@@ -560,12 +560,16 @@ class XRaySession:
         Returns
         -------
         BoxOptimizationResult
-            Optimization result including the best design and retained diagnostics.
+            Candidate box, retained iteration evidence, effective options, and
+            observed stopping reason. Includes optional final measure, initial random
+            state, and actual model-work evidence. See :class:`BoxOptimizationResult`.
 
         Notes
         -----
-        compute_optimization separates solver work from commitment. The commit validates the
-        producing domain identity and revision before replacing bounds.
+        The optimizer adjusts a region using sampled requirement evidence. Its candidate box
+        is not a best design point or a proof of optimality or full-box feasibility.
+        ``compute_optimization`` separates solver work from commitment. The commit validates
+        the producing domain identity and revision before replacing bounds.
         """
 
         result = self.compute_optimization(options=options, rng=rng)
@@ -586,7 +590,9 @@ class XRaySession:
         Notes
         -----
         The proposal carries its producing domain identity and revision. Commitment can reject
-        stale work before it changes the accepted session.
+        stale work before it changes the accepted session. Its box and iteration evidence
+        describe sampled region optimization, rather than a best design point or a feasibility
+        proof.
         """
         domain = self.domain.snapshot()
         producing_configuration = capture_configuration(domain)

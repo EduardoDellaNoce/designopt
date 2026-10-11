@@ -566,10 +566,18 @@ def optimize_components(
 
     Notes
     -----
-    Exploration expands regions; consolidation samples without growth.  Shape
+    Exploration expands regions; consolidation samples without growth. Shape
     points and optionally reused prior samples supplement candidate samples.
-    Unsuitable samples roll the candidate back.  Retained optional arrays are
-    ``None`` when disabled rather than empty sentinels.
+    Both phases default to fixed iteration counts, subject to other stopping
+    conditions and budgets. Disable a phase's fixed switch to permit its
+    convergence criterion. Exploration needs a completed trim, sufficient
+    purity, and complete small geometry comparisons for every component.
+    Consolidation can accept a suitable pure sample before trimming.
+
+    Unsuitable samples keep prior geometry. During adaptive exploration,
+    purity below ``minimum_purity_reset`` also triggers this rollback.
+    Finite sampled evidence does not certify every design in the product.
+    Retained optional arrays are ``None`` when disabled, not empty sentinels.
     """
 
     config = ComponentSsoOptions() if options is None else options
@@ -1052,7 +1060,7 @@ def optimize_components(
                     phase.value,
                     iteration + 1,
                     purity,
-                    current_measure,
+                    float(np.prod(after_measure)) if performed_trim else current_measure,
                 )
             previous_purity = purity
             previous_pre_growth_measure = current_measure

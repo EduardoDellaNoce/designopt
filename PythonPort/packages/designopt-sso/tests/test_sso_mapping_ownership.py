@@ -24,7 +24,7 @@ from designopt.sso import (
 
 
 class MappingEvaluatorBehaviorTests(unittest.TestCase):
-    """Check the public behavior provided by this package."""
+    """Preserve separate performance and physical channels, metadata, and deficit policies."""
 
     def test_mapping_object_preserves_separate_measures_and_metadata(self) -> None:
         """A BottomUpMapping object keeps performance, physical, and metadata separate."""
@@ -46,6 +46,11 @@ class MappingEvaluatorBehaviorTests(unittest.TestCase):
     def test_callable_preserves_response_tuple_and_applies_deficit_options(self) -> None:
         """Ordinary functions or objects that can be called use tuple outputs plus asymmetric
         normalized weights.
+
+        Performance exceeds its upper limit by one.
+        Divide by two, then multiply by three to get 1.5.
+        Physical response is one below its lower limit.
+        Its lower-side weight gives a deficit of two.
         """
 
         evaluator = MappingEvaluator(

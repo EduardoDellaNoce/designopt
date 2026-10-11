@@ -230,7 +230,9 @@ class XRayDomain:
         Returns
         -------
         tuple[Mapping[str, object], bool]
-            Bounds, requirements, parameters, collaborators, and computation options.
+            (inputs, complete): an input mapping and a Boolean for declaration completeness.
+            inputs lists bounds, requirements, parameters, collaborators, and computation options.
+            complete is True when the domain type declares all its computation inputs.
             Subclasses must declare their additional inputs to claim completeness.
 
         Notes
@@ -238,6 +240,8 @@ class XRayDomain:
         Domain identity and revision detect domain replacements and tracked edits.
         Nested collaborator declarations also identify coefficient changes without a
         domain-field assignment. Unknown callable state remains unverifiable.
+        A complete domain declaration can still contain collaborators with unknown hidden state.
+        Collaborator capture reports that separate completeness limitation.
         """
         return {
             "identity": self.identity,

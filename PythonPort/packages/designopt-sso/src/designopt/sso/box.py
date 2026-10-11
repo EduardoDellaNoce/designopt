@@ -356,7 +356,11 @@ def trim_box(
         Interpolation fraction from the nearest viable coordinate toward the
         removed coordinate; must lie in ``[0, 1]``.
     passes : TrimmingPasses, default=TrimmingPasses.FULL
-        Controls whether viable-anchor passes are omitted, reduced, or full.
+        SINGLE tries all orders without an anchor. FULL also tries each viable
+        anchor initially inside the box. REDUCED stops when the order results
+        for one anchor choice collectively retain all available anchors.
+        This can occur in the initial unanchored group. Fewer passes save work
+        but can select different geometry; FULL does not enumerate all possible cuts.
     maximum_passes : int, optional
         Positive cap on evaluated order/anchor passes. The best completed
         candidate is returned with explicit search-completeness diagnostics.
@@ -838,9 +842,18 @@ def optimize_box(
     Notes
     -----
     Exploration grows before sampling; consolidation samples the current box.
+    Both phases default to fixed iteration counts, subject to other stopping
+    conditions and budgets. Disable the corresponding fixed switch to permit
+    convergence stopping. Exploration then needs a successful trim, configured
+    purity, and sufficiently small normalized endpoint change. Consolidation
+    can stop when a suitable sample meets its purity threshold, before trimming.
+
     An iteration with no acceptable, useful, or jointly acceptable/useful
-    point rolls back to the previous candidate.  Optional leanness removes
-    unsupported boundaries without changing the retained useful sample set.
+    point rolls back to the previous candidate. During adaptive exploration,
+    purity below ``minimum_purity_reset`` also retains prior geometry.
+    Optional leanness removes unsupported boundaries without changing the
+    retained useful sample set. Finite sample evidence does not certify
+    requirements throughout the returned box.
     """
 
     config = BoxSsoOptions() if options is None else options

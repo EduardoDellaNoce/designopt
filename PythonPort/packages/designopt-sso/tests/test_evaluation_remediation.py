@@ -33,7 +33,10 @@ def _quadratic(samples: np.ndarray) -> DesignEvaluation:
 
 
 def _compensation(base: Callable = _quadratic, **options: object) -> CompensationEvaluator:
-    """Create a two-variable controlled test example with one configured B-space start."""
+    """Fix the first coordinate in A space and adjust the second coordinate in B space.
+
+    The Boolean mask selects caller-fixed A coordinates. The B search starts at 0.2.
+    """
     return CompensationEvaluator(
         base,
         [True, False],

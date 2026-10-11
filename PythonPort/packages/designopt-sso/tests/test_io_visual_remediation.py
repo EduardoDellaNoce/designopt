@@ -86,22 +86,22 @@ def _table(tmp_path: Path, suffix: str, rows: list[list[object]]) -> Path:
 
 @pytest.mark.parametrize("suffix", [".csv", ".xlsx"])
 @pytest.mark.parametrize(
-    "policy,literal",
+    "policy,literal,token",
     [
-        (ResourceBudgetPolicy(maximum_literal_elements=1), "[1 2]"),
-        (ResourceBudgetPolicy(maximum_literal_depth=1), "{{1}}"),
+        (ResourceBudgetPolicy(maximum_literal_elements=1), "[1 2]", "elements"),
+        (ResourceBudgetPolicy(maximum_literal_depth=1), "{{1}}", "depth"),
     ],
 )
 def test_batch_forwards_literal_policy(
-    tmp_path: Path, suffix: str, policy: ResourceBudgetPolicy, literal: str
+    tmp_path: Path, suffix: str, policy: ResourceBudgetPolicy, literal: str, token: str
 ) -> None:
     """Direct, comma-separated values (CSV) and Excel workbook (XLSX) parsing enforce the same
     literal element/depth policy.
     """
     path = _table(tmp_path, suffix, [["ID", "ReferenceID", "Vector"], ["case", "", literal]])
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=token):
         parse_spreadsheet_value(literal, resource_policy=policy)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=token):
         read_batch_cases(path, limits=policy)
 
 
@@ -148,7 +148,8 @@ def test_csv_and_workbook_share_header_inclusive_caps(
         cases = read_batch_cases(path, limits=limits)
         assert tuple(case.id for case in cases) == tuple(str(index) for index in range(rows))
     else:
-        with pytest.raises(ValueError):
+        token = "row" if rows + 1 > maximum_rows else "maximum_cells"
+        with pytest.raises(ValueError, match=token):
             read_batch_cases(path, limits=limits)
 
 

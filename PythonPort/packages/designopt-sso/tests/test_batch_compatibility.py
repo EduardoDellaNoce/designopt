@@ -514,8 +514,12 @@ class BatchCompatibilityTests(unittest.TestCase):
         self._assert_plot_series(figures, [0.5, 0.8], [0.45, 0.7])
         self._assert_plot_series(figures, [0.5, 0.8], [0.5, 0.8])
 
-    def test_growth_adapters_and_component_evolution_are_public(self) -> None:
-        """Common growth formulas and retained component states are visualizable."""
+    def test_growth_adapters_return_linear_and_volume_factors(self) -> None:
+        """Return the linear fraction and two-dimensional volume growth factors.
+
+        Linear adaptation uses the purity-to-target ratio. Volume adaptation takes its square root
+        in two dimensions; the conservative rule omits the purity-to-target factor.
+        """
 
         self.assertAlmostEqual(growth_rate_adaptation_linear(0.4, 0.8), 0.5)
         self.assertAlmostEqual(
@@ -590,7 +594,12 @@ class BatchCompatibilityTests(unittest.TestCase):
                 if hasattr(artist, "get_offsets") and artist.get_offsets().size
             ]
         )
-        self.assertEqual({tuple(row) for row in offsets}, {(-0.2, -0.2), (0.2, 0.2)})
+        expected = np.array([[-0.2, -0.2], [0.2, 0.2]])
+        matches = np.all(
+            np.isclose(offsets[:, None, :], expected[None, :, :], rtol=0, atol=1e-12), axis=2
+        )
+        self.assertTrue(np.all(matches.any(axis=0)))
+        self.assertTrue(np.all(matches.any(axis=1)))
         plt.close(projection_figure)
 
     def test_component_save_all_and_common_sampler_are_consumed(self) -> None:

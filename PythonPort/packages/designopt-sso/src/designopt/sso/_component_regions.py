@@ -108,8 +108,10 @@ def sample_component_shapes(
     """Assemble full-design points from component boundary definitions.
     Complement coordinates are the design variables outside the component whose boundary is being
     sampled.
-    Advanced sampling fills them with a feasible full design before inserting the component boundary
-    coordinates.
+    ADVANCED samples a full design inside the current component regions, then
+    inserts one component's boundary coordinates. SIMPLE combines several
+    components' boundary coordinates in shared rows and fills missing local
+    coordinates uniformly from the proposal box.
 
     Parameters
     ----------
@@ -121,7 +123,10 @@ def sample_component_shapes(
         Axis-aligned lower and upper limits in design-variable order. Boundary
         definition rows outside these limits are omitted from augmentation.
     shape_type : ShapeType
-        Strategy identifier selecting the shape type behavior.
+        SIMPLE uses the largest component row count within each inside/outside
+        shape group. ADVANCED uses the sum of per-component boundary row counts
+        and samples complements inside the current regions.
+        SIMPLE's uniformly completed coordinates need not lie inside their regions.
     rng : np.random.Generator
         Random generator used for sampling. Sampling advances its state.
     maximum_shape_samples : int | None, default=100000
@@ -146,6 +151,15 @@ def sample_component_shapes(
         If known complementary proposals or owned arrays exceed the operation policy.
     ValueError
         If shape rows exceed their cap or complementary sampling returns invalid rows.
+
+    Notes
+    -----
+    These rows describe geometry and receive no new model evaluations.
+    ADVANCED isolates one component's boundary evidence while keeping its
+    complements inside their regions. SIMPLE can use fewer full-design rows
+    and less sampling work by combining evidence. Their different completions
+    can lead to different trimmed regions. Neither policy certifies performance
+    requirements for these constructed rows.
     """
 
     component_boxes = tuple(

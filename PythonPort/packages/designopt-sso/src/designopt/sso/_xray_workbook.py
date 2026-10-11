@@ -387,17 +387,13 @@ def _read_workbook(
 
     Require the optional workbook reader dependency and every required sheet. Return
     normalized worksheet data keyed by sheet name.
-    A formula cache stores the most recent numeric result saved by Excel. This reader does not
-    recalculate formulas.
-
-    The reader reuses numeric formula results previously saved by Excel. These stored results form a
-    formula cache; reading them does not recalculate formulas.
+    The reader uses numeric formula results previously saved by Excel and does not recalculate
+    formulas. These stored results form a formula cache.
 
     Notes
     -----
     Check worksheet dimensions before reading data, open the workbook read-only, and use cached
-    formula
-    values. Always close it after row extraction.
+    formula values. Always close it after row extraction.
     """
     try:
         from openpyxl import load_workbook

@@ -763,7 +763,8 @@ class XRayResourceLimits:
     maximum_total_projection_samples : int
         Maximum samples across every projection in one evaluation request.
     maximum_total_evaluations : int
-        Maximum evaluator rows across every projection in one request.
+        Maximum evaluator rows across every projection in one request or both optimization phases.
+        Optimization combines exploration and consolidation rows under this shared limit.
     maximum_figures : int
         Maximum selected projection panels rendered by one controller.
     maximum_output_rows : int

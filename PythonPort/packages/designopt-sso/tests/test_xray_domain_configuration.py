@@ -75,7 +75,7 @@ def test_quantity_limit_updates_allow_infinity_and_roll_back_invalid_batch(metho
     expected = [[0, -np.inf], [10, 20]] if lower else [[0, 1], [10, np.inf]]
     np.testing.assert_allclose(domain.get_quantities_of_interest_limits(), expected)
     before, revision = domain.get_quantities_of_interest_limits(), domain.revision
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="limits"):
         setter([-1, 30] if lower else [11, -30], [0, 1])
     np.testing.assert_allclose(domain.get_quantities_of_interest_limits(), before)
     assert domain.revision == revision
@@ -96,7 +96,7 @@ def test_quantity_activation_and_colors_support_indexed_updates_atomically() -> 
     )
     before, revision = domain.quantities_of_interest, domain.revision
     for colors in ([[0, 1]], [[0, 1, 0], [2, 0, 0]]):
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="RGB"):
             domain.update_quantities_of_interest_color_when_violated(colors)
         assert domain.quantities_of_interest == before
     with pytest.raises(TypeError, match="bool"):
@@ -227,7 +227,7 @@ def test_invalid_projection_pairs_do_not_replace_existing_pairs(
 ) -> None:
     """Malformed or unknown variables leave the existing projection plan usable."""
     domain = _domain()
-    with pytest.raises(error):
+    with pytest.raises(error, match="pair"):
         domain.set_plot_desired_pairs(pairs)
     assert domain.get_plot_desired_pairs() == ((0, 1),)
 
@@ -241,26 +241,26 @@ def test_replacing_variables_discards_pairs_that_no_longer_exist() -> None:
 
 
 @pytest.mark.parametrize(
-    ("option", "value", "error"),
+    ("option", "value", "error", "token"),
     [
-        ("Monitor", True, ValueError),
-        ("Monitor", 1.5, ValueError),
-        ("SamplingMethod", 4, TypeError),
-        ("MarkerColorsCriterion", "unsupported", ValueError),
-        ("PatchRelativeWidth", 0, ValueError),
-        ("PatchAlpha", 2, ValueError),
-        ("PatchAlpha", np.nan, ValueError),
-        ("PlotOptionsGood", ["Color"], TypeError),
-        ("UnknownOption", 1, ValueError),
+        ("Monitor", True, ValueError, "monitor"),
+        ("Monitor", 1.5, ValueError, "monitor"),
+        ("SamplingMethod", 4, TypeError, "sampling_method"),
+        ("MarkerColorsCriterion", "unsupported", ValueError, "marker_colors_criterion"),
+        ("PatchRelativeWidth", 0, ValueError, "patch_relative_width"),
+        ("PatchAlpha", 2, ValueError, "patch_alpha"),
+        ("PatchAlpha", np.nan, ValueError, "patch_alpha"),
+        ("PlotOptionsGood", ["Color"], TypeError, "plot_options_good"),
+        ("UnknownOption", 1, ValueError, "UnknownOption"),
     ],
 )
 def test_invalid_configuration_is_atomic(
-    option: str, value: object, error: type[Exception]
+    option: str, value: object, error: type[Exception], token: str
 ) -> None:
     """A valid earlier option is not committed when another configured value is invalid."""
     domain = _domain()
     before, revision = domain.monitor, domain.revision
-    with pytest.raises(error):
+    with pytest.raises(error, match=token):
         domain.configure({"Monitor": 3, option: value})
     assert domain.monitor == before
     assert domain.revision == revision

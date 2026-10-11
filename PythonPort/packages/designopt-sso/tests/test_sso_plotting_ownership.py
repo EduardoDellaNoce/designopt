@@ -12,8 +12,10 @@ from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
+from matplotlib.collections import Collection
+from matplotlib.lines import Line2D
+from matplotlib.patches import Patch
 from mpl_toolkits.mplot3d import proj3d
-from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 
 from designopt.core.plotting import (
     save_figure,
@@ -22,7 +24,7 @@ from designopt.sso import plot_box, plot_intervals
 
 
 class PlottingTests(unittest.TestCase):
-    """Check the public behavior provided by this package."""
+    """Preserve box and interval geometry, supplied display options, and caller figure ownership."""
 
     def setUp(self) -> None:
         """Retain figures owned by the caller or another controlled test example."""
@@ -46,57 +48,91 @@ class PlottingTests(unittest.TestCase):
             self.assertEqual({path.suffix for path in created}, {".png", ".svg"})
             self.assertTrue(all(path.stat().st_size > 0 for path in created))
 
-    def test_box_dimension_renderers_preserve_geometry_and_options(self) -> None:
-        """One-, two-, and three-dimensional boxes use line or patch geometry."""
+    def test_one_dimensional_box_preserves_endpoints_and_supplied_height(self) -> None:
+        """The visible interval runs from two to five at the supplied height three."""
+        _figure, axes = plt.subplots()
+        artists = plot_box(axes, [[2.0], [5.0]], y_value=3.0, color="red")
+        self.assertTrue(artists)
+        self.assertTrue(all(artist.axes is axes for artist in artists))
+        paths = []
+        for artist in artists:
+            if isinstance(artist, Line2D):
+                paths.append(artist.get_xydata())
+            elif isinstance(artist, (Patch, Collection)):
+                rendered_paths = (
+                    (artist.get_path(),) if isinstance(artist, Patch) else artist.get_paths()
+                )
+                for path in rendered_paths:
+                    display = artist.get_transform().transform(path.vertices)
+                    paths.append(axes.transData.inverted().transform(display))
+        vertices = np.vstack(paths)
+        np.testing.assert_allclose(vertices[:, 0].min(), 2.0, rtol=0, atol=1e-12)
+        np.testing.assert_allclose(vertices[:, 0].max(), 5.0, rtol=0, atol=1e-12)
+        np.testing.assert_allclose(vertices[:, 1], 3.0, rtol=0, atol=1e-12)
 
+    def test_two_dimensional_box_preserves_rectangle_bounds(self) -> None:
+        """Returned public line or patch paths retain the four rectangle corners.
+
+        Patch transforms map unit paths to physical data coordinates before comparing geometry.
+        """
+        _figure, axes = plt.subplots()
+        artists = plot_box(axes, [[1.0, 2.0], [4.0, 7.0]])
+        self.assertTrue(artists)
+        self.assertTrue(all(artist.axes is axes for artist in artists))
+        paths = []
+        for artist in artists:
+            if isinstance(artist, Line2D):
+                paths.append(artist.get_xydata())
+            elif isinstance(artist, Patch):
+                display = artist.get_transform().transform(artist.get_path().vertices)
+                paths.append(axes.transData.inverted().transform(display))
+                self.assertAlmostEqual(artist.get_facecolor()[-1], 0.0, delta=1e-12)
+            elif isinstance(artist, Collection):
+                for path in artist.get_paths():
+                    display = artist.get_transform().transform(path.vertices)
+                    paths.append(axes.transData.inverted().transform(display))
+        vertices = np.vstack(paths)
+        np.testing.assert_allclose(vertices.min(axis=0), [1.0, 2.0], rtol=0, atol=1e-12)
+        np.testing.assert_allclose(vertices.max(axis=0), [4.0, 7.0], rtol=0, atol=1e-12)
+        for corner in ([1.0, 2.0], [1.0, 7.0], [4.0, 2.0], [4.0, 7.0]):
+            self.assertTrue(np.any(np.linalg.norm(vertices - corner, axis=1) < 1e-12))
+
+    def test_three_dimensional_box_preserves_projected_corners_and_axes_bounds(self) -> None:
+        """The supplied three-dimensional axes show every projected box corner.
+
+        Perspective projection changes displayed coordinates. Apply the public axes projection
+        to the eight literal corners, then compare public rendered paths with a tolerance.
+        """
         figure = plt.figure()
-        axes_1d = figure.add_subplot(131)
-        (line,) = plot_box(
-            axes_1d,
-            np.array([[2.0], [5.0]]),
-            y_value=3.0,
-            color="red",
-        )
-        np.testing.assert_allclose(line.get_xdata(), [2.0, 5.0])
-        np.testing.assert_allclose(line.get_ydata(), [3.0, 3.0])
-
-        axes_2d = figure.add_subplot(132)
-        (rectangle,) = plot_box(axes_2d, np.array([[1.0, 2.0], [4.0, 7.0]]))
-        np.testing.assert_allclose(rectangle.get_xy(), [1.0, 2.0])
-        self.assertAlmostEqual(rectangle.get_width(), 3.0, delta=1e-12)
-        self.assertAlmostEqual(rectangle.get_height(), 5.0, delta=1e-12)
-        self.assertAlmostEqual(rectangle.get_facecolor()[-1], 0.0, delta=1e-12)
-
-        axes_3d = figure.add_subplot(133, projection="3d")
-        (collection,) = plot_box(
-            axes_3d,
-            np.array([[1.0, 2.0, 3.0], [4.0, 7.0, 9.0]]),
-            alpha=0.25,
-        )
-        self.assertIsInstance(collection, Poly3DCollection)
-        self.assertIn(collection, axes_3d.collections)
-        self.assertLessEqual(axes_3d.get_xlim()[0], 1.0)
-        self.assertGreaterEqual(axes_3d.get_xlim()[1], 4.0)
-        self.assertLessEqual(axes_3d.get_ylim()[0], 2.0)
-        self.assertGreaterEqual(axes_3d.get_ylim()[1], 7.0)
-        self.assertLessEqual(axes_3d.get_zlim()[0], 3.0)
-        self.assertGreaterEqual(axes_3d.get_zlim()[1], 9.0)
+        axes = figure.add_subplot(projection="3d")
+        artists = plot_box(axes, [[1.0, 2.0, 3.0], [4.0, 7.0, 9.0]], alpha=0.25)
+        self.assertTrue(artists)
+        self.assertTrue(all(artist.axes is axes for artist in artists))
+        for limits, lower, upper in (
+            (axes.get_xlim(), 1.0, 4.0),
+            (axes.get_ylim(), 2.0, 7.0),
+            (axes.get_zlim(), 3.0, 9.0),
+        ):
+            self.assertLessEqual(limits[0], lower)
+            self.assertGreaterEqual(limits[1], upper)
         figure.canvas.draw()
-        # Public polygon paths retain the projections of all eight box corners.
+        paths = []
+        for artist in artists:
+            if hasattr(artist, "get_data_3d"):
+                x, y, _ = proj3d.proj_transform(*artist.get_data_3d(), axes.get_proj())
+                paths.append(np.column_stack((x, y)))
+            elif isinstance(artist, Collection):
+                for path in artist.get_paths():
+                    display = artist.get_transform().transform(path.vertices)
+                    paths.append(axes.transData.inverted().transform(display))
+            elif isinstance(artist, Patch):
+                display = artist.get_transform().transform(artist.get_path().vertices)
+                paths.append(axes.transData.inverted().transform(display))
+        vertices = np.vstack(paths)
         corners = np.array(
-            [
-                [1, 2, 3],
-                [1, 2, 9],
-                [1, 7, 3],
-                [1, 7, 9],
-                [4, 2, 3],
-                [4, 2, 9],
-                [4, 7, 3],
-                [4, 7, 9],
-            ]
+            [[1, 2, 3], [1, 2, 9], [1, 7, 3], [1, 7, 9], [4, 2, 3], [4, 2, 9], [4, 7, 3], [4, 7, 9]]
         )
-        x, y, _ = proj3d.proj_transform(*corners.T, axes_3d.get_proj())
-        vertices = np.vstack([path.vertices for path in collection.get_paths()])
+        x, y, _ = proj3d.proj_transform(*corners.T, axes.get_proj())
         for point in np.column_stack((x, y)):
             self.assertTrue(np.any(np.linalg.norm(vertices - point, axis=1) < 1e-10))
 
@@ -135,6 +171,9 @@ class PlottingTests(unittest.TestCase):
                 )
             )
 
+    def test_interval_plot_rejects_geometry_outside_the_domain(self) -> None:
+        """Intervals outside the supplied design space cannot be normalized as valid geometry."""
+        _figure, axes = plt.subplots()
         with self.assertRaisesRegex(ValueError, "inside"):
             plot_intervals(
                 axes,
@@ -142,6 +181,10 @@ class PlottingTests(unittest.TestCase):
                 design_space_lower_bound=0.5,
                 design_space_upper_bound=3.0,
             )
+
+    def test_interval_plot_rejects_labels_that_do_not_cover_every_variable(self) -> None:
+        """A two-variable interval plot requires one supplied label for each variable."""
+        _figure, axes = plt.subplots()
         with self.assertRaisesRegex(ValueError, "labels"):
             plot_intervals(
                 axes,

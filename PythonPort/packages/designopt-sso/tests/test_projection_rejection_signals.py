@@ -56,7 +56,12 @@ def test_inactive_requirements_preserve_explicit_model_rejection(
         axes = figure.subplots()
         artists = plot_projection(axes, projection)
         rendered = np.concatenate([np.asarray(artist.get_offsets()) for artist in artists])
-        assert set(map(tuple, rendered)) == set(map(tuple, points))
+        # Tolerant row matching allows a different artist grouping or rendering order.
+        matches = np.all(
+            np.isclose(rendered[:, None, :], points[None, :, :], rtol=0, atol=1e-12), axis=2
+        )
+        assert matches.any(axis=0).all()
+        assert matches.any(axis=1).all()
     finally:
         figure.clear()
 

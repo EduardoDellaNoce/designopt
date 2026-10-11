@@ -152,11 +152,47 @@ Leanness means removing geometry unsupported by kept evaluated samples.
 Final and per-iteration leanness remove this geometry while preserving jointly viable evaluated rows.
 If an iteration rolls back, it retains evidence from the accepted candidate.
 
+Component shape rows supply boundary evidence without new model evaluations.
+`ADVANCED` handles each component separately and fills its complement from designs inside the current component regions.
+`SIMPLE` combines components' shape coordinates in shared rows.
+It separates inside and outside definitions and uses the largest component row count in each group.
+Missing local coordinates are sampled uniformly from the proposal box and need not lie inside their region.
+ADVANCED can use more rows and sampling work; different completed rows can change the trimmed geometry.
+The defaults remain ADVANCED in exploration and SIMPLE in consolidation.
+`shape_type` overrides both phases; otherwise `shape_type_exploration` and `shape_type_consolidation` select them separately.
+
+A trimming pass processes one removal order, optionally protecting one viable sample called an anchor.
+`SINGLE` tries the requested orders without anchors.
+`FULL` also tries each initially inside viable anchor.
+`REDUCED` uses different shortcuts for boxes and components.
+Box trimming stops when the order results for one anchor choice collectively retain every available anchor.
+The initial unanchored group can meet that condition.
+Component trimming skips anchors retained by the best order result for the current anchor choice.
+That result need not be the globally selected best candidate.
+Fewer passes save work but can select different geometry.
+FULL covers requested orders and anchors; the cuts within each pass remain greedy.
+The defaults remain FULL for boxes and REDUCED for components.
+
 ## Convergence and stopping
 
-Exploration convergence requires `exploration_purity`, which defaults to 0.95.
-It also requires normalized geometry change no greater than `exploration_geometry_tolerance`, which defaults to 0.01.
+Both `fixed_exploration_iterations` and `fixed_consolidation_iterations` default to `True`.
+They disable convergence stopping for their respective phases.
+Other stopping conditions and budgets still apply.
+To enable a phase's convergence criterion, set its fixed switch to `False`.
+
+Exploration convergence requires a completed trim and `exploration_purity`, which defaults to 0.95.
+A complete comparison must show normalized geometry change no greater than `exploration_geometry_tolerance`, which defaults to 0.01.
 Purity is the fraction of evaluated designs labeled acceptable.
+Small geometry change alone does not establish convergence.
+
+Consolidation accepts a suitable sample at `consolidation_purity`, which defaults to 1.0.
+This can skip trimming even while fixed iteration counts continue.
+If `fixed_consolidation_iterations=False`, that acceptance also permits early stopping.
+Consolidation has no geometry-change criterion.
+
+Without explicit phase limits or an evaluation budget, `maximum_iterations=40` allocates twenty iterations to each phase.
+Explicit phase iteration limits or evaluation budgets change this allocation.
+The hard run-total evaluation cap still applies.
 
 For convex geometry, change uses symmetric L-infinity Hausdorff distance between the convex sets.
 This distance measures the largest normalized coordinate displacement needed to reach the other set in either direction.
@@ -189,6 +225,23 @@ Zero growth and zero geometry tolerance are supported.
 If purity endpoints would cause division by zero during growth adaptation, set `adaptive_growth=False`.
 Growth adaptation uses ratios of observed and target purity or rejected volume.
 The endpoint restriction follows from those denominators.
+By default, adaptation starts after the first exploration iteration and uses the preceding iteration's evidence.
+It clips purity to [0.001, 0.999], the factor to [0.2, 1.5], then the adapted rate to [0, 0.2].
+The corresponding minimum and maximum options control each interval.
+If purity reaches one and `do_not_adapt_on_full_purity=True`, the prior rate is retained before these clipping steps.
+The rate bounds also do not clip the initial `growth_rate`, which defaults to 0.1.
+`target_accepted_fraction` supplies the policy's target purity and defaults to 0.7.
+During adaptive exploration, purity below `minimum_purity_reset=0.15` keeps the prior geometry.
+
+The default volume policy estimates accepted added size as `max(Vg * p - Vp, 0)`.
+Here Vg is the measured grown size, Vp is the prior size, and p is clipped sampled purity.
+Dividing by `Vg - Vp` estimates the acceptable fraction of the added size.
+This model treats the prior size as acceptable and uses measured size as a volume proxy.
+It interpolates a growth exponent using that fraction, then converts accepted-to-rejected volume ratios into a rate factor.
+Zero added size selects a dimension-independent fallback.
+The public growth-policy functions explain the formula and the linear and conservative alternatives.
+Finite samples and this model do not guarantee search quality or unsampled feasibility.
+A custom `growth_adaptation` receives clipped purity, target purity, dimension, and the estimated acceptable fraction of added volume.
 
 ## Results and unavailable data
 
@@ -204,6 +257,22 @@ The returned geometry determines residual exclusions, independently of missing d
 
 Termination reasons and sampled purity describe observed work and stopping.
 They do not prove feasibility at unsampled designs.
+`number_good_designs` counts performance-good rows.
+`number_acceptable_designs` counts the selected requirement-space rule, which combines performance and physical feasibility.
+A requirement space is a named Boolean rule for acceptable and useful labels.
+Let G mean good performance and F mean physical feasibility.
+
+| Requirement space | Acceptable | Useful |
+| --- | --- | --- |
+| Omega0 | G | True |
+| Omega1 | G and F | True |
+| Omega2 (default) | G | F |
+| Omega3 | G or not F | F |
+
+Thus Omega1 can reject a performance-good but physically infeasible row.
+Omega3 can label a physically infeasible row acceptable without good performance.
+`number_acceptable_and_useful_designs` counts the intersection used to preserve viable evaluated designs.
+
 `final_measure` measures the returned geometry after final leanness, independently of the sampled before-and-after history.
 Unknown final geometry remains unavailable.
 `final_geometry_evidence` separately reports each returned component's boundary reconstruction status.
@@ -241,3 +310,16 @@ Projection masks disable ordinary requirements but preserve explicit model rejec
 Projection results retain `model_rejected` flags even when full numeric evidence is omitted.
 Rejected rows use the infeasible plot style and have no ordinary requirement violation category.
 This keeps unavailable model results separate from finite requirement violations.
+Retained `design_score` arrays preserve positive-infinity rejection scores.
+`None` means those scores were not retained.
+
+## Batch sensitivity comparisons
+
+Sensitivity plots group cases by their `reference_id` and require the reference case to be present.
+Only finite numeric option values are plotted.
+All includes related cases even when several recorded options differ.
+Individual includes the reference and cases changing the selected option while all other recorded option values and presence match.
+Both compare the last sampled pre-trim measure, last sampled purity, and total evaluated-design count.
+All can mix several option effects; Individual controls only the other recorded options.
+Interpretation still depends on matching unrecorded problem inputs.
+These are comparisons of executed runs, not exact response curves or guarantees about returned geometry.

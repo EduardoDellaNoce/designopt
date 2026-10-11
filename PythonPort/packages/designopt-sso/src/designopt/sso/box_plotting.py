@@ -185,7 +185,8 @@ def plot_intervals(
     The older multi-box Python route remains available as a compact comparison.
     ``domain`` is shorthand for both design-space bounds, while ``labels`` is
     retained as an alias for ``variable_labels``.
-    A corridor is the shaded area between lines connecting lower and upper bounds across variables.
+    A corridor is the pair of lines connecting lower and upper bounds across variables.
+    These lines show how interval endpoints vary between variables. They do not add shaded area.
 
     Parameters
     ----------
@@ -222,7 +223,7 @@ def plot_intervals(
     line_options : dict[str, Any] | None
         Matplotlib keyword options for the plotted lines.
     corridor_options : dict[str, Any] | None
-        Matplotlib keyword options applied to corridor patches.
+        Matplotlib line properties applied to both connecting corridor boundaries.
     design_space_options : dict[str, Any] | None
         Style options for the outer design-space interval.
     design_intervals_options : dict[str, Any] | None
@@ -236,6 +237,13 @@ def plot_intervals(
     -------
     tuple[Artist, ...]
         Interval, corridor, design-space, and annotation artists in creation order.
+
+    Notes
+    -----
+    In the single-box view, normalization maps each value to ``(value - lower) / (upper - lower)``.
+    Each interval then shows a fraction of its own design-space span, independent of variable units.
+    Connecting lines compare endpoints across variables; they do not imply a physical relation
+    between those coordinates.
     """
 
     try:

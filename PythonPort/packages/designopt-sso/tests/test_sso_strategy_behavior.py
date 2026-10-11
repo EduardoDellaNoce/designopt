@@ -146,13 +146,13 @@ class SsoOptionBehaviorTests(unittest.TestCase):
     def test_invalid_schedules_and_ranges_are_rejected(self) -> None:
         """Reject booleans, zero sample batches, and inverted adaptation ranges."""
 
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, "number_samples"):
             BoxSsoOptions(number_samples=0)
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, "number_samples"):
             BoxSsoOptions(number_samples=True)
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, "growth_factor"):
             BoxSsoOptions(minimum_growth_factor=2.0, maximum_growth_factor=1.0)
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, "minimum_padding"):
             ComponentSsoOptions(minimum_padding=(1, True))
 
     def test_option_spellings_normalize_to_behavioral_enums(self) -> None:
@@ -247,7 +247,7 @@ class BoxBehaviorTests(unittest.TestCase):
             mode: object,
             rng: np.random.Generator,
         ) -> np.ndarray:
-            """Return the rejected row after recording invocation."""
+            """Return the controlled rejected row as the trimming target."""
 
             del is_exclude, score, mode, rng
             return np.array([[1]])
@@ -259,7 +259,7 @@ class BoxBehaviorTests(unittest.TestCase):
             candidate_box: Box,
             **kwargs: object,
         ) -> tuple[Box, float]:
-            """Preserve the candidate box after recording invocation."""
+            """Return a smaller box from the retained row to expose trimmer forwarding."""
 
             del candidate_box, kwargs
             points = np.asarray(samples)
@@ -406,8 +406,8 @@ class ComponentBehaviorTests(unittest.TestCase):
         np.testing.assert_array_equal(metrics.used_padding, [3])
         np.testing.assert_allclose(metrics.padding_ratio, [0.6])
 
-    def test_component_adaptive_growth_and_early_convergence_are_active(self) -> None:
-        """Use the configured growth function and exploration stop tolerance."""
+    def test_component_adaptive_growth_uses_the_supplied_factor(self) -> None:
+        """The supplied half-factor reduces the next exploration growth rate from 0.1 to 0.05."""
 
         adaptation_calls: list[float] = []
 
@@ -590,9 +590,11 @@ class ComponentBehaviorTests(unittest.TestCase):
         self.assertTrue(np.all(np.isfinite(sampled.samples[:, 0])))
         self.assertTrue(np.all(np.isnan(sampled.samples[:, 1])))
 
-    def test_all_sampler_surfaces_accept_injected_strategies(self) -> None:
-        """Expose base, direction, selection, bounds, and limit options on samplers."""
+    def test_feasible_sampler_families_use_the_supplied_base_sampler(self) -> None:
+        """Both feasible sampler families retain the controlled three-quarter point.
 
+        Repeated interior points make sampler forwarding visible without random-draw assumptions.
+        """
         region = BoundingBoxRegion(Box(np.zeros(1), np.ones(1)))
         layout = ComponentLayout((np.array([0]),), 1)
         base_calls: list[int] = []
@@ -602,7 +604,7 @@ class ComponentBehaviorTests(unittest.TestCase):
             count: int,
             rng: np.random.Generator,
         ) -> np.ndarray:
-            """Sample uniformly while recording the requested count."""
+            """Repeat the three-quarter point so the forwarded sampler is observable."""
 
             base_calls.append(count)
             del rng
@@ -628,6 +630,33 @@ class ComponentBehaviorTests(unittest.TestCase):
             sample_design_space=True,
             sampler=base_sampler,
         )
+        self.assertEqual(all_result.samples.shape, (4, 1))
+        self.assertEqual(individual_result.samples.shape, (4, 1))
+        np.testing.assert_allclose(all_result.samples, 0.75, rtol=0, atol=1e-12)
+        np.testing.assert_allclose(individual_result.samples, 0.75, rtol=0, atol=1e-12)
+        self.assertTrue(base_calls)
+
+    def test_hit_and_run_uses_supplied_direction_boundary_and_selection(self) -> None:
+        """Selected hit-and-run points remain feasible under the supplied chord and selection rules.
+
+        The containing interval gives an analytic chord. Callback observations identify the supplied
+        refinement depth and candidate pool size without requiring internal invocation counts.
+        """
+        region = BoundingBoxRegion(Box(np.zeros(1), np.ones(1)))
+        layout = ComponentLayout((np.array([0]),), 1)
+        base_calls: list[int] = []
+
+        def base_sampler(
+            box: Box,
+            count: int,
+            rng: np.random.Generator,
+        ) -> np.ndarray:
+            """Repeat the three-quarter point so the forwarded sampler is observable."""
+
+            base_calls.append(count)
+            del rng
+            return np.broadcast_to(box.lower + 0.75 * box.lengths, (count, box.dimension)).copy()
+
         selection_calls: list[int] = []
         boundary_calls: list[int] = []
 
@@ -679,6 +708,31 @@ class ComponentBehaviorTests(unittest.TestCase):
             selection_strategy=selection,
             sample_design_space=True,
         )
+        self.assertEqual(hit_result.samples.shape, (4, 1))
+        self.assertTrue(region.classify(hit_result.samples).is_inside.all())
+        self.assertTrue(selection_calls)
+        self.assertEqual(set(selection_calls), {8})
+        self.assertTrue(boundary_calls)
+        self.assertTrue(all(value == 5 for value in boundary_calls))
+        self.assertTrue(base_calls)
+
+    def test_hit_and_run_accepts_scoped_line_search_and_distance_options(self) -> None:
+        """Scoped refinement and distance choices return the requested feasible sample rows."""
+        region = BoundingBoxRegion(Box(np.zeros(1), np.ones(1)))
+        layout = ComponentLayout((np.array([0]),), 1)
+        base_calls: list[int] = []
+
+        def base_sampler(
+            box: Box,
+            count: int,
+            rng: np.random.Generator,
+        ) -> np.ndarray:
+            """Repeat the three-quarter point so the forwarded sampler is observable."""
+
+            base_calls.append(count)
+            del rng
+            return np.broadcast_to(box.lower + 0.75 * box.lengths, (count, box.dimension)).copy()
+
         configured_hit_result = sample_set_hit_and_run(
             (region,),
             layout,
@@ -692,18 +746,8 @@ class ComponentBehaviorTests(unittest.TestCase):
             },
             sampler=base_sampler,
         )
-        self.assertEqual(all_result.samples.shape, (4, 1))
-        self.assertEqual(individual_result.samples.shape, (4, 1))
-        self.assertEqual(hit_result.samples.shape, (4, 1))
         self.assertEqual(configured_hit_result.samples.shape, (3, 1))
-        np.testing.assert_allclose(all_result.samples, 0.75, atol=1e-12)
-        np.testing.assert_allclose(individual_result.samples, 0.75, atol=1e-12)
-        for output in (hit_result, configured_hit_result):
-            self.assertTrue(region.classify(output.samples).is_inside.all())
-        self.assertTrue(selection_calls)
-        self.assertEqual(set(selection_calls), {8})
-        self.assertTrue(boundary_calls)
-        self.assertTrue(all(value == 5 for value in boundary_calls))
+        self.assertTrue(region.classify(configured_hit_result.samples).is_inside.all())
         self.assertTrue(base_calls)
 
     def test_minimum_purity_rolls_back_and_factory_is_injected(self) -> None:
@@ -832,9 +876,12 @@ class CandidatePlotBehaviorTests(unittest.TestCase):
 class LowLevelTrimmingOptionTests(unittest.TestCase):
     """Verify the standalone trimming methods and selection-criteria surfaces."""
 
-    def test_planar_and_corner_methods_consume_every_strategy_option(self) -> None:
-        """Reference, normalization, slack, corner, tolerance, and calculation-method flags work."""
+    def test_planar_reference_choices_apply_keep_only_slack(self) -> None:
+        """Each reference policy changes target removal when slack uses only retained rows.
 
+        All-row evidence limits the boundary displacement. With zero tolerance, it can retain the
+        rejected boundary row; keep-only evidence permits a cut that removes that row.
+        """
         points = np.array([[0.0, 0.0], [0.5, 0.5], [1.0, 1.0], [0.0, 1.0], [1.0, 0.0]])
         keep = np.array([False, False, True, True, True])
         for reference in ("all", "keep", "boundary", "boundary-center", "center"):
@@ -864,6 +911,14 @@ class LowLevelTrimmingOptionTests(unittest.TestCase):
             )
             self.assertTrue(np.any(keep_only[0]))
 
+    def test_corner_modes_and_keep_only_slack_control_target_removal(self) -> None:
+        """All orthants and the away-only choice expose their different removal geometry.
+
+        A two-dimensional box has four orthant directions. Restricting slack evidence to kept rows
+        lets the away-only proposal remove the controlled rejected point.
+        """
+        points = np.array([[0.0, 0.0], [0.5, 0.5], [1.0, 1.0], [0.0, 1.0], [1.0, 0.0]])
+        keep = np.array([False, False, True, True, True])
         all_removal, all_cuts = corner_removal_candidates(
             points,
             1,
@@ -890,12 +945,32 @@ class LowLevelTrimmingOptionTests(unittest.TestCase):
             points, 1, keep, corners_to_test="away", consider_only_keep_in_slack=True
         )
         self.assertTrue(keep_only_corner[1, 0])
+
+    def test_vectorized_corner_masks_match_scalar_membership(self) -> None:
+        """Vectorized and scalar corner calculations describe the same removed row sets."""
+        points = np.array([[0.0, 0.0], [0.5, 0.5], [1.0, 1.0], [0.0, 1.0], [1.0, 0.0]])
+        keep = np.array([False, False, True, True, True])
+        all_removal, _ = corner_removal_candidates(
+            points,
+            1,
+            keep,
+            corners_to_test="all",
+            use_vectorized_operations=False,
+        )
         vectorized, _ = corner_removal_candidates(
             points, 1, keep, corners_to_test="all", use_vectorized_operations=True
         )
         self.assertEqual(
             {tuple(column) for column in all_removal.T}, {tuple(column) for column in vectorized.T}
         )
+
+    def test_one_dimensional_planar_slack_changes_the_retained_interval(self) -> None:
+        """Zero slack retains only the kept endpoint.
+
+        Half slack also retains the three-quarter probe.
+
+        Slack interpolates the separator between the rejected zero and retained one.
+        """
         for slack, expected in ((0.0, [False, False]), (0.5, [False, True])):
             _, candidates = planar_trimming_candidates(
                 [[0.0], [1.0]],
@@ -911,8 +986,8 @@ class LowLevelTrimmingOptionTests(unittest.TestCase):
                 probe.classify([[0.0], [0.75]], include_bounding_box=False).is_inside, expected
             )
 
-    def test_cost_component_and_complete_pass_criteria_break_ties(self) -> None:
-        """All three criteria-driven selectors return zero-based candidate indices."""
+    def test_cost_criterion_breaks_ties_between_trimming_proposals(self) -> None:
+        """The cost selector returns the zero-based index of the preferred trimming proposal."""
 
         points = np.array([[0.0], [1.0], [2.0], [3.0]])
         viable = np.array([True, True, False, False])

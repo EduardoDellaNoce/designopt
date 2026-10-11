@@ -279,24 +279,43 @@ def label_evaluation(
 class MeasureDeficitOptions(ImmutableArrayRecord):
     """Normalization and weighting controls passed to ``measure_to_deficit``.
 
-    Scalars broadcast across measure columns.  Array values must be compatible
-    with the mapping's response width.  ``normalize_with_measure`` chooses
-    measure-derived rather than limit-derived normalization.
+    Scalars broadcast across response columns. Array values must match the mapping's response width.
+    An explicit positive normalization factor takes precedence. NaN requests automatic scaling.
+    ``normalize_with_measure`` enables observed response statistics only when limit scales are
+    unusable.
 
     Attributes
     ----------
     normalization_factor : object
-        Scalar or per-measure divisor used to scale requirement deficits.
+        Positive scalar or one divisor per response column. NaN entries select automatic factors.
     weight : object
-        Positive scalar or per-measure weight applied to normalized deficits.
+        Positive scalar or per-response weight applied after normalization. See the sign-dependent
+        rule below.
     weight_lower_limit : object | None
-        Weight applied to violations of each lower requirement limit. A scalar applies to every
-        requirement.
+        Lower-limit weight, with the same sign-dependent rule as ``weight``.
+        A scalar broadcasts; ``None`` uses ``weight``.
     weight_upper_limit : object | None
-        Weight applied to violations of each upper requirement limit. A scalar applies to every
-        requirement.
+        Upper-limit weight, with the same sign-dependent rule as ``weight``.
+        A scalar broadcasts; ``None`` uses ``weight``.
     normalize_with_measure : bool
-        Whether deficits are normalized by the corresponding region measure.
+        Enable observed response range and absolute mean as fallback scales. The default is False.
+
+    Notes
+    -----
+    Automatic scaling uses the first positive finite candidate: limit span, absolute upper limit,
+    then absolute lower limit. If these fail and observation fallback is enabled, try the finite
+    response range, then the absolute finite response mean. If every candidate fails, use one.
+    Empty batches supply no observation statistics. Signed-infinity response signals do not define a
+    scale.
+
+    Positive scales preserve satisfaction signs and make different response quantities comparable.
+    Reuse factors from a chosen reference batch when scores from different batches must share a
+    scale.
+    For each directional normalized deficit ``d``, a weight ``w`` gives ``d / w`` when ``d <= 0``
+    and ``w * d`` when ``d > 0``. The larger weighted lower/upper deficit defines the response
+    deficit.
+    Weights preserve satisfaction signs while changing margins, violation penalties, and score
+    rankings.
     """
 
     normalization_factor: object = np.nan
@@ -316,22 +335,23 @@ class MeasureDeficitOptions(ImmutableArrayRecord):
 class MappingEvaluationOutput(ImmutableArrayRecord):
     """Measures, normalization factors, and mapping-specific metadata.
 
-    Measure and normalization arrays are arranged with one sample per row.  A missing requirement
-    family is represented by an array with zero columns.  Mapping metadata may
-    be ``None``.
+    Response matrices have one sample per row. Normalization factors have one value per response
+    column.
+    A missing requirement family has a zero-column response matrix and a zero-length factor vector.
+    Mapping metadata may be ``None``.
 
     Attributes
     ----------
     performance_measure : FloatArray
-        Per-sample performance-space measure returned by the mapping evaluator.
+        Performance response matrix with shape ``(n_samples, n_performance)``.
     physical_feasibility_measure : FloatArray
-        Per-sample physical-feasibility measure returned by the mapping evaluator.
+        Physical response matrix with shape ``(n_samples, n_physical)``.
     bottom_up_mapping_output : object | None
         Raw auxiliary output returned by the bottom-up mapping configured function.
     performance_normalization_factor : FloatArray
-        Per-performance-column normalization factors used in this evaluation.
+        Factors used in this evaluation, with shape ``(n_performance,)``.
     physical_feasibility_normalization_factor : FloatArray
-        Per-feasibility-column normalization factors used in this evaluation.
+        Factors used in this evaluation, with shape ``(n_physical,)``.
     """
 
     performance_measure: FloatArray
@@ -583,21 +603,27 @@ class FastForwardEvaluator(ImmutableArrayRecord):
     box of requirement-satisfying training designs as bad.
     A surrogate is a fitted approximation used to predict model quantities.
     The trusted prediction box encloses training designs that satisfy the configured requirements.
+    Performance and physical models have separate boxes. The box screens prediction range; it does
+    not certify accuracy.
+    An axis-aligned box can contain interiors unsupported by training evidence and exclude useful
+    extrapolation.
+    The validity requirement records that screening policy; it does not prove the predicted
+    quantities are accurate.
 
     Attributes
     ----------
     performance_model : Predictor | Callable[[FloatArray], object] | None
         Optional fitted performance predictor; ``None`` selects configured defaults.
     performance_lower : float | FloatArray
-        One lower limit or limits aligned with variables or requirements.
+        Scalar lower limit or one limit per predicted performance quantity.
     performance_upper : float | FloatArray
-        One upper limit or limits aligned with variables or requirements.
+        Scalar upper limit or one limit per predicted performance quantity.
     physical_model : Predictor | Callable[[FloatArray], object] | None
         Optional fitted physical-feasibility predictor.
     physical_lower : float | FloatArray
-        One lower limit or limits aligned with variables or requirements.
+        Scalar lower limit or one limit per predicted physical quantity.
     physical_upper : float | FloatArray
-        One upper limit or limits aligned with variables or requirements.
+        Scalar upper limit or one limit per predicted physical quantity.
     performance_deficit_options : MeasureDeficitOptions
         Normalization and weighting policy for performance measures.
     physical_deficit_options : MeasureDeficitOptions
@@ -1421,10 +1447,16 @@ class CompensationOptimizer(Protocol):
 class CompensationSampleResult(ImmutableArrayRecord):
     """Independently retained compensation data for one A-space row.
 
+    A space contains fixed inputs. B space contains variables adjusted to compensate for those
+    inputs.
+    The ``optimal`` suffix identifies selected evidence; it does not certify a local or global
+    minimum.
+    The evaluator can stop when it finds satisfying, physically feasible compensation.
+
     Attributes
     ----------
     b_space_optimal : FloatArray | None
-        Optimal compensating B-space design or aligned retained matrix.
+        Selected B-space vector with shape ``(n_b,)``, or ``None`` when not retained.
     performance_score_optimal : float | None
         Aggregate performance score at the selected B-space design.
     number_initial_evaluations : int | None
@@ -1449,6 +1481,12 @@ class CompensationSampleResult(ImmutableArrayRecord):
 class CompensationEvaluationOutput(ImmutableArrayRecord):
     """Independently retained compensation evaluation metadata.
 
+    A space contains fixed inputs. B space contains variables adjusted to compensate for those
+    inputs.
+    Fields with the ``optimal`` suffix retain the best examined candidate under the evaluator's
+    ranking.
+    Early satisfactory completion and local solver starts do not certify a local or global minimum.
+
     ``None`` means that a field was not requested.  Requested fields keep a
     correctly shaped empty array or tuple for an empty input batch, so disabled
     retention stays distinct from retained empty data.
@@ -1460,9 +1498,9 @@ class CompensationEvaluationOutput(ImmutableArrayRecord):
     a_space_path_distance : FloatArray | None
         Distance entering each A-space path point; the first is zero.
     b_space_optimal : FloatArray | None
-        Optimal compensating B-space design or aligned retained matrix.
+        Selected B-space matrix with shape ``(n_samples, n_b)``, in original input order.
     performance_score_optimal : FloatArray | None
-        Aggregate performance score at the selected B-space design.
+        Aggregate selected-candidate performance scores with shape ``(n_samples,)``.
     optimization_method_output : tuple[tuple[object | None, ...], ...] | None
         Nested optimizer outputs aligned with compensation samples.
     base_evaluator_output_optimization : tuple[tuple[object | None, ...], ...] | None
@@ -1584,13 +1622,29 @@ def scipy_compensation_optimizer(
     Returns
     -------
     CompensationOptimizationStep
-        Optimized design, its evaluation and performance score, and the raw
-        SciPy result as ``optimizer_output``.
+        Returned solver candidate, its evaluation and score, and the raw SciPy result as
+        ``optimizer_output``.
+        The raw result retains termination evidence.
+        A returned design alone does not certify feasibility or convergence.
+        If every B coordinate is fixed, return its evaluation without calling SciPy;
+        ``optimizer_output`` is ``None``.
 
     Notes
     -----
-    Physical deficits are supplied to SciPy as ``-deficit >= 0`` constraints.
-    Repeated evaluations of an identical byte representation are cached.
+    Physical deficits are supplied to SciPy with the ``-deficit >= 0`` sign convention.
+    Signed-infinity deficits use finite solver residuals. A separate unweighted inequality rejects
+    known model failures.
+    Unless ``noisy_repeats`` is True, the latest point's identical byte representation reuses its
+    evaluation.
+    Evaluating another point replaces this one-point cache. Objective and constraint queries can
+    therefore share model work.
+    :class:`CompensationEvaluator` separately retains exact-point evidence across multiple B designs
+    for each fixed A design.
+    Its owned evidence is also bypassed for noisy repeats.
+
+    Sequential Least Squares Programming solves local quadratic models with linearized constraints.
+    Its final candidate does not certify a global optimum.
+    Inspect the raw solver outcome and actual deficits together.
     """
 
     scoring = CompensationScoring() if scoring is None else scoring
@@ -1790,7 +1844,7 @@ def _minimum_distance_path(
 
 @dataclass(slots=True, eq=False)
 class CompensationEvaluator:
-    """Optimize late B-space variables for each early A-space design.
+    """Select compensating B-space variables for each fixed A-space design.
 
     The class intentionally exposes its persistent precomputed sample because
     enabling ``append_new_closest`` makes evaluation stateful, mirroring the
@@ -1805,9 +1859,37 @@ class CompensationEvaluator:
     ``accept_full_space_sample`` is enabled, and always returns one deficit row
     per input row in original order.
 
+    For each A design, construct B starts from enabled nearby, current, given, center, and
+    additional sources.
+    By default, initial evaluation stops at the first satisfying, physically feasible start and
+    skips solving.
+    Otherwise, rank evaluated starts by satisfaction of both requirement groups, physical
+    feasibility, then lower performance score.
+    Try at most ``maximum_optimizations`` solver starts for this A row.
+    Stop after the first solver result that meets performance and physical requirements.
+    Select the best examined initial or solver candidate using the same ranking.
+    The returned deficits and ``optimal`` fields describe this selected evidence, not a certified
+    local or global minimum.
+    A returned violation means the search did not find satisfying compensation.
+    It does not prove infeasibility.
+
+    Nearby cached full designs supply B coordinates as initial guesses, called warm starts.
+    Re-evaluate each reused B design at the current fixed A design before deciding whether it
+    satisfies requirements.
+    Nearby solutions can be useful when compensation varies smoothly with A, but proximity does not
+    prove satisfaction.
+    Fewer nearby starts or solver starts can save work while changing the selected design and its
+    score.
+    Disabling the initial shortcut still permits early stopping after a solver result meets both
+    requirement groups.
+
     For each fixed A design, store model evaluations under their B-design input key. Reusing an
-    evaluation for an identical B design is memoization. The nearest-start store is a separate cache
-    of candidate designs. Noisy repeats bypass evaluation memoization.
+    evaluation for an identical B design is memoization. This owned evidence covers multiple points
+    within that A row.
+    The nearest-start store is a separate cache of candidate designs, not reusable evaluations at a
+    changed A design.
+    Noisy repeats bypass evaluation memoization. Enabling ``append_new_closest`` persists the
+    updated nearest-start store.
 
     Attributes
     ----------
@@ -1816,9 +1898,14 @@ class CompensationEvaluator:
     a_space_mask : BoolArray
         Boolean full-design mask; true columns belong to caller-supplied A space.
     design_space_lower : FloatArray
-        One lower limit or limits aligned with variables or requirements.
+        Finite vector with shape ``(n_variables,)`` or ``(n_b,)``. Use full-design order or
+        increasing B-column order.
+        B-only bounds leave A-space bounds unavailable. Scalars do not broadcast across several B
+        variables.
     design_space_upper : FloatArray
-        One upper limit or limits aligned with variables or requirements.
+        Finite upper-bound vector with the same shape and coordinate scope as
+        ``design_space_lower``.
+        Require lower bounds at or below upper bounds. Equal B endpoints fix that B coordinate.
     b_space_initial_design : FloatArray | None
         Optional initial vector for optimized B-space variables.  A full-design
         vector is accepted as well and is split by ``a_space_mask``, its A-space
@@ -1827,8 +1914,11 @@ class CompensationEvaluator:
         Bounded optimization strategy for the compensating B variables.
     optimizer_options : Mapping[str, object]
         Keyword arguments forwarded to the bounded optimizer.
-    a_space_order_passes : int | None
-        Number of leading A-space rows tried as path starts; ``None`` tries all.
+    a_space_order_passes : int | None, default=1
+        Number of leading A-space rows tried as nearest-neighbor path starts; ``None`` tries all
+        within the cap.
+        Choose the tried greedy path with the smallest maximum segment. More starts add path work
+        and can change traversal.
     maximum_a_space_path_starts : int
         Hard cap on path starting rows, including explicit all-start mode.
     a_space_normalize_dimensions : bool
@@ -1843,28 +1933,39 @@ class CompensationEvaluator:
         raw input A coordinates and initial cache coordinates once per call.
     accept_full_space_sample : bool
         Whether a sample spanning the full compensation space may be accepted.
-    use_closest_evaluated : bool
-        Whether cached nearby designs contribute B-space starting points.
+    use_closest_evaluated : bool, default=True
+        Use B coordinates from nearby cached A/B designs as warm starts. Their deficits are
+        evaluated at the current A design.
     use_sample_current : bool
         Whether the current sample is included among compensation candidates.
     use_given_initial : bool
         Whether the configured B-space initial design is tried.
     use_b_space_center : bool
         Whether the B-space bound center is tried as an initial design.
-    skip_optimization_if_feasible : bool
-        Whether a satisfying initial B design bypasses optimization.
-    maximum_optimizations : int | None
-        Maximum compensation optimizations; ``None`` imposes no limit.
-    maximum_closest_evaluated : int | None
-        Maximum nearby evaluated designs considered; ``None`` uses all rows.
+    skip_optimization_if_feasible : bool, default=True
+        Stop initial evaluation and skip solving at the first performance-satisfying, physically
+        feasible B start.
+        False evaluates all starts first.
+        The solver-start loop still stops when it finds compensation that meets performance and
+        physical requirements.
+    maximum_optimizations : int | None, default=None
+        Solver-start cap for each input A row. Zero considers initial designs only.
+        ``None`` allows every ranked start, subject to early stopping after satisfying both groups
+        and ``model_work``.
+        This is not a model-row cap; one solver start can evaluate many model rows.
+    maximum_closest_evaluated : int | None, default=None
+        Nearby cached designs considered as starts for each A row. Zero disables this source;
+        ``None`` uses all cached rows.
     include_bad_in_closest : bool
         Whether unsuccessful optimized designs enter the nearest-design cache.
-    append_new_closest : bool
-        Whether successful rows persist in ``precomputed_optimal_sample``.
+    append_new_closest : bool, default=False
+        Persist the updated nearest-start store in ``precomputed_optimal_sample``.
+        Successful selected rows enter that store; ``include_bad_in_closest`` also permits
+        unsuccessful rows.
     save_a_space_path_order : bool
-        Whether output-space path ordering is retained in evaluator output.
+        Whether A-space traversal order is retained in evaluator output.
     save_a_space_path_distance : bool
-        Whether output-space path distances are retained in evaluator output.
+        Whether distances along the A-space traversal are retained in evaluator output.
     save_b_space_optimal : bool
         Whether selected compensated designs are retained.
     save_performance_score_optimal : bool
@@ -1878,7 +1979,11 @@ class CompensationEvaluator:
     save_number_initial_evaluations : bool
         Whether per-sample initial evaluation counts are retained.
     precomputed_optimal_sample : FloatArray | None
-        Optional compensated design rows that bypass optimization.
+        Full-design rows with shape ``(n_cached, n_variables)`` that seed the nearest-start store.
+        With ``use_closest_evaluated``, nearby A rows supply B starts that are evaluated at the
+        current A design.
+        Cached rows supply starts. They can trigger the enabled initial shortcut if their current-A
+        deficits satisfy both requirement groups.
     additional_initial_designs : FloatArray | None
         Additional B-space starting rows tried for every A-space point.
     component_index : Sequence[Sequence[int]] | None
@@ -2286,7 +2391,17 @@ class CompensationEvaluator:
         )
 
     def evaluate(self, samples: FloatArray) -> DesignEvaluation:
-        """Optimize compensating B-space variables for each supplied A design.
+        """Select compensating B-space variables for each supplied A design.
+
+        A space contains caller-fixed inputs. B space contains variables adjusted to compensate for
+        them.
+        The default shortcut stops at the first satisfying, physically feasible initial B design.
+        Otherwise, rank evaluated starts and try the configured per-A-row number of solver starts.
+        A solver result meeting both requirement groups stops the remaining starts, even when the
+        initial shortcut is disabled.
+        Nearby cached solutions provide initial guesses because compensation may vary smoothly with
+        A.
+        Each reused B design must still be evaluated at the current A design.
 
         Parameters
         ----------
@@ -2296,9 +2411,14 @@ class CompensationEvaluator:
         Returns
         -------
         DesignEvaluation
-            Optimal performance and physical deficits in original row order.
-            Metadata is :class:`CompensationEvaluationOutput`; each optional
-            field is ``None`` unless its save flag is enabled.
+            Performance and physical deficits at the selected B designs, in original row order.
+            Selection first prefers satisfaction of both groups, then physical feasibility.
+            Lower performance score breaks ties among examined candidates.
+            Metadata is :class:`CompensationEvaluationOutput`; each optional field is ``None``
+            unless its save flag is enabled.
+            The ``optimal`` fields retain selected evidence, without a local or global minimum
+            certificate.
+            Returned violations do not prove that no satisfying B design exists.
 
         Raises
         ------

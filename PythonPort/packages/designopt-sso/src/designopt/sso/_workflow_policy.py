@@ -33,15 +33,28 @@ def growth_rate_adaptation_linear(purity: float, target_purity: float) -> float:
     Returns
     -------
     float
-        Ratio ``purity / target_purity``.  Validation and clipping belong to
+        Ratio ``purity / target_purity``. Validation and clipping belong to
         the optimization orchestrator.
+
+    Notes
+    -----
+    Purity above the target increases the rate; purity below it decreases
+    the rate. This is a direct proportional response. It ignores dimension
+    and added-volume evidence, so it need not match the boundary's response
+    to growth. Sampled purity makes this a heuristic adjustment.
     """
 
     return float(np.divide(purity, target_purity))
 
 
 def _growth_rate_adaptation_fallback(purity: float, target_purity: float) -> float:
-    """Return the dimension-independent adaptation used for infinite ratios."""
+    """Choose a dimension-independent factor when added-volume evidence is unavailable.
+
+    At or below target purity, return the desired-to-observed rejected-fraction
+    ratio, ``(1 - target_purity) / (1 - purity)``. Above the target, return
+    ``purity / target_purity``. These formulas reduce or increase the rate
+    without estimating how volume responds to growth.
+    """
     return float(
         np.divide(1 - target_purity, 1 - purity)
         if purity <= target_purity
@@ -57,24 +70,42 @@ def growth_rate_adaptation_volume(
     *,
     minimum_growth_exponent: float = 1.0,
 ) -> float:
-    """Compute a volume-model growth multiplier.
+    """Compute a growth multiplier from accepted-to-rejected volume ratios.
 
     Parameters
     ----------
     purity, target_purity : float
-        Observed and desired acceptable fractions.
+        Observed and desired acceptable fractions, written as p and t below.
     dimension : int
-        Number of design variables.
+        Number of design variables, written as d.
     acceptable_fraction_of_increase : float
-        Estimated acceptable fraction of the volume added by the last growth.
+        Estimated acceptable fraction of added volume, written as a.
     minimum_growth_exponent : float, default=1.0
-        Lower endpoint used to interpolate the effective dimensional exponent.
+        Lower endpoint m of the effective dimensional exponent.
 
     Returns
     -------
     float
-        Multiplicative growth-rate adjustment.  A NaN or infinite added-volume
-        fraction selects the dimension-independent fallback.
+        Multiplicative growth-rate adjustment. A NaN or infinite a selects a
+        dimension-independent fallback: rejected-fraction ratio when p <= t,
+        otherwise p / t. Validation and clipping belong to the orchestrator.
+
+    Notes
+    -----
+    For finite a, the policy sets ``e = d - (d - m) * a`` and returns
+    ``((p * (1 - t)) / (t * (1 - p))) ** (1 / e)``.
+    The ratio p / (1 - p) compares accepted and rejected volume.
+    Dividing by the target ratio estimates the needed rejected-volume change
+    if accepted volume stays fixed. The e-th root translates modeled volume
+    change into a growth-rate change.
+
+    For a in [0, 1], e interpolates between d and m. Little acceptable added
+    volume uses the dimensional exponent. Mostly acceptable added volume uses
+    an exponent closer to m. This interpolation models boundary response;
+    it is a heuristic, not a geometric identity for arbitrary regions.
+    The optimizer estimates a from measured sizes and sampled purity.
+    Custom measures act as volume proxies. Finite samples and these model
+    assumptions do not establish requirements at unsampled designs.
     """
 
     if not np.isfinite(acceptable_fraction_of_increase):
@@ -93,28 +124,39 @@ def growth_rate_adaptation_volume_conservative(
     *,
     minimum_growth_exponent: float = 1.0,
 ) -> float:
-    """Compute the conservative rejected-volume growth multiplier.
-
-    The conservative expression depends only on rejected volume and
-    therefore does not include the observed-to-target purity ratio in its
-    numerator, unlike :func:`growth_rate_adaptation_volume`.
+    """Compute a growth multiplier using only the rejected-fraction ratio.
 
     Parameters
     ----------
     purity, target_purity : float
-        Observed and desired acceptable fractions.
+        Observed and desired acceptable fractions, written as p and t below.
     dimension : int
-        Number of design variables.
+        Number of design variables, written as d.
     acceptable_fraction_of_increase : float
-        Estimated acceptable fraction of the volume added by the last growth.
+        Estimated acceptable fraction of added volume, written as a.
     minimum_growth_exponent : float, default=1.0
-        Lower endpoint used to interpolate the effective dimensional exponent.
+        Lower endpoint m of the effective dimensional exponent.
 
     Returns
     -------
     float
-        Multiplicative growth-rate adjustment.  A NaN or infinite added-volume
-        fraction selects the dimension-independent fallback.
+        Multiplicative growth-rate adjustment. A NaN or infinite a selects the
+        same dimension-independent fallback as :func:`growth_rate_adaptation_volume`.
+
+    Notes
+    -----
+    For finite a, set ``e = d - (d - m) * a`` and return
+    ``((1 - t) / (1 - p)) ** (1 / e)``.
+    This expression omits the observed-to-target accepted-fraction ratio p / t.
+    For 0 < t < p < 1 and e > 0, it increases the rate less than the volume policy.
+    For 0 < p < t < 1 and e > 0, it decreases the rate less.
+    The word conservative describes the growth response above the target;
+    it does not certify feasibility or improve every search.
+
+    The exponent uses the same heuristic interpolation as the volume policy.
+    Measured sizes act as volume proxies, and sampled purity estimates their
+    acceptance. These assumptions can affect search quality. The optimizer
+    clips the resulting factor and rate without changing this policy formula.
     """
 
     if not np.isfinite(acceptable_fraction_of_increase):
@@ -131,12 +173,23 @@ def _adapt_growth(
     dimension: int,
     options: CommonSsoOptions,
 ) -> float:
-    """Adapt and clip a growth rate according to the configured policy.
+    """Adapt a rate using prior sampled purity and measured size change.
 
-    Values below a permitted interval are replaced by its lower endpoint; values above it use the
-    upper endpoint. This is clipping.
-    The method clips purity, the adaptation factor, and the final growth rate to their separate
-    configured intervals.
+    If full-purity adaptation is disabled and purity reaches one, return the
+    previous rate immediately. Otherwise clip purity to its configured bounds,
+    compute the policy factor, clip that factor, then clip the adjusted rate.
+    Clipping replaces values outside an interval by its nearest endpoint.
+
+    Let Vg be the measured grown size and Vp the preceding candidate size.
+    The estimated acceptable fraction of added volume is
+    ``max(Vg * clipped_purity - Vp, 0) / (Vg - Vp)``.
+    Zero size increase gives unavailable evidence as NaN. The built-in policy
+    then uses its dimension-independent fallback.
+
+    This estimate treats all prior size as acceptable. It subtracts that
+    assumed accepted size from the grown size's estimated accepted part.
+    Custom measures serve as volume proxies. The assumption and finite sample
+    estimate make growth adaptation a heuristic rather than a geometry proof.
     """
     if purity >= 1 and options.do_not_adapt_on_full_purity:
         return rate

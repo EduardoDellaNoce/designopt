@@ -87,7 +87,7 @@ class SolutionSpaceModelTests(unittest.TestCase):
         np.testing.assert_array_equal(box.classify([[0, 2], [2, 2]])[0], [True, False])
         self.assertAlmostEqual(box_measure_volume(box), 8.0, delta=1e-12)
         self.assertAlmostEqual(box_measure_minimum_length(box, weight=[2, 1]), 1.0, delta=1e-12)
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, "bounds"):
             Box(np.array([1.0]), np.array([0.0]))
 
     def test_grow_box_clips_to_domain(self) -> None:
@@ -523,6 +523,13 @@ class WorkflowTests(unittest.TestCase):
             )
 
     def test_compensation_orders_and_optimizes_b_space(self) -> None:
+        """Keep caller-fixed A rows paired with their adjusted B-space result.
+
+        The controlled optimizer returns B = 1. A = 0 then satisfies A + B = 1;
+        A = 0.5 retains a deficit near 0.5. One attempt per row bounds the work,
+        so returned compensation need not satisfy every row.
+        """
+
         class FullEvaluator:
             def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
                 target = samples[:, 0] + samples[:, 1] - 1.0
@@ -595,7 +602,7 @@ class WorkflowTests(unittest.TestCase):
             np.array([-1.0, -1.0]),
             np.array([1.0, 1.0]),
         )
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, "full-space"):
             evaluator.evaluate(np.zeros((1, 2)))
 
     def test_compensation_binds_optimizer_options(self) -> None:
@@ -1161,7 +1168,10 @@ class UtilityTests(unittest.TestCase):
 
     def test_export_results_table_requires_evaluated_projections(self) -> None:
         session = self._xray_session()
-        with tempfile.TemporaryDirectory() as directory, self.assertRaises(RuntimeError):
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            self.assertRaisesRegex(RuntimeError, "evaluated projections"),
+        ):
             session.export_results_table(Path(directory) / "results.csv")
 
 

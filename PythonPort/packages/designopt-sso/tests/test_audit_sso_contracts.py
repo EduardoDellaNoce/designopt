@@ -81,7 +81,10 @@ def _constant(samples: np.ndarray) -> DesignEvaluation:
 
 
 def _compensation(base: Callable = _constant, **options: object) -> CompensationEvaluator:
-    """Construct one A/one B controlled test example with a single literal initial B design."""
+    """Keep coordinate zero fixed in A space and adjust coordinate one in B space.
+
+    The B-space search starts at the literal 0.2. The Boolean role mask selects fixed A coordinates.
+    """
     return CompensationEvaluator(
         base,
         [True, False],
@@ -96,7 +99,11 @@ def _compensation(base: Callable = _constant, **options: object) -> Compensation
 
 @pytest.mark.parametrize("full_input", [False, True])
 def test_compensation_full_bounds_reject_outside_a_before_base_work(full_input: bool) -> None:
-    """Full-design domains constrain caller-fixed A coordinates in either input form."""
+    """Full-design domains constrain caller-fixed A coordinates in either input form.
+
+    A remains fixed by the caller.
+    B can change during compensation, but cannot admit an outside A row.
+    """
 
     def unexpected(samples: np.ndarray) -> DesignEvaluation:
         """Fail if an outside A row reaches the expensive model boundary."""

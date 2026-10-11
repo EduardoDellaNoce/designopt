@@ -512,6 +512,12 @@ def component_trimming_cost(
 ) -> int | None:
     """Choose one component-local removal using prioritized named criteria.
 
+    Apply criteria in order and retain only candidates tied at the lowest current cost.
+    Later criteria receive that active subset. Stop when one candidate remains; final ties keep the
+    first original index.
+    This ordered comparison is lexicographic selection. It prevents a later criterion from
+    outweighing an earlier decision.
+
     Parameters
     ----------
     samples : object
@@ -526,18 +532,42 @@ def component_trimming_cost(
     is_inside_all : object
         Boolean mask identifying rows inside every component region.
     removal_candidates : object
-        Ordered removal candidates retained for downstream processing.
+        Boolean matrix with shape ``(n_samples, n_candidates)``. Each column marks rows removed by
+        one candidate.
+        A one-dimensional mask supplies one candidate.
     ineligible_candidate : object | None
-        Boolean mask with one entry per removal candidate; ``None`` creates an
-        all-false mask so every candidate is eligible.
+        Boolean mask with one entry per removal candidate. ``None`` makes every candidate eligible.
+        If any candidate is eligible, exclude marked candidates. If all are marked, rank every
+        candidate as a fallback.
     selection_criteria : Sequence[SelectionCriterion]
-        Ordered named criteria or custom functions that return scalar costs.
+        Ordered named criteria or callbacks returning finite costs with shape ``(n_active,)``.
+        Smaller costs are preferred.
+        A callback receives only candidates still tied under preceding criteria, as described below.
 
     Returns
     -------
     int | None
-        Zero-based index of the selected removal candidate, or ``None`` when
-        no candidates exist.
+        Zero-based index of the selected removal candidate, or ``None`` when no candidates exist.
+        An index does not certify eligibility when every candidate was marked ineligible.
+
+    Notes
+    -----
+    A custom criterion receives ``(samples, is_viable, is_exclude, is_inside_component,
+    is_inside_all, removal)``.
+    The first argument retains every sample row. The four membership/label masks have shape
+    ``(n_samples,)``.
+    ``removal`` contains only active candidate columns and has shape ``(n_samples, n_active)``.
+    Return one finite minimum cost per active column. A single scalar cannot rank multiple active
+    candidates.
+    Diagnostic ranking helpers accept scalar diagnostic costs; this selector accepts candidate-wise
+    minimum costs directly.
+
+    The default first maximizes jointly retained viable rows, then joint excluded removal and local
+    excluded removal.
+    Local viable retention and local nonexcluded retention break later ties.
+    ``VolumeInsideViable`` estimates a retained bounding volume times the retained row fraction
+    within that box.
+    This sample-based proxy does not certify the region's geometric measure.
     """
 
     points = np.asarray(samples, dtype=float)
@@ -616,6 +646,11 @@ def component_trimming_component_choice(
 ) -> int | None:
     """Choose which component should perform a proposed removal.
 
+    Compare costs in order, keeping only lowest-cost ties for each later criterion.
+    Stop when one component remains; final ties keep the first original component index.
+    This lexicographic selection gives earlier scientific priorities precedence over later
+    priorities.
+
     Parameters
     ----------
     samples : object
@@ -632,15 +667,40 @@ def component_trimming_component_choice(
         Boolean removal matrix with shape ``(n_samples, n_components)``. Each column describes one
         component proposal.
     ineligible_candidate : object | None
-        Boolean mask with one entry per component candidate; ``None`` creates
-        an all-false mask so every component is eligible.
+        Boolean mask with one entry per component candidate. ``None`` makes every component
+        eligible.
+        If any candidate is eligible, exclude marked candidates. If all are marked, rank every
+        candidate as a fallback.
     selection_criteria : Sequence[SelectionCriterion]
-        Ordered named criteria or custom functions that return scalar costs.
+        Ordered named criteria or callbacks returning finite costs with shape ``(n_active,)``.
+        Smaller costs are preferred.
+        Each later criterion sees only component proposals tied under preceding criteria.
 
     Returns
     -------
     int | None
-        Component index selected for the next trimming action.
+        Zero-based component index selected for the next action, or ``None`` when no candidates
+        exist.
+        An index does not certify eligibility when every candidate was marked ineligible.
+
+    Notes
+    -----
+    A custom criterion receives ``(samples, component_indices, is_viable, is_exclude, membership,
+    removal)``.
+    ``samples`` keeps every row. The two label masks have shape ``(n_samples,)``.
+    ``component_indices`` contains the variable-index groups for active components only, in
+    active-column order.
+    ``membership`` and ``removal`` both have shape ``(n_samples, n_active)``.
+    Return one finite minimum cost per active component. A single scalar cannot rank multiple active
+    components.
+    This callback layout differs from the component-local and complete-pass selectors; each exposes
+    its own candidate evidence.
+
+    The default first preserves full-product viable rows, then favors full-product and
+    component-local exclusion removal.
+    Component-local viable and nonexcluded retention break later ties.
+    The joint membership calculation requires each row to belong to every component before the
+    proposed removal.
     """
 
     points = np.asarray(samples, dtype=float)
@@ -716,7 +776,12 @@ def component_trimming_optimal_choice(
         "NumberInsideNotExclude",
     ),
 ) -> int | None:
-    """Select the best complete component-trimming pass by prioritized criteria.
+    """Select the best supplied complete component-trimming pass by prioritized criteria.
+
+    Prefer passes containing at least one jointly inside sample.
+    If every pass lacks such a row, rank all passes as a fallback.
+    Apply minimum-cost criteria in order to tied passes; final ties keep the first supplied index.
+    This lexicographic comparison preserves the precedence of each scientific priority.
 
     Parameters
     ----------
@@ -731,12 +796,30 @@ def component_trimming_optimal_choice(
     is_inside_component : Sequence[object]
         One Boolean ``(n_samples, n_components)`` matrix per trimming-pass candidate.
     selection_criteria : Sequence[SelectionCriterion]
-        Ordered named criteria or custom functions that return scalar costs.
+        Ordered named criteria or callbacks returning finite costs with shape ``(n_active,)``.
+        Smaller costs are preferred.
+        Each later criterion receives only passes tied under preceding criteria.
 
     Returns
     -------
     int | None
-        Index of the best eligible trimming candidate.
+        Zero-based index of the selected supplied pass, or ``None`` when no candidates exist.
+        If all passes lack jointly inside samples, the returned index identifies a fallback, not an
+        eligible witness.
+
+    Notes
+    -----
+    A custom criterion receives ``(samples, component_indices, is_viable, is_exclude,
+    memberships)``.
+    The sample matrix and component-index groups retain their complete input scope.
+    The label masks have shape ``(n_samples,)``.
+    ``memberships`` is a tuple for active passes only; each entry has shape ``(n_samples,
+    n_components)``.
+    Return one finite minimum cost per active pass. A single scalar cannot rank multiple active
+    passes.
+    The default preserves jointly inside viable rows, then jointly inside nonexcluded rows.
+    These counts describe the supplied evaluated population, not all possible designs in the
+    retained regions.
     """
 
     points = np.asarray(samples, dtype=float)
@@ -1215,7 +1298,8 @@ def trim_components(
 ) -> ComponentTrimResult:
     """Greedily trim a Cartesian product of component regions.
     A Cartesian product contains all combinations of local component designs.
-    Each anchor pass protects a selected viable row while processing the removal order.
+    An anchor is an initially viable row inside the product that an extra pass must retain.
+    Each pass processes one rejected-row order, making a greedy cut choice at each row.
     Lexicographic policies compare criteria in order and select by the first unequal value.
 
     Parameters
@@ -1230,11 +1314,24 @@ def trim_components(
         Current regions ordered like ``layout.indices``.
     layout : ComponentLayout
         Disjoint full-design variable mapping.
-    cut_cost, component_choice, optimal_choice : callable
-        Caller-configurable lexicographic selection policies. Each region proposes and
-        applies its own trimming geometry using its stored configuration.
+    cut_cost, component_choice : callable
+        Each receives one ``CutDiagnostics`` and returns a nonempty finite ranking tuple, with
+        larger values preferred.
+        Use ``cut_cost`` within a component and ``component_choice`` between its best proposal and
+        other components' proposals.
+        Each region proposes and applies its own geometry using its stored configuration.
+    optimal_choice : callable or None
+        ``optimal_choice(incumbent, candidate)`` returns whether a pass should replace the current
+        selection.
+        ``incumbent`` is ``None`` before the first selection. The return must be Boolean.
+        ``None`` uses full-product viable retention, excluded removal, then nonexcluded retention in
+        that order.
     passes : TrimmingPasses, default=TrimmingPasses.REDUCED
-        Single, reduced-anchor, or full-anchor pass policy.
+        SINGLE tries all supplied orders without an anchor. FULL then repeats those orders for every
+        viable anchor.
+        REDUCED skips anchors retained by the best-ranking order result for the current anchor,
+        including the unanchored group.
+        This result need not be the globally selected best pass.
     maximum_passes : int, optional
         Positive cap on evaluated order/anchor passes. A partial search keeps
         its best candidate and reports ``search_complete=False``.
@@ -1253,6 +1350,18 @@ def trim_components(
 
     Notes
     -----
+    Protecting an anchor changes which cuts are admissible and can change the greedy pass's selected
+    geometry.
+    REDUCED can evaluate fewer anchors than FULL and can return different geometry.
+    FULL searches all requested anchors and orders unless a limit stops it; it does not search every
+    cut combination.
+    The box algorithm's REDUCED policy instead unions retained anchor masks across orders for the
+    current anchor choice.
+    It stops when that union covers every initially viable anchor, which can already occur in the
+    unanchored group.
+    Component trimming skips covered anchors using one best order result; the two policies have
+    distinct search scopes.
+
     Unavailable proposal or individual-trial arithmetic retains the affected component and records
     trimming_geometry_evidence. Other proposals and requested passes still run.
     The final search_complete value is False when any individual geometry is unavailable.
@@ -1458,12 +1567,22 @@ def component_trimming_leanness(
     Returns a region tuple in component order.  ``component_indices`` may be a
     validated layout or a sequence of zero-based index arrays.
 
-    Each rejected sample that is still inside every component is offered to
-    every component in turn.  For a component, every proposed cut that would
-    remove at least one non-kept sample and no kept sample is applied, and the
-    union of what those cuts remove leaves the component.  Cuts that would
-    remove a kept sample are never applied, so when no safe cut exists for a
-    rejected sample nothing is trimmed for it.  This is the hard leanness guarantee.
+    Protect kept samples that initially belong to every component.
+    Offer each rejected sample still inside the product to every component in turn.
+    Consider individual cuts that remove non-kept rows and preserve all protected kept rows.
+    Attempt to combine the safe cuts. If their combined geometry is unavailable, loses a protected
+    row,
+    or retains the rejected target, apply the first individually safe trial instead.
+    The accepted geometry can therefore remove fewer rows than the union of proposed removal masks.
+    If no safe cut exists, leave that component unchanged for the rejected sample.
+
+    Individual safe cuts need not remain safe when their descriptions are combined or their
+    sample-backed geometry is refitted.
+    Validate the combined region's actual membership before accepting it.
+    This preserves the kept-sample guarantee of component leanness trimming while removing
+    unsupported geometry.
+    The guarantee concerns evaluated protected samples; it does not certify performance of every
+    unsampled design.
 
     Parameters
     ----------

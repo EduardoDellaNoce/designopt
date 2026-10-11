@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Explain fixed-phase convergence switches, growth adaptation and rollback, shape sampling, trimming breadth, and retained learning data.
+  Document normalization, compensation warm starts and early satisfactory completion, and candidate-wise trimming callbacks.
+  State adjusted region-score meanings, tolerance scopes, trimming endpoints, finite-walk limits, and local family-search guarantees.
+- Keep common-design result budgets in iteration units when model-row limits stop a search.
+  Count actual multi-variant singleton fallback queries. Preserve the existing selection and caching policies.
+- Report the current component measure during iteration progress. Clarify projection diagnostic colors and matched batch-start conditions.
+  Preserve rendering, requirement-space definitions, phase defaults, and random-generator precedence.
+
 - Construct default X-Ray solution bounds through stable quarter-point interpolation on wide finite domains.
   Preserve the central-half default and explicitly supplied bounds.
 - Keep admission, callback binding, and trimming decisions visible. Remove unused private forwarding layers and arguments.

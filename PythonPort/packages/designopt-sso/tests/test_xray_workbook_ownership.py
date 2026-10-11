@@ -30,12 +30,19 @@ from designopt.sso.xray import _theme_colors, _worksheet_rows
 
 
 class _DeficitEvaluator:
+    """Evaluate a quadratic performance requirement with no physical constraints."""
+
     def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
         performance = (np.sum(samples**2, axis=1) - 0.5)[:, None]
         return DesignEvaluation(performance, np.empty((samples.shape[0], 0)))
 
 
 class _Workbook:
+    """Supply controlled workbook values, styles, themes, and observable close state.
+
+    The separate ZIP fixture controls archive admission. These reader records control parsed data.
+    """
+
     def __init__(self) -> None:
         self._sheets = {
             "Design Variables": _Sheet(
@@ -115,6 +122,7 @@ class _Workbook:
 
 
 def _variables() -> tuple[DesignVariable, ...]:
+    """Return two bounded design variables with distinct display metadata."""
     return (
         DesignVariable("x", 0, 10, 2, 8, description="first", unit="m"),
         DesignVariable("y", -1, 1, -0.5, 0.5, display_name="Y"),
@@ -122,6 +130,8 @@ def _variables() -> tuple[DesignVariable, ...]:
 
 
 class _Sheet:
+    """Expose manually supplied rows as styled cells for the controlled workbook reader."""
+
     def __init__(self, values: list[list[object]]) -> None:
         self._rows = tuple(tuple(_Cell(value) for value in row) for row in values)
 
@@ -130,7 +140,11 @@ class _Sheet:
 
 
 def _write_mock_reader_xlsx(path: Path) -> None:
-    """Write valid metadata/relationships for the caller-supplied styled-cell reader."""
+    """Write a small real ZIP archive for preflight metadata and worksheet admission.
+
+    Empty worksheet payloads keep the archive small. The supplied reader separately provides
+    values and styles through _Workbook records, so archive admission and parsing stay controlled.
+    """
     titles = (
         "Design Variables",
         "Constant Parameters",
@@ -167,6 +181,8 @@ def _write_mock_reader_xlsx(path: Path) -> None:
 
 
 class _Cell:
+    """Hold one parsed value and mutable fill style for controlled workbook input."""
+
     def __init__(self, value: object) -> None:
         self.value = value
         color = SimpleNamespace(type=None, rgb=None, indexed=None, theme=None, tint=0.0)
@@ -306,6 +322,11 @@ def test_session_honors_sampling_method_options_and_resets_runtime() -> None:
 
 
 def test_excel_parser_reads_the_workbook_schema_and_reuses_objects(tmp_path: Path) -> None:
+    """Parse styled cell values into existing domain/session objects and close the supplied reader.
+
+    Archive metadata admits the real ZIP container. Controlled reader records then test decimal
+    parsing, theme colors, missing-bound defaults, and stale projection invalidation.
+    """
     workbook = _Workbook()
     module = ModuleType("openpyxl")
     module.load_workbook = lambda *_args, **_kwargs: workbook  # type: ignore[attr-defined]
@@ -355,27 +376,32 @@ def test_excel_parser_validates_all_mutable_targets_before_io(tmp_path: Path) ->
     assert_allclose(domain.get_design_space(), space)
 
 
-def test_xray_workbook_resource_limits_precede_reader_allocation(tmp_path: Path) -> None:
-    """Workbook bytes, declared worksheet shape, and theme Extensible Markup Language (XML) are
-    bounded.
-    """
-
+def test_workbook_byte_cap_rejects_before_archive_reading(tmp_path: Path) -> None:
+    """Workbook byte admission rejects the controlled input before parsing a ZIP archive."""
     filename = tmp_path / "oversized.xlsx"
     filename.write_bytes(b"more than four bytes")
     limits = XRayResourceLimits(maximum_workbook_bytes=4)
     domain = XRayDomain(_DeficitEvaluator(), resource_limits=limits)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="bytes"):
         parse_xray_workbook(filename, domain)
 
+
+def test_worksheet_row_cap_rejects_before_cell_iteration() -> None:
+    """A declared eleventh row exceeds the ten-row reader cap."""
     sheet = SimpleNamespace(max_row=11, max_column=2, iter_rows=lambda: iter(()))
     row_limits = XRayResourceLimits(maximum_worksheet_rows=10)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="row"):
         _worksheet_rows(sheet, limits=row_limits)
 
-    with pytest.raises(ValueError):
-        _theme_colors(b"<theme/>" * 4, maximum_bytes=8)
-    assert _theme_colors(b"<!DOCTYPE theme [<!ENTITY x 'x'>]><theme>&x;</theme>") == ()
 
+def test_theme_byte_cap_rejects_before_xml_parsing() -> None:
+    """The controlled theme text exceeds its eight-byte parsing cap."""
+    with pytest.raises(ValueError, match="theme"):
+        _theme_colors(b"<theme/>" * 4, maximum_bytes=8)
+
+
+def test_declared_theme_byte_cap_rejects_before_reader_allocation(tmp_path: Path) -> None:
+    """Archive metadata rejects a nine-byte theme under an eight-byte cap."""
     declared_theme = tmp_path / "declared-theme-large.xlsx"
     with ZipFile(declared_theme, "w") as archive:
         archive.writestr("[Content_Types].xml", "<Types/>")
@@ -384,9 +410,12 @@ def test_xray_workbook_resource_limits_precede_reader_allocation(tmp_path: Path)
         _DeficitEvaluator(),
         resource_limits=XRayResourceLimits(maximum_theme_bytes=8),
     )
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="theme"):
         parse_xray_workbook(declared_theme, theme_domain)
 
+
+def test_declared_sheet_cap_rejects_before_reader_allocation(tmp_path: Path) -> None:
+    """Workbook metadata declares three sheets under an explicit two-sheet cap."""
     declared_sheets = tmp_path / "declared-sheet-count-large.xlsx"
     with ZipFile(declared_sheets, "w") as archive:
         archive.writestr("[Content_Types].xml", "<Types/>")
@@ -401,27 +430,45 @@ def test_xray_workbook_resource_limits_precede_reader_allocation(tmp_path: Path)
         _DeficitEvaluator(),
         resource_limits=XRayResourceLimits(maximum_sheets=2),
     )
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="sheet"):
         parse_xray_workbook(declared_sheets, sheet_domain)
 
+
+def test_declared_worksheet_row_cap_rejects_before_reader_allocation(tmp_path: Path) -> None:
+    """The declared A1:B11 range exceeds the configured ten-row cap."""
     declared = tmp_path / "declared-large.xlsx"
+    _write_mock_reader_xlsx(declared)
+    with ZipFile(declared) as archive:
+        members = {name: archive.read(name) for name in archive.namelist()}
+    members["xl/worksheets/sheet1.xml"] = (
+        b'<worksheet><dimension ref="A1:B11"/><sheetData/></worksheet>'
+    )
+    # Retain valid workbook relationships so admission reaches the worksheet row cap.
     with ZipFile(declared, "w", compression=ZIP_DEFLATED) as archive:
-        archive.writestr("[Content_Types].xml", "<Types/>")
-        archive.writestr(
-            "xl/worksheets/sheet1.xml",
-            '<worksheet><dimension ref="A1:B11"/><sheetData/></worksheet>',
-        )
+        for name, content in members.items():
+            archive.writestr(name, content)
     limited_domain = XRayDomain(
         _DeficitEvaluator(),
         resource_limits=XRayResourceLimits(maximum_worksheet_rows=10),
     )
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="row"):
         parse_xray_workbook(declared, limited_domain)
 
+
+def test_malformed_workbook_archive_reports_container_rejection(tmp_path: Path) -> None:
+    """A non-ZIP workbook input reports the project container diagnostic."""
     malformed = tmp_path / "malformed.xlsx"
     malformed.write_bytes(b"not a zip")
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="ZIP"):
         parse_xray_workbook(malformed)
+
+
+def test_unsafe_theme_declarations_produce_no_color_evidence() -> None:
+    """A document type with an entity declaration supplies no trusted theme colors.
+
+    Defensive Extensible Markup Language (XML) parsing rejects entity-bearing theme content.
+    """
+    assert _theme_colors(b"<!DOCTYPE theme [<!ENTITY x 'x'>]><theme>&x;</theme>") == ()
 
 
 @pytest.mark.parametrize("optional", [None, "", "[]"])

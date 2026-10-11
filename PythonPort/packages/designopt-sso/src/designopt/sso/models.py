@@ -246,8 +246,9 @@ class ProjectionEvaluation(ImmutableArrayRecord):
     is_feasible : np.ndarray
         One Boolean state or one Boolean classification per sample row.
     requirement_violated : np.ndarray
-        One-based performance-requirement index assigned to each unacceptable
-        sample; zero marks rows with no selected performance violation.
+        One-based performance-requirement index for a performance-bad,
+        non-model-rejected row. Zero means no selected performance violation.
+        This diagnostic does not define requirement-space acceptability.
     design_space : Box
         Lower and upper bounds for each design coordinate.
     solution_box : Box
@@ -292,14 +293,47 @@ class LeannessPolicy(StrEnum):
 
 
 class ShapeType(StrEnum):
-    """Advanced or simple component shape-sampling policy."""
+    """Choose how component boundary coordinates form full-design shape rows.
+
+    ``SIMPLE`` combines boundary coordinates from several components in shared
+    rows. It groups inside and outside definitions separately. Each group uses
+    the largest component row count. Missing coordinates are sampled uniformly
+    within the proposal box; they need not lie inside the component region.
+
+    ``ADVANCED`` handles each component's boundary rows separately. It samples
+    full designs inside the current component regions, then replaces the
+    selected component's coordinates. The complement coordinates remain
+    inside their regions. Inserted boundary coordinates can describe outside
+    evidence, so the completed row need not belong to the full product.
+
+    Shape rows support geometric construction without new model evaluations.
+    ADVANCED can require more rows and sampling work. Different completed rows
+    can lead to different trimmed geometry. Component optimization defaults
+    to ADVANCED in exploration and SIMPLE in consolidation.
+    """
 
     ADVANCED = "advanced"
     SIMPLE = "simple"
 
 
 class TrimmingPasses(StrEnum):
-    """Number of candidate trimming passes performed in one iteration."""
+    """Choose which removal-order and anchor passes a trimming search tries.
+
+    A pass processes one removal order. It can protect one viable sample,
+    called an anchor. Only initially inside viable samples become anchors.
+    ``SINGLE`` tries each requested order without an anchor. ``FULL`` also
+    tries each order with every available anchor.
+
+    ``REDUCED`` uses algorithm-specific shortcuts. Box trimming stops when
+    the order results for one anchor choice collectively retain every
+    available anchor. The initial unanchored choice can meet this condition.
+    Component trimming skips anchors retained by the best order result for
+    the current anchor choice; this need not be the global best result.
+
+    Fewer passes reduce work but can select different geometry. FULL covers
+    the requested orders and anchors, not every possible sequence of cuts.
+    The defaults are FULL for boxes and REDUCED for components.
+    """
 
     SINGLE = "single"
     REDUCED = "reduced"
@@ -326,12 +360,22 @@ class DesignLabels(ImmutableArrayRecord):
     Attributes
     ----------
     score : numpy.ndarray, shape (n_samples,)
-        Scalar ranking score; lower/higher interpretation is delegated to the
-        selected trimming order.
+        One ranking score per row. Ordinary scores are finite; positive infinity
+        denotes model rejection. The selected trimming order controls ranking direction.
     is_good_performance, is_physically_feasible : numpy.ndarray of bool
         Primitive response labels.
     is_acceptable, is_useful : numpy.ndarray of bool
         Requirement-space labels used respectively for trimming and leanness.
+
+    Notes
+    -----
+    A requirement space combines good performance G and physical feasibility F.
+    Omega0 maps them to acceptable G and useful True.
+    Omega1 uses acceptable G and F, with useful True.
+    Omega2, the default, uses acceptable G and useful F.
+    Omega3 uses acceptable G or not F, with useful F.
+    Thus acceptability can differ from good performance. Their intersection
+    with usefulness identifies the viable rows preserved by trimming and leanness.
     """
 
     score: FloatArray
@@ -433,7 +477,8 @@ class SsoIterationRecord(ImmutableArrayRecord):
     number_acceptable_and_useful_designs : int
         Number of rows that are both acceptable and useful.
     number_acceptable_designs : int
-        Number of rows satisfying performance requirements.
+        Number of rows labeled acceptable under the selected requirement space.
+        This can differ from ``number_good_designs``, which counts good performance.
     number_useful_designs : int
         Number of rows satisfying usefulness requirements.
     measure_before_trim : float
@@ -452,7 +497,8 @@ class SsoIterationRecord(ImmutableArrayRecord):
     evaluation_output : object | None
         Raw evaluator output retained for this iteration, or ``None`` when disabled.
     design_score : FloatArray | None
-        One finite ranking score or one finite score per candidate row.
+        Ranking scores with shape ``(n_samples,)``. Ordinary scores are finite;
+        positive infinity denotes model rejection. ``None`` means not retained.
     is_good_performance : BoolArray | None
         One Boolean state or one Boolean classification per sample row.
     is_physically_feasible : BoolArray | None
@@ -721,8 +767,10 @@ class CommonSsoOptions:
 
     Parameters
     ----------
-    requirement_space : RequirementSpace
-        Rule mapping evaluation measures to acceptable/useful labels.
+    requirement_space : RequirementSpace, default=RequirementSpace.OMEGA_2
+        Rule mapping good performance and physical feasibility to acceptable
+        and useful labels. Omega2 uses good performance as acceptable and
+        physical feasibility as useful. See :class:`DesignLabels` for all rules.
     apply_leanness : LeannessPolicy
         Whether unsupported candidate geometry is removed every iteration,
         only at the end, or never.
@@ -731,10 +779,31 @@ class CommonSsoOptions:
         zero-based phase iteration and repeats its last value thereafter.
     exploration_samples, consolidation_samples : int or tuple of int, optional
         Phase-specific schedules overriding ``number_samples``.
-    growth_rate : float
+    growth_rate : float, default=0.1
         Initial fraction of full design-domain widths used for exploration.
-    adaptive_growth : bool
-        Adapt the growth rate after the first exploration iteration.
+    adaptive_growth : bool, default=True
+        Adapt growth after the first exploration iteration using preceding
+        sampled purity and measured growth.
+    do_not_adapt_on_full_purity : bool, default=True
+        Keep the previous rate when sampled purity reaches one. This bypass
+        occurs before purity, factor, or rate clipping.
+    minimum_growth_rate, maximum_growth_rate : float, default=0.0, 0.2
+        Bounds applied to the adapted rate. They do not clip the initial rate
+        or a rate retained by the full-purity bypass.
+    minimum_purity_for_adaptation, maximum_purity_for_adaptation : float, default=0.001, 0.999
+        Bounds applied to purity before computing the growth factor.
+        They keep the default ratio formulas away from singular endpoints.
+    minimum_growth_factor, maximum_growth_factor : float, default=0.2, 1.5
+        Bounds applied to the policy's multiplicative factor before rate clipping.
+    target_accepted_fraction : float, default=0.7
+        Desired acceptable fraction passed to the growth policy as its target purity.
+    minimum_purity_reset : float, default=0.15
+        During adaptive exploration, keep prior geometry when sampled purity
+        falls below this threshold. Other unsuitable-sample checks still apply.
+    growth_adaptation : GrowthAdaptationStrategy or None
+        Custom factor function called with clipped purity, target purity,
+        design dimension, and estimated acceptable fraction of added volume.
+        ``None`` selects volume-model adaptation. Return a finite nonnegative factor.
     maximum_iterations : int
         Combined fallback iteration limit.  Explicit phase limits override the
         corresponding allocation.
@@ -743,12 +812,28 @@ class CommonSsoOptions:
     maximum_exploration_evaluations, maximum_consolidation_evaluations : int, optional
         Additional phase caps; explicit phase iteration limits never waive
         the hard run total. Only newly evaluated sample rows consume these caps.
+    maximum_exploration_iterations, maximum_consolidation_iterations : int or None
+        Explicit phase iteration limits. When unspecified, the total iteration
+        or evaluation allowance determines the phase allocation.
+    fixed_exploration_iterations : bool, default=True
+        Disable exploration convergence stopping. Other stopping reasons and
+        resource limits still apply. False enables the criterion below.
+    fixed_consolidation_iterations : bool, default=True
+        Disable consolidation convergence stopping. False permits a suitable
+        consolidation sample to stop at ``consolidation_purity``.
     exploration_geometry_tolerance : float, default=0.01
-        Maximum normalized candidate-set change for exploration convergence.
-        Convex candidates use L-infinity Hausdorff distance. Corner candidates
-        compare canonical exposed faces conservatively when topology changes.
+        Maximum normalized candidate-set change when exploration stopping is enabled.
+        Boxes compare endpoints. Convex components use symmetric L-infinity
+        Hausdorff distance: the largest nearest-set coordinate displacement
+        in either direction. Corner components compare exposed boundary faces;
+        changes in their arrangement receive a conservative change of one.
     exploration_purity : float, default=0.95
-        Required sampled acceptability in addition to small geometry change.
+        Required sampled acceptability together with successful trimming and
+        complete, sufficiently small geometry change.
+    consolidation_purity : float, default=1.0
+        Accept a suitable consolidation sample before trimming at this purity.
+        This acceptance can skip trimming even in fixed-iteration mode.
+        Early stopping additionally requires ``fixed_consolidation_iterations=False``.
     maximum_trimming_passes : int, optional
         Hard cap on completed order/anchor passes. Direct trimming results
         expose incomplete search independently of residual rejected samples.
@@ -774,6 +859,19 @@ class CommonSsoOptions:
     Notes
     -----
     Purities and accepted fractions are dimensionless values in ``[0, 1]``.
+    Small change alone does not establish exploration convergence. The method
+    also needs sampled acceptance and a completed trim. An unavailable
+    component geometry comparison cannot certify convergence.
+    Consolidation checks sampled purity without a geometry-change test.
+    These criteria describe finite evidence, not feasibility at unsampled designs.
+
+    Growth adaptation interprets measured size as volume. It estimates accepted
+    added volume by treating the prior size as acceptable. Sampled purity and
+    this modeling assumption make the factor a heuristic, not a quality guarantee.
+    Clipping means replacing values outside an interval by its nearest endpoint.
+    Purity clipping occurs first, factor clipping second, and rate clipping last.
+    The low-purity reset retains geometry instead of adopting an unsuitable expansion.
+
     Retention flags deliberately default to false to keep traces compact.
     Grouped ``save_samples``, ``save_evaluation``, ``save_labels``, and
     ``save_spaces`` flags are Python conveniences that enable their related
@@ -1124,7 +1222,8 @@ class BoxSsoOptions(CommonSsoOptions):
     trimming_slack : float
         Fractional cut interpolation between rejected and retained evidence.
     trimming_passes : TrimmingPasses
-        Single, reduced-anchor, or full-anchor search policy.
+        Removal-order and anchor search policy. See :class:`TrimmingPasses`
+        for the distinct box/component shortcuts and work-versus-geometry tradeoff.
     measure : Callable[[Box, float], float] | None
         Function that receives the candidate box and useful-sample fraction, then returns its finite
         nonnegative measure.
@@ -1204,11 +1303,14 @@ class ComponentSsoOptions(CommonSsoOptions):
         Whether consolidation shape samples are intermediate viable anchors.
         Shape rows never protect per-iteration or final leanness.
     shape_type : ShapeType | None
-        Strategy identifier selecting the shape type behavior.
-    shape_type_exploration : ShapeType
-        Strategy identifier selecting the shape type exploration behavior.
-    shape_type_consolidation : ShapeType
-        Strategy identifier selecting the shape type consolidation behavior.
+        If supplied, override both phase choices. ``None`` preserves their
+        separate settings. See :class:`ShapeType` for construction and work tradeoffs.
+    shape_type_exploration : ShapeType, default=ShapeType.ADVANCED
+        Construct each component's shape evidence with complements inside the
+        other component regions. This can require more sampling work.
+    shape_type_consolidation : ShapeType, default=ShapeType.SIMPLE
+        Combine component shape coordinates in shared rows. Fill missing local
+        coordinates from the proposal box. Changed evidence can change trimmed geometry.
     reuse_previous_samples : bool
         Whether retained samples from the prior iteration are reused.
     save_padding_samples : bool
@@ -1222,7 +1324,8 @@ class ComponentSsoOptions(CommonSsoOptions):
     save_candidate_regions_after_trim : bool
         Whether component candidate regions are retained after trimming.
     trimming_passes : TrimmingPasses
-        Single, reduced-anchor, or full-anchor search policy.
+        Removal-order and anchor search policy. See :class:`TrimmingPasses`
+        for the distinct box/component shortcuts and work-versus-geometry tradeoff.
     candidate_sampler : ComponentSamplingStrategy | None
         Optional strategy returning candidate full designs and diagnostics.
     padding_sampler : Callable[[Box, int, np.random.Generator], FloatArray] | None

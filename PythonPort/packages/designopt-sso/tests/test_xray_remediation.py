@@ -102,6 +102,10 @@ def test_qoi_scalar_buffers_cannot_change_requirement_limits(bound: str) -> None
     record = QuantityOfInterest("q", **{bound: source})
     source[...] = 9.0
     assert getattr(record, bound) == pytest.approx(0.5)
+
+
+def test_parameter_scalar_buffers_cannot_change_parameter_values() -> None:
+    """Changing the caller's scalar buffer cannot alter the stored design parameter."""
     parameter_source = np.array(2.0)
     parameter = DesignParameter("p", parameter_source)
     parameter_source[...] = 4.0
@@ -242,6 +246,11 @@ def test_archive_records_resolved_projection_inputs_over_configured_defaults(
 def test_raw_mapping_conversion_policies_and_physical_limits_are_domain_owned() -> None:
     """quantity of interest (QOI) edits rebuild raw measure conversion with the existing scoped
     policies.
+
+    The initial upper-side margin is (0.25 - 0.5) / 2 = -0.125. Nonpositive margins
+    divide by weight four, giving -0.03125. After the upper limit becomes 0.1,
+    the positive normalized excess 0.075 multiplies by four, giving 0.3.
+    The physical margin stays 0.75 - 1 = -0.25 with unit normalization and weight.
     """
     domain = _domain(
         performance_deficit_options=MeasureDeficitOptions(
