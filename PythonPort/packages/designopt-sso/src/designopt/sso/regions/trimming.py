@@ -221,10 +221,11 @@ class CornerTrimmingOptions:
         If true, scale by all supplied spans, default true. Equal fractions of
         nonzero variable ranges then have equal weight when selecting limiting
         faces. A zero span uses working scale one. Geometry can change.
-    use_vectorized_operations : bool
-        If true, use sample-by-corner-by-coordinate temporary arrays, default
-        true. False processes one corner at a time with smaller coordinate
-        workspace. Both retain sample-by-corner distances and removal masks.
+    use_vectorized_operations : bool, default=False
+        If False, process one corner at a time with smaller coordinate workspace.
+        If True, use sample-by-corner-by-coordinate temporary arrays.
+        Both retain sample-by-corner distances and removal masks.
+        The direct :func:`corner_removal_candidates` helper separately defaults to True.
     maximum_candidates : int | None
         Optional orthant enumeration cap; None permits any candidate count.
     maximum_work_bytes : int | None
@@ -709,10 +710,11 @@ def corner_removal_candidates(
         when determining limiting dimensions and slack, default true. Equal
         fractions of nonzero ranges receive equal weight. This can change
         limiting faces and retained geometry. A zero span uses working scale one.
-    use_vectorized_operations : bool
-        If true, use arrays with axes (samples, corners, coordinates), default
-        true. Coordinate workspace grows as their product. False processes one
-        corner at a time. Both retain sample-by-corner distances and masks.
+    use_vectorized_operations : bool, default=True
+        If True, use arrays with axes (samples, corners, coordinates). Coordinate workspace
+        grows as their product. If False, process one corner at a time.
+        Both retain sample-by-corner distances and masks. This direct helper defaults
+        to True; :class:`CornerTrimmingOptions` and corner regions default to False.
     maximum_candidates : int | None
         Optional orthant enumeration cap; None permits any candidate count.
     maximum_work_bytes : int | None

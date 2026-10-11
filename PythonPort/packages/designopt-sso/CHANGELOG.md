@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Correct corner geometry and vectorization help. Explain stable trimming ties, family array layouts, solver-option precedence, and growth clipping.
+- Label gray projection points as physically infeasible or model rejected. Model rejection does not establish physical infeasibility.
+- Use real workbook fixtures and controlled reader-close checks. Explain partition, deficit, search-miss, and retained-buffer expectations.
+  Match floating-point evidence with explicit tolerances.
+
 - Explain fixed-phase convergence switches, growth adaptation and rollback, shape sampling, trimming breadth, and retained learning data.
   Document normalization, compensation warm starts and early satisfactory completion, and candidate-wise trimming callbacks.
   State adjusted region-score meanings, tolerance scopes, trimming endpoints, finite-walk limits, and local family-search guarantees.

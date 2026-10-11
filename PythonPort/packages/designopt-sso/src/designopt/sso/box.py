@@ -218,7 +218,9 @@ def trimming_order(
         Ranking score aligned with ``is_exclude``. Positive infinity represents
         explicit requirement rejection and sorts after finite scores ascending.
     mode : TrimmingOrderMode, default=TrimmingOrderMode.BOTH
-        Ascending, descending, both, or random ordering policy.
+        Ascending, descending, both, or random ordering policy. Ascending and
+        descending orders use independent stable sorts. Equal scores preserve
+        original sample order in both directions. ``BOTH`` returns these two orders.
     rng : numpy.random.Generator, optional
         Generator used only for random ordering.
     order_preference : callable, optional

@@ -274,7 +274,12 @@ def test_raw_mapping_conversion_policies_and_physical_limits_are_domain_owned() 
 
 
 def test_retained_numeric_counter_counts_shared_known_buffers_once() -> None:
-    """Replacement checks count each existing array once, even when several fields reference it."""
+    """Count 100 retained bytes while counting a shared raw buffer once.
+
+    Two rows use 32 coordinate bytes, 16 score bytes, four Boolean label bytes, and 16 index bytes.
+    Performance deficits use 16 bytes. Both raw metadata names share one additional 16-byte buffer.
+    The total is 32 + 16 + 4 + 16 + 16 + 16 = 100 bytes.
+    """
     from designopt.sso._xray_runtime import _retained_projection_numeric_bytes
     from designopt.sso.models import Box, ProjectionEvaluation
 

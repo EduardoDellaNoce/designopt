@@ -343,8 +343,10 @@ class TrimmingPasses(StrEnum):
 class TrimmingOrderMode(StrEnum):
     """Ordering strategy used when testing candidate cuts.
 
-    ``BOTH`` proposes the ascending-score order and its reversal, and the trimming
-    operation keeps whichever removal order yields the better candidate.
+    ``BOTH`` proposes independently stable ascending and descending score orders.
+    Equal scores retain their original sample order in both directions.
+    The trimming operation keeps the order that yields the better candidate.
+    Greedy cuts can depend on which equal-score row is tested first.
     """
 
     LOW_TO_HIGH = "low_to_high"
@@ -825,8 +827,12 @@ class CommonSsoOptions:
         Maximum normalized candidate-set change when exploration stopping is enabled.
         Boxes compare endpoints. Convex components use symmetric L-infinity
         Hausdorff distance: the largest nearest-set coordinate displacement
-        in either direction. Corner components compare exposed boundary faces;
-        changes in their arrangement receive a conservative change of one.
+        in either direction. Corner components compare canonical exposed-face arrays
+        after twelve-decimal rounding in normalized coordinates. Differing array shapes
+        or face-axis columns return one. Otherwise, corresponding face coordinates
+        determine the maximum change. This representation surrogate does not explicitly
+        test face connectivity. See :func:`designopt.sso.regions.geometry.geometry_change`
+        for the full comparison contract.
     exploration_purity : float, default=0.95
         Required sampled acceptability together with successful trimming and
         complete, sufficiently small geometry change.
@@ -848,8 +854,10 @@ class CommonSsoOptions:
     resources : SsoResourcePolicy
         Scoped dense allocation, proposal, trimming, reuse, and history bounds.
     trimming_order : TrimmingOrderMode
-        Ordering used to propose exclusions.  The default evaluates both the
-        ascending score order and its reversal and keeps the better outcome.
+        Ordering used to propose exclusions. The default, ``BOTH``, evaluates
+        independently stable ascending and descending score orders. Equal scores
+        preserve their original sample order in both directions. The better outcome
+        is kept.
     random_state : int, numpy.random.Generator, or None
         Seed or reusable generator.  An explicit method argument takes
         precedence.

@@ -125,6 +125,9 @@ Positive values can change geometry; the default zero disables alignment.
 ## Trimming and candidate selection
 
 Each region owns its proposal options and interprets its selected proposal descriptions.
+`CornerTrimmingOptions.use_vectorized_operations` defaults to `False`, so corner regions process one corner at a time.
+This reduces coordinate workspace. Both modes retain sample-by-corner distances and removal masks.
+The direct `corner_removal_candidates` helper separately defaults to `True`, using sample-by-corner-by-coordinate temporary arrays.
 Box and hull regions use planar proposal masks, then refit the merged inside evidence.
 They do not store the proposed plane equations as additional cuts.
 Planar and corner regions add selected cuts and recompute membership from the combined geometry.
@@ -197,9 +200,13 @@ The hard run-total evaluation cap still applies.
 For convex geometry, change uses symmetric L-infinity Hausdorff distance between the convex sets.
 This distance measures the largest normalized coordinate displacement needed to reach the other set in either direction.
 It includes cut changes and translations.
-Corner geometry compares normalized exposed faces.
-If their connections or arrangement change, the comparison conservatively reports change as one.
+Corner geometry compares canonical exposed-face arrays in normalized domain coordinates.
+If their array shapes or face-axis columns differ, the comparison reports change as one.
+Otherwise, it returns the largest difference between corresponding face coordinates. Matching empty arrays return zero.
+This representation surrogate does not explicitly test face connectivity or calculate Hausdorff distance.
+Matching row counts and axes do not establish matching face connections.
 Coordinates in the comparison representation are rounded to twelve decimals.
+See the [geometry_change source documentation](src/designopt/sso/regions/geometry.py) for the full comparison contract.
 Geometry reconstruction defaults to a limit of 100000 partition points, box vertices, or planar intersection candidates.
 Stored fitted-hull vertices require no enumeration under that cap.
 `GeometryWorkPolicy` also accepts optional `maximum_linear_programs` and `maximum_work_bytes` limits for convex comparisons.
@@ -308,7 +315,9 @@ Ordinary ranking scores must be finite. Positive infinity explicitly rejects a m
 Negative infinity cannot serve as a special marker for an unavailable ranking score.
 Projection masks disable ordinary requirements but preserve explicit model rejection.
 Projection results retain `model_rejected` flags even when full numeric evidence is omitted.
-Rejected rows use the infeasible plot style and have no ordinary requirement violation category.
+Rejected rows use the gray plot category and have no ordinary requirement violation category.
+Its default label names both physical infeasibility and model rejection.
+A model rejection does not establish physical infeasibility.
 This keeps unavailable model results separate from finite requirement violations.
 Retained `design_score` arrays preserve positive-infinity rejection scores.
 `None` means those scores were not retained.

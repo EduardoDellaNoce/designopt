@@ -75,13 +75,25 @@ from designopt.sso.evaluation import MultiFidelityOutput
 
 
 class CircleEvaluator:
+    """Evaluate squared distance against the squared-radius requirement 0.5.
+
+    The disk has radius sqrt(0.5). Nonpositive deficits satisfy its performance requirement.
+    An empty physical-deficit matrix means that no physical requirements were supplied.
+    """
+
     def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
+        """Subtract the squared-radius limit from each sample's squared distance."""
         deficit = (np.sum(samples**2, axis=1) - 0.5)[:, None]
         return DesignEvaluation(deficit, np.empty((samples.shape[0], 0)))
 
 
 class SolutionSpaceModelTests(unittest.TestCase):
     def test_box_validation_geometry_and_measure(self) -> None:
+        """Classify a rectangle and measure its area and weighted shortest side.
+
+        Side lengths two and four give area eight. Weighting the first side by two gives length one.
+        """
+
         box = Box(np.array([-1.0, 0.0]), np.array([1.0, 4.0]))
         self.assertEqual(box.dimension, 2)
         np.testing.assert_array_equal(box.classify([[0, 2], [2, 2]])[0], [True, False])
@@ -91,11 +103,23 @@ class SolutionSpaceModelTests(unittest.TestCase):
             Box(np.array([1.0]), np.array([0.0]))
 
     def test_grow_box_clips_to_domain(self) -> None:
+        """Grow each bound by 0.3 and clip it to the unit-square domain.
+
+        Coordinate limits prevent the first lower bound from extending below zero.
+        """
+
         domain = Box(np.zeros(2), np.ones(2))
         grown = grow_box(Box(np.array([0.25, 0.4]), np.array([0.5, 0.6])), domain, 0.3)
         np.testing.assert_allclose(grown.as_array(), [[0, 0.1], [0.8, 0.9]])
 
     def test_requirement_space_labels(self) -> None:
+        """Keep acceptance and usefulness distinct for both requirement spaces.
+
+        Omega2 accepts good performance and marks physical feasibility as useful.
+        Omega3 also accepts physically infeasible rows, which remain non-useful evidence.
+        Nonpositive deficits satisfy each separate requirement before these labels are combined.
+        """
+
         evaluation = DesignEvaluation(
             np.array([[-1.0], [1.0], [-1.0], [1.0]]),
             np.array([[-1.0], [-1.0], [1.0], [1.0]]),
@@ -109,6 +133,13 @@ class SolutionSpaceModelTests(unittest.TestCase):
         np.testing.assert_array_equal(omega3.is_physically_feasible, [True, True, False, False])
 
     def test_measure_deficit_and_score(self) -> None:
+        """Normalize deficits to -0.5 and 0.5 and preserve their satisfaction signs.
+
+        Limits [-1, 1] have width two.
+        Values zero and two have worst directional distances -1 and 1.
+        Division by two gives the normalized deficits; nonpositive values satisfy the requirement.
+        """
+
         deficit, _ = measure_to_deficit([[0.0], [2.0]], -1, 1)
         np.testing.assert_allclose(deficit[:, 0], [-0.5, 0.5])
         labels, scores = deficit_to_label_score(deficit)
@@ -117,6 +148,11 @@ class SolutionSpaceModelTests(unittest.TestCase):
         self.assertGreater(scores[1], 0)
 
     def test_options_schedule_repeats_last(self) -> None:
+        """Reuse the final sample count after the supplied schedule ends.
+
+        A finite schedule controls early iterations and extends its last value to later iterations.
+        """
+
         options = BoxSsoOptions(number_samples=(2, 4))
         self.assertEqual(options.sample_count(OptimizationPhase.EXPLORATION, 5), 4)
         self.assertEqual(options.phase_iterations(), (20, 20))

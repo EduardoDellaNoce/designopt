@@ -999,6 +999,7 @@ def plot_projection(
         Matplotlib options for rows with an assigned performance-violation index.
     infeasible_options : Mapping[str, Any] | None
         Matplotlib options for physically infeasible or model-rejected rows.
+        The default label names both diagnostics. A supplied ``label`` overrides it.
     interval_options : Mapping[str, Any] | None
         Matplotlib keyword options for requirement-limit guides.
     box_options : Mapping[str, Any] | None
@@ -1036,7 +1037,12 @@ def plot_projection(
     infeasible = ~projection.is_feasible | rejected
     good = projection.is_good & projection.is_feasible & ~rejected
     artists: list[PathCollection] = []
-    infeasible_style = {"c": "0.6", "s": 24, "marker": "o", "label": "infeasible"}
+    infeasible_style = {
+        "c": "0.6",
+        "s": 24,
+        "marker": "o",
+        "label": "physically infeasible or model rejected",
+    }
     infeasible_style.update({} if infeasible_options is None else infeasible_options)
     artists.append(
         cast(Any, axes).scatter(

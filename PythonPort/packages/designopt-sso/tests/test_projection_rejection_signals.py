@@ -10,6 +10,7 @@ from typing import Literal
 
 import numpy as np
 import pytest
+from matplotlib.colors import to_rgba
 from matplotlib.figure import Figure
 
 from designopt.core import DesignEvaluation
@@ -87,3 +88,58 @@ def test_declared_prediction_failure_has_no_ordinary_requirement_category() -> N
     assert not np.any(projection.is_feasible)
     assert np.all(projection.requirement_violated == 0)
     np.testing.assert_allclose(projection.score, [-1, -1], atol=1e-12)
+
+
+@pytest.mark.parametrize("retain_full_evidence", [False, True])
+def test_projection_gray_category_includes_physical_and_model_rejections(
+    retain_full_evidence: bool,
+) -> None:
+    """Group physical failure and model rejection while retaining their distinct evidence.
+
+    A finite positive physical deficit proves violation. An infinite performance deficit rejects
+    that model result while the separate physical deficit still satisfies its requirement.
+    The projection combines both rows in gray without treating the rejection as physical proof.
+    """
+    points = np.array([[0.1, 0.2], [0.3, 0.4], [0.5, 0.6], [0.7, 0.8]])
+
+    def evaluator(samples: np.ndarray) -> DesignEvaluation:
+        """Return good, performance-bad, physically infeasible, and model-rejected observations."""
+        return DesignEvaluation([[-1.0], [1.0], [-1.0], [np.inf]], [[-1.0], [-1.0], [1.0], [-1.0]])
+
+    box = Box([0, 0], [1, 1])
+    (projection,) = evaluate_selective_projection(
+        evaluator,
+        box,
+        box,
+        number_samples=4,
+        sampling_method=lambda *args, **kwargs: points,
+        retain_full_evidence=retain_full_evidence,
+    )
+    np.testing.assert_array_equal(projection.is_good, [True, False, True, False])
+    np.testing.assert_array_equal(projection.is_feasible, [True, True, False, True])
+    np.testing.assert_array_equal(projection.model_rejected, [False, False, False, True])
+    np.testing.assert_array_equal(projection.requirement_violated, [0, 1, 0, 0])
+
+    figure = Figure()
+    try:
+        artists = plot_projection(figure.subplots(), projection)
+        row_groups: list[tuple[np.ndarray, np.ndarray]] = []
+        for artist in artists:
+            offsets = np.asarray(artist.get_offsets())
+            matches = np.all(
+                np.isclose(offsets[:, None, :], points[None, :, :], rtol=0, atol=1e-12), axis=2
+            )
+            assert matches.any(axis=1).all()
+            row_groups.append((matches.any(axis=0), artist.get_facecolors()))
+        gray_groups = [
+            colors
+            for membership, colors in row_groups
+            if np.array_equal(membership, [False, False, True, True])
+        ]
+        assert gray_groups
+        for colors in gray_groups:
+            np.testing.assert_allclose(colors, [to_rgba("0.6")], rtol=0, atol=1e-12)
+        for expected in ([True, False, False, False], [False, True, False, False]):
+            assert any(np.array_equal(membership, expected) for membership, _ in row_groups)
+    finally:
+        figure.clear()

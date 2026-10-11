@@ -383,6 +383,10 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         Number of completed growth or update checks since the detailed-check cadence restarted.
     trimming_options : CornerTrimmingOptions
         Read-only validated removal-proposal settings owned by this region.
+        By default, proposals process one corner at a time to reduce coordinate workspace.
+        Sample-by-corner distances and masks remain allocated. The direct
+        :func:`~designopt.sso.regions.trimming.corner_removal_candidates` helper
+        separately defaults to vectorized coordinate operations.
     """
 
     bounds: Box
@@ -850,6 +854,11 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         self, samples: object, remove_index: int, is_keep: object
     ) -> tuple[BoolArray, tuple[object, ...]]:
         """Propose removals using this region's validated trimming options.
+
+        By default, process one corner at a time to reduce coordinate workspace.
+        Sample-by-corner distances and masks remain allocated. The direct
+        :func:`~designopt.sso.regions.trimming.corner_removal_candidates` helper
+        separately defaults to vectorized coordinate operations.
 
         Parameters
         ----------

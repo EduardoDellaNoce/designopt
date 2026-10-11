@@ -129,7 +129,9 @@ def test_box_apply_restricts_old_evidence_and_new_labels_override_duplicates() -
     original = BoundingBoxRegion.fit(bounds, [[0.0], [0.5], [1.0]], [True, True, True])
     updated = original.apply_trimming([[0.2], [0.8], [1.0]], [True, True, False], ())
     np.testing.assert_allclose(updated.box.as_array(), [[0.2], [0.8]], atol=1e-12)
-    removed_endpoint = np.all(updated.definition.samples == [1.0], axis=1)
+    removed_endpoint = np.all(
+        np.isclose(updated.definition.samples, [1.0], rtol=0, atol=1e-12), axis=1
+    )
     assert np.any(removed_endpoint)
     assert not np.any(updated.definition.is_inside[removed_endpoint])
     np.testing.assert_array_equal(
@@ -156,7 +158,9 @@ def test_hull_apply_restricts_history_using_new_inside_evidence() -> None:
         updated.classify([[0.4, 0.4], [0.7, 0.7], [0.0, 0.0], [0.2, 0.2]]).is_inside,
         [True, False, False, True],
     )
-    duplicate = np.all(updated.definition.samples == [1.0, 1.0], axis=1)
+    duplicate = np.all(
+        np.isclose(updated.definition.samples, [1.0, 1.0], rtol=0, atol=1e-12), axis=1
+    )
     assert np.any(duplicate)
     assert not np.any(updated.definition.is_inside[duplicate])
     assert original.measure == pytest.approx(1.0)
@@ -257,7 +261,11 @@ def test_no_exclusion_refresh_keeps_box_endpoints_and_retains_new_evidence(
     np.testing.assert_allclose(source.box.as_array(), [[0.0], [1.0]], atol=1e-12)
     assert refreshed.definition is not None
     for point in ([0.25], [0.75]):
-        assert np.any(np.all(refreshed.definition.samples == point, axis=1))
+        matching = np.all(
+            np.isclose(refreshed.definition.samples, point, rtol=0, atol=1e-12), axis=1
+        )
+        assert np.any(matching)
+        assert np.all(refreshed.definition.is_inside[matching])
     if initialize:
         np.testing.assert_allclose(source.definition.samples, [[0.0], [1.0]], atol=1e-12)
     else:
@@ -275,7 +283,11 @@ def test_untouched_grown_box_keeps_growth_when_evidence_is_interior() -> None:
     np.testing.assert_allclose(result.regions[0].box.as_array(), [[0.0], [1.0]], atol=1e-12)
     np.testing.assert_allclose(source.box.as_array(), [[0.2], [0.8]], atol=1e-12)
     for endpoint in ([0.0], [1.0]):
-        assert np.any(np.all(grown.definition.samples == endpoint, axis=1))
+        matching = np.all(
+            np.isclose(grown.definition.samples, endpoint, rtol=0, atol=1e-12), axis=1
+        )
+        assert np.any(matching)
+        assert np.all(grown.definition.is_inside[matching])
 
 
 def test_untouched_refresh_keeps_an_underfit_hull_and_updates_its_box_peer() -> None:
@@ -294,7 +306,9 @@ def test_untouched_refresh_keeps_an_underfit_hull_and_updates_its_box_peer() -> 
     assert result.regions[0].definition is not None
     np.testing.assert_allclose(result.regions[0].sampling_box.as_array(), [[0.0], [1.0]])
     for point in ([0.25], [0.75]):
-        matching = np.all(result.regions[0].definition.samples == point, axis=1)
+        matching = np.all(
+            np.isclose(result.regions[0].definition.samples, point, rtol=0, atol=1e-12), axis=1
+        )
         assert np.any(matching)
         assert np.all(result.regions[0].definition.is_inside[matching])
     assert result.regions[1].definition is None

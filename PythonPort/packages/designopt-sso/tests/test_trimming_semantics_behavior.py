@@ -43,12 +43,12 @@ class ThresholdEvaluator:
 class TrimmingOrderDefaultTests(unittest.TestCase):
     """Verify the documented two-direction score preference."""
 
-    def test_score_order_is_ascending_followed_by_its_reversal(self) -> None:
+    def test_score_order_returns_ascending_and_descending_orders(self) -> None:
         """Scores determine ascending and descending orders for only the excluded rows."""
 
         # Excluded rows 1, 2 and 4 carry scores 0.3, 0.1 and 0.7, so the
-        # ascending order is (2, 1, 4). Its reversal supplies a second
-        # greedy removal order.
+        # ascending order is (2, 1, 4). Independently sorted descending order
+        # supplies a second candidate removal pass.
         is_exclude = np.array([False, True, True, False, True])
         score = np.array([0.9, 0.3, 0.1, 0.5, 0.7])
         order = trimming_order(is_exclude, score, mode=TrimmingOrderMode.BOTH)
@@ -196,10 +196,12 @@ class ComponentLeannessGuaranteeTests(unittest.TestCase):
         np.testing.assert_allclose(refreshed.bounds.as_array(), [[0.0], [1.0]], atol=1e-12)
         self.assertIsNotNone(refreshed.definition)
         assert refreshed.definition is not None
-        self.assertLessEqual(
-            {(0.2,), (0.5,), (0.8,)},
-            {tuple(row) for row in refreshed.definition.samples},
-        )
+        for point in ([0.2], [0.5], [0.8]):
+            matching = np.all(
+                np.isclose(refreshed.definition.samples, point, rtol=0, atol=1e-12), axis=1
+            )
+            self.assertTrue(np.any(matching))
+            self.assertTrue(np.all(refreshed.definition.is_inside[matching]))
         self.assertIsNone(self.region.definition)
         np.testing.assert_array_equal(
             self.region.classify([[0.0], [0.5], [1.0]]).is_inside,
@@ -261,10 +263,12 @@ class ComponentLeannessGuaranteeTests(unittest.TestCase):
         np.testing.assert_allclose(refreshed.bounds.as_array(), [[0.0], [1.0]], atol=1e-12)
         self.assertIsNotNone(refreshed.definition)
         assert refreshed.definition is not None
-        self.assertLessEqual(
-            {(0.2,), (0.8,)},
-            {tuple(row) for row in refreshed.definition.samples},
-        )
+        for point in ([0.2], [0.8]):
+            matching = np.all(
+                np.isclose(refreshed.definition.samples, point, rtol=0, atol=1e-12), axis=1
+            )
+            self.assertTrue(np.any(matching))
+            self.assertTrue(np.all(refreshed.definition.is_inside[matching]))
         self.assertIsNone(self.region.definition)
         np.testing.assert_array_equal(
             self.region.classify([[0.0], [0.5], [1.0]]).is_inside,
