@@ -4,7 +4,8 @@
   A reader should understand what a method does and why it works.
   Keep the defining algorithm steps and decisions visible.
 - Performance and useful flexibility are the second priority.
-  Avoid unnecessary work and expose meaningful scientific choices.
+  Avoid unnecessary work.
+  Expose meaningful scientific choices.
   Use clear, strong defaults.
 - Correct mathematics and truthful result signals are required.
   Do not trade these requirements for another priority.
@@ -17,19 +18,21 @@
 Write in plain technical English, leaning toward Simplified Technical English (STE) principles:
 - Use short, direct sentences, preferably 20 words or fewer.
 - Use active voice and direct commands for instructions. Give one instruction per sentence.
+- Use declarative statements for explanations.
+- Prefer concrete technical subjects.
 - Put conditions before the actions they control.
 - Use simple, precise words. Avoid idioms and vague wording.
 - Use consistent terminology. Use the same technical term for the same concept throughout. Keep technical terms that improve precision.
-- Write "solution space" and "solution spaces" without a hyphen, including when these terms modify another noun.
-  Preserve exact identifiers, file paths, URLs, and verbatim historical quotations.
-- Define unfamiliar terms and expand abbreviations at first use in each standalone file or function.
+- Define unfamiliar terms at first use in each standalone file or function.
+  Expand uncommon abbreviations at first use in each standalone file or function.
 - After explaining an unfamiliar mechanism, introduce its technical name so the reader can learn and recognize it.
 - Simplify the surrounding language, not the technical content.
 - Always explain both behavior and theory.
   Explain behavior first. Describe what happens, the inputs and outputs, and the conditions that affect the result.
   Then explain the theory. Describe why the behavior occurs, including the relevant principles, mechanisms, assumptions, and limitations.
   Connect the theory directly to the behavior it explains.
-Make every report and question self-contained, with enough context for the user to understand it by itself. Additionally, always point to where the current subject of discussion is in the code.
+- Every word should serve a purpose. Do not add words that do not contribute to the core message.
+Make every report and question self-contained, with enough context for the user to understand it by itself. Always identify the relevant file and location. Use a file link and a line number or section name.
 
 
 # Repository structure and helper functions
@@ -171,12 +174,11 @@ For the full audit and examples, refer to `.agent-doc/test-suite-audit.html`.
   This rule includes the current folder (`cd`).
   It also includes `np.random.seed`, `sys.path.insert`, environment variables, and the matplotlib backend at module scope.
   Restoration is also necessary for writes into the live repository tree.
-- If a dependency is missing, do not pass the test without a clear message.
-  Do not skip the test without a clear message.
+- If a dependency is missing, fail the test.
+  Include a message that identifies the missing dependency.
+  Do not skip the test because a dependency is missing.
   Do not use a branch that passes without a check of observable behavior.
-  If you skip a test, include a message that gives the cause.
   You can also inject the dependency so that you can do the test in all environments.
-  Do not skip a test because a mandatory dependency is missing.
 - Do not do full pipeline runs in unit tests.
   These pipelines include documentation builds and release, package, and installation cycles.
   They also include performance probes, the full smoke registry, and each tutorial as a subprocess.
