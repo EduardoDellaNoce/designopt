@@ -1,6 +1,6 @@
 """Normalize evaluation results, score deficits, and adapt model interfaces.
 
-Solution-space optimization (SSO) consumes :class:`~designopt.core.DesignEvaluation` objects.
+Solution space optimization (SSO) consumes :class:`~designopt.core.DesignEvaluation` objects.
 Performance and physical-feasibility deficit matrices have one sample per row.
 This module converts evaluator outputs to those input and result rules and provides mapping,
 surrogate,
@@ -1989,7 +1989,7 @@ class CompensationEvaluator:
     component_index : Sequence[Sequence[int]] | None
         Optional full-design component partition, given as zero-based variable
         indices per component.  It is remapped into A-space coordinates by
-        ``a_space_component_index`` for downstream component solution-space optimization (SSO).
+        ``a_space_component_index`` for downstream component solution space optimization (SSO).
     scoring : CompensationScoring
         One policy for initial ranking, built-in objective, final ranking and
         retained score. Satisfaction checks use deficits independently of scores.

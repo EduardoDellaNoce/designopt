@@ -1,4 +1,4 @@
-"""Test scoring and work limits in solution-space optimization (SSO).
+"""Test scoring and work limits in solution space optimization (SSO).
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

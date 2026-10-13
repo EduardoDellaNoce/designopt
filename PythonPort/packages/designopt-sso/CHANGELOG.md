@@ -58,7 +58,7 @@
   If figure processing fails, close the full metric figure set created by the operation.
 - Reject contradictory padding schedules before work starts. Enforce their maximum values.
   Use Python integer arithmetic for maximum evaluation counts for each phase and preserve consistent stopping reasons.
-- Share read-only deficit-scoring settings across solution-space optimization (SSO) workflows and threshold decisions.
+- Share read-only deficit-scoring settings across solution space optimization (SSO) workflows and threshold decisions.
   Keep deficit-derived labels independent of ranking scores.
 - Preserve trimming limits for configured built-in Python functions. Rank component results by final population counts.
   Limit candidate work and optional history. Keep compact work summaries when history is omitted.

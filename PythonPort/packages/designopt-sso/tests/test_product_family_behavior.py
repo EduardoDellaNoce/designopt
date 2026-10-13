@@ -231,7 +231,7 @@ class ProductFamilyBehaviorTests(unittest.TestCase):
         np.testing.assert_allclose(arrays[0], [[10.0, 20.0, 30.0, 40.0]], rtol=1e-12, atol=1e-12)
 
     def test_product_family_accepts_native_solution_space_regions(self) -> None:
-        """No adapter is needed between solution-space and product-family regions."""
+        """No adapter is needed between solution space and product-family regions."""
 
         regions = (
             BoundingBoxRegion(
@@ -315,7 +315,7 @@ class ProductFamilyBehaviorTests(unittest.TestCase):
         np.testing.assert_allclose(constraints, [[-0.5, -0.25], [np.sqrt(2.0), 1.25]], atol=1e-12)
 
     def test_component_constraints_place_coverage_before_excess_constraints(self) -> None:
-        """All solution-space columns precede every user-constraint column."""
+        """All solution space columns precede every user-constraint column."""
 
         regions = (
             ScoredBoxRegion(np.array([0.0]), np.array([1.0])),

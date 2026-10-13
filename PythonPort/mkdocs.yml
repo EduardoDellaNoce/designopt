@@ -18,7 +18,7 @@ nav:
       - Mathematical examples: examples/simple.md
       - Physical applications: examples/applications.md
   - Point optimization: point-optimization.md
-  - Solution-space optimization: solution-space-optimization.md
+  - Solution space optimization: solution-space-optimization.md
   - Surrogates: surrogates.md
   - Box X-Ray: xray.md
   - API reference:

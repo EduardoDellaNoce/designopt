@@ -1,7 +1,7 @@
-"""Expose solution-space optimization, Box X-Ray, and product-family design.
+"""Expose solution space optimization, Box X-Ray, and product-family design.
 
 The package provides box and component searches, evaluation adapters, and plotting functions.
-Solution-space searches use sampled requirement deficits to grow and trim acceptable design regions.
+Solution space searches use sampled requirement deficits to grow and trim acceptable design regions.
 Solution Space Optimization (SSO) searches for sets of acceptable designs, rather than one optimum.
 A deficit at or below zero satisfies a requirement; a positive deficit violates it.
 

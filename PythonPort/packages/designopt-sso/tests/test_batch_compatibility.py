@@ -1,4 +1,4 @@
-"""Test batch tables and complete solution-space optimization (SSO) runs.
+"""Test batch tables and complete solution space optimization (SSO) runs.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -59,7 +59,7 @@ class BatchEvaluator:
 
 
 class BatchCompatibilityTests(unittest.TestCase):
-    """Check rich table parsing and named solution-space optimization (SSO) entry points."""
+    """Check rich table parsing and named solution space optimization (SSO) entry points."""
 
     def setUp(self) -> None:
         """Register cleanup of figures created by this test."""

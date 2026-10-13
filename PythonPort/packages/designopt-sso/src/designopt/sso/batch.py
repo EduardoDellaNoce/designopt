@@ -1,8 +1,8 @@
-"""Run reproducible batches of solution-space studies.
+"""Run reproducible batches of solution space studies.
 
 Batch tables use exact ``ID`` and ``ReferenceID`` columns to identify cases. Every remaining cell is
 an option.
-Python snake-case names and public CamelCase names map to typed solution-space optimization
+Python snake-case names and public CamelCase names map to typed solution space optimization
 (SSO) options.
 By default, cases receive separate copies of one baseline random-generator state.
 An explicit SSO batch seed overrides each case's random_state. Without that seed, explicit case
@@ -168,7 +168,7 @@ class BatchSsoResult(ImmutableArrayRecord):
     """Full batch output: cases, solution spaces, metrics, and optimization results.
 
     All tuple fields are aligned by case order.  ``solution_spaces`` contains
-    boxes for box solution-space optimization (SSO) and region tuples for component SSO.
+    boxes for box solution space optimization (SSO) and region tuples for component SSO.
 
     Attributes
     ----------
@@ -191,7 +191,7 @@ class BatchSsoResult(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class BatchSsoRun(ImmutableArrayRecord):
-    """One completed solution-space optimization (SSO) case delivered by an iterator.
+    """One completed solution space optimization (SSO) case delivered by an iterator.
 
     Attributes
     ----------
@@ -529,7 +529,7 @@ def batch_sso_stochastic_analysis(
     input_limits: WorkbookReadLimits | ResourceBudgetPolicy | None = None,
     seed: int | None = None,
 ) -> BatchSsoResult:
-    """Run reproducible box or component solution-space optimization (SSO) batches.
+    """Run reproducible box or component solution space optimization (SSO) batches.
 
     Parameters
     ----------
@@ -968,7 +968,7 @@ def sso_stochastic_options(
     options: Mapping[str, object] | None = None,
     **keywords: object,
 ) -> BoxSsoOptions | ComponentSsoOptions:
-    """Build validated box or component solution-space optimization (SSO) options from either naming
+    """Build validated box or component solution space optimization (SSO) options from either naming
     style.
 
     Python field names and public CamelCase names are both accepted.
@@ -1277,7 +1277,7 @@ def iter_batch_sso_stochastic_analysis(
     seed: int | None = None,
     retain_optimization_results: bool = True,
 ) -> Iterator[BatchSsoRun]:
-    """Yield reproducible box or component solution-space optimization (SSO) analyses.
+    """Yield reproducible box or component solution space optimization (SSO) analyses.
 
     Parameters
     ----------

@@ -133,7 +133,7 @@ This D32 selection is recorded in the complete checkout's
 `docs/history/2026-10-01-audit-decision-addendum.md`; the original decision
 register is preserved as a historical snapshot.
 
-Solution-space phase convergence is disabled by the default fixed-iteration switches.
+Solution space phase convergence is disabled by the default fixed-iteration switches.
 Set `fixed_exploration_iterations=False` or `fixed_consolidation_iterations=False` to enable the corresponding early-stop criterion.
 Exploration requires successful trimming, sufficient purity, and small normalized geometry change.
 Component geometry comparisons must be complete. Bounds or volume alone are insufficient for those shape comparisons.
@@ -177,7 +177,7 @@ Singular data requires a diagnostic or an explicit fallback.
 ## Work and resource ownership
 
 Evaluation limits count actual evaluator rows, including initialization and
-explicit noisy repeats. Solution-space `maximum_function_evaluations` is a hard
+explicit noisy repeats. Solution space `maximum_function_evaluations` is a hard
 run cap in `CommonSsoOptions`; phase caps tighten
 exploration/consolidation independently. Active learning
 and Bayesian training reuse already evaluated designs by default. Proposal

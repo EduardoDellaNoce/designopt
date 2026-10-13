@@ -40,7 +40,7 @@ class AnalyticalRegion(ImmutableArrayRecord):
     If this option is false, the score alone determines membership, including outside ``bounds``.
     Declared bounds then guide proposals rather than imposing a membership condition.
 
-    This class cannot update or expand its geometry. Do not use it in component solution-space
+    This class cannot update or expand its geometry. Do not use it in component solution space
     optimization (SSO).
     Its :class:`CandidateRegion` interface supports query, sampling, plotting, and product-family
     controlled test examples.

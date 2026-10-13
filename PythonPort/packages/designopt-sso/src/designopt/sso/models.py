@@ -1,4 +1,4 @@
-"""Define options, configured function input and result rules, and records for solution-space
+"""Define options, configured function input and result rules, and records for solution space
 optimization (SSO).
 
 Box and component workflows exchange these option objects, iteration records, and processed metric
@@ -278,7 +278,7 @@ class ProjectionEvaluation(ImmutableArrayRecord):
 
 
 class OptimizationPhase(StrEnum):
-    """Exploration or consolidation phase of stochastic solution-space optimization (SSO)."""
+    """Exploration or consolidation phase of stochastic solution space optimization (SSO)."""
 
     EXPLORATION = "exploration"
     CONSOLIDATION = "consolidation"
@@ -401,7 +401,7 @@ class DesignLabels(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True)
 class IterationTimings:
-    """Wall-clock contributions recorded for one solution-space optimization (SSO) iteration, in
+    """Wall-clock contributions recorded for one solution space optimization (SSO) iteration, in
     seconds.
 
     Attributes
@@ -456,7 +456,7 @@ class IterationTimings:
 
 @dataclass(frozen=True, slots=True, eq=False)
 class SsoIterationRecord(ImmutableArrayRecord):
-    """Common retained state and metrics for one stochastic solution-space optimization (SSO)
+    """Common retained state and metrics for one stochastic solution space optimization (SSO)
     iteration.
 
     Count and measure fields are always populated.  Optional arrays and
@@ -548,7 +548,7 @@ class SsoIterationRecord(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class BoxIterationRecord(SsoIterationRecord):
-    """One box-solution-space optimization (SSO) iteration with candidate geometry before and after
+    """One box solution space optimization (SSO) iteration with candidate geometry before and after
     trimming.
 
     Attributes
@@ -573,7 +573,7 @@ class BoxIterationRecord(SsoIterationRecord):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class ComponentIterationRecord(SsoIterationRecord):
-    """One component-solution-space optimization (SSO) iteration with per-component and padding
+    """One component solution space optimization (SSO) iteration with per-component and padding
     diagnostics.
 
     Attributes

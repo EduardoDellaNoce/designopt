@@ -1,4 +1,4 @@
-"""Test solution-space optimization (SSO) budgets, strategies, geometry, and option behavior.
+"""Test solution space optimization (SSO) budgets, strategies, geometry, and option behavior.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -169,7 +169,7 @@ class SsoOptionBehaviorTests(unittest.TestCase):
 
 
 class BoxBehaviorTests(unittest.TestCase):
-    """Verify budget and final-leanness behavior for box solution-space optimization (SSO)."""
+    """Verify budget and final-leanness behavior for box solution space optimization (SSO)."""
 
     def test_budget_does_not_evaluate_a_partial_final_batch(self) -> None:
         """Stop when the remaining budget cannot fund the scheduled batch."""

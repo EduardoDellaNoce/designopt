@@ -1,4 +1,4 @@
-"""Limit model evaluations and numeric allocations in solution-space optimization (SSO).
+"""Limit model evaluations and numeric allocations in solution space optimization (SSO).
 
 Each operation owns its counters. Nested evaluators share the same counter for underlying model
 rows.
@@ -31,7 +31,7 @@ class ModelWorkPolicy:
         Maximum total rows evaluated by underlying models. This includes low- and high-fidelity
         evaluation, initial
         compensation trials, solver trials, and result verification. ``None``
-        preserves the unrestricted default. Logical solution-space optimization (SSO) rows are
+        preserves the unrestricted default. Logical solution space optimization (SSO) rows are
         separate.
     """
 
@@ -210,7 +210,7 @@ class SsoResourcePolicy:
         Returns
         -------
         SsoResourcePolicy
-            Scoped solution-space optimization (SSO) policy with proposal/candidate limits from
+            Scoped solution space optimization (SSO) policy with proposal/candidate limits from
             evaluations,
             row limits from samples, and history limits from output rows.
         """

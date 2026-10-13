@@ -12,7 +12,7 @@ New public modules therefore do not require a repeated symbol list in this page.
 - [Core](api/core.md)
 - [Point](api/point.md)
 - [Surrogates](api/surrogates.md)
-- [Solution-space optimization (SSO)](api/sso.md)
+- [Solution space optimization (SSO)](api/sso.md)
 - [Truss](api/truss.md)
 - [X-Ray](api/xray.md)
 

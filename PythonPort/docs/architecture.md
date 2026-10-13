@@ -32,7 +32,7 @@ The namespace is their shared import-name prefix, `designopt`.
 Core owns shared protocols and foundations.
 A protocol specifies methods and attributes an accepted object must provide.
 Structural typing accepts a matching interface without requiring inheritance from a particular implementation.
-Point optimization, surrogates, solution-space optimization (SSO), and truss analysis depend on core without importing one another.
+Point optimization, surrogates, solution space optimization (SSO), and truss analysis depend on core without importing one another.
 The application uses core and the reusable X-Ray engine from SSO.
 No library depends on the umbrella.
 

@@ -1,4 +1,4 @@
-"""Test solution-space warnings for rejected samples and disabled logging.
+"""Test solution space warnings for rejected samples and disabled logging.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

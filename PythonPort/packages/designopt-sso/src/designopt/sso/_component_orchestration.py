@@ -1,4 +1,4 @@
-"""Prepare, run, and summarize component solution-space optimization (SSO).
+"""Prepare, run, and summarize component solution space optimization (SSO).
 
 Exploration grows component regions before sampling. Consolidation samples their current geometry.
 Evaluated labels guide trimming of the Cartesian product. Shape and padding rows support its
@@ -533,7 +533,7 @@ def optimize_components(
     options: ComponentSsoOptions | None = None,
     rng: np.random.Generator | None = None,
 ) -> ComponentOptimizationResult:
-    """Approximate a Cartesian component solution space with stochastic solution-space optimization
+    """Approximate a Cartesian component solution space with stochastic solution space optimization
     (SSO).
     Stochastic means the method draws random samples to estimate acceptable regions.
     The Cartesian product contains every combination of the component designs.

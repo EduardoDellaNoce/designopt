@@ -1,4 +1,4 @@
-"""Retain iteration data and assemble metrics for solution-space optimization (SSO).
+"""Retain iteration data and assemble metrics for solution space optimization (SSO).
 
 Saved iteration records copy retained arrays. Disabled fields remain None.
 Metric helpers align phase indices, measures, counts, and elapsed seconds with those records.

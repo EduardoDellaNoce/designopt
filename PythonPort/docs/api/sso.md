@@ -1,4 +1,4 @@
-# Solution-space optimization (SSO) application programming interface (API)
+# Solution space optimization (SSO) application programming interface (API)
 
 Read the [`designopt.sso` reference](modules/designopt/sso.md) for signatures and source docstrings.
 Use the [source module index](modules/index.md) to find individual implementation modules.
@@ -11,7 +11,7 @@ Schema and protocol imports therefore avoid unrelated plotting imports.
 Required dependencies remain required.
 An unavailable dependency can raise an import error when its owning export is first requested.
 
-## Solution-space optimization
+## Solution space optimization
 
 Batch tables use the exact `ID` and `ReferenceID` headers.
 Required identifiers (IDs) are checked before string conversion, then stripped of surrounding whitespace.

@@ -1,4 +1,4 @@
-"""Test candidate acceptance and validation before any state changes in solution-space optimization
+"""Test candidate acceptance and validation before any state changes in solution space optimization
 (SSO).
 
 Copyright 2026 Eduardo Rodrigues Della Noce

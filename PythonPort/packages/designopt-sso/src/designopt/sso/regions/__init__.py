@@ -1,6 +1,6 @@
 """Candidate-region geometry, construction, update, growth, and sampling algorithms.
 
-Component solution-space optimization (SSO) represents each component by an independent region
+Component solution space optimization (SSO) represents each component by an independent region
 embedded in the full design domain. This package provides bounding-box, convex-hull,
 planar-cut, and corner-removal implementations, a test-only analytical region,
 and uniform and hit-and-run samplers behind the shared

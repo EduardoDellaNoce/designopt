@@ -1,4 +1,4 @@
-"""Check stopping rules for component solution-space optimization (SSO).
+"""Check stopping rules for component solution space optimization (SSO).
 
 Exploration stops only after trimming, sufficient sample purity, and small normalized geometric
 change.

@@ -1,4 +1,4 @@
-"""Adapt growth and apply stopping and trimming limits in solution-space optimization (SSO).
+"""Adapt growth and apply stopping and trimming limits in solution space optimization (SSO).
 
 Growth factors use observed sample purity and estimated acceptable added volume.
 Whole scheduled evaluation batches must fit their limits. Work diagnostics distinguish complete and

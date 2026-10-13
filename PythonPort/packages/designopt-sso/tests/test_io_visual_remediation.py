@@ -667,7 +667,7 @@ def test_slice_classification_batches_preserve_all_inside_geometry(
 
 
 def test_empty_typed_batch_preserves_empty_result_channels_without_work() -> None:
-    """An empty solution-space optimization (SSO) batch returns aligned empty output arrays without
+    """An empty solution space optimization (SSO) batch returns aligned empty output arrays without
     model
     or factory work.
     """

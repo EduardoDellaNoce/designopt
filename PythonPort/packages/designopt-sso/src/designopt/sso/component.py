@@ -1,4 +1,4 @@
-"""Expose component solution-space optimization through one public module.
+"""Expose component solution space optimization through one public module.
 
 The implementation uses separate modules for region operations, trimming, convergence, and
 optimization.

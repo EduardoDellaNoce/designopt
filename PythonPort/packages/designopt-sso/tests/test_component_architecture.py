@@ -1,4 +1,4 @@
-"""Test the public component solution-space optimization (SSO) interface.
+"""Test the public component solution space optimization (SSO) interface.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

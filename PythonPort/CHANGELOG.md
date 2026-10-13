@@ -53,7 +53,7 @@
   Missing error evidence leaves the threshold unavailable and defaults to physical evaluation.
 - Stream teaching benchmark evaluation in bounded batches.
   Keep full statistics and report actual retained projection and training rows separately from requests.
-- Provide independently installable core, point, surrogate, solution-space optimization (SSO), truss, and
+- Provide independently installable core, point, surrogate, solution space optimization (SSO), truss, and
   X-Ray distributions, with `designopt` as the complete-family installer.
 - Align documented numerical definitions and selected defaults: inactive
   requirements are neutral, distances use

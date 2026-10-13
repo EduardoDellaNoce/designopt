@@ -26,7 +26,7 @@ class DataToSolutionSpaceExampleTests(unittest.TestCase):
 
     @pytest.mark.slow
     def test_complete_seeded_workflow_returns_a_validated_box(self) -> None:
-        """The example composes the model and solution-space application programming interfaces
+        """The example composes the model and solution space application programming interfaces
         (APIs).
         """
 

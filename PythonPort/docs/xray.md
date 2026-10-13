@@ -7,7 +7,7 @@ The separate `designopt-xray` application under `apps/` provides the interactive
 Computation remains in the engine, so the frontend can be replaced independently.
 The frontend contains the user interface. The engine performs the calculations. For the
 solution spaces X-Ray projects, see
-[Solution-space optimization](solution-space-optimization.md).
+[Solution space optimization](solution-space-optimization.md).
 
 ## Domain configuration
 
@@ -161,7 +161,7 @@ and retained optimization results. Pass a NumPy generator explicitly to
 computes the configured two-variable projections (`get_plot_desired_pairs`,
 or every pairwise combination when unset) with the same sampling and
 classification contracts, the input/result rules, as the selective-projection helper, and
-`optimize(rng=...)` runs box solution-space optimization against the active
+`optimize(rng=...)` runs box solution space optimization against the active
 quantities of interest to update the solution box.
 `reset_for_new_domain(domain=...)` clears domain-dependent caches, revisions,
 results while retaining the save directory. `bind_domain`

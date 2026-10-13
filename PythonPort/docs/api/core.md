@@ -37,7 +37,7 @@ designs: full factorial, Latin hypercube, random, and hit-and-run.
 ## Core validation
 
 Design array and label checks used by evaluators, mappings, and the
-solution-space packages.
+solution space packages.
 
 ## Core geometry
 
@@ -52,7 +52,7 @@ A callback is a supplied function. Sample-major arrays have one design per row; 
 ## Core input and output (I/O)
 
 Spreadsheet-value parsing, run archiving, console logging, and workbook model
-data, used by the solution-space, surrogate, and X-Ray packages.
+data, used by the solution space, surrogate, and X-Ray packages.
 
 ## Numerical differentiation
 
@@ -75,7 +75,7 @@ Limits on memory allocation, retained data, and planned input work, checked befo
 
 ## Core metrics
 
-Classification metrics shared by the surrogate and solution-space packages.
+Classification metrics shared by the surrogate and solution space packages.
 
 ## Core plotting
 

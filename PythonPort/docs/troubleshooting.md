@@ -31,8 +31,8 @@ with one objective row. Callback-row caps can raise a contextual budget error
 before additional model work. These caps count sample rows passed to callbacks.
 Limits built into the selected method can return a structured limited outcome. Use [point controls](point-optimization.md) to select them.
 
-For a solution-space optimization (SSO) region, inspect termination evidence and independently sample the returned region.
-A validation fraction describes the tested samples; it does not guarantee feasibility for unsampled designs. See [solution-space controls](solution-space-optimization.md)
+For a solution space optimization (SSO) region, inspect termination evidence and independently sample the returned region.
+A validation fraction describes the tested samples; it does not guarantee feasibility for unsampled designs. See [solution space controls](solution-space-optimization.md)
 before increasing sample or iteration budgets.
 
 ## Physical model rejects a candidate

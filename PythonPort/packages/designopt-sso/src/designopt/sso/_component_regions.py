@@ -1,4 +1,4 @@
-"""Construct, expand, measure, and sample component regions for solution-space optimization (SSO).
+"""Construct, expand, measure, and sample component regions for solution space optimization (SSO).
 
 A component layout embeds local coordinates in complete designs. Region definitions supply boundary
 sample rows.

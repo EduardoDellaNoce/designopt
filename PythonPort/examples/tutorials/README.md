@@ -39,7 +39,7 @@ The returned response axis has length one, called a singleton dimension.
 
 **Prerequisites:** None.
 
-### Tutorial 02: Box solution-space optimization
+### Tutorial 02: Box solution space optimization
 
 **File:** [tutorial_02_box_solution_space.py](tutorial_02_box_solution_space.py)
 

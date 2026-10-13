@@ -34,7 +34,7 @@ before claiming that its interior satisfies the requirement.
 ## Choose a bounded workflow
 
 Choose point optimization when you need one design minimizing an objective.
-Choose solution-space optimization when you need a region meeting inclusive
+Choose solution space optimization when you need a region meeting inclusive
 performance limits. The following recipes demonstrate both choices using
 dimensionless variables. For a physical model, state the coordinate, force,
 mass and response units before defining limits.

@@ -1,6 +1,6 @@
-# Solution-space optimization application programming interface (API)
+# Solution space optimization application programming interface (API)
 
-The `designopt.sso` namespace, the shared import-name family, provides box and component solution-space optimization (SSO), batch studies, product-family design, and the Box X-Ray engine.
+The `designopt.sso` namespace, the shared import-name family, provides box and component solution space optimization (SSO), batch studies, product-family design, and the Box X-Ray engine.
 See [Box X-Ray](xray.md) for its workflow.
 
 ## Design evaluators

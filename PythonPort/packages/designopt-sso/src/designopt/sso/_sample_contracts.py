@@ -1,4 +1,4 @@
-"""Validate samples, binary labels, and trimming indices for solution-space optimization (SSO).
+"""Validate samples, binary labels, and trimming indices for solution space optimization (SSO).
 
 Each matrix row is one sample. Labels have one entry per row, and trimming indices are zero based.
 Validation rejects invalid shapes or values before geometry uses them.

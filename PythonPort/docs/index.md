@@ -66,7 +66,7 @@ For setup, shape, budget and headless plotting issues, use the
 
 DesignOpt is a Python library for engineering design optimization.
 
-The `designopt` umbrella installs independently versioned core, point, surrogate, solution-space optimization (SSO), truss, and X-Ray distributions.
+The `designopt` umbrella installs independently versioned core, point, surrogate, solution space optimization (SSO), truss, and X-Ray distributions.
 Each component contributes its import subtree to the shared `designopt` namespace.
 A distribution is an installable project. The namespace is the common prefix of its modules' import names.
 The namespace follows Python Enhancement Proposal (PEP) 420, which lets separate distributions share the parent namespace.
@@ -95,7 +95,7 @@ A declaration alone does not establish that every supported combination has been
 | Goal | Start here |
 | --- | --- |
 | Find a single optimal design | [Point optimization](point-optimization.md) |
-| Find a region of good designs | [Solution-space optimization](solution-space-optimization.md) |
+| Find a region of good designs | [Solution space optimization](solution-space-optimization.md) |
 | Approximate an expensive model | [Surrogates](surrogates.md) |
 | Inspect a box interactively | [Box X-Ray](xray.md) |
 | Learn by running code | [Examples](examples.md) and `examples/tutorials/` |

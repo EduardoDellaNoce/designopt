@@ -1,4 +1,4 @@
-"""Draw solution-space geometry and optimization results with Matplotlib.
+"""Draw solution space geometry and optimization results with Matplotlib.
 
 Functions draw into supplied axes and do not call ``show``. Arrays contain one design sample per
 row.
