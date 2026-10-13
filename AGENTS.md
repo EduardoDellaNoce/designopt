@@ -20,6 +20,8 @@ Write in plain technical English, leaning toward Simplified Technical English (S
 - Put conditions before the actions they control.
 - Use simple, precise words. Avoid idioms and vague wording.
 - Use consistent terminology. Use the same technical term for the same concept throughout. Keep technical terms that improve precision.
+- Write "solution space" and "solution spaces" without a hyphen, including when these terms modify another noun.
+  Preserve exact identifiers, file paths, URLs, and verbatim historical quotations.
 - Define unfamiliar terms and expand abbreviations at first use in each standalone file or function.
 - After explaining an unfamiliar mechanism, introduce its technical name so the reader can learn and recognize it.
 - Simplify the surrounding language, not the technical content.
