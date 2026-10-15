@@ -299,6 +299,7 @@ def optimize_performance_score(
     ----------
     evaluator : DeficitEvaluator
         Provider of performance and physical-feasibility deficits with one sample per row.
+        A response that exposes only measure fields raises TypeError.
     initial_design : object
         Exactly one initial design, as a vector or a one-row sample-major matrix.
         Population solvers generate candidates from this design and the bounds.
@@ -365,6 +366,9 @@ def optimize_performance_score(
 
             Return evaluator.evaluate(samples) without changing its response output groups.
             The quantity workflow then normalizes the returned deficit arrays and metadata.
+            Reject a response that exposes only measure fields.
+            A measure is a raw quantity, and a deficit is its signed requirement residual.
+            Scoring measures as deficits would rank designs by the wrong quantity.
 
             Parameters
             ----------
@@ -376,8 +380,19 @@ def optimize_performance_score(
             object
                 Evaluator response exposing performance and physical-feasibility
                 deficit arrays and optional metadata.
+
+            Raises
+            ------
+            TypeError
+                If the response exposes measure fields but no deficit fields.
             """
-            return evaluator.evaluate(samples)
+            value = evaluator.evaluate(samples)
+            if isinstance(value, _MeasureResponse) and not isinstance(value, _DeficitResponse):
+                raise TypeError(
+                    "evaluator must return performance and physical-feasibility deficits, "
+                    "not measures"
+                )
+            return value
 
     def objective(performance: FloatArray, _physical: FloatArray) -> FloatArray:
         """Evaluate the locally defined scalar objective.

@@ -5,6 +5,8 @@
 - Fix crashes in linear programs, quadratic programs, SLP and SQP when HiGHS returns a point outside a variable bound by roundoff.
   Snap each coordinate whose violation is within the HiGHS primal feasibility tolerance onto its bound.
   Report the objective, slack and starting point at the snapped point. A larger violation still raises.
+- Behavior change: `optimize_performance_score` raises TypeError when the evaluator returns only measure fields.
+  Before, it scored those measures as deficits and ranked designs by the wrong quantity.
 
 - Explain Gaussian-process scale, mapped bounds, solver starting points, merit contours, and reference-arrow geometry.
   Remove an ignored private convergence input. Preserve constraint-source feasibility tolerances.

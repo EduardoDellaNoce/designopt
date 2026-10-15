@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from designopt.core import CallableMapping
+from designopt.core import CallableMapping, MappingResult
 from designopt.point import (
     BayesianOptions,
     SamplingOptions,
@@ -205,6 +205,24 @@ def test_usable_objective_mapper_must_return_finite_values(invalid: float) -> No
             lambda performance, physical: np.full(len(performance), invalid),
             solver="sampling",
             options=SamplingOptions(points=np.array([[0.5]])),
+        )
+
+
+def test_performance_score_rejects_an_evaluator_that_returns_measures() -> None:
+    """Measures 5 and 6 are raw quantities; scoring them as deficits would invert their meaning."""
+
+    class MeasureEvaluator:
+        def evaluate(self, samples: np.ndarray) -> MappingResult:
+            return MappingResult(np.array([[5.0], [6.0]])[: len(samples)])
+
+    with pytest.raises(TypeError, match="evaluator"):
+        optimize_performance_score(
+            MeasureEvaluator(),
+            [0.5],
+            [0.0],
+            [1.0],
+            solver="sampling",
+            options=SamplingOptions(points=np.array([[0.25], [0.75]])),
         )
 
 
