@@ -842,6 +842,7 @@ def cascade_forward_network_surrogate(
     random_state: int | None = 0,
     optimizer: Callable[..., object] | None = None,
     optimizer_options: Mapping[str, object] | None = None,
+    nonconvergence: Literal["use_result", "error"] = "use_result",
 ) -> CascadeForwardSurrogate:
     """Create the SciPy-based built-in cascade-forward regressor.
 
@@ -868,6 +869,9 @@ def cascade_forward_network_surrogate(
         Scoped minimizer options overriding maxiter, ftol and gtol defaults.
     random_state : int or None, default=0
         Seed controlling deterministic (reproducible for the same inputs) weight initialization.
+    nonconvergence : {"use_result", "error"}, default="use_result"
+        Keep finite weights when L-BFGS-B stops at its iteration or evaluation limit,
+        and record the stop in ``fit_failures``, or raise instead.
 
     Returns
     -------
@@ -900,4 +904,5 @@ def cascade_forward_network_surrogate(
         random_state=random_state,
         optimizer=optimizer,
         optimizer_options=dict(optimizer_options or {}),
+        nonconvergence=nonconvergence,
     )

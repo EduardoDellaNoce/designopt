@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Behavior change: `CascadeForwardSurrogate` keeps finite weights when L-BFGS-B stops at its iteration or evaluation limit.
+  It records the stop in the new `fit_failures` and `fit_failure_kinds` fields. Before, any such stop raised.
+  This fixes `train_top_down_mapping(model_type="point-prediction")`, which failed with its default model.
+  Use `nonconvergence="error"` to raise instead. Other optimizer failures still raise and keep the previous network.
+
 - Explain shared Gaussian-process covariance settings, conditional uncertainty, custom callbacks, nonlinear initialization, and loss choices.
 - Document one-sided exploration membership, normalized cutoff fallbacks, and top-down route defaults. Correct Boolean selector help.
   Explain scientific test references and the observed-error calibration envelope.

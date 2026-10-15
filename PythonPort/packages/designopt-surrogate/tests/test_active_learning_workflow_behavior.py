@@ -1375,6 +1375,31 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
             result.iterations[0].performance, [[0.5]], rtol=1e-12, atol=1e-12
         )
 
+    def test_point_prediction_route_with_its_default_model_fits_the_limit_contour(self) -> None:
+        """The response x**2 + y**2 equals the upper limit 0.5 on the circle of radius sqrt(0.5).
+
+        The default cascade network stops at its iteration limit on this route.
+        The tolerance is 10% of the limit band width.
+        """
+
+        def response(designs: FloatArray) -> FloatArray:
+            return (designs[:, 0] ** 2 + designs[:, 1] ** 2)[:, None]
+
+        result = train_top_down_mapping(
+            response,
+            np.array([-1.0, -1.0]),
+            np.array([1.0, 1.0]),
+            0.0,
+            0.5,
+            model_type="point-prediction",
+            logging_level="off",
+            rng=np.random.default_rng(0),
+        )
+        angles = np.linspace(0.0, 2.0 * np.pi, 16, endpoint=False)
+        circle = np.sqrt(0.5) * np.column_stack((np.cos(angles), np.sin(angles)))
+        self.assertEqual(result.stop_reason, "iterations_completed")
+        np.testing.assert_allclose(result.model.predict(circle).mean, 0.5, atol=0.05)
+
     def test_top_down_mapping_resume_update_options_and_empty_sampling(self) -> None:
         """Verify resumed training, acquisition-update keyword options, and iterations with no
         candidates.

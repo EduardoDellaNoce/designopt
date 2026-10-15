@@ -218,8 +218,8 @@ class SurrogateStateValidationRemediationTests(unittest.TestCase):
         np.testing.assert_allclose(model.measures, previous_measures, rtol=0.0, atol=1e-12)
         np.testing.assert_allclose(model.predict(x).mean, previous_prediction)
 
-    def test_cascade_nonconvergence_does_not_commit_partial_state(self) -> None:
-        """An unsuccessful optimizer result raises and preserves a prior network."""
+    def test_cascade_abnormal_optimizer_stop_does_not_commit_partial_state(self) -> None:
+        """An abnormal optimizer stop raises and preserves a prior network."""
 
         x = np.linspace(-1.0, 1.0, 9)[:, None]
         y = x**2
@@ -231,12 +231,40 @@ class SurrogateStateValidationRemediationTests(unittest.TestCase):
         previous_prediction = model.predict(x).mean.copy()
         failed = SimpleNamespace(
             success=False,
+            status=2,
             x=np.zeros(1),
             fun=1.0,
-            message="iteration limit reached",
+            message="abnormal termination in line search",
         )
         model.optimizer = lambda *args, **kwargs: failed
         model.activation = "relu"
+        with self.assertRaisesRegex(RuntimeError, "did not converge"):
+            model.fit(x + 0.1, y + 0.1)
+        np.testing.assert_allclose(model.predict(x).mean, previous_prediction)
+
+    def test_cascade_iteration_limit_keeps_finite_weights_and_records_the_stop(self) -> None:
+        """Two L-BFGS-B iterations stop at the limit; the default policy keeps that network."""
+
+        x = np.linspace(-1.0, 1.0, 9)[:, None]
+        y = x**2
+        model = CascadeForwardSurrogate(
+            hidden_layer_sizes=(3,), maximum_iterations=2, random_state=9
+        ).fit(x, y)
+        self.assertEqual(model.fit_failure_kinds, ("convergence",))
+        self.assertIsNotNone(model.fit_failures[0])
+        self.assertTrue(np.all(np.isfinite(model.predict(x).mean)))
+
+    def test_cascade_iteration_limit_raises_under_the_error_policy(self) -> None:
+        """The error policy rejects a limit-stopped refit and keeps the prior network."""
+
+        x = np.linspace(-1.0, 1.0, 9)[:, None]
+        y = x**2
+        model = CascadeForwardSurrogate(
+            hidden_layer_sizes=(3,), maximum_iterations=100, random_state=9
+        ).fit(x, y)
+        previous_prediction = model.predict(x).mean.copy()
+        model.maximum_iterations = 2
+        model.nonconvergence = "error"
         with self.assertRaisesRegex(RuntimeError, "did not converge"):
             model.fit(x + 0.1, y + 0.1)
         np.testing.assert_allclose(model.predict(x).mean, previous_prediction)

@@ -24,6 +24,7 @@ from scipy.optimize import minimize
 
 from designopt.core.arrays import FloatArray
 from designopt.surrogate.model_protocols import (
+    FitFailureKind,
     Prediction,
     _appended_training_matrices,
     _column_mean_scale,
@@ -50,6 +51,13 @@ class CascadeForwardSurrogate:
     function.
     Weights multiply inputs; biases add constants. Training adjusts them to reduce
     prediction error.
+
+    ``nonconvergence`` selects what happens when L-BFGS-B stops at its iteration or
+    evaluation limit with finite weights. ``"use_result"`` (default) keeps those weights
+    and records a ``"convergence"`` entry in ``fit_failures`` and ``fit_failure_kinds``.
+    ``"error"`` raises instead. Other optimizer failures always raise.
+    A limit-stopped fit can be useful, because L-BFGS-B decreases the loss at every
+    accepted step. ``optimization_result`` keeps the final loss and gradient for review.
     """
 
     hidden_layer_sizes: tuple[int, ...] = (10,)
@@ -61,6 +69,9 @@ class CascadeForwardSurrogate:
     tolerance: float = 1e-8
     initial_weight_scale: float = 0.1
     random_state: int | None = 0
+    nonconvergence: Literal["use_result", "error"] = "use_result"
+    fit_failures: tuple[str | None, ...] = field(default=(), init=False)
+    fit_failure_kinds: tuple[FitFailureKind | None, ...] = field(default=(), init=False)
     design_samples: FloatArray | None = field(default=None, init=False)
     measures: FloatArray | None = field(default=None, init=False)
     hidden_weights: tuple[FloatArray, ...] = field(default=(), init=False)
@@ -81,6 +92,8 @@ class CascadeForwardSurrogate:
     def __post_init__(self) -> None:
         if not isinstance(self.optimizer_options, Mapping):
             raise TypeError("optimizer_options must be a mapping")
+        if self.nonconvergence not in ("use_result", "error"):
+            raise ValueError("nonconvergence must be 'use_result' or 'error'")
         if not self.hidden_layer_sizes or any(
             isinstance(size, bool) or not isinstance(size, int) or size <= 0
             for size in self.hidden_layer_sizes
@@ -250,13 +263,15 @@ class CascadeForwardSurrogate:
         Raises
         ------
         RuntimeError
-            If L-BFGS-B does not converge or returns NaN or infinite parameters.
+            If L-BFGS-B fails, returns NaN or infinite parameters, or stops at its
+            iteration or evaluation limit while ``nonconvergence`` is ``"error"``.
 
         Notes
         -----
         Standardize configured inputs and outputs, initialize network weights from the
         configured random source, and minimize regularized squared error with a
-        formula-based gradient. Commit fitted state only after successful optimization.
+        formula-based gradient. Commit fitted state only after an accepted optimizer
+        result, so a failed refit keeps the previous network.
 
         Standardization subtracts column means and divides by column standard
         deviations.
@@ -389,7 +404,9 @@ class CascadeForwardSurrogate:
                 **dict(self.optimizer_options),
             },
         )
-        if not solution.success:
+        # SciPy reports status 1 when L-BFGS-B stops at its iteration or evaluation limit.
+        stopped_at_limit = not solution.success and getattr(solution, "status", None) == 1
+        if not solution.success and not (stopped_at_limit and self.nonconvergence == "use_result"):
             raise _OptimizerConvergenceError(
                 f"cascade-forward optimizer did not converge: {solution.message}"
             )
@@ -410,6 +427,13 @@ class CascadeForwardSurrogate:
         self.output_weights = output_weights.copy()
         self.output_bias = output_bias.copy()
         self.optimization_result = solution
+        failure = (
+            None
+            if solution.success
+            else f"cascade-forward optimizer stopped at its limit: {solution.message}"
+        )
+        self.fit_failures = (failure,) * y.shape[1]
+        self.fit_failure_kinds = (None if failure is None else "convergence",) * y.shape[1]
         self._x_mean = x_mean
         self._x_scale = x_scale
         self._y_mean = y_mean
