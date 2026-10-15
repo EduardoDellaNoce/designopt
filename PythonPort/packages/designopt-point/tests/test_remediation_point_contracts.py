@@ -1273,7 +1273,7 @@ def test_bayesian_success_requires_a_final_feasible_threshold_certificate(
     assert result.n_iterations == 0
     assert result.counts.objective == 1
     assert result.status is (
-        OptimizationStatus.OBJECTIVE_THRESHOLD if expected else OptimizationStatus.INFEASIBLE
+        OptimizationStatus.OBJECTIVE_THRESHOLD if expected else OptimizationStatus.MAX_ITERATIONS
     )
 
 

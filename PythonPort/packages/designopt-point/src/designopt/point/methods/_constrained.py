@@ -319,9 +319,6 @@ def _constrained_result(
     """
     stationarity = stationarity or StationarityOptions()
     feasible = bool(current_constraints.feasible()[0])
-    if status is OptimizationStatus.CONVERGED and not feasible:
-        status = OptimizationStatus.INFEASIBLE
-        message = "The final design violates the configured constraint tolerance."
     if status is OptimizationStatus.CONVERGED and feasible and stationarity.verify:
         tolerance = problem.constraints.tolerance if problem.constraints is not None else 1e-6
         evaluator.gradient_evaluations += 1

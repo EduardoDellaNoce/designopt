@@ -292,13 +292,17 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
                 """
                 return merit_evaluator.values(points)
 
+            # This decorator owns the final feasibility verdict for every point method.
+            # INFEASIBLE replaces only a converged status; budget and stop statuses stay.
+            becomes_infeasible = result.converged and not feasible
             result = replace(
                 result,
                 feasible=feasible,
                 success=result.success and feasible,
-                status=OptimizationStatus.INFEASIBLE
-                if result.converged and not feasible
-                else result.status,
+                status=OptimizationStatus.INFEASIBLE if becomes_infeasible else result.status,
+                message="The final design violates constraints."
+                if becomes_infeasible
+                else result.message,
                 merit_function=result.merit_function or merit,
                 evaluation_options=result.evaluation_options or evaluation,
             )

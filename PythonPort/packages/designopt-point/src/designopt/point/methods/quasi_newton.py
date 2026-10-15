@@ -265,12 +265,6 @@ def quasi_newton(
             status = OptimizationStatus.CONVERGED
             message = "Objective change is within tolerance."
             break
-    if problem.constraints is not None:
-        feasible = bool(problem.constraints.evaluate(current).feasible()[0])
-        evaluator.constraint_evaluations += 1
-        if status is OptimizationStatus.CONVERGED and not feasible:
-            status = OptimizationStatus.INFEASIBLE
-            message = "The final design violates constraints."
     return GradientOptimizationResult(
         problem=problem,
         point=current,

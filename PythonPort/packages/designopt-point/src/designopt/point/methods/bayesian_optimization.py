@@ -775,12 +775,6 @@ def bayesian_optimization(
         and best_objective_value <= options.objective_threshold
     ):
         status = OptimizationStatus.OBJECTIVE_THRESHOLD
-    if (
-        status is OptimizationStatus.MAX_ITERATIONS
-        and not feasible_exists
-        and problem.constraints is not None
-    ):
-        status = OptimizationStatus.INFEASIBLE
     return BayesianOptimizationResult(
         problem=problem,
         point=best_point,

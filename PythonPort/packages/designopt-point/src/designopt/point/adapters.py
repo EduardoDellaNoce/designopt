@@ -229,17 +229,12 @@ def scipy_minimize(
     point = np.asarray(result.x, dtype=np.float64)
     value = float(result.fun)
     status = _scipy_status(method, int(getattr(result, "status", -1)), bool(result.success))
-    feasible = bool(problem.bounds.contains(point, tolerance=1e-8)[0]) and (
-        problem.constraints is None or bool(problem.constraints.evaluate(point).feasible()[0])
-    )
-    if not feasible:
-        status = OptimizationStatus.INFEASIBLE
     return OptimizationResult(
         problem=problem,
         point=point,
         objective_value=value,
         status=status,
-        success=bool(result.success) and feasible,
+        success=bool(result.success),
         message=str(result.message),
         n_iterations=int(getattr(result, "nit", len(history))),
         counts=EvaluationCounts(
@@ -383,13 +378,8 @@ def scipy_differential_evolution(
         **keyword_options,
     )
     point = np.asarray(result.x, dtype=np.float64)
-    feasible = problem.constraints is None or bool(
-        problem.constraints.evaluate(point).feasible()[0]
-    )
     status = OptimizationStatus.CONVERGED if result.success else OptimizationStatus.STOPPED
-    if not feasible:
-        status = OptimizationStatus.INFEASIBLE
-    elif not result.success and int(getattr(result, "nit", 0)) >= keyword_options.get(
+    if not result.success and int(getattr(result, "nit", 0)) >= keyword_options.get(
         "maxiter", 1000
     ):
         status = OptimizationStatus.MAX_ITERATIONS
@@ -398,7 +388,7 @@ def scipy_differential_evolution(
         point=point,
         objective_value=float(result.fun),
         status=status,
-        success=bool(result.success) and feasible,
+        success=bool(result.success),
         message=str(result.message),
         n_iterations=int(getattr(result, "nit", len(history))),
         counts=EvaluationCounts(

@@ -80,7 +80,7 @@ class SamplingAndBayesianBehaviorTests(unittest.TestCase):
         self.assertEqual(feasible.status, OptimizationStatus.OBJECTIVE_THRESHOLD)
 
     def test_sampling_reports_infeasible_fallback_minimum(self) -> None:
-        """An infeasible sample set returns its known raw minimum with an infeasible status."""
+        """An infeasible sample set returns its known raw minimum with its budget status."""
 
         impossible = OptimizationProblem.from_bounds(
             lambda points: points[:, 0] ** 2,
@@ -96,7 +96,7 @@ class SamplingAndBayesianBehaviorTests(unittest.TestCase):
             options=SamplingOptions(points=np.array([[2.0], [0.0], [1.0]])),
         )
         assert_allclose(fallback.point, np.array([0.0]))
-        self.assertEqual(fallback.status, OptimizationStatus.INFEASIBLE)
+        self.assertEqual(fallback.status, OptimizationStatus.MAX_EVALUATIONS)
 
     def test_sampling_budget_options_reject_invalid_domains(self) -> None:
         """Reject nonpositive and fractional sampling budgets before optimization."""
@@ -182,7 +182,7 @@ class SamplingAndBayesianBehaviorTests(unittest.TestCase):
         )
         self.assertTrue({"initial", "trial"}.issubset(phases))
         assert_allclose([record.exploration for record in result.history], [0.2, 0.1], atol=1e-9)
-        self.assertEqual(result.status, OptimizationStatus.INFEASIBLE)
+        self.assertEqual(result.status, OptimizationStatus.MAX_ITERATIONS)
         self.assertEqual(result.n_iterations, 2)
 
     def test_bayesian_zero_iterations_keep_empty_history(self) -> None:

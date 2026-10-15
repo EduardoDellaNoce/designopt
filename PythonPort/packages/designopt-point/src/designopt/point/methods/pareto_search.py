@@ -346,7 +346,7 @@ def pareto_search(
         archive_objectives = archive_objectives[qualified].copy()
 
     success = archive_designs.shape[0] > 0 and status is not OptimizationStatus.STOPPED
-    if archive_designs.shape[0] == 0 and status is not OptimizationStatus.STOPPED:
+    if archive_designs.shape[0] == 0 and status is OptimizationStatus.CONVERGED:
         status = OptimizationStatus.INFEASIBLE
         message = "No feasible point was found; the Pareto archive is empty."
     return MultiobjectiveOptimizationResult(

@@ -11,6 +11,11 @@
   when the projected descent direction is zero, as quasi-Newton does. Before, they took one zero step first.
   They report `NO_FEASIBLE_STEP` when the line search fails with a zero step. Before, they compared a gradient
   norm with `objective_tolerance`, which has different units. Gradient counts now include every computed gradient.
+- Behavior change: `INFEASIBLE` now replaces only a converged status, for every point method.
+  A run that stops at its iteration or evaluation budget with an infeasible design keeps that budget status and
+  reports `feasible=False`. Before, Bayesian optimization, sampling, pattern search, the SciPy adapters and an
+  empty Pareto archive reported `INFEASIBLE`. The accounting layer now makes this verdict once. The duplicate
+  final checks in nine methods are gone, so most constrained runs report one constraint evaluation fewer.
 
 - Explain Gaussian-process scale, mapped bounds, solver starting points, merit contours, and reference-arrow geometry.
   Remove an ignored private convergence input. Preserve constraint-source feasibility tolerances.

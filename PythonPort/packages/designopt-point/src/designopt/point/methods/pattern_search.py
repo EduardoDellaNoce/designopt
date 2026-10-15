@@ -373,12 +373,7 @@ def pattern_search(
             break
 
     feasible = bool(current_constraints.feasible(constraint_tolerance)[0])
-    if not feasible and status in (
-        OptimizationStatus.CONVERGED,
-        OptimizationStatus.MAX_ITERATIONS,
-        OptimizationStatus.MAX_EVALUATIONS,
-    ):
-        status = OptimizationStatus.INFEASIBLE
+    if not feasible:
         message = "No feasible point was found; returning the least-violating poll point."
     return PatternSearchResult(
         problem=problem,

@@ -331,15 +331,9 @@ def _population_result(
 ) -> PopulationOptimizationResult:
     """Assemble a population result with best-point and generation histories.
 
-    Return the best design with initial and final population arrays and retained history. If
-    constraints exist, check the best design once more. A converged population with an infeasible
-    best design receives INFEASIBLE status instead of success.
+    Return the best design with initial and final population arrays and retained history.
+    The accounting decorator checks the feasibility of the best design.
     """
-    if problem.constraints is not None:
-        feasible = bool(problem.constraints.evaluate(best_point).feasible()[0])
-        evaluator.constraint_evaluations += 1
-        if status is OptimizationStatus.CONVERGED and not feasible:
-            status = OptimizationStatus.INFEASIBLE
     return PopulationOptimizationResult(
         problem=problem,
         point=best_point,

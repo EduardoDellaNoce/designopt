@@ -455,14 +455,6 @@ def trust_region(
             message = "Trust radius fell below minimum_radius before stationarity."
             break
 
-    if (
-        status is OptimizationStatus.CONVERGED
-        and current_record.constraints is not None
-        and problem.constraints is not None
-        and not bool(current_record.constraints.feasible()[0])
-    ):
-        status = OptimizationStatus.INFEASIBLE
-        message = "The final design violates constraints."
     return GradientOptimizationResult(
         problem=problem,
         point=current,

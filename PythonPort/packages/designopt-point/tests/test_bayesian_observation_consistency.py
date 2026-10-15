@@ -154,7 +154,7 @@ def test_infeasible_observation_is_not_certified_by_a_later_measurement() -> Non
     assert result.objective_value == pytest.approx(1.0, abs=1e-12)
     assert not result.feasible
     assert not result.success and not result.useful_completion
-    assert result.status is OptimizationStatus.INFEASIBLE
+    assert result.status is OptimizationStatus.MAX_ITERATIONS
     np.testing.assert_allclose(result.selected_constraints.inequality, [[1.0]], atol=1e-12)
 
 

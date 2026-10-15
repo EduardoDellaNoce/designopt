@@ -374,12 +374,6 @@ def sampling_optimization(
         inequality_tolerance=batch_values.inequality_tolerance,
         equality_tolerance=batch_values.equality_tolerance,
     )
-    if (
-        status is OptimizationStatus.MAX_EVALUATIONS
-        and not best_feasible
-        and problem.constraints is not None
-    ):
-        status = OptimizationStatus.INFEASIBLE
     success = status is not OptimizationStatus.STOPPED and (
         best_feasible or problem.constraints is None
     )

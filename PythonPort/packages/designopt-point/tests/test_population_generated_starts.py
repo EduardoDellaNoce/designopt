@@ -191,4 +191,4 @@ def test_final_pareto_check_removes_designs_rejected_by_changed_model() -> None:
     assert result.pareto_objectives.shape == (0, 2)
     assert not result.feasible
     assert not result.success
-    assert result.status is OptimizationStatus.INFEASIBLE
+    assert result.status is OptimizationStatus.MAX_ITERATIONS
