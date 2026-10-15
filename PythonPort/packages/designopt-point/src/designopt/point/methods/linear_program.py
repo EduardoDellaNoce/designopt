@@ -9,6 +9,8 @@ Concatenate inequality, lower-bound, and upper-bound slack in that order.
 If the solver returns no design, use a clipped zero design as a fallback
 candidate.
 The failure status remains available and prevents a successful result.
+HiGHS satisfies variable bounds only within its primal feasibility tolerance.
+Snap a returned coordinate onto its bound when the violation is this roundoff.
 
 The constant shifts the reported objective without changing the minimizing
 design.
@@ -33,7 +35,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Literal, SupportsFloat, cast
 
 import numpy as np
 from scipy.optimize import linprog
@@ -46,6 +48,29 @@ from designopt.point.results import (
     LinearProgrammingResult,
     OptimizationStatus,
 )
+
+_HIGHS_PRIMAL_FEASIBILITY_TOLERANCE = 1e-7
+
+
+def _snap_bound_roundoff(
+    point: np.ndarray, lower: np.ndarray, upper: np.ndarray, tolerance: float
+) -> np.ndarray:
+    """Move coordinates that violate a bound by solver roundoff onto that bound.
+
+    HiGHS satisfies variable bounds only within its primal feasibility tolerance.
+    A returned coordinate can therefore lie slightly outside its bound.
+    Snap each coordinate whose violation is at most ``tolerance * (1 + |bound|)``.
+    Leave a larger violation unchanged, so the caller's bound check still rejects it.
+
+    The relative term keeps the allowance meaningful for bounds far from zero.
+    Feasibility tolerance is the largest constraint violation that a solver accepts as satisfied.
+    """
+    below = lower - point
+    above = point - upper
+    roundoff = (below <= tolerance * (1.0 + np.abs(lower))) & (
+        above <= tolerance * (1.0 + np.abs(upper))
+    )
+    return np.where(roundoff, np.clip(point, lower, upper), point)
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -151,6 +176,8 @@ def solve_linear_program(
     coordinates.
     If no design is returned, expose a clipped zero candidate with the failure
     status.
+    Snap a returned coordinate that violates its bound by solver roundoff onto that bound.
+    The objective and slack are then calculated at the snapped candidate.
     An optimal solver status controls success; a fallback candidate alone cannot
     establish feasibility or optimality.
 
@@ -196,11 +223,26 @@ def solve_linear_program(
         4: OptimizationStatus.NUMERICAL_ERROR,
     }
     status = status_map.get(int(scipy_result.status), OptimizationStatus.NUMERICAL_ERROR)
-    candidate = (
-        np.asarray(scipy_result.x, dtype=np.float64)
-        if scipy_result.x is not None
-        else np.clip(np.zeros(program.bounds.dimension), program.bounds.lower, program.bounds.upper)
-    )
+    if scipy_result.x is not None:
+        # LPBackendOptions has already validated this value as finite and positive.
+        tolerance = float(
+            cast(
+                SupportsFloat,
+                options.backend_options.get(
+                    "primal_feasibility_tolerance", _HIGHS_PRIMAL_FEASIBILITY_TOLERANCE
+                ),
+            )
+        )
+        candidate = _snap_bound_roundoff(
+            np.asarray(scipy_result.x, dtype=np.float64),
+            program.bounds.lower,
+            program.bounds.upper,
+            tolerance,
+        )
+    else:
+        candidate = np.clip(
+            np.zeros(program.bounds.dimension), program.bounds.lower, program.bounds.upper
+        )
     objective = float(program.linear @ candidate + program.constant)
     inequality_slack = (
         inequality_rhs - inequality_matrix @ candidate

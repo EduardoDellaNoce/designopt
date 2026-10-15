@@ -55,6 +55,10 @@ from scipy.linalg import null_space
 from scipy.optimize import linprog
 
 from designopt.core.arrays import ImmutableArrayRecord
+from designopt.point.methods.linear_program import (
+    _HIGHS_PRIMAL_FEASIBILITY_TOLERANCE,
+    _snap_bound_roundoff,
+)
 from designopt.point.options import _validate_integer
 from designopt.point.problem import (
     BoolArray,
@@ -578,6 +582,8 @@ def _repair_feasible_start(
     numerical failure evidence.
     The zero objective finds a feasible point without minimizing its distance from
     the input.
+    HiGHS meets the displacement bounds only within its primal feasibility tolerance,
+    and rescaling adds roundoff. Snap such roundoff onto the variable bounds.
     """
     inequality_matrix, inequality_rhs, equality_matrix, equality_rhs = _constraints(program)
     clipped = np.clip(initial, program.bounds.lower, program.bounds.upper)
@@ -631,4 +637,7 @@ def _repair_feasible_start(
             else OptimizationStatus.NUMERICAL_ERROR
         )
         raise _FeasibilityError(status, "quadratic program feasibility repair failed.")
-    return np.asarray(clipped + coordinate_scale * feasibility.x, dtype=np.float64)
+    repaired = np.asarray(clipped + coordinate_scale * feasibility.x, dtype=np.float64)
+    return _snap_bound_roundoff(
+        repaired, program.bounds.lower, program.bounds.upper, _HIGHS_PRIMAL_FEASIBILITY_TOLERANCE
+    )

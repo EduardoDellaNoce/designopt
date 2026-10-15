@@ -299,6 +299,30 @@ class MathematicalProgrammingTests(unittest.TestCase):
         assert_allclose(result.point, np.array([1.0]), atol=1e-8)
         self.assertAlmostEqual(result.objective_value, 1.0, places=8)
 
+    def test_quadratic_program_start_repaired_onto_a_bound_corner_reaches_the_optimum(
+        self,
+    ) -> None:
+        """The repaired start lands on the bound corner (1.11, 0.65) within solver roundoff.
+
+        The constraint is active at the optimum. Its Karush-Kuhn-Tucker system
+        2*Q*x + c + lambda*a = 0, a.x = 0.2 gives x = (-0.12632167, 0.18206011),
+        lambda = 1.02196 > 0, and objective -0.30678673.
+        """
+
+        program = QuadraticProgram(
+            quadratic=np.array([[2.93, 1.19], [1.19, 3.33]]),
+            linear=np.array([1.38, -1.29]),
+            constant=0.0,
+            bounds=Bounds(np.array([-2.65, -1.0]), np.array([1.11, 0.65])),
+            inequality_matrix=np.array([[-1.05, 0.37]]),
+            inequality_rhs=np.array([0.2]),
+        )
+        result = solve_quadratic_program(program, initial_design=np.array([-2.45, 0.37]))
+        self.assertEqual(result.status, OptimizationStatus.OPTIMAL)
+        self.assertTrue(program.bounds.contains(result.initial_point).all())
+        assert_allclose(result.point, [-0.12632167, 0.18206011], atol=1e-7)
+        self.assertAlmostEqual(result.objective_value, -0.30678673, places=7)
+
     def test_dense_simplex_returns_an_optimal_feasible_design(self) -> None:
         """The simplex result satisfies the analytic objective and primal constraints."""
 
@@ -416,6 +440,25 @@ class MathematicalProgrammingTests(unittest.TestCase):
 
 class ConstrainedOptimizationTests(unittest.TestCase):
     """Check Python constrained solvers and their penalty or barrier inner problems."""
+
+    def test_slp_linear_step_on_a_variable_bound_keeps_converging(self) -> None:
+        """The optimum is the projection of (1, 2) onto x + y = 1: point (0, 1), objective 2.
+
+        The second linear subproblem returns a step that HiGHS places on a variable
+        bound within roundoff.
+        """
+
+        problem = OptimizationProblem(
+            lambda x: (x[:, 0] - 1.0) ** 2 + (x[:, 1] - 2.0) ** 2,
+            [[0.0, 0.0]],
+            Bounds([-3.0, -3.0], [3.0, 3.0]),
+            NonlinearConstraints(inequality=lambda x: (x[:, 0] + x[:, 1] - 1.0).reshape(-1, 1)),
+        )
+        result = sequential_linear_programming(problem, options=SlpOptions(max_iterations=5))
+        self.assertEqual(result.status, OptimizationStatus.CONVERGED)
+        assert_allclose(result.point, [0.0, 1.0], atol=1e-9)
+        self.assertAlmostEqual(result.objective_value, 2.0, places=9)
+        self.assertEqual(result.final_constraints.feasible(1e-9).tolist(), [True])
 
     def test_slp_sqp_and_mma_make_feasible_progress(self) -> None:
         """All constrained solvers approach the active-boundary solution."""
