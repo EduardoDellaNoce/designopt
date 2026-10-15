@@ -20,7 +20,6 @@ Write in plain technical English, leaning toward Simplified Technical English (S
 - Use active voice and direct commands for instructions. Give one instruction per sentence.
 - Use declarative statements for explanations.
 - Prefer concrete technical subjects.
-- Put conditions before the actions they control.
 - Use simple, precise words. Avoid idioms and vague wording.
 - Use consistent terminology. Use the same technical term for the same concept throughout. Keep technical terms that improve precision.
 - Define unfamiliar terms at first use in each standalone file or function.
@@ -35,73 +34,82 @@ Write in plain technical English, leaning toward Simplified Technical English (S
 Make every report and question self-contained, with enough context for the user to understand it by itself. Always identify the relevant file and location. Use a file link and a line number or section name.
 
 
-# Repository structure and helper functions
+# Cost of code
 
-- Do not add new folders at the repository root.
-  Add a new folder at the repository root only if the user tells you to add it.
+- Every file, helper, option, test, comment, and record has a reading cost.
+  State what each addition buys in correctness, capability, or understanding.
+  Prefer removing or merging a layer to adding one.
+
+# Repository structure
+
+- Add a new folder at the repository root only if the user tells you to add it.
   Put new files in the existing component structure.
-- Keep the main algorithm and decision flow visible in the production entry point.
-  Move local subfunctions into separate files when this improves understanding, reuse, or independent testing.
-  Each helper must own meaningful computation, validation, state management, or a shared policy.
-  Do not add helpers that only forward calls without adding a necessary responsibility.
-  Do not create an intermediate structure only to extract another structure.
-  Use direct construction when it clearly expresses the required result.
-  You can use local functions in tests.
-- Do not use generic helper packages.
-  Do not add utilities that duplicate existing utilities.
-  Examine the repository for existing utilities first.
-- Apply the production requirements when you move a helper into a file for that helper.
-  Include the full help header and license block in each new helper file.
-  Use the repository format for the header and license block.
-  Add tests that examine each new helper independently.
+
+# Code structure
+
+- Keep the algorithm and its decisions visible in the public entry point, in reading order.
+- Give each helper a meaningful responsibility: computation, validation, state management, or a shared policy.
+  Do not add a helper that only forwards a call.
+  Use direct construction when it clearly expresses the result.
+- Build loop-invariant structures before the loop.
+- Validate inputs and callback outputs once, at the public boundary.
+- Search for an existing utility before you write one. Do not add generic helper packages.
 
 # Documentation
 
-- Make sure that the documentation agrees with the implementation.
-  Do not make the documentation shorter as an alternative to this check.
-- Apply the production documentation requirements to new test files and test functions.
+- Make a README explain the method first: equations, a worked example, options grouped by scientific choice, and result signals.
+- State each contract once and refer to it. Keep documentation and code in agreement.
+  Do not delete a contract statement to avoid this check.
+- Record each user-visible change under `Unreleased` in the CHANGELOG of the changed component.
+  Correct entries that a later change supersedes.
+- State the supported input and output domain of each numerical method in its documentation.
 
 # Behavior and code changes
 
-- Compatibility with older versions is not necessary for interfaces.
-  Do not add aliases or shims only for backward compatibility.
-  When you change an interface, update all maintained callers, tests, and documentation together.
-  Make sure that these changes agree with each other in the current version.
-- During refactoring, preserve observable behavior unless an intentional change is authorized.
-  This includes defaults, output meanings, callback inputs, histories, effective options, and side effects.
-  Preserve useful progress messages and their timing.
+- A result signal is truthful when it claims nothing that the run did not establish.
+  Signals include statuses, flags, exit reasons, counts, and provenance records.
+- During refactoring, preserve mathematical results, result meanings, truthful signals, scientific defaults, and teaching capabilities.
+  A scientific default is a default that affects solution quality, such as a sample count, a tolerance, or a search policy.
+  Get approval from the user before you change any of these.
+  Approval of a structural change does not approve a change to any of these.
+- You can change other observable behavior when the change makes the code easier to understand or maintain.
+  Examples are guards, internal limits, option spellings, error types for invalid input, and retained diagnostics.
+  Record each behavior change in the CHANGELOG, separately from structural changes.
+- Preserve useful progress messages and their timing.
   Report progress while work occurs. Do not replay progress only after completion.
-  Explain intentional behavior changes separately from structural changes.
-  An approved structural change does not automatically authorize unrelated behavior changes.
-  Keep the existing default values unless an intentional change is authorized.
-  If the documentation and behavior disagree, examine the intended contract.
+- If the documentation and behavior disagree, examine the intended contract.
   If that contract is not clear, get instructions from the user before you change the behavior.
-- Treat tutorials, examples, plots, and scientific summaries as maintained functionality.
+- Compatibility with older DesignOpt versions is not necessary for interfaces.
+  Do not add aliases or shims for older DesignOpt interfaces.
+  When you change an interface, update all maintained callers, tests, and documentation together.
+- Tutorials, examples, plots, and scientific summaries are maintained functionality.
   Preserve their useful explanations and analysis capabilities.
-  Use explicit bounded options for automated qualification.
-  Do not remove learning capabilities solely to simplify automated runs.
+  Their defaults serve the learner. Automated callers pass small budgets and hidden figures.
+  Do not remove a learning capability to simplify automation.
   Keep a clear, documented path for interactive learning.
-- A performance improvement can change solution quality.
-  State that tradeoff explicitly.
+- A performance improvement can change solution quality. State that tradeoff explicitly.
   Do not silently replace a more thorough default with a cheaper search policy.
-- Orchestrators that use the console can call smaller helper functions with no console output.
-  You can do tests of these helper functions without side effects.
-- Give each helper one options structure that contains only the necessary values.
-  Do not also pass the same options or values in additional arguments.
-  If an options structure does not change in a loop, make it before the loop.
+- Put a resource limit only where input is untrusted or where a documented operational need exists.
+  Untrusted input includes workbook and file readers and the X-Ray application.
+  Enforce each limit in one layer and test it.
+- Inside an algorithm, use its scientific budgets, such as iteration, evaluation, and enumeration budgets.
+  Do not add policy objects, work ledgers, or memory estimators to algorithms.
+  Document the memory and run-time cost of options that retain histories or snapshots.
+  Choose defaults that keep this cost moderate.
+  You can remove a limit that has no documented need. Record the removal in the CHANGELOG.
 - Before you complete a change, examine the applicable counterpart code paths.
   Where applicable, include the box/component, objective/constraint, and exploration/consolidation paths.
 
-# Existing decisions
+# Decisions and audits
 
-- Before restoring a removed interface, layer, option, or quality check, examine why it was removed.
-  Follow the latest explicit user decision.
-  Historical audit recommendations do not override later corrections.
-  An audit finding is a proposal, not an instruction to implement it.
 - Preserve agreed mathematical meanings and deliberately selected defaults.
   Do not change the current Python distribution boundaries without a concrete requirement.
+- When you audit, first run each public entry point with its default options.
+  Report those results before edge cases.
+- When you fix a finding, fix its cause in the default route.
+  Prefer one fix at the cause over one guard at each symptom.
 
-# Local checks, figures, and paths
+# Local checks and figures
 
 - Do all project quality assurance and CI-equivalent qualification locally.
   Do not add or restore GitLab CI, GitHub Actions, or other hosted CI workflows for this repository.
@@ -116,91 +124,67 @@ Make every report and question self-contained, with enough context for the user 
   tracked verification totals, or asset-hash ratchets.
 - Do not add or restore general performance calibration gates.
   Keep performance measurements scoped to a concrete operation and question.
-  Preserve tests for numerical behavior and explicit resource limits.
-- Add tests that examine the behavior you change.
-  When you move a helper into a file for that helper, add tests that examine it directly.
-  Do not give test functions names that can shadow production functions.
-- Do not change global plotting defaults.
-  Apply figure formatting to the applicable figure, axes, and legend.
-  Do not show figures from automated tasks.
-  Remove these figures after use.
+- Do not show figures from automated tasks. Remove these figures after use.
 
-# Test requirements
+# Tests
 
 A test must examine observable behavior of the code under test.
 The test must control the inputs to that code.
 If a code change keeps the same behavior, the test must not fail because of that change.
-For the full audit and examples, refer to `.agent-doc/test-suite-audit.html`.
 
-## Tests that are not permitted
-
-- Do not use test assertions to examine repository content or project processes.
-  This rule includes the text in README files, CHANGELOG files, and documentation.
-  It also includes dates, file existence, file counts, line-count limits, version strings, license headers, CI configuration, and naming conventions.
-  Do not compare `__all__`, property lists, or method lists with `==`.
-  Put lint rules in the lint stage.
-- For normal additions, do not make manual changes to manifests, allowlists, counts, or ratchets a test requirement.
-  Normal additions include tests, functions, options, files, benchmarks, and dependencies.
-  Do not assert a fixed total, such as `len(...) == 58`.
-- Do not use AST scanners or import scanners in the test suite for architecture checks.
-  For Python, use the import-linter contracts.
-- Do not examine production source text or runner source text for literal code fragments in tests.
-- Do not assert only that a fixture contains what the test put in it.
-  Do not use assertions that only copy the inputs.
-  Do not assert that a constant equals the literal value that defines it.
-  Do not assert that a module name equals its import name.
-  Assertions such as `assert X is X` are errors.
-  Conditional checks such as `if handle exists then verify` are also errors.
-- Do not assert fixed text for full error messages, warning messages, or log messages.
-  Do not assert fixed legend text, title text, button text, or display-format strings.
-  Do not assert on internal CPython identifiers.
-  Use a project error identifier or a stable token.
-- Do not use snapshots of implementation details as test requirements.
-  These details include the sequence of struct fields, private fields, and private helper functions.
-  They also include tableau sequences, stencil sequences, and evaluation-point sequences.
-  Do not require exact stencil or evaluation-point sets, even after sorting.
-  Do not change production structure only to satisfy a test's implementation assumptions.
-  Do not use patching to assert internal call counts or call sequences.
-  Do not assert fixed figure counts or artist counts.
-  Do not assert a fixed sequence of random number generator draws.
-  Do not assert on private matplotlib attributes.
-- Do not write a second implementation of the algorithm to calculate the expected result.
-  Use a literal result from a manual calculation, an analytic solution, or an invariant with a tolerance.
-- Do not compare floating-point values for exact equality.
-  Do not use a machine-epsilon tolerance for computed values.
-  Use a tolerance that is correct for the arithmetic.
-- Do not use wall-clock time, elapsed time `> 0`, or recursion limits as test requirements.
-- Do not change global state without a procedure that always restores it.
-  This rule includes the current folder (`cd`).
-  It also includes `np.random.seed`, `sys.path.insert`, environment variables, and the matplotlib backend at module scope.
-  Restoration is also necessary for writes into the live repository tree.
-- If a dependency is missing, fail the test.
-  Include a message that identifies the missing dependency.
-  Do not skip the test because a dependency is missing.
-  Do not use a branch that passes without a check of observable behavior.
-  You can also inject the dependency so that you can do the test in all environments.
-- Do not do full pipeline runs in unit tests.
-  These pipelines include documentation builds and release, package, and installation cycles.
-  They also include performance probes, the full smoke registry, and each tutorial as a subprocess.
-  Use the dedicated test lanes for these pipelines.
-
-## Test practices
-
-- Use a test name that identifies the behavior.
-  Make assertions about that behavior only.
-  Use different tests for different concerns.
+- Add tests that examine the behavior you change. Preserve tests for numerical behavior.
+- Put each test in the test folder of the component that owns the code under test.
+  Name test files and tests after the behavior they protect. Never name them after an audit, a review, or a date.
+  Put a regression test in the suite of the code it protects.
+- Test one concern per test. Test a helper through the public behavior that uses it.
+  Add direct tests only when the helper has its own mathematical contract, such as a geometric predicate or a quadrature rule.
+- Give each optimizer and sampler a seeded test of result quality against an analytic answer.
+- Pass collaborators, such as a solver, sampler, logger, or clock, through existing inputs.
+  Do not shadow paths or patch globals.
+  Add a test-only option to a public function only for nondeterminism, an external backend, or a licensed product.
+  Say so in its help.
+- Do not give test functions names that can shadow production functions.
+- In test code, comment only on expected values, invariants, and tolerances.
 - Use small fixtures that you make manually.
-  Write the expected values as literals.
-- Assert invariants and properties.
-  Do not assert incidental structure.
-  Examples include in-box results, monotonicity, feasibility, set equality, and subset checks for labels.
-- Assert that the necessary fields or symbols exist.
-  Use a subset check.
-  Do not assert equality of ordered lists.
-- Inject collaborators, such as a solver, sampler, logger, or clock, through options.
-  Use this method to prevent path shadowing and global patching.
-- Use `pytest.raises` with project identifiers or parameter names.
-- Restore all state that a test changes.
-  Use fixtures or `try-finally` for restoration.
-- If a prerequisite is missing, report a clear failure.
-  Do not report success.
+  Take literal expected values from a manual calculation, an analytic solution, or an invariant with a tolerance.
+- Compare computed floating-point values with a tolerance that is correct for the arithmetic.
+  Do not use exact equality or a machine-epsilon tolerance.
+- Assert invariants and properties, such as in-box results, monotonicity, feasibility, and subset relations.
+- Restore each global state that a test changes. Use fixtures or `try-finally`.
+  This includes the current folder, the path, random streams, warnings, environment variables, figures, and writes into the repository tree.
+- If a product or dependency is missing, fail with a message that names it, or inject the dependency.
+  Never report success for a missing prerequisite.
+- Run release, package, and installation cycles, documentation builds, performance probes, the full smoke registry,
+  and tutorial subprocesses in their dedicated lanes, not in unit tests.
+
+Do not assert:
+- Repository content or project processes: README, CHANGELOG, or documentation text, dates, file existence or counts,
+  line counts, version strings, license headers, CI configuration, or naming conventions. Put these rules in the lint stage.
+- Fixed totals, such as `len(...) == 58`, or manual manifest, allowlist, count, or ratchet updates for normal additions.
+- Architecture through source or import scanning, or literal code fragments in production or runner source.
+  The Python import-linter contracts own architecture.
+- Tautologies: copied inputs or fixtures, a constant against the literal that defines it,
+  checks guarded by handle existence, or branches that pass without a check.
+- An expected value from a second implementation of the algorithm.
+- Full fixed text of error, warning, or log messages, or of legends, titles, buttons, or display formats.
+  Use a project error identifier or a stable token.
+- Ordered lists of fields or symbols. Use a subset check.
+- Implementation details: field order, private fields or functions, tableau, stencil, or evaluation-point sequences,
+  call counts or call sequences, figure or artist counts, or random-draw sequences.
+  Do not change production structure only to fit a test.
+- Wall-clock time, elapsed time greater than zero, or recursion limits.
+
+# Python implementation
+
+These rules add to the rules above for `PythonPort`.
+
+- Use the local scripts in `PythonPort/CONTRIBUTING.md`. Check architecture with the import-linter contracts.
+- A test oracle is the source of a test's expected value.
+  The test name states the behavior. Add a docstring to a test only when its oracle needs an explanation,
+  such as an analytic derivation or a tolerance argument.
+- Use `pytest.raises` with project exception types or parameter names.
+- Do not compare `__all__`, property lists, or method lists with `==`. Do not assert totals such as `len(...) == 58`.
+- Do not assert that a module name equals its import name. An assertion such as `assert X is X` is an error.
+- Do not assert on CPython internal identifiers or private matplotlib attributes.
+- Restore `np.random` state, `sys.path`, environment variables, and the matplotlib backend.
+  Do not change them at module scope.
