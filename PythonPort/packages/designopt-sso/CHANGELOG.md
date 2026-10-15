@@ -6,6 +6,9 @@
   Before, the error escaped and the run crashed, for example with default options on two separable components.
   The run keeps the last regions that have a measure. Region estimates now raise `GeometryUnavailableError`
   with status `work-limit` for this case; it is still a `ValueError`.
+- Behavior change: an incomplete trim no longer stops a component run; the search continues, as box runs already did.
+  When a box or component run then reaches its iteration limit, it reports `work-limit` (or `geometry-unavailable`)
+  instead of `iteration-limit`. Before, box runs reported `iteration-limit` once a later trim completed.
 
 - Correct corner geometry and vectorization help. Explain stable trimming ties, family array layouts, solver-option precedence, and growth clipping.
 - Label gray projection points as physically infeasible or model rejected. Model rejection does not establish physical infeasibility.

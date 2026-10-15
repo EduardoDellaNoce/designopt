@@ -879,6 +879,7 @@ def optimize_box(
     previous_pre_growth_measure = current_measure
     records: list[BoxIterationRecord] = []
     termination_reason = SsoTerminationReason.NOT_RUN
+    trim_incomplete = False
     total_evaluations = 0
     model_budget = _ModelWorkBudget(config.model_work)
     model_work_exhausted = False
@@ -1095,7 +1096,7 @@ def optimize_box(
                 termination_reason = SsoTerminationReason.CONVERGED
                 break
             if trimming_result is not None and trimming_result.search_complete is False:
-                termination_reason = SsoTerminationReason.WORK_LIMIT
+                trim_incomplete = True
             if invalid_consolidation_sample:
                 termination_reason = SsoTerminationReason.INVALID_SAMPLE
                 break
@@ -1106,6 +1107,10 @@ def optimize_box(
         exploration_iterations,
         consolidation_iterations,
     )
+    # An incomplete trim does not stop the search. If the run then reaches its
+    # iteration limit, report the incomplete trim instead of that limit.
+    if trim_incomplete and termination_reason is SsoTerminationReason.ITERATION_LIMIT:
+        termination_reason = SsoTerminationReason.WORK_LIMIT
     current = _end_box_leanness(
         current,
         last_leanness_data,

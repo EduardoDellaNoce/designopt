@@ -504,6 +504,39 @@ class WorkflowTests(unittest.TestCase):
         assert result.final_component_measure is not None
         np.testing.assert_allclose(result.final_component_measure, [0.0, 0.0], atol=1e-12)
 
+    def test_box_run_continues_after_an_incomplete_trim_and_reports_work_limit(self) -> None:
+        """A one-pass cap leaves the first trim incomplete; the second trim completes.
+
+        The run uses both scheduled iterations and reports the incomplete trim
+        instead of the iteration limit.
+        """
+
+        def evaluator(samples: np.ndarray) -> DesignEvaluation:
+            """Accept designs below 0.5."""
+            return DesignEvaluation(samples - 0.5, np.empty((len(samples), 0)))
+
+        options = BoxSsoOptions(
+            number_samples=2,
+            maximum_exploration_iterations=2,
+            maximum_consolidation_iterations=0,
+            maximum_trimming_passes=1,
+            trimming_passes="full",
+            adaptive_growth=False,
+            apply_leanness=LeannessPolicy.NEVER,
+            sampler=lambda box, count, rng: box.interpolate(np.array([[0.2], [0.8]])),
+        )
+        result = optimize_box(
+            evaluator,
+            Box([0.0], [1.0]),
+            Box([0.0], [1.0]),
+            options=options,
+            rng=np.random.default_rng(0),
+        )
+        self.assertEqual(len(result.iterations), 2)
+        self.assertFalse(result.iterations[0].trimming_search_complete)
+        self.assertTrue(result.iterations[1].trimming_search_complete)
+        self.assertEqual(result.termination_reason, SsoTerminationReason.WORK_LIMIT)
+
     def test_multifidelity_substitution(self) -> None:
         low = CircleEvaluator()
 

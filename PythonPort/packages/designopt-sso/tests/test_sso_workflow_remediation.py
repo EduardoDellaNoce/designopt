@@ -490,12 +490,16 @@ def test_native_sampler_bound_limits_are_validated_before_preflight(
         (("work-limit", "membership-tolerance"), SsoTerminationReason.GEOMETRY_UNAVAILABLE),
     ],
 )
-def test_component_geometry_unavailable_preserves_evidence_and_stops_truthfully(
+def test_component_geometry_unavailable_preserves_evidence_and_reports_truthfully(
     stage: str,
     statuses: tuple[str, ...],
     reason: SsoTerminationReason,
 ) -> None:
-    """Unavailable proposals retain safe regions and cannot certify convergence or a work limit."""
+    """Unavailable proposals retain safe regions and cannot certify convergence or a work limit.
+
+    No trim can complete, so the run uses every scheduled iteration: 3 + 2, or 1 for the
+    final-leanness stage. It then reports the incomplete trims instead of the iteration limit.
+    """
 
     @dataclass(frozen=True, slots=True, eq=False)
     class UnavailableRegion(PlanarRegion):
@@ -588,10 +592,10 @@ def test_component_geometry_unavailable_preserves_evidence_and_stops_truthfully(
         rng=np.random.default_rng(2),
     )
     assert result.termination_reason is reason
-    assert sum(observed) == 2
-    assert len(result.iterations) == 1
-    assert result.iterations[0].trimming_search_complete is False
-    assert result.iterations[0].trimming_geometry_evidence
+    assert len(result.iterations) == (1 if stage == "final" else 5)
+    assert sum(observed) == 2 * len(result.iterations)
+    assert all(record.trimming_search_complete is False for record in result.iterations)
+    assert all(record.trimming_geometry_evidence for record in result.iterations)
     assert result.trimming_geometry_evidence
     assert all(
         not item.complete and item.change is None for item in result.trimming_geometry_evidence

@@ -613,6 +613,7 @@ def optimize_components(
     model_budget = _ModelWorkBudget(config.model_work)
     model_work_exhausted = False
     trimming_stopped = False
+    incomplete_trim_reason: SsoTerminationReason | None = None
     sampling_work = _SamplingWork(config.resources)
     rate = config.growth_rate
     exploration_iterations, consolidation_iterations = config.phase_iterations()
@@ -1001,11 +1002,14 @@ def optimize_components(
                     trimming_score,
                 )
                 if trim.search_complete is False:
-                    termination_reason = (
+                    geometry_unavailable = incomplete_trim_reason is (
                         SsoTerminationReason.GEOMETRY_UNAVAILABLE
-                        if any(
-                            item.status != "work-limit" for item in trim.trimming_geometry_evidence
-                        )
+                    ) or any(
+                        item.status != "work-limit" for item in trim.trimming_geometry_evidence
+                    )
+                    incomplete_trim_reason = (
+                        SsoTerminationReason.GEOMETRY_UNAVAILABLE
+                        if geometry_unavailable
                         else SsoTerminationReason.WORK_LIMIT
                     )
                 if phase is OptimizationPhase.CONSOLIDATION and config.reuse_previous_samples:
@@ -1117,9 +1121,6 @@ def optimize_components(
             if invalid_sample:
                 termination_reason = SsoTerminationReason.INVALID_SAMPLE
                 break
-            if trim is not None and trim.search_complete is False:
-                trimming_stopped = True
-                break
             if converged:
                 termination_reason = SsoTerminationReason.CONVERGED
                 break
@@ -1210,6 +1211,13 @@ def optimize_components(
         exploration_iterations,
         consolidation_iterations,
     )
+    # An incomplete trim does not stop the search. If the run then reaches its
+    # iteration limit, report the incomplete trim instead of that limit.
+    if (
+        incomplete_trim_reason is not None
+        and termination_reason is SsoTerminationReason.ITERATION_LIMIT
+    ):
+        termination_reason = incomplete_trim_reason
     return ComponentOptimizationResult(
         initial_design=initial,
         design_space=design_space,

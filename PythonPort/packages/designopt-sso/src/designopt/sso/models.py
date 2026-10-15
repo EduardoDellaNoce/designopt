@@ -684,6 +684,8 @@ class SsoTerminationReason(StrEnum):
     could not preserve representable geometry. Safe available work is retained.
     This reason differs from ``work-limit``, which reports resource exhaustion.
     An unavailable trimming search cannot certify convergence.
+    An incomplete trim does not stop a run. A run that then reaches its iteration limit
+    reports ``work-limit`` or ``geometry-unavailable`` instead of ``iteration-limit``.
     """
 
     ITERATION_LIMIT = "iteration-limit"
