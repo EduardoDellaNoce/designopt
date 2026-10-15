@@ -10,6 +10,7 @@ import csv
 import tempfile
 import unittest
 from collections.abc import Callable, Sequence
+from functools import partial
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -36,6 +37,7 @@ from designopt.sso import (
     DesignEvaluation,
     DesignVariable,
     LeannessPolicy,
+    MappingEvaluator,
     MultiFidelityEvaluator,
     OptimizationPhase,
     PlanarCut,
@@ -72,6 +74,7 @@ from designopt.sso import (
 )
 from designopt.sso._xray_types import _spreadsheet_safe_text
 from designopt.sso.evaluation import MultiFidelityOutput
+from designopt.sso.models import SsoTerminationReason
 
 
 class CircleEvaluator:
@@ -445,6 +448,61 @@ class WorkflowTests(unittest.TestCase):
             rtol=0,
             atol=1e-12,
         )
+
+    def test_component_run_with_default_options_approaches_the_exact_product_space(self) -> None:
+        """The requirements x0**2 <= 1 and x1**2 <= 0.25 give intervals of length 2 and 1.
+
+        The default run must end without an exception and keep regions near these lengths.
+        """
+
+        evaluator = MappingEvaluator(
+            lambda designs: np.column_stack((designs[:, 0] ** 2, designs[:, 1] ** 2)),
+            performance_upper=np.array([1.0, 0.25]),
+        )
+        domain = Box(np.array([-2.0, -1.0]), np.array([2.0, 1.0]))
+        layout = ComponentLayout((np.array([0]), np.array([1])), dimension=2)
+        result = optimize_components(
+            evaluator,
+            np.array([0.0, 0.0]),
+            domain,
+            layout,
+            options=ComponentSsoOptions(),
+            rng=np.random.default_rng(19),
+        )
+        assert result.final_component_measure is not None
+        np.testing.assert_allclose(result.final_component_measure, [2.0, 1.0], rtol=0.05)
+
+    def test_component_run_stops_with_work_limit_when_a_region_cannot_be_measured(
+        self,
+    ) -> None:
+        """Measure estimates with 200,000 samples exceed the 100,000-sample estimate budget.
+
+        No trimmed region can then be measured, so the run keeps the initial point regions.
+        """
+
+        evaluator = MappingEvaluator(
+            lambda designs: np.column_stack((designs[:, 0] ** 2, designs[:, 1] ** 2)),
+            performance_upper=np.array([1.0, 0.25]),
+        )
+        domain = Box(np.array([-2.0, -1.0]), np.array([2.0, 1.0]))
+        layout = ComponentLayout((np.array([0]), np.array([1])), dimension=2)
+        options = ComponentSsoOptions(
+            candidate_factories=(partial(CornerRemovalRegion, measure_samples=200_000),) * 2,
+            number_samples=50,
+            maximum_iterations=6,
+        )
+        result = optimize_components(
+            evaluator,
+            np.array([0.0, 0.0]),
+            domain,
+            layout,
+            options=options,
+            rng=np.random.default_rng(3),
+        )
+        self.assertEqual(result.termination_reason, SsoTerminationReason.WORK_LIMIT)
+        self.assertFalse(result.iterations[-1].trimming_search_complete)
+        assert result.final_component_measure is not None
+        np.testing.assert_allclose(result.final_component_measure, [0.0, 0.0], atol=1e-12)
 
     def test_multifidelity_substitution(self) -> None:
         low = CircleEvaluator()

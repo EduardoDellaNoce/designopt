@@ -40,7 +40,7 @@ from ._component_trimming import (
     preserve_viable_cut_cost,
     trim_components,
 )
-from ._geometry_policy import GeometryEvidence
+from ._geometry_policy import GeometryEvidence, GeometryUnavailableError
 from ._iteration import _change_ratio, _common_metric_fields, _retained_fields, _stage_times
 from ._sample_contracts import _points, _trim_inputs
 from ._work import ModelWorkLimitError, _ModelWorkBudget, _SamplingWork
@@ -161,6 +161,22 @@ def _concatenate_labels(first: DesignLabels, second: DesignLabels) -> DesignLabe
                 "is_useful",
             )
         )
+    )
+
+
+def _unavailable_trim(regions: Sequence[CandidateRegion], status: str) -> ComponentTrimResult:
+    """Return an incomplete no-cut trim that keeps the last accepted component regions.
+
+    Use this result when a trimmed region cannot be measured.
+    The orchestrator then keeps regions that already have a measure, and stops with ``status``.
+    """
+    return ComponentTrimResult(
+        tuple(regions),
+        _component_measures(regions),
+        (None,) * len(regions),
+        passes_completed=0,
+        search_complete=False,
+        trimming_geometry_evidence=(GeometryEvidence(None, False, status),),
     )
 
 
@@ -703,6 +719,18 @@ def optimize_components(
                 if requested > remaining:
                     termination_reason = SsoTerminationReason.EVALUATION_LIMIT
                     break
+            # Measure the grown regions before any model evaluation.
+            # If their measure cannot be estimated, stop with the last accepted regions.
+            try:
+                before_measure = _component_measures(before_regions)
+            except GeometryUnavailableError as error:
+                termination_reason = (
+                    SsoTerminationReason.WORK_LIMIT
+                    if error.status == "work-limit"
+                    else SsoTerminationReason.GEOMETRY_UNAVAILABLE
+                )
+                trimming_stopped = True
+                break
             start = perf_counter()
             minimum_padding, maximum_padding = config.padding_limits(iteration)
             proposal_limit = min(sampling_work.remaining, candidate_proposal_limit)
@@ -797,7 +825,6 @@ def optimize_components(
                 physical_scoring=config.physical_scoring,
             )
             label_time = perf_counter() - start
-            before_measure = _component_measures(before_regions)
             start = perf_counter()
             purity = float(np.count_nonzero(labels.is_acceptable) / requested)
             acceptable_count = int(np.count_nonzero(labels.is_acceptable))
@@ -878,16 +905,21 @@ def optimize_components(
                 shape_time = prepared.shape_seconds
                 prepare_time = prepared.prepare_seconds
                 start = perf_counter()
-                trim, order_time = _trim_with_options(
-                    trimming_samples,
-                    trimming_acceptable & trimming_useful,
-                    trimming_acceptable,
-                    trimming_score,
-                    before_regions,
-                    component_layout,
-                    config,
-                    generator,
-                )
+                try:
+                    trim, order_time = _trim_with_options(
+                        trimming_samples,
+                        trimming_acceptable & trimming_useful,
+                        trimming_acceptable,
+                        trimming_score,
+                        before_regions,
+                        component_layout,
+                        config,
+                        generator,
+                    )
+                except GeometryUnavailableError as error:
+                    # A trimmed region could not be measured. Keep the last accepted
+                    # regions; the incomplete search then stops with a truthful reason.
+                    trim, order_time = _unavailable_trim(regions, error.status), 0.0
                 trim_time = max(perf_counter() - start - order_time, 0.0)
                 after_regions, after_measure = trim.regions, trim.component_measure
                 trimming_diagnostics = trim.diagnostics
@@ -917,21 +949,32 @@ def optimize_components(
                         completed=trim.candidates_completed,
                         diagnostics_generated=trim.diagnostics_generated,
                     )
-                    after_regions, lean_diagnostics = _component_leanness_pass(
-                        trimming_samples,
-                        is_keep,
-                        lean_order,
-                        component_layout,
-                        after_regions,
-                        collect_diagnostics=config.save_trimming_diagnostics,
-                        maximum_diagnostics=max(
-                            0, config.resources.maximum_diagnostics - len(trimming_diagnostics)
-                        ),
-                        work=lean_work,
-                    )
-                    leanness_time = perf_counter() - start
-                    start = perf_counter()
-                    after_measure = _component_measures(after_regions)
+                    try:
+                        lean_regions, lean_diagnostics = _component_leanness_pass(
+                            trimming_samples,
+                            is_keep,
+                            lean_order,
+                            component_layout,
+                            after_regions,
+                            collect_diagnostics=config.save_trimming_diagnostics,
+                            maximum_diagnostics=max(
+                                0,
+                                config.resources.maximum_diagnostics - len(trimming_diagnostics),
+                            ),
+                            work=lean_work,
+                        )
+                        leanness_time = perf_counter() - start
+                        start = perf_counter()
+                        after_measure = _component_measures(lean_regions)
+                        after_regions = lean_regions
+                    except GeometryUnavailableError as error:
+                        # Keep the measured trimmed regions when leaner regions cannot be measured.
+                        lean_work.trimming_unavailable.append(
+                            GeometryEvidence(None, False, error.status)
+                        )
+                        lean_diagnostics = ()
+                        leanness_time = perf_counter() - start
+                        start = perf_counter()
                     measure_time = perf_counter() - start
                     trimming_diagnostics += lean_diagnostics
                     trim = replace(
@@ -1108,18 +1151,25 @@ def optimize_components(
             completed=last_record.trimming_candidates_completed,
             diagnostics_generated=last_record.trimming_diagnostics_generated,
         )
-        regions, final_lean_diagnostics = _component_leanness_pass(
-            samples,
-            is_keep,
-            lean_order,
-            component_layout,
-            regions,
-            collect_diagnostics=config.save_trimming_diagnostics,
-            maximum_diagnostics=max(
-                0, config.resources.maximum_diagnostics - len(last_record.trimming_diagnostics)
-            ),
-            work=final_lean_work,
-        )
+        try:
+            lean_regions, final_lean_diagnostics = _component_leanness_pass(
+                samples,
+                is_keep,
+                lean_order,
+                component_layout,
+                regions,
+                collect_diagnostics=config.save_trimming_diagnostics,
+                maximum_diagnostics=max(
+                    0, config.resources.maximum_diagnostics - len(last_record.trimming_diagnostics)
+                ),
+                work=final_lean_work,
+            )
+            _component_measures(lean_regions)
+            regions = lean_regions
+        except GeometryUnavailableError as error:
+            # Keep the last measured regions when leaner regions cannot be measured.
+            final_lean_work.trimming_unavailable.append(GeometryEvidence(None, False, error.status))
+            final_lean_diagnostics = ()
         records[-1] = replace(
             last_record,
             trimming_candidates_proposed=final_lean_work.proposed,

@@ -576,7 +576,9 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         Raises
         ------
         ValueError
-            Inputs are invalid or an uncached estimate exceeds ``maximum_evaluations``.
+            Inputs are invalid.
+        GeometryUnavailableError
+            An uncached estimate exceeds ``maximum_evaluations``. Its status is ``work-limit``.
         """
         return _estimate_measure(self, number_samples, seed, maximum_evaluations, refresh)
 

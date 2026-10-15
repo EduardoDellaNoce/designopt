@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Behavior change: `optimize_components` ends with `work-limit` when a region measure estimate exceeds its sample budget.
+  Before, the error escaped and the run crashed, for example with default options on two separable components.
+  The run keeps the last regions that have a measure. Region estimates now raise `GeometryUnavailableError`
+  with status `work-limit` for this case; it is still a `ValueError`.
+
 - Correct corner geometry and vectorization help. Explain stable trimming ties, family array layouts, solver-option precedence, and growth clipping.
 - Label gray projection points as physically infeasible or model rejected. Model rejection does not establish physical infeasibility.
 - Use real workbook fixtures and controlled reader-close checks. Explain partition, deficit, search-miss, and retained-buffer expectations.

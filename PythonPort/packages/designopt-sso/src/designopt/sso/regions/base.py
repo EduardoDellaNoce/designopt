@@ -24,7 +24,7 @@ from designopt.core.arrays import (
 )
 from designopt.core.geometry import Box, bounding_boxes
 
-from .._geometry_policy import GeometryWorkPolicy
+from .._geometry_policy import GeometryUnavailableError, GeometryWorkPolicy
 from .._sample_contracts import _binary_labels as _binary_labels
 from .._sample_contracts import _points as _points
 from .._sample_contracts import _trim_inputs as _trim_inputs
@@ -377,7 +377,10 @@ def _estimate_measure(
     Raises
     ------
     ValueError
-        An input is invalid or an uncached estimate exceeds ``maximum_evaluations``.
+        An input is invalid.
+    GeometryUnavailableError
+        An uncached estimate exceeds ``maximum_evaluations``. Its status is ``work-limit``.
+        This error is a ValueError.
     """
     seed = _integer(seed, "seed")
     count = (
@@ -403,7 +406,9 @@ def _estimate_measure(
     if region.definition is None:
         return MeasureEstimate(None, 0, 0, seed, False, None)
     if maximum_evaluations is not None and count > maximum_evaluations:
-        raise ValueError("measure estimate exceeds maximum_evaluations")
+        raise GeometryUnavailableError(
+            "measure estimate exceeds maximum_evaluations", status="work-limit"
+        )
     box = region.sampling_box
     points = box.interpolate(np.random.default_rng(seed).random((count, box.dimension)))
     fraction = float(np.mean(region.classify(points).is_inside))
