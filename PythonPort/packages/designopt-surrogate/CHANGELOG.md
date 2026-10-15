@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Behavior change: `GaussianProcessSurrogate` optimizes its hyperparameters from `optimizer_starts=5` starting length scales.
+  It keeps the converged result with the lowest negative log marginal likelihood, so each fit runs up to five optimizations.
+  One start could stop at a length scale on its lower bound and predict a constant, as in tutorial 03 (validation RMSE 0.31, now 0.014).
+  The new `hyperparameters_at_bounds` flag reports a fitted length scale or noise on its bound. Use `optimizer_starts=1` for the previous fit.
+
 - Behavior change: `CascadeForwardSurrogate` keeps finite weights when L-BFGS-B stops at its iteration or evaluation limit.
   It records the stop in the new `fit_failures` and `fit_failure_kinds` fields. Before, any such stop raised.
   This fixes `train_top_down_mapping(model_type="point-prediction")`, which failed with its default model.

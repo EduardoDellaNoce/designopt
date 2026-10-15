@@ -241,12 +241,22 @@ class GaussianProcessSurrogate:
     optimizer_options : mapping, optional
         Method-specific options passed through the optimizer's ``options`` argument.
         An empty mapping retains SciPy defaults.
+    optimizer_starts : int, default=5
+        Number of covariance optimizations from different starting length scales.
+        The first start uses the initial length scales. Further starts multiply them by
+        10**-0.5, 10**0.5, 10**-1, 10**1, and so on, within ``length_scale_bounds``.
+        The fit keeps the converged result with the lowest negative log marginal likelihood.
+        One start can stop in a poor local optimum, such as a length scale at its lower
+        bound. Each start adds one optimization run to every fit.
     length_scale_bounds : tuple of float, default=(exp(-8), exp(8))
         Increasing positive finite bounds for each optimized length scale.
         Fixed scales are not constrained by these optimization bounds.
     noise_bounds : tuple of float, default=(exp(-25), 1)
         Increasing positive finite bounds for optimized noise variance.
         Fixed noise is not constrained by these optimization bounds.
+        After a fit, ``hyperparameters_at_bounds`` is true when an optimized length scale
+        or the noise ends at one of its bounds. Such a fit deserves a check, because the
+        likelihood optimum can lie outside the allowed range.
     rational_quadratic_alpha : float, default=1.0
         Positive finite shape setting for the native rational-quadratic kernel.
         Continuous optimization holds this setting fixed.
@@ -342,6 +352,7 @@ class GaussianProcessSurrogate:
     optimize_hyperparameters: bool | str | Sequence[str] = True
     optimizer_method: str = "L-BFGS-B"
     optimizer_options: Mapping[str, Any] = field(default_factory=dict)
+    optimizer_starts: int = 5
     length_scale_bounds: tuple[float, float] = (np.exp(-8.0), np.exp(8.0))
     noise_bounds: tuple[float, float] = (np.exp(-25.0), 1.0)
     rational_quadratic_alpha: float = 1.0
@@ -359,6 +370,7 @@ class GaussianProcessSurrogate:
     used_fallback: tuple[bool, ...] = field(default=(), init=False)
     fit_failures: tuple[str | None, ...] = field(default=(), init=False)
     fit_failure_kinds: tuple[FitFailureKind | None, ...] = field(default=(), init=False)
+    hyperparameters_at_bounds: bool = field(default=False, init=False)
     _x_mean: FloatArray | None = field(default=None, init=False, repr=False)
     _x_scale: FloatArray | None = field(default=None, init=False, repr=False)
     _y_mean: FloatArray | None = field(default=None, init=False, repr=False)
@@ -393,6 +405,7 @@ class GaussianProcessSurrogate:
 
     def __post_init__(self) -> None:
         _positive_integer(self.maximum_model_selection_fits, "maximum_model_selection_fits")
+        _positive_integer(self.optimizer_starts, "optimizer_starts")
         if self.uncertainty_kind not in {"response", "latent"}:
             raise ValueError("uncertainty_kind must be response or latent")
         if not np.isfinite(self.noise) or self.noise < 0:
@@ -893,12 +906,15 @@ class GaussianProcessSurrogate:
         residual: FloatArray,
         initial_length: FloatArray,
         initial_noise: float,
-    ) -> tuple[FloatArray, float, tuple[FloatArray, bool], FloatArray]:
+    ) -> tuple[FloatArray, float, tuple[FloatArray, bool], FloatArray, bool]:
         """Optimize configured Gaussian process (GP) hyperparameters and produce a Cholesky
         factorization.
 
         Hyperparameters are covariance settings such as correlation length scales and
         observation-noise variance.
+        Run one optimization from each of ``optimizer_starts`` starting points and keep the
+        converged result with the lowest negative log marginal likelihood. The last return
+        value reports whether an optimized parameter ended at its bound.
         Cholesky factorization writes a positive-definite covariance matrix as a
         triangular factor times its transpose. Positive definiteness gives positive
         modeled variance for every nonzero weighted combination.
@@ -979,33 +995,63 @@ class GaussianProcessSurrogate:
                 + 0.5 * xs.shape[0] * residual.shape[1] * np.log(2 * np.pi)
             )
 
+        at_bounds = False
         if parameter_parts:
-            try:
-                solution = (self.optimizer or minimize)(
-                    likelihood,
-                    np.asarray(parameter_parts),
-                    method=self.optimizer_method,
-                    bounds=bounds,
-                    options=dict(self.optimizer_options),
-                )
-            except (TypeError, ValueError) as error:
-                raise _OptimizerConfigurationError("invalid optimizer configuration") from error
-            if not solution.success:
+            initial_parameters = np.asarray(parameter_parts)
+            starts = [initial_parameters]
+            if optimize_length:
+                # Further starts scale the initial length scales by 10**-0.5, 10**0.5,
+                # 10**-1, 10**1, 10**-1.5, and so on. One start can stop in a poor local
+                # optimum, for example a length scale at its lower bound.
+                log_lower, log_upper = np.log(self.length_scale_bounds)
+                for index in range(1, self.optimizer_starts):
+                    exponent = (-1.0) ** index * 0.5 * np.ceil(index / 2)
+                    start = initial_parameters.copy()
+                    start[: xs.shape[1]] = np.clip(
+                        start[: xs.shape[1]] + exponent * np.log(10.0), log_lower, log_upper
+                    )
+                    starts.append(start)
+            best: Any = None
+            failure_message: str | None = None
+            for start in starts:
+                try:
+                    solution = (self.optimizer or minimize)(
+                        likelihood,
+                        start,
+                        method=self.optimizer_method,
+                        bounds=bounds,
+                        options=dict(self.optimizer_options),
+                    )
+                except (TypeError, ValueError) as error:
+                    raise _OptimizerConfigurationError("invalid optimizer configuration") from error
+                if not solution.success:
+                    failure_message = failure_message or (
+                        f"Gaussian-process optimizer did not converge: {solution.message}"
+                    )
+                elif np.any(~np.isfinite(solution.x)) or not np.isfinite(solution.fun):
+                    failure_message = failure_message or (
+                        "Gaussian-process optimizer returned nonfinite results"
+                    )
+                elif best is None or float(solution.fun) < float(best.fun):
+                    best = solution
+            if best is None:
                 raise _OptimizerConvergenceError(
-                    f"Gaussian-process optimizer did not converge: {solution.message}"
+                    failure_message or "Gaussian-process optimizer did not converge"
                 )
-            if np.any(~np.isfinite(solution.x)) or not np.isfinite(solution.fun):
-                raise _OptimizerConvergenceError(
-                    "Gaussian-process optimizer returned nonfinite results"
-                )
-            fitted_length, fitted_noise = unpack(_real_numeric_array(solution.x, "x"))
+            log_parameters = _real_numeric_array(best.x, "x")
+            log_bounds = np.asarray(bounds, dtype=np.float64)
+            at_bounds = bool(
+                np.any(np.isclose(log_parameters, log_bounds[:, 0], rtol=0.0, atol=1e-8))
+                or np.any(np.isclose(log_parameters, log_bounds[:, 1], rtol=0.0, atol=1e-8))
+            )
+            fitted_length, fitted_noise = unpack(log_parameters)
         else:
             fitted_length, fitted_noise = initial_length, initial_noise
         covariance = self._kernel_matrix(xs, xs, fitted_length)
         covariance.flat[:: xs.shape[0] + 1] += fitted_noise
         factor = cho_factor(covariance, lower=True, check_finite=False)
         alpha = cho_solve(factor, residual, check_finite=False)
-        return fitted_length, fitted_noise, factor, alpha
+        return fitted_length, fitted_noise, factor, alpha, at_bounds
 
     def fit(self, design_samples: FloatArray, measures: FloatArray) -> Self:
         """Fit basis, covariance, and optional Gaussian process (GP) hyperparameters.
@@ -1092,7 +1138,7 @@ class GaussianProcessSurrogate:
         initial_length = self._initial_length_scale(x.shape[1])
         initial_noise = max(self.noise, 1e-12)
         try:
-            fitted_length, fitted_noise, factor, alpha = self._fit_configuration(
+            fitted_length, fitted_noise, factor, alpha, at_bounds = self._fit_configuration(
                 xs, residual, initial_length, initial_noise
             )
             fitted_kernel: str | GaussianKernelFunction = self.kernel
@@ -1122,6 +1168,7 @@ class GaussianProcessSurrogate:
             )
             failure_kinds = (failure_kind,) * y.shape[1]
             fallback = (True,) * y.shape[1]
+            at_bounds = False
         self._factor = factor
         self._alpha = alpha
         self._fitted_length_scale = _real_numeric_array(fitted_length, "fitted_length")
@@ -1132,6 +1179,7 @@ class GaussianProcessSurrogate:
         self.fit_failures = failures
         self.fit_failure_kinds = failure_kinds
         self.used_fallback = fallback
+        self.hyperparameters_at_bounds = at_bounds
         self.design_samples = x
         self.measures = y
         self._freeze_fitted_arrays()

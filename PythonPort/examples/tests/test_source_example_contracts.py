@@ -311,6 +311,16 @@ def test_surrogate_lesson_returns_finite_nonnegative_validation_errors() -> None
     assert all(np.isfinite(error) and error >= 0.0 for error in errors.values())
 
 
+def test_surrogate_lesson_gaussian_process_follows_the_oscillation() -> None:
+    """A constant prediction has validation RMSE 0.31, the spread of the withheld values.
+
+    The fitted Gaussian process must do much better than that collapse.
+    """
+    errors = surrogate_lesson()
+    assert errors["gaussian_process"] < 0.05
+    assert 0.1 < errors["gaussian_process_length_scale"] < 2.0
+
+
 def test_batch_lesson_returns_finite_evidence_for_different_sample_budgets() -> None:
     """Seeded (using a specified random-generator initial value) study outcomes expose each
     requested variant's workload and estimate."""

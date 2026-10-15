@@ -26,6 +26,28 @@ from designopt.surrogate import (
 )
 
 
+def _oscillating_quadratic() -> tuple[np.ndarray, np.ndarray]:
+    """Return nine samples of x**2 + 0.1*sin(8x) on [-1, 1]."""
+    samples = np.linspace(-1.0, 1.0, 9)[:, None]
+    return samples, (samples[:, 0] ** 2 + 0.1 * np.sin(8 * samples[:, 0]))[:, None]
+
+
+def test_single_optimizer_start_stops_at_the_lower_length_scale_bound() -> None:
+    """From the default start, the likelihood optimum is the lower bound exp(-8)."""
+    samples, measures = _oscillating_quadratic()
+    model = GaussianProcessSurrogate(optimizer_starts=1).fit(samples, measures)
+    assert_allclose(model.fitted_length_scale, [np.exp(-8.0)], rtol=1e-6)
+    assert model.hyperparameters_at_bounds
+
+
+def test_several_optimizer_starts_find_the_interior_likelihood_optimum() -> None:
+    """A start at a shorter length scale reaches the better optimum near 0.49."""
+    samples, measures = _oscillating_quadratic()
+    model = GaussianProcessSurrogate().fit(samples, measures)
+    assert_allclose(model.fitted_length_scale, [0.49], atol=0.02)
+    assert not model.hyperparameters_at_bounds
+
+
 class _QueryRejectingRegressor:
     """Accept fitting and reject any query sent to the estimator backend."""
 
