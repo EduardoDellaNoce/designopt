@@ -261,7 +261,7 @@ def _parser() -> argparse.ArgumentParser:
         metavar="NAME",
         help=(
             "Skip a stage by its printed name. Repeatable. Any skipped stage makes "
-            "the report diagnostic rather than release-qualified."
+            "the report diagnostic rather than a passed package check."
         ),
     )
     parser.add_argument(
@@ -1227,7 +1227,7 @@ def write_report(
                     "started_at": started_at,
                     "finished_at": None,
                     "passed": False,
-                    "release_qualified": False,
+                    "package_checks_passed": False,
                     "support_qualified": False,
                     "diagnostic_succeeded": False,
                     "environment": {
@@ -1300,7 +1300,7 @@ def _write_terminal_failure(
                 "started_at": started_at,
                 "finished_at": _timestamp(),
                 "passed": False,
-                "release_qualified": False,
+                "package_checks_passed": False,
                 "support_qualified": False,
                 "diagnostic_succeeded": False,
                 "terminal_failure": {
@@ -1385,13 +1385,13 @@ def _finalize_report(
                 PYTHON_ROOT if candidate_root is None else candidate_root
             )
         )
-        release_qualified = (
-            is_release_qualified(mode, stages, artifacts, projects=projects)
+        package_checks_passed = (
+            are_package_checks_passed(mode, stages, artifacts, projects=projects)
             and required_evidence_is_fresh
             and finished_at is not None
             and candidate_unchanged
         )
-        support_qualified = release_qualified and set(SUPPORT_STAGE_IDS).issubset(
+        support_qualified = package_checks_passed and set(SUPPORT_STAGE_IDS).issubset(
             stage.stage_id for stage in stages if stage.status == "passed"
         )
         diagnostic_succeeded = bool(
@@ -1415,8 +1415,8 @@ def _finalize_report(
             "mode": mode,
             "started_at": started_at,
             "finished_at": finished_at,
-            "passed": release_qualified,
-            "release_qualified": release_qualified,
+            "passed": package_checks_passed,
+            "package_checks_passed": package_checks_passed,
             "support_qualified": support_qualified,
             "diagnostic_succeeded": diagnostic_succeeded,
             "environment": {
@@ -1478,7 +1478,7 @@ def _finalize_report(
             payload = {
                 **payload,
                 "passed": False,
-                "release_qualified": False,
+                "package_checks_passed": False,
                 "support_qualified": False,
                 "diagnostic_succeeded": False,
                 "completion_pending": True,
@@ -1505,7 +1505,7 @@ def _nox_command(nox_environment_root: Path, session: str) -> tuple[str, ...]:
     )
 
 
-def is_release_qualified(
+def are_package_checks_passed(
     mode: str,
     stages: Sequence[StageResult],
     artifacts: Sequence[dict[str, str | int]],
@@ -1822,7 +1822,7 @@ def main(
                 lock_file.unlink(missing_ok=True)
         if deferred_report:
             _atomic_json(existing, deferred_report)
-            if result == 0 and deferred_report.get("release_qualified") is True:
+            if result == 0 and deferred_report.get("package_checks_passed") is True:
                 print(f"\nPre-release checks passed. Report: {existing}", flush=True)
         return result
     except BaseException as error:
@@ -2125,7 +2125,7 @@ def _execute_gate(
                 if deferred_report is not None
                 else json.loads(report_file.read_text(encoding="utf-8"))
             )
-        if final_report.get("release_qualified") is not True:
+        if final_report.get("package_checks_passed") is not True:
             print(
                 "\nPre-release checks completed but required artifact "
                 f"evidence is missing. Report: {report_file}",
@@ -2141,7 +2141,7 @@ def _execute_gate(
         )
     else:
         print(
-            f"\nDiagnostic checks completed; report is not release-qualified: {report_file}",
+            f"\nDiagnostic checks completed; the package checks did not pass: {report_file}",
             flush=True,
         )
     return 0

@@ -257,7 +257,7 @@ def test_gate_retains_terminal_nonqualifying_report_after_interruption(
         )
     report = json.loads((tmp_path / "evidence/pre-release-report.json").read_text())
     assert report["finished_at"] is not None
-    assert report["release_qualified"] is False
+    assert report["package_checks_passed"] is False
     assert report["terminal_failure"]["status"] == (
         "cancelled" if failure is KeyboardInterrupt else "infrastructure_failed"
     )

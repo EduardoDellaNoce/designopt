@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Rename the pre-release report field and verdict `release_qualified` to `package_checks_passed`.
+  The required stages contain no behavior test suite, so the old name claimed more than the checks establish.
+  Describe the installed-archive check as a short smoke test of public functions.
+
 - Explain compensation acceptance bands, catalogue-hull limits, and family search guarantees in learning examples.
   Check projection classes through plotted data without prescribing a palette.
 - Clarify release evidence, approval identity checks, POSIX process groups, and cross-package test destinations.

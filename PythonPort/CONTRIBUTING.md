@@ -102,7 +102,7 @@ uv run python run_pre_release_checks.py --artifact-root artifacts/pre-release/my
 ```
 
 The default run accepts current uncommitted work.
-It builds wheels and source distributions, installs them in isolation, and checks resources and representative public workflows.
+It builds wheels and source distributions, installs them in isolation, and checks resources and runs a short smoke test of public functions.
 It does not repeat the complete ordinary test suite or static quality checks.
 Choose a new artifact folder for each retained candidate.
 Package and support lanes use one private source snapshot, including current uncommitted changes.

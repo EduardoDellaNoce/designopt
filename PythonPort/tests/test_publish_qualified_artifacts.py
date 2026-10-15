@@ -221,9 +221,9 @@ def test_stale_runner_evidence_cannot_cross_the_publication_boundary(tmp_path: P
     report_file, _ = _qualified_report(tmp_path, stale_evidence=True)
     report = json.loads(report_file.read_text(encoding="utf-8"))
 
-    assert report["release_qualified"] is False
+    assert report["package_checks_passed"] is False
     assert report["evidence"]["qualification_transaction"]["all_required_outputs_fresh"] is False
-    with pytest.raises(ValueError, match="not release-qualified"):
+    with pytest.raises(ValueError, match="package checks"):
         publish_qualified_artifacts.verified_artifacts(report_file)
 
 

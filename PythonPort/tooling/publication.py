@@ -69,7 +69,7 @@ def _parser() -> argparse.ArgumentParser:
     """Build the command-line parser for archive verification and publication."""
 
     parser = argparse.ArgumentParser(
-        description="Verify or publish exact release-qualified DesignOpt artifacts."
+        description="Verify or publish exact DesignOpt artifacts that passed the package checks."
     )
     parser.add_argument("--report", type=Path, default=DEFAULT_REPORT)
     parser.add_argument(
@@ -471,10 +471,10 @@ def verify_release(report_file: Path) -> VerifiedRelease:
     if (
         report.get("qualification_policy_version") != QUALIFICATION_POLICY_VERSION
         or report.get("mode") != RELEASE_QUALIFICATION_MODE
-        or report.get("release_qualified") is not True
+        or report.get("package_checks_passed") is not True
         or report.get("passed") is not True
     ):
-        raise ValueError("report is not release-qualified under the current policy")
+        raise ValueError("report did not pass the package checks under the current policy")
     started = _timestamp(report.get("started_at"), "report started_at")
     finished = _timestamp(report.get("finished_at"), "report finished_at")
     if finished < started:

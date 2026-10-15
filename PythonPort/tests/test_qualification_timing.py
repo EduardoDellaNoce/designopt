@@ -149,7 +149,7 @@ def test_pre_release_timing_preserves_failed_and_pending_stage_statuses(
     assert qualification.main(("--artifact-root", str(tmp_path)), stage_executor=fail_stage) == 6
     report = json.loads((tmp_path / "pre-release-report.json").read_text(encoding="utf-8"))
     timing = json.loads((tmp_path / report["timing_report_file"]).read_text(encoding="utf-8"))
-    assert report["release_qualified"] is False
+    assert report["package_checks_passed"] is False
     assert timing["stage_seconds"] == pytest.approx(4.25)
     assert {"failed", "not_run"}.issubset(row["status"] for row in timing["entries"])
 

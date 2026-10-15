@@ -199,7 +199,7 @@ def test_active_qualification_ownership_prevents_release_verification(tmp_path: 
     with pytest.raises(ValueError, match="cleanup"):
         publication.verify_release(report)
     lock.unlink()
-    assert publication.verify_release(report).report["release_qualified"] is True
+    assert publication.verify_release(report).report["package_checks_passed"] is True
 
 
 @pytest.mark.parametrize("complete", (True, False))

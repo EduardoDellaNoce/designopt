@@ -206,7 +206,7 @@ def test_gate_routes_nox_and_transient_storage_away_from_retained_evidence(
     failed = next(stage for stage in report["stages"] if stage["return_code"] == 7)
     assert (artifacts / failed["log_file"]).read_text(encoding="utf-8")
     assert Path(failed["environment"]["TEMP"]).parent == observed_root
-    assert report["release_qualified"] is False
+    assert report["package_checks_passed"] is False
 
 
 def test_qualification_does_not_inherit_test_selection(tmp_path: Path) -> None:
@@ -284,7 +284,7 @@ def test_source_drift_is_recorded_without_rejecting_tested_archives(
         candidate_root=candidate,
     )
     changed = json.loads(report.read_text(encoding="utf-8"))
-    assert changed["release_qualified"] is True
+    assert changed["package_checks_passed"] is True
     assert changed["environment"]["source_unchanged"] is False
     assert changed["environment"]["source"] == repository_identity(candidate)
     assert changed["environment"]["source"]["sha256"] != repository_identity(source)["sha256"]
@@ -318,7 +318,7 @@ def test_candidate_source_changes_prevent_qualification(
     )
     changed = json.loads(report.read_text(encoding="utf-8"))
 
-    assert changed["release_qualified"] is False
+    assert changed["package_checks_passed"] is False
     assert changed["environment"]["candidate_unchanged"] is False
 
 
@@ -354,7 +354,7 @@ def test_restored_candidate_bytes_do_not_clear_observed_drift(
     )
     changed = json.loads(report.read_text(encoding="utf-8"))
 
-    assert changed["release_qualified"] is False
+    assert changed["package_checks_passed"] is False
     assert changed["environment"]["candidate_unchanged"] is False
 
 
@@ -408,7 +408,7 @@ def test_controlled_successful_stages_require_successful_cleanup(
         # The provisional report stays nonqualifying before owned storage closes.
         pending_report = tmp_path / "pre-release-report.json"
         pending = json.loads(pending_report.read_text(encoding="utf-8"))
-        assert pending["release_qualified"] is False
+        assert pending["package_checks_passed"] is False
         assert pending["diagnostic_succeeded"] is False
         assert pending["completion_pending"] is True
         with pytest.raises(ValueError, match="cleanup"):
@@ -493,7 +493,7 @@ def test_controlled_successful_stages_require_successful_cleanup(
         )
     # Final qualification follows storage closure and ownership-marker cleanup.
     report = json.loads((tmp_path / "pre-release-report.json").read_text(encoding="utf-8"))
-    assert report["release_qualified"] is (cleanup_failure == "none")
+    assert report["package_checks_passed"] is (cleanup_failure == "none")
     assert report["support_qualified"] is False
     if cleanup_failure != "none":
         assert report["terminal_failure"]["status"] == "infrastructure_failed"

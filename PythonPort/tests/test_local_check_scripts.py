@@ -234,7 +234,7 @@ def test_pre_release_gate_stops_at_failure_and_saves_a_partial_report(
     report = json.loads((tmp_path / "pre-release-report.json").read_text(encoding="utf-8"))
     assert result == 2
     assert report["passed"] is False
-    assert report["release_qualified"] is False
+    assert report["package_checks_passed"] is False
     assert report["finished_at"] is not None
     assert any(stage["status"] == "failed" for stage in report["stages"])
     assert all(stage["status"] in {"failed", "not_run"} for stage in report["stages"])
@@ -385,7 +385,7 @@ def test_pre_release_report_cannot_qualify_when_every_stage_is_skipped(
     assert result == 0
     assert report["mode"] == run_pre_release_checks.DIAGNOSTIC_MODE
     assert report["passed"] is False
-    assert report["release_qualified"] is False
+    assert report["package_checks_passed"] is False
     assert report["diagnostic_succeeded"] is False
     assert {stage["name"] for stage in report["stages"]} >= set(stage_names)
     assert all(stage["status"] == "skipped" for stage in report["stages"])
@@ -434,25 +434,25 @@ def test_release_qualification_rejects_missing_stage_or_artifact_evidence() -> N
         for definition in run_pre_release_checks.stage_commands(Path("controlled-evidence"))
     ]
 
-    assert not run_pre_release_checks.is_release_qualified(
+    assert not run_pre_release_checks.are_package_checks_passed(
         run_pre_release_checks.RELEASE_QUALIFICATION_MODE,
         [partial_stage],
         artifacts,
         projects=projects,
     )
-    assert not run_pre_release_checks.is_release_qualified(
+    assert not run_pre_release_checks.are_package_checks_passed(
         run_pre_release_checks.RELEASE_QUALIFICATION_MODE,
         complete_stages,
         artifacts[:-1],
         projects=projects,
     )
-    assert not run_pre_release_checks.is_release_qualified(
+    assert not run_pre_release_checks.are_package_checks_passed(
         run_pre_release_checks.DIAGNOSTIC_MODE,
         complete_stages,
         artifacts,
         projects=projects,
     )
-    assert run_pre_release_checks.is_release_qualified(
+    assert run_pre_release_checks.are_package_checks_passed(
         run_pre_release_checks.RELEASE_QUALIFICATION_MODE,
         complete_stages,
         artifacts,
@@ -478,7 +478,7 @@ def test_invalid_stage_selection_overwrites_stale_qualification(
     report = json.loads(report_file.read_text(encoding="utf-8"))
     assert result == 2
     assert report["passed"] is False
-    assert report["release_qualified"] is False
+    assert report["package_checks_passed"] is False
     assert all(stage["status"] == "not_run" for stage in report["stages"])
 
 

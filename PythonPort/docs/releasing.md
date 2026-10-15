@@ -248,7 +248,7 @@ uv run python run_pre_release_checks.py --artifact-root artifacts/pre-release/my
 This default run includes uncommitted source changes in one private snapshot.
 Package and support lanes use that same snapshot.
 The tested lock is retained under `qualification-inputs/uv.lock` in the artifact folder.
-It creates wheels and source distributions, installs them in isolation, and checks resources and representative public workflows.
+It creates wheels and source distributions, installs them in isolation, and checks resources and runs a short smoke test of public functions.
 Package checks compare archive contents with the candidate source.
 Automatic candidate inventories and SHA-256 hashes identify the exact files tested.
 Qualification discovers source from disk using explicit inclusion and exclusion rules.

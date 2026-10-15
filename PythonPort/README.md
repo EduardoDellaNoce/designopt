@@ -181,7 +181,7 @@ uv run python run_pre_release_checks.py --artifact-root artifacts/pre-release/my
 The default pre-release run snapshots current source, including uncommitted changes.
 Package and support lanes use the same private snapshot.
 The tested lock is retained at `qualification-inputs/uv.lock` inside the artifact folder.
-It checks isolated installations, packaged resources, and representative public workflows.
+It checks isolated installations, packaged resources, and a short smoke test of public functions.
 It does not repeat the complete ordinary behavior suite or static quality checks.
 A wheel is an installable archive; a source distribution (sdist) contains buildable source.
 The report retains candidate archives, checksums, stage results, and logs.
