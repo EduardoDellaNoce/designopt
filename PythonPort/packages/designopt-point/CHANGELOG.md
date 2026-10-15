@@ -7,6 +7,10 @@
   Report the objective, slack and starting point at the snapped point. A larger violation still raises.
 - Behavior change: `optimize_performance_score` raises TypeError when the evaluator returns only measure fields.
   Before, it scored those measures as deficits and ranked designs by the wrong quantity.
+- Behavior change: steepest descent, conjugate gradient and modified Newton stop as converged after zero iterations
+  when the projected descent direction is zero, as quasi-Newton does. Before, they took one zero step first.
+  They report `NO_FEASIBLE_STEP` when the line search fails with a zero step. Before, they compared a gradient
+  norm with `objective_tolerance`, which has different units. Gradient counts now include every computed gradient.
 
 - Explain Gaussian-process scale, mapped bounds, solver starting points, merit contours, and reference-arrow geometry.
   Remove an ignored private convergence input. Preserve constraint-source feasibility tolerances.

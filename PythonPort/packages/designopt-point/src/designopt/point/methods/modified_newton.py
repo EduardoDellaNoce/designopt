@@ -218,11 +218,13 @@ def modified_newton(
     history: list[NewtonIteration] = []
     status = OptimizationStatus.MAX_ITERATIONS
     message = "Maximum iterations reached."
+    gradient_evaluations = 0
     for iteration in range(1, options.max_iterations + 1):
         # Differentiate the scalar objective at the start of this step.
         gradient = _gradient(
             evaluator.scalar, current, options.gradient_step, gradient_function, problem.bounds
         )
+        gradient_evaluations += 1
         hessian = _as_real_array(
             finite_difference_hessian(
                 evaluator.scalar, current, relative_step=options.hessian_step, bounds=problem.bounds
@@ -252,6 +254,11 @@ def modified_newton(
         # Keep the search ray inside the box before selecting a step length.
         direction = _project_direction(direction, gradient, current, problem.bounds)
         direction = _normalize_if_requested(direction, options.normalize_direction)
+        # A zero projected direction means no first-order decrease is possible: stationarity.
+        if not np.any(direction):
+            status = OptimizationStatus.CONVERGED
+            message = "No bound-feasible first-order descent direction remains."
+            break
         maximum_step = float(problem.bounds.maximum_step(current, direction)[0])
         search = (
             golden_section_search(
@@ -294,12 +301,7 @@ def modified_newton(
             status = OptimizationStatus.STOPPED
             message = "Stopped by callback."
             break
-        if (
-            converged
-            and search.step_size == 0.0
-            and np.linalg.norm(_project_direction(-gradient, gradient, current, problem.bounds))
-            > options.objective_tolerance
-        ):
+        if search.step_size == 0.0 and not search.converged:
             status = OptimizationStatus.NO_FEASIBLE_STEP
             message = "Line search failed to find an improving feasible step."
             break
@@ -324,8 +326,8 @@ def modified_newton(
         counts=EvaluationCounts(
             objective=evaluator.objective_evaluations,
             constraints=evaluator.constraint_evaluations,
-            gradient=history[-1].iteration if history else 0,
-            hessian=history[-1].iteration if history else 0,
+            gradient=gradient_evaluations,
+            hessian=gradient_evaluations,
         ),
         initial_point=_single_initial_point(problem),
         initial_objective_value=initial_value,

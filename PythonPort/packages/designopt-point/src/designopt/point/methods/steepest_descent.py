@@ -16,7 +16,8 @@ same scalar.
 
 The default stopping test measures absolute objective change. It does not establish stationarity.
 Stationarity requires no first-order decrease along directions permitted by the bounds.
-If a zero step leaves a projected descent direction, the solver reports NO_FEASIBLE_STEP.
+A zero projected descent direction ends the search as converged before a step is taken.
+If the line search fails and returns a zero step, the solver reports NO_FEASIBLE_STEP.
 Each retained record stores the starting gradient and direction, followed by the accepted point and
 scalar value.
 LocalOptions and GradientIteration define the shared controls and record fields.
@@ -130,15 +131,22 @@ def steepest_descent(
     history: list[GradientIteration] = []
     status = OptimizationStatus.MAX_ITERATIONS
     message = "Maximum iterations reached."
+    gradient_evaluations = 0
     for iteration in range(1, options.max_iterations + 1):
         # Differentiate the scalar objective at the start of this step.
         gradient = _gradient(
             evaluator.scalar, current, options.gradient_step, gradient_function, problem.bounds
         )
+        gradient_evaluations += 1
         direction = -gradient
         # Keep the search ray inside the box before selecting a step length.
         direction = _project_direction(direction, gradient, current, problem.bounds)
         direction = _normalize_if_requested(direction, options.normalize_direction)
+        # A zero projected direction means no first-order decrease is possible: stationarity.
+        if not np.any(direction):
+            status = OptimizationStatus.CONVERGED
+            message = "No bound-feasible first-order descent direction remains."
+            break
         maximum_step = float(problem.bounds.maximum_step(current, direction)[0])
         search = (
             golden_section_search(
@@ -179,12 +187,7 @@ def steepest_descent(
             status = OptimizationStatus.STOPPED
             message = "Stopped by callback."
             break
-        if (
-            converged
-            and search.step_size == 0.0
-            and np.linalg.norm(_project_direction(-gradient, gradient, current, problem.bounds))
-            > options.objective_tolerance
-        ):
+        if search.step_size == 0.0 and not search.converged:
             status = OptimizationStatus.NO_FEASIBLE_STEP
             message = "Line search failed to find an improving feasible step."
             break
@@ -209,7 +212,7 @@ def steepest_descent(
         counts=EvaluationCounts(
             objective=evaluator.objective_evaluations,
             constraints=evaluator.constraint_evaluations,
-            gradient=history[-1].iteration if history else 0,
+            gradient=gradient_evaluations,
         ),
         initial_point=_single_initial_point(problem),
         initial_objective_value=initial_value,

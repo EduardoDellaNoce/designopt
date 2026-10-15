@@ -26,6 +26,7 @@ from designopt.point import (
     DifferentialEvolutionOptions,
     GeneticAlgorithmOptions,
     GoldenSectionOptions,
+    LocalOptions,
     ModifiedNewtonOptions,
     NonlinearConstraints,
     OptimizationProblem,
@@ -37,6 +38,7 @@ from designopt.point import (
     backtracking_search,
     bayesian_optimization,
     bfgs_hessian_update,
+    conjugate_gradient,
     differential_evolution,
     fletcher_reeves_coefficient,
     golden_section_search,
@@ -48,6 +50,7 @@ from designopt.point import (
     sampling_optimization,
     sequential_linear_programming,
     solve,
+    steepest_descent,
 )
 
 
@@ -251,19 +254,37 @@ class LocalAndPopulationBehaviorTests(unittest.TestCase):
         )
         self.assertTrue(bool(problem.bounds.contains(fallback.point)[0]))
 
-    def test_modified_newton_zero_gradient_direction_remains_finite(self) -> None:
-        """Normalizing a stationary gradient cannot produce invalid direction values."""
+    def test_gradient_methods_converge_without_a_step_at_a_stationary_start(self) -> None:
+        """At x = 0, the gradient of x**2 is zero, so no first-order descent direction exists.
 
-        stationary = modified_newton(
-            OptimizationProblem.from_bounds(
-                lambda points: points[:, 0] ** 2,
-                np.array([0.0]),
-                np.array([-1.0]),
-                np.array([1.0]),
-            ),
-            options=ModifiedNewtonOptions(max_iterations=1, normalize_direction=True),
+        Normalizing that zero direction must not produce invalid values.
+        """
+
+        problem = OptimizationProblem.from_bounds(
+            lambda points: points[:, 0] ** 2,
+            np.array([0.0]),
+            np.array([-1.0]),
+            np.array([1.0]),
         )
-        self.assertTrue(np.all(np.isfinite(stationary.history[0].search_direction)))
+        for method, result in (
+            (
+                "steepest descent",
+                steepest_descent(problem, options=LocalOptions(normalize_direction=True)),
+            ),
+            (
+                "conjugate gradient",
+                conjugate_gradient(problem, options=LocalOptions(normalize_direction=True)),
+            ),
+            (
+                "modified Newton",
+                modified_newton(problem, options=ModifiedNewtonOptions(normalize_direction=True)),
+            ),
+        ):
+            with self.subTest(method=method):
+                self.assertEqual(result.status, OptimizationStatus.CONVERGED)
+                self.assertEqual(result.n_iterations, 0)
+                self.assertEqual(result.counts.gradient, 1)
+                assert_allclose(result.point, [0.0], atol=1e-15)
 
     def test_modified_newton_rejects_wrong_hessian_width(self) -> None:
         """A caller-supplied Hessian with the wrong problem dimension is rejected."""
