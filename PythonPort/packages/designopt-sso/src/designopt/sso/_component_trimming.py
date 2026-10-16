@@ -375,22 +375,37 @@ def _strategy_ranking(
     return ranking
 
 
+type _RegionKeys = dict[int, tuple[CandidateRegion, tuple[float, ...]]]
+
+
 def _product_geometry_key(
     regions: Sequence[CandidateRegion],
     layout: ComponentLayout,
-    geometry_work: GeometryWorkPolicy,
-) -> tuple[float, ...]:
-    """Canonical product tie key with endpoints in declared-variable order."""
+    work: _TrimWork,
+) -> tuple[tuple[float, ...], _RegionKeys]:
+    """Return the canonical product tie key and the key of each component region.
+
+    The product key has endpoints in declared-variable order. The second value maps
+    ``id(region)`` to the region and its :func:`geometry_key` result. A region found in
+    ``work.incumbent_keys`` reuses its stored key instead of rebuilding its geometry.
+    """
     lower, upper = np.empty(layout.dimension), np.empty(layout.dimension)
     geometry: list[float] = []
+    region_keys: _RegionKeys = {}
     for region, indices in zip(regions, layout.indices, strict=True):
-        key = geometry_key(region, policy=geometry_work)
+        stored = work.incumbent_keys.get(id(region))
+        key = (
+            stored[1]
+            if stored is not None and stored[0] is region
+            else geometry_key(region, policy=work.geometry)
+        )
+        region_keys[id(region)] = (region, key)
         width = indices.size
         endpoints = np.asarray(key[: 2 * width]).reshape(width, 2)
         lower[indices], upper[indices] = endpoints[:, 0], endpoints[:, 1]
         geometry.extend(key[2 * width :])
         geometry.append(-1.0)
-    return tuple(np.r_[np.column_stack((lower, upper)).ravel(), geometry])
+    return tuple(np.r_[np.column_stack((lower, upper)).ravel(), geometry]), region_keys
 
 
 def _candidate_selection(
@@ -1012,7 +1027,11 @@ def _refresh_region_evidence(
 
 @dataclass(slots=True)
 class _TrimWork:
-    """Keep candidate-work counters independently from optional cut history."""
+    """Keep candidate-work counters independently from optional cut history.
+
+    ``incumbent_keys`` holds the region keys of the last geometry-tie winner, by ``id``.
+    Each entry keeps its region alive, so an ``id`` cannot refer to a different object.
+    """
 
     geometry: GeometryWorkPolicy
     retain_diagnostics: bool
@@ -1021,6 +1040,7 @@ class _TrimWork:
     diagnostics_generated: int = 0
     geometry_ties: list[GeometryEvidence] = field(default_factory=list)
     trimming_unavailable: list[GeometryEvidence] = field(default_factory=list)
+    incumbent_keys: _RegionKeys = field(default_factory=dict)
 
 
 def _prefer_geometry(
@@ -1034,15 +1054,22 @@ def _prefer_geometry(
     Complete canonical keys select the smaller key. If the geometry-cell budget
     or arithmetic prevents either key, retain the first equally ranked candidate.
     Record each unavailable reason once to keep diagnostics bounded.
+
+    The winner usually meets the next tied candidate, and tied products often share
+    unchanged component regions. Therefore the winner's region keys are stored in
+    ``work.incumbent_keys`` and reused. Candidate regions are read-only, so a stored key
+    stays valid for its object. Only the winner's regions are kept, which bounds the memory.
     """
     try:
-        return _product_geometry_key(candidate, layout, work.geometry) < _product_geometry_key(
-            incumbent, layout, work.geometry
-        )
+        candidate_key, candidate_regions = _product_geometry_key(candidate, layout, work)
+        incumbent_key, incumbent_regions = _product_geometry_key(incumbent, layout, work)
     except GeometryUnavailableError as error:
         if not any(item.status == error.status for item in work.geometry_ties):
             work.geometry_ties.append(GeometryEvidence(None, False, error.status))
         return False
+    preferred = candidate_key < incumbent_key
+    work.incumbent_keys = candidate_regions if preferred else incumbent_regions
+    return preferred
 
 
 def _component_trim_pass(

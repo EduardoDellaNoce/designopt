@@ -13,7 +13,6 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from dataclasses import replace
-from itertools import product
 
 import numpy as np
 from scipy.optimize import linprog
@@ -74,6 +73,61 @@ def _sorted_rows(values: FloatArray) -> FloatArray:
     return np.unique(np.round(values, 12), axis=0)
 
 
+def _grid_rows(axes: tuple[np.ndarray, ...]) -> np.ndarray:
+    """Return every combination of one value per axis, one combination per row.
+
+    Rows follow ``itertools.product`` order: the last axis changes fastest.
+    The result has shape ``(prod(axis sizes), len(axes))`` and the dtype of the axis values.
+    """
+    grids = np.meshgrid(*axes, indexing="ij")
+    return np.stack([grid.ravel() for grid in grids], axis=1)
+
+
+def _merge_touching_faces(rows: FloatArray, coordinate: int) -> FloatArray:
+    """Merge face rows that touch end to end along one in-face coordinate.
+
+    Two rows are on the same line when every column except this coordinate's lower and
+    upper limits is equal. The rows are sorted by line and then by lower and upper limit.
+    One sweep joins each run of consecutive same-line rows where the upper limit of a row
+    equals the lower limit of the next row. A merged row keeps the first lower limit and
+    the largest upper limit of its run. This is a sort-and-sweep merge.
+
+    Parameters
+    ----------
+    rows : FloatArray
+        Unique face rows as returned by :func:`_sorted_rows`, with ``2 * dimension`` columns.
+    coordinate : int
+        Zero-based position of the merged coordinate among the face's in-plane coordinates.
+
+    Returns
+    -------
+    FloatArray
+        Merged rows in line order. The caller restores canonical row order.
+
+    Notes
+    -----
+    The sweep sees only consecutive rows. This is complete when the limits of one line do not
+    overlap: a sorted line then satisfies ``upper[k] <= lower[k + 1]``, so only neighbors
+    can touch. :func:`_corner_faces` supplies such lines (see its Notes).
+    """
+    if rows.shape[0] < 2:
+        return rows
+    dimension = rows.shape[1] // 2
+    lower, upper = 2 + coordinate, dimension + 1 + coordinate
+    line = [column for column in range(rows.shape[1]) if column not in (lower, upper)]
+    # numpy.lexsort uses its last key as the primary key.
+    order = np.lexsort(
+        (rows[:, upper], rows[:, lower], *(rows[:, column] for column in reversed(line)))
+    )
+    ordered = rows[order]
+    same_line = np.all(ordered[1:, line] == ordered[:-1, line], axis=1)
+    touching = ordered[1:, lower] == ordered[:-1, upper]
+    starts = np.flatnonzero(np.r_[True, ~(same_line & touching)])
+    merged = ordered[starts].copy()
+    merged[:, upper] = np.maximum.reduceat(ordered[:, upper], starts)
+    return merged
+
+
 def _corner_faces(region: CandidateRegion, maximum_cells: int) -> FloatArray:
     """Represent a rectilinear region by merged, exposed coordinate faces.
 
@@ -105,15 +159,26 @@ def _corner_faces(region: CandidateRegion, maximum_cells: int) -> FloatArray:
     Corner anchors partition coordinates into intervals and fixed-coordinate faces.
     Membership is constant within each piece. Representatives identify exposed boundaries,
     including isolated retained faces, edges, and points. Merged rows use twelve decimal places.
+
+    The merge joins faces along the in-plane coordinates in order, with one sort-and-sweep
+    pass per coordinate (:func:`_merge_touching_faces`). Before its pass, each limit of a
+    coordinate is one partition interval or one partition knot, so the limits on one line
+    do not overlap. A pass forms unions of rows with equal limits in every earlier coordinate.
+    If two unions touched in an earlier coordinate, their source rows at the start of the
+    merged interval would also touch there, and the earlier pass would have joined them.
+    One pass per coordinate therefore gives the same rows as repeated pairwise merging that
+    always joins the first touching pair in the lowest coordinate. Each pass costs one sort,
+    ``O(F log F)`` for ``F`` face rows. Limits are compared after twelve-decimal rounding.
     """
     box = region.sampling_box
     domain = region.bounds
+    dimension = domain.dimension
     lower, upper = domain.unit_coordinates(box.as_array())
     cuts = region.cuts  # type: ignore[attr-defined]
     cut_coordinates = (
         domain.unit_coordinates(np.vstack([cut.anchor for cut in cuts]))
         if cuts
-        else np.empty((0, domain.dimension))
+        else np.empty((0, dimension))
     )
     axes = tuple(
         np.unique(
@@ -127,7 +192,7 @@ def _corner_faces(region: CandidateRegion, maximum_cells: int) -> FloatArray:
                 ],
             ]
         )
-        for d in range(domain.dimension)
+        for d in range(dimension)
     )
     shape = tuple(max(1, axis.size - 1) for axis in axes)
     count = int(np.prod(shape, dtype=object))
@@ -138,98 +203,77 @@ def _corner_faces(region: CandidateRegion, maximum_cells: int) -> FloatArray:
     strata_count = int(np.prod(strata_shape, dtype=object))
     if count + strata_count > maximum_cells:
         raise GeometryUnavailableError("geometry exceeds maximum_cells", status="work-limit")
-    indices = list(product(*(range(size) for size in shape)))
-    centers = np.asarray(
-        [
-            [(axes[d][i] + axes[d][min(i + 1, axes[d].size - 1)]) / 2 for d, i in enumerate(index)]
-            for index in indices
-        ]
+    # Each cell spans one interval per axis. A single-knot axis gives one degenerate interval.
+    cells = _grid_rows(tuple(np.arange(size) for size in shape))
+    cell_lows = np.column_stack([axes[d][cells[:, d]] for d in range(dimension)])
+    cell_highs = np.column_stack(
+        [axes[d][np.minimum(cells[:, d] + 1, axes[d].size - 1)] for d in range(dimension)]
     )
-    physical = domain.interpolate(centers)
-    occupied = region.classify(physical).is_inside.reshape(shape)
+    centers = (cell_lows + cell_highs) / 2
+    occupied = region.classify(domain.interpolate(centers)).is_inside.reshape(shape)
     faces: list[np.ndarray] = []
-    for index in indices:
-        if not occupied[index]:
-            continue
-        for axis in range(domain.dimension):
-            other = [d for d in range(domain.dimension) if d != axis]
-            for side in (0, 1):
-                neighbor = list(index)
-                neighbor[axis] += -1 if side == 0 else 1
-                if 0 <= neighbor[axis] < shape[axis] and occupied[tuple(neighbor)]:
-                    continue
-                plane = axes[axis][min(index[axis] + side, axes[axis].size - 1)]
-                faces.append(
-                    np.r_[
-                        axis,
+    # An occupied cell exposes a face on each side whose neighbor is empty or outside the grid.
+    for axis in range(dimension):
+        other = [d for d in range(dimension) if d != axis]
+        padding = [(1, 1) if d == axis else (0, 0) for d in range(dimension)]
+        padded = np.pad(occupied, padding, constant_values=False)
+        for side in (0, 1):
+            neighbor = np.take(padded, np.arange(shape[axis]) + 2 * side, axis=axis)
+            exposed = (occupied & ~neighbor).ravel()
+            plane = axes[axis][np.minimum(cells[exposed, axis] + side, axes[axis].size - 1)]
+            faces.append(
+                np.column_stack(
+                    (
+                        np.full(plane.size, float(axis)),
                         plane,
-                        [axes[d][index[d]] for d in other],
-                        [axes[d][min(index[d] + 1, axes[d].size - 1)] for d in other],
-                    ]
+                        cell_lows[np.ix_(exposed, other)],
+                        cell_highs[np.ix_(exposed, other)],
+                    )
                 )
+            )
     # Cell interiors do not represent isolated boundary sets. Include maximal
     # retained faces, edges, and points; pieces that immediately contain them identify
     # pieces already represented by full-dimensional exposed faces.
-    strata_indices = list(product(*(range(size) for size in strata_shape)))
-    strata_points = np.asarray(
-        [[strata_axes[d][i] for d, i in enumerate(index)] for index in strata_indices]
-    )
+    strata = _grid_rows(tuple(np.arange(size) for size in strata_shape))
+    strata_points = np.column_stack([strata_axes[d][strata[:, d]] for d in range(dimension)])
     strata_inside = region.classify(domain.interpolate(strata_points)).is_inside.reshape(
         strata_shape
     )
-    for index in strata_indices:
-        fixed = [d for d, i in enumerate(index) if i % 2 == 0]
-        if not fixed or not strata_inside[index]:
-            continue
-        covered = False
-        for axis in fixed:
-            for step in (-1, 1):
-                neighbor = list(index)
-                neighbor[axis] += step
-                if 0 <= neighbor[axis] < strata_shape[axis] and strata_inside[tuple(neighbor)]:
-                    covered = True
-                    break
-            if covered:
-                break
-        if covered:
-            continue
-        axis = fixed[0]
-        other = [d for d in range(domain.dimension) if d != axis]
-        lows = [strata_axes[d][i - 1] if i % 2 else strata_axes[d][i] for d, i in enumerate(index)]
-        highs = [strata_axes[d][i + 1] if i % 2 else strata_axes[d][i] for d, i in enumerate(index)]
+    # Even strata indices are partition knots, so these axes are fixed for the piece.
+    fixed = strata % 2 == 0
+    covered = np.zeros(strata_shape, dtype=bool)
+    for axis in range(dimension):
+        padding = [(1, 1) if d == axis else (0, 0) for d in range(dimension)]
+        padded = np.pad(strata_inside, padding, constant_values=False)
+        before = np.take(padded, np.arange(strata_shape[axis]), axis=axis)
+        after = np.take(padded, np.arange(strata_shape[axis]) + 2, axis=axis)
+        covered |= fixed[:, axis].reshape(strata_shape) & (before | after)
+    isolated = (strata_inside & ~covered).ravel() & np.any(fixed, axis=1)
+    strata_lows = np.column_stack(
+        [strata_axes[d][strata[:, d] - (strata[:, d] % 2)] for d in range(dimension)]
+    )
+    strata_highs = np.column_stack(
+        [strata_axes[d][strata[:, d] + (strata[:, d] % 2)] for d in range(dimension)]
+    )
+    # A piece is reported as a face of its first fixed axis.
+    first_fixed = np.argmax(fixed, axis=1)
+    for axis in range(dimension):
+        other = [d for d in range(dimension) if d != axis]
+        selected = isolated & (first_fixed == axis)
         faces.append(
-            np.r_[
-                axis,
-                strata_axes[axis][index[axis]],
-                [lows[d] for d in other],
-                [highs[d] for d in other],
-            ]
+            np.column_stack(
+                (
+                    np.full(np.count_nonzero(selected), float(axis)),
+                    strata_axes[axis][strata[selected, axis]],
+                    strata_lows[np.ix_(selected, other)],
+                    strata_highs[np.ix_(selected, other)],
+                )
+            )
         )
-    width = 2 * domain.dimension
-    rows = _sorted_rows(np.asarray(faces).reshape(-1, width))
-    changed = True
-    while changed:
-        changed = False
-        for coordinate in range(domain.dimension - 1):
-            for i in range(rows.shape[0]):
-                if changed:
-                    break
-                for j in range(i + 1, rows.shape[0]):
-                    lo, hi = 2 + coordinate, 2 + domain.dimension - 1 + coordinate
-                    mask = np.ones(width, dtype=bool)
-                    mask[[lo, hi]] = False
-                    if not np.array_equal(rows[i, mask], rows[j, mask]):
-                        continue
-                    if rows[i, hi] == rows[j, lo] or rows[j, hi] == rows[i, lo]:
-                        merged = rows[i].copy()
-                        merged[lo] = min(rows[i, lo], rows[j, lo])
-                        merged[hi] = max(rows[i, hi], rows[j, hi])
-                        rows = _sorted_rows(np.vstack((np.delete(rows, [i, j], axis=0), merged)))
-                        changed = True
-                        break
-            if changed:
-                break
-    return rows
+    rows = _sorted_rows(np.vstack(faces).reshape(-1, 2 * dimension))
+    for coordinate in range(dimension - 1):
+        rows = _merge_touching_faces(rows, coordinate)
+    return _sorted_rows(rows)
 
 
 def _convex_vertices(region: CandidateRegion, maximum_cells: int) -> FloatArray:
@@ -270,7 +314,9 @@ def _convex_vertices(region: CandidateRegion, maximum_cells: int) -> FloatArray:
         box = region.box or region.bounds
         if 2**box.dimension > maximum_cells:
             raise GeometryUnavailableError("geometry exceeds maximum_cells", status="work-limit")
-        points = np.asarray(list(product(*zip(box.lower, box.upper, strict=True))))
+        points = _grid_rows(
+            tuple(np.array(pair) for pair in zip(box.lower, box.upper, strict=True))
+        )
     elif isinstance(region, ConvexHullRegion):
         vertices = region.vertices
         if vertices is None:
@@ -373,21 +419,17 @@ def geometry_key(
         else _convex_vertices(region, maximum_cells)
     )
     if isinstance(region, CornerRemovalRegion) and geometry.size:
-        boxes = []
-        for face in geometry:
-            axis = int(face[0])
-            other = [d for d in range(region.bounds.dimension) if d != axis]
-            lo = np.empty(region.bounds.dimension)
-            hi = np.empty(region.bounds.dimension)
-            lo[axis] = hi[axis] = face[1]
-            lo[other], hi[other] = (
-                face[2 : region.bounds.dimension + 1],
-                face[region.bounds.dimension + 1 :],
-            )
-            boxes.append(np.vstack((lo, hi)))
-        endpoints = np.r_[
-            np.min([box[0] for box in boxes], axis=0), np.max([box[1] for box in boxes], axis=0)
-        ]
+        # Expand each face row to its lower and upper corner in declared-variable order.
+        dimension = region.bounds.dimension
+        face_lows = np.empty((geometry.shape[0], dimension))
+        face_highs = np.empty((geometry.shape[0], dimension))
+        for axis in range(dimension):
+            other = [d for d in range(dimension) if d != axis]
+            rows = geometry[:, 0] == axis
+            face_lows[rows, axis] = face_highs[rows, axis] = geometry[rows, 1]
+            face_lows[np.ix_(rows, other)] = geometry[rows, 2 : dimension + 1]
+            face_highs[np.ix_(rows, other)] = geometry[rows, dimension + 1 :]
+        endpoints = np.r_[np.min(face_lows, axis=0), np.max(face_highs, axis=0)]
     else:
         endpoints = (
             np.r_[np.min(geometry, axis=0), np.max(geometry, axis=0)]
@@ -690,7 +732,7 @@ def geometry_is_subset(
             raise GeometryUnavailableError(
                 "trimmer geometry exceeds maximum_cells", status="work-limit"
             )
-        points = np.asarray(list(product(*axes)))
+        points = _grid_rows(tuple(axes))
         return not bool(
             np.any(proposed.classify(points).is_inside & ~container.classify(points).is_inside)
         )

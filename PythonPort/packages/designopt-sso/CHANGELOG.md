@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- `trim_box` no longer reruns an anchored pass that exactly duplicates the unanchored pass with the same removal order.
+  A pass is an exact duplicate when that unanchored pass kept the anchor inside its final box.
+  The anchored pass would then select the same cuts and box. The skipped pass counts as completed in `passes_completed`
+  and toward `maximum_passes`. The selected box, its measure, `search_complete`, `residual_exclusions`, and every
+  pass count are identical. A custom `measure` function is called fewer times. In the sphere example, 5,596 of the
+  6,798 trimming passes are exact duplicates. The example takes about 5 s instead of about 22 s
+  (medians of four paired runs, with identical results).
+- Corner `geometry_key` and `geometry_change` build the exposed corner faces with array operations and merge them
+  with one sort-and-sweep pass per in-plane coordinate. Before, a pairwise merge restarted after each join and cost
+  O(F^3) for F face rows. `geometry_is_subset` builds its corner partition points with array operations.
+  Keys, faces, changes, and subset results are identical. For a three-dimensional region with 6, 8, and 10 cuts,
+  `geometry_key` takes 7, 10, and 19 ms instead of 17.6, 39.1, and 81.2 s.
+- Component trimming keeps the region keys of the current geometry-tie winner and reuses them in the next tie
+  comparison. Tie decisions are identical. Only the winner's regions are kept.
+- `find_common_design` stores the verified feasibility of its best design so far. Before, each scored row
+  classified that design again and called the constraint function for it. Results are identical.
+  The constraint function is called fewer times.
 - Behavior change: sso uses the core evaluator contract. `designopt.sso.DesignEvaluator` is now the same object as
   `designopt.core.DesignEvaluator`. Its `evaluate` method takes the batch by position and is annotated to return `DesignEvaluation`.
   Remove `designopt.sso.evaluation.coerce_evaluation`. Use `designopt.core.coerce_evaluation`.

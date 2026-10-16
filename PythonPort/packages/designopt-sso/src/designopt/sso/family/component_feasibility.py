@@ -420,6 +420,9 @@ def find_common_design(
     evaluations = 0
     best_design: FloatArray | None = None
     best_score = np.inf
+    # Verified feasibility of best_design: score, membership, and user constraints.
+    # It is computed once when the row is scored, so the incumbent is not classified again.
+    best_feasible = False
 
     def feasibility(designs: FloatArray) -> NDArray[np.bool_]:
         """Return the Boolean feasibility mask for candidate designs.
@@ -459,7 +462,7 @@ def find_common_design(
 
 
         """
-        nonlocal evaluations, best_design, best_score
+        nonlocal evaluations, best_design, best_score, best_feasible
         if cancellation is not None and cancellation():
             raise _CommonDesignLimitError("cancelled")
         if maximum_evaluations is not None and evaluations >= maximum_evaluations:
@@ -476,18 +479,12 @@ def find_common_design(
             raise ValueError("score_function must return one score per design without NaN")
         score = float(flattened[0])
         feasible = bool(score <= 0 and feasibility(design)[0] and np.all(constraint(design) <= 0))
-        incumbent_feasible = bool(
-            best_design is not None
-            and best_score <= 0
-            and feasibility(best_design)[0]
-            and np.all(constraint(best_design) <= 0)
-        )
         if (
             best_design is None
-            or (feasible and not incumbent_feasible)
-            or (feasible == incumbent_feasible and score < best_score)
+            or (feasible and not best_feasible)
+            or (feasible == best_feasible and score < best_score)
         ):
-            best_design, best_score = np.asarray(design).copy(), score
+            best_design, best_score, best_feasible = np.asarray(design).copy(), score, feasible
         return score
 
     constraint_kwargs = dict(constraint_options or {})
@@ -512,28 +509,18 @@ def find_common_design(
     def stopped_result(reason: str) -> CommonDesignResult:
         """Return the best evaluated candidate without claiming infeasibility.
 
-        Recheck the retained candidate and return FEASIBLE only if its membership, score, and user
-        constraints still pass. Otherwise return SEARCH_MISS. A budget stop supplies no
-        empty-intersection proof.
-
-
-
-
+        Return FEASIBLE only if the retained candidate passed its membership, score, and user
+        constraint checks when it was scored. Otherwise return SEARCH_MISS. A budget stop supplies
+        no empty-intersection proof.
         """
-        feasible = bool(
-            best_design is not None
-            and best_score <= 0
-            and feasibility(best_design)[0]
-            and np.all(constraint(best_design) <= 0)
-        )
         return CommonDesignResult(
-            feasible,
+            best_feasible,
             best_design,
             best_score,
             evaluations,
             lower,
             upper,
-            outcome=SearchOutcome.FEASIBLE if feasible else SearchOutcome.SEARCH_MISS,
+            outcome=SearchOutcome.FEASIBLE if best_feasible else SearchOutcome.SEARCH_MISS,
             reason=reason,
             budget=maximum_iterations,
         )
@@ -560,6 +547,11 @@ def find_common_design(
             best_index = int(ranked[np.argmin(scores[ranked])])
             best_design = candidates[best_index].copy()
             best_score = float(scores[best_index])
+            best_feasible = bool(
+                best_score <= 0
+                and feasibility(best_design)[0]
+                and np.all(constraint(best_design) <= 0)
+            )
             existing_feasible = bool(valid[best_index])
             if existing_feasible and stop_when_existing_feasible:
                 return CommonDesignResult(
@@ -575,21 +567,15 @@ def find_common_design(
                 )
 
     if not check_score_optimization:
-        feasible = bool(
-            best_design is not None
-            and bool(feasibility(best_design)[0])
-            and best_score <= 0
-            and np.all(constraint(best_design) <= 0)
-        )
         return CommonDesignResult(
-            feasible,
+            best_feasible,
             best_design,
             best_score,
             evaluations,
             lower,
             upper,
-            outcome=(SearchOutcome.FEASIBLE if feasible else SearchOutcome.SEARCH_MISS),
-            reason="existing-design" if feasible else "score-search-disabled",
+            outcome=(SearchOutcome.FEASIBLE if best_feasible else SearchOutcome.SEARCH_MISS),
+            reason="existing-design" if best_feasible else "score-search-disabled",
             budget=maximum_iterations,
         )
 
@@ -651,12 +637,8 @@ def find_common_design(
         else:
             optimized_design = optimization.design.copy()
 
-    incumbent_feasible = bool(
-        best_design is not None
-        and best_score <= 0
-        and feasibility(best_design)[0]
-        and np.all(constraint(best_design) <= 0)
-    )
+    # Keep the incumbent's status from before the final scoring, which can replace best_design.
+    incumbent_feasible = best_feasible
     candidate_valid = bool(
         optimized_design.shape == lower.shape
         and np.all(np.isfinite(optimized_design))

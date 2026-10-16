@@ -367,6 +367,7 @@ def trim_box(
     maximum_passes : int, optional
         Positive cap on evaluated order/anchor passes. The best completed
         candidate is returned with explicit search-completeness diagnostics.
+        A skipped duplicate pass (see Notes) counts toward this cap.
 
     Returns
     -------
@@ -378,6 +379,21 @@ def trim_box(
     ------
     ValueError
         If array shapes, indices, or ``slack`` are invalid.
+
+    Notes
+    -----
+    An anchored pass is an exact duplicate when the unanchored pass with the same
+    removal order kept the anchor inside its final box. Both passes start from the same
+    box and samples. At each step, the anchor rule only removes candidate cuts that would
+    exclude the anchor. The unanchored pass selected a cut that kept the anchor, and
+    removing other candidates cannot displace the first best candidate of a fixed ranking.
+    The anchored pass therefore selects the same cuts and ends with the same box and
+    inside samples. That box was already ranked, so ranking it again cannot change the
+    selection.
+    The function therefore does not repeat an exact duplicate pass. It counts the pass as
+    completed in ``passes_completed`` and toward ``maximum_passes``, and REDUCED uses the
+    known inside samples. The selected box and every reported count are the same as if
+    the pass had run.
     """
 
     points, viable, removal = _trim_inputs(
@@ -419,14 +435,21 @@ def trim_box(
         anchors = [None]
     else:
         anchors = [None, *(int(index) for index in anchor_candidates)]
+    # Final inside mask of each unanchored pass, in order-column order.
+    unanchored_inside: list[BoolArray] = []
 
     for anchor in anchors:
         included_from_anchor_pass = np.zeros(anchor_candidates.size, dtype=bool)
-        for order_column in removal.T:
+        for column_index, order_column in enumerate(removal.T):
             if maximum_passes is not None and pass_count >= maximum_passes:
                 search_complete = False
                 break
             pass_count += 1
+            if anchor is not None and unanchored_inside[column_index][anchor]:
+                # Exact duplicate of the unanchored pass (see Notes): count it, do not repeat it.
+                if passes is TrimmingPasses.REDUCED:
+                    included_from_anchor_pass |= unanchored_inside[column_index][anchor_candidates]
+                continue
             current = initial
             inside = initial_inside.copy()
             for remove_index in order_column:
@@ -493,6 +516,8 @@ def trim_box(
                             candidate_excluded_count = excluded_count
                 if candidate_best is not None and candidate_inside is not None:
                     current, inside = candidate_best, candidate_inside
+            if anchor is None:
+                unanchored_inside.append(inside)
             value, viable_count = _candidate_statistics(current, inside, viable, measure)
             excluded_count = int(np.count_nonzero(inside & requested))
             if _is_better_box_trim(

@@ -557,6 +557,38 @@ def test_corner_canonical_faces_ignore_redundant_grid_partition() -> None:
     assert geometry_change(first, second) == pytest.approx(0.0, abs=1e-12)
 
 
+def test_corner_key_merges_l_shaped_faces_in_coordinate_order() -> None:
+    """A cube without one octant has twelve merged faces, three of them L-shaped pairs."""
+    region = CornerRemovalRegion(
+        Box(np.zeros(3), np.full(3, 2.0)),
+        cuts=(CornerCut([1.0, 1.0, 1.0], np.array([True, True, True])),),
+    )
+    # Face rows: axis, plane, lower and upper limits of the other two axes (unit coordinates).
+    # Each L-shaped outer face first merges along its first in-plane coordinate.
+    faces = [
+        [axis, plane, *limits]
+        for axis in (0.0, 1.0, 2.0)
+        for plane, limits in (
+            (0.0, [0.0, 0.0, 1.0, 1.0]),
+            (0.5, [0.5, 0.5, 1.0, 1.0]),
+            (1.0, [0.0, 0.0, 1.0, 0.5]),
+            (1.0, [0.0, 0.5, 0.5, 1.0]),
+        )
+    ]
+    expected = (0.0, 1.0, 0.0, 1.0, 0.0, 1.0, *np.ravel(faces))
+    assert geometry_key(region) == pytest.approx(expected, abs=1e-12)
+
+
+def test_corner_key_ignores_redundant_partition_in_three_dimensions() -> None:
+    """A dominated cut refines the face partition, but the merged key is unchanged."""
+    domain = Box(np.zeros(3), np.full(3, 2.0))
+    corner = CornerCut([1.0, 1.0, 1.0], np.array([True, True, True]))
+    dominated = CornerCut([1.5, 1.5, 1.5], np.array([True, True, True]))
+    coarse = CornerRemovalRegion(domain, cuts=(corner,))
+    refined = CornerRemovalRegion(domain, cuts=(dominated, corner))
+    assert geometry_key(refined) == geometry_key(coarse)
+
+
 @pytest.mark.parametrize("custom_cost", [False, True])
 def test_unavailable_component_preserves_complete_product_viability(custom_cost: bool) -> None:
     """The literal three-component case keeps three viable product designs."""

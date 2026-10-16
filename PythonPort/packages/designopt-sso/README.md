@@ -171,6 +171,8 @@ The defaults remain ADVANCED in exploration and SIMPLE in consolidation.
 A trimming pass processes one removal order, optionally protecting one viable sample called an anchor.
 `SINGLE` tries the requested orders without anchors.
 `FULL` also tries each initially inside viable anchor.
+Box trimming does not rerun an anchored pass when the unanchored pass for the same order kept that anchor.
+Such a pass gives the same box, so it counts as completed and every result is unchanged (see `trim_box`).
 `REDUCED` uses different shortcuts for boxes and components.
 Box trimming stops when the order results for one anchor choice collectively retain every available anchor.
 The initial unanchored group can meet that condition.

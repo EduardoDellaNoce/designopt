@@ -697,6 +697,9 @@ def _evaluate_tubes(
 
     All property arguments have shape ``(n_samples, n_elements)`` and hold validated positive
     finite values. The formulas are documented in :func:`evaluate_truss_bar_properties`.
+    The tube formulas do not need the equilibrium solve, so one array operation evaluates
+    them for all designs. Each design then needs its own :func:`analyze_truss` call.
+    Designs are checked in row order, so the first invalid design raises its error.
     """
     names = truss_performance_names(definition, normalized_stress=True)
     number_samples, number_elements = radius.shape
@@ -704,24 +707,26 @@ def _evaluate_tubes(
     performance = np.empty((number_samples, len(names)), dtype=np.float64)
     feasibility = np.empty((number_samples, number_elements + material_columns), dtype=np.float64)
     lengths = geometry.lengths
+    invalid_tube = np.any(thickness >= 2.0 * radius, axis=1)
+    area = np.pi * thickness * (2.0 * radius - thickness)
+    inertia = area * (radius**2 + (radius - thickness) ** 2) / 4.0
+    euler_load = np.pi**2 * modulus * inertia / lengths**2
+    mass = np.sum(density * area * lengths, axis=1)
+    feasibility[:, :number_elements] = thickness - radius
     for index in range(number_samples):
-        r, t, elastic_modulus = radius[index], thickness[index], modulus[index]
-        if np.any(t >= 2.0 * r):
+        if invalid_tube[index]:
             raise ValueError("tube thickness must be below twice the radius for a positive area")
-        area = np.pi * t * (2.0 * r - t)
-        inertia = area * (r**2 + (r - t) ** 2) / 4.0
-        euler_load = np.pi**2 * elastic_modulus * inertia / lengths**2
-        result = analyze_truss(_model(definition, area, elastic_modulus), geometry=geometry)
+        elastic_modulus = modulus[index]
+        result = analyze_truss(_model(definition, area[index], elastic_modulus), geometry=geometry)
         performance[index] = np.concatenate(
             (
                 [_load_direction_displacement(result.displacements, definition.node_forces)],
-                [np.sum(density[index] * area * lengths)],
+                [mass[index]],
                 np.abs(result.stress) / yield_strength[index],
-                np.maximum(result.axial_forces[:, 0], 0.0) / euler_load,
+                np.maximum(result.axial_forces[:, 0], 0.0) / euler_load[index],
             )
         )
         _require_finite_performance(performance[index], names)
-        feasibility[index, :number_elements] = t - r
         if material_feasibility_estimator is not None:
             score = as_float_array(
                 material_feasibility_estimator(elastic_modulus, density[index]),

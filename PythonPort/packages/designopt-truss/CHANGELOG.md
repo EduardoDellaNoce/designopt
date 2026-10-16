@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The tube evaluators compute tube area, second moment of area, Euler load, mass, and the thickness deficit
+  for all designs in one array operation. Each design keeps one equilibrium solve. Results are bit-identical.
+  Run time is unchanged within measurement noise, because the equilibrium solve takes about 93% of it
+  (1,000 two-bar designs: 2.11 s before and 2.13 s after, medians of seven paired runs).
 - Behavior change: the supported numeric domain is ordinary engineering magnitudes in double precision.
   The formulas use their plain form. The binary-exponent rescue for products outside the double-precision range is removed.
   Such inputs now raise `ValueError` that names the quantity. In-domain results are unchanged (relative difference at most 2e-15).
