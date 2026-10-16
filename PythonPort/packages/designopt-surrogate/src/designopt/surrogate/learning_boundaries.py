@@ -1,4 +1,4 @@
-"""Validate learning inputs, normalize mapping outputs, and apply the shared stop rule.
+"""Validate learning inputs, normalize mapping outputs, and apply the shared round rules.
 
 Preserve absent channels as None and pair available response rows with design rows.
 Shared checks apply the same dimensions and box-membership rules across learning workflows.
@@ -24,7 +24,7 @@ from typing import Any, Protocol
 import numpy as np
 
 from designopt.core import BottomUpMapping, coerce_mapping_result
-from designopt.core.arrays import FloatArray, ImmutableArrayRecord
+from designopt.core.arrays import FloatArray, ImmutableArrayRecord, IntArray
 from designopt.core.geometry import Box
 from designopt.surrogate.model_protocols import RetainedPredictionModel, _real_numeric_array
 
@@ -120,6 +120,11 @@ class LearningRunOptions(ImmutableArrayRecord):
         Immutable (cannot be changed) initial random-generator state.
     route_options : mapping, optional
         Effective route-specific configuration and callback option mappings.
+
+    Notes
+    -----
+    The trainers read their budgets from this record and apply one shared stop rule:
+    a round starts only while one evaluation and one fit remain.
     """
 
     iterations: int
@@ -206,11 +211,51 @@ def _chosen_measure(evaluation: BottomUpEvaluation, use_performance: bool) -> Fl
     return chosen
 
 
+def _evaluate_measure(
+    function: Callable[[FloatArray], FloatArray],
+    designs: FloatArray,
+    columns: int | None = None,
+) -> FloatArray:
+    """Evaluate a regression measure callback and validate its sample-major result.
+
+    Parameters
+    ----------
+    function : callable
+        Measure callback of ``train_active`` or ``train_top_down``.
+    designs : ndarray of shape (n_samples, n_dimensions)
+        Validated designs to evaluate.
+    columns : int, optional
+        Required output count. Omission accepts the first batch's output count.
+
+    Returns
+    -------
+    ndarray of shape (n_samples, n_outputs)
+        Finite responses. A response vector becomes one output column.
+
+    Raises
+    ------
+    ValueError
+        If the result is not real, has the wrong shape, or is not finite.
+    """
+    measures = _real_numeric_array(function(designs), name="measure_function response")
+    if measures.ndim == 1:
+        measures = measures[:, None]
+    if (
+        measures.ndim != 2
+        or measures.shape[0] != designs.shape[0]
+        or (columns is not None and measures.shape[1] != columns)
+        or np.any(~np.isfinite(measures))
+    ):
+        raise ValueError("measure_function returned an invalid sample-major measure matrix")
+    return measures
+
+
 def _validate_box_sample(
     sample: object,
     design_space: Box,
     *,
     expected_rows: int | None = None,
+    source: str = "sampling function",
 ) -> FloatArray:
     """Validate design rows against the requested box dimensions and inclusive bounds.
 
@@ -222,6 +267,8 @@ def _validate_box_sample(
         Inclusive domain and required design width.
     expected_rows : int, optional
         Required sampler row count. Omission permits any positive count.
+    source : str, default="sampling function"
+        Name of the designs' origin, used in the error message.
 
     Returns
     -------
@@ -239,17 +286,37 @@ def _validate_box_sample(
     inclusive coordinate interval.
     Float64 is NumPy storage using 64 bits per floating-point value.
     """
-    designs = _real_numeric_array(sample, name="sampling designs")
+    designs = _real_numeric_array(sample, name=f"designs from {source}")
     if (
         designs.ndim != 2
         or designs.shape[1] != design_space.dimension
         or designs.shape[0] == 0
         or (expected_rows is not None and designs.shape[0] != expected_rows)
         or np.any(~np.isfinite(designs))
-        or not np.all(design_space.classify(designs)[0])
+        or np.any(designs < design_space.lower)
+        or np.any(designs > design_space.upper)
     ):
-        raise ValueError("sampling function returned invalid or out-of-bounds designs")
+        raise ValueError(f"invalid or out-of-bounds designs from {source}")
     return designs
+
+
+def _draw_box_sample(
+    sampler: BoxSamplingFunction,
+    box: Box,
+    count: int,
+    rng: np.random.Generator,
+    options: Mapping[str, object] | None = None,
+) -> FloatArray:
+    """Draw ``count`` designs from a box sampler and validate them before any evaluation.
+
+    The sampler receives the box, the count, the generator, and the keyword ``options``.
+    Its result must contain exactly ``count`` finite rows inside the box.
+    """
+    return _validate_box_sample(
+        sampler(box, count, rng, **dict(options or {})),
+        box,
+        expected_rows=count,
+    )
 
 
 def _existing_rows(proposed: FloatArray, existing: FloatArray) -> np.ndarray:
@@ -314,6 +381,50 @@ def _eligible_evaluation_rows(
     return np.asarray(unique[~_existing_rows(unique, known)], dtype=np.float64)
 
 
+def _rows_to_evaluate(
+    proposed: FloatArray,
+    known: FloatArray,
+    allow_repeats: bool,
+    remaining_evaluations: int | None,
+) -> tuple[IntArray, int]:
+    """Choose the proposed rows that a learning round evaluates.
+
+    Parameters
+    ----------
+    proposed : ndarray of shape (n_proposed, n_dimensions)
+        Proposals of one round, in selection order.
+    known : ndarray of shape (n_known, n_dimensions)
+        Evaluation ledger before this round.
+    allow_repeats : bool
+        Keep repeated and known proposals when true.
+    remaining_evaluations : int or None
+        Remaining evaluation budget. None means no budget.
+
+    Returns
+    -------
+    rows : ndarray of int
+        Indices of the proposals to evaluate, in proposal order.
+    known_count : int
+        Number of considered proposals that the ledger already contains.
+        Without repeats, each distinct row counts once and is skipped.
+        With repeats, every known proposal counts and is evaluated again.
+
+    Notes
+    -----
+    Without repeats, keep the first copy of each distinct row and remove known rows.
+    Then truncate the batch to the remaining evaluation budget.
+    Returning indices lets a caller keep other per-proposal arrays aligned.
+    """
+    rows = np.arange(proposed.shape[0])
+    if not allow_repeats:
+        _, first = np.unique(proposed, axis=0, return_index=True)
+        rows = np.sort(first)
+    existing = _existing_rows(proposed[rows], known)
+    if not allow_repeats:
+        rows = rows[~existing]
+    return rows[:remaining_evaluations], int(np.count_nonzero(existing))
+
+
 def _initial_novel_sample(
     sampler: BoxSamplingFunction,
     region: Box,
@@ -330,37 +441,61 @@ def _initial_novel_sample(
     evaluation; skipped coordinates consume no expensive-evaluation budget.
     """
     for _ in range(3):
-        proposals = _validate_box_sample(
-            sampler(region, count, generator, **dict(options or {})),
-            region,
-            expected_rows=count,
-        )
+        proposals = _draw_box_sample(sampler, region, count, generator, options)
         selected = _eligible_evaluation_rows(proposals, known, allow_repeats)
         if selected.shape[0]:
             return selected
     return np.empty((0, region.dimension), dtype=np.float64)
 
 
-def _evaluation_limit(value: int | None, *, name: str = "max_evaluations") -> int | float:
-    """Validate a hard current run row or fit budget; None is unlimited.
-
-    The budget is a maximum count of newly evaluated rows or model fits in the current
-    run.
-    """
-    if value is None:
-        return np.inf
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+def _optional_budget(value: int | None, name: str) -> int | None:
+    """Validate a nonnegative integer budget of the current run; None means no budget."""
+    if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 0):
         raise ValueError(f"{name} must be a nonnegative integer or None")
     return value
 
 
-def _validate_progress_controls(maximum_no_progress_rounds: object, retain_trace: object) -> None:
-    """Validate the no-progress allowance and the trace-retention switch.
+def _learning_run_options(
+    iterations: int,
+    candidate_count: int,
+    *,
+    max_evaluations: int | None,
+    maximum_model_fits: int | None,
+    allow_repeated_evaluations: bool,
+    maximum_no_progress_rounds: int,
+    retain_trace: bool,
+    initial_rng_state: Mapping[str, Any],
+    route_options: Mapping[str, object] | None = None,
+) -> LearningRunOptions:
+    """Validate the stop controls shared by every trainer and record them.
+
+    Parameters
+    ----------
+    iterations, candidate_count : int
+        Already validated round count and pool size of the calling route.
+    max_evaluations, maximum_model_fits : int or None
+        Budgets for new expensive evaluations and for initial and update fits.
+    allow_repeated_evaluations : bool
+        Repetition policy of the run.
+    maximum_no_progress_rounds : int
+        Positive count of consecutive rounds without a new design that stops the run.
+    retain_trace : bool
+        Whether the result stores the completed-round records.
+    initial_rng_state : mapping
+        Generator state before the first random draw.
+    route_options : mapping, optional
+        Route-specific effective settings.
+
+    Returns
+    -------
+    LearningRunOptions
+        The effective controls. The trainer reads its budgets from this record.
 
     Raises
     ------
     ValueError
-        If ``maximum_no_progress_rounds`` is not a positive non-Boolean integer.
+        If a budget is not a nonnegative integer or None, or if
+        ``maximum_no_progress_rounds`` is not a positive non-Boolean integer.
     TypeError
         If ``retain_trace`` is not bool.
     """
@@ -372,22 +507,51 @@ def _validate_progress_controls(maximum_no_progress_rounds: object, retain_trace
         raise ValueError("maximum_no_progress_rounds must be a positive integer")
     if not isinstance(retain_trace, bool):
         raise TypeError("retain_trace must be bool")
+    return LearningRunOptions(
+        iterations,
+        candidate_count,
+        _optional_budget(max_evaluations, "max_evaluations"),
+        _optional_budget(maximum_model_fits, "maximum_model_fits"),
+        allow_repeated_evaluations,
+        maximum_no_progress_rounds,
+        retain_trace,
+        initial_rng_state,
+        route_options,
+    )
 
 
-def _budget_stop_reason(
-    evaluated_rows: int,
-    evaluation_limit: int | float,
-    fits: int,
-    fit_limit: int | float,
-) -> str | None:
+def _initial_evaluation_count(options: LearningRunOptions, requested: int) -> int:
+    """Return how many of ``requested`` initial rows the evaluation budget permits.
+
+    Raises
+    ------
+    ValueError
+        If the evaluation budget or the fit budget is zero. Initialization evaluates at
+        least one design and fits the first model.
+    """
+    if options.maximum_evaluations == 0 or options.maximum_model_fits == 0:
+        raise ValueError("initialization requires an evaluation and model fit")
+    if options.maximum_evaluations is None:
+        return requested
+    return min(requested, options.maximum_evaluations)
+
+
+def _remaining_evaluations(options: LearningRunOptions, evaluated_rows: int) -> int | None:
+    """Return the number of new evaluations the budget still permits; None means no budget."""
+    if options.maximum_evaluations is None:
+        return None
+    return options.maximum_evaluations - evaluated_rows
+
+
+def _budget_stop_reason(options: LearningRunOptions, evaluated_rows: int, fits: int) -> str | None:
     """Return the scientific budget that forbids another learning round, or None.
 
     Parameters
     ----------
+    options : LearningRunOptions
+        Effective budgets of the run.
     evaluated_rows, fits : int
         New expensive evaluations and model fits completed in the current run.
-    evaluation_limit, fit_limit : int or float
-        Budgets from ``_evaluation_limit``. Infinity means no budget.
 
     Returns
     -------
@@ -401,36 +565,35 @@ def _budget_stop_reason(
     It can start only while both budgets have at least one unit left.
     The evaluation budget takes precedence.
     """
-    if evaluated_rows >= evaluation_limit:
+    if options.maximum_evaluations is not None and evaluated_rows >= options.maximum_evaluations:
         return "evaluation_budget"
-    if fits >= fit_limit:
+    if options.maximum_model_fits is not None and fits >= options.maximum_model_fits:
         return "fit_budget"
     return None
 
 
 def _is_final_round(
+    options: LearningRunOptions,
     iteration: int,
-    iterations: int,
     no_progress: int,
-    maximum_no_progress_rounds: int,
     evaluated_rows: int,
-    evaluation_limit: int | float,
     fits: int,
-    fit_limit: int | float,
+    new_rows: int,
 ) -> bool:
     """Return whether no further learning round can start after the current round.
 
     Parameters
     ----------
-    iteration, iterations : int
-        One-based current round and requested round count.
-    no_progress, maximum_no_progress_rounds : int
-        Consecutive rounds without a new evaluated design, including the current round,
-        and the allowance that stops the run.
+    options : LearningRunOptions
+        Effective iteration count, budgets, and no-progress allowance.
+    iteration : int
+        One-based current round.
+    no_progress : int
+        Consecutive rounds without a new evaluated design, including the current round.
     evaluated_rows, fits : int
-        Counts after the evaluation and model update of the current round.
-    evaluation_limit, fit_limit : int or float
-        Budgets from ``_evaluation_limit``. Infinity means no budget.
+        Counts before the evaluation and model update of the current round.
+    new_rows : int
+        Rows that the current round evaluates. A round with new rows makes one fit.
 
     Returns
     -------
@@ -449,19 +612,65 @@ def _is_final_round(
     round runs, and it never misses the last round.
     """
     return (
-        iteration == iterations
-        or no_progress >= maximum_no_progress_rounds
-        or _budget_stop_reason(evaluated_rows, evaluation_limit, fits, fit_limit) is not None
+        iteration == options.iterations
+        or no_progress >= options.maximum_no_progress_rounds
+        or _budget_stop_reason(options, evaluated_rows + new_rows, fits + int(new_rows > 0))
+        is not None
     )
 
 
-def _model_training_data(model: RetainedPredictionModel) -> tuple[FloatArray, FloatArray]:
+def _response_limits(
+    lower_limits: object,
+    upper_limits: object,
+    columns: int | None = None,
+) -> tuple[FloatArray, FloatArray]:
+    """Resolve the response limits of a limit-learning trainer.
+
+    Parameters
+    ----------
+    lower_limits, upper_limits : scalar, array_like, or None
+        Inclusive limits, one value or one value per output. An omitted lower limit leaves
+        that side unrestricted. An omitted upper limit is zero. NaN marks an absent limit on
+        its side.
+    columns : int, optional
+        Output width. Omission uses the larger number of supplied limit values.
+
+    Returns
+    -------
+    tuple of ndarray
+        Lower and upper limit vectors of length ``columns``.
+
+    Raises
+    ------
+    ValueError
+        If a limit is not real numeric, cannot broadcast to ``columns`` outputs, or a lower
+        limit exceeds its upper limit.
+    """
+    lower_value = -np.inf if lower_limits is None else lower_limits
+    upper_value = 0.0 if upper_limits is None else upper_limits
+    if columns is None:
+        columns = max(np.asarray(lower_value).size, np.asarray(upper_value).size, 1)
+    lower = np.broadcast_to(_real_numeric_array(lower_value, "lower_limits"), (columns,)).copy()
+    upper = np.broadcast_to(_real_numeric_array(upper_value, "upper_limits"), (columns,)).copy()
+    lower[np.isnan(lower)] = -np.inf
+    upper[np.isnan(upper)] = np.inf
+    if np.any(lower > upper):
+        raise ValueError("lower_limits must not exceed upper_limits")
+    return lower, upper
+
+
+def _model_training_data(
+    model: RetainedPredictionModel,
+    name: str = "initial_model",
+) -> tuple[FloatArray, FloatArray]:
     """Read aligned finite retained observations from a fitted predictor.
 
     Parameters
     ----------
     model : RetainedPredictionModel
         Fitted predictor with readable accepted designs and measures.
+    name : str, default="initial_model"
+        Parameter name used in error messages.
 
     Returns
     -------
@@ -482,7 +691,7 @@ def _model_training_data(model: RetainedPredictionModel) -> tuple[FloatArray, Fl
     designs = model.design_samples
     measures = model.measures
     if designs is None or measures is None:
-        raise ValueError("initial_model must contain fitted training data")
+        raise ValueError(f"{name} must contain fitted training data")
     x = _real_numeric_array(designs, "design_samples")
     y = _real_numeric_array(measures, "measures")
     if y.ndim == 1:
@@ -495,5 +704,5 @@ def _model_training_data(model: RetainedPredictionModel) -> tuple[FloatArray, Fl
         or np.any(~np.isfinite(x))
         or np.any(~np.isfinite(y))
     ):
-        raise ValueError("initial_model training data must be finite aligned matrices")
+        raise ValueError(f"{name} training data must be finite aligned matrices")
     return x.copy(), y.copy()

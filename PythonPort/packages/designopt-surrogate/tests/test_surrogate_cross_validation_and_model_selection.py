@@ -9,6 +9,8 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+import logging
+
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose
@@ -82,6 +84,20 @@ def test_cross_validation_rejects_invalid_partitions(
     y = np.column_stack((2.0 * x[:, 0] + 1.0, 4.0 - x[:, 0]))
     with pytest.raises(ValueError, match=token):
         cross_validate(LinearSurrogate, x, y[:rows], data_validation_partition=partition)
+
+
+@pytest.mark.parametrize("level,emits", [("info", True), (None, False), ("off", False)])
+def test_cross_validation_logging_level_controls_fold_progress_records(
+    caplog: pytest.LogCaptureFixture, level: str | None, emits: bool
+) -> None:
+    """An info level reports fold progress; None and off report nothing at any severity."""
+    caplog.set_level(logging.DEBUG, logger="designopt.surrogate.validation")
+    x = np.arange(4.0)[:, None]
+    cross_validate(
+        LinearSurrogate, x, 2.0 * x + 1.0, data_validation_partition=2, logging_level=level
+    )
+    records = [r for r in caplog.records if r.name == "designopt.surrogate.validation"]
+    assert bool(records) is emits
 
 
 def test_cross_validation_uses_model_or_caller_predictor_count() -> None:

@@ -1,7 +1,8 @@
-"""Retain selected model state during active learning.
+"""Retain the history of active learning: round records and selected model state.
 
 Policies choose metrics only, parameters, periodic model checkpoints, or every model.
 Capture pre-update state at retained iterations and keep the final fitted model in the result.
+A round history stores or streams each completed round record and keeps the final checkpoint.
 
 A snapshot is an independent saved copy of model state. A checkpoint saves a complete
 model at selected rounds.
@@ -15,6 +16,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import copy
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Protocol
@@ -242,3 +244,61 @@ def _capture_model_snapshot[T](
         assert snapshotter is not None
         return copy.deepcopy(snapshotter(model)), None
     return None, copy.deepcopy(model)
+
+
+@dataclass(slots=True)
+class _RoundHistory[R]:
+    """Store, stream, and count the completed round records of one learning run.
+
+    Parameters
+    ----------
+    retain_trace : bool
+        Store every completed record in ``records``.
+    trace_sink : callable or None
+        Receive every completed record as it completes, also when it is not stored.
+    retain_final : bool, default=False
+        The snapshot policy keeps the pre-update state of the final round.
+
+    Attributes
+    ----------
+    records : list
+        Stored records in completion order. Empty when ``retain_trace`` is false.
+    final_checkpoint : record or None
+        The newest record when it carries pre-update model state and ``retain_final`` is
+        true. Otherwise None.
+    completed_rounds : int
+        Number of completed rounds, also when no record is stored.
+
+    Notes
+    -----
+    The trainers decide finality before each update, so the record of the final round
+    already carries its snapshot when it reaches the sink. After the run,
+    ``final_checkpoint`` is therefore the final round's record, or None in metrics-only
+    mode, with ``retain_final=False``, or when no round completes.
+    The trace is the sequence of completed-round records; streaming passes each record to
+    a caller function as it completes.
+    """
+
+    retain_trace: bool
+    trace_sink: Callable[[R], None] | None
+    retain_final: bool = False
+    records: list[R] = field(default_factory=list)
+    final_checkpoint: R | None = None
+    completed_rounds: int = 0
+
+    def add(self, record: R, *, has_snapshot: bool = False) -> None:
+        """Count, store, and stream one completed round record.
+
+        Parameters
+        ----------
+        record : R
+            Immutable record of the completed round.
+        has_snapshot : bool, default=False
+            The record carries pre-update parameters or a model copy.
+        """
+        self.completed_rounds += 1
+        if self.retain_trace:
+            self.records.append(record)
+        self.final_checkpoint = record if self.retain_final and has_snapshot else None
+        if self.trace_sink is not None:
+            self.trace_sink(record)

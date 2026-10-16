@@ -375,6 +375,7 @@ Every held-out fold needs positive diagnostic weight. The check runs before any 
 `fit_metadata` follows each training fold, and `fit_adapter` supports other fitting interfaces.
 Each `CrossValidationFold` retains its data, fitted model, predictions, and metrics; `save_only_performance_metrics=True` omits these records.
 The result model is always refitted to all observations.
+`logging_level` reports one progress record per fold. `None`, the default, or `"off"` reports none.
 
 `ModelSelectionPolicy` configures GP validation partitions and scoring.
 Defaults preserve deterministic folds and raw unweighted mean squared error (MSE).

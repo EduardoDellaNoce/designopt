@@ -37,8 +37,9 @@ from designopt.surrogate.active_learning import (
 )
 from designopt.surrogate.learning_boundaries import (
     BoxSamplingFunction,
+    _draw_box_sample,
     _existing_rows,
-    _validate_box_sample,
+    _model_training_data,
     _validated_evaluation_ledger,
 )
 from designopt.surrogate.model_protocols import (
@@ -504,50 +505,26 @@ def _training(
     design_space: Box,
     measure_index: int,
 ) -> tuple[FloatArray, FloatArray]:
-    """Read compatible finite retained training designs and measures from a surrogate."""
+    """Read the retained training designs and one response column for a sampling request.
+
+    Raises
+    ------
+    ValueError
+        If ``measure_index`` is invalid, the model lacks finite aligned training data,
+        or the data do not match the proposal width or the requested output.
+    """
     if isinstance(measure_index, bool) or not isinstance(measure_index, int) or measure_index < 0:
         raise ValueError("measure_index must be a nonnegative integer")
-    designs = model.design_samples
-    measures = model.measures
-    if designs is None or measures is None:
-        raise ValueError("model must contain fitted training data")
-    x = _real_numeric_array(designs, "model training designs")
-    y = _real_numeric_array(measures, "model training measures")
-    if y.ndim == 1:
-        y = y[:, None]
-    if (
-        x.ndim != 2
-        or x.shape[0] == 0
-        or x.shape[1] != design_space.dimension
-        or y.ndim != 2
-        or y.shape[0] != x.shape[0]
-        or measure_index >= y.shape[1]
-        or np.any(~np.isfinite(x))
-        or np.any(~np.isfinite(y))
-    ):
+    x, y = _model_training_data(model, "model")
+    if x.shape[1] != design_space.dimension or measure_index >= y.shape[1]:
         raise ValueError("model training data are incompatible with the sampling request")
     return x, y[:, measure_index]
-
-
-def _sample(
-    sampler: BoxSamplingFunction,
-    box: Box,
-    count: int,
-    rng: np.random.Generator,
-    options: Mapping[str, object] | None = None,
-) -> FloatArray:
-    """Draw and validate a finite candidate batch of the requested size."""
-    return _validate_box_sample(
-        sampler(box, count, rng, **dict(options or {})),
-        box,
-        expected_rows=count,
-    )
 
 
 def _predict_measure(model: RetainedPredictionModel, designs: FloatArray, index: int) -> FloatArray:
     """Return one selected column of predicted mean responses."""
     prediction = validate_prediction_batch(model.predict(designs), designs.shape[0]).mean
-    if prediction.shape[0] != designs.shape[0] or index >= prediction.shape[1]:
+    if index >= prediction.shape[1]:
         raise ValueError("model prediction does not contain the requested measure")
     return prediction[:, index]
 
@@ -686,40 +663,43 @@ def _cutoff(margin: FloatArray, minimum: float, maximum: float) -> NDArray[np.bo
     return selected
 
 
-def _candidate_eligibility(
-    designs: FloatArray,
-    design_space: Box,
+def _excluded_rows(
     evaluation_ledger: FloatArray | None,
+    design_space: Box,
     allow_repeated_evaluations: bool,
-) -> NDArray[np.bool_]:
-    """Identify novel candidate rows when a workflow disables repeated evaluations.
+) -> FloatArray | None:
+    """Return the known rows that a sampler must not propose, or None when repeats are allowed.
 
     Parameters
     ----------
-    designs : ndarray of shape (n_candidates, n_dimensions)
-        Validated candidate coordinates.
-    design_space : Box
-        Proposal domain; supplies the ledger coordinate width.
     evaluation_ledger : ndarray or None
         Previously evaluated coordinates, including rows outside a narrowed box.
+    design_space : Box
+        Proposal domain; supplies the ledger coordinate width.
     allow_repeated_evaluations : bool
-        True retains the standalone sampler's existing repeated-design behavior.
+        True keeps the standalone sampler's repeated-design behavior.
 
     Returns
     -------
-    ndarray of bool, shape (n_candidates,)
-        Eligible rows. Exact coordinate matching excludes known rows before ranking.
+    ndarray or None
+        Validated known rows when repeats are disabled. Otherwise None.
 
     Raises
     ------
     ValueError
-        If the ledger is malformed or the repetition control is not Boolean.
+        If the repetition control is not Boolean or the ledger is malformed.
     """
     if not isinstance(allow_repeated_evaluations, bool):
         raise ValueError("allow_repeated_evaluations must be bool")
     if allow_repeated_evaluations:
+        return None
+    return _validated_evaluation_ledger(evaluation_ledger, design_space)
+
+
+def _novel(designs: FloatArray, known: FloatArray | None) -> NDArray[np.bool_]:
+    """Mark rows absent from ``known`` by exact coordinates; with None, every row is novel."""
+    if known is None:
         return np.ones(designs.shape[0], dtype=bool)
-    known = _validated_evaluation_ledger(evaluation_ledger, design_space)
     return ~_existing_rows(designs, known)
 
 
@@ -816,16 +796,13 @@ def sample_limit_random(
     if lower > upper:
         raise ValueError("lower_limit must not exceed upper_limit")
     training, training_measure = _training(model, design_space, measure_index)
+    known = _excluded_rows(evaluation_ledger, design_space, allow_repeated_evaluations)
     good = (training_measure >= lower) & (training_measure <= upper)
     region_points = training[good] if np.any(good) else training
     region = _grown_training_box(region_points, design_space, region_growth_rate)
     generator = np.random.default_rng() if rng is None else rng
-    candidates = _sample(sampling_function, region, count, generator, sampling_options)
-    candidates = candidates[
-        _candidate_eligibility(
-            candidates, design_space, evaluation_ledger, allow_repeated_evaluations
-        )
-    ]
+    candidates = _draw_box_sample(sampling_function, region, count, generator, sampling_options)
+    candidates = candidates[_novel(candidates, known)]
     if not candidates.shape[0]:
         return candidates.copy()
     margin = _margin_to_limits(_predict_measure(model, candidates, measure_index), lower, upper)
@@ -922,16 +899,13 @@ def sample_exploration_random(
     lower = None if lower_limit is None else _limit(lower_limit, measure_index, -np.inf)
     upper = None if upper_limit is None else _limit(upper_limit, measure_index, np.inf)
     training, training_measure = _training(model, design_space, measure_index)
+    known = _excluded_rows(evaluation_ledger, design_space, allow_repeated_evaluations)
     in_region, _ = _region_membership_and_margin(training_measure, lower, upper)
     region_points = training[in_region] if np.any(in_region) else training
     region = _grown_training_box(region_points, design_space, region_growth_rate)
     generator = np.random.default_rng() if rng is None else rng
-    candidates = _sample(sampling_function, region, count, generator, sampling_options)
-    candidates = candidates[
-        _candidate_eligibility(
-            candidates, design_space, evaluation_ledger, allow_repeated_evaluations
-        )
-    ]
+    candidates = _draw_box_sample(sampling_function, region, count, generator, sampling_options)
+    candidates = candidates[_novel(candidates, known)]
     if not candidates.shape[0]:
         return candidates.copy()
     candidate_measure = _predict_measure(model, candidates, measure_index)
@@ -1176,6 +1150,7 @@ def sample_limit_line_search(
         exploration=False,
     )
     assert lower is not None and upper is not None
+    known = _excluded_rows(evaluation_ledger, design_space, allow_repeated_evaluations)
 
     def criterion(designs: FloatArray) -> NDArray[np.bool_]:
         """Classify ray-search designs inside the requested response interval.
@@ -1210,11 +1185,7 @@ def sample_limit_line_search(
     candidates = np.vstack(
         (starts + positive[:, None] * directions, starts + negative[:, None] * -directions)
     )
-    candidates = candidates[
-        _candidate_eligibility(
-            candidates, design_space, evaluation_ledger, allow_repeated_evaluations
-        )
-    ]
+    candidates = candidates[_novel(candidates, known)]
     if not candidates.shape[0]:
         return candidates.copy()
     margin = _margin_to_limits(_predict_measure(model, candidates, measure_index), lower, upper)
@@ -1338,6 +1309,7 @@ def sample_exploration_line_search(
         generator,
         exploration=True,
     )
+    known = _excluded_rows(evaluation_ledger, design_space, allow_repeated_evaluations)
 
     def criterion(designs: FloatArray) -> NDArray[np.bool_]:
         """Classify ray-search designs inside the requested response region.
@@ -1374,11 +1346,7 @@ def sample_exploration_line_search(
     second = starts + negative[:, None] * -directions
     fraction = generator.random(size=(starts.shape[0], 1))
     candidates = first + fraction * (second - first)
-    candidates = candidates[
-        _candidate_eligibility(
-            candidates, design_space, evaluation_ledger, allow_repeated_evaluations
-        )
-    ]
+    candidates = candidates[_novel(candidates, known)]
     if not candidates.shape[0]:
         return candidates.copy()
     valid, margin = _region_membership_and_margin(
@@ -1443,6 +1411,96 @@ def _single_measure_prediction(
         None if deviation is None else deviation[:, measure_index : measure_index + 1],
         prediction.uncertainty_kind,
     )
+
+
+def _optimized_trial_designs(
+    optimizer: InternalAcquisitionOptimizer,
+    acquisition: ScalarAcquisition,
+    constraint: ConstraintFunction | None,
+    design_space: Box,
+    starts: FloatArray,
+    generator: np.random.Generator,
+    optimizer_options: Mapping[str, object] | None,
+    nonconvergence: Literal["use_candidate", "error"],
+    known: FloatArray | None,
+) -> tuple[FloatArray, FloatArray]:
+    """Refine every trial start and return the novel refined designs with their objectives.
+
+    Parameters
+    ----------
+    optimizer : InternalAcquisitionOptimizer
+        Bounded optimizer invoked independently for every start.
+    acquisition, constraint : callable
+        Score to maximize and optional residual constrained to be nonpositive.
+    design_space : Box
+        Bounds of every refined design.
+    starts : ndarray of shape (n_trials, n_dimensions)
+        Validated trial starts.
+    generator : numpy.random.Generator
+        Random source passed to the optimizer.
+    optimizer_options : mapping or None
+        Keyword settings forwarded to every optimizer call.
+    nonconvergence : {"use_candidate", "error"}
+        Policy for reported nonconvergence.
+    known : ndarray or None
+        Rows to exclude, from ``_excluded_rows``.
+
+    Returns
+    -------
+    designs : ndarray of shape (n_novel, n_dimensions)
+        Novel refined designs in trial order.
+    objective : ndarray of shape (n_novel,)
+        Minimized negative acquisition of each design.
+
+    Raises
+    ------
+    ValueError
+        If an optimizer result is not one finite in-box design with a finite scalar objective.
+    RuntimeError
+        If ``nonconvergence="error"`` rejects a reported nonconvergence.
+
+    Notes
+    -----
+    A refinement can reach a known design. When repeats are disabled, replace a known
+    refinement by its start if that start is novel. This keeps the number of trial designs
+    at the trial count. Then remove the rows that remain known.
+    """
+    settings = dict(optimizer_options or {})
+    optimized = np.empty_like(starts)
+    objective = np.empty(starts.shape[0], dtype=float)
+    for index, start in enumerate(starts):
+        optimizer_result = optimizer(
+            acquisition, design_space, start, constraint, generator, **settings
+        )
+        if isinstance(optimizer_result, AcquisitionOptimizationResult):
+            accepted = accepted_optimizer_designs(
+                optimizer_result, design_space, nonconvergence=nonconvergence
+            )
+            if accepted.shape != (1, design_space.dimension) or optimizer_result.objective is None:
+                raise ValueError("optimizer result must contain one candidate and objective")
+            candidate, candidate_objective = accepted[0], optimizer_result.objective[0]
+        else:
+            candidate, candidate_objective = optimizer_result
+        point = np.asarray(candidate)
+        value = np.asarray(candidate_objective)
+        if (
+            np.iscomplexobj(point)
+            or point.shape != (design_space.dimension,)
+            or np.any(~np.isfinite(point))
+            or not design_space.classify(point[None, :])[0][0]
+            or value.ndim != 0
+            or np.iscomplexobj(value)
+            or not np.isfinite(value)
+        ):
+            raise ValueError("optimizer must return a finite in-box point and scalar objective")
+        optimized[index], objective[index] = point, float(value)
+    if known is not None:
+        fallback = ~_novel(optimized, known) & _novel(starts, known)
+        if np.any(fallback):
+            optimized[fallback] = starts[fallback]
+            objective[fallback] = -acquisition(starts[fallback])
+    eligible = _novel(optimized, known)
+    return optimized[eligible], objective[eligible]
 
 
 def sample_limit_optimal_acquisition(
@@ -1533,8 +1591,9 @@ def sample_limit_optimal_acquisition(
     if lower > upper:
         raise ValueError("lower_limit must not exceed upper_limit")
     count = _positive_integer(batch_trial_size, "batch_trial_size")
+    known = _excluded_rows(evaluation_ledger, design_space, allow_repeated_evaluations)
     generator = np.random.default_rng() if rng is None else rng
-    starts = _sample(sampling_function, design_space, count, generator, sampling_options)
+    starts = _draw_box_sample(sampling_function, design_space, count, generator, sampling_options)
 
     def acquisition(designs: FloatArray) -> FloatArray:
         """Evaluate limit acquisition for the selected predicted measure.
@@ -1560,55 +1619,17 @@ def sample_limit_optimal_acquisition(
             "acquisition_function",
         ).reshape(-1)
 
-    optimized = np.empty_like(starts)
-    objective = np.empty(count, dtype=float)
-    for index, start in enumerate(starts):
-        optimizer_result = optimizer(
-            acquisition,
-            design_space,
-            start,
-            None,
-            generator,
-            **dict(optimizer_options or {}),
-        )
-        if isinstance(optimizer_result, AcquisitionOptimizationResult):
-            accepted = accepted_optimizer_designs(
-                optimizer_result, design_space, nonconvergence=nonconvergence
-            )
-            if accepted.shape != (1, design_space.dimension) or optimizer_result.objective is None:
-                raise ValueError("optimizer result must contain one candidate and objective")
-            candidate, candidate_objective = accepted[0], optimizer_result.objective[0]
-        else:
-            candidate, candidate_objective = optimizer_result
-        point = np.asarray(candidate)
-        value = np.asarray(candidate_objective)
-        if (
-            np.iscomplexobj(point)
-            or point.shape != (design_space.dimension,)
-            or np.any(~np.isfinite(point))
-            or not design_space.classify(point[None, :])[0][0]
-            or value.ndim != 0
-            or np.iscomplexobj(value)
-            or not np.isfinite(value)
-        ):
-            raise ValueError("optimizer must return a finite in-box point and scalar objective")
-        optimized[index], objective[index] = point, float(value)
-    if not allow_repeated_evaluations:
-        # Replace known refinements with their novel starts, preserving the trial cap.
-        known_refinements = ~_candidate_eligibility(
-            optimized, design_space, evaluation_ledger, allow_repeated_evaluations
-        )
-        novel_starts = _candidate_eligibility(
-            starts, design_space, evaluation_ledger, allow_repeated_evaluations
-        )
-        fallback = known_refinements & novel_starts
-        if np.any(fallback):
-            optimized[fallback] = starts[fallback]
-            objective[fallback] = -acquisition(starts[fallback])
-    eligible = _candidate_eligibility(
-        optimized, design_space, evaluation_ledger, allow_repeated_evaluations
+    optimized, objective = _optimized_trial_designs(
+        optimizer,
+        acquisition,
+        None,
+        design_space,
+        starts,
+        generator,
+        optimizer_options,
+        nonconvergence,
+        known,
     )
-    optimized, objective = optimized[eligible], objective[eligible]
     if not optimized.shape[0]:
         return optimized.copy()
     selected = int(np.argmin(objective))
@@ -1716,8 +1737,9 @@ def sample_exploration_optimal_acquisition(
     lower = None if lower_limit is None else _limit(lower_limit, measure_index, -np.inf)
     upper = None if upper_limit is None else _limit(upper_limit, measure_index, np.inf)
     count = _positive_integer(batch_trial_size, "batch_trial_size")
+    known = _excluded_rows(evaluation_ledger, design_space, allow_repeated_evaluations)
     generator = np.random.default_rng() if rng is None else rng
-    starts = _sample(sampling_function, design_space, count, generator, sampling_options)
+    starts = _draw_box_sample(sampling_function, design_space, count, generator, sampling_options)
 
     def acquisition(designs: FloatArray) -> FloatArray:
         """Evaluate pure predictive-uncertainty acquisition.
@@ -1764,55 +1786,17 @@ def sample_exploration_optimal_acquisition(
             deficit = -deficit
         return deficit
 
-    optimized = np.empty_like(starts)
-    objective = np.empty(count, dtype=float)
-    for index, start in enumerate(starts):
-        optimizer_result = optimizer(
-            acquisition,
-            design_space,
-            start,
-            constraint,
-            generator,
-            **dict(optimizer_options or {}),
-        )
-        if isinstance(optimizer_result, AcquisitionOptimizationResult):
-            accepted = accepted_optimizer_designs(
-                optimizer_result, design_space, nonconvergence=nonconvergence
-            )
-            if accepted.shape != (1, design_space.dimension) or optimizer_result.objective is None:
-                raise ValueError("optimizer result must contain one candidate and objective")
-            candidate, candidate_objective = accepted[0], optimizer_result.objective[0]
-        else:
-            candidate, candidate_objective = optimizer_result
-        point = np.asarray(candidate)
-        value = np.asarray(candidate_objective)
-        if (
-            np.iscomplexobj(point)
-            or point.shape != (design_space.dimension,)
-            or np.any(~np.isfinite(point))
-            or not design_space.classify(point[None, :])[0][0]
-            or value.ndim != 0
-            or np.iscomplexobj(value)
-            or not np.isfinite(value)
-        ):
-            raise ValueError("optimizer must return a finite in-box point and scalar objective")
-        optimized[index], objective[index] = point, float(value)
-    if not allow_repeated_evaluations:
-        # Replace known refinements with their novel starts, preserving the trial cap.
-        known_refinements = ~_candidate_eligibility(
-            optimized, design_space, evaluation_ledger, allow_repeated_evaluations
-        )
-        novel_starts = _candidate_eligibility(
-            starts, design_space, evaluation_ledger, allow_repeated_evaluations
-        )
-        fallback = known_refinements & novel_starts
-        if np.any(fallback):
-            optimized[fallback] = starts[fallback]
-            objective[fallback] = -acquisition(starts[fallback])
-    eligible = _candidate_eligibility(
-        optimized, design_space, evaluation_ledger, allow_repeated_evaluations
+    optimized, objective = _optimized_trial_designs(
+        optimizer,
+        acquisition,
+        constraint,
+        design_space,
+        starts,
+        generator,
+        optimizer_options,
+        nonconvergence,
+        known,
     )
-    optimized, objective = optimized[eligible], objective[eligible]
     if not optimized.shape[0]:
         return optimized.copy()
     violating = constraint(optimized) > 0

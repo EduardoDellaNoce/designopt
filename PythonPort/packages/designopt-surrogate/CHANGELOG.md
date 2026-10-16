@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- The learning trainers share their round bookkeeping, and each entry point keeps its own algorithm in reading order.
+  `train_active`, `train_bayesian_uncertainty`, `train_top_down`, and `train_svm_active` build `LearningRunOptions`
+  with one validating function and read their budgets from it. One rule sets the initial evaluation count, the
+  round-start budget stop, the batch truncation, and the final round. One history object stores, streams, and counts
+  the round records and keeps `final_checkpoint`. One writer emits the progress records.
+  The two optimized regional samplers share their trial-refinement loop. All box samplers share one draw-and-validate step,
+  and one validator reads retained training data. Duplicate array copies before record construction are removed.
+  Fixed-seed runs of every trainer, candidate strategy, regional sampler, optimizer, and validator give bit-identical
+  results, traces, log records, and evaluation order before and after this change.
+- Behavior change: `cross_validate` resolves `logging_level` with the rule of the learning trainers.
+  `"off"` now disables the fold progress records. Before, it raised `ValueError`. Other invalid levels still raise `ValueError`.
+- Behavior change: `train_top_down_mapping` raises `TypeError` when the merged sampling options repeat a keyword
+  that the workflow passes to a regional sampler. `rng` already raised. Before, the workflow values silently replaced
+  `evaluation_ledger` and `allow_repeated_evaluations` options of a maintained sampler.
+- Behavior change: some errors for invalid input have new messages. Their types are unchanged.
+  Design-batch errors name the source of the designs, for example "invalid or out-of-bounds designs from sampling function".
+  `train_active` reports invalid measures with the `train_top_down` message.
+  `train_svm_active` reports "evaluated measure count does not match the supplied limits" also for the initial evaluation.
+  Before, NumPy's broadcast message appeared there. `find_uncertainty_score` and the regional samplers report malformed
+  retained training data with the trainer messages. The regional samplers validate `evaluation_ledger` and
+  `allow_repeated_evaluations` before they sample, so an invalid ledger fails before any line search or optimization.
+
 - The README now holds the surrogate method explanations from the removed `docs/surrogates.md` and
   `docs/api/surrogates.md`: a worked fit-and-predict example, the GP prediction equations, the model capability
   protocols, the learning routes and their result records, the snapshot modes, `final_checkpoint`, cross-validation

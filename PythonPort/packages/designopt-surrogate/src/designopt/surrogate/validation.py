@@ -37,10 +37,13 @@ from designopt.surrogate.fitting import FitMetadataPolicy, observation_weights
 from designopt.surrogate.learning_boundaries import (
     BoxSamplingFunction,
     _chosen_measure,
+    _draw_box_sample,
     _evaluate_bottom_up,
+    _model_training_data,
     _use_performance,
-    _validate_box_sample,
 )
+from designopt.surrogate.logging_options import ProgressLog
+from designopt.surrogate.logging_options import logging_level as _logging_level
 from designopt.surrogate.metrics import RegressionMetrics, regression_metrics
 from designopt.surrogate.model_protocols import (
     PredictionModel,
@@ -232,9 +235,10 @@ def cross_validate(
         Generator used only for shuffled scalar-count folds. Omission uses a
         new generator seeded with :data:`CROSS_VALIDATION_PARTITION_SEED` so
         the partition is reproducible across calls.
-    logging_level : int or str, optional
+    logging_level : int, str, or None, optional
         Standard logging severity used for one progress message per fold. No
-        progress messages are emitted when omitted.
+        progress messages are emitted when omitted or ``"off"``. An invalid value
+        raises ``ValueError``, as in the learning trainers.
     training_weights : ndarray, optional
         Observation vector or covariance matrix passed to each fit. Covariance
         matrices are subset on both training-row axes; final fitting uses all rows.
@@ -324,18 +328,7 @@ def cross_validate(
             raise ValueError("partition assignments must identify at least two folds")
         folds = np.asarray(fold_values, dtype=np.int64)
 
-    logger = logging.getLogger(__name__)
-    if logging_level is None:
-        effective_level: int | None = None
-    elif isinstance(logging_level, str):
-        candidate = logging.getLevelName(logging_level.upper())
-        if not isinstance(candidate, int):
-            raise ValueError("logging_level must be a standard logging level")
-        effective_level = candidate
-    elif isinstance(logging_level, int) and not isinstance(logging_level, bool):
-        effective_level = logging_level
-    else:
-        raise ValueError("logging_level must be an integer, string, or None")
+    progress = ProgressLog(logging.getLogger(__name__), _logging_level(logging_level))
 
     if np.any(~np.isfinite(x)) or np.any(~np.isfinite(y)):
         raise ValueError("cross-validation data must be finite")
@@ -399,13 +392,7 @@ def cross_validate(
     fold_metrics: list[RegressionMetrics] = []
     for fold in range(number_folds):
         held_out = folds == fold
-        if effective_level is not None:
-            logger.log(
-                effective_level,
-                "Training cross-validation fold %d/%d",
-                fold + 1,
-                number_folds,
-            )
+        progress.report("Training cross-validation fold %d/%d", fold + 1, number_folds)
         model = fit_rows(np.flatnonzero(~held_out))
         fold_prediction = validate_prediction_batch(
             model.predict(x[held_out]), int(np.count_nonzero(held_out)), y.shape[1]
@@ -425,19 +412,19 @@ def cross_validate(
             fold_records.append(
                 CrossValidationFold(
                     fold=fold,
-                    design_training=x[~held_out].copy(),
-                    measure_training=y[~held_out].copy(),
-                    design_validation=x[held_out].copy(),
-                    measure_validation=y[held_out].copy(),
+                    design_training=x[~held_out],
+                    measure_training=y[~held_out],
+                    design_validation=x[held_out],
+                    measure_validation=y[held_out],
                     model=model,
-                    predicted_measure_validation=fold_prediction.copy(),
+                    predicted_measure_validation=fold_prediction,
                     metrics=metrics,
                 )
             )
     fitted = fit_rows(np.arange(x.shape[0]))
     return CrossValidationResult(
         predictions=predictions,
-        true_measures=y.copy(),
+        true_measures=y,
         fold_index=folds,
         metrics=regression_metrics(
             y,
@@ -595,9 +582,9 @@ def validate_uncertainty_threshold(
     absolute_score = np.abs(predicted_score)
     return UncertaintyThresholdResult(
         threshold=threshold,
-        validation_designs=designs.copy(),
-        evaluated_measures=evaluated.copy(),
-        predicted_measures=prediction.copy(),
+        validation_designs=designs,
+        evaluated_measures=evaluated,
+        predicted_measures=prediction,
         evaluated_score=evaluated_score,
         predicted_score=predicted_score,
         evaluated_label=evaluated_label,
@@ -718,23 +705,7 @@ def find_uncertainty_score(
         if isinstance(value, bool) or not isinstance(value, int) or value < 1:
             raise ValueError(f"{name} must be a positive integer")
     use_performance = _use_performance(measure_choice)
-    training = model.design_samples
-    measure_train = model.measures
-    if training is None or measure_train is None:
-        raise ValueError("model must contain fitted training designs and measures")
-    training_designs = _real_numeric_array(training, "training designs")
-    training_measures = _real_numeric_array(measure_train, "training measures")
-    if training_measures.ndim == 1:
-        training_measures = training_measures[:, None]
-    if (
-        training_designs.ndim != 2
-        or training_designs.shape[0] == 0
-        or training_measures.ndim != 2
-        or training_measures.shape[0] != training_designs.shape[0]
-        or np.any(~np.isfinite(training_designs))
-        or np.any(~np.isfinite(training_measures))
-    ):
-        raise ValueError("model training data must be finite aligned matrices")
+    training_designs, training_measures = _model_training_data(model, "model")
     conversion = _frozen_conversion(
         conversion_policy,
         lower_limits,
@@ -749,27 +720,12 @@ def find_uncertainty_score(
         train_label if np.any(train_label) else None,
     )
     generator = np.random.default_rng() if rng is None else rng
-    candidates = _validate_box_sample(
-        sampling_function(
-            sampling_box,
-            number_candidate_samples,
-            generator,
-            **dict(sampling_options or {}),
-        ),
-        sampling_box,
-        expected_rows=number_candidate_samples,
+    candidates = _draw_box_sample(
+        sampling_function, sampling_box, number_candidate_samples, generator, sampling_options
     )
-    if candidates.shape != (number_candidate_samples, training_designs.shape[1]) or np.any(
-        ~np.isfinite(candidates)
-    ):
-        raise ValueError(
-            "sampling_function must return a finite number_candidate_samples-by-dimension matrix"
-        )
     predicted_measures = validate_prediction_batch(
         model.predict(candidates), candidates.shape[0], training_measures.shape[1]
     ).mean
-    if predicted_measures.shape[1] != training_measures.shape[1]:
-        raise ValueError("model prediction width does not match its training measures")
     predicted_deficit, _ = conversion.convert(predicted_measures)
     predicted_label, predicted_score = scoring.score(predicted_deficit)
     order = np.argsort(np.abs(predicted_score), kind="stable")
@@ -791,32 +747,30 @@ def find_uncertainty_score(
     )
     for iteration, start in enumerate(range(0, coverage.size, evaluation_batch_size), 1):
         check = coverage[start : start + evaluation_batch_size]
-        evaluate_indices = check
-        evaluation = _evaluate_bottom_up(
-            bottom_up_mapping, candidates[evaluate_indices], allow_infinite=True
-        )
+        evaluation = _evaluate_bottom_up(bottom_up_mapping, candidates[check], allow_infinite=True)
         measures = _chosen_measure(evaluation, use_performance)
         if measures.shape[1] != predicted_measures.shape[1]:
             raise ValueError("evaluated and predicted measure widths must match")
         deficit, _ = conversion.convert(measures)
         deficit[np.isposinf(measures)] = np.inf
         label_batch, score_batch = scoring.score(deficit)
-        evaluated_label[evaluate_indices] = label_batch
-        evaluated_score[evaluate_indices] = score_batch
-        record = UncertaintyValidationIteration(
-            iteration,
-            candidates[evaluate_indices].copy(),
-            evaluation.performance,
-            evaluation.physical_feasibility,
-            evaluation.metadata,
-            predicted_deficit[evaluate_indices].copy(),
-            predicted_score[evaluate_indices].copy(),
-            predicted_label[evaluate_indices].copy(),
-            evaluated_score[evaluate_indices].copy(),
-            np.asarray(evaluated_label[evaluate_indices], dtype=bool),
-            check.copy(),
+        evaluated_label[check] = label_batch
+        evaluated_score[check] = score_batch
+        records.append(
+            UncertaintyValidationIteration(
+                iteration,
+                candidates[check],
+                evaluation.performance,
+                evaluation.physical_feasibility,
+                evaluation.metadata,
+                predicted_deficit[check],
+                predicted_score[check],
+                predicted_label[check],
+                evaluated_score[check],
+                np.asarray(evaluated_label[check], dtype=bool),
+                check,
+            )
         )
-        records.append(record)
     observed = np.isfinite(evaluated_label)
     errors = observed & (predicted_label != evaluated_label)
     tested_rows = int(np.count_nonzero(observed))
@@ -830,12 +784,12 @@ def find_uncertainty_score(
     return UncertaintyScoreSearchResult(
         threshold=threshold,
         sampling_box=sampling_box,
-        candidate_designs=candidates.copy(),
-        predicted_deficit=predicted_deficit.copy(),
-        predicted_score=predicted_score.copy(),
-        predicted_label=predicted_label.copy(),
-        evaluated_score=evaluated_score.copy(),
-        evaluated_label=evaluated_label.copy(),
+        candidate_designs=candidates,
+        predicted_deficit=predicted_deficit,
+        predicted_score=predicted_score,
+        predicted_label=predicted_label,
+        evaluated_score=evaluated_score,
+        evaluated_label=evaluated_label,
         iterations=tuple(records),
         status=status,
         tested_rows=tested_rows,

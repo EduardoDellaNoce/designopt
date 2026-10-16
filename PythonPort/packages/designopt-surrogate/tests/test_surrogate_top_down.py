@@ -801,6 +801,29 @@ def test_top_down_mapping_forwards_acquisition_update_options() -> None:
     assert [record.acquisition_parameters for record in updated.iterations] == [2, 22]
 
 
+@pytest.mark.parametrize("keyword", ["rng", "evaluation_ledger"])
+def test_top_down_mapping_rejects_sampling_options_that_repeat_workflow_keywords(
+    keyword: str,
+) -> None:
+    """A sampling option cannot silently replace a value that the workflow passes."""
+    with pytest.raises(TypeError, match=keyword):
+        train_top_down_mapping(
+            RecordingMapping(),
+            np.array([0.0]),
+            np.array([1.0]),
+            0.0,
+            1.0,
+            model_type="point-prediction",
+            model_factory=CoordinateSurrogate,
+            new_model_initial_region=np.array([[0.4], [0.4]]),
+            new_model_initial_region_growth=0,
+            number_initial_evaluations=1,
+            iterations=1,
+            sampling_common_options={keyword: None},
+            logging_level="off",
+        )
+
+
 def test_top_down_mapping_records_an_empty_sampling_round() -> None:
     """A sampler that proposes no designs leaves only the initial evaluation."""
     mapping = RecordingMapping()

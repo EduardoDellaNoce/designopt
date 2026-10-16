@@ -1,4 +1,4 @@
-"""Resolve logging settings for surrogate learning workflows.
+"""Resolve logging settings and write progress records for surrogate learning workflows.
 
 Convert named or numeric severities to logging levels.
 None and off disable progress records without changing the selected learning workflow.
@@ -8,6 +8,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 import logging
+from dataclasses import dataclass
 
 
 def logging_level(value: int | str | None) -> int | None:
@@ -45,3 +46,35 @@ def logging_level(value: int | str | None) -> int | None:
     elif isinstance(value, int) and not isinstance(value, bool):
         return value
     raise ValueError("logging_level must be a standard logging level, 'off', or None")
+
+
+@dataclass(frozen=True, slots=True)
+class ProgressLog:
+    """Write live progress records of one workflow, or write nothing when disabled.
+
+    Parameters
+    ----------
+    logger : logging.Logger
+        Destination logger.
+    level : int or None
+        Severity from :func:`logging_level`. None disables every record, including
+        warnings.
+
+    Notes
+    -----
+    A workflow calls these methods while its work occurs, so the records show live
+    progress. The logger's own threshold and handlers still decide what is displayed.
+    """
+
+    logger: logging.Logger
+    level: int | None
+
+    def report(self, message: str, *arguments: object) -> None:
+        """Write one progress record at the selected severity."""
+        if self.level is not None:
+            self.logger.log(self.level, message, *arguments)
+
+    def warning(self, message: str, *arguments: object) -> None:
+        """Write one warning record unless progress records are disabled."""
+        if self.level is not None:
+            self.logger.warning(message, *arguments)

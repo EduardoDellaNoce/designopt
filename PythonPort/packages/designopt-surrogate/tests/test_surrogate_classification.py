@@ -536,6 +536,23 @@ def test_invalid_initial_evaluation_ledger_fails_before_physical_evaluation(know
         )
 
 
+def test_classifier_limits_must_broadcast_to_the_initial_measure_width() -> None:
+    """Three limit pairs cannot label a two-output response, so no classifier is trained."""
+    with pytest.raises(ValueError, match="limits"):
+        train_svm_active(
+            lambda designs: np.column_stack((designs[:, 0], designs[:, 0])),
+            UNIT_BOX,
+            [0.0, 0.0, 0.0],
+            [1.0, 1.0, 1.0],
+            iterations=0,
+            number_initial_evaluations=2,
+            classifier_trainer=forbidden,
+            initial_sampling_function=lambda box, count, rng: np.full((count, 1), 0.2),
+            logging_level=None,
+            rng=np.random.default_rng(4),
+        )
+
+
 @pytest.mark.parametrize("initial", [False, True])
 @pytest.mark.parametrize("choice", ["performance", "physical-feasibility"])
 def test_svm_physical_truth_preserves_requirement_signals_and_fits_boolean_labels(
