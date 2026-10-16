@@ -597,11 +597,29 @@ These are comparisons of executed runs, not exact response curves or guarantees 
 ## Product families
 
 A product family is a set of variants that can share some component designs.
-`designopt.sso.family` groups the variants' boxes, intervals, or component regions into sharing groups.
-A shared design, also called a witness, lies inside every region in its group.
-`find_common_design` searches for a witness. `clique_compatible_groups`, `greedy_compatible_groups`, and `random_compatible_groups` build groups.
-`genetic_assignment_metaheuristic` and the exhaustive `optimize_*_product_family_exhaustive` functions search assignments of variants to groups.
-`bell_number` counts the ways to divide variants into nonempty groups.
+An assignment gives each variant a group label. The variants of one group share one component design.
+A shared design must lie in the solution space of every member.
+Each accepted group therefore needs a witness: one design verified inside every member region.
+For boxes, the shared space is the exact box intersection, so no search is necessary.
+For general regions, `find_common_design` searches for a witness.
+It intersects the region bounding boxes, checks known designs and retained inside samples, and then minimizes a cumulative region score inside the intersection box.
+An empty box intersection proves that no witness exists.
+The number of assignments of `n` variants is the Bell number `bell_number(n)`, for example 115,975 for ten variants.
+The example [`product_family_design.py`](../../examples/simple_examples/product_family_design.py) optimizes three interval variants and states the analytic optimum.
+
+`designopt.sso.family` has one module per concept. Import every name from the package.
+
+| Module | Content |
+| --- | --- |
+| `assignments` | Count, enumerate, restrict, filter, canonicalize, and pack assignments |
+| `common_design` | `find_common_design`, `CommonDesignOptions`, and the region capabilities |
+| `grouping` | `clique_compatible_groups`, `exhaustive_score_compatible_groups`, `worst_incompatible_score_groups`, `random_compatible_groups`, and `validate_component_commonality` |
+| `component_optimization` | Exhaustive and metaheuristic optimization of component assignments and their shared designs |
+| `assignment_genetic` | `genetic_assignment_metaheuristic`, the integer genetic algorithm over assignments |
+| `boxes` | Interval and box commonality, greedy grouping, and `optimize_box_product_family_exhaustive` |
+| `search_adapters` | `scipy_bounded_optimizer` and the qualification of solver proposals |
+| `search_state` | Result records, `SearchOutcome`, and `SearchCache` |
+
 `iter_assignment_schemes`, `iter_binary_vectors`, and `iter_commonality_patterns` yield results one at a time in the order of the eager functions.
 
 Common-design search records a `SearchOutcome` on `CommonDesignResult`:
@@ -624,6 +642,14 @@ A supplied score optimizer receives the mapping directly, without these defaults
 For example, `maximum_iterations=100` with `{"maxiter": 2}` reports `budget=100` with a two-generation cap.
 `evaluations` reports actual score rows, and the stopping reason identifies an evaluation-row cap separately.
 
+Every grouping and component-optimization function takes the common-design search through one `common_design` argument.
+`None` selects `find_common_design` with default options. The grouping functions seed this default search with their `rng`.
+A `CommonDesignOptions` record selects `find_common_design` with those options and their own `rng`.
+A function with the `CommonDesignFinder` signature replaces the search. The workflow still verifies every witness that it claims.
+The component optimizers define `constraint_function`, `constraint_options`, and `use_variant_score` for the whole family problem.
+Their built-in common-design search inherits these values. Options that set the constraint fields or `use_variant_score=False` therefore raise `ValueError`.
+Options without their own `rng` receive the optimizer's generator.
+
 Grouping functions bind `SearchCache` to the region geometry, finder, score, solver, and constraints.
 Reuse verified shared designs and failures supported by an infeasibility proof.
 A bounded search that finds no design remains unresolved and can be retried.
@@ -633,6 +659,8 @@ Stored infeasibility proofs also support pruning larger groups.
 A revision signal reports a change to the underlying problem.
 If caller-supplied functions or regions change without a revision signal, call `cache.reset()`.
 The cache cannot detect internal state changes that have no observable revision.
+Pass a `SearchCache` as `cache` to reuse answers across calls.
+To keep the answers in your own mappings, build `SearchCache(common_designs=..., subproblem_optimizations=...)`.
 
 Common-design refinement and continuous family optimization keep an established feasible candidate when a solver proposal is invalid or worse.
 They recompute accepted costs with the objective function.
@@ -655,9 +683,9 @@ An empty pattern matrix returns no assignment schemes.
 The genetic assignment trace starts with the initial population at index zero.
 Later entries keep the cumulative best evaluated cost, even when the population loses its best member with `elite_count=0`.
 
-Exhaustive box and component family optimizers accept `evaluation_budget`, `result_budget`, and `cancellation_function`.
-These limits apply across assignments and components in one operation.
-`evaluation_budget` limits assignment subproblems; `result_budget` limits retained assignment results.
+Exhaustive box and component family optimizers accept `evaluation_budget` and `cancellation_function`.
+`evaluation_budget` limits the processed assignments across all components of one operation.
+Every processed assignment is retained, including cache hits and unavailable assignments.
 `cancellation_function` is a caller-supplied function checked between assignments.
 The optimizer checks them between subproblems. They do not limit calls inside a continuous solver.
 If a work limit or cancellation function is set, the optimizer can return partial results without generating all assignments first.
@@ -717,13 +745,28 @@ Projections use the `evaluate_selective_projection` sampling and classification 
 `XRayDomain` holds design variables (`DesignVariable`), quantities of interest (`QuantityOfInterest`), constant parameters (`DesignParameter`),
 the design space, the solution box, and the evaluator.
 `configure(**options)` accepts option field names, such as `number_samples_per_plot`, and validates the complete proposal before it stores anything.
-The `set_*`, `update_*`, and `get_*` methods edit one aspect at a time. `with_solution_box` returns a modified copy.
+Read the records directly: `variables`, `quantities_of_interest`, `parameters`, and `desired_pairs`.
+`design_space`, `solution_box`, and `active_qoi_limits` give them as boxes and arrays.
+`set_design_variables`, `set_quantities_of_interest`, `set_system_parameters`, `set_plot_desired_pairs`, and `set_solution_box` replace one record group.
+To edit one field, build the record with `dataclasses.replace` and pass the complete group:
+
+```python
+from dataclasses import replace
+
+first, *others = domain.quantities_of_interest
+domain.set_quantities_of_interest([replace(first, active=False), *others])
+```
+
+`with_solution_box` returns a modified copy.
 Option mappings are stored as read-only copies. Replace them with `configure(sampling_options=...)` or `configure(optimization_options=...)`.
-Each accepted change increments the domain revision. A domain identity and its revision bind each result to its inputs.
+Each accepted change of a computation input increments the domain revision.
+A display-only quantity edit, such as a color or a violation text, keeps the revision.
+A domain identity and its revision bind each result to its inputs.
 
 An evaluator that returns raw measures lets the domain convert them with the QOI limits and `performance_deficit_options`.
 `physical_lower` and `physical_upper` set the physical limits, default `(-inf, 0]`.
-An evaluator with an `evaluate` method returns normalized deficits and owns its conversion, so QOI limit edits are unavailable.
+An evaluator with an `evaluate` method returns normalized deficits and owns its conversion.
+Its QOI limits are then display values only, and the application rejects edits of them.
 A model can declare its result-affecting inputs with `configuration_snapshot() -> (inputs, is_complete)` and `clone_configuration() -> model`.
 X-Ray uses these declarations to detect stale results. It does not inspect other model attributes, so hidden state stays unverifiable.
 
@@ -764,10 +807,14 @@ Installable package archives exclude it.
 `XRaySession` holds the runtime state of one domain.
 `evaluate_projections(rng=...)` computes the configured projections.
 `optimize(rng=...)` runs box SSO on the active quantities and updates the solution box.
-`compute_projections` and `compute_optimization` return isolated results; `commit_result` validates their domain identity and revision before it applies them.
+`compute_projections` and `compute_optimization` return isolated results; `commit_result` validates their domain identity, revision, and declared inputs before it applies them.
+The session keeps the accepted records as `projection_result` and `optimization_result`; `projections` and `optimization` read them.
+Each `ProjectionEvaluation` carries its samples, labels, deficits, and the evaluator metadata in `evaluator_output`.
+That metadata holds the raw measures and the other named numeric channels; the `*_measure` fields stay `None`, so the measures are stored once.
 `reset_for_new_domain` and `bind_domain` clear results that belong to another domain and keep the save directory.
 
 Results also keep their declared producing inputs.
+`is_current(kind)` is true while a retained result belongs to the current identity, revision, and declared inputs.
 `result_configuration_status(kind)` separates known input changes, verified matches, unverifiable matches, and unavailable records.
 A changed model coefficient makes a result stale even if the revision did not change. Counter updates alone do not.
 `discard_optimization()` removes optimization evidence and keeps manual bound edits and current projections.
@@ -786,7 +833,7 @@ Every domain owns an `XRayResourceLimits` policy. It is checked before sample ar
 | Scope | Default limits |
 | --- | --- |
 | Domain size | 128 variables, 256 quantities, 512 projection pairs, 512 figures |
-| Computation | 250,000 samples per plot; 2,000,000 projection samples and 2,000,000 evaluator rows per request; 512 MiB estimated memory; 3,600 s background-job wall time |
+| Computation | 250,000 samples per plot; 2,000,000 projection samples and 2,000,000 evaluator rows per request; 512 MiB estimated memory; 3,600 s background-job deadline |
 | Output | 2,000,000 table rows and 200 MiB per export |
 | Workbook | 50 MiB file, 16 sheets, 2,048 archive members, 200 MiB expanded, compression ratio 200, 1 MiB theme |
 | Worksheet and literals | 50,000 rows, 128 columns, 1,000,000 cells; 1,000,000 characters, depth 32, and 100,000 elements per literal |
@@ -796,6 +843,7 @@ To raise a default, call `with_trusted_advanced_override(overrides, confirmation
 A raised output limit also needs a `destination`. Mandatory absolute caps still apply.
 `None` and environment variables cannot disable a limit.
 `XRayDomain.plan_workload()` returns an `XRayWorkPlan` with pairs, samples, evaluations, figures, memory, and output estimates.
+The `set_*` methods pass their proposed records to it, so a rejected edit changes nothing.
 `XRaySession.plan_optimization()` returns an `XRayOptimizationWorkPlan` with phase schedules, evaluator rows, and optimizer memory.
 Its `hard_deadline_enforced` is `False`: the in-process worker cannot stop a running evaluator.
 Memory allocated inside an evaluator is outside these estimates.

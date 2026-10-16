@@ -228,9 +228,10 @@ def test_excel_parser_reads_the_workbook_schema_and_reuses_objects(tmp_path: Pat
     """
     filename = tmp_path / "box.xlsx"
     _write_xray_workbook(filename)
-    existing = XRayDomain(_DeficitEvaluator())
+    existing = XRayDomain(_DeficitEvaluator(), _variables(), number_samples_per_plot=2)
     runtime = XRaySession(existing, save_directory=tmp_path)
-    runtime.projections = cast_projection_sentinel = (object(),)
+    runtime.evaluate_projections(rng=np.random.default_rng(1))
+    assert runtime.projections
 
     domain, parsed_runtime = parse_xray_workbook(
         filename.with_suffix(""),
@@ -240,24 +241,22 @@ def test_excel_parser_reads_the_workbook_schema_and_reuses_objects(tmp_path: Pat
 
     assert domain is existing
     assert parsed_runtime is runtime
-    assert_allclose(domain.get_design_box(), [[2.5, -0.5], [8, 0.5]])
-    assert domain.get_design_variable_display_names() == ("x", "Y")
-    assert_allclose(domain.get_design_parameters(), [2.5])
-    assert_allclose(domain.get_quantities_of_interest_limits(), [[-np.inf], [1]])
-    assert_allclose(domain.get_quantities_of_interest_colors_when_violated(), [[0.2, 0.4, 0.6]])
+    assert_allclose(domain.solution_box.as_array(), [[2.5, -0.5], [8, 0.5]])
+    assert [item.display_name for item in domain.variables] == ["x", "Y"]
+    assert_allclose([item.value for item in domain.parameters], [2.5])
+    (quantity,) = domain.quantities_of_interest
+    assert (quantity.lower, quantity.upper) == (-np.inf, 1.0)
+    assert_allclose(quantity.violation_color, [0.2, 0.4, 0.6])
     assert domain.number_samples_per_plot == 11
     assert domain.monitor == 2
     assert parsed_runtime.projections == ()
     assert parsed_runtime.save_directory == tmp_path
-    assert cast_projection_sentinel != parsed_runtime.projections
 
 
 def test_excel_parser_validates_all_mutable_targets_before_io(tmp_path: Path) -> None:
     """An invalid runtime target preserves public domain configuration and revision."""
     domain = XRayDomain(_DeficitEvaluator(), _variables())
     before = (domain.variables, domain.quantities_of_interest, domain.parameters, domain.revision)
-    box = domain.get_design_box().copy()
-    space = domain.get_design_space().copy()
     with pytest.raises(TypeError, match="gui_runtime_state"):
         parse_xray_workbook(tmp_path / "missing.xlsx", domain, object())  # type: ignore[arg-type]
     assert (
@@ -266,8 +265,6 @@ def test_excel_parser_validates_all_mutable_targets_before_io(tmp_path: Path) ->
         domain.parameters,
         domain.revision,
     ) == before
-    assert_allclose(domain.get_design_box(), box)
-    assert_allclose(domain.get_design_space(), space)
 
 
 @pytest.mark.parametrize("optional", [None, "", "[]"])
@@ -574,7 +571,7 @@ def test_real_worksheet_data_survives_missing_or_understated_dimensions(
 
     _rewrite(path, change)
     domain, session = parse_xray_workbook(path, evaluator=_mapping)
-    np.testing.assert_allclose(domain.get_design_space(), [[0, 0], [1, 1]], atol=1e-12)
+    np.testing.assert_allclose(domain.design_space.as_array(), [[0, 0], [1, 1]], atol=1e-12)
     np.testing.assert_array_equal(session.evaluate_projections()[0].is_good, [False, False])
     limited = XRayDomain(resource_limits=XRayResourceLimits(maximum_worksheet_rows=2))
     with pytest.raises(ValueError, match="maximum_rows"):
@@ -638,7 +635,7 @@ def test_unsafe_theme_declarations_produce_no_color_evidence(tmp_path: Path) -> 
     filename = tmp_path / "unsafe-theme.xlsx"
     _write_xray_workbook(filename, theme=b"<!DOCTYPE theme [<!ENTITY x 'x'>]><theme>&x;</theme>")
     domain, _ = parse_xray_workbook(filename)
-    assert_allclose(domain.get_quantities_of_interest_colors_when_violated(), [[1.0, 0.0, 0.0]])
+    assert_allclose(domain.quantities_of_interest[0].violation_color, [1.0, 0.0, 0.0])
 
 
 @pytest.mark.parametrize("omit_options", [False, True])

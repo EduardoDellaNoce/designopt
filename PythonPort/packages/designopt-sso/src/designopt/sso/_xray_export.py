@@ -1,14 +1,16 @@
-"""Export Box X-Ray results and portable session records.
+"""Write Box X-Ray session results to files and to a portable session record.
 
-Write projection tables and compressed NumPy archives from retained session evidence.
-
-Converting retained values into file representations is serialization. Recorded inputs and operation
-details describe how results arose; this is provenance.
+The ``XRaySession`` export methods call these functions. A projection table is a
+comma-separated values (CSV) file with one row per sample. An archive is a compressed NumPy
+(NPZ) file with the bounds, the projection arrays, the optimization diagnostics, and the
+session record. Converting values to such a file representation is serialization.
 
 Notes
 -----
-Freshness and resource checks run before output publication. Tagged values distinguish
-unavailable evidence from NaN or infinite numbers and unsupported metadata.
+Every export first rejects stale results and output above the row and byte limits. It then
+writes a temporary file beside the destination and renames it, so a failure leaves the
+destination unchanged. The session record tags unavailable values separately from NaN and
+infinity, because strict JavaScript Object Notation (JSON) has neither.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -20,96 +22,48 @@ import csv
 import json
 import uuid
 from collections.abc import Iterable, Iterator, Mapping
+from dataclasses import asdict, fields, is_dataclass
 from io import StringIO
 from pathlib import Path
-from typing import Any, Protocol, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 
-from designopt.core.configuration import ConfigurationCapture
+from .models import BoxSsoOptions, ProjectionEvaluation
 
-from ._xray_domain import XRayDomain
-from ._xray_types import XRayOptimizationWorkPlan, XRayWorkPlan, _spreadsheet_safe_text
-from .models import BoxOptimizationResult, BoxSsoOptions, DesignEvaluation, ProjectionEvaluation
+if TYPE_CHECKING:
+    from ._xray_runtime import XRaySession
 
+_SPREADSHEET_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r", "\n")
 
-class _ExportSession(Protocol):
-    """Define the session fields required by export helpers.
-
-    Provide configuration, retained results, revisions, identities, work plans, and
-    operation metadata.
-
-    Accepting objects by the fields and methods they provide is structural typing. Python Protocol
-    declares this required interface.
-
-    Notes
-    -----
-    A structural required interface specifies required fields and methods. Any session providing
-    them can use these export helpers.
-    """
-
-    domain: XRayDomain
-    projections: tuple[ProjectionEvaluation, ...]
-    evaluation_data: tuple[object, ...]
-    optimization: BoxOptimizationResult | None
-    projection_revision: int | None
-    optimization_revision: int | None
-    projection_domain_identity: str | None
-    optimization_domain_identity: str | None
-    last_work_plan: XRayWorkPlan | None
-    last_optimization_work_plan: XRayOptimizationWorkPlan | None
-    projection_rng_state: Mapping[str, object] | None
-    projection_evaluation_options: Mapping[str, object] | None
-    projection_configuration: ConfigurationCapture | None
-    optimization_configuration: ConfigurationCapture | None
-    optimization_input_configuration: ConfigurationCapture | None
-
-    def result_configuration_status(self, kind: str = "projection") -> dict[str, bool | str]:
-        """Compare current captured inputs with one retained producing configuration."""
-        ...
-
-    def session_record(self) -> dict[str, object]:
-        """Return session evidence compatible with JavaScript Object Notation (JSON).
-
-        Include portable configuration and completion metadata.
-
-        Notes
-        -----
-        Tag unavailable and NaN or infinite values so conversion to strict file data does not
-        confuse them or
-        require executable configured function reconstruction.
-        """
-        ...
+# Archive member order of the evaluator metadata channels.
+_ARCHIVED_CHANNELS = (
+    "performance_measure",
+    "physical_feasibility_measure",
+    "performance_normalization_factor",
+    "physical_feasibility_normalization_factor",
+    "raw_performance_deficit",
+    "raw_physical_feasibility_deficit",
+    "performance_prediction_range_valid",
+    "physical_prediction_range_valid",
+)
 
 
-def _session_record(session: _ExportSession) -> dict[str, object]:
-    """Return configuration and result status as a portable session record.
-
-    Describe current inputs, completed projections, optimization completion, effective
-    options, generator states, and resource policy.
-
-    Recorded inputs, generator state, and producing configuration describe the result's provenance.
-    Provenance records how data arose; it cannot reproduce hidden model state.
+def _session_record(session: XRaySession) -> dict[str, object]:
+    """Return the inputs, results, and freshness of a session as portable values.
 
     Notes
     -----
-    Compare retained identities and revisions with the accepted domain to label results
-    current, stale, or unavailable.
-    Tagged values preserve NaN or infinite and unavailable states for strict JavaScript Object
-    Notation (JSON) output.
-    Configured function names identify model references but cannot establish reproducible hidden
-    state or a hard execution deadline.
+    A result is current when ``session.is_current`` accepts it, stale otherwise, and
+    unavailable when absent. The producing configuration records how the results arose
+    (provenance). Callable references record names only and cannot reproduce hidden state.
+    The application worker cannot stop evaluator code, so no hard deadline is enforced.
     """
-    from dataclasses import asdict, fields
-
     domain = session.domain
+    projection = session.projection_result
+    optimization = session.optimization_result
     projection_freshness = session.result_configuration_status("projection")
     optimization_freshness = session.result_configuration_status("optimization")
-    projection_current = (
-        session.projection_domain_identity == domain.identity
-        and session.projection_revision == domain.revision
-        and not projection_freshness["inputs_changed"]
-    )
     return {
         "schema": "designopt.xray.session.v2",
         "domain_identity": domain.identity,
@@ -137,20 +91,25 @@ def _session_record(session: _ExportSession) -> dict[str, object]:
         "optimization_initial_rng_state": _portable_value(
             None if session.optimization is None else session.optimization.initial_rng_state
         ),
-        "projection_initial_rng_state": _portable_value(session.projection_rng_state),
-        "projection_effective_options": _portable_value(session.projection_evaluation_options),
-        "projection_work_plan": _portable_value(session.last_work_plan),
-        "optimization_work_plan": _portable_value(session.last_optimization_work_plan),
+        "projection_initial_rng_state": _portable_value(
+            None if projection is None else projection.initial_rng_state
+        ),
+        "projection_effective_options": _portable_value(
+            None if projection is None else projection.evaluation_options
+        ),
+        "projection_work_plan": _portable_value(
+            None if projection is None else projection.work_plan
+        ),
+        "optimization_work_plan": _portable_value(
+            None if optimization is None else optimization.work_plan
+        ),
         "performance_deficit_options": _portable_value(domain.performance_deficit_options),
         "physical_deficit_options": _portable_value(domain.physical_deficit_options),
         "physical_limits": _portable_value((domain.physical_lower, domain.physical_upper)),
         "requirement_limits_owner": "caller" if hasattr(domain.evaluator, "evaluate") else "domain",
         "model_reference": _callback_record(domain.evaluator),
         "mapping_auxiliary_output": _portable_value(
-            [
-                _metadata_channel(item, "bottom_up_mapping_output")
-                for item in session.evaluation_data
-            ]
+            [_metadata_channel(item, "bottom_up_mapping_output") for item in session.projections]
         ),
         "selected_pairs": _portable_value(domain.desired_pairs),
         "completed_pairs": _portable_value([item.dimensions for item in session.projections]),
@@ -159,23 +118,19 @@ def _session_record(session: _ExportSession) -> dict[str, object]:
             "unavailable"
             if not session.projections
             else "current"
-            if projection_current
+            if session.is_current("projection")
             else "stale"
         ),
         "optimization_status": "unavailable"
         if session.optimization is None
-        else (
-            "current"
-            if session.optimization_domain_identity == domain.identity
-            and session.optimization_revision == domain.revision
-            and not optimization_freshness["inputs_changed"]
-            else "stale"
-        ),
+        else ("current" if session.is_current("optimization") else "stale"),
         "projection_freshness": projection_freshness,
         "optimization_freshness": optimization_freshness,
-        "projection_configuration": _portable_value(session.projection_configuration),
+        "projection_configuration": _portable_value(
+            None if projection is None else projection.producing_configuration
+        ),
         "optimization_input_configuration": _portable_value(
-            session.optimization_input_configuration
+            None if optimization is None else optimization.producing_configuration
         ),
         "optimization_result_configuration": _portable_value(session.optimization_configuration),
         "callback_provenance": (
@@ -186,7 +141,7 @@ def _session_record(session: _ExportSession) -> dict[str, object]:
         "hard_deadline_enforced": False,
         "raw_measures_available": [
             _metadata_channel(item, "performance_measure") is not None
-            for item in session.evaluation_data
+            for item in session.projections
         ],
         "resource_limits": _portable_value(asdict(domain.resource_limits)),
         "marker_colors_criterion": domain.marker_colors_criterion,
@@ -196,29 +151,19 @@ def _session_record(session: _ExportSession) -> dict[str, object]:
 def _portable_value(
     value: object, _budget: dict[str, int] | None = None, _depth: int = 0
 ) -> object:
-    """Convert a value to a bounded portable representation.
+    """Convert a value to bounded strict-JSON data with tagged special values.
 
-    Tag None, NaN or infinite numbers, oversized values, and unsupported objects separately.
-    Preserve supported finite scalar values.
-    Mappings store values by key. Sequences store values in order. Dataclasses are Python records
-    with declared fields.
-    The element budget limits visited values; the depth limit bounds how deeply records can be
-    nested.
-
-    This conversion prepares values for serialization: representing data in a format that can be
-    saved or transmitted. Unsupported objects remain tagged rather than reconstructed.
+    Mappings become objects, sequences and arrays become lists, and dataclass records
+    become objects of their public fields. ``None`` becomes ``{"state": "unavailable"}``,
+    NaN and infinity become ``{"state": "nonfinite", ...}``, and other objects become
+    ``{"state": "unverifiable", ...}``; nothing is reconstructed.
 
     Notes
     -----
-    Recursively convert mappings, sequences, arrays, and public declared Python record fields. A
-    shared
-    element budget and depth limit bound traversal.
-    The result is compatible with strict JavaScript Object Notation (JSON) without
-    reconstructing arbitrary objects.
+    A shared budget of 4,096 visited values and a depth limit of 16 bound the traversal.
+    Containers above 1,024 entries and text above 4,096 characters become
+    ``{"state": "omitted_resource_limit", ...}``.
     """
-    from collections.abc import Mapping
-    from dataclasses import fields, is_dataclass
-
     budget = {"remaining": 4096} if _budget is None else _budget
     budget["remaining"] -= 1
     if _depth > 16 or budget["remaining"] < 0:
@@ -262,19 +207,7 @@ def _portable_value(
 
 
 def _callback_record(callback: object | None) -> dict[str, object]:
-    """Return a configured function reference and its hidden-state limitation.
-
-    Return unavailable status for None. Otherwise, record its module and qualified name.
-
-    The recorded module and qualified name describe the supplied function or evaluator object. Such
-    descriptive data is metadata.
-
-    Notes
-    -----
-    Names support inspection but do not reproduce values retained by a nested function or changeable
-    object
-    internals. Mark that state unverifiable.
-    """
+    """Return the module and qualified name of a callable, marking its state unverifiable."""
     if callback is None:
         return {"state": "unavailable"}
     return {
@@ -284,29 +217,29 @@ def _callback_record(callback: object | None) -> dict[str, object]:
     }
 
 
-def _export_npz(session: _ExportSession, filename: str | Path) -> Path:
-    """Write retained session data to a compressed NumPy archive.
-
-    Validate result freshness, row limits, destination restrictions, and the estimated
-    output size before writing. Return the destination path.
+def _export_npz(session: XRaySession, filename: str | Path) -> Path:
+    """Write the bounds, current results, and session record to a compressed NumPy archive.
 
     Notes
     -----
-    Store bounds, named arrays, classifications, and a portable session record in the .npz
-    archive. Include retained optimization arrays when available.
-    Write a temporary sibling file and replace the destination only after conversion to the saved
-    array format
-    succeeds. Always remove the temporary file.
+    Check the destination, freshness, and rows; collect the arrays; check the conservative
+    archive size; then write a temporary sibling file and rename it. The temporary file is
+    always removed.
     """
     path = session.domain.resource_limits.validate_output_destination(filename)
     _validate_export_rows(session, "NPZ export")
+    domain = session.domain
+    quantities = domain.quantities_of_interest
     data: dict[str, object] = {
-        "design_space": session.domain.design_space.as_array(),
-        "solution_box": session.domain.solution_box.as_array(),
-        "qoi_limits": session.domain.get_quantities_of_interest_limits(),
-        "qoi_active": session.domain.get_quantities_of_interest_active_status(),
-        "design_variable_names": np.asarray(session.domain.get_design_variable_names()),
-        "qoi_names": np.asarray(session.domain.get_quantities_of_interest_names()),
+        "design_space": domain.design_space.as_array(),
+        "solution_box": domain.solution_box.as_array(),
+        "qoi_limits": np.asarray(
+            [[item.lower for item in quantities], [item.upper for item in quantities]],
+            dtype=float,
+        ).reshape(2, -1),
+        "qoi_active": np.asarray([item.active for item in quantities], dtype=bool),
+        "design_variable_names": np.asarray(tuple(item.name for item in domain.variables)),
+        "qoi_names": np.asarray(tuple(item.name for item in quantities)),
         "session_record_json": json.dumps(session.session_record(), allow_nan=False),
     }
     for index, projection in enumerate(session.projections):
@@ -316,33 +249,17 @@ def _export_npz(session: _ExportSession, filename: str | Path) -> Path:
         data[f"projection_{index}_is_good"] = projection.is_good
         data[f"projection_{index}_is_feasible"] = projection.is_feasible
         data[f"projection_{index}_requirement_violated"] = projection.requirement_violated
-        if projection.model_rejected is not None:
-            data[f"projection_{index}_model_rejected"] = projection.model_rejected
-        if index < len(session.evaluation_data):
-            evaluation = session.evaluation_data[index]
-            performance = getattr(evaluation, "performance_deficit", None)
-            physical = getattr(evaluation, "physical_feasibility_deficit", None)
-            if performance is not None:
-                data[f"projection_{index}_performance_deficit"] = np.asarray(performance)
-            if physical is not None:
-                data[f"projection_{index}_physical_feasibility_deficit"] = np.asarray(physical)
-            for channel in (
-                "performance_measure",
-                "physical_feasibility_measure",
-                "performance_normalization_factor",
-                "physical_feasibility_normalization_factor",
-                "raw_performance_deficit",
-                "raw_physical_feasibility_deficit",
-                "performance_prediction_range_valid",
-                "physical_prediction_range_valid",
-            ):
-                value = _metadata_channel(evaluation, channel)
-                if value is not None:
-                    data[f"projection_{index}_{channel}"] = np.asarray(value)
+        for name in ("model_rejected", "performance_deficit", "physical_feasibility_deficit"):
+            value = getattr(projection, name)
+            if value is not None:
+                data[f"projection_{index}_{name}"] = np.asarray(value)
+        for channel in _ARCHIVED_CHANNELS:
+            value = _metadata_channel(projection, channel)
+            if value is not None:
+                data[f"projection_{index}_{channel}"] = np.asarray(value)
     if session.optimization is not None:
         data.update(_optimization_arrays(session))
-    estimated_bytes = _npz_export_size(data)
-    _require_output_bytes(session, estimated_bytes, "NPZ export")
+    _require_output_bytes(session, _npz_export_size(data), "NPZ export")
     save_archive = cast("Any", np.savez_compressed)
     staged = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp.npz")
     try:
@@ -353,21 +270,25 @@ def _export_npz(session: _ExportSession, filename: str | Path) -> Path:
     return path
 
 
-def _optimization_arrays(session: _ExportSession) -> dict[str, object]:
-    """Return archive arrays for retained optimization results.
+def _optimization_arrays(session: XRaySession) -> dict[str, object]:
+    """Return the archive arrays of the accepted optimization.
 
-    Return an empty mapping when optimization is unavailable. Include candidate bounds,
-    completion, effective options, generator state, and iteration diagnostics.
+    Include the candidate box, the iteration count, the options, the completion, the work
+    plan, the generator state, and the per-iteration diagnostics.
 
     Notes
     -----
-    Flatten each diagnostic across iterations. For unavailable numeric entries, store a
-    separate availability mask so NaN remains distinguishable from absence.
+    A diagnostic that is unavailable in some iterations is stored as floats with NaN plus
+    a separate ``*_available`` mask, because NaN alone cannot distinguish absence from a
+    computed NaN.
     """
     optimization = session.optimization
     if optimization is None:
         return {}
     iterations = optimization.iterations
+    work_plan = (
+        None if session.optimization_result is None else session.optimization_result.work_plan
+    )
     arrays: dict[str, object] = {
         "optimization_candidate_box": optimization.candidate_box.as_array(),
         "optimization_number_iterations": len(iterations),
@@ -377,9 +298,7 @@ def _optimization_arrays(session: _ExportSession) -> dict[str, object]:
         "optimization_completion_json": json.dumps(
             _optimization_completion(session), allow_nan=False
         ),
-        "optimization_work_plan_json": json.dumps(
-            _portable_value(session.last_optimization_work_plan), allow_nan=False
-        ),
+        "optimization_work_plan_json": json.dumps(_portable_value(work_plan), allow_nan=False),
         "optimization_initial_rng_state_json": json.dumps(
             _portable_value(optimization.initial_rng_state), allow_nan=False
         ),
@@ -387,26 +306,17 @@ def _optimization_arrays(session: _ExportSession) -> dict[str, object]:
     if not iterations:
         return arrays
     arrays["optimization_phase"] = np.asarray([str(item.phase) for item in iterations])
-    arrays["optimization_growth_rate"] = np.asarray([item.growth_rate for item in iterations])
-    arrays["optimization_measure_before_trim"] = np.asarray(
-        [item.measure_before_trim for item in iterations]
-    )
-    arrays["optimization_measure_after_trim"] = np.asarray(
-        [item.measure_after_trim for item in iterations]
-    )
-    arrays["optimization_purity"] = np.asarray([item.purity for item in iterations])
-    arrays["optimization_number_evaluated_samples"] = np.asarray(
-        [item.number_evaluated_samples for item in iterations]
-    )
-    arrays["optimization_number_good_designs"] = np.asarray(
-        [item.number_good_designs for item in iterations]
-    )
-    arrays["optimization_number_physically_feasible_designs"] = np.asarray(
-        [item.number_physically_feasible_designs for item in iterations]
-    )
-    arrays["optimization_number_acceptable_and_useful_designs"] = np.asarray(
-        [item.number_acceptable_and_useful_designs for item in iterations]
-    )
+    for name in (
+        "growth_rate",
+        "measure_before_trim",
+        "measure_after_trim",
+        "purity",
+        "number_evaluated_samples",
+        "number_good_designs",
+        "number_physically_feasible_designs",
+        "number_acceptable_and_useful_designs",
+    ):
+        arrays[f"optimization_{name}"] = np.asarray([getattr(item, name) for item in iterations])
     for index, item in enumerate(iterations):
         if item.box_before_trim is not None:
             arrays[f"optimization_iteration_{index}_box_before_trim"] = (
@@ -419,27 +329,14 @@ def _optimization_arrays(session: _ExportSession) -> dict[str, object]:
     for name, value in tuple(arrays.items()):
         array = np.asarray(value)
         if array.dtype.hasobject:
-            # Mark unavailable numeric iteration values with a separate availability mask.
-            # NaN alone cannot distinguish unavailable evidence from a NaN or infinite value.
             available = np.asarray([item is not None for item in array.flat]).reshape(array.shape)
             arrays[name] = np.asarray(value, dtype=float)
             arrays[f"{name}_available"] = available
     return arrays
 
 
-def _optimization_completion(session: _ExportSession) -> object:
-    """Return optimizer completion fields separately from inputs and iterations.
-
-    Return unavailable status when no result exists.
-
-    Notes
-    -----
-    Select result declared Python record fields that are not inputs, candidate bounds, generator
-    state,
-    or iteration trace. Convert the remaining outcomes to portable values.
-    """
-    from dataclasses import fields
-
+def _optimization_completion(session: XRaySession) -> object:
+    """Return the optimization outcome fields: everything except inputs, box, and trace."""
     result = session.optimization
     if result is None:
         return {"state": "unavailable"}
@@ -460,18 +357,14 @@ def _optimization_completion(session: _ExportSession) -> object:
     )
 
 
-def _export_results_table(session: _ExportSession, filename: str | Path) -> Path:
-    """Write evaluated samples and classifications as comma-separated values (CSV).
-
-    Require retained projections. Validate freshness, row limits, output size, and the
-    destination before replacing the output file.
+def _export_results_table(session: XRaySession, filename: str | Path) -> Path:
+    """Write the current projections as a comma-separated values (CSV) table.
 
     Notes
     -----
-    Stream design values, raw measures, deficits, and classifications in projection order.
-    Protect headings from spreadsheet formula interpretation.
-    Write a temporary sibling file and replace the destination after successful writing.
-    Always remove temporary output.
+    Check freshness and rows, build the header, measure the exact encoded size, and check
+    the destination. Then write a temporary sibling file and rename it. Rows stream from
+    the retained arrays, so no second output-sized copy exists.
     """
     if not session.projections:
         raise RuntimeError(
@@ -479,8 +372,7 @@ def _export_results_table(session: _ExportSession, filename: str | Path) -> Path
         )
     _validate_export_rows(session, "CSV export", include_optimization=False)
     header = _csv_header(session)
-    estimated_bytes = _csv_export_size(header, _iter_csv_rows(session))
-    _require_output_bytes(session, estimated_bytes, "CSV export")
+    _require_output_bytes(session, _csv_export_size(header, _iter_csv_rows(session)), "CSV export")
     path = session.domain.resource_limits.validate_output_destination(filename)
     staged = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
     try:
@@ -494,45 +386,25 @@ def _export_results_table(session: _ExportSession, filename: str | Path) -> Path
     return path
 
 
-def _projection_row_count(session: _ExportSession) -> int:
-    """Return the exact number of retained projection sample rows.
-
-    Return zero when no projections are retained.
-
-    Notes
-    -----
-    Sum existing sample-array row counts without constructing export data.
-    """
+def _projection_row_count(session: XRaySession) -> int:
+    """Return the number of retained projection sample rows."""
     return sum(int(projection.samples.shape[0]) for projection in session.projections)
 
 
 def _validate_export_rows(
-    session: _ExportSession, operation: str, *, include_optimization: bool = True
+    session: XRaySession, operation: str, *, include_optimization: bool = True
 ) -> int:
-    """Reject stale results or projection row counts above the export limit.
+    """Reject stale results or more rows than ``maximum_output_rows``; return the row count.
 
-    Check projection identity and revision. If include_optimization is True, also check
-    retained optimization identity and revision. Return admitted rows.
-
-    Notes
-    -----
-    Results belong to the configuration that produced them. Comparing identities and
-    revisions prevents later edits from being exported as current evidence.
+    A projection table ignores the optimization; a combined archive also needs a current
+    optimization when one is retained.
     """
-    if session.projections and (
-        session.projection_revision != session.domain.revision
-        or session.projection_domain_identity != session.domain.identity
-        or session.result_configuration_status("projection")["inputs_changed"]
-    ):
+    if session.projections and not session.is_current("projection"):
         raise ValueError("stale projection results: refresh before export")
     if (
         include_optimization
         and session.optimization is not None
-        and (
-            session.optimization_revision != session.domain.revision
-            or session.optimization_domain_identity != session.domain.identity
-            or session.result_configuration_status("optimization")["inputs_changed"]
-        )
+        and not session.is_current("optimization")
     ):
         raise ValueError("stale optimization results: optimize again before export")
     rows = _projection_row_count(session)
@@ -545,16 +417,8 @@ def _validate_export_rows(
     return rows
 
 
-def _require_output_bytes(session: _ExportSession, estimate: int, operation: str) -> None:
-    """Reject an estimated output size above the configured byte limit.
-
-    Use operation to identify the rejected export in the error.
-
-    Notes
-    -----
-    Compare the conservative estimated size of saved data with maximum_output_bytes before
-    opening output files.
-    """
+def _require_output_bytes(session: XRaySession, estimate: int, operation: str) -> None:
+    """Reject an estimated output size above ``maximum_output_bytes`` before writing."""
     maximum = session.domain.resource_limits.maximum_output_bytes
     if estimate > maximum:
         raise ValueError(
@@ -563,26 +427,18 @@ def _require_output_bytes(session: _ExportSession, estimate: int, operation: str
         )
 
 
-def _csv_header(session: _ExportSession) -> list[str]:
-    """Build unique headings for a projection results table.
-
-    Align variable, raw measure, deficit, and classification headings with retained
-    channel widths. Reject inconsistent schemas.
-    A channel is a named output array. Its schema fixes the column count and element data type.
+def _csv_header(session: XRaySession) -> list[str]:
+    """Return unique table headings aligned with the retained channel widths.
 
     Notes
     -----
-    Use declared quantity names when available. Name extra deficit columns as model
-    validity columns and unnamed channels as performance columns.
-    Append numeric suffixes to repeated headings using case-insensitive comparison. The
-    writer later protects headings against spreadsheet formula interpretation.
+    Deficit columns use the quantity names. Extra deficit columns are model-validity
+    columns; without quantity names the columns are ``performance_<index>``. A heading
+    that repeats another, compared without letter case, gets a numeric suffix.
     """
-    variable_names = session.domain.get_design_variable_names()
-    quantity_names = session.domain.get_quantities_of_interest_names()
-    widths = {
-        np.asarray(cast(DesignEvaluation, item).performance_deficit).shape[1]
-        for item in session.evaluation_data
-    }
+    variable_names = tuple(item.name for item in session.domain.variables)
+    quantity_names = tuple(item.name for item in session.domain.quantities_of_interest)
+    widths = {np.asarray(item.performance_deficit).shape[1] for item in session.projections}
     if len(widths) > 1:
         raise ValueError("retained evaluator schema must remain consistent across projections")
     width = next(iter(widths), len(quantity_names))
@@ -596,8 +452,7 @@ def _csv_header(session: _ExportSession) -> list[str]:
             *(f"model_validity_{index}" for index in range(width - len(quantity_names))),
         )
     raw_widths = {
-        _channel_matrix(item, "performance_measure", projection.samples.shape[0]).shape[1]
-        for item, projection in zip(session.evaluation_data, session.projections, strict=True)
+        _channel_matrix(item, "performance_measure").shape[1] for item in session.projections
     }
     if len(raw_widths) > 1:
         raise ValueError("retained raw measure schema must remain consistent")
@@ -616,7 +471,6 @@ def _csv_header(session: _ExportSession) -> list[str]:
         "is_good_and_feasible",
         "model_rejected",
     ]
-    # Give every heading a unique name, comparing names without letter case.
     used: set[str] = set()
     output: list[str] = []
     for name in names:
@@ -630,76 +484,52 @@ def _csv_header(session: _ExportSession) -> list[str]:
     return output
 
 
-def _iter_csv_rows(session: _ExportSession) -> Iterator[list[object]]:
-    """Yield one projection results row at a time.
-
-    Include design coordinates, raw performance measures, deficits, and performance and
-    feasibility classifications. Reject channels that do not align with sample rows.
-
-    Notes
-    -----
-    Iterate retained projection arrays directly instead of storing an additional
-    output-sized row list.
-    """
-    for index, projection in enumerate(session.projections):
-        deficit = None
-        if index < len(session.evaluation_data):
-            deficit = getattr(session.evaluation_data[index], "performance_deficit", None)
-        deficit_array = (
-            np.zeros((projection.samples.shape[0], 0)) if deficit is None else np.asarray(deficit)
+def _iter_csv_rows(session: XRaySession) -> Iterator[list[object]]:
+    """Yield one table row per retained sample: design, measures, deficits, and labels."""
+    for projection in session.projections:
+        rows = projection.samples.shape[0]
+        deficit = (
+            np.zeros((rows, 0))
+            if projection.performance_deficit is None
+            else np.asarray(projection.performance_deficit)
         )
-        if deficit_array.ndim != 2 or deficit_array.shape[0] != projection.samples.shape[0]:
+        if deficit.ndim != 2 or deficit.shape[0] != rows:
             raise ValueError("retained performance deficits do not align with projection rows")
-        raw_measures = _channel_matrix(
-            session.evaluation_data[index], "performance_measure", projection.samples.shape[0]
-        )
-        for row_index in range(projection.samples.shape[0]):
-            classification = "Good" if bool(projection.is_good[row_index]) else "Bad"
+        raw_measures = _channel_matrix(projection, "performance_measure")
+        for row in range(rows):
+            good = bool(projection.is_good[row])
+            feasible = bool(projection.is_feasible[row])
             yield [
-                *projection.samples[row_index].tolist(),
-                *raw_measures[row_index].tolist(),
-                *deficit_array[row_index].tolist(),
-                classification,
-                bool(projection.is_good[row_index]),
-                bool(projection.is_feasible[row_index]),
-                bool(projection.is_good[row_index] and projection.is_feasible[row_index]),
-                None
-                if projection.model_rejected is None
-                else bool(projection.model_rejected[row_index]),
+                *projection.samples[row].tolist(),
+                *raw_measures[row].tolist(),
+                *deficit[row].tolist(),
+                "Good" if good else "Bad",
+                good,
+                feasible,
+                good and feasible,
+                None if projection.model_rejected is None else bool(projection.model_rejected[row]),
             ]
 
 
-def _metadata_channel(evaluation: object, name: str) -> object | None:
-    """Return a named supporting-data array or None when unavailable.
+def _metadata_channel(projection: ProjectionEvaluation, name: str) -> object | None:
+    """Return one named entry of the evaluator metadata, or None when it is absent.
 
-    Support mapping metadata and attribute-based metadata.
-
-    Notes
-    -----
-    Optional lookup preserves the difference between absent evidence and a numeric value
-    such as zero.
+    The metadata can be a mapping or an object with attributes. None keeps an absent
+    channel distinct from a numeric value such as zero.
     """
-    from collections.abc import Mapping
-
-    metadata = getattr(evaluation, "metadata", None)
+    metadata = projection.evaluator_output
     if isinstance(metadata, Mapping):
         return metadata.get(name)
     return getattr(metadata, name, None)
 
 
-def _channel_matrix(evaluation: object, name: str, rows: int) -> np.ndarray:
-    """Return a validated numeric metadata matrix for the requested rows.
+def _channel_matrix(projection: ProjectionEvaluation, name: str) -> np.ndarray:
+    """Return a numeric metadata channel as a row-aligned float matrix.
 
-    If the supporting-data array is unavailable, return an array with shape ``(rows, 0)``.
-    Otherwise,
-    require a two-dimensional row-aligned array.
-
-    Notes
-    -----
-    Floating-point conversion normalizes numeric data. An empty column dimension preserves
-    absence of the requested data without inventing values.
+    An absent channel gives shape ``(rows, 0)``: no columns, and no invented values.
     """
-    value = _metadata_channel(evaluation, name)
+    rows = projection.samples.shape[0]
+    value = _metadata_channel(projection, name)
     if value is None:
         return np.empty((rows, 0))
     array = np.asarray(value, dtype=float)
@@ -708,22 +538,21 @@ def _channel_matrix(evaluation: object, name: str, rows: int) -> np.ndarray:
     return array
 
 
-def _csv_export_size(header: list[str], rows: Iterable[list[object]]) -> int:
-    """Return exact encoded bytes for comma-separated values (CSV) output.
+def _spreadsheet_safe_text(value: str) -> str:
+    """Prefix an apostrophe when the text, after leading spaces, starts a spreadsheet formula.
 
-    Count the protected header and every supplied row using the writer format and UTF-8
-    encoding.
-
-    Notes
-    -----
-    Reuse one temporary text buffer per row. This measures serialized size without
-    retaining a complete output string.
+    Spreadsheet programs then show the heading as text and do not evaluate it.
     """
+    candidate = value.lstrip(" ")
+    return f"'{value}" if candidate.startswith(_SPREADSHEET_FORMULA_PREFIXES) else value
+
+
+def _csv_export_size(header: list[str], rows: Iterable[list[object]]) -> int:
+    """Return the exact UTF-8 size of the table, written row by row into one small buffer."""
     total = 0
     stream = StringIO(newline="")
     writer = csv.writer(stream)
-    safe_header = [_spreadsheet_safe_text(item) for item in header]
-    writer.writerow(safe_header)
+    writer.writerow([_spreadsheet_safe_text(item) for item in header])
     total += len(stream.getvalue().encode("utf-8"))
     for row in rows:
         stream.seek(0)
@@ -734,28 +563,20 @@ def _csv_export_size(header: list[str], rows: Iterable[list[object]]) -> int:
 
 
 def _npz_export_size(data: dict[str, object]) -> int:
-    """Return a conservative byte bound for a compressed NumPy archive.
-
-    Reject object-dtype arrays. Count array bytes, array headers, compression expansion,
-    and archive records.
-    An object-dtype array stores references to Python objects instead of fixed-size numeric
-    elements.
-    The zlib compression algorithm can slightly enlarge some inputs, so the estimate allows that
-    expansion.
+    """Return an upper bound of the compressed NumPy archive size.
 
     Notes
     -----
-    The compression bound includes possible zlib expansion rather than assuming
-    compression reduces size. No in-memory archive is created.
+    Each member counts its array bytes, a 512-byte array header, the worst-case zlib
+    expansion, and its archive records. Compression can enlarge an input slightly, so the
+    bound never assumes a size reduction. Object-dtype arrays are rejected.
     """
-    total = 22  # Account for the empty archive end record.
+    total = 22  # The end record of an empty archive.
     for name, value in data.items():
         array = np.asarray(value)
         if array.dtype.hasobject:
             raise TypeError(f"NPZ export field {name!r} has unsupported object dtype")
-        raw = int(array.nbytes) + 512  # Include the NumPy array header, shape, and
-        # element-data-type text.
-        # Bound zlib expansion and include local and central archive records.
+        raw = int(array.nbytes) + 512
         compressed_bound = raw + (raw >> 12) + (raw >> 14) + (raw >> 25) + 13
         filename_bytes = len(f"{name}.npy".encode())
         total += compressed_bound + 76 + 2 * filename_bytes

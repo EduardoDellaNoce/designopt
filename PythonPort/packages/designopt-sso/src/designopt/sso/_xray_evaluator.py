@@ -32,6 +32,7 @@ from designopt.core.arrays import (
     read_only_array,
 )
 
+from ._xray_types import XRayEvaluationCancelledError
 from .evaluation import evaluate, label_evaluation
 from .models import Box, DesignEvaluation, RequirementSpace
 
@@ -138,10 +139,7 @@ def evaluate_projection_batches(
     expected_widths: tuple[int, int] | None = None
     expected_schema: dict[str, tuple[int, np.dtype[Any]]] | None = None
     for start in range(0, len(samples), batch_size):
-        if cancel_requested is not None and cancel_requested():
-            from ._xray_types import XRayEvaluationCancelledError
-
-            raise XRayEvaluationCancelledError("Box X-Ray projection evaluation was cancelled")
+        _raise_if_cancelled(cancel_requested)
         chunk = samples[start : start + batch_size]
         result = evaluate(evaluator, chunk)
         widths = (result.performance_deficit.shape[1], result.physical_feasibility_deficit.shape[1])
@@ -398,6 +396,12 @@ def evaluate_projection_pair(
         performance_mask,
         physical_mask,
     )
+
+
+def _raise_if_cancelled(cancel_requested: Callable[[], bool] | None) -> None:
+    """Raise XRayEvaluationCancelledError when the cancellation function returns True."""
+    if cancel_requested is not None and cancel_requested():
+        raise XRayEvaluationCancelledError("Box X-Ray projection evaluation was cancelled")
 
 
 def _active_requirement_mask(value: object | None, size: int, name: str) -> BoolArray:

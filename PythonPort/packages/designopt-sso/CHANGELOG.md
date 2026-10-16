@@ -2,6 +2,121 @@
 
 ## Unreleased
 
+- The Box X-Ray engine keeps one copy of each result and decides freshness in one place. Results are unchanged.
+  - Each `ProjectionEvaluation` of a session carries its normalized deficits and the evaluator metadata in
+    `evaluator_output`. Before, a parallel `evaluation_data` tuple held them, and every reader joined it by index.
+  - `XRaySession` keeps the accepted `XRayProjectionResult` and `XRayOptimizationResult` records instead of copying
+    their parts into separate fields. The new `is_current(kind)` decides whether a retained result belongs to the
+    current domain identity, revision, and declared inputs. Exports, the session record, and the application use it.
+  - `XRayDomain.plan_workload` also checks proposed edits, so one planner replaces three names.
+  - The workbook reader checks the archive in one function and drops an unused loader parameter and unused default
+    limits. The input limits and the quarter-point default solution box are unchanged.
+  - The engine source has 4,564 instead of 6,608 lines.
+  - Evidence: a probe recorded 3,994 outputs of every public route with fixed seeds, before and after the change:
+    domain records and revisions, work plans, projection and optimization arrays, statuses, session records, NPZ
+    archives, CSV tables, error messages, rendered application figures, saved images, and job events. All outputs
+    are bit-identical.
+- Behavior change: `XRayDomain` drops its `get_*` getters and indexed setters. Read the records directly, and
+  replace a record group with a `set_*` method. Build an edited record with `dataclasses.replace`.
+  - Removed getters: `get_design_variable_names`, `get_design_variable_display_names`, `get_design_variable_units`,
+    `get_design_box`, `get_design_space`, `get_quantities_of_interest_names`,
+    `get_quantities_of_interest_display_names`, `get_quantities_of_interest_units`,
+    `get_quantities_of_interest_limits`, `get_quantities_of_interest_colors_when_violated`,
+    `get_quantities_of_interest_violated_text`, `get_quantities_of_interest_active_status`, `get_design_parameters`,
+    `get_design_parameters_comment`, `get_design_parameters_names`, `get_design_parameters_display_names`,
+    `get_design_parameters_unit`, `get_plot_desired_pairs`, `is_design_parameters_empty`, and the
+    `system_evaluation` alias of `evaluator`.
+  - Removed setters: `update_design_box_lower_bounds`, `update_design_box_upper_bounds`,
+    `update_design_space_lower_bounds`, `update_design_space_upper_bounds`,
+    `update_quantities_of_interest_lower_limits`, `update_quantities_of_interest_upper_limits`,
+    `update_quantities_of_interest_active_status`, `update_quantities_of_interest_color_when_violated`,
+    `update_design_parameters`, and `update_points_per_figure`. Use `configure(number_samples_per_plot=...)` for
+    the last one.
+  - Removed `create_work_plan` and `validate_projection_workload`. `plan_workload` takes the proposed records as
+    keyword arguments.
+  - The domain no longer rejects a measure-limit edit when the evaluator has an `evaluate` method. Such limits are
+    display values only, because the evaluator owns its deficit conversion. The application still rejects the edit.
+- Behavior change: `XRaySession` stores `projection_result`, `optimization_result`, and
+  `optimization_configuration`. `projections` and `optimization` are read-only properties. The fields
+  `evaluation_data`, `last_work_plan`, `last_optimization_work_plan`, `projection_rng_state`,
+  `projection_evaluation_options`, `projection_configuration`, `optimization_input_configuration`,
+  `projection_revision`, `optimization_revision`, `projection_domain_identity`, and `optimization_domain_identity` are
+  removed. Read the result records or call `is_current`. `plan_projection_evaluation` is removed; call
+  `domain.plan_workload`. `XRayProjectionResult` has no `evaluation_data` field.
+- Behavior change: `XRayWorkPlan` drops the aliases `selected_pair_count`, `samples`, `evaluations`, `figures`,
+  `memory_bytes`, `export_rows`, and `export_bytes`, and the method `as_mapping`. `XRayOptimizationWorkPlan` drops
+  `evaluations`, `memory_bytes`, and `as_mapping`. Read the fields.
+- The product-family package `designopt.sso.family` has eight modules, one per concept, instead of 17 fragments:
+  `assignments` (counting, enumeration, restriction, filtering, packing), `common_design` (region capabilities,
+  `find_common_design`, cached subset queries), `grouping`, `component_optimization`, `assignment_genetic`, `boxes`,
+  `search_adapters` (solvers and proposal qualification), and `search_state` (records and cache). The source has
+  6,768 lines instead of 8,917. One routine qualifies the solver proposals of the box and the component optimizers;
+  one subset-query object replaces the per-function cache, finder, and work-limit plumbing of the grouping and
+  optimization functions. One recurrence generates the Stirling rows, and one depth-first generator yields the
+  restricted-growth strings. Results, statuses, counts, cache reuse, and the random generator in the cache key are
+  unchanged: 333 seeded probes of every public route give bit-identical output, except one error message (below).
+- Behavior change: each product-family operation takes its common-design search through one channel.
+  - `find_common_design(regions, options=None)` takes one `CommonDesignOptions` record. Its keyword arguments and
+    `CommonDesignOptions.bind()` are removed; use `find_common_design(regions, CommonDesignOptions(...))`.
+    `CommonDesignOptions` now rejects an invalid `maximum_iterations` when it is constructed. Before, the search
+    rejected it, and an empty region list returned `no-regions` first.
+  - `clique_compatible_groups`, `exhaustive_score_compatible_groups`, `worst_incompatible_score_groups`,
+    `score_compatible_groups`, and `validate_component_commonality` take one `common_design` argument: `None`, a
+    `CommonDesignOptions`, or a finder function. It replaces `common_design_finder` and `common_design_options`.
+    Another value raises `TypeError`. `score_function_factory` is removed; a finder that builds its score from its
+    regions replaces it. `greedy_compatible_groups` is removed; it only returned `assignment` and `designs` of
+    `clique_compatible_groups` with default settings.
+  - `optimize_component_product_family_exhaustive` and `optimize_component_product_family_metaheuristic` take
+    `common_design` in place of `common_design_finder`, `common_design_options`, `commonality_optimizer`, and
+    `commonality_optimizer_options`; pass `CommonDesignOptions(score_optimizer=..., score_optimizer_options=...)`.
+    The operation's `constraint_function`, `constraint_options`, and `use_variant_score` (now `True` by default
+    instead of `None`) apply to the built-in common-design search. Options that set the constraint fields or
+    `use_variant_score=False` raise `ValueError`. Before, an operation value overrode the option value, and an
+    unset operation value fell back to the option value. Options without their own `rng` still receive the
+    operation's generator.
+  - The `subproblem_optimization_cache` and `partial_commonality_pattern_cache` parameters and the
+    `MetaheuristicFamilyResult` properties of the same names are removed. Use `cache=SearchCache(common_designs=...,
+    subproblem_optimizations=...)` and `result.cache`.
+  - The errors for an invalid claimed witness now start with "common_design finder" instead of naming the
+    removed `common_design_finder` parameter.
+- Behavior change: the exhaustive box and component optimizers drop `result_budget`. It stopped at the same count as
+  `evaluation_budget`, because every processed assignment is retained; use `evaluation_budget`.
+- Behavior change: the modules `assignment_models`, `assignment_enumeration`, `assignment_filtering`,
+  `assignment_vectorization`, `component_regions`, `component_feasibility`, `component_search`, `component_grouping`,
+  `component_scoring`, `component_results`, and `work` of `designopt.sso.family` are removed. Import public names
+  from `designopt.sso.family`. Import `OrderMode` from `designopt.sso.family.assignments`, `ScoreFunction` from
+  `designopt.sso.family.common_design`, and `GroupingSampler` from `designopt.sso.family.grouping`.
+  The box functions report invalid box arrays with one message.
+- The candidate-region code in `designopt.sso.regions` states each shared step once. Results are unchanged.
+  - Planar and corner regions label generated, updated, and grown evidence through one step. The step classifies
+    every evidence row against the design bounds and the cuts, then marks the shape rows.
+  - Region constructors use one check for the design domain and the evidence width, and one check for a stored
+    candidate or proposal box. Work limits that accept `None` share one check.
+  - `planar_trimming_candidates` and `corner_removal_candidates` validate their settings only through
+    `PlanarTrimmingOptions` and `CornerTrimmingOptions`. They share one check of the rows, the target index, and
+    the keep mask. Region `propose_trimming` methods pass their option record fields as these settings.
+  - The detailed corner redundancy proof and corner containment in `geometry_is_subset` build the anchor partition
+    with one function. `prune_planar_cuts` keeps each retained cut with its unit direction and threshold.
+  - Removed code without an effect: the unused planar classification helper, the unused `_trim_inputs` re-export,
+    checks that repeated an earlier validation, and the unreachable reference-mode branch of planar proposals.
+  - Planar and corner regions compute only the tight inside-evidence box that they use as a proposal box, not
+    also the relaxed box that they discarded. `CornerRemovalRegion.classify(include_bounding_box=False)` no longer
+    computes that box. For a generated three-variable corner region with 200 evidence rows, one-row classification
+    takes 0.20 ms instead of 0.79 ms. Component runs show no measurable change, because updated and grown regions
+    store their proposal box.
+  - Evidence: a seeded probe of every public route gives bit-identical arrays, labels, scores, statuses, and counts.
+    It covers box, hull, planar, corner, and analytical regions, proposals, pruning, geometry keys, change, and
+    containment, the three samplers, 30 random planar and corner regions, and six seeded component runs. These runs
+    use every region type, the hit-and-run sampler, and tutorial 09. Only the two error messages below differ.
+- Behavior change: Invalid region settings report specific messages.
+  - `planar_trimming_candidates` and `corner_removal_candidates` raise `TypeError` with the name of a switch that is
+    not Boolean, for example `normalize_variables must be bool`. A `corners_to_test` that is not a string raises
+    `TypeError` instead of `AttributeError`. With several invalid settings, the error reports the first one in the
+    field order of the options record.
+  - `ConvexHullRegion`, `PlanarRegion`, and `CornerRemovalRegion` report a `sampling_bounds` with a different
+    dimension as `sampling_bounds and candidate-region dimensions differ`. They report one outside the domain as
+    `sampling_bounds must lie inside candidate-region bounds`. `BoundingBoxRegion` names `box` in the same way.
+    A value that is not a `Box` raises `ValueError` instead of `AttributeError`.
 - Planar trimming repeats less geometric work. Results are unchanged.
   - `PlanarRegion.classify(include_bounding_box=False)` no longer computes the proposal box. With cuts, that box costs
     2d bounded linear programs for d variables. Growth, generation, and every trial cut of component trimming used

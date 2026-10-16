@@ -11,7 +11,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import pickle
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 import pytest
@@ -20,7 +20,6 @@ from numpy.testing import assert_allclose
 import designopt.sso.xray as facade
 from designopt.sso import (
     Box,
-    DesignEvaluation,
     DesignParameter,
     DesignVariable,
     QuantityOfInterest,
@@ -28,19 +27,6 @@ from designopt.sso import (
     XRayResourceLimits,
 )
 from designopt.sso.evaluation import MeasureDeficitOptions
-
-
-class _Deficits:
-    """Return good performance together with a physical violation."""
-
-    def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
-        """Create aligned constant deficit columns."""
-        return DesignEvaluation(-np.ones((len(samples), 1)), np.ones((len(samples), 1)))
-
-
-def _unit_variables(count: int = 2) -> tuple[DesignVariable, ...]:
-    """Construct independent unit-interval variables with a smaller initial box."""
-    return tuple(DesignVariable(f"x{i}", 0.0, 1.0, 0.25, 0.75) for i in range(count))
 
 
 def _variables() -> tuple[DesignVariable, ...]:
@@ -51,21 +37,8 @@ def _variables() -> tuple[DesignVariable, ...]:
     )
 
 
-def _mutable_domain() -> XRayDomain:
-    """Build independent variables, requirements and parameters for changes tests."""
-    return XRayDomain(
-        lambda samples, *parameters: np.zeros((len(samples), 2)),
-        _variables(),
-        (
-            QuantityOfInterest("q1", -1, 1, violation_text="q1 bad"),
-            QuantityOfInterest("q2", -2, 2, violation_color=(0, 0, 1)),
-        ),
-        (DesignParameter("p", 3, description="constant", unit="s"),),
-    )
-
-
 def _bounded_domain() -> XRayDomain:
-    """Provide unequal bounds so indexed updates and selections remain observable."""
+    """Provide unequal bounds so that edits of one record stay observable."""
     return XRayDomain(
         variables=(DesignVariable("x", 0, 10, 2, 8), DesignVariable("y", -10, 20, -2, 12)),
         quantities_of_interest=(
@@ -190,97 +163,52 @@ def test_xray_limit_increases_require_reviewed_overrides() -> None:
         )
 
 
-@pytest.mark.parametrize(
-    ("selector", "error"),
-    [
-        ([0, 0], ValueError),
-        ([-1], ValueError),
-        ([2], ValueError),
-        ([True], TypeError),
-        ([0.5], TypeError),
-    ],
-)
-def test_bound_updates_reject_invalid_selectors_without_mutation(
-    selector: object, error: type[Exception]
-) -> None:
-    """Invalid selectors cannot partially change either solution-box endpoint."""
-    domain = _bounded_domain()
-    before, revision = domain.get_design_box(), domain.revision
-    with pytest.raises(error, match="indices"):
-        domain.update_design_box_lower_bounds(3, selector)
-    np.testing.assert_allclose(domain.get_design_box(), before)
-    assert domain.revision == revision
-
-
-@pytest.mark.parametrize(
-    ("method", "attribute", "value", "invalid"),
-    [
-        ("update_design_box_lower_bounds", "box_lower", 3.0, 9.0),
-        ("update_design_box_upper_bounds", "box_upper", 7.0, 1.0),
-        ("update_design_space_lower_bounds", "lower", -1.0, 3.0),
-        ("update_design_space_upper_bounds", "upper", 11.0, 7.0),
-    ],
-)
-def test_variable_bound_updates_are_indexed_and_atomic(
-    method: str, attribute: str, value: float, invalid: float
-) -> None:
-    """All four public setters preserve unselected variables and reject partial updates."""
+def test_variable_replacement_keeps_unedited_records_and_rejects_invalid_proposals() -> None:
+    """An edited record replaces only its position; an invalid mapping changes nothing."""
     domain = XRayDomain(
         variables=tuple(DesignVariable(name, 0.0, 10.0, 2.0, 8.0) for name in ("a", "b", "c"))
     )
     original = domain.variables
-    setter = getattr(domain, method)
-    setter([value, value + 0.5], [2, 0])
-    assert getattr(domain.variables[2], attribute) == pytest.approx(value)
-    assert getattr(domain.variables[0], attribute) == pytest.approx(value + 0.5)
-    assert domain.variables[1] == original[1]
+    variables = list(original)
+    variables[2] = replace(variables[2], lower=-1.0, box_upper=9.0)
+    domain.set_design_variables(variables)
+    assert (domain.variables[2].lower, domain.variables[2].box_upper) == (-1.0, 9.0)
+    assert domain.variables[:2] == original[:2]
     prior, revision = domain.variables, domain.revision
+    reversed_box = {"name": "d", "lower": 0, "upper": 10, "box_lower": 9, "box_upper": 1}
     with pytest.raises(ValueError, match="bound"):
-        setter([value, invalid], [2, 0])
+        domain.set_design_variables([*variables, reversed_box])
     assert domain.variables == prior
     assert domain.revision == revision
-    with pytest.raises(ValueError, match="finite"):
-        setter(np.nan)
-    assert domain.variables == prior
-    setter(value)
-    np.testing.assert_allclose(
-        [getattr(variable, attribute) for variable in domain.variables],
-        [value, value, value],
-        atol=1e-12,
-    )
 
 
-def test_domain_bounds_updates_are_atomic_and_preserve_variable_metadata() -> None:
-    """Bound setters retain their selected coordinate and reject an invalid box atomically."""
-    domain = _mutable_domain()
-    assert domain.get_plot_desired_pairs() == ((0, 1),)
-    assert domain.get_design_variable_display_names() == ("x", "Y")
-    assert_allclose(domain.get_design_box(), [[2, -0.5], [8, 0.5]])
-
-    domain.update_design_box_lower_bounds([3, -0.25])
-    domain.update_design_box_upper_bounds(0.75, 1)
-    domain.update_design_space_lower_bounds(-2, 1)
-    domain.update_design_space_upper_bounds(2, 1)
-    assert_allclose(domain.get_design_box(), [[3, -0.25], [8, 0.75]])
-    assert_allclose(domain.get_design_space(), [[0, -2], [10, 2]])
-    before = domain.get_design_box().copy()
-    with pytest.raises(ValueError):
-        domain.update_design_box_lower_bounds([9, 2])
-    assert_allclose(domain.get_design_box(), before)
+def test_solution_box_edits_keep_variable_metadata_and_reject_boxes_outside_the_space() -> None:
+    """A new solution box changes only the box bounds; an outside box changes nothing."""
+    domain = XRayDomain(variables=_variables())
+    domain.set_solution_box([[3, -0.25], [8, 0.75]])
+    assert_allclose(domain.solution_box.as_array(), [[3, -0.25], [8, 0.75]])
+    assert_allclose(domain.design_space.as_array(), [[0, -1], [10, 1]])
+    assert (domain.variables[0].description, domain.variables[0].unit) == ("first", "m")
+    assert domain.variables[1].display_name == "Y"
+    before, revision = domain.solution_box.as_array(), domain.revision
+    with pytest.raises(ValueError, match="design space"):
+        domain.set_solution_box([[-1, -0.25], [8, 0.75]])
+    assert_allclose(domain.solution_box.as_array(), before)
+    assert domain.revision == revision
 
 
-def test_solution_box_copy_and_column_selection_preserve_source() -> None:
-    """A copied box changes only the copy and selectors retain caller column order."""
+def test_solution_box_copy_changes_only_the_copy() -> None:
+    """A copied box changes only the copy; malformed boxes leave the source unchanged."""
     domain = _bounded_domain()
     copied = domain.with_solution_box([[3, -1], [7, 11]])
-    np.testing.assert_allclose(copied.get_design_box([1, 0]), [[-1, 3], [11, 7]])
-    np.testing.assert_allclose(domain.get_design_box(), [[2, -2], [8, 12]])
-    np.testing.assert_allclose(copied.get_design_space([1]), [[-10], [20]])
+    np.testing.assert_allclose(copied.solution_box.as_array(), [[3, -1], [7, 11]])
+    np.testing.assert_allclose(domain.solution_box.as_array(), [[2, -2], [8, 12]])
+    np.testing.assert_allclose(copied.design_space.as_array(), [[0, -10], [10, 20]])
     with pytest.raises(ValueError, match="dimension"):
         domain.set_solution_box([[1], [2]])
     with pytest.raises(ValueError, match="2-by"):
         domain.set_solution_box([1, 2])
-    np.testing.assert_allclose(domain.get_design_box(), [[2, -2], [8, 12]])
+    np.testing.assert_allclose(domain.solution_box.as_array(), [[2, -2], [8, 12]])
 
 
 def test_invalid_solution_box_leaves_the_live_domain_unchanged() -> None:
@@ -297,80 +225,47 @@ def test_invalid_solution_box_leaves_the_live_domain_unchanged() -> None:
     assert domain.revision > revision
 
 
-@pytest.mark.parametrize(
-    "method",
-    ["update_quantities_of_interest_lower_limits", "update_quantities_of_interest_upper_limits"],
-)
-def test_quantity_limit_updates_allow_infinity_and_roll_back_invalid_batch(method: str) -> None:
-    """Open quantity of interest (QOI) bounds are allowed while a reversed interval rejects the
-    whole update.
-    """
+def test_quantity_replacement_accepts_open_limits_and_rejects_reversed_limits() -> None:
+    """An infinite limit removes one side; a reversed interval rejects the whole replacement."""
     domain = _bounded_domain()
-    setter = getattr(domain, method)
-    lower = method.endswith("lower_limits")
-    setter(-np.inf if lower else np.inf, [1])
-    expected = [[0, -np.inf], [10, 20]] if lower else [[0, 1], [10, np.inf]]
-    np.testing.assert_allclose(domain.get_quantities_of_interest_limits(), expected)
-    before, revision = domain.get_quantities_of_interest_limits(), domain.revision
+    quantities = list(domain.quantities_of_interest)
+    quantities[1] = replace(quantities[1], lower=-np.inf)
+    domain.set_quantities_of_interest(quantities)
+    assert np.isneginf(domain.quantities_of_interest[1].lower)
+    prior, revision = domain.quantities_of_interest, domain.revision
     with pytest.raises(ValueError, match="limits"):
-        setter([-1, 30] if lower else [11, -30], [0, 1])
-    np.testing.assert_allclose(domain.get_quantities_of_interest_limits(), before)
+        domain.set_quantities_of_interest(
+            [quantities[0], {"name": "mass", "lower": 30, "upper": -30}]
+        )
+    assert domain.quantities_of_interest == prior
     assert domain.revision == revision
 
 
-def test_quantity_activation_and_colors_support_indexed_updates_atomically() -> None:
-    """Disabled quantities have open effective limits; invalid colors or masks cannot commit."""
+def test_inactive_quantity_has_open_effective_limits() -> None:
+    """Deactivation opens only that quantity's effective limits [-inf, inf]."""
     domain = _bounded_domain()
-    domain.update_quantities_of_interest_active_status(False, [1])
+    domain.set_quantities_of_interest(
+        [domain.quantities_of_interest[0], replace(domain.quantities_of_interest[1], active=False)]
+    )
     np.testing.assert_allclose(domain.active_qoi_limits, [[0, -np.inf], [10, np.inf]])
-    np.testing.assert_array_equal(
-        domain.get_quantities_of_interest_active_status([1, 0]), [False, True]
+
+
+def test_display_only_quantity_edits_keep_the_revision() -> None:
+    """Colors and labels change no deficit, so they keep computed results current."""
+    domain = _bounded_domain()
+    revision = domain.revision
+    domain.set_quantities_of_interest(
+        [
+            replace(domain.quantities_of_interest[0], violation_text="overload"),
+            replace(domain.quantities_of_interest[1], violation_color=(0.2, 0.4, 0.6)),
+        ]
     )
-    domain.update_quantities_of_interest_active_status([False, True])
-    domain.update_quantities_of_interest_color_when_violated([0.2, 0.4, 0.6], [1])
-    np.testing.assert_allclose(
-        domain.get_quantities_of_interest_colors_when_violated([1]), [[0.2, 0.4, 0.6]]
-    )
-    before, revision = domain.quantities_of_interest, domain.revision
-    for colors in ([[0, 1]], [[0, 1, 0], [2, 0, 0]]):
-        with pytest.raises(ValueError, match="RGB"):
-            domain.update_quantities_of_interest_color_when_violated(colors)
-        assert domain.quantities_of_interest == before
-    with pytest.raises(TypeError, match="bool"):
-        domain.update_quantities_of_interest_active_status([1, 0])
-    assert domain.quantities_of_interest == before
+    assert domain.quantities_of_interest[1].violation_color == (0.2, 0.4, 0.6)
     assert domain.revision == revision
-
-
-def test_domain_requirement_updates_preserve_limits_activation_and_colors() -> None:
-    """Requirement setters select one quantity and disable only its effective bounds."""
-    domain = _mutable_domain()
-    domain.update_quantities_of_interest_lower_limits(-4, 1)
-    domain.update_quantities_of_interest_upper_limits(6, 1)
-    domain.update_quantities_of_interest_active_status(False, 1)
-    domain.update_quantities_of_interest_color_when_violated((0.1, 0.2, 0.3), 1)
-    assert_allclose(domain.get_quantities_of_interest_limits(1), [[-4], [6]])
-    np.testing.assert_array_equal(domain.get_quantities_of_interest_active_status(), [True, False])
-    assert_allclose(domain.get_quantities_of_interest_colors_when_violated(1), [[0.1, 0.2, 0.3]])
-    assert np.isneginf(domain.active_qoi_limits[0, 1])
-    assert np.isposinf(domain.active_qoi_limits[1, 1])
-
-
-def test_normalized_evaluator_numeric_limit_edits_fail_without_mutation() -> None:
-    """Already-normalized deficits cannot infer new measure thresholds."""
-    domain = XRayDomain(_Deficits(), _unit_variables(), (QuantityOfInterest("q", upper=1),))
-    with pytest.raises(ValueError, match="normalized-deficit"):
-        domain.update_quantities_of_interest_upper_limits(0.5)
-    assert domain.quantities_of_interest[0].upper == pytest.approx(1)
-
-
-def test_domain_parameter_updates_preserve_parameter_metadata() -> None:
-    """A parameter value changes without losing its name or authored description."""
-    domain = _mutable_domain()
-    assert domain.get_design_parameters_names() == ("p",)
-    assert domain.get_design_parameters_comment() == ("constant",)
-    domain.update_design_parameters(4, 0)
-    assert_allclose(domain.get_design_parameters(), [4])
+    domain.set_quantities_of_interest(
+        [replace(domain.quantities_of_interest[0], upper=11), domain.quantities_of_interest[1]]
+    )
+    assert domain.revision > revision
 
 
 def test_workbook_style_records_normalize_names_and_metadata() -> None:
@@ -398,14 +293,10 @@ def test_workbook_style_records_normalize_names_and_metadata() -> None:
             },
         ]
     )
-
-    assert domain.get_design_variable_names() == ("span", "width")
-
-    assert domain.get_design_variable_display_names() == ("span", "Width")
-
-    assert domain.get_design_variable_units() == ("m", "cm")
-
-    np.testing.assert_allclose(domain.get_design_box(), [[0, 1], [7, 4]])
+    assert [item.name for item in domain.variables] == ["span", "width"]
+    assert [item.display_name for item in domain.variables] == ["span", "Width"]
+    assert [item.unit for item in domain.variables] == ["m", "cm"]
+    np.testing.assert_allclose(domain.solution_box.as_array(), [[0, 1], [7, 4]])
 
 
 def test_workbook_quantity_records_preserve_display_and_violation_metadata() -> None:
@@ -424,18 +315,14 @@ def test_workbook_quantity_records_preserve_display_and_violation_metadata() -> 
             {"name": "mass", "active": False},
         ]
     )
-
-    assert domain.get_quantities_of_interest_names() == ("stress", "mass")
-
-    assert domain.get_quantities_of_interest_display_names() == ("Stress", "mass")
-
-    assert domain.get_quantities_of_interest_units() == ("Pa", "")
-
-    assert domain.get_quantities_of_interest_violated_text([0]) == ("overload",)
+    stress, mass = domain.quantities_of_interest
+    assert (stress.name, stress.display_name, stress.unit) == ("stress", "Stress", "Pa")
+    assert (stress.lower, stress.upper, stress.violation_text) == (1.0, 8.0, "overload")
+    assert (mass.name, mass.display_name, mass.unit, mass.active) == ("mass", "mass", "", False)
 
 
-def test_workbook_parameter_records_preserve_metadata_and_updates() -> None:
-    """Parameter aliases preserve units and descriptions during indexed updates."""
+def test_workbook_parameter_records_preserve_metadata_and_replacement() -> None:
+    """Parameter aliases preserve units and descriptions; an empty replacement clears them."""
     domain = XRayDomain()
     domain.set_system_parameters(
         [
@@ -449,22 +336,18 @@ def test_workbook_parameter_records_preserve_metadata_and_updates() -> None:
             {"name": "factor", "value": 2},
         ]
     )
-
-    assert domain.get_design_parameters_names() == ("gravity", "factor")
-
-    assert domain.get_design_parameters_display_names() == ("Gravity", "factor")
-
-    assert domain.get_design_parameters_unit() == ("m/s2", "")
-
-    assert domain.get_design_parameters_comment([1, 0]) == ("", "acceleration")
-
-    domain.update_design_parameters([3, 10], [1, 0])
-
-    np.testing.assert_allclose(domain.get_design_parameters([1, 0]), [3, 10])
-
-    domain.update_design_parameters(None)
-
-    assert domain.is_design_parameters_empty()
+    gravity, factor = domain.parameters
+    assert (gravity.display_name, gravity.description, gravity.unit) == (
+        "Gravity",
+        "acceleration",
+        "m/s2",
+    )
+    assert (factor.display_name, factor.description, factor.unit) == ("factor", "", "")
+    domain.set_system_parameters([replace(gravity, value=10.0), replace(factor, value=3.0)])
+    np.testing.assert_allclose([item.value for item in domain.parameters], [10, 3])
+    assert domain.parameters[0].description == "acceleration"
+    domain.set_system_parameters(())
+    assert domain.parameters == ()
 
 
 @pytest.mark.parametrize(
@@ -474,7 +357,7 @@ def test_projection_pairs_normalize_names_and_empty_selection(pairs: object) -> 
     """Name-based pairs retain orientation and empty selection means all combinations."""
     domain = _bounded_domain()
     domain.set_plot_desired_pairs(pairs)
-    assert domain.get_plot_desired_pairs() == (
+    assert domain.desired_pairs == (
         ((0, 1),) if pairs is None or isinstance(pairs, np.ndarray) else ((1, 0),)
     )
 
@@ -497,7 +380,7 @@ def test_invalid_projection_pairs_do_not_replace_existing_pairs(
     domain = _bounded_domain()
     with pytest.raises(error, match="pair"):
         domain.set_plot_desired_pairs(pairs)
-    assert domain.get_plot_desired_pairs() == ((0, 1),)
+    assert domain.desired_pairs == ((0, 1),)
 
 
 @pytest.mark.parametrize("duplicate", [((0, 1), (0, 1)), (("x", "y"), (0, 1))])
@@ -516,7 +399,7 @@ def test_replacing_variables_discards_pairs_that_no_longer_exist() -> None:
     """Shrinking the domain rebuilds formerly invalid projection pairs."""
     domain = _bounded_domain()
     domain.set_design_variables([DesignVariable("solo", -1, 1, 0, 0.5)])
-    assert domain.get_plot_desired_pairs() == ()
+    assert domain.desired_pairs == ()
     assert domain.plan_workload(7).sample_count == 0
 
 
@@ -569,10 +452,10 @@ def test_configuration_normalizes_legacy_options_and_keyword_overrides() -> None
 
 def test_domain_option_aliases_normalize_configuration() -> None:
     """CamelCase names and name/value lists reach the corresponding options."""
-    domain = _mutable_domain()
-    domain.update_points_per_figure(25)
+    domain = _bounded_domain()
     domain.configure(
         {
+            "NumberOfSamplesPerPlot": 25,
             "PlotOptionsGood": [["MarkerSize", 12], ["Alpha", 0.5]],
             "SamplingOptions": ["Candidate Fraction", 0.25],
             "OptimizationOptions": [["MaximumIterations", 3]],
@@ -612,7 +495,7 @@ def test_every_option_input_form_owns_nested_values(form: str, option: str) -> N
 
 
 @pytest.mark.parametrize("automatic", [None, ""])
-def test_automatic_sample_update_checks_proposed_work_and_retains_previous_count(
+def test_automatic_sample_setting_checks_proposed_work_and_retains_previous_count(
     automatic: object,
 ) -> None:
     """A small old count cannot admit an automatic count above the explicit sample limit."""
@@ -621,27 +504,18 @@ def test_automatic_sample_update_checks_proposed_work_and_retains_previous_count
         resource_limits=XRayResourceLimits(maximum_samples_per_plot=10),
     )
     with pytest.raises(ValueError, match="samples"):
-        domain.update_points_per_figure(automatic)
-    assert domain.number_samples_per_plot == 2
-    assert domain.plan_workload().samples_per_pair == 2
-    with pytest.raises(ValueError, match="samples"):
         domain.configure(number_samples_per_plot=automatic)
     assert domain.number_samples_per_plot == 2
+    assert domain.plan_workload().samples_per_pair == 2
 
 
-@pytest.mark.parametrize("route", ["update", "configure"])
-def test_automatic_sample_count_plans_the_documented_default(route: str) -> None:
-    """An admitted automatic setting plans 3000 rows per pair.
-
-    The update method takes None, and the option interface takes an empty cell value.
-    """
+@pytest.mark.parametrize("automatic", [None, ""])
+def test_automatic_sample_count_plans_the_documented_default(automatic: object) -> None:
+    """An admitted automatic setting, None or an empty cell value, plans 3000 rows per pair."""
     domain = _bounded_domain()
-    domain.update_points_per_figure(7)
+    domain.configure(number_samples_per_plot=7)
     assert domain.plan_workload().sample_count == 7
-    if route == "update":
-        domain.update_points_per_figure(None)
-    else:
-        domain.configure(NumberOfSamplesPerPlot="")
+    domain.configure(NumberOfSamplesPerPlot=automatic)
     assert domain.number_samples_per_plot is None
     assert domain.plan_workload().samples_per_pair == 3000
 
@@ -650,7 +524,7 @@ def test_empty_domain_requires_variables_and_evaluator_for_dependent_operations(
     """An unconfigured domain rejects work that depends on missing definitions."""
     domain = XRayDomain()
     with pytest.raises(RuntimeError, match="variables"):
-        domain.get_design_box()
+        _ = domain.solution_box
     with pytest.raises(RuntimeError, match="evaluator"):
         domain.effective_evaluator()
     with pytest.raises(TypeError, match="resource_limits"):
@@ -679,7 +553,7 @@ def test_raw_function_mapping_receives_parameters_and_active_qoi_limits() -> Non
     assert_allclose(evaluation.performance_deficit[:, 0], [-0.25, 0.25])
     assert_allclose(calls[0], [2])
 
-    domain.update_quantities_of_interest_active_status(False)
+    domain.set_quantities_of_interest([replace(domain.quantities_of_interest[0], active=False)])
     disabled = domain.effective_evaluator().evaluate(np.array([[100.0, 0.0]]))
     assert disabled.performance_deficit[0, 0] <= 0
 
@@ -708,7 +582,7 @@ def test_raw_mapping_conversion_policies_and_physical_limits_are_domain_owned() 
     evaluation = domain.effective_evaluator().evaluate(np.zeros((1, 2)))
     np.testing.assert_allclose(evaluation.performance_deficit, [[-0.03125]], atol=1e-12)
     np.testing.assert_allclose(evaluation.physical_feasibility_deficit, [[-0.25]], atol=1e-12)
-    domain.update_quantities_of_interest_upper_limits(0.1)
+    domain.set_quantities_of_interest([replace(domain.quantities_of_interest[0], upper=0.1)])
     updated = domain.effective_evaluator().evaluate(np.zeros((1, 2)))
     np.testing.assert_allclose(updated.performance_deficit, [[0.3]], atol=1e-12)
     np.testing.assert_allclose(updated.physical_feasibility_deficit, [[-0.25]], atol=1e-12)

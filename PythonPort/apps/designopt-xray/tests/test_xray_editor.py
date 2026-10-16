@@ -62,10 +62,10 @@ def test_exact_editor_accepts_disjoint_bounds_atomically_and_restores_rejection(
             controller.editors[f"Design:0:{column}"].set_val(value)
         _apply_focused_editor_row(controller)
         np.testing.assert_allclose(
-            controller.domain.get_design_space(0).ravel(), [10, 20], atol=1e-12
+            controller.domain.design_space.as_array()[:, 0], [10, 20], atol=1e-12
         )
         np.testing.assert_allclose(
-            controller.domain.get_design_box(0).ravel(), [12.00000001, 18], atol=1e-12
+            controller.domain.solution_box.as_array()[:, 0], [12.00000001, 18], atol=1e-12
         )
         handle = controller.active_job
         assert handle is not None

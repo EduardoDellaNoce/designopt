@@ -52,7 +52,7 @@ def test_slider_edit_requires_refresh_before_sample_selection(tmp_path: Path) ->
     controller = editing_controller(tmp_path)
     try:
         controller.sliders[0].set_val((3, 7))
-        assert_allclose(controller.domain.get_design_box(0), [[3], [7]], atol=1e-12)
+        assert_allclose(controller.domain.solution_box.as_array()[:, 0], [3, 7], atol=1e-12)
         assert controller.select_nearest((0, 1), 0, 0) is None
         controller.refresh()
         selected = controller.select_nearest((0, 1), 0, 0)
@@ -199,7 +199,7 @@ def test_cross_axes_motion_preserves_origin_interval() -> None:
             x, y = axes.transData.transform(point)
             canvas.callbacks.process(name, MouseEvent(name, canvas, x, y, button=1))
         np.testing.assert_allclose(
-            controller.domain.get_design_box(0).ravel(), [-0.5, 0.5], atol=1e-12
+            controller.domain.solution_box.as_array()[:, 0], [-0.5, 0.5], atol=1e-12
         )
     finally:
         controller.close()
@@ -233,7 +233,7 @@ def test_render_failure_preserves_valid_drag_controls_and_recovers() -> None:
             x, y = axes.transData.transform(point)
             canvas.callbacks.process(name, MouseEvent(name, canvas, x, y, button=1))
         np.testing.assert_allclose(
-            controller.domain.get_design_box(0).ravel(), [-0.4, 0.5], atol=1e-12
+            controller.domain.solution_box.as_array()[:, 0], [-0.4, 0.5], atol=1e-12
         )
     finally:
         controller.close()
@@ -246,9 +246,10 @@ def test_setter_then_other_checkbox_preserves_both_model_edits() -> None:
         controller.set_qoi_active(0, False)
         assert controller.qoi_checkboxes is not None
         controller.qoi_checkboxes.set_active(1)
-        np.testing.assert_array_equal(
-            controller.domain.get_quantities_of_interest_active_status(), [False, False]
-        )
+        assert [item.active for item in controller.domain.quantities_of_interest] == [
+            False,
+            False,
+        ]
     finally:
         controller.close()
 
@@ -267,9 +268,7 @@ def test_duplicate_qoi_labels_toggle_the_clicked_requirement() -> None:
     try:
         assert controller.qoi_checkboxes is not None
         controller.qoi_checkboxes.set_active(1)
-        np.testing.assert_array_equal(
-            domain.get_quantities_of_interest_active_status(), [True, False]
-        )
+        assert [item.active for item in domain.quantities_of_interest] == [True, False]
     finally:
         controller.close()
 
@@ -280,20 +279,21 @@ def test_controller_setters_preserve_valid_state_after_rejected_edits(tmp_path: 
     domain, runtime = controller.domain, controller.runtime
     try:
         controller.set_solution_box(0, 3.0, 7.0)
-        assert_allclose(domain.get_design_box(0), [[3.0], [7.0]])
+        assert_allclose(domain.solution_box.as_array()[:, 0], [3.0, 7.0])
         controller.set_design_space(0, -1.0, 11.0)
-        assert_allclose(domain.get_design_space(0), [[-1.0], [11.0]])
+        assert_allclose(domain.design_space.as_array()[:, 0], [-1.0, 11.0])
         with pytest.raises(ValueError, match="solution box"):
             controller.set_design_space(0, 4.0, 6.0)
         with pytest.raises(ValueError, match="normalized-deficit"):
             controller.set_qoi_limits(0, -2.0, 2.0)
-        assert_allclose(domain.get_quantities_of_interest_limits(0), [[-1.0], [0.5]])
+        quantity = domain.quantities_of_interest[0]
+        assert (quantity.lower, quantity.upper) == (-1.0, 0.5)
         with pytest.raises(ValueError, match="normalized-deficit"):
             controller.set_qoi_limits(0, 3.0, 2.0)
         controller.set_parameter(0, 5.0)
-        assert_allclose(domain.get_design_parameters(), [5.0])
+        assert domain.parameters[0].value == pytest.approx(5.0)
         controller.set_qoi_active(0, False)
-        assert not domain.get_quantities_of_interest_active_status()[0]
+        assert not domain.quantities_of_interest[0].active
         controller.set_qoi_active(0, True)
         assert controller.refresh(evaluate=False) == runtime.projections
     finally:
@@ -303,12 +303,12 @@ def test_controller_setters_preserve_valid_state_after_rejected_edits(tmp_path: 
 def test_paired_limit_failure_preserves_prior_interval() -> None:
     """An invalid upper limit cannot commit a new lower limit."""
     domain = zero_measure_domain()
-    before = domain.get_quantities_of_interest_limits()
+    before = domain.quantities_of_interest
     controller = create_xray_gui(domain, show=False)
     try:
         with pytest.raises(ValueError):
             controller.set_qoi_limits(0, -2, np.nan)
-        np.testing.assert_allclose(domain.get_quantities_of_interest_limits(), before, atol=1e-12)
+        assert domain.quantities_of_interest == before
     finally:
         controller.close()
 
@@ -335,11 +335,13 @@ def test_public_record_setters_reject_invalid_indices_without_changing_state(
         revision = controller.domain.revision
         with pytest.raises((TypeError, ValueError)):
             getattr(controller, method)(index, *args)
-        np.testing.assert_allclose(controller.domain.get_design_box(), [[0, 0], [1, 1]], atol=1e-12)
         np.testing.assert_allclose(
-            controller.domain.get_design_space(), [[0, 0], [1, 1]], atol=1e-12
+            controller.domain.solution_box.as_array(), [[0, 0], [1, 1]], atol=1e-12
         )
-        np.testing.assert_allclose(controller.domain.get_design_parameters(), [0.25], atol=1e-12)
+        np.testing.assert_allclose(
+            controller.domain.design_space.as_array(), [[0, 0], [1, 1]], atol=1e-12
+        )
+        assert controller.domain.parameters[0].value == pytest.approx(0.25)
         assert controller.domain.quantities_of_interest[0].upper == pytest.approx(0.5)
         assert controller.domain.quantities_of_interest[0].active
         assert controller.domain.revision == revision

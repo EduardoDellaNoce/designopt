@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- Behavior change: the job deadline `maximum_wall_time_seconds` is a stop condition of the cooperative checks, not a
+  timer thread. After the deadline, a projection job stops at its next check between batches or pairs and reports
+  `XRayJobTimedOut`. An optimization reports the timeout when the optimizer returns. Before, a timer reported the
+  timeout at the deadline while the model kept running, and new jobs were rejected until the model returned. Now the
+  job stays active until the worker stops, and the worker is then free for the next job. The timeout status says that
+  the result was discarded. `close()` waits for the worker at most until the deadline. `XRayJobService` takes a
+  `clock` instead of `timer_factory`. `worker_diagnostics`, `XRayWorkerDiagnostics`, and `wait_for_worker` are
+  removed, because a final job event now means that the worker stopped. The aliases `XRayProjectionJobResult` and
+  `XRayOptimizationJobResult` are removed; use `XRayProjectionResult` and `XRayOptimizationResult`.
+- Behavior change: while a background job runs, `set_solution_box`, `set_design_space`, `set_qoi_limits`,
+  `set_qoi_active`, `set_parameter`, `refresh()` with evaluation, and `optimize()` raise `RuntimeError` and change
+  nothing. Before, they evaluated the model on the controller thread while the worker used the same model object, and
+  the job result was then discarded. `set_qoi_active` raises `TypeError` for an `active` value that is not Boolean.
+  A non-finite parameter value in the editor reports the parameter record message.
+- All background work starts through one controller method. A completed job result is checked against the identity
+  and revision that its record holds. Plots, exports, and keyboard shortcuts are unchanged: the engine probe compared
+  rendered figures, saved images, archives, tables, and job events bit for bit. The application source has 3,320
+  instead of 3,579 lines.
 - The README now holds the application contracts of the removed workspace page `docs/xray.md`: job cancellation and
   deadlines, controller error handling, selection status, and the window design. It links
   the designopt-sso README for the engine. The old page said that most `patch_options` are not interpreted; the

@@ -1,6 +1,6 @@
 """Check background X-Ray jobs and controller result commitment.
 
-Control configured function completion and deadline events with synchronization signals.
+Control model completion with synchronization signals and deadlines with a controlled clock.
 Verify that isolated work leaves the live session unchanged until its controller commits the result.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
@@ -9,7 +9,6 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from threading import Event, Thread
 
 import numpy as np
@@ -23,6 +22,8 @@ from designopt.sso import (
     LeannessPolicy,
     QuantityOfInterest,
     XRayDomain,
+    XRayOptimizationResult,
+    XRayProjectionResult,
     XRayResourceLimits,
     XRaySession,
 )
@@ -34,8 +35,6 @@ from designopt.xray._jobs import (
     XRayJobProgress,
     XRayJobService,
     XRayJobTimedOut,
-    XRayOptimizationJobResult,
-    XRayProjectionJobResult,
 )
 
 
@@ -84,37 +83,16 @@ class _FailingEvaluator:
         raise self.error
 
 
-class _ControlledTimer:
-    """Timer whose scheduled function runs only when the test requests it."""
+class _Clock:
+    """Return a monotonic time in seconds that only the test advances."""
 
-    def __init__(
-        self,
-        interval: float,
-        callback: Callable[..., None],
-        args: tuple[object, ...],
-    ) -> None:
-        """Store one scheduled function and provide the start and cancel methods required by the
-        service.
-        """
-        self.interval = interval
-        self.callback = callback
-        self.args = args
-        self.daemon = False
-        self.started = False
-        self.cancelled = False
+    def __init__(self) -> None:
+        """Start at time zero."""
+        self.now = 0.0
 
-    def start(self) -> None:
-        """Record that the deadline timer was started."""
-        self.started = True
-
-    def cancel(self) -> None:
-        """Record that scheduling was cancelled."""
-        self.cancelled = True
-
-    def fire(self) -> None:
-        """Run the scheduled function synchronously."""
-        assert self.started
-        self.callback(*self.args)
+    def __call__(self) -> float:
+        """Return the current controlled time."""
+        return self.now
 
 
 def _session(
@@ -137,47 +115,54 @@ def _session(
     return XRaySession(domain)
 
 
-def test_worker_deadline_releases_ownership_and_discards_late_result() -> None:
-    """A supervising deadline emits once and a late isolated result stays hidden."""
+def test_projection_job_stops_at_its_first_check_after_the_deadline() -> None:
+    """A passed deadline stops projection work, discards it, and frees the worker.
 
+    The first evaluator call blocks while the controlled clock passes the 30 s deadline.
+    The check after that pair ends the job, so the three-pair job reports a timeout.
+    """
     evaluator = _BlockingEvaluator()
-    session = _session(evaluator, dimensions=2, timeout_seconds=30.0)
-    timers: list[_ControlledTimer] = []
-
-    def _timer_factory(*args: object) -> _ControlledTimer:
-        timer = _ControlledTimer(*args)  # type: ignore[arg-type]
-        timers.append(timer)
-        return timer
-
-    service = XRayJobService(timer_factory=_timer_factory)  # type: ignore[arg-type]
+    session = _session(evaluator, dimensions=3, timeout_seconds=30.0)
+    clock = _Clock()
+    service = XRayJobService(clock=clock)
     try:
         handle = service.submit_projection_evaluation(session, number_samples=2)
         assert evaluator.started.wait(5)
-        deadlines = [timer for timer in timers if timer.started]
-        assert deadlines
-        for deadline in deadlines:
-            assert deadline.interval == pytest.approx(30.0)
-            deadline.fire()
+        clock.now = 30.0
+        evaluator.release.set()
         assert service.wait(handle, 5)
         events = service.poll_events()
         timeout = next(event for event in events if isinstance(event, XRayJobTimedOut))
         assert timeout.handle == handle
         assert timeout.timeout_seconds == pytest.approx(30.0)
-        assert not service.is_running(handle)
-        diagnostics = service.worker_diagnostics()
-        assert handle in diagnostics.residual_callbacks
-        assert handle in diagnostics.timed_out_callbacks
-        assert diagnostics.interpreter_exit_may_wait
-        service.shutdown(wait=False)
-        assert service.worker_diagnostics().closed
-        with pytest.raises(RuntimeError):
+        assert not any(isinstance(event, XRayJobCompleted) for event in events)
+        assert session.projections == ()
+        assert not service.is_running()
+        later = service.submit_projection_evaluation(session, number_samples=2)
+        assert service.wait(later, 5)
+        assert any(isinstance(event, XRayJobCompleted) for event in service.poll_events())
+    finally:
+        evaluator.release.set()
+        service.shutdown()
+
+
+def test_default_shutdown_does_not_wait_for_a_worker_past_its_deadline() -> None:
+    """Closing after the deadline returns while the blocked model call still runs."""
+    evaluator = _BlockingEvaluator()
+    session = _session(evaluator, dimensions=2, timeout_seconds=30.0)
+    clock = _Clock()
+    service = XRayJobService(clock=clock)
+    try:
+        handle = service.submit_projection_evaluation(session, number_samples=2)
+        assert evaluator.started.wait(5)
+        clock.now = 31.0
+        service.shutdown()
+        assert service.is_running(handle)
+        with pytest.raises(RuntimeError, match="shut down"):
             service.submit_projection_evaluation(session, number_samples=2)
         evaluator.release.set()
-        assert evaluator.finished.wait(5)
-        assert service.wait_for_worker(handle, 5)
-        assert not service.worker_diagnostics().residual_callbacks
-        assert not service.worker_diagnostics().interpreter_exit_may_wait
-        assert not any(isinstance(event, XRayJobCompleted) for event in service.poll_events())
+        assert service.wait(handle, 5)
+        assert any(isinstance(event, XRayJobCancelled) for event in service.poll_events())
         assert session.projections == ()
     finally:
         evaluator.release.set()
@@ -196,7 +181,6 @@ def test_projection_job_delivers_progress_without_exposing_partial_results() -> 
         )
         assert service.wait(handle, 5)
         assert session.projections == ()
-        assert session.evaluation_data == ()
         events = service.poll_events()
         progress = [event for event in events if isinstance(event, XRayJobProgress)]
         completed = [event for event in events if isinstance(event, XRayJobCompleted)]
@@ -206,7 +190,7 @@ def test_projection_job_delivers_progress_without_exposing_partial_results() -> 
         assert completed_work == sorted(completed_work)
         assert completed_work[-1] == 3
         assert len(completed) == 1
-        assert isinstance(completed[0].result, XRayProjectionJobResult)
+        assert isinstance(completed[0].result, XRayProjectionResult)
         assert len(completed[0].result.projections) == 3
     finally:
         service.shutdown()
@@ -295,8 +279,8 @@ def test_optimization_proposal_is_handed_off_without_live_commitment() -> None:
         completion = next(
             event for event in service.poll_events() if isinstance(event, XRayJobCompleted)
         )
-        assert isinstance(completion.result, XRayOptimizationJobResult)
-        assert completion.result.work_plan.evaluations == 60
+        assert isinstance(completion.result, XRayOptimizationResult)
+        assert completion.result.work_plan.evaluation_count == 60
         assert not completion.result.work_plan.hard_deadline_enforced
         assert session.optimization is None
         np.testing.assert_allclose(
@@ -346,7 +330,7 @@ def test_controller_commits_worker_result_only_during_owner_thread_poll() -> Non
     )
     try:
         prior = [projection.samples.copy() for projection in session.projections]
-        prior_revision = session.projection_revision
+        prior_result = session.projection_result
         controller.figure.canvas.callbacks.process(
             "key_press_event", KeyEvent("key_press_event", controller.figure.canvas, "u")
         )
@@ -357,9 +341,10 @@ def test_controller_commits_worker_result_only_during_owner_thread_poll() -> Non
         assert controller.job_service.wait(handle, 5)
         for projection, samples in zip(session.projections, prior, strict=True):
             np.testing.assert_allclose(projection.samples, samples, atol=1e-12)
-        assert session.projection_revision == prior_revision
+        assert session.projection_result is prior_result
         controller.poll_jobs()
-        assert session.projection_revision == session.domain.revision
+        assert session.projection_result is not prior_result
+        assert session.is_current("projection")
         assert {projection.dimensions for projection in session.projections} == {(0, 1)}
         assert any(
             not np.allclose(projection.samples, samples, atol=1e-12)
@@ -383,6 +368,47 @@ def test_controller_commits_worker_result_only_during_owner_thread_poll() -> Non
         thread.join(5)
         assert len(errors) == 1
         assert isinstance(errors[0], RuntimeError)
+    finally:
+        evaluator.release.set()
+        controller.close()
+
+
+def test_public_model_work_waits_for_the_active_background_job() -> None:
+    """A setter, an evaluating refresh, or an optimization during a job changes nothing.
+
+    The job evaluates a copy of the earlier inputs with the same model object, so these
+    synchronous methods refuse to run until it finishes.
+    """
+    evaluator = _BlockingEvaluator(block_after=1)
+    session = _session(evaluator, dimensions=2)
+    controller = create_xray_gui(session.domain, session, show=False)
+    try:
+        controller.figure.canvas.callbacks.process(
+            "key_press_event", KeyEvent("key_press_event", controller.figure.canvas, "u")
+        )
+        handle = controller.active_job
+        assert handle is not None
+        assert evaluator.started.wait(5)
+        box, revision = session.domain.solution_box.as_array(), session.domain.revision
+        for request in (
+            lambda: controller.set_solution_box(0, -0.1, 0.1),
+            lambda: controller.set_qoi_active(0, False),
+            controller.refresh,
+            controller.optimize,
+        ):
+            with pytest.raises(RuntimeError, match="background job"):
+                request()
+        np.testing.assert_allclose(session.domain.solution_box.as_array(), box, atol=1e-12)
+        assert session.domain.revision == revision
+        assert session.domain.quantities_of_interest[0].active
+        evaluator.release.set()
+        assert controller.job_service.wait(handle, 5)
+        controller.poll_jobs()
+        assert controller.ready
+        controller.set_solution_box(0, -0.1, 0.1)
+        np.testing.assert_allclose(
+            session.domain.solution_box.as_array()[:, 0], [-0.1, 0.1], atol=1e-12
+        )
     finally:
         evaluator.release.set()
         controller.close()
@@ -490,8 +516,10 @@ def test_sync_and_worker_results_share_numerical_and_commit_behavior(operation: 
             atol=1e-12,
         )
         if operation == "projection":
-            assert queued.last_work_plan == synchronous.last_work_plan
-            assert queued.projection_revision == queued.domain.revision
+            assert queued.projection_result is not None
+            assert synchronous.projection_result is not None
+            assert queued.projection_result.work_plan == synchronous.projection_result.work_plan
+            assert queued.is_current("projection")
             np.testing.assert_allclose(
                 queued.projections[0].samples, synchronous.projections[0].samples, atol=1e-12
             )
@@ -499,13 +527,15 @@ def test_sync_and_worker_results_share_numerical_and_commit_behavior(operation: 
                 queued.projections[0].score, synchronous.projections[0].score, atol=1e-12
             )
             np.testing.assert_allclose(
-                queued.evaluation_data[0].performance_deficit,
-                synchronous.evaluation_data[0].performance_deficit,
+                queued.projections[0].performance_deficit,
+                synchronous.projections[0].performance_deficit,
                 atol=1e-12,
             )
         else:
-            assert queued.last_optimization_work_plan == synchronous.last_optimization_work_plan
-            assert queued.optimization_revision == queued.domain.revision
+            assert queued.optimization_result is not None
+            assert synchronous.optimization_result is not None
+            assert queued.optimization_result.work_plan == synchronous.optimization_result.work_plan
+            assert queued.is_current("optimization")
             assert queued.optimization is not None and synchronous.optimization is not None
             np.testing.assert_allclose(
                 [item.measure_after_trim for item in queued.optimization.iterations],

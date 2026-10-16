@@ -66,7 +66,7 @@ def test_controller_exports_current_projection_evidence(tmp_path: Path) -> None:
                 )
                 assert_allclose(
                     archive[f"projection_{index}_performance_deficit"],
-                    runtime.evaluation_data[index].performance_deficit,
+                    projection.performance_deficit,
                     atol=1e-12,
                 )
     finally:
@@ -193,7 +193,7 @@ def test_controller_save_failure_is_recoverable(tmp_path: Path) -> None:
         assert set(tmp_path.iterdir()) == prior_entries
         assert blocked_directory.read_bytes() == prior_bytes
         controller.set_solution_box(0, 3.0, 7.0)
-        assert_allclose(controller.domain.get_design_box(0), [[3.0], [7.0]])
+        assert_allclose(controller.domain.solution_box.as_array()[:, 0], [3.0, 7.0])
     finally:
         controller.close()
 

@@ -13,6 +13,7 @@ from __future__ import annotations
 import csv
 import json
 from collections.abc import Mapping
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -282,8 +283,7 @@ def test_complex_sampler_is_rejected_before_real_conversion(
     session = XRaySession(_two_row_domain(lambda samples: samples[:, :1], sampling_method=sampler))
     with pytest.raises(ValueError, match="sampling_method"):
         session.evaluate_projections()
-    assert not session.projections
-    assert not session.evaluation_data
+    assert session.projection_result is None
 
 
 def test_xray_projection_evaluation_is_cancellable_and_transactional() -> None:
@@ -299,11 +299,11 @@ def test_xray_projection_evaluation_is_cancellable_and_transactional() -> None:
         desired_pairs=((0, 1), (0, 2), (1, 2)),
     )
     session = XRaySession(domain)
-    prior_projections = session.evaluate_projections(
+    session.evaluate_projections(
         number_samples=2,
         rng=np.random.default_rng(7),
     )
-    prior_evaluations = session.evaluation_data
+    prior_result = session.projection_result
     cancelled = False
     progress: list[tuple[int, int]] = []
 
@@ -320,8 +320,7 @@ def test_xray_projection_evaluation_is_cancellable_and_transactional() -> None:
             rng=np.random.default_rng(8),
         )
     assert progress == [(1, 3)]
-    assert session.projections is prior_projections
-    assert session.evaluation_data is prior_evaluations
+    assert session.projection_result is prior_result
 
 
 def test_qoi_activation_masks_normalized_object_evaluators() -> None:
@@ -339,7 +338,7 @@ def test_qoi_activation_masks_normalized_object_evaluators() -> None:
     )
     session = XRaySession(domain)
     assert not np.any(session.evaluate_projections()[0].is_good)
-    domain.update_quantities_of_interest_active_status(False, 0)
+    domain.set_quantities_of_interest([replace(domain.quantities_of_interest[0], active=False)])
     assert np.all(session.evaluate_projections()[0].is_good)
 
 
@@ -354,7 +353,7 @@ def test_session_projection_exports_model_rejection_separately(tmp_path: Path) -
             return DesignEvaluation(np.array([[0.2], [np.inf]]), np.empty((len(samples), 0)))
 
     domain = _offset_domain(MixedEvaluator())
-    domain.update_quantities_of_interest_active_status(False, 0)
+    domain.set_quantities_of_interest([replace(domain.quantities_of_interest[0], active=False)])
     session = XRaySession(domain)
     session.evaluate_projections(rng=np.random.default_rng(8))
     projection = session.projections[0]
@@ -450,8 +449,7 @@ def test_session_rejects_raw_type_changes_between_projection_pairs() -> None:
     session = XRaySession(domain)
     with pytest.raises(ValueError, match="schema"):
         session.evaluate_projections(maximum_evaluation_batch_size=2)
-    assert not session.projections
-    assert not session.evaluation_data
+    assert session.projection_result is None
 
 
 def test_consistent_large_integer_raw_values_survive_batching_and_export(tmp_path: Path) -> None:
@@ -471,7 +469,8 @@ def test_consistent_large_integer_raw_values_survive_batching_and_export(tmp_pat
     session = XRaySession(_two_row_domain(IntegerRaw()))
     session.evaluate_projections(rng=np.random.default_rng(2), maximum_evaluation_batch_size=1)
     np.testing.assert_array_equal(
-        session.evaluation_data[0].metadata["performance_measure"], [[2**53 + 1], [2**53 + 1]]
+        session.projections[0].evaluator_output["performance_measure"],
+        [[2**53 + 1], [2**53 + 1]],
     )
     with np.load(session.export_npz(tmp_path / "integer.npz"), allow_pickle=False) as archive:
         np.testing.assert_array_equal(
@@ -500,7 +499,7 @@ def test_known_raw_numeric_evidence_owns_returned_callback_buffers() -> None:
     session.evaluate_projections()
     source[:] = 0.9
     np.testing.assert_allclose(
-        session.evaluation_data[0].metadata["performance_measure"], [[0.2], [0.4]], atol=1e-12
+        session.projections[0].evaluator_output["performance_measure"], [[0.2], [0.4]], atol=1e-12
     )
 
 
@@ -538,7 +537,7 @@ def test_xray_resource_limits_reject_work_before_allocation() -> None:
         number_samples_per_plot=4,
         resource_limits=limits,
     )
-    assert domain.validate_projection_workload() == 12
+    assert domain.plan_workload().sample_count == 12
     with pytest.raises(ValueError, match="projection samples"):
         XRaySession(domain).evaluate_projections(number_samples=5)
 
@@ -559,29 +558,29 @@ def test_xray_work_plan_covers_evaluations_figures_memory_and_exports() -> None:
     )
     plan = domain.plan_workload()
     assert isinstance(plan, XRayWorkPlan)
-    assert plan.selected_pair_count == 2
-    assert plan.samples == 8
-    assert plan.evaluations == 8
-    assert plan.figures == 2
+    assert plan.pairs == ((0, 1), (0, 2))
+    assert plan.sample_count == 8
+    assert plan.evaluation_count == 8
+    assert plan.figure_count == 2
     # Eight retained rows contain three float64 coordinates and one deficit.
     minimum_numeric_bytes = 8 * (3 + 1) * np.dtype(np.float64).itemsize
-    assert plan.memory_bytes >= minimum_numeric_bytes
-    assert plan.export_rows == 8
-    assert plan.export_bytes >= minimum_numeric_bytes
-    assert dict(plan.as_mapping())["sample_count"] == 8
+    assert plan.memory_estimate_bytes >= minimum_numeric_bytes
+    assert plan.export_row_count == 8
+    assert plan.export_byte_estimate >= minimum_numeric_bytes
     session = XRaySession(domain)
     session.evaluate_projections(rng=np.random.default_rng(44))
-    effective_plan = session.last_work_plan
+    assert session.projection_result is not None
+    effective_plan = session.projection_result.work_plan
     assert isinstance(effective_plan, XRayWorkPlan)
-    assert effective_plan.samples == 8
-    assert effective_plan.evaluations == sum(
-        evaluation.performance_deficit.shape[0] for evaluation in session.evaluation_data
+    assert effective_plan.sample_count == 8
+    assert effective_plan.evaluation_count == sum(
+        projection.performance_deficit.shape[0] for projection in session.projections
     )
-    assert effective_plan.figures == len(session.projections)
-    assert effective_plan.export_rows == 8
+    assert effective_plan.figure_count == len(session.projections)
+    assert effective_plan.export_row_count == 8
     retained_numeric_bytes = sum(
-        evaluation.performance_deficit.nbytes + evaluation.physical_feasibility_deficit.nbytes
-        for evaluation in session.evaluation_data
+        projection.performance_deficit.nbytes + projection.physical_feasibility_deficit.nbytes
+        for projection in session.projections
     )
     retained_projection_bytes = sum(
         projection.samples.nbytes
@@ -592,9 +591,11 @@ def test_xray_work_plan_covers_evaluations_figures_memory_and_exports() -> None:
         for projection in session.projections
     )
     assert effective_plan.retained_numeric_bytes == retained_numeric_bytes
-    assert effective_plan.memory_bytes >= retained_numeric_bytes + retained_projection_bytes
-    assert effective_plan.memory_bytes >= plan.memory_bytes
-    assert effective_plan.export_bytes >= plan.export_bytes
+    assert (
+        effective_plan.memory_estimate_bytes >= retained_numeric_bytes + retained_projection_bytes
+    )
+    assert effective_plan.memory_estimate_bytes >= plan.memory_estimate_bytes
+    assert effective_plan.export_byte_estimate >= plan.export_byte_estimate
     domain.resource_limits = XRayResourceLimits(
         maximum_memory_estimate_bytes=minimum_numeric_bytes - 1
     )
@@ -618,9 +619,9 @@ def test_xray_optimization_plan_preflights_schedule_and_memory() -> None:
         )
     )
     assert plan.iterations == 3
-    assert plan.evaluations == 60
+    assert plan.evaluation_count == 60
     assert plan.largest_batch_size == 30
-    assert plan.memory_bytes > 0
+    assert plan.memory_estimate_bytes > 0
     assert not plan.hard_deadline_enforced
 
     session.domain.resource_limits = XRayResourceLimits(maximum_total_evaluations=59)
@@ -694,7 +695,7 @@ def test_effective_memory_plan_bounds_all_retained_known_numeric_arrays(batch_si
     session = XRaySession(_constant_measure_domain())
     session.evaluate_projections(maximum_evaluation_batch_size=batch_size)
     arrays = []
-    for projection, evaluation in zip(session.projections, session.evaluation_data, strict=True):
+    for projection in session.projections:
         arrays.extend(
             [
                 projection.samples,
@@ -702,11 +703,11 @@ def test_effective_memory_plan_bounds_all_retained_known_numeric_arrays(batch_si
                 projection.is_good,
                 projection.is_feasible,
                 projection.requirement_violated,
-                evaluation.performance_deficit,
-                evaluation.physical_feasibility_deficit,
+                projection.performance_deficit,
+                projection.physical_feasibility_deficit,
             ]
         )
-        metadata = evaluation.metadata
+        metadata = projection.evaluator_output
         for name in (
             "performance_measure",
             "physical_feasibility_measure",
@@ -720,11 +721,10 @@ def test_effective_memory_plan_bounds_all_retained_known_numeric_arrays(batch_si
             )
             if value is not None:
                 arrays.append(np.asarray(value))
-    assert sum(array.nbytes for array in arrays) <= session.last_work_plan.memory_estimate_bytes
-    assert (
-        session.last_work_plan.memory_estimate_bytes
-        > session.domain.plan_workload().memory_estimate_bytes
-    )
+    assert session.projection_result is not None
+    plan = session.projection_result.work_plan
+    assert sum(array.nbytes for array in arrays) <= plan.memory_estimate_bytes
+    assert plan.memory_estimate_bytes > session.domain.plan_workload().memory_estimate_bytes
 
 
 def test_replacement_evaluation_counts_each_retained_numeric_array() -> None:
@@ -750,10 +750,10 @@ def test_replacement_evaluation_counts_each_retained_numeric_array() -> None:
     domain = _constant_measure_domain()
     domain.evaluator = SharedRaw()
     session = XRaySession(domain)
-    session.evaluate_projections(rng=np.random.default_rng(1))
-    first = session.last_work_plan.temporary_numeric_bytes
-    session.evaluate_projections(rng=np.random.default_rng(2))
-    assert session.last_work_plan.temporary_numeric_bytes - first == 118
+    first = session.compute_projections(rng=np.random.default_rng(1))
+    session.commit_result(first)
+    second = session.compute_projections(rng=np.random.default_rng(2))
+    assert second.work_plan.temporary_numeric_bytes - first.work_plan.temporary_numeric_bytes == 118
 
 
 def test_domain_edits_require_refresh_before_export(tmp_path: Path) -> None:
@@ -774,7 +774,7 @@ def test_public_compute_isolated_commit_rejects_changed_domain() -> None:
     session = XRaySession(domain)
     result = session.compute_projections(rng=np.random.default_rng(4))
     assert not session.projections
-    domain.update_design_box_lower_bounds(0.25, 0)
+    domain.set_solution_box([[0.25, 0], [1, 1]])
     with pytest.raises(ValueError, match="stale"):
         session.commit_result(result)
     assert not session.projections
@@ -789,7 +789,7 @@ def test_same_domain_snapshot_can_commit_complete_evidence() -> None:
     assert session.projections
     np.testing.assert_allclose(
         session.projections[0].samples[:, :1],
-        session.evaluation_data[0].metadata.performance_measure,
+        session.projections[0].evaluator_output.performance_measure,
         atol=1e-12,
     )
 
@@ -890,9 +890,7 @@ def test_snapshot_preserves_subclass_override_without_certifying_unknown_inputs(
     )
     session = XRaySession(domain)
     session.evaluate_projections(rng=np.random.default_rng(1))
-    np.testing.assert_allclose(
-        session.evaluation_data[0].performance_deficit, [[-7], [-7]], atol=1e-12
-    )
+    np.testing.assert_allclose(session.projections[0].performance_deficit, [[-7], [-7]], atol=1e-12)
     assert not session.result_configuration_status()["provenance_verifiable"]
 
 
@@ -919,9 +917,7 @@ def test_runtime_counter_and_cache_updates_accept_verified_results() -> None:
     assert status["inputs_match"]
     assert status["provenance_verifiable"]
     assert not status["results_are_stale"]
-    np.testing.assert_allclose(
-        session.evaluation_data[0].performance_deficit, [[-1], [-1]], atol=1e-12
-    )
+    np.testing.assert_allclose(session.projections[0].performance_deficit, [[-1], [-1]], atol=1e-12)
 
 
 def test_model_input_edit_rejects_completed_result_without_domain_assignment() -> None:
@@ -1005,7 +1001,9 @@ def test_color_edits_preserve_projection_and_optimizer_exports(tmp_path: Path) -
         rng=np.random.default_rng(9),
     )
     session.evaluate_projections(rng=np.random.default_rng(10))
-    domain.update_quantities_of_interest_color_when_violated((0, 1, 0), 0)
+    domain.set_quantities_of_interest(
+        [replace(domain.quantities_of_interest[0], violation_color=(0, 1, 0))]
+    )
     with np.load(session.export_npz(tmp_path / "colors.npz"), allow_pickle=False) as archive:
         record = json.loads(str(archive["session_record_json"]))
         np.testing.assert_allclose(
@@ -1155,7 +1153,7 @@ def test_partial_session_record_bounds_auxiliary_and_tags_unsupported_values() -
         )
 
     domain = _shifted_domain()
-    domain.system_evaluation = mapping
+    domain.evaluator = mapping
     session = XRaySession(domain)
     session.evaluate_projections()
     record = session.session_record()
@@ -1183,7 +1181,7 @@ def test_export_npz_contains_requirement_violated_and_evaluation_data(tmp_path: 
         )
         np.testing.assert_allclose(
             archive["projection_0_performance_deficit"],
-            session.evaluation_data[0].performance_deficit,
+            projections[0].performance_deficit,
             rtol=0,
             atol=1e-12,
         )
@@ -1239,11 +1237,11 @@ def test_projection_csv_ignores_unserialized_stale_optimization(tmp_path: Path) 
     assert all(row["classification"] == "Good" for row in rows)
     with pytest.raises(ValueError, match="stale optimization"):
         session.export_npz(tmp_path / "combined.npz")
-    bounds = session.domain.get_design_box().copy()
+    bounds = session.domain.solution_box.as_array()
     projection_samples = session.projections[0].samples.copy()
     session.discard_optimization()
     session.export_npz(tmp_path / "combined.npz")
-    np.testing.assert_allclose(session.domain.get_design_box(), bounds, atol=1e-12)
+    np.testing.assert_allclose(session.domain.solution_box.as_array(), bounds, atol=1e-12)
     np.testing.assert_allclose(session.projections[0].samples, projection_samples, atol=1e-12)
 
 
@@ -1261,7 +1259,8 @@ def test_archive_retains_effective_optimizer_inputs_completion_and_plans(tmp_pat
     assert record["optimization_options"]["state"] == "unavailable"
     assert native_options["number_samples"] == 3
     assert completion["termination_reason"] == str(result.termination_reason)
-    assert plan["evaluation_count"] == session.last_optimization_work_plan.evaluation_count
+    assert session.optimization_result is not None
+    assert plan["evaluation_count"] == session.optimization_result.work_plan.evaluation_count
     assert record["optimization_initial_rng_state"]["bit_generator"] == "PCG64"
     assert record["projection_initial_rng_state"]["bit_generator"] == "PCG64"
 

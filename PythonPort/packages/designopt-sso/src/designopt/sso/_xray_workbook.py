@@ -1,11 +1,11 @@
-"""Read and validate Box X-Ray workbooks and color themes.
+"""Read and validate Box X-Ray workbooks and their color themes.
 
 Parse the five required worksheets into domain records and a runtime session.
 
 Notes
 -----
-Bound archive, worksheet, text, and literal work before model updates. Defensive
-parsers read workbook metadata and theme definitions.
+A workbook is untrusted input. The archive, worksheet, text, and literal limits apply
+before any model update. Defensive parsers read the workbook metadata and the theme.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -14,9 +14,9 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from colorsys import hls_to_rgb, rgb_to_hls
-from dataclasses import dataclass
+from dataclasses import MISSING, dataclass, fields
 from numbers import Real
 from pathlib import Path
 from typing import Any, cast
@@ -25,7 +25,7 @@ from typing import Any, cast
 # Use defusedxml.sax for Simple API for XML (SAX) parsing.
 from xml.sax import SAXParseException  # nosec B406
 from xml.sax.handler import ContentHandler  # nosec B406
-from zipfile import BadZipFile, ZipFile, ZipInfo
+from zipfile import BadZipFile, ZipFile
 
 import numpy as np
 
@@ -44,6 +44,7 @@ from designopt.core.plotting.colors import (
 
 from ._xray_domain import (
     XRayDomain,
+    _option_name,
     _optional_text,
     _text,
 )
@@ -169,17 +170,11 @@ def parse_xray_workbook(
     sheets = _read_workbook(path, resource_limits)
     variables = _variables_from_rows(sheets["Design Variables"])
     parameters = _parameters_from_rows(sheets["Constant Parameters"])
-    quantities = _quantities_from_rows(
-        sheets["Quantities of Interest"],
-        resource_limits,
-    )
+    quantities = _quantities_from_rows(sheets["Quantities of Interest"], resource_limits)
     raw_pairs = _pairs_from_rows(sheets["Desired Plots"])
     options = _options_from_rows(sheets["Other Options"], resource_limits)
 
-    from dataclasses import fields
-
-    from ._xray_domain import _option_name
-
+    # Start from the supplied domain, apply the workbook, and validate a temporary domain.
     values = (
         {}
         if domain_configuration is None
@@ -201,6 +196,7 @@ def parse_xray_workbook(
         values["evaluator"] = evaluator
     parsed = XRayDomain(**values)
 
+    # Only a complete, valid workbook reaches the supplied objects.
     if domain_configuration is None:
         domain = parsed
     else:
@@ -215,14 +211,11 @@ def parse_xray_workbook(
 
 
 def _xlsx_path(filename: str | Path, limits: XRayResourceLimits) -> Path:
-    """Return a validated absolute workbook path.
+    """Return the resolved path of an admitted .xlsx workbook.
 
-    Append .xlsx when no suffix is supplied. Reject other suffixes, missing files,
-    oversized files, or invalid archives.
-
-    Notes
-    -----
-    File size and archive checks run before the workbook reader allocates worksheet data.
+    Append .xlsx when no suffix is supplied. Reject another suffix, a missing file, a file
+    above ``maximum_workbook_bytes``, and an archive that fails the archive checks. These
+    checks run before the workbook reader allocates worksheet data.
     """
     if not isinstance(filename, (str, Path)):
         raise TypeError("filename must be a path or string")
@@ -245,87 +238,52 @@ def _xlsx_path(filename: str | Path, limits: XRayResourceLimits) -> Path:
 
 
 def _validate_xlsx_archive(path: Path, limits: XRayResourceLimits) -> None:
-    """Validate the workbook archive before opening worksheets.
+    """Check the workbook archive metadata before any worksheet is opened.
 
-    Reject malformed, encrypted, or oversized .xlsx containers through the archive checks.
-
-    Notes
-    -----
-    Read member metadata and apply the shared archive policy. Convert malformed ZIP
-    containers to a workbook-specific ValueError.
+    Apply the shared member, expanded-size, and compression-ratio limits, the theme byte
+    limit, and the sheet limit, both for the declared sheets and for the worksheet members.
+    A file that is not a ZIP container raises ``ValueError``.
     """
     try:
         with ZipFile(path) as archive:
             members = archive.infolist()
-            _validate_xlsx_members(archive, members, limits)
+            validate_archive_members(members, limits)
+            for member in members:
+                if (
+                    re.fullmatch(r"xl/theme/[^/]+\.xml", member.filename)
+                    and member.file_size > limits.maximum_theme_bytes
+                ):
+                    raise ValueError(
+                        f"workbook theme {member.filename!r} declares {member.file_size:,} "
+                        f"bytes; the configured limit is {limits.maximum_theme_bytes:,}"
+                    )
+            if "xl/workbook.xml" in archive.namelist():
+                _validate_workbook_sheet_count(archive, limits)
+            worksheets = [
+                member
+                for member in members
+                if re.fullmatch(r"xl/worksheets/[^/]+\.xml", member.filename)
+            ]
+            if len(worksheets) > limits.maximum_sheets:
+                raise ValueError(
+                    f"Box X-Ray workbook contains {len(worksheets):,} worksheets; "
+                    f"the configured limit is {limits.maximum_sheets:,}"
+                )
     except BadZipFile as error:
         raise ValueError("Box X-Ray input is not a valid XLSX ZIP container") from error
 
 
-def _validate_xlsx_members(
-    archive: ZipFile,
-    members: Sequence[ZipInfo],
-    limits: XRayResourceLimits,
-) -> None:
-    """Validate workbook archive members and worksheet declarations.
+def _validate_workbook_sheet_count(archive: ZipFile, limits: XRayResourceLimits) -> None:
+    """Count the sheets that ``xl/workbook.xml`` declares, without building a document tree.
 
-    Apply member limits, theme byte limits, and declared worksheet count limits.
-
-    Parameters
-    ----------
-    archive : zipfile.ZipFile
-        Open XLSX container.
-    members : sequence of zipfile.ZipInfo
-        ZIP-member metadata returned by :meth:`ZipFile.infolist`.
-    limits : XRayResourceLimits
-        Workbook and worksheet resource policy.
+    Raise ``ValueError`` above ``maximum_sheets`` or for malformed metadata. Parsing needs
+    the defensive ``defusedxml`` dependency.
 
     Notes
     -----
-    Inspect archive metadata before the workbook reader runs. Shared checks bound expanded
-    sizes and compression ratios; streaming metadata counts declared sheets.
-    """
-    validate_archive_members(members, limits)
-    theme_members = [
-        member for member in members if re.fullmatch(r"xl/theme/[^/]+\.xml", member.filename)
-    ]
-    for member in theme_members:
-        if member.file_size > limits.maximum_theme_bytes:
-            raise ValueError(
-                f"workbook theme {member.filename!r} declares {member.file_size:,} bytes; "
-                f"the configured limit is {limits.maximum_theme_bytes:,}"
-            )
-    workbook_members = [member for member in members if member.filename == "xl/workbook.xml"]
-    if workbook_members:
-        _validate_workbook_sheet_count(archive, workbook_members[0], limits)
-    worksheet_members = [
-        member for member in members if re.fullmatch(r"xl/worksheets/[^/]+\.xml", member.filename)
-    ]
-    if len(worksheet_members) > limits.maximum_sheets:
-        raise ValueError(
-            f"Box X-Ray workbook contains {len(worksheet_members):,} worksheets; "
-            f"the configured limit is {limits.maximum_sheets:,}"
-        )
-
-
-def _validate_workbook_sheet_count(
-    archive: ZipFile,
-    member: ZipInfo,
-    limits: XRayResourceLimits,
-) -> None:
-    """Count declared workbook sheets without building a document tree.
-
-    Reject a sheet count above the configured limit or malformed workbook metadata.
-    Require the defensive parser dependency.
-    A namespace prefix identifies the XML vocabulary attached to an element name.
-    The sheet counter compares the element's local name after removing that prefix.
-
-    Notes
-    -----
-    A Simple API for XML (SAX) handler counts sheet elements from streamed Extensible
-    Markup Language (XML).
-    Ignore namespace prefixes when matching element names and forbid document type
-    definitions during parsing.
+    A Simple API for XML (SAX) handler sees each streamed start element. It compares the
+    local element name, after any namespace prefix, with ``sheet``. Document type
+    definitions are forbidden, which blocks entity expansion.
     """
     try:
         from defusedxml import sax as defensive_sax
@@ -399,7 +357,7 @@ def _validate_workbook_sheet_count(
                 )
 
     try:
-        with archive.open(member) as stream:
+        with archive.open("xl/workbook.xml") as stream:
             defensive_sax.parse(stream, _SheetCountHandler(), forbid_dtd=True)
     except _SheetLimitError:
         raise
@@ -436,59 +394,44 @@ class _WorksheetData:
     theme_colors: tuple[str, ...] = ()
 
 
-def _read_workbook(
-    path: Path,
-    limits: XRayResourceLimits,
-    *,
-    workbook_loader: Callable[..., Any] | None = None,
-) -> dict[str, _WorksheetData]:
-    """Read all required worksheets and their theme colors.
-
-    Require every required sheet and return normalized worksheet data keyed by sheet name.
-    The reader uses numeric formula results previously saved by Excel and does not recalculate
-    formulas. These stored results form a formula cache.
+def _read_workbook(path: Path, limits: XRayResourceLimits) -> dict[str, _WorksheetData]:
+    """Read the five required worksheets and the theme colors of an admitted workbook.
 
     Parameters
     ----------
     path : pathlib.Path
-        Validated workbook path whose archive admission checks have already passed.
+        Workbook that passed the archive checks.
     limits : XRayResourceLimits
-        Worksheet, archive, text, and theme resource limits.
-    workbook_loader : callable or None
-        Optional reader factory called with the path, ``read_only=True``, and ``data_only=True``.
-        Return a reader with ``sheetnames``, named sheet access, and ``close()``.
-        Omission uses the optional OpenPyXL dependency. The operation owns the returned reader.
+        Worksheet, text, and theme limits.
 
     Returns
     -------
     dict[str, _WorksheetData]
-        Normalized worksheet values and cell styles, indexed by required worksheet name.
+        Normalized values and cells of each required worksheet, keyed by its name.
 
     Raises
     ------
     ImportError
-        If no loader is supplied and the optional workbook reader dependency is unavailable.
+        If the optional OpenPyXL reader is not installed.
     ValueError
-        If required worksheets are missing or workbook content exceeds the resource limits.
+        If a required worksheet is missing or its content exceeds the limits.
 
     Notes
     -----
-    Check worksheet dimensions before reading data, open the workbook read-only, and use cached
-    formula values. Always close the reader after successful extraction or a parsing failure.
-    Supplying the factory controls reader ownership without changing process-wide module state.
+    Worksheet dimensions are checked from the XML before the reader loads any data. The
+    reader opens the workbook read-only and uses the formula results that Excel saved
+    (the formula cache); it does not recalculate formulas. It is always closed.
     """
-    if workbook_loader is None:
-        try:
-            from openpyxl import load_workbook
-        except ImportError as error:
-            raise ImportError(
-                "Box X-Ray workbook parsing requires: pip install 'designopt-core[io]'"
-            ) from error
-        workbook_loader = load_workbook
+    try:
+        from openpyxl import load_workbook
+    except ImportError as error:
+        raise ImportError(
+            "Box X-Ray workbook parsing requires: pip install 'designopt-core[io]'"
+        ) from error
     info = {
         item.title: item for item in preflight_workbook_worksheets(path, _reader_limits(limits))
     }
-    workbook = workbook_loader(path, read_only=True, data_only=True)
+    workbook = load_workbook(path, read_only=True, data_only=True)
     try:
         missing = [name for name in _SHEET_NAMES if name not in workbook.sheetnames]
         if missing:
@@ -552,10 +495,10 @@ def _reader_limits(limits: XRayResourceLimits) -> InputLimits:
 
 def _worksheet_rows(
     worksheet: object,
-    theme_colors: tuple[str, ...] = (),
-    limits: XRayResourceLimits | None = None,
+    theme_colors: tuple[str, ...],
+    limits: XRayResourceLimits,
     *,
-    info: WorksheetXMLInfo | None = None,
+    info: WorksheetXMLInfo | None,
 ) -> _WorksheetData:
     """Return normalized worksheet headers, nonempty rows, and cell metadata.
 
@@ -570,15 +513,15 @@ def _worksheet_rows(
     later fill resolution.
     """
     sheet = cast(Any, worksheet)
-    resource_limits = XRayResourceLimits() if limits is None else limits
     rows = cast(
         list[tuple[Any, ...]],
         list(
             iter_bounded_worksheet_rows(
-                sheet, limits=_reader_limits(resource_limits), values_only=False, info=info
+                sheet, limits=_reader_limits(limits), values_only=False, info=info
             )
         ),
     )
+
     if not rows:
         return _WorksheetData(frozenset(), (), theme_colors)
     headers = [_canonical_header(cell.value) for cell in rows[0]]
@@ -761,7 +704,7 @@ def _parameters_from_rows(
 
 def _quantities_from_rows(
     data: _WorksheetData,
-    limits: XRayResourceLimits | None = None,
+    limits: XRayResourceLimits,
 ) -> tuple[QuantityOfInterest, ...]:
     """Build quantity of interest records from worksheet rows.
 
@@ -833,7 +776,7 @@ def _pairs_from_rows(
 
 def _options_from_rows(
     data: _WorksheetData,
-    limits: XRayResourceLimits | None = None,
+    limits: XRayResourceLimits,
 ) -> dict[str, object]:
     """Read workbook options with bounded literal parsing and domain defaults.
 
@@ -850,9 +793,6 @@ def _options_from_rows(
     """
     required = ("description", "value")
     _require_headers(data, required, "Other Options")
-    resource_limits = XRayResourceLimits() if limits is None else limits
-    from ._xray_domain import _option_name
-
     names = [
         _option_name(_text(row.get("description")))
         for row, _ in data.rows
@@ -861,8 +801,6 @@ def _options_from_rows(
     if len(set(names)) != len(names):
         raise ValueError("workbook canonical option names must be unique")
     output: dict[str, object] = {}
-    from dataclasses import MISSING, fields
-
     defaults = {item.name: item for item in fields(XRayDomain) if item.init}
     for row, _ in data.rows:
         description = _text(row.get("description"))
@@ -874,9 +812,9 @@ def _options_from_rows(
             if _is_empty(raw_value)
             else parse_spreadsheet_value(
                 raw_value,
-                maximum_text_length=resource_limits.maximum_string_length,
-                maximum_nesting_depth=resource_limits.maximum_literal_depth,
-                maximum_elements=resource_limits.maximum_literal_elements,
+                maximum_text_length=limits.maximum_string_length,
+                maximum_nesting_depth=limits.maximum_literal_depth,
+                maximum_elements=limits.maximum_literal_elements,
             )
         )
         if _is_empty(value) or (isinstance(value, np.ndarray) and value.size == 0):
@@ -932,7 +870,7 @@ def _workbook_color(
     row: Mapping[str, object],
     cells: Mapping[str, object],
     theme_colors: tuple[str, ...],
-    limits: XRayResourceLimits | None = None,
+    limits: XRayResourceLimits,
 ) -> tuple[float, float, float]:
     """Return a quantity violation color from workbook values or cell fills.
 
@@ -947,13 +885,13 @@ def _workbook_color(
     explicit = row.get("colorofpointswhereviolated")
     if not _is_empty(explicit):
         if isinstance(explicit, str):
-            resource_limits = XRayResourceLimits() if limits is None else limits
             parsed = parse_spreadsheet_value(
                 explicit,
-                maximum_text_length=resource_limits.maximum_string_length,
-                maximum_nesting_depth=resource_limits.maximum_literal_depth,
-                maximum_elements=resource_limits.maximum_literal_elements,
+                maximum_text_length=limits.maximum_string_length,
+                maximum_nesting_depth=limits.maximum_literal_depth,
+                maximum_elements=limits.maximum_literal_elements,
             )
+
             if isinstance(parsed, np.ndarray) and parsed.size == 3:
                 color = np.asarray(parsed, dtype=float).reshape(3)
             else:

@@ -12,6 +12,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from threading import Event
 
 import numpy as np
@@ -241,7 +242,9 @@ def test_canvas_selection_rejects_stale_samples_and_refresh_clears_previous_quan
         assert observed
         np.testing.assert_allclose(observed[-1], [0.25, 0.25], atol=1e-12)
         observed.clear()
-        controller.domain.update_design_parameters(0.75, 0)
+        controller.domain.set_system_parameters(
+            [replace(controller.domain.parameters[0], value=0.75)]
+        )
         assert not controller.ready
         controller.figure.canvas.callbacks.process("button_press_event", event)
         assert not observed

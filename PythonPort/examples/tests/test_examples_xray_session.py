@@ -29,11 +29,17 @@ def test_headless_run_parses_workbook_and_evaluates_all_projections() -> None:
     """
     result = example.run(rng=np.random.default_rng(1))
     assert result.saved_directory is None
-    assert result.domain.get_design_variable_names() == ("F_1", "F_2", "m", "d1c", "d2c")
-    assert result.domain.get_quantities_of_interest_names() == ("E_rem", "a_max", "order")
+    assert [item.name for item in result.domain.variables] == ["F_1", "F_2", "m", "d1c", "d2c"]
+    assert [item.name for item in result.domain.quantities_of_interest] == [
+        "E_rem",
+        "a_max",
+        "order",
+    ]
     expected_pairs = set(combinations(range(len(result.domain.variables)), 2))
     assert {projection.dimensions for projection in result.session.projections} == expected_pairs
-    np.testing.assert_allclose(result.domain.get_design_parameters(), [15.4], atol=1e-12)
+    np.testing.assert_allclose(
+        [item.value for item in result.domain.parameters], [15.4], atol=1e-12
+    )
     anchor = result.domain.effective_evaluator().evaluate(
         np.array([[350e3, 350e3, 2000, 0.3, 0.3], [300e3, 400e3, 1500, 0.2, 0.4]])
     )
@@ -43,9 +49,7 @@ def test_headless_run_parses_workbook_and_evaluates_all_projections() -> None:
         rtol=1e-12,
         atol=1e-8,
     )
-    for projection, evaluation in zip(
-        result.session.projections, result.session.evaluation_data, strict=True
-    ):
+    for projection in result.session.projections:
         assert projection.samples.shape == (
             result.domain.number_samples_per_plot,
             len(result.domain.variables),
@@ -58,7 +62,7 @@ def test_headless_run_parses_workbook_and_evaluates_all_projections() -> None:
             (energy, np.maximum(-acceleration, acceleration - 320) / 320, force_1 - force_2)
         )
         np.testing.assert_allclose(
-            evaluation.performance_deficit[:3], expected, rtol=1e-12, atol=1e-8
+            projection.performance_deficit[:3], expected, rtol=1e-12, atol=1e-8
         )
 
 
@@ -70,7 +74,7 @@ def test_optimize_updates_the_retained_solution_box() -> None:
     accept more independent validation designs than the initial box.
     """
     initial_domain, _ = example.parse_xray_workbook(example.WORKBOOK)
-    initial_box = initial_domain.get_design_box()
+    initial_box = initial_domain.solution_box.as_array()
     result = example.run(optimize=True, rng=np.random.default_rng(2))
     assert result.session.optimization is not None
     assert len(result.session.optimization.iterations) > 0
@@ -122,15 +126,13 @@ def test_save_directory_writes_the_full_restored_export_bundle(tmp_path: Path) -
     with np.load(folder / "data.npz") as archive:
         assert "projection_0_requirement_violated" in archive.files
         assert "projection_0_performance_deficit" in archive.files
-        for index, (projection, evaluation) in enumerate(
-            zip(result.session.projections, result.session.evaluation_data, strict=True)
-        ):
+        for index, projection in enumerate(result.session.projections):
             np.testing.assert_allclose(
                 archive[f"projection_{index}_samples"], projection.samples, rtol=1e-12
             )
             np.testing.assert_allclose(
                 archive[f"projection_{index}_performance_deficit"],
-                evaluation.performance_deficit,
+                projection.performance_deficit,
                 rtol=1e-12,
             )
             np.testing.assert_array_equal(
@@ -159,17 +161,16 @@ def test_save_directory_writes_the_full_restored_export_bundle(tmp_path: Path) -
         "classification",
     } <= set(header)
     classification = header.index("classification")
-    design_columns = [header.index(name) for name in result.domain.get_design_variable_names()]
+    design_columns = [header.index(item.name) for item in result.domain.variables]
     exported_samples = np.array(
         [[float(row[column]) for column in design_columns] for row in rows[1:]]
     )
     np.testing.assert_allclose(exported_samples, expected_samples, rtol=1e-12, atol=1e-12)
-    expected_deficits = np.vstack(
-        [item.performance_deficit for item in result.session.evaluation_data]
-    )
+    expected_deficits = np.vstack([item.performance_deficit for item in result.session.projections])
     deficit_columns = [
-        header.index(f"deficit_{name}") for name in result.domain.get_quantities_of_interest_names()
+        header.index(f"deficit_{item.name}") for item in result.domain.quantities_of_interest
     ]
+
     exported_deficits = np.array(
         [[float(row[column]) for column in deficit_columns] for row in rows[1:]]
     )

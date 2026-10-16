@@ -10,6 +10,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -105,11 +106,11 @@ def test_shared_session_replacement_retires_prior_controls() -> None:
         with pytest.raises(RuntimeError, match="figure"):
             _ = previous.figure
         old_slider.set_val((0.25, 0.75))
-        np.testing.assert_allclose(domain.get_design_box(0), [[0], [1]], atol=1e-12)
+        np.testing.assert_allclose(domain.solution_box.as_array()[:, 0], [0, 1], atol=1e-12)
         assert replacement.ready
         assert independent.ready
         replacement.sliders[0].set_val((0.1, 0.9))
-        np.testing.assert_allclose(domain.get_design_box(0), [[0.1], [0.9]], atol=1e-12)
+        np.testing.assert_allclose(domain.solution_box.as_array()[:, 0], [0.1, 0.9], atol=1e-12)
     finally:
         previous.close()
         independent.close()
@@ -125,13 +126,16 @@ def test_color_edit_keeps_controller_ready_and_numeric_export_current(tmp_path: 
     """
     controller = create_xray_gui(_domain(_DeclaredModel()), show=False)
     try:
-        controller.domain.update_quantities_of_interest_color_when_violated((0, 1, 0), 0)
+        domain = controller.domain
+        domain.set_quantities_of_interest(
+            [replace(domain.quantities_of_interest[0], violation_color=(0, 1, 0))]
+        )
         assert controller.ready
         with np.load(controller.runtime.export_npz(tmp_path / "colors.npz")) as archive:
             np.testing.assert_allclose(
                 archive["projection_0_performance_deficit"], [[-1], [-1]], atol=1e-12
             )
-        controller.domain.update_quantities_of_interest_active_status(False, 0)
+        domain.set_quantities_of_interest([replace(domain.quantities_of_interest[0], active=False)])
         assert not controller.ready
     finally:
         controller.close()

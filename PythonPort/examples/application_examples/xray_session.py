@@ -175,7 +175,7 @@ def run(
 
 if __name__ == "__main__":
     result = run(save_directory=Path.cwd() / "RESULTS" / "XRay", show=True)
-    print(f"design variables: {result.domain.get_design_variable_names()}")
-    print(f"quantities of interest: {result.domain.get_quantities_of_interest_names()}")
+    print(f"design variables: {[item.name for item in result.domain.variables]}")
+    print(f"quantities of interest: {[item.name for item in result.domain.quantities_of_interest]}")
     print(f"projections evaluated: {len(result.session.projections)}")
     print(f"saved to: {result.saved_directory}")

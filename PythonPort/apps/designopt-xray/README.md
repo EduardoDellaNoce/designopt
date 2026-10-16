@@ -87,10 +87,18 @@ Each job evaluates a copied session on one background worker. The live session c
 Projection jobs check cancellation between variable pairs and evaluation batches.
 An optimization job cannot stop inside the optimizer; cancellation discards its result after the optimizer returns.
 The domain's `XRayResourceLimits.maximum_wall_time_seconds`, default 3,600 s, sets the job deadline.
-Worker deadlines discard results that arrive too late.
-They cannot stop arbitrary Python functions supplied by the caller.
-If a model function exceeds its deadline, new jobs are rejected until that function returns.
+After the deadline, the same checks stop a projection job, and the controller reports a timeout.
+An optimization reports the timeout when the optimizer returns. A result that arrives after the deadline is discarded.
+No check can interrupt model code that is running, so a model call that never returns keeps the job active.
 Therefore `XRayOptimizationWorkPlan.hard_deadline_enforced` is `False` for this in-process worker.
+`controller.close()` waits for the worker at most until the job deadline; a window close event does not wait.
+A model call that is still running can delay Python process exit, because Python cannot stop a thread from outside.
+
+Model work runs one computation at a time.
+While a background job runs, the controls that change model inputs are disabled.
+The public methods `set_solution_box`, `set_design_space`, `set_qoi_limits`, `set_qoi_active`, `set_parameter`,
+`refresh()` with evaluation, and `optimize()` raise `RuntimeError` and change nothing.
+The job evaluates a copy of the earlier inputs with the same model object, so a second evaluation would call that model from two threads.
 
 Synchronous engine methods return their result or raise the model error.
 Controller `refresh()`, `optimize()`, and `save_safely()` store a recoverable failure in `last_error` instead.
@@ -180,7 +188,8 @@ It has no workbook writer, so the table is a CSV file.
 ## Engine results and recorded evidence
 
 The controller computes results through the engine's `compute_projections` and `compute_optimization`.
-It applies them with `commit_result`, which rejects a result from another domain or revision.
+It applies them with `commit_result`, which rejects a result from another domain, revision, or declared model input.
+A direct domain edit during a job makes its result obsolete; the controller discards that result and reports it in the status.
 Changing the bound domain clears old samples so they cannot be used with a different domain.
 Before combining results, projection batches validate every raw-output and deficit channel.
 A channel is a named output array, such as raw performance measures or normalized deficits.
@@ -191,10 +200,3 @@ Session NPZ exports preserve raw measures, deficits, normalization and range met
 The record separates resolved operation inputs, completion details, effective work plans, and initial random number generator (RNG) states from domain defaults.
 The recorded inputs and producing configuration describe how results arose. This is provenance.
 It cannot verify hidden state inside caller-supplied model functions.
-
-`controller.job_service.worker_diagnostics()` reports `closed`, `residual_callbacks`, `timed_out_callbacks`, and `interpreter_exit_may_wait`.
-These fields identify running model functions and functions that exceeded their deadlines.
-These reports are separate from a job-completion message issued when its deadline expires.
-Closing a window can leave a Python function running and delay Python process exit.
-The controller discards its late result and clears the diagnostics when it finishes.
-The worker shares the Python process; the application cannot forcibly terminate only that worker thread.
