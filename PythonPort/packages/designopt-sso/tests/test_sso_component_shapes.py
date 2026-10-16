@@ -1,7 +1,7 @@
 """Test component shape samples and their limits.
 
 Shape samples are boundary designs taken from region evidence. They help later trimming keep the
-region outline. A row budget limits how many shape samples one call can add.
+region outline. A proposal cap limits the complement sampling work of one call.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -54,9 +54,9 @@ def _regions_with_excluded_shapes() -> tuple[PlanarRegion, PlanarRegion]:
     )
 
 
-@pytest.mark.parametrize("shape_type, row_limit", [(ShapeType.SIMPLE, 3), (ShapeType.ADVANCED, 6)])
+@pytest.mark.parametrize("shape_type, row_count", [(ShapeType.SIMPLE, 3), (ShapeType.ADVANCED, 6)])
 def test_default_shapes_preserve_eligible_evidence_within_component_bounds(
-    shape_type: ShapeType, row_limit: int
+    shape_type: ShapeType, row_count: int
 ) -> None:
     """Omit excluded extrema beyond the box while retaining in-box outside evidence."""
     box = Box([0.2, 0.25, 0.3], [0.6, 0.75, 0.7])
@@ -66,33 +66,16 @@ def test_default_shapes_preserve_eligible_evidence_within_component_bounds(
         box,
         shape_type,
         np.random.default_rng(19),
-        controls=ShapeSamplingControls(maximum_shape_samples=row_limit),
     ).samples
-    assert shapes.shape == (row_limit, 3)
+    assert shapes.shape == (row_count, 3)
     assert np.all(np.isfinite(shapes))
     assert np.all(shapes >= box.lower) and np.all(shapes <= box.upper)
     np.testing.assert_allclose(shapes.min(axis=0), [0.2, 0.25, 0.3], atol=1e-12)
     np.testing.assert_allclose(shapes.max(axis=0), [0.6, 0.75, 0.7], atol=1e-12)
 
 
-@pytest.mark.parametrize("shape_type, row_limit", [(ShapeType.SIMPLE, 2), (ShapeType.ADVANCED, 5)])
-def test_shape_budget_applies_to_total_eligible_augmentation_rows(
-    shape_type: ShapeType, row_limit: int
-) -> None:
-    """The combined inside/outside or component rows must fit one total budget."""
-    with pytest.raises(ValueError, match="maximum_shape_samples"):
-        sample_component_shapes(
-            _regions_with_excluded_shapes(),
-            ComponentLayout(([1], [0, 2]), 3),
-            Box([0.2, 0.25, 0.3], [0.6, 0.75, 0.7]),
-            shape_type,
-            np.random.default_rng(19),
-            controls=ShapeSamplingControls(maximum_shape_samples=row_limit),
-        )
-
-
 @pytest.mark.parametrize("shape_type", [ShapeType.SIMPLE, ShapeType.ADVANCED])
-def test_excluded_shapes_outside_the_box_do_not_consume_shape_budget(shape_type: ShapeType) -> None:
+def test_excluded_shapes_outside_the_box_add_no_shape_rows(shape_type: ShapeType) -> None:
     """A region with no eligible boundary evidence returns no augmentation rows."""
     region = PlanarRegion(
         Box([0], [1]),
@@ -105,7 +88,6 @@ def test_excluded_shapes_outside_the_box_do_not_consume_shape_budget(shape_type:
         Box([0.4], [0.6]),
         shape_type,
         np.random.default_rng(1),
-        controls=ShapeSamplingControls(maximum_shape_samples=0),
     ).samples
     assert shapes.shape == (0, 1)
 
@@ -127,8 +109,8 @@ def test_custom_advanced_complements_outside_current_box_are_rejected() -> None:
         )
 
 
-def test_shape_work_is_preflighted_and_inside_outside_groups_stay_separate() -> None:
-    """Simple shapes keep distinct membership groups and honor the row cap."""
+def test_simple_shapes_keep_inside_and_outside_groups_separate() -> None:
+    """Simple shapes keep distinct membership groups."""
     regions = (
         PlanarRegion(
             Box([0], [1]),
@@ -147,23 +129,12 @@ def test_shape_work_is_preflighted_and_inside_outside_groups_stay_separate() -> 
             ),
         ),
     )
-    layout = ComponentLayout(([0], [1]), 2)
-    with pytest.raises(ValueError, match="maximum_shape_samples"):
-        sample_component_shapes(
-            regions,
-            layout,
-            Box([0, 0], [1, 1]),
-            ShapeType.SIMPLE,
-            np.random.default_rng(1),
-            controls=ShapeSamplingControls(maximum_shape_samples=3),
-        )
     shapes = sample_component_shapes(
         regions,
-        layout,
+        ComponentLayout(([0], [1]), 2),
         Box([0, 0], [1, 1]),
         ShapeType.SIMPLE,
         np.random.default_rng(1),
-        controls=ShapeSamplingControls(maximum_shape_samples=4),
     ).samples
     assert shapes.shape == (4, 2)
     np.testing.assert_allclose(shapes.min(axis=0), [0.1, 0.1], atol=1e-12)
@@ -198,7 +169,7 @@ def test_advanced_shape_complements_use_the_configured_candidate_sampler() -> No
         Box([0.2, 0.3], [0.8, 0.7]),
         ShapeType.ADVANCED,
         np.random.default_rng(0),
-        controls=ShapeSamplingControls(maximum_shape_samples=4, candidate_sampler=sampler),
+        controls=ShapeSamplingControls(candidate_sampler=sampler),
     ).samples
     assert Box([0.2, 0.3], [0.8, 0.7]).classify(shapes)[0].all()
     np.testing.assert_allclose(shapes.min(axis=0), [0.2, 0.3], atol=1e-12)
@@ -394,27 +365,6 @@ def test_custom_shape_sampler_rows_outside_current_box_are_rejected(outside: flo
                 growth_rate=0.1,
                 adaptive_growth=False,
                 shape_sampler=_fixed_shape_sampler([[outside]]),
-            ),
-            rng=np.random.default_rng(2),
-        )
-
-
-def test_custom_shape_sampler_cannot_exceed_total_row_budget() -> None:
-    """Valid custom coordinates remain subject to the total shape row cap."""
-    with pytest.raises(ValueError, match="maximum_shape_samples"):
-        optimize_components(
-            _strictly_good,
-            [0.5],
-            Box([0], [1]),
-            ComponentLayout(([0],), 1),
-            options=ComponentSsoOptions(
-                maximum_exploration_iterations=1,
-                maximum_consolidation_iterations=0,
-                number_samples=1,
-                growth_rate=0.1,
-                adaptive_growth=False,
-                maximum_shape_samples=2,
-                shape_sampler=_fixed_shape_sampler([[0.45], [0.5], [0.55]]),
             ),
             rng=np.random.default_rng(2),
         )

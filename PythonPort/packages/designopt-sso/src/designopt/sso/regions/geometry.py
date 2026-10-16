@@ -16,7 +16,7 @@ from dataclasses import replace
 
 import numpy as np
 from scipy.optimize import linprog
-from scipy.spatial import ConvexHull
+from scipy.spatial import ConvexHull, QhullError
 
 from designopt.core.arrays import FloatArray, as_float_array
 
@@ -296,7 +296,8 @@ def _convex_vertices(region: CandidateRegion, maximum_cells: int) -> FloatArray:
     ------
     GeometryUnavailableError
         Work or arithmetic limits prevent reconstruction, or positive configured membership
-        tolerance cannot be certified from nominal geometry.
+        tolerance cannot be certified from nominal geometry. A Qhull failure on the reduced
+        vertices gives status ``arithmetic-unavailable``.
     ValueError
         The region representation is unsupported.
 
@@ -304,6 +305,10 @@ def _convex_vertices(region: CandidateRegion, maximum_cells: int) -> FloatArray:
     -----
     Convex sets are determined by their vertices. Redundant points can be removed without
     changing the represented set. An unfitted hull uses its initial proposal box.
+    The rank check uses NumPy's singular-value tolerance. Qhull, the convex-hull library that
+    SciPy calls, uses its own roundoff estimate. A nearly flat vertex set can pass the rank
+    check and still make Qhull report a flat initial simplex. The canonical vertex set is then
+    not established, so the comparison reports unavailable geometry instead of a key or a change.
     """
     if isinstance(region, BoundingBoxRegion):
         box = region.box or region.bounds
@@ -350,7 +355,14 @@ def _convex_vertices(region: CandidateRegion, maximum_cells: int) -> FloatArray:
         if np.count_nonzero(active) > 1:
             reduced = normalized[:, active]
             if np.linalg.matrix_rank(reduced - reduced[0]) == reduced.shape[1]:
-                normalized = normalized[ConvexHull(reduced).vertices]
+                try:
+                    hull = ConvexHull(reduced)
+                except QhullError as error:
+                    raise GeometryUnavailableError(
+                        "candidate hull arithmetic is unavailable",
+                        status="arithmetic-unavailable",
+                    ) from error
+                normalized = normalized[hull.vertices]
     return _sorted_rows(normalized)
 
 

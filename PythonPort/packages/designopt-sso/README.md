@@ -354,7 +354,7 @@ For an exact ranking tie, compare normalized geometry in declared variable order
 The comparison key starts with interleaved lower and upper endpoints.
 It then uses sorted distinct convex vertices or merged exposed faces aligned with coordinate axes.
 Equivalent redundant descriptions produce the same key. Separators distinguish component boundary descriptions.
-If a geometry limit prevents resolving an exact ranking tie, retain the first equally ranked candidate.
+If a geometry limit or unavailable hull arithmetic prevents resolving an exact ranking tie, retain the first equally ranked candidate.
 `ComponentTrimResult.geometry_tie_evidence` records the unavailable comparison reason.
 Box trimming maximizes its configured finite measure and uses the same endpoint rule for exact measure ties.
 Ascending and descending score orders preserve input order when scores are equal.
@@ -455,7 +455,7 @@ Unsupported analytical or custom comparisons raise an error.
 `maximum_exploration_evaluations` and `maximum_consolidation_evaluations` add phase-specific limits.
 A complete iteration must fit its remaining allowance. Padding and shape rows are not evaluated.
 `maximum_trimming_passes` limits each trimming search.
-`maximum_shape_samples` checks constructed shape rows before sampling and defaults to 100000.
+Shape rows have no separate cap. Their count grows linearly with the boundary evidence rows of the current regions.
 `maximum_sampler_evaluations` caps the candidate-region proposals of each sampler call. It defaults to `None`, no cap.
 These controls do not limit every solver operation or total elapsed time.
 The optimizers have no memory or row caps beyond these budgets.
@@ -539,7 +539,7 @@ Each strategy kind has one fixed call. The orchestrator passes its caps in a fro
 | Strategy | Call | `controls` record and fields | SSO options that set the fields |
 | --- | --- | --- | --- |
 | `candidate_sampler` | `sampler(regions, layout, number_samples, rng, *, controls)` returns `SamplingResult` | `SamplingControls`: `maximum_evaluations`, `maximum_padding` | `maximum_sampler_evaluations`; `maximum_padding`, or 0 when `use_padding=False` |
-| `shape_sampler` | `shape_sampler(regions, layout, sampling_box, shape_type, rng, *, controls)` returns `SamplingResult` without padding rows | `ShapeSamplingControls`: `maximum_shape_samples`, `candidate_sampler`, `candidate_controls` | `maximum_shape_samples`; `candidate_sampler`; `maximum_sampler_evaluations` with no padding |
+| `shape_sampler` | `shape_sampler(regions, layout, sampling_box, shape_type, rng, *, controls)` returns `SamplingResult` without padding rows | `ShapeSamplingControls`: `candidate_sampler`, `candidate_controls` | `candidate_sampler`; `maximum_sampler_evaluations` with no padding |
 | component `trimmer` | `trimmer(samples, is_viable, order, regions, layout, *, cut_cost, component_choice, optimal_choice, passes, controls)` | `ComponentTrimmingControls`: `maximum_passes`, `geometry_work`, `retain_diagnostics` | `maximum_trimming_passes`, `geometry_work`, `save_trimming_diagnostics` |
 | box `trimmer` | `trimmer(samples, is_viable, order, candidate_box, *, measure, slack, passes, controls)` | `BoxTrimmingControls`: `maximum_passes` | `maximum_trimming_passes` |
 
@@ -878,6 +878,9 @@ Outside the domain, a local check raises an error and never changes a membership
   [Results and unavailable data](#results-and-unavailable-data) states the resulting termination reason.
 - A normalized `ConvexHullRegion.fit` raises `GeometryUnavailableError` with `arithmetic-unavailable` status
   when a physical facet coefficient or the volume is not finite, or when either underflows to zero.
+- Geometry keys, changes, and containment checks raise `GeometryUnavailableError` with `arithmetic-unavailable`
+  status when Qhull cannot build the hull of nearly flat convex vertices.
+  `geometry_change_evidence` and exact ranking ties record this status instead of a result.
 - `sample_set_hit_and_run` with the default chord locator raises `ValueError` when a proposal box side length
   is not finite.
 

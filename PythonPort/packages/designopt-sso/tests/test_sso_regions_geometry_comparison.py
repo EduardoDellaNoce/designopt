@@ -308,6 +308,34 @@ def test_fitted_hull_comparison_enforces_optional_solve_limit() -> None:
         )
 
 
+def test_qhull_failure_on_flat_hull_vertices_reports_unavailable_arithmetic() -> None:
+    """The sliver triangle passes the NumPy rank check, but Qhull rejects it.
+
+    The apex lies 2e-15 above the diagonal from (0, 0) to (1, 1). The smallest singular value
+    of the centered vertices is about three times the NumPy rank tolerance. Qhull's roundoff
+    estimate is larger, so it reports a flat initial simplex. The edge equations and the area
+    ``delta / 2`` follow from the three vertices.
+    """
+    delta = 2e-15
+    region = ConvexHullRegion(
+        Box([0.0, 0.0], [1.0, 1.0]),
+        vertices=[[0.5, 0.5 + delta], [0.0, 0.0], [1.0, 1.0]],
+        equations=[
+            [1.0, -1.0, 0.0],
+            [-(0.5 + delta), 0.5, 0.0],
+            [-(0.5 - delta), 0.5, -delta],
+        ],
+        volume=delta / 2.0,
+    )
+    with pytest.raises(GeometryUnavailableError) as caught:
+        geometry_key(region)
+    assert caught.value.status == "arithmetic-unavailable"
+    evidence = geometry_change_evidence(region, region)
+    assert evidence.change is None
+    assert not evidence.complete
+    assert evidence.status == "arithmetic-unavailable"
+
+
 def test_custom_geometry_capability_receives_the_effective_override() -> None:
     """Typed custom proofs honor a direct cap override through the shared policy."""
 

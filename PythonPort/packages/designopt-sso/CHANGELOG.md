@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- Behavior change: remove `ComponentSsoOptions.maximum_shape_samples` and `ShapeSamplingControls.maximum_shape_samples`
+  (default 100,000). This shape-row cap was a memory guard without a documented need. Shape rows grow linearly with
+  the boundary evidence rows of the current regions, and the sample and iteration budgets bound those rows.
+  - Component SSO no longer rejects a returned shape sample with more rows, and `sample_component_shapes` no longer
+    counts rows before sampling. `ShapeSamplingControls` keeps `candidate_sampler` and `candidate_controls`.
+  - Batch options drop the `maximum_shape_samples` name. A batch case that sets it raises the unsupported-option
+    `ValueError`. Batch callback options no longer reserve this key.
+  - `maximum_sampler_evaluations` is unchanged. Runs below the old cap give identical results.
+- Behavior change: `all_binary_vectors`, `iter_binary_vectors`, and `iter_commonality_patterns` drop
+  `maximum_elements` (default 100,000). It raised `OverflowError` when the Boolean entry count or the row length
+  exceeded it. This allocation guard had no documented need. The enumeration budgets `maximum_vectors` and
+  `maximum_patterns` remain and bound the row count. Calls below the old cap give identical results.
+- Behavior change: a geometry comparison no longer crashes when Qhull cannot build the hull of nearly flat convex
+  vertices. `geometry_key`, `geometry_change`, and `geometry_is_subset` raise `GeometryUnavailableError` with status
+  `arithmetic-unavailable`. Before, the SciPy `QhullError` escaped.
+  - The rank check before the hull uses the NumPy singular-value tolerance. Qhull uses its own roundoff estimate,
+    which can be larger. For example, the stored `ConvexHullRegion` vertices (0.5, 0.5 + 2e-15), (0, 0), and (1, 1)
+    in [0, 1] x [0, 1] pass the rank check, but Qhull reports a flat initial simplex.
+  - `geometry_change_evidence` returns unavailable evidence for such a region. An exact ranking tie in component
+    trimming keeps the first equally ranked candidate and records the status in `geometry_tie_evidence`.
+    Comparisons that Qhull completes are unchanged.
 - Behavior change: a component run no longer crashes when a convex-hull fit fails its facet consistency check.
   - `ConvexHullRegion.fit` raises `GeometryUnavailableError` with the new status `hull-consistency` when Qhull fails,
     or when the facets disagree with the inside evidence by more than the rounding allowance of the core
@@ -248,7 +269,7 @@
   Component SSO calls every candidate sampler as `sampler(regions, layout, number_samples, rng, *, controls)`
   with `SamplingControls(maximum_evaluations, maximum_padding)`. It calls every shape sampler as
   `shape_sampler(regions, layout, sampling_box, shape_type, rng, *, controls)` with
-  `ShapeSamplingControls(maximum_shape_samples, candidate_sampler, candidate_controls)`. It calls every component
+  `ShapeSamplingControls(candidate_sampler, candidate_controls)`. It calls every component
   trimmer with `cut_cost`, `component_choice`, `optimal_choice`, `passes`, and
   `controls=ComponentTrimmingControls(maximum_passes, geometry_work, retain_diagnostics)`. Box SSO calls every box
   trimmer with `measure`, `slack`, `passes`, and `controls=BoxTrimmingControls(maximum_passes)`.
@@ -265,7 +286,7 @@
   `controls.maximum_evaluations`, because its walk budgets limit its work. `trim_components` replaces
   `maximum_passes`, `geometry_work`, and `retain_diagnostics` with `controls=ComponentTrimmingControls(...)`.
   `trim_box` replaces `maximum_passes` with `controls=BoxTrimmingControls(...)`. `sample_component_shapes` replaces
-  `maximum_shape_samples`, `candidate_sampler`, and the private `counts` with `controls=ShapeSamplingControls(...)`.
+  `candidate_sampler` and the private `counts` with `controls=ShapeSamplingControls(...)`.
   It now returns a `SamplingResult` with the shape rows, no padding rows, and its proposal work, instead of an array.
   A custom shape sampler must also return a `SamplingResult`. Component SSO adds its reported work to
   `sampler_proposals` and `sampler_batches`. Before, only the built-in shape sampler reported work.
@@ -281,9 +302,9 @@
   candidate sampler now. The padding cap comes only from `maximum_padding` and `use_padding`.
 - Behavior change: Batch callback options, such as `CandidateSpaceSamplingOptions` and `TrimmingOperationOptions`,
   reject the keys `controls`, `maximum_passes`, `maximum_evaluations` (`MaxFunctionEvaluations`),
-  `maximum_padding` (`MaxNumberPaddingSamples`), `maximum_shape_samples`, `geometry_work`, `retain_diagnostics`,
+  `maximum_padding` (`MaxNumberPaddingSamples`), `geometry_work`, `retain_diagnostics`,
   and `rng` (`RandomStream`). The `ValueError` names the key and the option to set: `maximum_trimming_passes`,
-  `maximum_sampler_evaluations`, `maximum_padding`, `maximum_shape_samples`, `geometry_work`,
+  `maximum_sampler_evaluations`, `maximum_padding`, `geometry_work`,
   `save_trimming_diagnostics`, or `random_state`. Before, the callback wrapper used the smaller of a bound cap and the
   workflow cap, intersected geometry policies, combined retention choices, and let a bound `rng` replace the
   workflow generator. The wrapper no longer reads the callback's parameter list. A bound option still replaces a

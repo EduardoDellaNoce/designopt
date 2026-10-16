@@ -436,11 +436,6 @@ def _prepare_component_trim(
             or np.any(~np.isfinite(shape_samples))
         ):
             raise ValueError("shape_sampler returned invalid samples")
-        if (
-            shape_controls.maximum_shape_samples is not None
-            and shape_samples.shape[0] > shape_controls.maximum_shape_samples
-        ):
-            raise ValueError("shape samples exceed maximum_shape_samples")
         if np.any(shape_samples < sampling_box.lower) or np.any(shape_samples > sampling_box.upper):
             raise ValueError("shape_sampler samples must lie inside sampling_box")
         shape_seconds = perf_counter() - start
@@ -613,7 +608,6 @@ def optimize_components(
     # Every shape sampler receives the same controls. Shape completion samples
     # complements with the candidate sampler, its proposal cap, and no padding.
     shape_controls = ShapeSamplingControls(
-        maximum_shape_samples=config.maximum_shape_samples,
         candidate_sampler=candidate_sampler,
         candidate_controls=SamplingControls(
             maximum_evaluations=config.maximum_sampler_evaluations, maximum_padding=0

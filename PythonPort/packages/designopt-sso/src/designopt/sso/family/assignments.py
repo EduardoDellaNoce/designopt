@@ -660,12 +660,12 @@ def all_binary_vectors(
     n_ones: int,
     *,
     maximum_vectors: int | None = DEFAULT_MAXIMUM_PATTERNS,
-    maximum_elements: int | None = DEFAULT_MAXIMUM_PATTERNS,
 ) -> BoolArray:
     """Return every Boolean row of length ``n_elements`` with exactly ``n_ones`` true entries.
 
     Choose every combination of ``n_ones`` indices in lexicographic order and mark them true.
-    Check the row count ``C(n_elements, n_ones)`` and the total entry count before allocating.
+    Check the row count ``C(n_elements, n_ones)`` before allocating.
+    The result holds ``C(n_elements, n_ones) * n_elements`` Boolean entries.
 
     Parameters
     ----------
@@ -675,8 +675,6 @@ def all_binary_vectors(
         Required number of true entries. More than ``n_elements`` gives zero rows.
     maximum_vectors : int | None, default=100000
         Maximum number of rows. ``None`` removes the limit.
-    maximum_elements : int | None, default=100000
-        Maximum number of Boolean entries in the result. ``None`` removes the limit.
 
     Returns
     -------
@@ -688,17 +686,15 @@ def all_binary_vectors(
     ValueError
         Counts or limits violate their input rules.
     OverflowError
-        A count exceeds its limit.
+        The row count exceeds maximum_vectors.
     """
     _validate_nonnegative_integer(n_elements, "n_elements")
     _validate_nonnegative_integer(n_ones, "n_ones")
     maximum_vectors = _validate_work_limit(maximum_vectors, "maximum_vectors")
-    maximum_elements = _validate_work_limit(maximum_elements, "maximum_elements")
     if n_ones > n_elements:
         return np.empty((0, n_elements), dtype=np.bool_)
     count = comb(n_elements, n_ones)
     _enforce_work_limit(count, maximum_vectors, "binary-vector enumeration")
-    _enforce_work_limit(count * n_elements, maximum_elements, "binary-vector allocation")
     rows = list(combinations(range(n_elements), n_ones))
     result = np.zeros((len(rows), n_elements), dtype=np.bool_)
     for row, active in enumerate(rows):
@@ -711,7 +707,6 @@ def iter_binary_vectors(
     n_ones: int,
     *,
     maximum_vectors: int | None = DEFAULT_MAXIMUM_PATTERNS,
-    maximum_elements: int | None = DEFAULT_MAXIMUM_PATTERNS,
 ) -> Iterator[BoolArray]:
     """Yield the rows of :func:`all_binary_vectors` one at a time, in the same order.
 
@@ -723,8 +718,6 @@ def iter_binary_vectors(
         Required number of true entries.
     maximum_vectors : int | None, default=100000
         Maximum number of vectors yielded. ``None`` removes the limit.
-    maximum_elements : int | None, default=100000
-        Maximum length of one vector. ``None`` removes the limit.
 
     Yields
     ------
@@ -736,13 +729,11 @@ def iter_binary_vectors(
     ValueError
         Counts or limits violate their input rules.
     OverflowError
-        The vector length or the stream exceeds its limit.
+        The stream exceeds maximum_vectors.
     """
     _validate_nonnegative_integer(n_elements, "n_elements")
     _validate_nonnegative_integer(n_ones, "n_ones")
     maximum_vectors = _validate_work_limit(maximum_vectors, "maximum_vectors")
-    maximum_elements = _validate_work_limit(maximum_elements, "maximum_elements")
-    _enforce_work_limit(n_elements, maximum_elements, "binary-vector row allocation")
     if n_ones > n_elements:
         return
     for index, active in enumerate(combinations(range(n_elements), n_ones)):
@@ -843,7 +834,6 @@ def iter_commonality_patterns(
     exclude_singletons: bool = False,
     sort_by_shared_count: bool = True,
     maximum_patterns: int | None = DEFAULT_MAXIMUM_PATTERNS,
-    maximum_elements: int | None = DEFAULT_MAXIMUM_PATTERNS,
 ) -> Iterator[BoolArray]:
     """Yield the rows of :func:`all_commonality_patterns` one at a time, in the same order.
 
@@ -860,8 +850,6 @@ def iter_commonality_patterns(
         If true, use decreasing selected-member count. Otherwise use Boolean-product order.
     maximum_patterns : int | None, default=100000
         Maximum number of patterns yielded. ``None`` removes the limit.
-    maximum_elements : int | None, default=100000
-        Maximum length of one pattern. ``None`` removes the limit.
 
     Yields
     ------
@@ -873,12 +861,10 @@ def iter_commonality_patterns(
     ValueError
         Counts or limits violate their input rules.
     OverflowError
-        The pattern length or the stream exceeds its limit.
+        The stream exceeds maximum_patterns.
     """
     _validate_nonnegative_integer(n_variants, "n_variants")
     maximum_patterns = _validate_work_limit(maximum_patterns, "maximum_patterns")
-    maximum_elements = _validate_work_limit(maximum_elements, "maximum_elements")
-    _enforce_work_limit(n_variants, maximum_elements, "commonality-pattern row allocation")
     minimum = 1 if exclude_singletons else 0
 
     def active_indices() -> Iterator[tuple[int, ...]]:

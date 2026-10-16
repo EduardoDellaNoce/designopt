@@ -209,7 +209,7 @@ def test_lazy_enumerators_match_eager_order_and_support_prefixes() -> None:
         next(huge)
 
 
-def test_lazy_enumerators_enforce_stream_and_row_budgets() -> None:
+def test_lazy_enumerators_enforce_stream_budgets() -> None:
     """Iterator budgets fail at the boundary without allocating whole matrices."""
 
     vectors = iter_binary_vectors(8, 2, maximum_vectors=2)
@@ -220,10 +220,6 @@ def test_lazy_enumerators_enforce_stream_and_row_budgets() -> None:
     assert len(tuple(islice(patterns, 2))) == 2
     with pytest.raises(OverflowError, match="2-pattern limit"):
         next(patterns)
-    with pytest.raises(OverflowError, match="row allocation"):
-        next(iter_binary_vectors(8, 2, maximum_elements=7))
-    with pytest.raises(OverflowError, match="row allocation"):
-        next(iter_commonality_patterns(8, maximum_elements=7))
 
 
 def test_lazy_prefixes_respect_restricted_singleton_groups() -> None:

@@ -1362,10 +1362,6 @@ class ComponentSsoOptions(CommonSsoOptions):
     maximum_padding : Schedule | None
         Hard total full-design padding row maximum. All resolved minimum and
         maximum entries must be ordered, including repeat-last tails.
-    maximum_shape_samples : int | None, default=100000
-        Maximum generated shape rows. Every shape sampler receives it through
-        ``ShapeSamplingControls``. The built-in shape sampler checks it before construction.
-        Component SSO rejects a returned shape sample with more rows.
     maximum_sampler_evaluations : int | None, default=None
         Hard proposal cap for each candidate-sampler call, passed as
         ``SamplingControls.maximum_evaluations``. A proposal is one candidate-region membership
@@ -1445,7 +1441,6 @@ class ComponentSsoOptions(CommonSsoOptions):
 
     minimum_padding: Schedule | None = None
     maximum_padding: Schedule | None = None
-    maximum_shape_samples: int | None = 100_000
     maximum_sampler_evaluations: int | None = None
     use_padding: bool = True
     use_shape_samples_exploration: bool = True
@@ -1507,12 +1502,6 @@ class ComponentSsoOptions(CommonSsoOptions):
                     > maximum_values[min(index, len(maximum_values) - 1)]
                 ):
                     raise ValueError("minimum_padding must not exceed maximum_padding")
-        if self.maximum_shape_samples is not None and (
-            isinstance(self.maximum_shape_samples, bool)
-            or not isinstance(self.maximum_shape_samples, int)
-            or self.maximum_shape_samples < 0
-        ):
-            raise ValueError("maximum_shape_samples must be nonnegative or None")
         if self.maximum_sampler_evaluations is not None and (
             isinstance(self.maximum_sampler_evaluations, bool)
             or not isinstance(self.maximum_sampler_evaluations, int)

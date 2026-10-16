@@ -134,7 +134,7 @@ def _region_shape_points(region: CandidateRegion, sampling_box: Box) -> FloatArr
 
 @dataclass(frozen=True, slots=True)
 class ShapeSamplingControls:
-    """Shape-row cap and complement sampler that component SSO passes to a shape sampler.
+    """Complement sampler and its controls that component SSO passes to a shape sampler.
 
     Component solution space optimization (SSO) calls every shape sampler as
     ``shape_sampler(regions, layout, sampling_box, shape_type, rng, *, controls=...)``.
@@ -143,8 +143,6 @@ class ShapeSamplingControls:
 
     Attributes
     ----------
-    maximum_shape_samples : int or None, default=100000
-        Maximum constructed shape rows. ``None`` removes the cap.
     candidate_sampler : ComponentSamplingStrategy, default=sample_individual_feasible
         Candidate sampler that completes rows with designs inside the current regions.
         Component SSO passes its configured candidate sampler.
@@ -154,27 +152,18 @@ class ShapeSamplingControls:
 
     Raises
     ------
-    ValueError
-        If ``maximum_shape_samples`` is not a nonnegative integer or ``None``.
     TypeError
         If ``candidate_sampler`` is not callable or ``candidate_controls`` is not
         ``SamplingControls``.
     """
 
-    maximum_shape_samples: int | None = 100_000
     candidate_sampler: ComponentSamplingStrategy = sample_individual_feasible
     candidate_controls: SamplingControls = field(
         default_factory=lambda: SamplingControls(maximum_padding=0)
     )
 
     def __post_init__(self) -> None:
-        """Require each control to have its documented type and range."""
-        if self.maximum_shape_samples is not None and (
-            isinstance(self.maximum_shape_samples, bool)
-            or not isinstance(self.maximum_shape_samples, int)
-            or self.maximum_shape_samples < 0
-        ):
-            raise ValueError("maximum_shape_samples must be nonnegative or None")
+        """Require each control to have its documented type."""
         if not callable(self.candidate_sampler):
             raise TypeError("candidate_sampler must be callable")
         if not isinstance(self.candidate_controls, SamplingControls):
@@ -219,10 +208,8 @@ def sample_component_shapes(
     rng : np.random.Generator
         Random generator used for sampling. Sampling advances its state.
     controls : ShapeSamplingControls, default=ShapeSamplingControls()
-        ``maximum_shape_samples`` caps the eligible constructed rows. The cap is checked
-        before any complement coordinates are sampled. ADVANCED calls
-        ``controls.candidate_sampler`` with ``controls.candidate_controls`` for each
-        component's complement rows.
+        ADVANCED calls ``controls.candidate_sampler`` with ``controls.candidate_controls``
+        for each component's complement rows.
 
     Returns
     -------
@@ -242,7 +229,7 @@ def sample_component_shapes(
         sampler receives this pre-check, because separate rejection sampling of each
         component needs at least that many proposals.
     ValueError
-        If shape rows exceed their cap or complementary sampling returns invalid rows.
+        If complementary sampling returns invalid rows.
 
     Notes
     -----
@@ -283,13 +270,6 @@ def sample_component_shapes(
     )
     if not definitions or not any(points.shape[0] for points in definitions):
         return SamplingResult(empty, empty.copy(), 0, 0)
-    required = (
-        sum(max(points.shape[0] for points in group) for group in groups)
-        if shape_type is ShapeType.SIMPLE
-        else sum(points.shape[0] for points in definitions)
-    )
-    if controls.maximum_shape_samples is not None and required > controls.maximum_shape_samples:
-        raise ValueError("shape samples exceed maximum_shape_samples")
     if shape_type is ShapeType.SIMPLE:
         rows = []
         for group in groups:
