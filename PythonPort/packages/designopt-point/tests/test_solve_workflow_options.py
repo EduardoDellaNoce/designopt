@@ -15,6 +15,7 @@ from designopt.point import (
     Bounds,
     FeasibleStartOptions,
     LeastSquaresProblem,
+    LocalOptions,
     NonlinearConstraints,
     OptimizationProblem,
     OptimizationResult,
@@ -61,15 +62,22 @@ def test_feasible_start_moves_an_infeasible_start_before_the_solver() -> None:
 
 
 def test_best_feasible_selection_replaces_an_infeasible_final_design() -> None:
-    """The start x = 0 is the only feasible candidate when one step violates x**2 <= 0.25."""
+    """The start x = 0 is the only feasible candidate after one step to x = 1.
+
+    The default penalty constant is zero, so the steepest-descent merit is -x and ignores
+    x**2 <= 0.25. On the interval [0, 1] of step lengths, a decreasing linear merit has its
+    minimum at the upper end. Thus the one step reaches the bound x = 1, which violates the
+    constraint.
+    """
     problem = OptimizationProblem(
         lambda x: -x[:, 0],
         [[0.0]],
         Bounds([-1.0], [1.0]),
         NonlinearConstraints(inequality=lambda x: x[:, :1] ** 2 - 0.25),
     )
-    final = solve(problem, "scipy-minimize", options={"maxiter": 1})
-    selected = solve(problem, "scipy-minimize", options={"maxiter": 1}, return_best_feasible=True)
+    one_step = LocalOptions(max_iterations=1)
+    final = solve(problem, "steepest-descent", options=one_step)
+    selected = solve(problem, "steepest-descent", options=one_step, return_best_feasible=True)
     assert isinstance(final, OptimizationResult) and isinstance(selected, OptimizationResult)
     assert not final.feasible
     np.testing.assert_allclose(selected.point, [0.0], atol=1e-12)

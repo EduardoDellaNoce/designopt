@@ -319,7 +319,7 @@ class GeometryCompatibilityTests(unittest.TestCase):
             [2.0, 1.0, 0.5],
             np.pi / 2,
             number_points=9,
-            facecolor="none",
+            edgecolor="black",
         )
         self.assertIn(surface, axes_3d.collections)
         _assert_rendered_points(
