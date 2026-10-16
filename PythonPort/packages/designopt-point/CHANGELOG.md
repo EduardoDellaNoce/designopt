@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Document the cost and precision of the default `penalty_barrier` subproblem solver, differential evolution,
+  and recommend a gradient-based base optimizer for smooth problems. The default is unchanged.
 - Fix crashes in linear programs, quadratic programs, SLP and SQP when HiGHS returns a point outside a variable bound by roundoff.
   Snap each coordinate whose violation is within the HiGHS primal feasibility tolerance onto its bound.
   Report the objective, slack and starting point at the snapped point. A larger violation still raises.

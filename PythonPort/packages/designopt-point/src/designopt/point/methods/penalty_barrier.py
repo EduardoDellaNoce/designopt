@@ -326,6 +326,17 @@ def penalty_barrier(
     ConstrainedOptimizationResult
         Returned design, objective, residuals, status, and evaluation counts.
         Include retained design, objective, and constraint records for outer iterations.
+
+    Notes
+    -----
+    The default base optimizer, differential evolution, needs no derivatives and tolerates
+    rugged or discontinuous subproblems. It costs many objective evaluations and solves each
+    subproblem only approximately. On the smooth problem ``min x**2 + y**2`` subject to
+    ``x + y >= 1``, the default run evaluates the objective about 50,000 times. It ends
+    0.002 from the optimum (0.5, 0.5), and the final stationarity check reports
+    ``no_feasible_step``. With ``base_optimizer=quasi_newton``, the same problem converges
+    to within 1e-6 after about 730 evaluations. For smooth problems, pass a gradient-based
+    base optimizer.
     """
 
     options = PenaltyOptions() if options is None else options

@@ -71,6 +71,7 @@ The linear programming (LP) method named `simplex` instead pivots a coefficient 
 A basis selects variables determined by the constraint equations. A pivot exchanges one selected variable.
 
 Compare `augmented_lagrangian` with `penalty_barrier` to inspect the effect of multiplier updates.
+`penalty_barrier` uses differential evolution for its subproblems by default. It is robust but costly; for smooth problems, pass `base_optimizer=quasi_newton`.
 The augmented Lagrangian outer records retain the inner solve, original objective, multiplier changes, and three residual checks.
 These checks measure feasibility, stationarity, and complementarity. All three must pass for success.
 Projected stationarity uses the updated Lagrangian gradient to test descent directions allowed by the box.
