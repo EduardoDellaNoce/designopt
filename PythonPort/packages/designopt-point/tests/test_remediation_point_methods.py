@@ -157,7 +157,7 @@ def test_genetic_variation_rejects_singleton_broadcast(kind: str) -> None:
     if kind == "fitness":
         kwargs["fitness_function"] = lambda values: np.ones(1)
     elif kind == "crossover":
-        kwargs["crossover_function"] = lambda first, second, generator: (
+        kwargs["crossover_function"] = lambda first, second, generator, **fitness: (
             np.ones((1, 1)),
             np.ones((1, 1)),
         )
@@ -680,7 +680,10 @@ def test_genetic_extensions_reject_wrong_width_extra_rows_and_nonfinite_values(
         invalid = np.full((rows, 1), np.nan)
     kwargs = {"selection_function": lambda fitness, generator: np.array([[0, 1], [2, 3]])}
     if kind == "crossover":
-        kwargs["crossover_function"] = lambda first, second, generator: (invalid, invalid)
+        kwargs["crossover_function"] = lambda first, second, generator, **fitness: (
+            invalid,
+            invalid,
+        )
         rate = 0.0
     else:
         kwargs["mutation_function"] = lambda parents, lower, upper, generator: invalid

@@ -352,7 +352,10 @@ def test_genetic_callbacks_reject_complex_design_and_fitness(
     if boundary == "fitness_function":
         kwargs[boundary] = lambda values: np.repeat(complex_value, len(values))
     elif boundary == "crossover_function":
-        kwargs[boundary] = lambda *args: (complex_value.reshape(1, 1), np.zeros((1, 1)))
+        kwargs[boundary] = lambda *args, **fitness: (
+            complex_value.reshape(1, 1),
+            np.zeros((1, 1)),
+        )
     else:
         kwargs[boundary] = lambda parents, *args: np.full(
             parents.shape, complex_value[0], dtype=complex_value.dtype

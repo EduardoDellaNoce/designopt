@@ -3,7 +3,8 @@
 These helpers retain supplied initial designs, sample missing rows, and project the resulting
 population to its domain.
 Default convergence uses the objective range within the current population.
-Custom callbacks receive copied population state so their changes cannot modify solver state.
+A custom convergence criterion receives one read-only PopulationState record per generation, so
+it cannot modify solver state.
 Result construction checks the best design's constraints before reporting successful convergence.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
@@ -13,12 +14,13 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from inspect import Parameter, signature
+from dataclasses import dataclass
 
 import numpy as np
 from numpy.random import Generator, default_rng
 from numpy.typing import NDArray
 
+from designopt.core.arrays import ImmutableArrayRecord
 from designopt.point.evaluation import ObjectiveEvaluator
 from designopt.point.problem import FloatArray, OptimizationProblem, _as_real_array, _as_real_scalar
 from designopt.point.results import (
@@ -36,50 +38,72 @@ PopulationSampler = Callable[
 ]
 
 
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
+class PopulationState(ImmutableArrayRecord):
+    """Hold the generation state that a population convergence criterion reads.
+
+    After each generation, a population method builds one record and calls
+    ``convergence_function(state, **convergence_options)``. The record copies every array and
+    makes the copies read-only, so a criterion cannot change solver state. ``None`` marks an
+    unavailable previous state. The built-in methods always supply the previous state; a direct
+    caller can pass ``None``, for example before the first generation.
+
+    The eight design and objective fields are the eight state inputs of the population
+    convergence criteria. The generation index is the ninth field. One record with named fields
+    gives every criterion the same call, independent of how the criterion is wrapped.
+
+    Attributes
+    ----------
+    iteration : int
+        One-based generation index.
+    optimum_candidate : FloatArray
+        Best design that the method reports after this generation, shape (n_variables,).
+    optimum_candidate_previous : FloatArray | None
+        Best design before this generation, or None when unavailable.
+    optimum_objective_value : float
+        Evaluator scalar of optimum_candidate.
+    optimum_objective_value_previous : float | None
+        Evaluator scalar of optimum_candidate_previous, or None when unavailable.
+    population : FloatArray
+        Current population with one design per row, shape (population_size, n_variables).
+    population_previous : FloatArray | None
+        Population before this generation, or None when unavailable.
+    objective_value_population : FloatArray
+        Evaluator scalars of the current population, shape (population_size,).
+    objective_value_population_previous : FloatArray | None
+        Evaluator scalars of population_previous, or None when unavailable.
+    """
+
+    iteration: int
+    optimum_candidate: FloatArray
+    optimum_candidate_previous: FloatArray | None
+    optimum_objective_value: float
+    optimum_objective_value_previous: float | None
+    population: FloatArray
+    population_previous: FloatArray | None
+    objective_value_population: FloatArray
+    objective_value_population_previous: FloatArray | None
+
+
+# A criterion is called as criterion(state, **convergence_options) and returns a bool.
 PopulationConvergence = Callable[..., bool]
 
 
 def convergence_criterion_max_population_variance(
-    optimum_candidate: object,
-    optimum_candidate_previous: object | None,
-    optimum_objective_value: float,
-    optimum_objective_value_previous: float | None,
-    population: object,
-    population_previous: object | None,
-    objective_value_population: object,
-    objective_value_population_previous: object | None,
+    state: PopulationState,
     *,
     tolerance: float = 1e-5,
 ) -> bool:
     """Return whether the current population objective range is within tolerance.
 
     Compare the largest and smallest current scalar objectives. Despite the function name, this
-    criterion uses range rather than statistical variance. The other state arguments provide the
-    shared callback layout and do not affect the calculation.
+    criterion uses range rather than statistical variance. It reads only
+    ``state.objective_value_population``.
 
     Parameters
     ----------
-    optimum_candidate : object
-        Best design in the current generation. Accepted by the common population-convergence
-        callback parameter list.
-        This criterion does not use the design values.
-    optimum_candidate_previous : object | None
-        Best design in the preceding generation, or ``None`` when unavailable.
-        This criterion does not inspect the design.
-    optimum_objective_value : float
-        Best objective value in the current generation. This criterion instead
-        examines the complete current objective-value population.
-    optimum_objective_value_previous : float | None
-        Best objective value in the preceding generation, or ``None`` when
-        unavailable. This criterion does not compare successive best values.
-    population : object
-        Current population with one design per row.
-    population_previous : object | None
-        Population recorded at the preceding generation.
-    objective_value_population : object
-        Objective values for the current population.
-    objective_value_population_previous : object | None
-        Objective values for the preceding population.
+    state : PopulationState
+        Generation state supplied by the population method.
     tolerance : float
         Maximum permitted range between the largest and smallest current
         population objective values.
@@ -89,37 +113,27 @@ def convergence_criterion_max_population_variance(
     bool
         ``True`` when the current population objective range is no greater
         than ``tolerance``; otherwise ``False``.
+
+    Raises
+    ------
+    ValueError
+        If tolerance is negative or not finite, or the current objective values are empty or
+        not finite.
     """
 
-    del (
-        optimum_candidate,
-        optimum_candidate_previous,
-        optimum_objective_value,
-        optimum_objective_value_previous,
-        population,
-        population_previous,
-        objective_value_population_previous,
-    )
     tolerance = _as_real_scalar(tolerance, name="tolerance")
     if tolerance < 0.0 or not np.isfinite(tolerance):
         raise ValueError("tolerance must be finite and nonnegative.")
-    values = _as_real_array(objective_value_population, name="objective_value_population").reshape(
-        -1
-    )
+    values = _as_real_array(
+        state.objective_value_population, name="objective_value_population"
+    ).reshape(-1)
     if values.size == 0 or not np.all(np.isfinite(values)):
         raise ValueError("objective_value_population must contain finite values.")
     return bool(np.all(np.isfinite(values))) and float(np.max(values) - np.min(values)) <= tolerance
 
 
 def convergence_criterion_optimum_candidate_variance(
-    optimum_candidate: object,
-    optimum_candidate_previous: object | None,
-    optimum_objective_value: float,
-    optimum_objective_value_previous: float | None,
-    population: object,
-    population_previous: object | None,
-    objective_value_population: object,
-    objective_value_population_previous: object | None,
+    state: PopulationState,
     *,
     tolerance: float = 1e-6,
 ) -> bool:
@@ -127,31 +141,14 @@ def convergence_criterion_optimum_candidate_variance(
 
     If either preceding best design or preceding best objective is unavailable, return False.
     Otherwise compare successive best scalar objective values. Despite the function name, this
-    criterion measures objective change rather than design variance.
+    criterion measures objective change rather than design variance. It reads
+    ``state.optimum_objective_value``, ``state.optimum_objective_value_previous``, and the
+    presence of ``state.optimum_candidate_previous``.
 
     Parameters
     ----------
-    optimum_candidate : object
-        Best design in the current generation. Accepted by the common population-convergence
-        callback parameter list.
-        This criterion does not use the design values.
-    optimum_candidate_previous : object | None
-        Best design in the preceding generation, or ``None`` when unavailable.
-        Its presence determines whether a successive-generation comparison is
-        possible, but the design values themselves are not inspected.
-    optimum_objective_value : float
-        Best objective value in the current generation.
-    optimum_objective_value_previous : float | None
-        Best objective value in the preceding generation, or ``None`` when
-        unavailable.
-    population : object
-        Current population with one design per row.
-    population_previous : object | None
-        Population recorded at the preceding generation.
-    objective_value_population : object
-        Objective values for the current population.
-    objective_value_population_previous : object | None
-        Objective values for the preceding population.
+    state : PopulationState
+        Generation state supplied by the population method.
     tolerance : float
         Maximum permitted absolute change in the best objective value between
         successive generations.
@@ -162,25 +159,23 @@ def convergence_criterion_optimum_candidate_variance(
         ``True`` when a preceding best design and objective are available and
         the absolute change in best objective is no greater than ``tolerance``;
         otherwise ``False``.
+
+    Raises
+    ------
+    ValueError
+        If tolerance is negative or not finite.
     """
 
-    del (
-        optimum_candidate,
-        population,
-        population_previous,
-        objective_value_population,
-        objective_value_population_previous,
-    )
     tolerance = _as_real_scalar(tolerance, name="tolerance")
     if tolerance < 0.0 or not np.isfinite(tolerance):
         raise ValueError("tolerance must be finite and nonnegative.")
-    if optimum_candidate_previous is None or optimum_objective_value_previous is None:
+    if state.optimum_candidate_previous is None or state.optimum_objective_value_previous is None:
         return False
     return (
         abs(
-            _as_real_scalar(optimum_objective_value, name="optimum_objective_value")
+            _as_real_scalar(state.optimum_objective_value, name="optimum_objective_value")
             - _as_real_scalar(
-                optimum_objective_value_previous, name="optimum_objective_value_previous"
+                state.optimum_objective_value_previous, name="optimum_objective_value_previous"
             )
         )
         <= tolerance
@@ -266,53 +261,24 @@ def _population_has_converged(
 ) -> bool:
     """Apply default or custom population convergence.
 
-    Use current objective range when no convergence callback is supplied. Otherwise select the
-    eight-state or compact callback layout from its parameter list. Pass array copies so callback
-    mutation cannot alter solver state. Mutation means changing existing array values or object
-    state.
+    Use the current objective range with tolerance when no criterion is supplied. Otherwise build
+    one read-only PopulationState and call ``convergence_function(state, **convergence_options)``.
+    Build the state only for a supplied criterion, so the default route copies no arrays.
     """
     if convergence_function is None:
         return _population_converged(values, tolerance)
-    if _accepts_full_convergence_state(convergence_function):
-        return bool(
-            convergence_function(
-                optimum_candidate.copy(),
-                None if optimum_candidate_previous is None else optimum_candidate_previous.copy(),
-                optimum_objective_value,
-                optimum_objective_value_previous,
-                population.copy(),
-                None if population_previous is None else population_previous.copy(),
-                values.copy(),
-                None
-                if objective_value_population_previous is None
-                else objective_value_population_previous.copy(),
-                **dict(convergence_options),
-            )
-        )
-    return bool(convergence_function(values.copy(), tolerance, iteration, convergence_options))
-
-
-def _accepts_full_convergence_state(function: PopulationConvergence) -> bool:
-    """Recognize eight-state convergence callbacks without invoking them twice.
-
-    Recognize callbacks with at least eight positional parameters or an optimum_candidate parameter.
-    If parameter inspection fails, select the compact callback layout. The callable signature
-    describes its accepted parameters. Inspecting that signature avoids invoking a convergence
-    callback twice.
-    """
-
-    try:
-        parameters = tuple(signature(function).parameters.values())
-    except (TypeError, ValueError):
-        return False
-    positional = tuple(
-        parameter
-        for parameter in parameters
-        if parameter.kind in (Parameter.POSITIONAL_ONLY, Parameter.POSITIONAL_OR_KEYWORD)
+    state = PopulationState(
+        iteration=iteration,
+        optimum_candidate=optimum_candidate,
+        optimum_candidate_previous=optimum_candidate_previous,
+        optimum_objective_value=optimum_objective_value,
+        optimum_objective_value_previous=optimum_objective_value_previous,
+        population=population,
+        population_previous=population_previous,
+        objective_value_population=values,
+        objective_value_population_previous=objective_value_population_previous,
     )
-    return len(positional) >= 8 or any(
-        parameter.name == "optimum_candidate" for parameter in parameters
-    )
+    return bool(convergence_function(state, **convergence_options))
 
 
 def _population_result(

@@ -1246,8 +1246,8 @@ def train_bayesian_uncertainty(
                 Notes
                 -----
                 The first output index is zero. Greater standard deviation indicates
-                more uncertainty under the fitted model. A model that accepts
-                ``uncertainty_kind`` returns latent uncertainty, which excludes modeled
+                more uncertainty under the fitted model. A model that provides
+                ``predict_latent`` returns latent uncertainty, which excludes modeled
                 observation noise.
                 """
                 prediction = validate_prediction_batch(

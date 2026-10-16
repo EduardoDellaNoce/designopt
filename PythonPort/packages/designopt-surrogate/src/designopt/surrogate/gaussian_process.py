@@ -169,6 +169,7 @@ class GaussianProcessSurrogate:
     in the response coordinates used for fitting. Standardization makes these
     coordinates dimensionless; disabling it retains original response units.
     Explicit ``uncertainty_kind="latent"`` omits modeled observation noise.
+    :meth:`predict_latent` gives that prediction; acquisitions call it.
     ``maximum_model_selection_fits`` (256)
     caps the product of kernel families, basis families, and scoring folds plus
     the final fit. Invalid pending configuration is rejected before refitting.
@@ -1275,6 +1276,52 @@ class GaussianProcessSurrogate:
             deviation[start:stop] = np.sqrt(variance)[:, None] * self._y_scale[None, selected]
             del cross_covariance, solved
         return Prediction(mean, deviation, kind)
+
+    def predict_latent(self, design_samples: FloatArray) -> Prediction:
+        """Predict posterior means with latent standard deviations for all outputs.
+
+        Return ``predict(design_samples, uncertainty_kind="latent")``. Latent deviations
+        omit the modeled observation noise. Acquisition routes call this method because a
+        new evaluation reduces the latent uncertainty but not the observation noise.
+        A subclass that overrides ``predict`` without the ``uncertainty_kind`` keyword must
+        also override this method.
+
+        Parameters
+        ----------
+        design_samples : ndarray of shape (n_samples, n_dimensions)
+            Query designs matching the fitted input width.
+
+        Returns
+        -------
+        Prediction
+            Mean and latent standard-deviation matrices of shape ``(n_samples, n_measures)``
+            with ``uncertainty_kind="latent"``.
+        """
+        return self.predict(design_samples, uncertainty_kind="latent")
+
+    def predict_selected(
+        self, design_samples: FloatArray, measure_index: MeasureSelection
+    ) -> Prediction:
+        """Predict only the selected outputs with the model's default uncertainty.
+
+        Return ``predict(design_samples, measure_index=measure_index)``. ``predict_measures``
+        calls this method, so zero selected outputs need no covariance calculation.
+        A subclass that overrides ``predict`` without the ``measure_index`` keyword must also
+        override this method.
+
+        Parameters
+        ----------
+        design_samples : ndarray of shape (n_samples, n_dimensions)
+            Query designs matching the fitted input width.
+        measure_index : int, sequence of int, Boolean vector, or None
+            Output selection with the rules of :meth:`predict`.
+
+        Returns
+        -------
+        Prediction
+            Mean and standard-deviation matrices of shape ``(n_samples, n_selected_measures)``.
+        """
+        return self.predict(design_samples, measure_index=measure_index)
 
 
 def gaussian_process_search_surrogate(

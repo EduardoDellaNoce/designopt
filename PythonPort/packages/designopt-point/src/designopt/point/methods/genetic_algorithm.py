@@ -56,7 +56,6 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from inspect import Parameter, signature
 
 import numpy as np
 from numpy.random import Generator
@@ -469,9 +468,10 @@ def genetic_algorithm(
         Callback that receives the fitness vector, random generator, and
         ``selection_options`` and returns zero-based (first index is 0) parent-index pairs.
     crossover_function : CrossoverFunction
-        Callback that receives paired parent matrices, the random generator,
-        and ``crossover_options`` and returns two child matrices. Parent
-        fitness arrays are also supplied when the callback accepts them.
+        Callback called as ``crossover_function(parent_one, parent_two, generator,
+        fitness_one=..., fitness_two=..., **crossover_options)``. It returns two child
+        matrices. ``fitness_one`` and ``fitness_two`` hold one parent fitness value per
+        pair. A callback that ignores them must still accept them.
     mutation_function : MutationFunction
         Callback that receives selected offspring, the variable bounds, the
         random generator, and ``mutation_options`` and returns mutated designs.
@@ -483,7 +483,7 @@ def genetic_algorithm(
         no extra arguments.
     crossover_options : Mapping[str, object] | None
         Dictionary-like named arguments forwarded to ``crossover_function``; omitted means
-        no extra arguments.
+        no extra arguments. The names ``fitness_one`` and ``fitness_two`` are reserved.
     mutation_options : Mapping[str, object] | None
         Dictionary-like named arguments forwarded to ``mutation_function``; omitted means no
         extra arguments.
@@ -497,21 +497,16 @@ def genetic_algorithm(
         Dictionary-like option names and values passed as the sampling callback's fourth positional
         argument.
     convergence_function : PopulationConvergence | None
-        Optional callback returning true to request convergence. The compact form
-        is ``(values, tolerance, iteration, convergence_options) -> bool``.
-        values contains current evaluator scalars; iteration starts at one.
-        The full form receives eight positional arguments in this order:
-        current best design, previous best design, current best scalar, previous
-        best scalar, current population, previous population, current population
-        scalars, and previous population scalars. Arrays are copies; unavailable
-        previous states are None. Full-form options are expanded as keywords.
-        Select the full form when the signature has at least eight positional
-        parameters or a parameter named optimum_candidate. Otherwise, use the
-        compact form. A convergence decision remains subject to final feasibility.
+        Optional criterion called after each generation as
+        ``convergence_function(state, **convergence_options) -> bool``. ``state`` is a
+        read-only :class:`PopulationState` with the generation index, the current and
+        previous best designs and scalars, and the current and previous populations and
+        their scalars. Return true to request convergence. A convergence decision remains
+        subject to final feasibility. If omitted, compare the objective range of the
+        current population with ``options.population_tolerance``.
     convergence_options : Mapping[str, object] | None
-        Dictionary-like setting names and values. For compact callbacks, pass this mapping
-        as the fourth positional argument.
-        For eight-state callbacks, expand this mapping into keyword arguments.
+        Dictionary-like keyword arguments for ``convergence_function``. Omission passes no
+        keywords. The criterion does not receive the method's option record.
 
     Returns
     -------
@@ -525,6 +520,8 @@ def genetic_algorithm(
     fitness_arguments = _callback_arguments(fitness_options, "fitness_options")
     selection_arguments = _callback_arguments(selection_options, "selection_options")
     crossover_arguments = _callback_arguments(crossover_options, "crossover_options")
+    if {"fitness_one", "fitness_two"} & crossover_arguments.keys():
+        raise ValueError("crossover_options cannot override fitness_one or fitness_two.")
     mutation_arguments = _callback_arguments(mutation_options, "mutation_options")
     evaluator = ObjectiveEvaluator(problem, options.evaluation)
     population = _initialize_population(
@@ -577,14 +574,13 @@ def genetic_algorithm(
         changed = np.zeros(options.population_size, dtype=bool)
         if np.any(perform):
             selected = parent_indices[perform]
-            child_one, child_two = _call_crossover(
-                crossover_function,
+            child_one, child_two = crossover_function(
                 population[selected[:, 0]],
-                fitness[selected[:, 0]],
                 population[selected[:, 1]],
-                fitness[selected[:, 1]],
                 generator,
-                crossover_arguments,
+                fitness_one=fitness[selected[:, 0]],
+                fitness_two=fitness[selected[:, 1]],
+                **crossover_arguments,
             )
             child_rows = np.flatnonzero(np.repeat(perform, 2))
             combined = np.empty((2 * np.count_nonzero(perform), population.shape[1]))
@@ -901,50 +897,3 @@ def _callback_arguments(value: Mapping[str, object] | None, name: str) -> dict[s
     if any(not isinstance(key, str) for key in value):
         raise TypeError(f"{name} keys must be strings.")
     return dict(value)
-
-
-def _call_crossover(
-    crossover_function: CrossoverFunction,
-    parent_one: FloatArray,
-    fitness_one: FloatArray,
-    parent_two: FloatArray,
-    fitness_two: FloatArray,
-    generator: Generator,
-    crossover_options: Mapping[str, object],
-) -> tuple[FloatArray, FloatArray]:
-    """Invoke crossover with parent rows, a generator, and supported fitness keywords.
-
-    Copy crossover_options and reject attempts to override fitness_one or
-    fitness_two.
-    Supply a parent-fitness array only when parameter inspection finds that keyword
-    or a general keyword parameter.
-    Return the callback's paired offspring matrices for the optimizer to validate.
-    """
-    arguments = dict(crossover_options)
-    for name, value in (("fitness_one", fitness_one), ("fitness_two", fitness_two)):
-        if name in arguments:
-            raise ValueError(f"crossover_options cannot override the reserved {name!r} value.")
-        if _accepts_keyword(crossover_function, name):
-            arguments[name] = value
-    return crossover_function(parent_one, parent_two, generator, **arguments)
-
-
-def _accepts_keyword(function: Callable[..., object], name: str) -> bool:
-    """Check whether a callable accepts the named keyword.
-
-    Return true for an explicit non-positional-only parameter or a variable-keyword
-    parameter.
-    If its parameter list cannot be inspected, return false without invoking the callable. This
-    accepted parameter list is the callable signature.
-
-    Positional-only parameters cannot receive arguments by name.
-    A variable-keyword parameter accepts additional named arguments, as Python **kwargs does.
-    """
-    try:
-        parameters = signature(function).parameters
-    except (TypeError, ValueError):
-        return False
-    if any(parameter.kind is Parameter.VAR_KEYWORD for parameter in parameters.values()):
-        return True
-    parameter = parameters.get(name)
-    return parameter is not None and parameter.kind is not Parameter.POSITIONAL_ONLY

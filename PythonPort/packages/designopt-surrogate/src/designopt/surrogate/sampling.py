@@ -1429,7 +1429,7 @@ def _single_measure_prediction(
 
     Notes
     -----
-    Request latent uncertainty only when the predictor explicitly supports that quantity.
+    Request latent uncertainty only from a model that provides ``predict_latent``.
     Latent uncertainty describes the underlying response without observation noise.
     Generic predictors retain their ordinary prediction contract.
     Keep the quantity name so acquisition functions can validate the uncertainty they use.

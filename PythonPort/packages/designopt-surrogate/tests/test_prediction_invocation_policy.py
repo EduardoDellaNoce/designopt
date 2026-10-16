@@ -1,8 +1,8 @@
-"""Check explicit optional controls without changing minimal prediction protocols.
+"""Check optional prediction capabilities without changing the minimal prediction protocol.
 
-Acquisition queries request latent uncertainty only through a declared keyword.
+Acquisition queries use latent uncertainty only from a model that provides predict_latent.
 Latent uncertainty describes the fitted function, excluding modeled observation noise.
-Signature inspection reads accepted argument forms before model work occurs.
+Output selection uses predict_selected only when the model provides it.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -18,46 +18,23 @@ from numpy.testing import assert_allclose
 
 from designopt.core.arrays import FloatArray
 from designopt.surrogate.model_protocols import (
+    MeasureSelection,
     Prediction,
     _acquisition_prediction,
     predict_measures,
 )
 
 
-class _OpaquePredictor:
-    """Expose a valid positional query whose callable has no usable signature."""
+class _MinimalModel:
+    """Provide only the minimal prediction protocol."""
 
-    @property
-    def __signature__(self) -> object:
-        """Report that optional capability inspection is unavailable."""
-        raise ValueError("signature unavailable")
-
-    def __call__(self, designs: FloatArray) -> Prediction:
+    def predict(self, designs: FloatArray) -> Prediction:
         """Predict two manually defined affine responses."""
         return Prediction(np.column_stack((designs[:, 0] + 1.0, 2.0 * designs[:, 0])))
 
 
-class _OpaqueModel:
-    """Provide the minimal model protocol through an opaque callable."""
-
-    predict = _OpaquePredictor()
-
-
-class _PositionalUncertaintyModel:
-    """Keep an optional positional uncertainty convention owned by the model."""
-
-    def predict(
-        self,
-        designs: FloatArray,
-        uncertainty_kind: Literal["latent", "response"] = "response",
-        /,
-    ) -> Prediction:
-        """Retain response uncertainty unless the positional option is supplied."""
-        return Prediction(designs + 1.0, np.full_like(designs, 0.5), uncertainty_kind)
-
-
 class _KeywordUncertaintyModel:
-    """Declare the keyword control used by acquisition queries."""
+    """Accept an uncertainty keyword without the latent prediction method."""
 
     def predict(
         self,
@@ -70,9 +47,34 @@ class _KeywordUncertaintyModel:
         return Prediction(designs + 1.0, np.full_like(designs, deviation), uncertainty_kind)
 
 
-def test_opaque_predictor_keeps_minimal_query_and_output_selection() -> None:
-    """Unavailable inspection does not prevent ordinary prediction or selected outputs."""
-    model = _OpaqueModel()
+class _LatentCapableModel:
+    """Provide response deviation 0.5 and latent deviation 0.2 through separate methods."""
+
+    def predict(self, designs: FloatArray) -> Prediction:
+        """Return the response deviation, which includes observation noise."""
+        return Prediction(designs + 1.0, np.full_like(designs, 0.5), "response")
+
+    def predict_latent(self, designs: FloatArray) -> Prediction:
+        """Return the latent deviation, which excludes observation noise."""
+        return Prediction(designs + 1.0, np.full_like(designs, 0.2), "latent")
+
+
+class _SelectingModel:
+    """Compute only the requested output columns of y = (x, 10 x)."""
+
+    def predict(self, designs: FloatArray) -> Prediction:
+        """Fail if the full prediction replaces the selective prediction."""
+        raise AssertionError("predict_measures must use predict_selected")
+
+    def predict_selected(self, designs: FloatArray, measure_index: MeasureSelection) -> Prediction:
+        """Return the selected columns of the manually defined responses."""
+        full = np.column_stack((designs[:, 0], 10.0 * designs[:, 0]))
+        return Prediction(full[:, np.atleast_1d(np.asarray(measure_index))])
+
+
+def test_minimal_predictor_receives_the_ordinary_call() -> None:
+    """A model without optional methods supports output selection and acquisition queries."""
+    model = _MinimalModel()
     query = np.array([[1.0], [3.0]])
     selected = predict_measures(model, query, [1])
     acquired = _acquisition_prediction(model, query)
@@ -81,19 +83,25 @@ def test_opaque_predictor_keeps_minimal_query_and_output_selection() -> None:
     assert acquired.standard_deviation is None
 
 
-def test_positional_uncertainty_keeps_the_predictor_default() -> None:
-    """A positional-only option is never supplied as an acquisition keyword."""
-    prediction = _acquisition_prediction(_PositionalUncertaintyModel(), np.array([[1.0]]))
+def test_uncertainty_keyword_without_predict_latent_keeps_the_predictor_default() -> None:
+    """An uncertainty keyword alone does not change the acquisition call."""
+    prediction = _acquisition_prediction(_KeywordUncertaintyModel(), np.array([[1.0]]))
     assert prediction.uncertainty_kind == "response"
-    assert_allclose(prediction.mean, [[2.0]], atol=1e-12)
     assert_allclose(prediction.standard_deviation, [[0.5]], atol=1e-12)
 
 
-def test_declared_keyword_requests_latent_uncertainty() -> None:
-    """An explicit keyword control preserves latent acquisition semantics."""
-    prediction = _acquisition_prediction(_KeywordUncertaintyModel(), np.array([[1.0]]))
+def test_predict_latent_supplies_acquisition_uncertainty() -> None:
+    """A model that provides predict_latent gives the acquisition its latent deviation."""
+    prediction = _acquisition_prediction(_LatentCapableModel(), np.array([[1.0]]))
     assert prediction.uncertainty_kind == "latent"
+    assert_allclose(prediction.mean, [[2.0]], atol=1e-12)
     assert_allclose(prediction.standard_deviation, [[0.2]], atol=1e-12)
+
+
+def test_predict_selected_supplies_the_selected_outputs() -> None:
+    """A model that provides predict_selected computes the requested columns itself."""
+    selected = predict_measures(_SelectingModel(), np.array([[1.0], [2.0]]), [1])
+    assert_allclose(selected.mean, [[10.0], [20.0]], atol=1e-12)
 
 
 @pytest.mark.parametrize("route", ["acquisition", "selection"])
@@ -104,14 +112,18 @@ def test_predictor_type_error_propagates_without_protocol_fallback(route: str) -
         """Identify a failure inside prediction, after argument validation."""
 
     class FailingModel:
-        """Advertise uncertainty support and fail during its prediction work."""
+        """Provide both optional methods and fail during their prediction work."""
 
-        def predict(
-            self,
-            designs: FloatArray,
-            *,
-            uncertainty_kind: str = "response",
-            measure_index: object = None,
+        def predict(self, designs: FloatArray) -> Prediction:
+            """Fail if an optional-method failure falls back to the minimal call."""
+            raise AssertionError("an optional-method failure must not fall back to predict")
+
+        def predict_latent(self, designs: FloatArray) -> Prediction:
+            """Expose the collaborator's own failure."""
+            raise ModelFailureError("model computation")
+
+        def predict_selected(
+            self, designs: FloatArray, measure_index: MeasureSelection
         ) -> Prediction:
             """Expose the collaborator's own failure."""
             raise ModelFailureError("model computation")

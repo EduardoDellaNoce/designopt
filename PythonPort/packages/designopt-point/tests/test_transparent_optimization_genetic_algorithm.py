@@ -20,6 +20,7 @@ from numpy.testing import assert_allclose, assert_array_equal
 from designopt.point import (
     GeneticAlgorithmOptions,
     OptimizationProblem,
+    PopulationState,
     arithmetic_crossover,
     boundary_mutation,
     genetic_algorithm,
@@ -64,12 +65,7 @@ def _fixed_selection(fitness: np.ndarray, _generator: Generator) -> np.ndarray:
     return np.array([[0, 1], [2, 3]], dtype=np.int64)
 
 
-def _never_converged(
-    _values: np.ndarray,
-    _tolerance: float,
-    _iteration: int,
-    _options: Mapping[str, object],
-) -> bool:
+def _never_converged(_state: PopulationState) -> bool:
     """Keep a test optimizer running until its iteration budget is exhausted."""
 
     return False
@@ -327,15 +323,18 @@ class GeneticAlgorithmWorkflowBehaviorTests(unittest.TestCase):
         assert_allclose(observed["fitness_two"], expected_fitness[[1, 3]], atol=1e-12)
         assert_allclose(result.history[0].mutated, np.full((4, 1), 0.4), rtol=1e-12, atol=1e-12)
 
-    def test_legacy_three_argument_custom_crossover_remains_supported(self) -> None:
-        """Three-argument crossover callbacks remain valid without a fitness-context argument."""
+    def test_custom_crossover_with_the_documented_signature_sets_offspring(self) -> None:
+        """A crossover callback that ignores parent fitness still accepts the fitness keywords."""
 
         observed = False
 
-        def legacy_crossover(
+        def constant_crossover(
             parent_one: np.ndarray,
             parent_two: np.ndarray,
             _generator: Generator,
+            *,
+            fitness_one: np.ndarray,
+            fitness_two: np.ndarray,
         ) -> tuple[np.ndarray, np.ndarray]:
             nonlocal observed
             observed = True
@@ -351,7 +350,7 @@ class GeneticAlgorithmWorkflowBehaviorTests(unittest.TestCase):
                 generator=default_rng(33),
             ),
             selection_function=_fixed_selection,
-            crossover_function=legacy_crossover,
+            crossover_function=constant_crossover,
             sampling_function=_fixed_sampler,
             convergence_function=_never_converged,
         )

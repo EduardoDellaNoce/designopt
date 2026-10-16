@@ -215,6 +215,7 @@ class PopulationOptions(ImmutableArrayRecord):
         Number of candidate solutions maintained in the population.
     population_tolerance : float
         Convergence tolerance on the spread of objective values across the population.
+        Only the default criterion uses it; a supplied convergence_function does not.
     evaluation : EvaluationOptions
         Scalarization, constraint penalties, barriers, and merit weights.
     generator : Generator | None

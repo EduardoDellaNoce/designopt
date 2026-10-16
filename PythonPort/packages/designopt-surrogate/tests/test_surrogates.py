@@ -190,6 +190,10 @@ class SurrogateTests(unittest.TestCase):
                 """Keep the boundary at half a unit and prefer outer exploration points."""
                 return Prediction(designs**2, 0.2 + np.abs(designs))
 
+            def predict_latent(self, designs: NDArray[np.float64]) -> Prediction:
+                """Give acquisition queries the same controlled uncertainty."""
+                return self.predict(designs)
+
         def model_factory() -> GaussianProcessSurrogate:
             return RegionalSurrogate(length_scale=0.4, optimize_hyperparameters=False)
 

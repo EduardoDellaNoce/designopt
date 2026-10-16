@@ -14,7 +14,6 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from importlib import import_module
-from inspect import Parameter, signature
 from typing import Literal, cast
 
 from designopt.point._accounting import account_evaluations
@@ -368,7 +367,7 @@ def solve(
         for SciPy/custom solvers; ``None`` selects that solver's defaults.
     call_style : SolverCallStyle
         Custom-solver parameter-list choice: problem object, unconstrained arrays,
-        constrained arrays, fully custom, or automatic inspection.
+        constrained arrays, or fully custom.
     solver_arguments : tuple[object, ...]
         Extra positional arguments used only with a custom solver route.
     solver_keyword_arguments : Mapping[str, object] | None
@@ -394,13 +393,9 @@ def solve(
     Unconstrained style rejects a problem with residual constraints instead of discarding them.
     Pass options as a keyword only when non-None; other keywords come from solver_keyword_arguments.
 
-    Auto inspects positional parameters. A first parameter named problem or optimization_problem
-    selects problem style.
-    Otherwise, five or more positional parameters and residual constraints select constrained style.
-    At least four select unconstrained style when that constrained rule does not apply.
-    Remaining signatures use problem style. Parameter counts cannot establish the intended
-    scientific interface.
-    Select an explicit style when that inference does not describe your callback.
+    The caller states the call style. Dispatch never inspects the solver's parameter list, so a
+    wrapped solver, such as a functools.partial object, receives the same arguments as the
+    original function.
     """
 
     if isinstance(problem, LeastSquaresProblem):
@@ -479,7 +474,7 @@ def _call_custom_solver(
     Require a normalized result so later callback accounting can retain common evidence.
     """
 
-    if call_style not in {"auto", "problem", "unconstrained", "constrained", "custom"}:
+    if call_style not in {"problem", "unconstrained", "constrained", "custom"}:
         raise ValueError(f"unknown custom solver call_style {call_style!r}.")
     keywords = {} if solver_keyword_arguments is None else dict(solver_keyword_arguments)
     if any(not isinstance(key, str) for key in keywords):
@@ -488,10 +483,9 @@ def _call_custom_solver(
         if "options" in keywords:
             raise ValueError("options was supplied twice for the custom solver.")
         keywords["options"] = options
-    style = _infer_call_style(solver, problem) if call_style == "auto" else call_style
-    if style == "problem":
+    if call_style == "problem":
         arguments: tuple[object, ...] = (problem, *solver_arguments)
-    elif style == "unconstrained":
+    elif call_style == "unconstrained":
         if problem.constraints is not None:
             raise ValueError(
                 "unconstrained custom solver call style cannot discard problem constraints."
@@ -503,7 +497,7 @@ def _call_custom_solver(
             problem.bounds.upper.copy(),
             *solver_arguments,
         )
-    elif style == "constrained":
+    elif call_style == "constrained":
         arguments = (
             problem.objective,
             problem.initial_design.copy(),
@@ -518,36 +512,6 @@ def _call_custom_solver(
     if not isinstance(result, (OptimizationResult, MultiobjectiveOptimizationResult)):
         raise TypeError("custom solver must return a normalized optimization result.")
     return result
-
-
-def _infer_call_style(solver: SolverFunction, problem: OptimizationProblem) -> SolverCallStyle:
-    """Infer a custom solver input representation from positional names and counts.
-
-    Inspect positional parameter names and counts to select a custom solver parameter list.
-    A first parameter named problem selects the problem-object interface; otherwise, positional
-    parameter count and constraint
-    presence select array inputs.
-
-    Positional parameters receive arguments by order.
-    Their count and names identify which problem representation the supplied solver accepts.
-    """
-
-    try:
-        parameters = tuple(signature(solver).parameters.values())
-    except (TypeError, ValueError):
-        return "problem"
-    positional = tuple(
-        parameter
-        for parameter in parameters
-        if parameter.kind in (Parameter.POSITIONAL_ONLY, Parameter.POSITIONAL_OR_KEYWORD)
-    )
-    if positional and positional[0].name.casefold() in {"problem", "optimization_problem"}:
-        return "problem"
-    if len(positional) >= 5 and problem.constraints is not None:
-        return "constrained"
-    if len(positional) >= 4:
-        return "unconstrained"
-    return "problem"
 
 
 def _mapping_options(value: SolverOptions | None) -> dict[str, object] | None:

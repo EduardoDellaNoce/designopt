@@ -43,6 +43,7 @@ from designopt.point import (
     ParticleSwarmOptions,
     PatternSearchOptions,
     PlotOptions,
+    PopulationState,
     ProgressStyleOptions,
     SamplingOptions,
     SequentialOptimizationResult,
@@ -205,13 +206,8 @@ class ProblemAndDispatchTests(unittest.TestCase):
             values = np.linspace(problem.bounds.lower[0], problem.bounds.upper[0], size)
             return values.reshape(-1, 1)
 
-        def convergence(
-            _values: np.ndarray,
-            _tolerance: float,
-            iteration: int,
-            payload: object,
-        ) -> bool:
-            convergence_payloads.append((iteration, payload))
+        def convergence(state: PopulationState, *, limit: int) -> bool:
+            convergence_payloads.append((state.iteration, limit))
             return True
 
         problem = OptimizationProblem.from_bounds(
@@ -237,12 +233,61 @@ class ProblemAndDispatchTests(unittest.TestCase):
         self.assertTrue(all(payload == {"phase": "initial"} for payload in sample_payloads))
         self.assertTrue(convergence_payloads)
         self.assertTrue(
-            all(
-                iteration == 1 and payload == {"limit": 1}
-                for iteration, payload in convergence_payloads
-            )
+            all(iteration == 1 and limit == 1 for iteration, limit in convergence_payloads)
         )
         assert_allclose(np.sort(result.initial_population[:, 0]), [-1.0, 0.0, 0.5, 1.0], atol=1e-12)
+
+    def test_custom_convergence_criterion_reads_population_state_and_stops_the_run(
+        self,
+    ) -> None:
+        """A criterion receives read-only generation state and its true result stops the run."""
+
+        states: list[PopulationState] = []
+
+        def stop_at_second_generation(state: PopulationState) -> bool:
+            states.append(state)
+            return state.iteration == 2
+
+        problem = OptimizationProblem.from_bounds(
+            lambda points: points[:, 0] ** 2,
+            np.empty((0, 1)),
+            np.array([-1.0]),
+            np.array([1.0]),
+        )
+        result = differential_evolution(
+            problem,
+            options=DifferentialEvolutionOptions(
+                max_iterations=10, population_size=4, generator=default_rng(11)
+            ),
+            convergence_function=stop_at_second_generation,
+        )
+        self.assertEqual(result.n_iterations, 2)
+        self.assertTrue(result.success)
+        self.assertEqual([state.iteration for state in states], [1, 2])
+        first, second = states
+        assert_allclose(second.population, result.final_population, atol=1e-12)
+        assert_allclose(
+            second.objective_value_population, result.final_population_objectives, atol=1e-12
+        )
+        assert_allclose(second.population_previous, first.population, atol=1e-12)
+        assert_allclose(
+            second.objective_value_population_previous,
+            first.objective_value_population,
+            atol=1e-12,
+        )
+        assert_allclose(second.optimum_candidate, result.point, atol=1e-12)
+        self.assertAlmostEqual(second.optimum_objective_value, result.objective_value, delta=1e-12)
+        assert_allclose(second.optimum_candidate_previous, first.optimum_candidate, atol=1e-12)
+        self.assertAlmostEqual(
+            second.optimum_objective_value_previous, first.optimum_objective_value, delta=1e-12
+        )
+        # The best scalar is the minimum of the current population scalars.
+        self.assertAlmostEqual(
+            second.optimum_objective_value,
+            float(np.min(second.objective_value_population)),
+            delta=1e-12,
+        )
+        self.assertFalse(second.population.flags.writeable)
 
 
 class LoggingAndWorkflowTests(unittest.TestCase):
@@ -910,21 +955,26 @@ class CompletionRegressionTests(unittest.TestCase):
     def test_population_convergence_distinguishes_stable_and_varying_objectives(self) -> None:
         """Population and optimum convergence predicates reject a materially varying state."""
 
-        state = (
-            np.array([0.0]),
-            np.array([1.0]),
-            1.0,
-            1.0 + 1e-7,
-            np.array([[0.0], [1.0]]),
-            np.array([[0.1], [0.9]]),
-            np.array([1.0, 1.0 + 1e-7]),
-            np.array([1.2, 1.3]),
+        state = PopulationState(
+            iteration=2,
+            optimum_candidate=np.array([0.0]),
+            optimum_candidate_previous=np.array([1.0]),
+            optimum_objective_value=1.0,
+            optimum_objective_value_previous=1.0 + 1e-7,
+            population=np.array([[0.0], [1.0]]),
+            population_previous=np.array([[0.1], [0.9]]),
+            objective_value_population=np.array([1.0, 1.0 + 1e-7]),
+            objective_value_population_previous=np.array([1.2, 1.3]),
         )
-        self.assertTrue(convergence_criterion_max_population_variance(*state))
-        self.assertTrue(convergence_criterion_optimum_candidate_variance(*state))
-        varying = (*state[:2], 1.0, 2.0, *state[4:6], np.array([1.0, 2.0]), state[-1])
-        self.assertFalse(convergence_criterion_max_population_variance(*varying))
-        self.assertFalse(convergence_criterion_optimum_candidate_variance(*varying))
+        self.assertTrue(convergence_criterion_max_population_variance(state))
+        self.assertTrue(convergence_criterion_optimum_candidate_variance(state))
+        varying = replace(
+            state,
+            optimum_objective_value_previous=2.0,
+            objective_value_population=np.array([1.0, 2.0]),
+        )
+        self.assertFalse(convergence_criterion_max_population_variance(varying))
+        self.assertFalse(convergence_criterion_optimum_candidate_variance(varying))
 
     def test_mma_subproblem_reaches_the_analytic_minimum(self) -> None:
         """A scalar convex method of moving asymptotes (MMA) subproblem reaches its controlled

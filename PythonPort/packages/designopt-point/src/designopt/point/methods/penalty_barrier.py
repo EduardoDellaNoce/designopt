@@ -9,8 +9,9 @@ Require small objective change and feasibility, then apply the optional final
 first-order stationarity check.
 This check searches linearized feasible directions for significant first-order objective decrease.
 Inner STOPPED and NUMERICAL_ERROR statuses propagate to the outer result.
-Barrier mode accepts the default differential evolution solver and its partial configurations.
-Other solvers must declare supports_infinite_objective=True before any model evaluation.
+Barrier mode requires a base optimizer that declares supports_infinite_objective=True.
+differential_evolution declares it. A wrapper, such as functools.partial, must declare it itself.
+The check occurs before any model evaluation.
 
 For c <= 0 and h = 0, penalty mode adds (sum(max(c, 0)**2) + sum(h**2))/factor.
 The default update halves factor, so squared violation penalties become
@@ -305,9 +306,10 @@ def penalty_barrier(
     barrier : bool
         Use a logarithmic inequality barrier with squared equality penalties
         when true; otherwise use squared inequality and equality penalties.
-        Differential evolution accepts explicitly marked barrier rejection values.
-        Other barrier solvers must declare ``supports_infinite_objective=True``.
-        Reject a solver that requires finite objectives before model evaluation.
+        Barrier mode requires ``base_optimizer.supports_infinite_objective`` to be true.
+        :func:`differential_evolution` sets this attribute. A wrapper does not inherit it:
+        set it on a ``functools.partial`` object or other wrapper that you pass.
+        A solver without the attribute is rejected before model evaluation.
 
     gradient_function : GradientFunction | None
         Optional ``(scalar, copied_point) -> gradient`` callback for final
@@ -340,14 +342,9 @@ def penalty_barrier(
     """
 
     options = PenaltyOptions() if options is None else options
-    barrier_optimizer = (
-        base_optimizer.func if isinstance(base_optimizer, partial) else base_optimizer
-    )
-    if (
-        barrier
-        and barrier_optimizer is not differential_evolution
-        and not getattr(barrier_optimizer, "supports_infinite_objective", False)
-    ):
+    # A barrier gives positive infinity outside the feasible region. Only a solver that declares
+    # that it handles such values can solve the barrier subproblem.
+    if barrier and not getattr(base_optimizer, "supports_infinite_objective", False):
         raise ValueError(
             "barrier requires a base_optimizer declaring supports_infinite_objective=True; "
             "finite-objective solvers are incompatible"

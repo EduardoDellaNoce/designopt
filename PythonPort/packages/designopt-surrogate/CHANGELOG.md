@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Behavior change: Acquisition queries request latent uncertainty only through the optional method
+  `predict_latent(design_samples)`. `GaussianProcessSurrogate` provides it, and it equals
+  `predict(design_samples, uncertainty_kind="latent")`. Active learning, the acquisition samplers, the candidate
+  strategies, and `AcquisitionModel` call `predict_latent` when the model has it, and `predict` otherwise.
+  Before, they inspected whether `predict` accepted an `uncertainty_kind` keyword. A custom model with that keyword
+  but without `predict_latent` now gets its ordinary `predict` call. A subclass of `GaussianProcessSurrogate`
+  that overrides `predict` without the `uncertainty_kind` keyword must also override `predict_latent`.
+  The `PredictionModel` protocol is unchanged. Results for built-in models are unchanged.
+- Behavior change: `predict_measures` passes the output selection only to the optional method
+  `predict_selected(design_samples, measure_index)`. `GaussianProcessSurrogate` and `SklearnRegressorSurrogate`
+  provide it, so they still skip backend work for zero selected outputs. Before, `predict_measures` inspected whether
+  `predict` accepted a `measure_index` keyword. A custom model with that keyword but without `predict_selected`
+  now gets `predict(design_samples)`, and `predict_measures` selects the columns. Results for built-in models are unchanged.
 - Behavior change: Learning workflows convert bottom-up mapping results with `designopt.core.coerce_mapping_result`.
   Regression training uses `finite=True`. Classification and calibration truth use `finite=False`.
   This applies the core shape rule. An output group returned as an empty vector becomes an `(n, 0)` matrix.

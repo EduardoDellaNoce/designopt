@@ -413,6 +413,29 @@ class SklearnRegressorSurrogate:
             Prediction(mean, standard_deviation), x.shape[0], selected.size
         )
 
+    def predict_selected(
+        self, design_samples: FloatArray, measure_index: MeasureSelection
+    ) -> Prediction:
+        """Predict only the selected outputs.
+
+        Return ``predict(design_samples, measure_index=measure_index)``. ``predict_measures``
+        calls this method, so zero selected outputs query no estimator.
+
+        Parameters
+        ----------
+        design_samples : ndarray of shape (n_samples, n_dimensions)
+            Query designs matching the fitted input width.
+        measure_index : int, sequence of int, Boolean vector, or None
+            Output selection with the rules of :meth:`predict`.
+
+        Returns
+        -------
+        Prediction
+            Mean matrix of shape ``(n_samples, n_selected_measures)`` and standard
+            deviations when every selected estimator supports ``return_std``.
+        """
+        return self.predict(design_samples, measure_index=measure_index)
+
 
 def hyperparameter_search_surrogate(
     estimator: object,

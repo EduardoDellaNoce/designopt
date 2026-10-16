@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+- Behavior change: Population convergence criteria have one call, `criterion(state, **convergence_options)`.
+  `state` is the new frozen record `PopulationState`, exported from `designopt.point`. It holds the one-based
+  `iteration` and the eight states `optimum_candidate`, `optimum_candidate_previous`, `optimum_objective_value`,
+  `optimum_objective_value_previous`, `population`, `population_previous`, `objective_value_population`,
+  and `objective_value_population_previous`. Its arrays are read-only copies.
+  `differential_evolution`, `genetic_algorithm`, and `particle_swarm` no longer inspect the criterion's parameter list.
+  Before, a criterion with eight positional parameters or an `optimum_candidate` parameter received eight positional
+  arguments, and any other criterion received `(values, tolerance, iteration, convergence_options)`.
+  Rewrite a compact criterion to read `state.objective_value_population` and `state.iteration`.
+  It no longer receives `population_tolerance`, which only the default criterion uses; bind a tolerance with
+  `functools.partial` or pass it in `convergence_options`.
+  `convergence_criterion_max_population_variance` and `convergence_criterion_optimum_candidate_variance`
+  now take `state` and the keyword `tolerance`. Results of the default and built-in criteria are unchanged.
+- Behavior change: `genetic_algorithm` always calls the crossover callback as
+  `crossover_function(parent_one, parent_two, generator, fitness_one=..., fitness_two=..., **crossover_options)`.
+  Before, it passed the fitness keywords only when parameter inspection found them.
+  A callback that ignores parent fitness must accept the two keywords, for example with `**_`.
+  `crossover_options` that contain `fitness_one` or `fitness_two` now raise `ValueError` before any model evaluation.
+  Before, the error came at the first crossover. Results of the built-in crossover operators are unchanged.
+- Behavior change: `penalty_barrier(..., barrier=True)` reads only `base_optimizer.supports_infinite_objective`.
+  `differential_evolution` now sets this attribute to `True`. Before, the method also accepted
+  `differential_evolution` and every `functools.partial` of it by identity after unwrapping the partial.
+  A wrapper, such as `functools.partial(differential_evolution, ...)`, must now set the attribute itself:
+  `solver.supports_infinite_objective = True`. Without it, barrier mode raises `ValueError` before model evaluation.
+  Results of accepted barrier runs are unchanged.
+- Behavior change: `solve` no longer accepts `call_style="auto"`, and `SolverCallStyle` no longer contains `"auto"`.
+  Before, `"auto"` chose a custom-solver call style from the solver's parameter names and count.
+  Pass `"problem"` (the default), `"unconstrained"`, `"constrained"`, or `"custom"` explicitly.
 - Behavior change: Mapped workflows convert results with the core contract, `designopt.core.coerce_mapping_result`
   and `designopt.core.coerce_evaluation`. See the core README section "Evaluator and mapping results".
   `optimize_quantities_of_interest` now also accepts a bare performance array from `response`.

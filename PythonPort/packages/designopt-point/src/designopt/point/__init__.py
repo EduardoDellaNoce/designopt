@@ -52,6 +52,7 @@ if TYPE_CHECKING:
     )
     from designopt.point.methods._constrained import StationarityOptions
     from designopt.point.methods._population import (
+        PopulationState,
         convergence_criterion_max_population_variance,
         convergence_criterion_optimum_candidate_variance,
     )
@@ -365,6 +366,7 @@ _EXPORT_MODULES = {
     "plot_results": "designopt.point.plotting",
     "arithmetic_crossover": "designopt.point.methods.genetic_algorithm",
     "boundary_mutation": "designopt.point.methods.genetic_algorithm",
+    "PopulationState": "designopt.point.methods._population",
     "convergence_criterion_max_population_variance": "designopt.point.methods._population",
     "convergence_criterion_optimum_candidate_variance": "designopt.point.methods._population",
     "differential_evolution": "designopt.point.methods.differential_evolution",
@@ -514,6 +516,7 @@ __all__: list[str] = [
     "PlotResult",
     "PopulationOptimizationResult",
     "PopulationOptions",
+    "PopulationState",
     "ProgressStyleOptions",
     "QuadraticProgram",
     "QuadraticProgrammingResult",

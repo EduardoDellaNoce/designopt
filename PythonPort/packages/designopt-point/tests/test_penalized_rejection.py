@@ -64,7 +64,7 @@ def test_nested_evaluation_preserves_explicit_barrier_rejection() -> None:
 
 
 def test_barrier_continuation_rejects_samples_and_retains_feasible_seed() -> None:
-    """Differential evolution retains a feasible seed beside rejected generated rows.
+    """A declared partial of differential evolution keeps a feasible seed beside rejected rows.
 
     With zero inner generations, comparison alone must reject infinite transformed objectives.
     """
@@ -79,6 +79,7 @@ def test_barrier_continuation_rejects_samples_and_retains_feasible_seed() -> Non
         options=DifferentialEvolutionOptions(population_size=3, max_iterations=0),
         sampling_function=lambda problem, count, generator, options: np.full((count, 1), -0.5),
     )
+    inner.supports_infinite_objective = True  # type: ignore[attr-defined]
     result = penalty_barrier(
         problem,
         base_optimizer=inner,

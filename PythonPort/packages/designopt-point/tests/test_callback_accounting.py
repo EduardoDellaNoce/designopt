@@ -15,6 +15,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from collections.abc import Callable
+from functools import partial
 
 import numpy as np
 import pytest
@@ -22,6 +23,7 @@ import pytest
 from designopt.point import Bounds, NonlinearConstraints, OptimizationProblem
 from designopt.point.adapters import scipy_minimize
 from designopt.point.evaluation import ScalarizationOptions, scalarize_linear
+from designopt.point.methods.differential_evolution import differential_evolution
 from designopt.point.methods.method_of_moving_asymptotes import method_of_moving_asymptotes
 from designopt.point.methods.penalty_barrier import penalty_barrier
 from designopt.point.methods.sequential_linear_programming import (
@@ -135,8 +137,15 @@ def test_scipy_iteration_budget_retains_termination_reason() -> None:
     assert result.status is OptimizationStatus.MAX_ITERATIONS
 
 
-def test_barrier_rejects_finite_only_solver_before_model_work() -> None:
-    """An incompatible barrier solver fails at configuration, before random trials."""
+@pytest.mark.parametrize(
+    "base_optimizer",
+    [steepest_descent, partial(differential_evolution)],
+    ids=["finite_only_solver", "undeclared_wrapper"],
+)
+def test_barrier_rejects_undeclared_solver_before_model_work(
+    base_optimizer: Callable[[OptimizationProblem], OptimizationResult],
+) -> None:
+    """A solver without the declared barrier capability fails before random trials."""
 
     def objective(points: np.ndarray) -> np.ndarray:
         raise AssertionError("model must not run for incompatible configuration")
@@ -148,7 +157,7 @@ def test_barrier_rejects_finite_only_solver_before_model_work() -> None:
         NonlinearConstraints(inequality=lambda x: x[:, :1] - 0.8),
     )
     with pytest.raises(ValueError, match="base_optimizer"):
-        penalty_barrier(problem, barrier=True, base_optimizer=steepest_descent)
+        penalty_barrier(problem, barrier=True, base_optimizer=base_optimizer)
 
 
 def test_scalarization_snapshots_caller_weights() -> None:

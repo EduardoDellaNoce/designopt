@@ -20,6 +20,8 @@ Unavailable uncertainty remains `None`; zero deviation describes a deterministic
 `predict_measures` and `select_prediction` accept zero-based numeric output indices or a Boolean vector.
 Numeric indices preserve order and repeated columns. `None` and empty numeric sequences select every output.
 A Boolean vector must have one entry per output. An all-false vector returns one row per query and zero columns.
+A model that provides `predict_selected(design_samples, measure_index)` computes only the selected outputs.
+The GP and scikit-learn adapters provide it. Other models receive `predict(design_samples)`, and `predict_measures` selects the columns.
 Gaussian-process and estimator-adapter predictions bypass their backends for zero selected columns or zero query rows.
 Empty queries retain the selected output width. Available uncertainty keeps the same empty dimensions; unavailable uncertainty remains `None`.
 
@@ -58,7 +60,8 @@ Density describes probability spread across continuous response values.
 Gaussian process (GP) models distinguish latent uncertainty from response uncertainty.
 Latent uncertainty describes the underlying response function.
 Response uncertainty also includes modeled observation noise.
-Built-in acquisition routes request latent uncertainty from predictors that explicitly support that option.
+Built-in acquisition routes call `predict_latent(design_samples)` when the model provides it, and `predict` otherwise.
+`GaussianProcessSurrogate.predict_latent` returns `predict(design_samples, uncertainty_kind="latent")`.
 An acquisition function assigns each proposed design a score for choosing the next expensive evaluation.
 
 ## Active-learning selection, budgets, and retained history

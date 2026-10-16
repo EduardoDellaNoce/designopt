@@ -141,8 +141,8 @@ def _minimum_scaled_distance(
 class AcquisitionModel:
     """Expose a fitted model to candidate strategies with latent acquisition uncertainty.
 
-    ``predict`` returns latent uncertainty when the wrapped predictor accepts the
-    ``uncertainty_kind`` keyword. Other predictors keep their ordinary prediction.
+    ``predict`` returns latent uncertainty when the wrapped model provides
+    ``predict_latent``. Other predictors keep their ordinary prediction.
     ``design_samples`` and ``measures`` return the retained observations unchanged.
 
     Parameters
@@ -293,7 +293,7 @@ class CandidateRequest(ImmutableArrayRecord):
     An acquisition assigns designs scores for their next evaluation. The strategy is a
     function or object supplied by the caller.
     ``train_top_down`` supplies ``model`` as an :class:`AcquisitionModel`, whose ``predict``
-    returns latent uncertainty from models that support it.
+    returns latent uncertainty from models that provide ``predict_latent``.
     The evaluation ledger contains known coordinates, including observations omitted
     from the fitted model. Trainers supply their repetition policy explicitly.
     Standalone strategy requests permit repeats unless the caller disables them.
@@ -1260,7 +1260,8 @@ def train_top_down(
         Candidate strategies. Defaults use a nearest-boundary margin for limit selection
         and uncertainty or nearest-training distance for exploration.
         Each strategy receives an :class:`AcquisitionModel` as ``request.model``.
-        Its ``predict`` returns latent uncertainty from models that support it.
+        Its ``predict`` returns latent uncertainty from models that provide
+        ``predict_latent``.
     individual_limit_cadence, pure_exploration_cadence : int or inf, optional
         Positive iteration intervals. For limit sampling, infinity disables
         split-limit rounds but retains combined rounds; None disables all limit

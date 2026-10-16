@@ -14,7 +14,8 @@ A surrogate predicts an expensive model's responses from fitted observations.
 `design_samples` and `measures`, as required by active learning and progress
 plots. `RetainedPredictionModel` is the narrower contract for sampling and
 validation that only read fitted data and predict. `predict_measures` works
-with prediction-only models. Predictions hold
+with prediction-only models. A model that provides
+`predict_selected(design_samples, measure_index)` computes only the selected outputs. Predictions hold
 one row per design and one column per response. `select_prediction` accepts
 zero-based integer output indices and preserves their requested order and repeats.
 `None` or an empty numeric sequence selects every output. A one-dimensional Boolean
@@ -140,10 +141,11 @@ deviation. `BayesianMeasureSelection` records the selection outcome.
 separate utilities; deterministic predictions use inclusive limit membership.
 Python GP public predictions use response uncertainty by default.
 Response uncertainty includes observation noise. Latent uncertainty describes the underlying function without that noise. Existing
-acquisition samplers, candidate strategies and learning queries explicitly
-request latent uncertainty when the predictor declares that capability.
+acquisition samplers, candidate strategies and learning queries call
+`predict_latent(design_samples)` when the model provides that method.
 Generic predictors receive their ordinary design-only call and supply the
 uncertainty defined by their prediction contract, their declared input/result rules.
+The method name is the explicit capability; no route inspects a parameter list.
 
 `train_active`, Bayesian training, and top-down training accept
 `allow_repeated_evaluations=False` by default to skip exact previously evaluated

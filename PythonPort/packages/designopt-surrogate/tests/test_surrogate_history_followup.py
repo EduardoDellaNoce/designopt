@@ -225,11 +225,15 @@ def _snapshot_designs(
 class _LatentAwareModel(_ResponseModel):
     """Predict y=x with latent deviation 0.1 and response deviation 0.5."""
 
-    def predict(self, designs: FloatArray, *, uncertainty_kind: str | None = None) -> Prediction:
-        """Return the deviation of the requested kind; response is the default kind."""
-        kind = "latent" if uncertainty_kind == "latent" else "response"
+    def predict(self, designs: FloatArray) -> Prediction:
+        """Return the response deviation, which includes observation noise."""
         mean = designs[:, :1]
-        return Prediction(mean, np.full_like(mean, 0.1 if kind == "latent" else 0.5), kind)
+        return Prediction(mean, np.full_like(mean, 0.5), "response")
+
+    def predict_latent(self, designs: FloatArray) -> Prediction:
+        """Return the latent deviation, which excludes observation noise."""
+        mean = designs[:, :1]
+        return Prediction(mean, np.full_like(mean, 0.1), "latent")
 
 
 def test_custom_strategy_sees_latent_acquisition_uncertainty() -> None:

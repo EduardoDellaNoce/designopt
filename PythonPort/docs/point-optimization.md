@@ -94,8 +94,8 @@ constraint capabilities are rejected before objective evaluation.
 
 A custom solver callable may also be supplied.
 The default native contract is `solver(problem, *, options=...) -> OptimizationResult`.
-`call_style="auto"` infers the native contract or the function-based unconstrained or constrained forms.
-Use `"problem"`, `"unconstrained"`, `"constrained"`, or `"custom"` to select a form explicitly.
+Select another form explicitly with `call_style="unconstrained"`, `"constrained"`, or `"custom"`.
+Dispatch never inspects the solver's parameter list, so a wrapped solver receives the same arguments.
 `solver_arguments` and `solver_keyword_arguments` forward backend options while preserving the normalized result contract.
 The unconstrained form rejects a constrained problem because discarding its constraints would change the problem.
 
@@ -128,7 +128,8 @@ The callback layouts differ by method family. Keep the selected method's layout 
 | Native local gradient | `gradient(scalar, point, relative_step)` returns a finite vector of length `n_variables`. |
 | SLP, SQP, or MMA gradient | `gradient(scalar, point)` returns a finite vector of length `n_variables`. |
 | SLP, SQP, or MMA constraint Jacobian | `jacobian(problem, point)` returns `(inequality_jacobian, equality_jacobian)`. |
-| Compact population convergence | `convergence(values, tolerance, iteration, convergence_options)` returns a Boolean stopping decision. |
+| Population convergence | `convergence(state, **convergence_options)` returns a Boolean stopping decision. |
+| Genetic-algorithm crossover | `crossover(parent_one, parent_two, generator, fitness_one=..., fitness_two=..., **crossover_options)` returns two child matrices. |
 | Bayesian sampler | `sampler(bounds, count, generator, phase)` returns a sample-major design matrix. `phase` is `"initial"` or `"trial"`. |
 
 `point` is an independent copy of one design vector.
@@ -138,27 +139,16 @@ Jacobian arrays have shapes `(n_inequalities, n_variables)` and `(n_equalities, 
 An absent constraint family returns shape `(0, n_variables)`.
 These separate channels let constrained methods construct their linearized constraints explicitly.
 
-A population convergence callable can instead receive all current and previous states:
-
-```python
-convergence(
-    optimum_candidate,
-    optimum_candidate_previous,
-    optimum_objective_value,
-    optimum_objective_value_previous,
-    population,
-    population_previous,
-    objective_value_population,
-    objective_value_population_previous,
-    **convergence_options,
-)
-```
-
-Array states are copies. Unavailable previous states can be `None`.
-A callable with at least eight positional parameters uses this layout.
-A parameter named `optimum_candidate` also selects this layout.
-Otherwise, dispatch uses the compact layout and passes the option mapping as its fourth argument.
-The full layout exposes population movement; the compact layout supports value-based stopping.
+A population convergence criterion receives one read-only `PopulationState` record per generation.
+The record holds the one-based `iteration` and these current and previous states:
+`optimum_candidate`, `optimum_candidate_previous`, `optimum_objective_value`,
+`optimum_objective_value_previous`, `population`, `population_previous`,
+`objective_value_population`, and `objective_value_population_previous`.
+Array fields are read-only copies. A previous state can be `None` when it is unavailable.
+The built-in criteria `convergence_criterion_max_population_variance` and
+`convergence_criterion_optimum_candidate_variance` follow the same call.
+The method never inspects the criterion's parameter list, so a wrapped criterion receives the same call.
+A supplied criterion replaces the default objective-range test, so `population_tolerance` is not used.
 Read the [differential-evolution reference](api/modules/designopt/point/methods/differential_evolution.md) for population callback details.
 Read the [steepest-descent](api/modules/designopt/point/methods/steepest_descent.md),
 [SQP](api/modules/designopt/point/methods/sequential_quadratic_programming.md), and
@@ -411,6 +401,8 @@ fitness uses scaled differences and preserves ranking under objective unit chang
 Penalty iterations retain `inner_result`; inner stops and numerical failures
 propagate to the outer termination, and vector objectives are scalarized per row
 before the penalty is added.
+Barrier mode (`barrier=True`) requires a base optimizer with `supports_infinite_objective = True`.
+`differential_evolution` sets this attribute. A wrapper, such as `functools.partial`, must set it itself.
 Custom penalties must return finite arrays matching residual shapes; barriers may
 also return positive infinity to represent infeasibility. NaN and negative infinity
 are rejected before they enter a merit or history.

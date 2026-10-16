@@ -17,8 +17,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from inspect import Parameter, signature
-from typing import Any, Literal, Protocol, Self, cast, runtime_checkable
+from typing import Literal, Protocol, Self, runtime_checkable
 
 import numpy as np
 
@@ -320,43 +319,22 @@ def predict_measures(
         Selected mean and optional standard-deviation columns, each with
         ``n_samples`` rows.
 
-    Raises
-    ------
-    TypeError
-        If a declared selection call cannot bind, or the predictor raises TypeError.
-
     Notes
     -----
-    Models with an explicit ``measure_index`` keyword parameter receive the
-    selection directly. Built-in Gaussian-process and estimator adapters can
-    therefore bypass backend work for zero selected outputs. Other predictors
-    retain the minimal positional protocol; select their returned columns.
-    Resolve the current bound prediction method for this query. Bind a declared
-    keyword call before invocation, without catching errors from the predictor.
+    A model that provides ``predict_selected(design_samples, measure_index)`` computes only the
+    selected outputs. The built-in Gaussian-process and scikit-learn adapters provide it, so
+    they skip backend work for zero selected outputs. Other predictors receive the minimal
+    ``predict(design_samples)`` call; this function then selects the returned columns.
+    The method name is the explicit capability. This function never inspects parameter
+    lists, so a wrapped model receives the same call as the original model.
     """
 
     designs = _matrix(design_samples, "design_samples")
-    predictor = model.predict
-    try:
-        prediction_signature = signature(predictor)
-    except (TypeError, ValueError):
-        prediction_signature = None
-    selection_parameter = (
-        None
-        if prediction_signature is None
-        else prediction_signature.parameters.get("measure_index")
-    )
-    accepts_selection = selection_parameter is not None and selection_parameter.kind in (
-        Parameter.POSITIONAL_OR_KEYWORD,
-        Parameter.KEYWORD_ONLY,
-    )
-    if prediction_signature is not None and accepts_selection:
-        prediction_signature.bind(designs, measure_index=measure_index)
-        return validate_prediction_batch(
-            cast(Any, predictor)(designs, measure_index=measure_index), designs.shape[0]
-        )
+    predict_selected = getattr(model, "predict_selected", None)
+    if predict_selected is not None:
+        return validate_prediction_batch(predict_selected(designs, measure_index), designs.shape[0])
     return select_prediction(
-        validate_prediction_batch(predictor(designs), designs.shape[0]), measure_index
+        validate_prediction_batch(model.predict(designs), designs.shape[0]), measure_index
     )
 
 
@@ -374,13 +352,13 @@ class PredictionModel(Protocol):
 
 
 def _acquisition_prediction(model: PredictionModel, designs: FloatArray) -> Prediction:
-    """Query latent uncertainty when the predictor accepts its explicit keyword.
+    """Predict acquisition designs with latent uncertainty when the model provides it.
 
     Parameters
     ----------
     model : PredictionModel
-        Fitted predictor. A keyword-capable uncertainty_kind parameter accepts latent.
-        Opaque predictors and positional-only options retain the ordinary design call.
+        Fitted predictor. A model that provides ``predict_latent(design_samples)`` returns
+        latent uncertainty from it. Other models receive the ordinary ``predict`` call.
     designs : ndarray of shape (n_samples, n_dimensions)
         Validated sample-major (one row per sample) acquisition query designs.
 
@@ -393,46 +371,22 @@ def _acquisition_prediction(model: PredictionModel, designs: FloatArray) -> Pred
     ------
     ValueError
         If the predictor returns a malformed batch.
-    TypeError
-        If a declared keyword call cannot bind, or the predictor raises TypeError.
 
     Notes
     -----
-    Built-in Gaussian process (GP) public predictions default to response uncertainty. Existing
-    acquisitions use latent function uncertainty explicitly, including when
-    invoked directly outside a learning workflow. Generic collaborators own
-    the uncertainty supplied through their ordinary prediction input and result rules.
-
-    Inspect the public prediction signature before invoking the predictor.
-    Signature inspection identifies parameters without calling the model.
-    Bind the declared keyword call before invocation. Binding checks argument compatibility.
-    If inspection is unavailable, use the minimal positional prediction protocol.
-    Keep this decision local to the query; a replaced or refitted model has no stale plan.
-    Predictor exceptions propagate. They never cause a second call with different arguments.
-
     Latent uncertainty describes the underlying fitted function. Response uncertainty
-    additionally includes modeled observation noise.
-    An acquisition function ranks designs for the next expensive evaluation.
+    additionally includes modeled observation noise. An acquisition function ranks designs
+    for the next expensive evaluation. A new evaluation reduces the latent uncertainty but
+    not the observation noise, so acquisitions use latent uncertainty when it is available.
+
+    Built-in Gaussian process (GP) public predictions default to response uncertainty, and
+    the GP provides ``predict_latent``. The method name is the explicit capability, so the
+    optional method does not widen the minimal ``PredictionModel`` protocol. A generic model
+    supplies the uncertainty that its own ``predict`` contract defines. This function never
+    inspects parameter lists, and a predictor exception propagates without a second call.
     """
-    predictor = model.predict
-    try:
-        prediction_signature = signature(predictor)
-    except (TypeError, ValueError):
-        prediction_signature = None
-    uncertainty_parameter = (
-        None
-        if prediction_signature is None
-        else prediction_signature.parameters.get("uncertainty_kind")
-    )
-    accepts_uncertainty = uncertainty_parameter is not None and uncertainty_parameter.kind in (
-        Parameter.POSITIONAL_OR_KEYWORD,
-        Parameter.KEYWORD_ONLY,
-    )
-    if prediction_signature is not None and accepts_uncertainty:
-        prediction_signature.bind(designs, uncertainty_kind="latent")
-        prediction = cast(Any, predictor)(designs, uncertainty_kind="latent")
-    else:
-        prediction = predictor(designs)
+    predict_latent = getattr(model, "predict_latent", None)
+    prediction = model.predict(designs) if predict_latent is None else predict_latent(designs)
     return validate_prediction_batch(prediction, designs.shape[0])
 
 

@@ -25,7 +25,7 @@ from designopt.point.results import MultiobjectiveOptimizationResult, Optimizati
 type SolverOptions = object
 type SolverResult = OptimizationResult | MultiobjectiveOptimizationResult
 type SolverFunction = Callable[..., SolverResult]
-type SolverCallStyle = Literal["auto", "problem", "unconstrained", "constrained", "custom"]
+type SolverCallStyle = Literal["problem", "unconstrained", "constrained", "custom"]
 
 
 @dataclass(frozen=True, slots=True, eq=False)

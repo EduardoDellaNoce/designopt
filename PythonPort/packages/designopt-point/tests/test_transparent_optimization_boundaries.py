@@ -12,7 +12,6 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import unittest
-from collections.abc import Callable
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -460,8 +459,8 @@ class WrapperConstraintAndPlotBehaviorTests(unittest.TestCase):
             lambda: tuple(plt.close(number) for number in set(plt.get_fignums()) - existing_figures)
         )
 
-    def test_custom_solver_auto_style_and_unconstrained_constraint_guard(self) -> None:
-        """Automatic constrained dispatch forwards a numerical problem the solver can consume."""
+    def test_unconstrained_custom_solver_style_rejects_a_constrained_problem(self) -> None:
+        """The unconstrained call style refuses to discard configured constraints."""
         problem = OptimizationProblem.from_bounds(
             lambda points: (points[:, 0] - 1.0) ** 2,
             [0.5],
@@ -470,34 +469,12 @@ class WrapperConstraintAndPlotBehaviorTests(unittest.TestCase):
             constraints=NonlinearConstraints(inequality=lambda points: points[:, [0]] - 0.8),
         )
 
-        def constrained_solver(
-            objective: Callable[[np.ndarray], np.ndarray],
-            initial: np.ndarray,
-            lower: np.ndarray,
-            upper: np.ndarray,
-            constraints: NonlinearConstraints,
-        ) -> object:
-            """Solve only the supplied callback, bounds, start and constraint model."""
-            assert_allclose(initial, [[0.5]], atol=1e-12)
-            assert_allclose(lower, [0.0], atol=1e-12)
-            assert_allclose(upper, [1.0], atol=1e-12)
-            assert_allclose(objective(np.array([[0.0], [1.0]])), [1.0, 0.0], atol=1e-12)
-            residuals = constraints.evaluate(np.array([[0.0], [1.0]]))
-            assert_allclose(residuals.inequality, [[-0.8], [0.2]], atol=1e-12)
-            forwarded = OptimizationProblem.from_bounds(
-                objective, initial, lower, upper, constraints=constraints
-            )
-            return sampling_optimization(
-                forwarded, options=SamplingOptions(points=np.array([[0.0], [1.0]]))
-            )
+        def unconstrained_solver(*arguments: object) -> object:
+            """Fail if dispatch calls the solver without the constraints."""
+            raise AssertionError("dispatch must reject the call before the solver runs")
 
-        result = solve(problem, constrained_solver, call_style="auto")
-        assert_allclose(result.point, [0.0], atol=1e-12)
-        self.assertAlmostEqual(result.objective_value, 1.0)
-        self.assertTrue(result.success)
-        assert_allclose(result.evaluated_constraints.inequality, [[-0.8], [0.2]], atol=1e-12)
         with self.assertRaisesRegex(ValueError, "cannot discard"):
-            solve(problem, constrained_solver, call_style="unconstrained")
+            solve(problem, unconstrained_solver, call_style="unconstrained")
 
     def test_slp_impossible_problem_reports_no_feasible_step(self) -> None:
         """An infeasible linearized subproblem reports the project status for unavailable feasible

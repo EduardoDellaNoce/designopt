@@ -183,21 +183,16 @@ def differential_evolution(
     sampling_options : Mapping[str, object] | None
         Dictionary-like option names and values passed as one argument to the sampling callback.
     convergence_function : PopulationConvergence | None
-        Optional callback returning true to request convergence. The compact form
-        is ``(values, tolerance, iteration, convergence_options) -> bool``.
-        values contains current evaluator scalars; iteration starts at one.
-        The full form receives eight positional arguments in this order:
-        current best design, previous best design, current best scalar, previous
-        best scalar, current population, previous population, current population
-        scalars, and previous population scalars. Arrays are copies; unavailable
-        previous states are None. Full-form options are expanded as keywords.
-        Select the full form when the signature has at least eight positional
-        parameters or a parameter named optimum_candidate. Otherwise, use the
-        compact form. A convergence decision remains subject to final feasibility.
+        Optional criterion called after each generation as
+        ``convergence_function(state, **convergence_options) -> bool``. ``state`` is a
+        read-only :class:`PopulationState` with the generation index, the current and
+        previous best designs and scalars, and the current and previous populations and
+        their scalars. Return true to request convergence. A convergence decision remains
+        subject to final feasibility. If omitted, compare the objective range of the
+        current population with ``options.population_tolerance``.
     convergence_options : Mapping[str, object] | None
-        Dictionary-like settings passed as the compact callback's fourth argument.
-        Expand them as keywords for the eight-state callback. Omission uses an
-        empty mapping. Neither callback receives the method's option record.
+        Dictionary-like keyword arguments for ``convergence_function``. Omission passes no
+        keywords. The criterion does not receive the method's option record.
 
     Returns
     -------
@@ -205,6 +200,15 @@ def differential_evolution(
         Best design/objective, initial and final populations/objectives,
         termination status, evaluation counts, and differential-evolution
         generation history.
+
+    Notes
+    -----
+    This function has the attribute ``supports_infinite_objective = True``.
+    :func:`penalty_barrier` reads it to accept this solver in barrier mode.
+    A barrier subproblem gives positive infinity for a design outside the feasible region.
+    Selection only compares a trial value with its target value, so an infinite trial never
+    replaces a finite target. The default objective range is not finite while a member has an
+    infinite value, so such a population does not report convergence.
     """
 
     options = DifferentialEvolutionOptions() if options is None else options
@@ -297,3 +301,7 @@ def differential_evolution(
         population,
         values,
     )
+
+
+# Declare the barrier capability that penalty_barrier reads. See the Notes of the function.
+differential_evolution.supports_infinite_objective = True  # type: ignore[attr-defined]
