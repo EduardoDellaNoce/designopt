@@ -289,7 +289,7 @@ def test_derivative_domain_and_representability_precede_callbacks() -> None:
 
     with pytest.raises(ValueError, match="bounds"):
         finite_difference_jacobian(forbidden, [0, 0], bounds=Bounds([-1], [1]))
-    with pytest.raises(ValueError, match="representable"):
+    with pytest.raises(ValueError, match=r"relative_step.*design variable 0"):
         finite_difference_gradient(forbidden, [1.0], relative_step=1e-30)
 
 

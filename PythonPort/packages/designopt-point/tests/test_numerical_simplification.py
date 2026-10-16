@@ -2,9 +2,7 @@
 
 Literal checkpoint sequences test retention independently of optimization algorithms.
 Formula-based quadratics provide diagonal and mixed second derivatives.
-Bounded callbacks detect invalid probes. Large coordinates expose overflow and subnormal rounding.
-
-Subnormal values are representable numbers smaller than the smallest normal positive magnitude.
+Bounded callbacks detect invalid probes.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -79,31 +77,3 @@ def test_hessian_one_sided_stencils_respect_domain(point: list[float]) -> None:
         objective, point, relative_step=1e-3, bounds=Bounds([0.0, 0.0], [1.0, 1.0])
     )
     np.testing.assert_allclose(actual, [[2.0, 2.0], [2.0, 6.0]], atol=1e-8)
-
-
-@pytest.mark.parametrize("bounds", [None, Bounds([0.0, 0.0], [2e160, 2e160])])
-def test_hessian_large_coordinates_avoid_squared_step_overflow(bounds: Bounds | None) -> None:
-    """A large finite coordinate preserves its representable subnormal curvature.
-
-    Rescaling separates representable curvature from products that would overflow the step
-    denominator. Subnormal values are representable numbers smaller than the smallest normal
-    positive magnitude.
-    """
-    scale = 1e160
-
-    def objective(point: np.ndarray) -> float:
-        """Return a quadratic with nonzero diagonal and mixed scaled curvature."""
-        x, y = point / scale
-        return float(x**2 + 3.0 * x * y + 2.0 * y**2)
-
-    actual = finite_difference_hessian(
-        objective,
-        [scale, scale],
-        relative_step=1e-3,
-        bounds=bounds,
-    )
-    assert np.all(np.isfinite(actual))
-    # This subnormal derivative has spacing of roughly 5e-324.
-    # Rescaling changes the spacing to 5e-4. The absolute tolerance allows these discrete rounding
-    # intervals.
-    np.testing.assert_allclose(actual * scale * scale, [[2.0, 3.0], [3.0, 4.0]], atol=2e-3)

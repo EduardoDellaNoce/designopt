@@ -287,6 +287,8 @@ All model callbacks consume sample-major arrays. Local analytic derivative and
 line-search callbacks instead consume one design vector. Bounds-aware numerical
 stencils use one-sided differences at endpoints and skip fixed coordinates.
 A stencil specifies nearby evaluation coordinates and weights used to estimate derivatives.
+The [point README](../packages/designopt-point/README.md#finite-difference-derivatives)
+states the step rule and the supported numeric domain of these stencils.
 
 | Solver family | Bounds | General constraints | Integers | Objective | Trace |
 | --- | --- | --- | --- | --- | --- |

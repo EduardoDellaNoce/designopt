@@ -4,6 +4,15 @@ Use polynomial finite difference weights and guarded Broyden-Fletcher-Goldfarb-S
 updates.
 One-sided probes preserve endpoint domains; curvature checks prevent invalid matrix updates.
 
+Supported numeric domain: ordinary engineering magnitudes in double precision.
+Coordinate i uses the step h = relative_step * max(1, abs(x_i)). The weights divide by h and
+h**2 in plain form. They do not rescale steps or sums that leave the float64 range.
+A stencil raises ValueError that names relative_step and the design variable in two cases.
+In the first case, three distinct finite probes do not fit inside the bounds. A box one
+floating-point spacing wide is an example. In the second case, h**2 is not a normal float64
+number. A normal float64 number is finite and at least about 2.2e-308 in magnitude.
+A derivative that is not finite raises ValueError that names its entry.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -22,19 +31,20 @@ def _stencil(
 ) -> tuple[FloatArray, FloatArray, FloatArray]:
     """Return bounded three-point offsets and first/second derivative weights.
 
-    Return finite difference offsets and derivative weights for one design coordinate.
-    Fit a dimensionless polynomial through three representable probe coordinates.
+    Return probe offsets and derivative weights for one design coordinate. The caller has
+    validated ``relative_step``. The step is h = relative_step * max(1, abs(x_i)).
+    An interior coordinate uses the offsets (-h, 0, h). Near a bound, the offsets (0, h, 2h)
+    or (-2h, -h, 0) use the available side, and h shrinks to half the available span.
+    A fixed coordinate returns zero weights, because no independent movement is allowed.
 
-    Fixed coordinates have zero derivatives. The dimensionless polynomial
-    system gives central stencils in the interior and one-sided stencils at
-    endpoints, without evaluating the callback outside the supplied bounds.
+    The weights differentiate the quadratic polynomial through the three probe values.
+    They solve a moment system in the dimensionless offsets o = offset / h. The weighted sums
+    of o**0, o**1 and o**2 equal the derivatives of these powers at o = 0.
+    Division by h, once or twice, then gives the first or second derivative weights.
 
     A stencil is the set of probe offsets and weights used for one derivative.
-    Central probes lie on both sides; one-sided probes stay on the available side.
+    The module docstring states the supported domain and its ValueError signals.
     """
-    relative_step = _as_real_scalar(relative_step, name="relative_step")
-    if relative_step <= 0.0 or not np.isfinite(relative_step):
-        raise ValueError("relative_step must be finite and positive.")
     step = relative_step * max(1.0, abs(float(point[index])))
     lower = -np.inf if bounds is None else float(bounds.lower[index] - point[index])
     upper = np.inf if bounds is None else float(bounds.upper[index] - point[index])
@@ -42,6 +52,7 @@ def _stencil(
         raise ValueError("point must lie inside bounds.")
     if lower == upper:
         return np.zeros(1), np.zeros(1), np.zeros(1)
+    # Central probes need h on both sides; else half the span keeps one-sided probes in the box.
     if lower <= -step and upper >= step:
         offsets = np.array([-1.0, 0.0, 1.0])
     elif upper >= -lower:
@@ -50,16 +61,30 @@ def _stencil(
     else:
         step = min(step, -lower / 2.0)
         offsets = np.array([-2.0, -1.0, 0.0])
-    actual = point[index] + offsets * step
-    if not np.all(np.isfinite(actual)) or np.unique(actual).size != 3:
-        raise ValueError("relative_step cannot produce a representable three-point stencil.")
-    actual_offsets = actual - point[index]
-    offsets = actual_offsets / step
-    matrix = np.vstack((np.ones(3), offsets, offsets**2))
+    probes = point[index] + offsets * step
+    # Local domain check: a box narrower than the stencil cannot hold three distinct probes.
+    if not np.all(np.isfinite(probes)) or np.unique(probes).size != 3:
+        raise ValueError(
+            f"relative_step={relative_step:.3g} cannot place three distinct finite probes for "
+            f"design variable {index} at {float(point[index]):.17g} inside its bounds. A box or "
+            "step narrower than the float64 spacing, or a probe beyond the float64 range, is "
+            "outside the supported domain."
+        )
+    squared_step = step * step
+    # Local domain check: the plain weights divide by h and h**2, so h**2 must be normal.
+    if not np.finfo(np.float64).tiny <= squared_step < np.inf:
+        raise ValueError(
+            f"relative_step={relative_step:.3g} gives step h={step:.3g} for design variable "
+            f"{index}; h**2 is not a normal float64 number, outside the supported domain."
+        )
+    # The offsets of the rounded probes make the weights match the evaluated points.
+    actual_offsets = probes - point[index]
+    unit_offsets = actual_offsets / step
+    moments = np.vstack((np.ones(3), unit_offsets, unit_offsets**2))
     return (
         actual_offsets,
-        np.linalg.solve(matrix, np.array([0.0, 1.0, 0.0])) / step,
-        np.linalg.solve(matrix, np.array([0.0, 0.0, 2.0])) / step / step,
+        np.linalg.solve(moments, np.array([0.0, 1.0, 0.0])) / step,
+        np.linalg.solve(moments, np.array([0.0, 0.0, 2.0])) / step / step,
     )
 
 
@@ -103,6 +128,12 @@ def finite_difference_gradient(
     -------
     FloatArray
         Gradient vector with one entry per design coordinate.
+
+    Raises
+    ------
+    ValueError
+        If an input or callback output is invalid, the stencil is outside the supported
+        numeric domain, or a derivative is not finite. The module docstring states the domain.
     """
 
     evaluation_point = _as_real_array(point, name="point").reshape(-1)
@@ -157,6 +188,12 @@ def finite_difference_jacobian(
     -------
     FloatArray
         Matrix with one row per flattened output and one column per design coordinate.
+
+    Raises
+    ------
+    ValueError
+        If an input or callback output is invalid, the stencil is outside the supported
+        numeric domain, or a derivative is not finite. The module docstring states the domain.
     """
 
     evaluation_point = _as_real_array(point, name="point").reshape(-1)
@@ -180,10 +217,19 @@ def finite_difference_jacobian(
                 trial = evaluation_point.copy()
                 trial[index] += offset
                 if bounds is not None:
+                    # Clipping removes a last-bit rounding of x + offset past a bound.
                     trial = bounds.clip(trial)[0]
-                jacobian[:, index] += weight * (
-                    _finite_vector(function(trial), initial.size) - initial
-                )
+                values = _finite_vector(function(trial), initial.size)
+                # Overflow gives a derivative that is not finite; the check below reports it.
+                with np.errstate(over="ignore", invalid="ignore"):
+                    jacobian[:, index] += weight * (values - initial)
+    nonfinite = np.argwhere(~np.isfinite(jacobian))
+    if nonfinite.size:
+        output, variable = (int(position) for position in nonfinite[0])
+        raise ValueError(
+            f"finite-difference derivative of output {output} with respect to design variable "
+            f"{variable} is not finite; its difference quotient leaves the float64 range."
+        )
     return jacobian
 
 
@@ -227,6 +273,12 @@ def finite_difference_hessian(
     -------
     FloatArray
         Symmetric matrix with one row and column per design coordinate.
+
+    Raises
+    ------
+    ValueError
+        If an input or callback output is invalid, the stencil is outside the supported
+        numeric domain, or a derivative is not finite. The module docstring states the domain.
     """
 
     evaluation_point = _as_real_array(point, name="point").reshape(-1)
@@ -246,12 +298,11 @@ def finite_difference_hessian(
             if weight != 0.0 and offset != 0.0:
                 trial = evaluation_point.copy()
                 trial[i] += offset
-                hessian[i, i] += weight * (
-                    _finite_scalar(
-                        function(trial if bounds is None else bounds.clip(trial)[0]),
-                    )
-                    - center_value
-                )
+                # Clipping removes a last-bit rounding of x + offset past a bound.
+                value = _finite_scalar(function(trial if bounds is None else bounds.clip(trial)[0]))
+                # Overflow gives a derivative that is not finite; the check below reports it.
+                with np.errstate(over="ignore", invalid="ignore"):
+                    hessian[i, i] += weight * (value - center_value)
         for j in range(i + 1, evaluation_point.size):
             other_offsets, other_first, _ = stencils[j]
             for offset, weight in zip(offsets, first, strict=True):
@@ -260,17 +311,19 @@ def finite_difference_hessian(
                         trial = evaluation_point.copy()
                         trial[i] += offset
                         trial[j] += other_offset
-                        hessian[i, j] += (
-                            weight
-                            * other_weight
-                            * (
-                                _finite_scalar(
-                                    function(trial if bounds is None else bounds.clip(trial)[0]),
-                                )
-                                - center_value
-                            )
+                        value = _finite_scalar(
+                            function(trial if bounds is None else bounds.clip(trial)[0])
                         )
+                        with np.errstate(over="ignore", invalid="ignore"):
+                            hessian[i, j] += weight * other_weight * (value - center_value)
             hessian[j, i] = hessian[i, j]
+    nonfinite = np.argwhere(~np.isfinite(hessian))
+    if nonfinite.size:
+        row, column = (int(position) for position in nonfinite[0])
+        raise ValueError(
+            f"finite-difference Hessian entry ({row}, {column}) is not finite; "
+            "its difference quotient leaves the float64 range."
+        )
     return hessian
 
 

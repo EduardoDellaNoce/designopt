@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- Behavior change: Point finite differences (`finite_difference_gradient`, `finite_difference_jacobian`,
+  `finite_difference_hessian` and the native methods that use them) now have one stated numeric domain:
+  ordinary engineering magnitudes in double precision. The point README section "Finite-difference derivatives"
+  states the step rule and this domain. Outside the domain, a local check raises `ValueError`:
+  - A step `h` whose square is not a normal float64 number raises `ValueError` that names `relative_step` and the
+    design variable. With the default steps, this occurs for `|x|` above about 2e159 in Hessians and 9e161 in
+    gradients and Jacobians, and for a bounded span below about 3e-154. Before, gradients and Jacobians returned
+    values there. Large coordinates gave Hessian weights that were subnormal, with reduced precision, or zero, so
+    the curvature was inaccurate or silently zero. Small bounded spans gave infinite Hessian weights.
+    A subnormal number is smaller than about 2.2e-308 and has fewer significant bits.
+  - A derivative that is not finite raises `ValueError` that names its entry. Before, it returned infinity or NaN.
+  - A box narrower than the stencil, for example one floating-point spacing wide, still raises `ValueError`.
+    The message now names `relative_step`, the design variable and its value. SLP and SQP raise it for such a box.
+  In-domain results are unchanged. 45 runs of 13 native methods on docstring and analytic problems return
+  bit-identical points, objectives, statuses and counts. Gradients, Jacobians and Hessians at 1,000 random points
+  with `|x|` from 1e-6 to 1e6, with and without bounds, are bit-identical.
 - Behavior change: Remove the wrappers `optimization_constrained_local_wrapper`, `optimization_genetic_algorithm_wrapper`,
   `optimization_pattern_search_wrapper`, `optimization_pattern_search_local_wrapper` and
   `optimization_pareto_search_wrapper` from `designopt.point.workflow_wrappers` and from the `designopt.point` exports.

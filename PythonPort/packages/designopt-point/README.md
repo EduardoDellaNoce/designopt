@@ -195,6 +195,33 @@ These protected values are immutable snapshots. Unsupported supplied objects can
 A small objective change, collapsed population, or small polling mesh can satisfy a stopping rule without proving global optimality.
 Read the method termination rules. Inspect its status, feasibility, and trace together.
 
+## Finite-difference derivatives
+
+Native derivative-based methods estimate each missing derivative with [`differentiation.py`](src/designopt/point/differentiation.py).
+Each derivative uses three probes per design variable.
+Variable `i` uses the step `h = relative_step * max(1, |x_i|)`.
+The functions default to `relative_step = sqrt(eps)`, about 1.5e-8, for gradients and Jacobians, and `cbrt(eps)`, about 6.1e-6, for Hessians.
+Here `eps` is the float64 machine epsilon. `DerivativePolicy` and method options can set other steps.
+For example, the augmented Lagrangian `gradient_step` defaults to 1e-6.
+An interior variable uses central differences:
+
+```text
+f'(x)  ~ (f(x + h) - f(x - h)) / (2 h)
+f''(x) ~ (f(x + h) - 2 f(x) + f(x - h)) / h**2
+```
+
+Near a bound, the probes `(x, x + h, x + 2 h)` or `(x - 2 h, x - h, x)` stay inside the box, and `h` shrinks to half the available span.
+A fixed variable has zero derivatives. Mixed Hessian entries multiply the first-derivative weights of two variables.
+The weights use the offsets of the rounded probe coordinates, so they match the points that the callback evaluates.
+A smaller step reduces the truncation error but increases the rounding error from the callback values.
+
+The supported numeric domain is ordinary engineering magnitudes in double precision.
+The formulas use their plain form. They do not rescale steps or sums that leave the float64 range.
+A stencil raises `ValueError` that names `relative_step` and the design variable in two cases.
+In the first case, three distinct finite probes do not fit inside the bounds. A box one floating-point spacing wide is an example.
+In the second case, `h**2` is not a normal float64 number, which is finite and at least about 2.2e-308.
+A derivative that is not finite raises `ValueError` that names its entry.
+
 ## Local verification
 
 From `PythonPort`, run the behavioral tests and executable method examples:
