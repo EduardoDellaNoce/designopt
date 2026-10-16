@@ -278,6 +278,21 @@ class CandidateRegionGeometryBehaviorTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "one value per design variable"):
             clipped.convex_hull(fixed_variables=[np.nan, 0.5, 0.75])
 
+    def test_planar_convex_hull_with_many_cuts_matches_cut_cube_corner(self) -> None:
+        """Reconstruct the cube corner x + y + z >= 2 among many weaker parallel cuts."""
+
+        bounds = Box(np.zeros(3), np.ones(3))
+        corner = np.array([[0, 1, 1], [1, 0, 1], [1, 1, 0], [1, 1, 1]], dtype=float)
+        cuts = tuple(
+            PlanarCut(np.full(3, level / 3), np.ones(3), np.ones(3))
+            for level in np.linspace(1.0, 2.0, 40)
+        )
+        region = PlanarRegion(bounds).generated(corner, cuts)
+        points, _, measure = region.convex_hull()
+        # The tetrahedron with these four vertices has volume 1/6.
+        np.testing.assert_allclose(points[np.lexsort(points.T[::-1])], corner, atol=1e-12)
+        self.assertAlmostEqual(measure or 0.0, 1.0 / 6.0, places=12)
+
     def test_corner_generation_vectorization_variant_update_and_growth(self) -> None:
         """Scalar and vectorized calculations remove the same lower-left corner geometry.
 

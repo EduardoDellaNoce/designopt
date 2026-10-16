@@ -355,6 +355,15 @@ Ascending and descending score orders preserve input order when scores are equal
 Positive-infinity requirement-rejection scores sort after finite scores ascending and before them descending.
 NaN and negative-infinity ordinary ranking scores remain invalid.
 
+Planar component trimming applies each proposed cut to a separate region copy before it ranks the cut.
+Let a component have d variables and m cuts.
+With the default `check_redundancy_cadence=1`, each copy solves one bounded linear program per cut for the detailed redundancy check.
+It solves 2d more linear programs for its proposal box.
+An exact ranking tie computes a geometry key, which examines up to `comb(m + 2d, d)` plane intersections.
+Trimming time therefore grows with the rejected rows, the proposals for each row, and the retained cuts.
+A one-variable component keeps at most two cuts after parallel pruning, and its proposal box needs no linear program.
+For this reason, a default run with one two-variable planar component is much slower than a run with one component per variable.
+
 Consolidation accepts a sufficiently pure candidate before trimming.
 Useful shape rows support intermediate construction.
 Leanness means removing geometry unsupported by kept evaluated samples.

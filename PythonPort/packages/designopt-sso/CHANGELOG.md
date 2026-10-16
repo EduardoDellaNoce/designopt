@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- Planar trimming repeats less geometric work. Results are unchanged.
+  - `PlanarRegion.classify(include_bounding_box=False)` no longer computes the proposal box. With cuts, that box costs
+    2d bounded linear programs for d variables. Growth, generation, and every trial cut of component trimming used
+    this query on a temporary region and discarded the box, so each trial cut computed its proposal box twice.
+  - `PlanarRegion.convex_hull` solves its plane-intersection systems in stacked NumPy calls of at most 4096 systems,
+    not in one call per system. A stacked call applies the same LAPACK and BLAS routine to each system, so the
+    vertices are bit-identical. Geometry tie keys of component trimming use this reconstruction.
+  - Evidence: these seeded component runs (seed 19) give bit-identical iteration records, termination, final cuts,
+    evidence, and measures:
+    - one two-variable planar component, `x0**2 <= 1, x1**2 <= 0.25` on [-2, 2] x [-1, 1], with default options
+      and with 10 iterations;
+    - one three-variable planar component, `x0**2 + x1**2 + x2**2 <= 1` on [-2, 2]^3, with 100 samples and
+      10 iterations;
+    - two two-variable planar components with 60 samples and 8 iterations, with retained regions and cut diagnostics.
+
+    The new and the old reconstruction also agree bit for bit on 4916 reconstructions from runs of these problems
+    and on 1500 random regions.
+  - Measured times, with both versions run at the same time on one workstation: the two-variable runs need 24%
+    (10 iterations) and 25% (default, 40 iterations) less processor time. The three-variable run needs 43% less.
+    In a pair with less load, the 10-iteration runs took 88 s instead of 112 s and 315 s instead of 522 s.
+    Most of the remaining time is in the redundancy and proposal-box linear programs of each trial cut. The README
+    section "Trimming and candidate selection" states this cost.
 - The README now holds the method explanations and result contracts of the removed workspace pages
   `docs/solution-space-optimization.md`, `docs/xray.md`, and the SSO and X-Ray API pages. It opens with the box
   growth-and-trimming method, its equations, and a worked example with an analytic reference. It adds the evaluator

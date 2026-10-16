@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
+from itertools import combinations, islice
 from math import comb
 
 import numpy as np
@@ -649,6 +650,7 @@ class PlanarRegion(ImmutableArrayRecord):
         include_bounding_box : bool
             If true, also restrict membership to the tight box around retained
             definition evidence; if false, apply only outer bounds and cuts.
+            False does not compute :attr:`sampling_box`, so the query solves no linear programs.
         distance_to_plane_tolerance : float | None
             Nonnegative additive tolerance in projected plane coordinates.
             Its scale follows the stored cut direction; it need not be a
@@ -685,19 +687,17 @@ class PlanarRegion(ImmutableArrayRecord):
             tolerance = self.tolerance
         else:
             tolerance = None
-        definition_box = self.sampling_box
+        # Read the proposal box only when the query uses it. With cuts, an uncached
+        # proposal box costs 2 * dimension bounded linear programs.
+        bounding_box = self.sampling_box if include_bounding_box else self.bounds
         if not self.cuts:
-            inside, score = (definition_box if include_bounding_box else self.bounds).classify(
-                points
-            )
-            return RegionClassification(inside, score)
+            return RegionClassification(*bounding_box.classify(points))
         distances = planar_deficits(self.cuts, points, tolerance)
         if self.compute_variant_score:
             inside, score = deficit_to_label_score(distances)
         else:
             score = np.max(distances, axis=1)
             inside = score <= 0
-        bounding_box = definition_box if include_bounding_box else self.bounds
         bounds_inside, bounds_score = bounding_box.classify(points)
         inside &= bounds_inside
         score = np.maximum(score, bounds_score)
@@ -1146,8 +1146,6 @@ class PlanarRegion(ImmutableArrayRecord):
         matrix = np.vstack((reduced, np.eye(active.size), -np.eye(active.size)))
         rhs = np.r_[values, np.zeros(active.size), -np.ones(active.size)]
         vertices: list[FloatArray] = []
-        from itertools import combinations
-
         if (
             maximum_candidates is not None
             and comb(matrix.shape[0], active.size) > maximum_candidates
@@ -1157,24 +1155,32 @@ class PlanarRegion(ImmutableArrayRecord):
             )
         # A vertex on a box face can round just outside [0, 1]; this allowance keeps it.
         bound_tolerance = 10.0 * np.finfo(float).eps
-        for selected in combinations(range(matrix.shape[0]), active.size):
-            equality = matrix[np.asarray(selected)]
-            if np.linalg.matrix_rank(equality) < active.size:
-                continue
-            point = np.linalg.solve(equality, rhs[np.asarray(selected)])
+        selections = combinations(range(matrix.shape[0]), active.size)
+        # Process the plane choices in batches. A stacked NumPy call applies the same LAPACK
+        # or BLAS routine to each system as a single call, so batching changes only run time.
+        # The batch length bounds the temporary memory to 4096 * d * d values.
+        for _ in range(0, comb(matrix.shape[0], active.size), 4096):
+            selected = np.asarray(list(islice(selections, 4096)), dtype=np.intp)
+            equality = matrix[selected]
+            # Dependent plane normals have no single intersection point.
+            independent = np.linalg.matrix_rank(equality) == active.size
+            right_side = rhs[selected[independent]]
+            point = np.linalg.solve(equality[independent], right_side[..., None])[..., 0]
             if np.any(~np.isfinite(point)):
                 raise GeometryUnavailableError(
                     "planar intersection arithmetic is unavailable", status="arithmetic-unavailable"
                 )
-            if (
-                np.all(point >= -bound_tolerance)
-                and np.all(point <= 1.0 + bound_tolerance)
-                and np.all(matrix[:number_planes] @ point >= values - tolerance)
-            ):
-                vertices.append(np.clip(point, 0.0, 1.0))
-        if not vertices:
-            return empty_points, empty_facets, 0.0
+            # A vertex lies in the unit box and on the retained side of every cut.
+            projections = np.matmul(matrix[:number_planes], point[..., None])[..., 0]
+            feasible = (
+                np.all(point >= -bound_tolerance, axis=1)
+                & np.all(point <= 1.0 + bound_tolerance, axis=1)
+                & np.all(projections >= values - tolerance, axis=1)
+            )
+            vertices.append(np.clip(point[feasible], 0.0, 1.0))
         unit = np.unique(np.vstack(vertices), axis=0)
+        if not unit.shape[0]:
+            return empty_points, empty_facets, 0.0
         full_unit = np.zeros((unit.shape[0], self.bounds.dimension))
         full_unit[:, active] = unit
         physical = effective_bounds.interpolate(full_unit)
