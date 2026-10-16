@@ -2,6 +2,64 @@
 
 ## Unreleased
 
+- Security checks: `run_security_checks.py` is now the one security entry point, and the Nox `security` session calls it.
+  It runs Bandit, a credential-name check, and pip-audit, and it fails when any of them fails.
+  The credential-name check rejects a nonempty string literal assigned to `api_key`, `apikey`, or `private_key`.
+  Bandit's hard-coded password rules do not match these names.
+  Retired custom rules, now covered by Bandit: `eval` (B307), `exec` (B102), `pickle.load`/`pickle.loads` (B301),
+  `marshal.load`/`marshal.loads` (B302), `yaml.load` (B506), `subprocess(..., shell=True)` (B602),
+  and string literals assigned to `password`, `passwd`, `secret`, `secret_key`, `access_token`, or `auth_token` (B105-B107).
+  The Bandit scan now also covers `noxfile.py` and `conftest.py`. With file or folder arguments, the command scans
+  only those paths and does not run the dependency audit.
+- Test timing: `run_all_tests.py` records the duration of each test file in `--timing-file`
+  (default `artifacts/test-timing.json`) and prints the ten slowest files.
+  Retired measurements: session and per-file collection time, setup, call, and teardown phase sums, per-test and
+  per-file wall spans, per-test timing rows, subtest outcome counts, the runner phase and overhead tables, the child
+  process overhead, and the timing files `local-quality-timing.json` and `pre-release-timing.json`.
+  `tooling/timing.py` is removed. Each check stage still records its duration, and it now prints its status and
+  duration when it ends.
+- Process cleanup: each test and check command runs in its own process tree (`tooling/process_tree.py`, which replaces
+  `tooling/process_scope.py`). The tree is killed when the command exits, at its deadline (exit code 124), and on
+  cancellation, including descendants whose parent already exited. The Windows job keeps its kill-on-close limit.
+  Retired: abandoned-work reporting and exit code 125. A run whose descendants outlive its main process now returns the
+  main process's status after the cleanup. On POSIX systems, cleanup sends SIGKILL to the process group at once
+  instead of SIGTERM and then, after one second, SIGKILL.
+- Publication safeguards: the package session writes the SHA-256 digests of the tested archives to
+  `distributions/SHA256SUMS`. `package_checks_passed` now requires that file to name one wheel and one sdist of each
+  distribution, with digests that match the files. `publish_qualified_artifacts.py` checks the report verdict and
+  `SHA256SUMS`, and `--publish` uploads the verified archives with `uv publish`. `--publish` now requires `--publish-url`,
+  because no package index is selected, and it still requires the release-support checks.
+  Retired: the release attestation (`--attestation`, `--write-attestation-template`, and the independent-review and
+  publication-owner records), the ownership locks `.qualification.lock` and `.release-preparation.lock`, and the
+  tamper-evidence states. These states are the evidence baseline and freshness checks, the retained-file hash
+  inventory, the source inventory and source identity, the `source_unchanged` and `candidate_unchanged` drift flags,
+  the provisional `completion_pending` report, the refusal to reuse a completed artifact folder, the private upload
+  copies and their second hash check, and the unsigned provenance statement `qualification-provenance.intoto.json`.
+  The CycloneDX software bill of materials `qualification-sbom.cdx.json` is also retired;
+  `qualification-inputs/uv.lock` still records the tested dependency versions.
+  The stage fields `declared_outputs` and `environment` and the report fields `evidence` and `review_attestation` are
+  removed, and the report policy version is 7. `tooling/publication.py` and `tooling/paths.py` are removed;
+  the publish step lives in `publish_qualified_artifacts.py`.
+- Release preparation: `prepare_release.py` is the one release script for all seven distributions. It runs
+  `uv version --package <distribution> <version> --no-sync`, which writes the version and refreshes `uv.lock`, and then
+  dates the changelog notes. Retired: the hand-written TOML version editor, the candidate lock generated in an isolated
+  copy, the release-plan input snapshot, the write preflight, the byte-for-byte rollback, the dry-run evidence digest,
+  and `--skip-lock`. A dry run no longer resolves the lock.
+- Nox sessions: `matrix`, `dependencies-minimum`, and `dependencies-latest` build a wheel of every distribution, install
+  each wheel through a direct file reference, and run the behavior tests against the installed wheels. A package index
+  therefore cannot supply another distribution with the same name. The minimum session passes each declared
+  third-party requirement directly, so the `lowest-direct` resolution applies to it. The matrix install no longer
+  passes `--prerelease allow`, and the dependency-range sessions no longer install pytest-cov.
+  The dependency-range sessions no longer name `test_surrogate_resource_limits.py`, which the removal of surrogate
+  resource governance deleted; until this fix, both sessions stopped before they ran a test.
+  Retired: the archive member re-derivation of the `package` session (`validate_artifact_contents`, with its exact
+  wheel and sdist member lists, generated-file and unsafe-path rejection, and byte comparison of package and license
+  files with the source) and the hand-written dependency-closure resolver `workspace_installs`.
+  `uv export` now lists the workspace projects that a session needs.
+- Tooling tests are grouped by behavior: `test_behavior_test_runner.py`, `test_process_tree.py`,
+  `test_pre_release_checks.py`, `test_local_quality_checks.py`, `test_publication.py`, `test_release_preparation.py`,
+  `test_security_checks.py`, and `test_source_selection.py`. Tests of retired behavior are deleted.
+
 - Remove `PythonPort/docs/`, `mkdocs.yml`, the MkDocs build hooks `tooling/docs_api.py` and `tooling/docs_examples.py`,
   the nox `docs` session, the `docs` stage of `run_pre_release_checks.py --release-support`, and the `docs` dependency group.
   The method explanations, result contracts, and options moved into the component READMEs.
@@ -34,12 +92,9 @@
 
 - Explain compensation acceptance bands, catalogue-hull limits, and family search guarantees in learning examples.
   Check projection classes through plotted data without prescribing a palette.
-- Clarify release evidence, approval identity checks, POSIX process groups, and cross-package test destinations.
-  Supply release and publication failure collaborators at their operation boundaries. Preserve default execution and cleanup.
+- Clarify cross-package test destinations.
 
-- Correct publication failure stages. Missing or unreadable retained archives and private-storage failures return status 2.
-  Uploader launch failures still return status 127. Preserve approval, byte verification, private copies, and cleanup.
-- Report isolated dependency-lock preparation before its blocking work starts. Remove duplicate root metadata diagnostics.
+- Remove duplicate root metadata diagnostics.
   Describe complete example-source displays accurately. Keep static, behavior, and package qualification separate.
 - Expand scientific explanations across guides, tutorials, and examples. Preserve selected defaults and independent Python distributions.
   Use focused, controlled behavior fixtures instead of redundant assertions and incidental implementation assumptions.
@@ -50,12 +105,9 @@
   Use independent temporary source and archive fixtures in qualification tests. Preserve separate static, behavior, and package lanes.
 
 - Require execution outcomes in strict local behavior qualification. Ignore ambient pytest selection options in strict runs.
-  Own worker descendants and expose a configurable suite deadline. Keep diagnostic selection available separately.
+  Expose a configurable suite deadline. Keep diagnostic selection available separately.
 - Check documentation links in their rendered context. Literal code examples do not create links or heading anchors.
   Add narrowly scoped docstring-presence lint.
-- Bind release preparation to the selected project version and retained dependency lock.
-  Finalize qualification only after owned cleanup. Upload verified private archive copies in the separate publication command.
-  Validate packaged legal-file bytes against their declared sources.
 - Stabilize the teaching cycloid and fleet formulas on extreme finite inputs. Preserve caller-owned figures and interactive analysis.
   Document physical units and signed arithmetic in both independent Python crash-model entry points.
 
@@ -63,7 +115,7 @@
   Keep numerical correctness and explicit work-limit checks in component tests.
 
 - Separate static quality checks from behavior tests. Run both commands before review.
-  Qualify current source without Git, using explicit file selection and content hashes.
+  Qualify current source without Git, using explicit file selection.
 - Preserve engineering infinity signals through evaluation and solver adapters.
   Keep rejected model results separate from finite requirement violations and finite solver placeholders.
 - Qualify generated population starts and returned archives independently.
@@ -126,11 +178,9 @@
   array/geometry helpers in their owning distributions.
 - Keep all qualification local: strict tests and coverage, source-style and declared-type checks,
   rules for allowed imports, documentation, security, supported Python/dependency combinations,
-  installed wheel and source-distribution checks, and saved evidence tied to the checked source.
+  and installed wheel and source-distribution checks.
   A wheel is an installable Python archive. A source distribution (sdist) contains the files needed to build it. Public publication remains a separate action.
-- Make release tools own worker processes, retain cancellation and infrastructure
-  evidence, protect verified inputs and contained bundles, and reject stale or
-  concurrent preparation. Share workspace discovery and keep comparison tests in explicitly selected test groups.
+- Share workspace discovery and keep comparison tests in explicitly selected test groups.
   Check retained optimizer populations against their numerical objectives and declare Pillow for image exports.
 - Provide clear central placeholders for undecided public repository, support,
   and security-reporting destinations, with asset rights tracked separately.

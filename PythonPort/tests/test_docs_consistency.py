@@ -1,8 +1,7 @@
-"""Check Markdown heading anchors and link-target parsing.
+"""Check Markdown heading anchors, link-target parsing, and the scanned document selection.
 
-Use small authored documents to exercise duplicate headings, explicit anchors, and
-spaces in
-paths.
+Use small authored documents to exercise duplicate headings, explicit anchors, spaces in
+paths, literal code, and generated output.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -10,6 +9,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -19,6 +19,7 @@ from tooling.documentation_policy import (
     check_documented_extras_exist_in_project_metadata,
     check_python_markdown_local_links_and_anchors_resolve,
 )
+from tooling.repository import copy_workspace_source
 
 
 def test_repository_headings_get_github_duplicate_suffixes(tmp_path: Path) -> None:
@@ -64,3 +65,76 @@ def test_undeclared_installation_extra_is_diagnosed(tmp_path: Path) -> None:
     (tmp_path / "guide.md").write_text("Install designopt[unknown].\n", encoding="utf-8")
     with pytest.raises(ValueError, match="unknown"):
         check_documented_extras_exist_in_project_metadata(tmp_path)
+
+
+def test_documentation_scan_accepts_a_relative_root(tmp_path: Path) -> None:
+    (tmp_path / "README.md").write_text("[missing](authored-missing.md)\n", encoding="utf-8")
+    relative = Path(os.path.relpath(tmp_path))
+    with pytest.raises(ValueError, match="authored-missing"):
+        check_python_markdown_local_links_and_anchors_resolve(relative)
+
+
+@pytest.mark.parametrize("generated", ("build", "reports", "RESULTS", "env", "venv", "artifacts"))
+def test_documentation_scan_excludes_generated_output(tmp_path: Path, generated: str) -> None:
+    (tmp_path / "README.md").write_text("# Authored guide\n", encoding="utf-8")
+    output = tmp_path / generated / "generated.md"
+    output.parent.mkdir(parents=True)
+    output.write_text("[missing](generated-only-missing.md)\n", encoding="utf-8")
+    check_python_markdown_local_links_and_anchors_resolve(tmp_path)
+
+
+def test_documentation_scan_excludes_detected_environment(tmp_path: Path) -> None:
+    (tmp_path / "README.md").write_text("# Authored guide\n", encoding="utf-8")
+    environment = tmp_path / "custom-runtime"
+    environment.mkdir()
+    (environment / "pyvenv.cfg").write_text("home = controlled\n", encoding="utf-8")
+    (environment / "package.md").write_text("[missing](installation-missing.md)\n")
+    check_python_markdown_local_links_and_anchors_resolve(tmp_path)
+
+
+@pytest.mark.parametrize("authored", (".guides/guide.md", "src/sample/site/guide.md"))
+def test_documentation_scan_checks_authored_documents_in_the_candidate_copy(
+    tmp_path: Path, authored: str
+) -> None:
+    workspace = tmp_path / "workspace"
+    document = workspace / authored
+    document.parent.mkdir(parents=True)
+    document.write_text("[missing](authored-missing.md)\n", encoding="utf-8")
+    candidate = copy_workspace_source(workspace, tmp_path / "candidate")
+    for selected in (workspace, candidate):
+        with pytest.raises(ValueError, match="authored-missing"):
+            check_python_markdown_local_links_and_anchors_resolve(selected)
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "```markdown\n[example](absent.md)\n# Example only\n```\n",
+        "~~~~markdown\n[example](absent.md)\n# Example only\n~~~~\n",
+        "    [example](absent.md)\n    # Example only\n",
+        "`[example](absent.md)`\n",
+        "``[example](absent.md) and `literal` ``\n",
+    ],
+)
+def test_literal_markdown_examples_create_no_links(tmp_path: Path, code: str) -> None:
+    (tmp_path / "guide.md").write_text("# Actual\n\n[jump](#actual)\n\n" + code, encoding="utf-8")
+    check_python_markdown_local_links_and_anchors_resolve(tmp_path)
+
+
+def test_fenced_heading_cannot_satisfy_an_authored_anchor_link(tmp_path: Path) -> None:
+    (tmp_path / "guide.md").write_text(
+        "[jump](#example-only)\n\n```markdown\n# Example only\n```\n", encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="example-only"):
+        check_python_markdown_local_links_and_anchors_resolve(tmp_path)
+
+
+def test_inline_code_in_a_heading_contributes_to_its_anchor(tmp_path: Path) -> None:
+    (tmp_path / "guide.md").write_text("# Using `x`\n\n[jump](#using-x)\n", encoding="utf-8")
+    check_python_markdown_local_links_and_anchors_resolve(tmp_path)
+
+
+def test_nested_list_links_are_checked(tmp_path: Path) -> None:
+    (tmp_path / "guide.md").write_text("- Parent\n    - [child](absent.md)\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"absent\.md"):
+        check_python_markdown_local_links_and_anchors_resolve(tmp_path)

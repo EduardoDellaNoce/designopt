@@ -48,19 +48,25 @@ Treat any larger limit as a trusted-workload decision. Understand the data and e
 
 ## Local security gate
 
-Run `uv run nox -s security` from `PythonPort`. Nox runs configured check groups; a lane is one such group.
-The session runs three checks:
+`run_security_checks.py` is the one security entry point. Run it from `PythonPort` with
+`uv run python run_security_checks.py`, or run `uv run nox -s security`, which calls it in a locked environment.
+It runs three checks and fails when any of them fails:
 
-- `run_security_checks.py` scans discovered distribution sources, PythonPort `tooling`, and PythonPort root scripts.
-  It rejects configured dynamic-execution and deserialization calls, literal credential-like assignments,
-  and `subprocess(..., shell=True)`. It recognizes literal dotted call spellings only.
-- Bandit checks the same production and release-tool sources for common security patterns and follows aliases.
-  Its reviewed exclusions `B101`, `B404`, and `B603` live in `noxfile.py`; changing them requires security review.
+- Bandit scans the source of every workspace project, PythonPort `tooling`, and the PythonPort root scripts.
+  It reports common security problems, such as `eval`, `exec`, unsafe deserialization with `pickle`, `marshal`,
+  or `yaml.load`, `subprocess` calls with `shell=True`, and hard-coded passwords.
+  Its reviewed exclusions are `B101` (`assert` statements), `B404` (importing `subprocess`),
+  and `B603` (`subprocess` without a shell). They live in `run_security_checks.py`; changing them requires security review.
+- A credential-name check rejects a nonempty string literal assigned to `api_key`, `apikey`, or `private_key`
+  in any letter case. Bandit's hard-coded password rules (`B105`, `B106`, and `B107`) match names that contain
+  `password`, `pass`, `pwd`, `token`, or `secret`, so they miss these three names.
 - `pip-audit --disable-pip --require-hashes` checks the exact hashed third-party requirements exported from `uv.lock`
-  against vulnerability advisories.
+  against vulnerability advisories. This check needs network access.
 
+With file or folder arguments, the command scans only those paths and skips the dependency audit,
+because the lock belongs to the whole workspace.
 The source-example scripts are outside this scan.
 `run_pre_release_checks.py --release-support` runs the security session and retains its log.
 A pass records evidence from the rules and advisory data available when the checks ran.
 It does not guarantee that the code or dependency graph has no vulnerabilities.
-[CONTRIBUTING.md](CONTRIBUTING.md#publish) explains the release evidence and approval records.
+[CONTRIBUTING.md](CONTRIBUTING.md#publish) explains the release checks and the publish step.

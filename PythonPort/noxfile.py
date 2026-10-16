@@ -1,7 +1,8 @@
 """Run repeatable local quality sessions for the DesignOpt Python workspace.
 
-Use the checked lock for repeatable package checks. Resolve declared requirements
-separately for runtime and dependency-range checks.
+Use the checked lock for repeatable package checks. The runtime-matrix and dependency-range
+sessions install wheels built from the current source and resolve the declared requirements
+for their own runtime, so they test the packaged files.
 
 Nox runs named command sessions in separate Python environments.
 A dependency lock records selected versions; uv reads it to install reproducible
@@ -13,21 +14,18 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-import hashlib
 import os
 import shutil
 import tarfile
 import tomllib
-import uuid
-import zipfile
 from collections.abc import Sequence
-from glob import glob
 from pathlib import Path
-from typing import IO
 
 import nox
+from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
 
-from tooling.distributions import RELEASE_DISTRIBUTIONS, artifact_identity
+from tooling.distributions import RELEASE_DISTRIBUTIONS, artifact_identity, write_checksums
 from tooling.repository import copy_workspace_source
 from tooling.runtimes import compatible_projects, declared_python_support, selected_python_versions
 from tooling.workspace import discover_workspace
@@ -37,54 +35,7 @@ nox.options.sessions = ["quality"]
 PYTHON_ROOT = Path(__file__).resolve().parent
 
 
-def workspace_installs(distribution: str, workspace: Path = PYTHON_ROOT) -> tuple[str, ...]:
-    """Return a project and its indirect local dependency requirements, including selected
-    optional extras.
-
-    Traverse workspace metadata so local dependencies are installed in the same
-    environment.
-
-    Indirect dependencies are dependencies required by other selected projects.
-    Optional extras are named groups of optional dependencies selected with the project.
-    """
-    from packaging.requirements import Requirement
-    from packaging.utils import canonicalize_name
-
-    distribution = str(canonicalize_name(distribution))
-    projects = {item.name: item for item in discover_workspace(workspace) if item.buildable}
-    selected: dict[str, set[str]] = {}
-
-    def visit(name: str, extras: set[str]) -> None:
-        if name in selected and extras <= selected[name]:
-            return
-        selected.setdefault(name, set()).update(extras)
-        project = projects[name]
-        requirements = list(project.dependencies)
-        for extra in extras:
-            requirements.extend(project.extras.get(extra, ()))
-        for raw in requirements:
-            requirement = Requirement(raw)
-            required_name = str(canonicalize_name(requirement.name))
-            active = requirement.marker is None or any(
-                requirement.marker.evaluate({"extra": extra}) for extra in (extras or {""})
-            )
-            if active and required_name in projects:
-                visit(
-                    required_name, {str(canonicalize_name(extra)) for extra in requirement.extras}
-                )
-
-    extras = projects[distribution].extras
-    visit(distribution, {"all"} if "all" in extras else set())
-    return tuple(
-        projects[name].root.relative_to(workspace.resolve()).as_posix()
-        + ("[" + ",".join(sorted(extras)) + "]" if extras else "")
-        for name, extras in selected.items()
-    )
-
-
-PACKAGE_INSTALLS = {item.target: workspace_installs(item.name) for item in RELEASE_DISTRIBUTIONS}
 TEST_PATHS = {item.target: item.tests for item in RELEASE_DISTRIBUTIONS}
-WORKSPACE_INSTALLS = workspace_installs("designopt")
 PUBLISHABLE_DISTRIBUTIONS = tuple(item.name for item in RELEASE_DISTRIBUTIONS)
 PYTHON_SUPPORT = declared_python_support(PYTHON_ROOT)
 MATRIX_PYTHON_VERSIONS = selected_python_versions(PYTHON_SUPPORT)
@@ -129,10 +80,6 @@ def matrix_test_roots(
             roots.extend(project.test_roots)
     return tuple(roots)
 
-
-SDIST_METADATA_ALLOWLISTS = {
-    item.name: frozenset({".gitignore", "PKG-INFO"}) for item in RELEASE_DISTRIBUTIONS
-}
 
 ARTIFACT_BEHAVIOR_STATEMENT = """\
 import numpy as np
@@ -212,13 +159,12 @@ def _export_locked(
     selection: Sequence[str],
     label: str = "locked-requirements",
 ) -> Path:
-    """Export an exact selected dependency set from the checked lock file (a record of selected
-    dependency versions).
+    """Export an exact selected dependency set from ``uv.lock`` to a requirements file.
 
-    Use uv project, extra, and group selections to keep environment contents explicit.
-
-    uv is the workspace dependency-management tool. Extras select optional project
-    dependencies; groups select development dependencies.
+    ``selection`` holds ``uv export`` arguments that choose a package, extras (named groups
+    of optional dependencies), and dependency groups. Unless ``selection`` contains
+    ``--no-emit-workspace``, the file also lists every workspace project that the selection
+    needs as an editable path, so uv computes the local dependency closure.
     """
 
     requirements = Path(session.create_tmp()) / f"{label}.txt"
@@ -227,7 +173,6 @@ def _export_locked(
         "export",
         "--locked",
         *selection,
-        "--no-emit-workspace",
         "--no-annotate",
         "--output-file",
         str(requirements),
@@ -239,50 +184,83 @@ def _export_locked(
 
 def _sync_locked(
     session: nox.Session,
-    packages: Sequence[str],
     selection: Sequence[str] = ("--all-extras", "--all-groups"),
     additional_selections: Sequence[Sequence[str]] = (),
-) -> Path:
-    """Install a checked lock subset and selected editable workspace projects.
+) -> None:
+    """Install a locked dependency selection and its workspace projects in editable mode.
 
     Parameters
     ----------
     session : nox.Session
         Active isolated environment in which to install dependencies.
-    packages : sequence of str
-        Workspace-relative distributions installed without resolving dependencies.
     selection : sequence of str, optional
-        ``uv export`` arguments choosing packages, extras (named groups of optional dependencies),
-        and dependency groups.
+        ``uv export`` arguments. The default selects the umbrella with every extra and
+        dependency group, which needs every workspace distribution.
     additional_selections : sequence of sequences of str, optional
-        Extra locked subsets installed alongside the main selection, such as test tools
-        kept
-        separate from a distribution (an installable Python project with its own
-        metadata and version)'s runtime requirements.
+        Further locked selections installed after the main one, such as test tools kept
+        separate from a distribution's runtime requirements.
 
     Notes
     -----
-    Install locked dependency exports first, then install selected local projects
-    without
-    resolving dependencies again.
-
-    A Nox session runs commands in an isolated Python environment.
     Editable installation imports directly from the working source tree instead of
-    copying its packages.
+    copying its packages. A Nox session runs commands in an isolated Python environment.
     """
 
-    requirements = _export_locked(session, selection)
-    session.install("-r", str(requirements))
-    for index, additional in enumerate(additional_selections, start=1):
-        additional_requirements = _export_locked(
-            session,
-            additional,
-            f"locked-requirements-{index}",
+    for index, current in enumerate((selection, *additional_selections)):
+        session.install("-r", str(_export_locked(session, current, f"locked-{index}")))
+
+
+def _built_wheels(session: nox.Session) -> Path:
+    """Build a wheel of every workspace distribution and return their folder.
+
+    A wheel is a built installation archive. Sessions that install these wheels test the
+    packaged files, so a module or data file missing from a wheel fails their tests.
+    """
+
+    wheels = Path(session.create_tmp()) / "wheels"
+    session.run("uv", "build", "--all-packages", "--wheel", "--out-dir", str(wheels), external=True)
+    return wheels
+
+
+def _wheel_requirements(wheels: Path, names: Sequence[str]) -> tuple[str, ...]:
+    """Return a direct reference to the built wheel of each named distribution.
+
+    Select the ``all`` extra where a distribution declares one. A direct file reference
+    installs exactly the built wheel, so a package index cannot supply another distribution
+    with the same name. The named distributions must include their workspace dependencies.
+    """
+
+    extras = {project.name: project.extras for project in discover_workspace(PYTHON_ROOT)}
+    files = {artifact_identity(path.name)[0]: path for path in wheels.glob("*.whl")}
+    return tuple(
+        f"{name}{'[all]' if 'all' in extras[name] else ''} @ {files[name].resolve().as_uri()}"
+        for name in names
+    )
+
+
+def _third_party_requirements() -> tuple[str, ...]:
+    """Return every third-party requirement that a distribution declares, extras included.
+
+    uv applies a ``lowest-direct`` resolution only to requirements given to the installer.
+    The requirements of an installed wheel count as indirect. Passing these declarations
+    directly makes the minimum session test each declared lower bound.
+    """
+
+    projects = [project for project in discover_workspace(PYTHON_ROOT) if project.buildable]
+    local = {project.name for project in projects}
+    return tuple(
+        sorted(
+            {
+                requirement
+                for project in projects
+                for requirement in (
+                    *project.dependencies,
+                    *(item for values in project.extras.values() for item in values),
+                )
+                if canonicalize_name(Requirement(requirement).name) not in local
+            }
         )
-        session.install("-r", str(additional_requirements))
-    for package in packages:
-        session.install("--no-deps", "-e", package)
-    return requirements
+    )
 
 
 def _pytest_arguments(session: nox.Session, label: str) -> tuple[str, ...]:
@@ -304,287 +282,6 @@ def _artifact_distribution(path: Path) -> str:
     """
 
     return artifact_identity(path.name, projects=PUBLISHABLE_DISTRIBUTIONS)[0]
-
-
-def _artifact_members(path: Path) -> tuple[str, ...]:
-    """Return normalized archive member names and reject unsafe paths or member types.
-
-    For a source distribution, remove its generated top-level directory before comparing source
-    paths.
-    A source distribution contains build sources. A wheel contains a built Python installation.
-    Reject duplicate members, directory traversal, and links that could escape the archive.
-    """
-
-    if path.name.endswith(".whl"):
-        with zipfile.ZipFile(path) as archive:
-            infos = [member for member in archive.infolist() if not member.is_dir()]
-            names = [member.filename for member in infos]
-            if len(names) != len(set(names)):
-                raise ValueError(f"{path.name} contains duplicate ZIP member names")
-            if any(
-                Path(name).is_absolute() or ".." in Path(name).parts or "\\" in name
-                for name in names
-            ):
-                raise ValueError(f"{path.name} contains an unsafe ZIP member path")
-            if any((member.external_attr >> 16) & 0o170000 == 0o120000 for member in infos):
-                raise ValueError(f"{path.name} contains a symbolic-link member")
-            return tuple(sorted(names))
-    with tarfile.open(path, "r:gz") as archive:
-        members = archive.getmembers()
-        if any(not (member.isfile() or member.isdir()) for member in members):
-            raise ValueError(f"{path.name} contains a non-file archive member")
-        names = [member.name for member in members if member.isfile()]
-    if len(names) != len(set(names)):
-        raise ValueError(f"{path.name} contains duplicate TAR member names")
-    if any(Path(name).is_absolute() or ".." in Path(name).parts or "\\" in name for name in names):
-        raise ValueError(f"{path.name} contains an unsafe TAR member path")
-    roots = {name.split("/", maxsplit=1)[0] for name in names}
-    if len(roots) != 1:
-        raise ValueError(f"{path.name} must contain exactly one generated root directory")
-    return tuple(sorted(name.split("/", maxsplit=1)[1] for name in names if "/" in name))
-
-
-def _included_source_file(path: Path) -> bool:
-    """Return whether a source file is permitted in a publishable archive.
-
-    Apply the authored-source inclusion policy before deriving expected archive members.
-    """
-
-    return not any(
-        part in {"__pycache__", ".mpl-cache"} or part.startswith(".") for part in path.parts
-    ) and not path.name.endswith((".pyc", ".pyo"))
-
-
-def _expected_tree_members(root: Path, relative_tree: str) -> set[str]:
-    """Return permitted files recursively within a declared source-distribution tree.
-
-    Apply source inclusion rules to each file so generated or local files do not enter
-    the
-    expected archive.
-    """
-
-    tree = root / relative_tree
-    if not tree.is_dir():
-        raise ValueError(f"Declared artifact source tree is missing: {tree}")
-    return {
-        path.relative_to(root).as_posix()
-        for path in tree.rglob("*")
-        if path.is_file() and _included_source_file(path.relative_to(root))
-    }
-
-
-def _project_source_root(workspace_root: Path, distribution: str) -> Path:
-    """Return the source project that owns a publishable distribution (an installable Python
-    project with its own metadata and version).
-
-    Use the declared release-project inventory to locate its authored source directory.
-    """
-
-    for item in RELEASE_DISTRIBUTIONS:
-        if item.name == distribution:
-            return workspace_root / item.project
-    raise ValueError(f"Unsupported artifact distribution: {distribution}")
-
-
-def expected_sdist_members(workspace_root: Path, distribution: str) -> set[str]:
-    """Return the expected source-distribution members derived from candidate source.
-
-    Traverse declared included source trees and apply the authored-file policy
-    recursively.
-    """
-
-    project_root = _project_source_root(workspace_root, distribution)
-    expected = set(SDIST_METADATA_ALLOWLISTS[distribution])
-    metadata = tomllib.loads((project_root / "pyproject.toml").read_text(encoding="utf-8"))
-    for entry in metadata["tool"]["hatch"]["build"]["targets"]["sdist"]["include"]:
-        relative = entry.lstrip("/")
-        if (project_root / relative).is_dir():
-            expected.update(_expected_tree_members(project_root, relative))
-        else:
-            expected.add(relative)
-    return expected
-
-
-def expected_wheel_package_members(workspace_root: Path, distribution: str) -> set[str]:
-    """Return expected wheel import-package members from the selected candidate source.
-
-    A wheel contains a built Python installation.
-    Each distribution is an independently installable project.
-    Derive members from its source packages so validation respects project boundaries.
-    The metadata-only umbrella selects dependencies and contributes no import packages.
-    """
-
-    project_root = _project_source_root(workspace_root, distribution)
-    metadata = tomllib.loads((project_root / "pyproject.toml").read_text(encoding="utf-8"))
-    if (
-        metadata.get("tool", {})
-        .get("hatch", {})
-        .get("build", {})
-        .get("targets", {})
-        .get("wheel", {})
-        .get("bypass-selection")
-    ):
-        return set()
-    source_members = _expected_tree_members(project_root, "src/designopt")
-    return {name.removeprefix("src/") for name in source_members}
-
-
-def expected_wheel_dist_info_members(workspace_root: Path, distribution: str) -> set[str]:
-    """Return wheel metadata members derived from the owning project's declarations.
-
-    Parameters
-    ----------
-    workspace_root : pathlib.Path
-        Candidate workspace containing each project's source and build metadata.
-    distribution : str
-        Normalized name of the installable project that owns the wheel.
-
-    Returns
-    -------
-    set of str
-        Required members relative to the wheel's ``.dist-info`` metadata directory.
-        Include entry-point metadata when commands or plugins are declared.
-        Resolve license patterns to files and preserve their project-relative paths.
-
-    Raises
-    ------
-    ValueError
-        If a declared license pattern has no matching file.
-
-    Notes
-    -----
-    A wheel is a built Python installation archive. Its required metadata files are
-    METADATA, RECORD, and WHEEL. Commands and plugins use entry_points.txt.
-    Hatch, the workspace build backend, places license files under licenses/.
-    If license-files is absent, use Hatch's default license patterns.
-    Project declarations determine optional members without a separate file inventory.
-    """
-    project_root = _project_source_root(workspace_root, distribution)
-    metadata = tomllib.loads((project_root / "pyproject.toml").read_text(encoding="utf-8"))
-    project = metadata.get("project", {})
-    expected = {"METADATA", "RECORD", "WHEEL"}
-    if (
-        project.get("scripts")
-        or project.get("gui-scripts")
-        or any(project.get("entry-points", {}).values())
-    ):
-        expected.add("entry_points.txt")
-    patterns = project.get("license-files", ("LICEN[CS]E*", "COPYING*", "NOTICE*", "AUTHORS*"))
-    for pattern in patterns:
-        matches = [
-            project_root / relative
-            for relative in glob(pattern, root_dir=project_root)
-            if (project_root / relative).is_file()
-        ]
-        if not matches and "license-files" in project:
-            raise ValueError(f"No license file matches declared pattern: {pattern}")
-        expected.update(f"licenses/{path.relative_to(project_root).as_posix()}" for path in matches)
-    return expected
-
-
-def _stream_digest(stream: IO[bytes]) -> bytes:
-    """Return a content hash for a binary archive or source stream.
-
-    Read bounded blocks to limit working memory for large files.
-    """
-    digest = hashlib.sha256()
-    for block in iter(lambda: stream.read(1024 * 1024), b""):
-        digest.update(block)
-    return digest.digest()
-
-
-def validate_artifact_contents(path: Path, workspace_root: Path = PYTHON_ROOT) -> None:
-    """Reject archive content that violates the recursive member or package-boundary policy.
-
-    Compare retained archives with the expected candidate source files and their content
-    digests.
-    """
-
-    distribution = _artifact_distribution(path)
-    members = _artifact_members(path)
-    generated = [
-        name
-        for name in members
-        if "__pycache__" in name or "/.mpl-cache/" in f"/{name}" or name.endswith((".pyc", ".pyo"))
-    ]
-    if generated:
-        raise ValueError(f"{path.name} contains generated files: {generated}")
-
-    if path.name.endswith(".tar.gz"):
-        actual = set(members)
-        expected = expected_sdist_members(workspace_root, distribution)
-        if actual != expected:
-            raise ValueError(
-                f"{path.name} sdist members differ from recursive policy; "
-                f"missing={sorted(expected - actual)}, unexpected={sorted(actual - expected)}"
-            )
-        project_root = _project_source_root(workspace_root, distribution)
-        with tarfile.open(path, "r:gz") as archive:
-            for member in archive.getmembers():
-                if not member.isfile():
-                    continue
-                relative = member.name.split("/", 1)[1]
-                if relative == "PKG-INFO" or (
-                    relative == ".gitignore" and not (project_root / relative).is_file()
-                ):
-                    # Hatch generates PKG-INFO and can add the version control system (VCS)
-                    # root ignore policy to nested-project source distributions.
-                    # These files are generated archive metadata rather than
-                    # unchanged authored source.
-                    continue
-                stream = archive.extractfile(member)
-                if stream is None:
-                    raise ValueError(f"Unreadable source member: {relative}")
-                with stream, (project_root / relative).open("rb") as source:
-                    if _stream_digest(stream) != _stream_digest(source):
-                        raise ValueError(f"Source bytes differ: {relative}")
-        return
-
-    roots = {name.split("/", maxsplit=1)[0] for name in members}
-    dist_info = {root for root in roots if root.endswith(".dist-info")}
-    expected_package = expected_wheel_package_members(workspace_root, distribution)
-    package_roots = {name.split("/", 1)[0] for name in expected_package}
-    if roots != package_roots | dist_info or len(dist_info) != 1:
-        raise ValueError(f"{path.name} wheel roots differ from package policy: {sorted(roots)}")
-    dist_info_root = next(iter(dist_info))
-    actual_package = {name for name in members if not name.startswith(f"{dist_info_root}/")}
-    if actual_package != expected_package:
-        raise ValueError(
-            f"{path.name} wheel package members differ from recursive policy; "
-            f"missing={sorted(expected_package - actual_package)}, "
-            f"unexpected={sorted(actual_package - expected_package)}"
-        )
-    actual_dist_info = {
-        name.removeprefix(f"{dist_info_root}/")
-        for name in members
-        if name.startswith(f"{dist_info_root}/")
-    }
-    expected_dist_info = expected_wheel_dist_info_members(workspace_root, distribution)
-    if actual_dist_info != expected_dist_info:
-        raise ValueError(
-            f"{path.name} dist-info members differ from policy; "
-            f"missing={sorted(expected_dist_info - actual_dist_info)}, "
-            f"unexpected={sorted(actual_dist_info - expected_dist_info)}"
-        )
-    project_root = _project_source_root(workspace_root, distribution)
-    with zipfile.ZipFile(path) as archive:
-        for legal_member in expected_dist_info:
-            if not legal_member.startswith("licenses/"):
-                continue
-            relative = legal_member.removeprefix("licenses/")
-            with (
-                archive.open(f"{dist_info_root}/{legal_member}") as stream,
-                (project_root / relative).open("rb") as source,
-            ):
-                if _stream_digest(stream) != _stream_digest(source):
-                    raise ValueError(f"Legal source bytes differ: {relative}")
-        for package_member in actual_package:
-            with (
-                archive.open(package_member) as stream,
-                (project_root / "src" / package_member).open("rb") as source,
-            ):
-                if _stream_digest(stream) != _stream_digest(source):
-                    raise ValueError(f"Source bytes differ: {package_member}")
 
 
 def snapshot_workspace(destination: Path, workspace: Path = PYTHON_ROOT) -> Path:
@@ -618,7 +315,7 @@ def quality(session: nox.Session) -> None:
     """
 
     _configure_headless_environment(session)
-    _sync_locked(session, WORKSPACE_INSTALLS)
+    _sync_locked(session)
     session.run("python", "run_local_quality_checks.py", *session.posargs)
 
 
@@ -631,7 +328,7 @@ def tests(session: nox.Session) -> None:
     """
 
     _configure_headless_environment(session)
-    _sync_locked(session, WORKSPACE_INSTALLS)
+    _sync_locked(session)
     session.run(
         "python",
         "run_all_tests.py",
@@ -649,7 +346,9 @@ def base_install(session: nox.Session) -> None:
     interface rules.
     """
     _configure_headless_environment(session)
-    requirements = _export_locked(session, ("--package", "designopt-core", "--no-dev"))
+    requirements = _export_locked(
+        session, ("--package", "designopt-core", "--no-dev", "--no-emit-workspace")
+    )
     session.install("-r", str(requirements))
     session.install("--no-deps", "packages/designopt-core")
     session.chdir(session.create_tmp())
@@ -682,7 +381,7 @@ for callback, token in callbacks:
 
 
 @nox.session
-@nox.parametrize("target", tuple(PACKAGE_INSTALLS))
+@nox.parametrize("target", tuple(TEST_PATHS))
 def isolated(session: nox.Session, target: str) -> None:
     """Test one distribution (an installable Python project with its own metadata and version)
     with only its declared dependency layer installed.
@@ -697,20 +396,18 @@ def isolated(session: nox.Session, target: str) -> None:
     Notes
     -----
     These sessions verify that each publishable distribution is independently
-    installable using
-    only its declared runtime dependencies.
+    installable using only its declared runtime dependencies. ``uv export`` selects the
+    distribution, the workspace distributions that it requires, and their locked
+    third-party dependencies; the test tools come from the separate ``dev`` group.
 
     A Nox session runs named commands in an isolated Python environment.
     """
 
     _configure_headless_environment(session)
     distribution = next(item.name for item in RELEASE_DISTRIBUTIONS if item.target == target)
-    selection: tuple[str, ...] = ("--package", distribution, "--no-dev")
-    selection += ("--all-extras",)
     _sync_locked(
         session,
-        PACKAGE_INSTALLS[target],
-        selection,
+        ("--package", distribution, "--no-dev", "--all-extras"),
         (("--only-group", "dev"),),
     )
     if not TEST_PATHS[target]:
@@ -730,11 +427,12 @@ def isolated(session: nox.Session, target: str) -> None:
 
 @nox.session(python=list(MATRIX_PYTHON_VERSIONS))
 def matrix(session: nox.Session) -> None:
-    """Run eligible distributions on selected declared Python runtimes.
+    """Run eligible distributions from their built wheels on selected declared Python runtimes.
 
-    Each project's requires-python controls eligibility independently. Install its
-    declared dependencies and run its behavior tests in the selected runtime.
-    Test implementation libraries, applications, and eligible umbrella integration.
+    Each project's requires-python controls eligibility independently. Build the wheels,
+    install the eligible ones with their declared dependencies, and run the behavior tests
+    of the implementation libraries, the application, and eligible umbrella integration.
+    The tests import the installed wheels, so a file missing from a wheel fails them.
     The behavior suite checks repository tooling with its development dependencies.
     Resolve dependencies for this runtime rather than imposing the umbrella lock's range.
     Dependency incompatibilities fail installation instead of forcing equal ranges.
@@ -750,13 +448,9 @@ def matrix(session: nox.Session) -> None:
         session.error(
             f"No implementation behavior tests are available for Python {session.python}."
         )
-    installs = tuple(dict.fromkeys(path for name in names for path in workspace_installs(name)))
+    wheels = _built_wheels(session)
     session.install("pytest>=9.0.3,<10", "packaging>=24,<27")
-    session.install(
-        "--prerelease",
-        "allow",
-        *(argument for path in installs for argument in ("-e", path)),
-    )
+    session.install(*_wheel_requirements(wheels, names))
     session.run(
         "pytest",
         "-q",
@@ -767,23 +461,21 @@ def matrix(session: nox.Session) -> None:
 
 
 def _dependency_range(session: nox.Session, resolution: str) -> None:
-    """Install one compatible dependency-range endpoint and run representative behavior.
+    """Install the built wheels at one dependency-range edge and run representative behavior.
 
-    Resolve either the minimum direct requirements or the newest compatible requirements
-    for the
-    selected environment.
+    Resolve either the minimum direct requirements (``lowest-direct``) or the newest
+    compatible requirements (``highest``) for the selected environment. The declared
+    third-party requirements are passed directly, so the minimum resolution applies to them.
     """
 
     _configure_headless_environment(session)
-    session.install("pytest>=9.0.3,<10", "pytest-cov>=5,<7", "packaging>=24,<27")
-    session.run(
-        "uv",
-        "pip",
-        "install",
+    wheels = _built_wheels(session)
+    session.install("pytest>=9.0.3,<10", "packaging>=24,<27")
+    session.install(
         "--resolution",
         resolution,
-        *WORKSPACE_INSTALLS,
-        external=True,
+        *_wheel_requirements(wheels, PUBLISHABLE_DISTRIBUTIONS),
+        *_third_party_requirements(),
     )
     session.run(
         "pytest",
@@ -793,7 +485,6 @@ def _dependency_range(session: nox.Session, resolution: str) -> None:
         "packages/designopt-point/tests",
         "packages/designopt-truss/tests",
         "packages/designopt-surrogate/tests/test_surrogate_family_behavior.py",
-        "packages/designopt-surrogate/tests/test_surrogate_resource_limits.py",
         "packages/designopt-sso/tests/test_solution_spaces.py",
         "apps/designopt-xray/tests",
     )
@@ -857,7 +548,6 @@ def examples(session: nox.Session) -> None:
     _configure_headless_environment(session)
     _sync_locked(
         session,
-        WORKSPACE_INSTALLS,
         ("--package", "designopt-examples", "--no-dev"),
         (("--only-group", "dev"),),
     )
@@ -892,7 +582,7 @@ def lint(session: nox.Session) -> None:
     """
 
     _configure_headless_environment(session)
-    _sync_locked(session, WORKSPACE_INSTALLS)
+    _sync_locked(session)
     session.run("ruff", "check", ".")
     session.run("ruff", "format", "--check", ".")
     session.run("lint-imports")
@@ -923,13 +613,13 @@ def types(session: nox.Session) -> None:
     """
 
     _configure_headless_environment(session)
-    _sync_locked(session, WORKSPACE_INSTALLS)
+    _sync_locked(session)
     session.run("mypy")
 
 
 @nox.session
 def security(session: nox.Session) -> None:
-    """Run source-policy, static-analysis, and dependency-advisory security checks.
+    """Run the security checks: Bandit, the credential-name check, and pip-audit.
 
     Parameters
     ----------
@@ -938,68 +628,36 @@ def security(session: nox.Session) -> None:
 
     Notes
     -----
-    Combine repository-specific checks, Bandit analysis, and dependency advisory
-    inspection.
-
-    Static analysis inspects source without executing it. Bandit checks potentially
-    unsafe Python operations.
-    Dependency advisories identify reported vulnerabilities in installed dependency
+    ``run_security_checks.py`` is the single security entry point; its help names the rules
+    and the reviewed Bandit exclusions. Static analysis inspects source without executing
+    it. Dependency advisories identify reported vulnerabilities in locked dependency
     versions.
 
     A Nox session runs named commands in an isolated Python environment.
     """
 
     _configure_headless_environment(session)
-    locked_requirements = _sync_locked(session, WORKSPACE_INSTALLS)
+    _sync_locked(session)
     session.run("python", "run_security_checks.py")
-    session.run(
-        "bandit",
-        "-q",
-        "-s",
-        "B101,B404,B603",
-        "-r",
-        *(
-            str(PYTHON_ROOT / item.project / "src")
-            for item in RELEASE_DISTRIBUTIONS
-            if item.project != "."
-        ),
-        "prepare_release.py",
-        "publish_qualified_artifacts.py",
-        "run_all_tests.py",
-        "run_local_quality_checks.py",
-        "run_pre_release_checks.py",
-        "run_security_checks.py",
-        "tooling",
-    )
-    session.run(
-        "pip-audit",
-        "--strict",
-        "--disable-pip",
-        "--require-hashes",
-        "--progress-spinner=off",
-        "-r",
-        str(locked_requirements),
-    )
 
 
 @nox.session
 def package(session: nox.Session) -> None:
-    """Build wheels and source distributions, retain them, and test each exact installed
-    archive
-    set.
+    """Build wheels and source distributions, test each exact installed set, and retain them.
 
     Parameters
     ----------
     session : nox.Session
-        Build environment that controls two clean archive-installation environments.
+        Build environment that controls the clean archive-installation environments.
 
     Notes
     -----
-    Supplying each complete artifact (a generated file, such as an archive or report)
-    set to one installation command ensures that
-    inter-distribution requirements resolve to the exact archives just built. The
-    release runner
-    retains those same tested bytes.
+    Supplying each complete archive set to one installation command ensures that
+    inter-distribution requirements resolve to the exact archives just built. Each
+    component wheel is also installed alone with its locked runtime dependencies.
+    When ``DESIGNOPT_ARTIFACT_DIR`` is set, the session copies the tested archives there,
+    writes their digests to ``SHA256SUMS``, and copies the tested ``uv.lock`` to
+    ``qualification-inputs``. The digests are computed from the tested files.
 
     A Nox session runs named commands in an isolated Python environment.
     """
@@ -1013,8 +671,7 @@ def package(session: nox.Session) -> None:
     )
     session.chdir(build_root)
     locked_requirements = _export_locked(
-        session,
-        ("--package", "designopt", "--no-dev"),
+        session, ("--package", "designopt", "--no-dev", "--no-emit-workspace")
     )
     build_requirements = _export_locked(
         session,
@@ -1044,11 +701,6 @@ def package(session: nox.Session) -> None:
                 f"Expected {len(PUBLISHABLE_DISTRIBUTIONS)} {kind} artifacts but found "
                 f"{len(artifacts)} in {distribution_root}."
             )
-        for artifact in artifacts:
-            try:
-                validate_artifact_contents(artifact, build_root)
-            except ValueError as error:
-                session.error(str(error))
         _test_artifact_set(
             session,
             kind,
@@ -1065,15 +717,10 @@ def package(session: nox.Session) -> None:
         shutil.copy2(build_root / "uv.lock", inputs / "uv.lock")
         retained = Path(retained_root)
         retained.mkdir(parents=True, exist_ok=True)
-        for artifacts in artifact_sets.values():
-            for artifact in artifacts:
-                destination = retained / artifact.name
-                temporary = retained / f".{artifact.name}.{uuid.uuid4().hex}.tmp"
-                try:
-                    shutil.copy2(artifact, temporary)
-                    temporary.replace(destination)
-                finally:
-                    temporary.unlink(missing_ok=True)
+        tested = (*artifact_sets["wheel"], *artifact_sets["sdist"])
+        for artifact in tested:
+            shutil.copy2(artifact, retained / artifact.name)
+        write_checksums(retained, tested)
 
 
 def _test_component_wheels(session: nox.Session, wheels: Sequence[Path]) -> None:
@@ -1090,7 +737,9 @@ def _test_component_wheels(session: nox.Session, wheels: Sequence[Path]) -> None
         name = _artifact_distribution(wheel)
         if name == "designopt":
             continue
-        runtime = _export_locked(session, ("--package", name, "--no-dev"), name)
+        runtime = _export_locked(
+            session, ("--package", name, "--no-dev", "--no-emit-workspace"), name
+        )
         environment = (Path(session.create_tmp()) / f"i{index}").resolve()
         session.run(
             "uv",

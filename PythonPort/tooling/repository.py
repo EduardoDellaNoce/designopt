@@ -1,7 +1,7 @@
-"""Select current workspace source and identify its contents without version control.
+"""Select current workspace source files without version control.
 
-Exclude local state and generated output. Hash sorted relative paths and file contents.
-This identifies the bytes checked, including source additions and deletions.
+Exclude local state and generated output. The documentation check reads the selected
+Markdown files, and the package checks copy the selected files into a private candidate.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -9,12 +9,9 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-import hashlib
-import json
 import shutil
 from pathlib import Path
 
-SOURCE_IDENTITY_SCHEME = "workspace-files-sha256-v1"
 EXCLUDED_SOURCE_NAMES = frozenset(
     {
         ".cache",
@@ -142,31 +139,10 @@ def workspace_source_files(workspace: Path) -> tuple[Path, ...]:
     return tuple(sorted(selected, key=lambda path: path.relative_to(root).as_posix()))
 
 
-def source_inventory(workspace: Path) -> list[dict[str, str | int]]:
-    """Return relative file paths, SHA-256 hashes, and byte sizes for selected source.
-
-    SHA-256 means Secure Hash Algorithm with a 256-bit digest.
-    Stream each file once so its digest and size describe the same read.
-    """
-    root = workspace.resolve(strict=True)
-    inventory: list[dict[str, str | int]] = []
-    for path in workspace_source_files(root):
-        digest = hashlib.sha256()
-        size = 0
-        with path.open("rb") as stream:
-            while block := stream.read(1024 * 1024):
-                digest.update(block)
-                size += len(block)
-        inventory.append(
-            {"file": path.relative_to(root).as_posix(), "sha256": digest.hexdigest(), "size": size}
-        )
-    return inventory
-
-
 def copy_workspace_source(workspace: Path, destination: Path) -> Path:
     """Copy selected current bytes into a new source candidate outside the workspace.
 
-    Use the same scope as source identity. Preserve relative paths and file metadata.
+    Use the selection of ``workspace_source_files``. Preserve relative paths and file metadata.
     Require a fresh destination so existing files cannot become untested candidate inputs.
     """
     root = workspace.resolve(strict=True)
@@ -182,19 +158,3 @@ def copy_workspace_source(workspace: Path, destination: Path) -> Path:
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, target)
     return destination
-
-
-def repository_identity(workspace: Path) -> dict[str, str | int]:
-    """Return a content identity for current selected source, independent of its location.
-
-    Hash the canonical sorted file inventory. Relative paths detect renames and deletions.
-    File digests detect edits. Excluded caches and reports do not change this identity.
-    The digest describes current source; it does not compare version-control history.
-    """
-    inventory = source_inventory(workspace)
-    encoded = json.dumps(inventory, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    return {
-        "scheme": SOURCE_IDENTITY_SCHEME,
-        "sha256": hashlib.sha256(encoded).hexdigest(),
-        "file_count": len(inventory),
-    }

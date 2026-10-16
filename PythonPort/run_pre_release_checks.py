@@ -1,9 +1,8 @@
-"""Run local package-candidate and selected release-support checks.
+"""Run the local package checks and, with ``--release-support``, the release-support checks.
 
-Delegate command-line arguments to the shared qualification implementation.
-The implementation records tested archive hashes and candidate dependency provenance.
-It prints stage durations and runner overhead after private execution storage is removed.
-The separate timing artifact describes cost without adding qualification requirements.
+Delegate command-line arguments to ``tooling.qualification``, which the static quality
+runner also uses. The run retains each stage log, the tested archives, and their digests in
+``distributions/SHA256SUMS`` below the artifact folder.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

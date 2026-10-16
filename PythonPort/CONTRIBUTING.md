@@ -142,18 +142,28 @@ It runs Ruff, mypy, import-linter, the calculated architecture check, and the re
 Ruff checks source style and common coding errors. Mypy checks declared types.
 The repository policy checks build inputs, lazy export listings, and Markdown links.
 Run static checks first for earlier source diagnostics.
-The static report states `scope=static-quality` and `behavior_tests_run=false`.
+Each checker runs in its own process tree, described below, and writes its output to `artifacts/local-quality/logs`.
+The static report `artifacts/local-quality/local-quality-report.json` records each outcome and its duration.
+It states `scope=static-quality` and `behavior_tests_run=false`.
 
 `run_all_tests.py` discovers behavior tests and supports focused paths and `--markers` selections.
 The ordinary suite excludes tests marked `slow`; dedicated integration lanes select those scenarios explicitly.
 Focused tests establish behavior only for their selected scope.
-The behavior runner streams output while tests run and owns their process lifetime.
-By default, it stops a selected suite after 1,800 seconds.
+The behavior runner streams output while tests run.
+pytest runs in its own process tree: a process and every process that it starts, directly or indirectly.
+The runner kills the whole tree when pytest exits, when the deadline expires, and when you cancel the run with Ctrl+C.
+Thus no test process outlives the run, including a process whose parent already exited.
+On Windows a job object holds the tree. On other systems the tree is a process group.
+A process that deliberately leaves its job or process group is outside this cleanup.
+By default, the runner stops a selected suite after 1,800 seconds.
 Use `--timeout-seconds <positive-seconds>` to set another operational deadline.
-At the deadline, it terminates owned processes and returns exit code `124`.
-If descendants survive the main test process, it terminates them and returns exit code `125`.
-Descendants include child processes and the processes they create.
+At the deadline, it kills the tree and returns exit code `124`.
 The deadline bounds the run; it does not assess algorithm speed or numerical quality.
+The runner writes the duration of each test file to `artifacts/test-timing.json` and prints the ten slowest files.
+Use `--timing-file <path>` to choose another file.
+A file duration is the sum of the setup, call, and teardown durations that pytest reports for its tests.
+A fixture's setup and teardown count toward the test that runs them. Collection and process startup are not included.
+The durations describe cost; they set no limit.
 With `--fail-on-skips`, the runner removes ambient test-selection and import-redirection settings.
 It rejects selected tests without execution outcomes, including collection and runtime skips.
 Ordinary diagnostic runs retain ambient pytest options for deliberate local selections.
@@ -187,6 +197,10 @@ To change a dependency:
 Independent distributions can declare different Python ranges. Do not infer tested support from metadata alone.
 The `matrix` session runs selected declared CPython versions.
 The `dependencies-minimum` and `dependencies-latest` sessions run representative behavior at the range edges.
+These sessions build a wheel of every distribution, install the wheels, and run component behavior tests against them.
+The tests import the installed wheels, so a module or data file missing from a wheel fails them.
+The minimum session passes each declared third-party requirement directly to the installer,
+because uv applies its `lowest-direct` resolution only to direct requirements.
 These checks do not prove every intermediate transitive dependency combination.
 A transitive dependency is required by another dependency.
 
@@ -206,6 +220,7 @@ A package index does not permit replacing an existing version file with differen
 
 ### Prepare a release
 
+`prepare_release.py` is the one release script for all seven distributions.
 Keep pending notes under `## Unreleased` in the selected project's changelog. Preview, then apply:
 
 ```shell
@@ -213,20 +228,18 @@ uv run python prepare_release.py designopt-point 0.1.1 --dry-run
 uv run python prepare_release.py designopt-point 0.1.1
 ```
 
-Use `designopt-xray` as the first argument for an app release. The helper:
+Use `designopt-xray` as the first argument for an app release, or `designopt` for the umbrella. The script:
 
-1. validates the distribution and a canonical, increasing PEP 440 version, and rejects duplicate release headings;
-2. creates an isolated candidate copy, applies the metadata change there, and validates the candidate lock;
-3. updates the selected `[project].version` and moves its `Unreleased` notes under a dated heading
-   (a development version leaves them under `Unreleased`);
-4. replaces each changed file atomically and restores touched files byte for byte after a handled failure;
-5. never builds, tags, pushes, or publishes.
+1. checks that the distribution exists and that the version is canonical PEP 440 and not older than the current version;
+2. runs `uv version --package <distribution> <version> --no-sync`,
+   which writes `[project].version` in that distribution's `pyproject.toml` and refreshes `uv.lock`;
+3. moves the `Unreleased` notes under a dated `## <version> - <date>` heading
+   (a development version leaves them under `Unreleased`) and rejects a duplicate release heading;
+4. never builds, tags, pushes, or publishes.
 
-An atomic replacement makes a file's new bytes visible together.
-Preparation holds an exclusive workspace lock and snapshots consulted metadata and lock bytes.
-If those inputs change during candidate work, it rejects the stale plan and preserves the concurrent edits.
-It is not crash-atomic across files: an interruption can leave a partial update. Review the checkout before retrying.
-`--date YYYY-MM-DD` sets the release date. `--skip-lock` is accepted only with `--dry-run`.
+`--dry-run` prints the version change and the changelog difference and writes nothing.
+The files change one after another. An interruption can leave a partial update, so review the checkout before you retry.
+`--date YYYY-MM-DD` sets the release date.
 `--allow-empty-changelog` permits an intentional release with an empty `Unreleased` section.
 Candidate packaging generates the citation version from the umbrella metadata.
 
@@ -239,17 +252,21 @@ uv run python run_pre_release_checks.py --artifact-root artifacts/pre-release/my
 ```
 
 The run copies the current source, including uncommitted changes, into one private snapshot.
-Package and support stages read that same snapshot.
-It builds wheels and source distributions (sdists), installs them in isolation, checks packaged resources,
+Package and support stages read that same snapshot, so edits during the run do not change what is checked.
+It builds wheels and source distributions (sdists), installs them in isolation,
 and runs a short smoke test of public functions. It does not repeat the behavior suite or the static checks.
-Archive checks compare package contents with the candidate source.
-The report retains stage results and logs, archive hashes, the tested lock at `qualification-inputs/uv.lock`,
-a source inventory with SHA-256 hashes, a CycloneDX software bill of materials (SBOM), and unsigned provenance.
-A hash is a fingerprint calculated from file bytes. Provenance records source, inputs, and build steps.
-Choose a new artifact folder for each candidate. A skipped or failed stage makes the report diagnostic.
+Each stage runs in its own process tree with a deadline, as the behavior runner does, and writes `logs/<stage>.log`.
+A timed-out stage returns exit code `124`.
+The artifact folder keeps `pre-release-report.json`, the stage logs, the tested archives in `distributions/`,
+their SHA-256 digests in `distributions/SHA256SUMS`, and the tested lock at `qualification-inputs/uv.lock`.
+SHA-256 is a hash: a fingerprint calculated from file bytes that changes when any byte changes.
+`SHA256SUMS` uses the format of the `sha256sum` program, so `sha256sum -c SHA256SUMS` checks the archives without this repository.
+The report field `package_checks_passed` is true only when every required stage passed
+and `SHA256SUMS` names one wheel and one sdist of each distribution, with digests that match the files.
+A skipped stage makes the run a diagnostic run, which cannot pass. A failed stage stops the run.
+Use a new artifact folder for each candidate, so that archives of an earlier candidate do not remain beside the new ones.
 Execution files use a fresh temporary tree, removed after success, failure, or cancellation.
 Use `--environment-root <short-parent>` when a shorter scratch parent is needed, for example for long Windows paths.
-The report becomes final only after that cleanup succeeds.
 
 For a public release, add the support lanes:
 
@@ -258,41 +275,32 @@ uv run python run_pre_release_checks.py --artifact-root artifacts/pre-release/my
 ```
 
 `--release-support` adds security, selected Python runtimes, and dependency-range stages.
+The runtime and dependency-range stages install wheels built from the candidate and run the component behavior tests.
 Library sdists include their own domain tests. In an extracted sdist, install `.[all]` and pytest,
 then run `python -m pytest tests -o addopts=`.
 
 ### Publish
 
-Publication is a later manual step. The scripts perform no network or registry operation until `--publish`.
-Verify the retained candidate bytes first:
+Publication is a later manual step. Verify the candidate first:
 
 ```shell
 uv run python publish_qualified_artifacts.py --report artifacts/pre-release/my-release-01/pre-release-report.json
 ```
 
-The verifier checks the archives, logs, retained lock, SBOM, and provenance against the report hashes.
-It rejects a report whose qualification has not finished releasing its resources.
-Then create a release attestation template bound to those exact bytes:
+The command requires `package_checks_passed` in the report and compares every archive with its digest in `SHA256SUMS`.
+It prints the verified archives and publishes nothing.
+Only the publication owner publishes, and running the upload command is the owner's approval:
 
 ```shell
-uv run python publish_qualified_artifacts.py --report artifacts/pre-release/my-release-01/pre-release-report.json --write-attestation-template artifacts/pre-release/my-release-01/release-attestation.json
+uv run python publish_qualified_artifacts.py --report artifacts/pre-release/my-release-01/pre-release-report.json --publish --publish-url <upload-url>
 ```
 
-An independent technical reviewer and a separate publication owner complete the template.
-The template denies both decisions by default. Approval timestamps must follow qualification.
-After both approvals, the publication owner uploads with `--publish`:
-
-```shell
-uv run python publish_qualified_artifacts.py --report artifacts/pre-release/my-release-01/pre-release-report.json --attestation artifacts/pre-release/my-release-01/release-attestation.json --publish
-```
-
-Publication requires successful `--release-support` evidence.
-Repeat `--distribution <name>` to upload selected projects; verification still covers the whole report.
-Use a matching `--publish-url URL` for an index other than PyPI.
-The publisher verifies fresh private copies of the approved archives and uploads only those copies. It never rebuilds.
+Publication requires successful `--release-support` checks.
+`--publish` requires `--publish-url`, because the project has not selected a package index.
+Repeat `--distribution <name>` to upload selected distributions; each one needs its wheel and sdist.
+The command uploads the verified archives with `uv publish`. It never rebuilds.
 Publish new dependencies before their consumers.
-The attestation checks distinct identity strings and release hashes. It does not authenticate people.
-The release owner must establish reviewer identity and independence separately.
+`SHA256SUMS` has no signature: a match shows that the archives are the tested bytes, not who produced them.
 
 Package-index names are global. Publishing `designopt` controls only that name, not every name beginning with `designopt-`.
 Verify ownership of every component distribution name before publishing the family.
