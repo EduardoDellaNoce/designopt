@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Behavior change: Mapped workflows convert results with the core contract, `designopt.core.coerce_mapping_result`
+  and `designopt.core.coerce_evaluation`. See the core README section "Evaluator and mapping results".
+  `optimize_quantities_of_interest` now also accepts a bare performance array from `response`.
+  A `response` result object other than `MappingResult` raises `TypeError`. Before, an object with `performance_measure`,
+  `physical_feasibility_measure`, and `metadata` fields, or with deficit fields such as a `DesignEvaluation`, was accepted.
+  `optimize_performance_score` keeps the rejection of measure results. The `TypeError` now names the accepted forms.
+  Results for other accepted responses are unchanged.
+- Behavior change: Remove the protocols `DeficitEvaluator` and `ResponseMapping` from `designopt.point.workflow_contracts`.
+  Use `designopt.core.DesignEvaluator` and `designopt.core.BottomUpMapping`.
+  Remove the unused `designopt.point.problem.as_float_array`. `designopt.core.arrays.as_float_array` converts values
+  without the finite-value check.
 - Behavior change: remove algorithm and plotting resource limits that had no documented need.
   `CoefficientProbeOptions`, `PlotOptions` and `AnimationOptions` no longer accept `resource_policy`.
   `plot_bayesian_progress_1d` no longer accepts `resource_policy`.

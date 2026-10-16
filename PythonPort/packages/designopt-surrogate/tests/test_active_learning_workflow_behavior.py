@@ -1289,6 +1289,50 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
         self.assertTrue(legacy.save_models)
         self.assertIs(legacy.snapshot_policy.mode, SnapshotMode.FULL_MODELS)
 
+    def test_top_down_mapping_reads_an_empty_output_group_as_no_columns(self) -> None:
+        def mapping(designs: FloatArray) -> tuple[FloatArray, list[float]]:
+            return designs[:, :1], []
+
+        result = train_top_down_mapping(
+            mapping,
+            np.array([0.0]),
+            np.array([1.0]),
+            0.2,
+            0.8,
+            model_type="point-prediction",
+            model_factory=StubSurrogate,
+            number_initial_evaluations=2,
+            iterations=0,
+            initial_sampling_function=lambda box, count, rng: np.array([[0.25], [0.75]]),
+            logging_level="off",
+            rng=np.random.default_rng(0),
+        )
+        assert result.initial_performance is not None
+        assert result.initial_physical_feasibility is not None
+        np.testing.assert_allclose(result.initial_performance, [[0.25], [0.75]], atol=1e-12)
+        self.assertEqual(result.initial_physical_feasibility.shape, (2, 0))
+
+    def test_top_down_mapping_reads_a_vector_for_one_design_as_one_row(self) -> None:
+        def mapping(designs: FloatArray) -> tuple[FloatArray, None]:
+            return np.array([designs[0, 0], 1.0 - designs[0, 0]]), None
+
+        result = train_top_down_mapping(
+            mapping,
+            np.array([0.0]),
+            np.array([1.0]),
+            0.2,
+            0.8,
+            model_type="point-prediction",
+            model_factory=StubSurrogate,
+            number_initial_evaluations=1,
+            iterations=0,
+            initial_sampling_function=lambda box, count, rng: np.array([[0.25]]),
+            logging_level="off",
+            rng=np.random.default_rng(0),
+        )
+        assert result.initial_performance is not None
+        np.testing.assert_allclose(result.initial_performance, [[0.25, 0.75]], atol=1e-12)
+
     def test_top_down_mapping_facade_initializes_forwards_options_and_traces_mapping(
         self,
     ) -> None:

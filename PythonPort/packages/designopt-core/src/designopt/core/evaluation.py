@@ -2,6 +2,8 @@
 
 A non-positive deficit satisfies a requirement. A positive deficit violates it. Normalization
 makes measure scales comparable. Weights control the importance of limits and ranking criteria.
+``coerce_evaluation`` converts every evaluator result with one contract, which all DesignOpt
+packages share.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -12,7 +14,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 import numpy as np
 
@@ -21,6 +23,7 @@ from designopt.core.arrays import (
     FloatArray,
     ImmutableArrayRecord,
     as_float_array,
+    as_output_group,
     as_samples,
     expand_row,
 )
@@ -142,12 +145,17 @@ class DesignEvaluation(ImmutableArrayRecord):
         )
 
 
+@runtime_checkable
 class DesignEvaluator(Protocol):
     """Define the evaluation method and result required from a design evaluator.
 
     This Python protocol specifies an interface through method names and input/result rules.
     Independent evaluator classes need not inherit from the protocol to provide this method.
     Matching capabilities without a common parent class is structural typing.
+
+    The protocol is runtime-checkable: ``isinstance(value, DesignEvaluator)`` is true when
+    ``value`` has an ``evaluate`` attribute. The check does not inspect the call signature or
+    the result.
     """
 
     def evaluate(self, design_sample: FloatArray, /) -> DesignEvaluation:
@@ -162,8 +170,88 @@ class DesignEvaluator(Protocol):
         Returns
         -------
         DesignEvaluation
-            Performance and physical-feasibility deficits for every row.
+            Performance and physical-feasibility deficits for every row. Consumers convert
+            the result with :func:`coerce_evaluation`, so the tuple and object forms that it
+            accepts also work.
         """
+
+
+def coerce_evaluation(value: object, n_sample: int) -> DesignEvaluation:
+    """Convert an evaluator result to a :class:`DesignEvaluation` with one row per design.
+
+    An ``evaluate`` method and an evaluator function can return the same three forms:
+
+    - a :class:`DesignEvaluation`, returned unchanged after the row check;
+    - a tuple ``(performance_deficit[, physical_feasibility_deficit[, metadata]])`` with one
+      to three entries;
+    - an object with the attributes ``performance_deficit``,
+      ``physical_feasibility_deficit``, and ``metadata``.
+
+    An absent (``None``) deficit group becomes an ``(n_sample, 0)`` matrix: that group has no
+    requirements. Every supplied group follows the shape rule of
+    :func:`~designopt.core.arrays.as_output_group`. For example, an empty vector, such as
+    ``[]``, also becomes ``(n_sample, 0)``.
+
+    Parameters
+    ----------
+    value : object
+        Result of an evaluator function or of an ``evaluate`` method.
+    n_sample : int
+        Number of designs in the request. Both deficit groups must have this row count.
+
+    Returns
+    -------
+    DesignEvaluation
+        Real deficit matrices without NaN, one row per design, and the returned metadata.
+        Signed infinities stay as requirement signals.
+
+    Raises
+    ------
+    TypeError
+        If ``value`` has none of the three forms. This includes a bare array, a measure
+        result such as :class:`~designopt.core.mapping.MappingResult`, and an object that
+        uses other attribute names.
+    ValueError
+        If a tuple has another length, or a group has the wrong shape or contains NaN.
+
+    Notes
+    -----
+    Converting supported result forms to one required type is coercion. A bare array is
+    rejected because it does not state which deficit group it holds. A measure array is also
+    rejected: raw measures are not deficits, so their satisfaction signs and scores would be
+    wrong. An object form must expose all three attribute names of
+    :class:`DesignEvaluation`, so a misspelled or renamed attribute raises an error instead of
+    being ignored.
+    """
+    if isinstance(value, DesignEvaluation):
+        if value.performance_deficit.shape[0] != n_sample:
+            raise ValueError("evaluator returned the wrong number of sample rows")
+        return value
+    fields = ("performance_deficit", "physical_feasibility_deficit", "metadata")
+    if isinstance(value, tuple):
+        if not 1 <= len(value) <= 3:
+            raise ValueError("an evaluation result tuple must contain one, two, or three values")
+        performance = value[0]
+        physical = value[1] if len(value) > 1 else None
+        metadata = value[2] if len(value) > 2 else None
+    elif all(hasattr(value, name) for name in fields):
+        performance, physical, metadata = (getattr(value, name) for name in fields)
+    else:
+        raise TypeError(
+            "an evaluator result must be a DesignEvaluation, a (performance_deficit"
+            "[, physical_feasibility_deficit[, metadata]]) tuple, or an object with "
+            "performance_deficit, physical_feasibility_deficit, and metadata attributes; "
+            f"got {type(value).__name__}"
+        )
+    return DesignEvaluation(
+        np.empty((n_sample, 0))
+        if performance is None
+        else as_output_group(performance, n_sample, name="performance_deficit"),
+        np.empty((n_sample, 0))
+        if physical is None
+        else as_output_group(physical, n_sample, name="physical_feasibility_deficit"),
+        metadata,
+    )
 
 
 class ScoreFunction(Protocol):

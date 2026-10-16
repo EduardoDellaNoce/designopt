@@ -107,6 +107,8 @@ The latest response uses an exact coordinate index to reuse uniquely identified 
 Equal signed zeros identify the same coordinate. Duplicate cached rows require reevaluation when their observation is ambiguous.
 Quantity mappers receive performance and physical-feasibility matrices, rather than design coordinates.
 Both matrices contain the same usable sample rows. Rejected model rows are omitted before mapping.
+Mapping responses and evaluator results follow the [core result contract](../designopt-core/README.md#evaluator-and-mapping-results).
+`optimize_performance_score` requires deficits, so a measure result raises `TypeError`.
 
 Plots draw every requested view. A progress plot of `n` variables shows `n(n-1)/2` coordinate pairs and one objective-history panel by default.
 Use `selected_pairs` or `panel_budget` to show fewer views; `panel_budget` keeps the objective history.

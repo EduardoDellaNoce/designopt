@@ -13,7 +13,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from designopt.core import CallableMapping
+from designopt.core import CallableMapping, DesignEvaluation
 from designopt.point import (
     ConstraintLogger,
     ObjectiveLogger,
@@ -115,6 +115,41 @@ def test_scalar_response_and_shaped_empty_batch_are_normalized_at_consumer() -> 
     )
     assert result.objective == pytest.approx(0.04, abs=1e-12)
     assert result.evaluations[-1].performance.shape == (1, 1)
+
+
+def test_response_method_may_return_a_bare_performance_array() -> None:
+    class ArrayMapping:
+        def response(self, samples: np.ndarray) -> np.ndarray:
+            return (samples[:, [0]] - 0.25) ** 2
+
+    result = optimize_quantities_of_interest(
+        ArrayMapping(),
+        [0.5],
+        [0],
+        [1],
+        lambda performance, physical: performance[:, 0],
+        solver="sampling",
+        options=SamplingOptions(points=np.array([[0], [0.25], [1]])),
+    )
+    np.testing.assert_allclose(result.design, [0.25], atol=1e-12)
+    assert all(record.physical_feasibility.shape[1] == 0 for record in result.evaluations)
+
+
+def test_quantity_workflow_rejects_a_deficit_response() -> None:
+    class DeficitMapping:
+        def response(self, samples: np.ndarray) -> DesignEvaluation:
+            return DesignEvaluation(samples[:, :1], np.empty((len(samples), 0)))
+
+    with pytest.raises(TypeError, match="MappingResult"):
+        optimize_quantities_of_interest(
+            DeficitMapping(),
+            [0.5],
+            [0],
+            [1],
+            lambda performance, physical: performance[:, 0],
+            solver="sampling",
+            options=SamplingOptions(points=np.array([[0.25]])),
+        )
 
 
 def test_mapped_empty_batch_preserves_known_response_width_without_counting_work() -> None:

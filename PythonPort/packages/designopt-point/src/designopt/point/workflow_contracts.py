@@ -1,13 +1,9 @@
-"""Define mapping calling interfaces and result records for design optimization workflows.
+"""Define solver calling types and result records for mapped design optimization workflows.
 
 Keep mapping responses, reconstructed designs, and solver results available through common fields.
-The calling interfaces specify response output groups without requiring a particular mapping
-implementation.
-
-A Protocol describes required methods and fields without requiring inheritance from one concrete
-class.
-Response output groups separate performance from physical-feasibility values. Matching required
-methods and fields instead of a concrete class is structural typing.
+Response output groups separate performance from physical-feasibility values.
+The mapping and evaluator interfaces are the core protocols ``designopt.core.BottomUpMapping``
+and ``designopt.core.DesignEvaluator``.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -17,7 +13,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Literal, Protocol, runtime_checkable
+from typing import Literal
 
 from designopt.core.arrays import ImmutableArrayRecord
 from designopt.point.problem import FloatArray
@@ -30,98 +26,6 @@ type SolverOptions = object
 type SolverResult = OptimizationResult | MultiobjectiveOptimizationResult
 type SolverFunction = Callable[..., SolverResult]
 type SolverCallStyle = Literal["auto", "problem", "unconstrained", "constrained", "custom"]
-
-
-class ResponseMapping(Protocol):
-    """Bottom-up mapping interface used by the mapped-design workflow.
-
-    Accept full design rows and expose performance, physical feasibility, and optional metadata.
-    Objective and constraint mappers select the response output groups they need.
-
-    This Protocol requires a response method with the stated inputs and outputs.
-    An implementation can use its own class when that method follows these rules. This
-    compatibility by available methods is structural typing.
-    """
-
-    def response(self, samples: FloatArray) -> object:
-        """Return performance, physical feasibility, and optional metadata.
-
-        Return one response row per design sample, with samples in rows and measures in columns.
-        Absent output groups become aligned zero-column matrices at the point workflow interface.
-
-        Parameters
-        ----------
-        samples : FloatArray
-            Design points with one sample per row or recorded evaluations.
-
-        Returns
-        -------
-        object
-            One-, two- or three-item ``(performance[, physical_feasibility,
-            metadata])`` response, or an object exposing equivalent
-            measure/deficit fields, including core ``MappingResult``. Absent
-            output groups are ``None`` and become aligned zero-column matrices at
-            the point consumer. Objectives or constraints decide whether they
-            need a nonempty output group.
-        """
-
-
-class DeficitEvaluator(Protocol):
-    """Design-evaluator interface used by performance-score optimization.
-
-    Accept full design rows and return performance and physical feasibility deficits.
-    The workflow uses deficit signs to distinguish satisfied requirements from violations.
-
-    This Protocol requires an evaluate method with the stated inputs and outputs.
-    An implementation can use its own class when that method follows these rules. This
-    compatibility by available methods is structural typing.
-    """
-
-    def evaluate(self, samples: FloatArray) -> object:
-        """Return an object or tuple containing performance and physical deficits.
-
-        Return deficit output groups and optional metadata with one row per design sample.
-        Aligned output groups let score and constraint callbacks reuse the same evaluator response.
-
-        Parameters
-        ----------
-        samples : FloatArray
-            Design points with one sample per row or recorded evaluations.
-
-        Returns
-        -------
-        object
-            Deficit response exposing performance and physical-feasibility
-            arrays with one row per input sample, plus optional metadata.
-        """
-
-
-@runtime_checkable
-class _DeficitResponse(Protocol):
-    """Store normalized performance-deficit and physical-feasibility arrays.
-
-    Expose deficit fields and optional metadata through required named fields.
-    Field presence lets workflows read an evaluator response without requiring a specific concrete
-    class. This compatibility by available fields is structural typing, described by a Protocol.
-    """
-
-    performance_deficit: object
-    physical_feasibility_deficit: object
-    metadata: object | None
-
-
-@runtime_checkable
-class _MeasureResponse(Protocol):
-    """Store normalized performance-measure and physical-feasibility arrays.
-
-    Expose performance and physical measure fields with optional metadata.
-    Using required named fields allows mapping implementations to retain their own response
-    classes. This compatibility by available fields is structural typing, described by a Protocol.
-    """
-
-    performance_measure: object
-    physical_feasibility_measure: object
-    metadata: object | None
 
 
 @dataclass(frozen=True, slots=True, eq=False)

@@ -123,7 +123,7 @@ def _pareto_result() -> MultiobjectiveOptimizationResult:
 def test_indexed_cache_reuses_reordered_observations_with_equal_signed_zero() -> None:
     """Reordering unique rows preserves their original measurements and completed model count."""
     cache = _ResponseCache(
-        lambda points: (np.array([[11.0], [12.0], [13.0]]), None),
+        lambda points: (np.array([[11.0], [12.0], [13.0]]), np.empty((3, 0)), None),
         np.array([[0.0, 0.0]]),
         np.array([False, False]),
         "none",

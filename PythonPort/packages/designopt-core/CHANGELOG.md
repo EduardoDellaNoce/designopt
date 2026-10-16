@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Add one evaluator and mapping result contract to core. The public functions `coerce_evaluation`
+  (`designopt.core.evaluation`) and `coerce_mapping_result` (`designopt.core.mapping`) are exported from `designopt.core`.
+  `designopt.core.arrays.as_output_group` holds the shape rule that both apply to each returned output group.
+  The point, sso, and surrogate packages use these functions instead of their own copies.
+  The README section "Evaluator and mapping results" states the accepted forms and the shape rule.
+  `DesignEvaluator` is now runtime-checkable: `isinstance` checks that an object has an `evaluate` attribute.
+- Behavior change: An output group returned as an empty vector, such as `[]`, becomes an `(n, 0)` matrix: the group has no columns.
+  This applies to `CallableMapping`, separate feasibility functions, `FixedVariableMapping`, `ContinuousVariableMapping`,
+  and `SurrogateMapping` predictions. Before, it raised `ValueError` for two or more designs and gave shape `(0, 1)` for an empty batch.
+- Behavior change: A mapping result tuple can have one entry, `(performance,)`. Before, it needed two or three entries.
+  A mapping result that is an object and not array data, such as a `DesignEvaluation`, raises `TypeError` that names the accepted forms.
+  Before, NumPy conversion raised `TypeError` or `ValueError`. Results for previously accepted mapping results are unchanged.
+- Behavior change: Remove the module `designopt.core.protocols`. It only re-exported protocols.
+  Import `BottomUpMapping`, `DesignEvaluator`, and `FunctionalDesignMapping` from `designopt.core`.
+  Import `Predictor` from `designopt.core.mapping` and `ScoreFunction` from `designopt.core.evaluation`.
 - Behavior change: `designopt.core.geometry` no longer re-exports grid and labeled-sample region functions.
   Import `DesignSpaceGridData` and `compute_design_space_grid_value` from `designopt.core.grid`.
   Import `boundary_samples`, `closest_points_with_different_labels`, `grow_positive_label_region`,

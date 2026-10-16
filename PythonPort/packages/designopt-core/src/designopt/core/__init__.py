@@ -14,6 +14,7 @@ from designopt.core.evaluation import (
     DesignEvaluation,
     DesignEvaluator,
     RequirementSpace,
+    coerce_evaluation,
     deficit_to_label_score,
     finite_solver_residuals,
     measure_normalization_factor,
@@ -35,6 +36,7 @@ from designopt.core.mapping import (
     MappingResult,
     SurrogateMapping,
     SurrogateMappingOutput,
+    coerce_mapping_result,
 )
 from designopt.core.numdiff import DerivativePolicy
 
@@ -58,6 +60,8 @@ __all__: list[str] = [
     "RequirementSpace",
     "SurrogateMapping",
     "SurrogateMappingOutput",
+    "coerce_evaluation",
+    "coerce_mapping_result",
     "deficit_to_label_score",
     "evaluate_samples",
     "finite_solver_residuals",

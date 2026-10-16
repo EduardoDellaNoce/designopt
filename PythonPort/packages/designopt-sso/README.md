@@ -12,6 +12,9 @@ For the complete package family, including X-Ray and optional workbook and palet
 
 See the [workspace documentation](../../README.md) for development and release procedures.
 
+Evaluators and mappings return the result forms of the [core result contract](../designopt-core/README.md#evaluator-and-mapping-results).
+`DesignEvaluator` is the core protocol; `designopt.sso` exports the same object.
+
 ## Multifidelity layouts and calibration decisions
 
 `MultiFidelityEvaluator` reconciles known child requirement layouts before selecting expensive model rows.

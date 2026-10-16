@@ -311,7 +311,11 @@ def test_bayesian_global_tolerance_cannot_certify_raw_rejection() -> None:
 def test_unique_cached_batch_row_retains_original_observation() -> None:
     """Selecting one uniquely stored coordinate retains its original raw observation."""
     cache = _ResponseCache(
-        lambda points: (np.arange(1, len(points) + 1, dtype=float).reshape(-1, 1), None),
+        lambda points: (
+            np.arange(1, len(points) + 1, dtype=float).reshape(-1, 1),
+            np.empty((len(points), 0)),
+            None,
+        ),
         np.array([[0.5]]),
         np.array([False]),
         "all",
@@ -329,9 +333,10 @@ def test_ambiguous_cached_duplicate_rows_require_a_new_observation() -> None:
     Evaluate the requested row rather than attaching an arbitrary previous measurement.
     """
 
-    def model(points: np.ndarray) -> tuple[np.ndarray, None]:
+    def model(points: np.ndarray) -> tuple[np.ndarray, np.ndarray, None]:
         """Return different literal measurements for a two-row batch and a later singleton."""
-        return np.array([[1.0], [2.0]]) if len(points) == 2 else np.array([[3.0]]), None
+        performance = np.array([[1.0], [2.0]]) if len(points) == 2 else np.array([[3.0]])
+        return performance, np.empty((len(points), 0)), None
 
     cache = _ResponseCache(
         model,

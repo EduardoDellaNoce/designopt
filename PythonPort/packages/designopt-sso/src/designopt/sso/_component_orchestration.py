@@ -24,6 +24,8 @@ from time import perf_counter
 
 import numpy as np
 
+from designopt.core import DesignEvaluator
+
 from ._component_convergence import _component_converged, _component_geometry_evidence
 from ._component_regions import (
     _combined_sampling_box,
@@ -56,7 +58,7 @@ from .box import (
     sample_box,
     trimming_order,
 )
-from .evaluation import DesignEvaluator, evaluate, label_evaluation
+from .evaluation import evaluate, label_evaluation
 from .models import (
     BoolArray,
     Box,

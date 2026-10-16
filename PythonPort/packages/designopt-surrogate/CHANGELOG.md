@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Behavior change: Learning workflows convert bottom-up mapping results with `designopt.core.coerce_mapping_result`.
+  Regression training uses `finite=True`. Classification and calibration truth use `finite=False`.
+  This applies the core shape rule. An output group returned as an empty vector becomes an `(n, 0)` matrix.
+  Before, it raised `ValueError`. For one design, a vector with `k` entries becomes one row `(1, k)`.
+  Before, it became one column `(k, 1)` and raised a row-count error.
+  For one design, a scalar becomes `(1, 1)`, and a one-entry tuple is the performance group. Before, both raised `ValueError`.
+  A result object that is not array data raises `TypeError`. Boolean and object arrays that NumPy converts to real
+  numbers are accepted, as in core. Before, they raised `ValueError`. Results for previously accepted mapping results are unchanged.
 - Behavior change: Remove `ResourceBudgetPolicy` governance and the learning work ledger from learning, validation, sampling, and plotting.
   These functions do not read untrusted input. Scientific budgets stay as method options.
   Remove the `resource_policy` parameter from `train_active`, `train_bayesian_uncertainty`, `train_top_down`, `train_top_down_mapping`,

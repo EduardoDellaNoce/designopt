@@ -20,7 +20,6 @@ from designopt.sso.evaluation import (
     FastForwardEvaluator,
     MeasureDeficitOptions,
     MultiFidelityEvaluator,
-    coerce_evaluation,
     scipy_compensation_optimizer,
     score_threshold_decision,
 )
@@ -488,16 +487,6 @@ def test_multifidelity_rejects_genuinely_different_raw_requirement_schemas() -> 
         MultiFidelityEvaluator(low, high, lambda evaluation: np.array([True])).evaluate(
             np.array([[2.0]])
         )
-
-
-def test_scalar_and_shaped_empty_evaluator_channels_remain_aligned() -> None:
-    """Scalar single-row outputs and absent arrays retain clear row and column layouts."""
-    single = coerce_evaluation((np.float64(-2.0), None), 1)
-    np.testing.assert_allclose(single.performance_deficit, [[-2]], atol=1e-12)
-    assert single.physical_feasibility_deficit.shape == (1, 0)
-    empty = coerce_evaluation((np.empty((0, 2)), None), 0)
-    assert empty.performance_deficit.shape == (0, 2)
-    assert empty.physical_feasibility_deficit.shape == (0, 0)
 
 
 def test_case_aware_factory_creates_independent_evaluator_configuration() -> None:

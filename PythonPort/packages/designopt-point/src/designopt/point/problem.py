@@ -224,39 +224,6 @@ def _constraint_rhs(value: object | None, rows: int, name: str) -> FloatArray:
     return result
 
 
-def as_float_array(value: object, *, ndim: int | None = None, name: str = "value") -> FloatArray:
-    """Convert a numeric value to a finite float array and validate its rank.
-
-    Return a finite real floating-point array with the supplied shape.
-    Reject complex or invalid numeric inputs before conversion and apply the optional rank
-    requirement afterward.
-
-    The array rank is its number of dimensions: zero for a scalar, one for a vector, and two for a
-    matrix. Conversion to the required float element type is numeric coercion.
-
-    Parameters
-    ----------
-    value : object
-        Numeric scalar or array converted with ``numpy.asarray``.
-    ndim : int | None
-        Required number of array dimensions; no array-dimension restriction is applied when omitted.
-    name : str
-        Name used in validation error messages or plot labels.
-
-    Returns
-    -------
-    ndarray
-        Finite float representation with the input shape preserved.
-    """
-
-    array = _as_real_array(value, name=name)
-    if ndim is not None and array.ndim != ndim:
-        raise ValueError(f"{name} must have {ndim} dimensions; got shape {array.shape}.")
-    if not np.all(np.isfinite(array)):
-        raise ValueError(f"{name} must contain only finite values.")
-    return array
-
-
 def as_points(value: object, *, dimension: int | None = None, name: str = "points") -> FloatArray:
     """Return a two-dimensional point array with one sample per row.
 

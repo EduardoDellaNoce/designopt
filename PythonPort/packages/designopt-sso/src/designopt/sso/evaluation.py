@@ -2,9 +2,8 @@
 
 Solution space optimization (SSO) consumes :class:`~designopt.core.DesignEvaluation` objects.
 Performance and physical-feasibility deficit matrices have one sample per row.
-This module converts evaluator outputs to those input and result rules and provides mapping,
-surrogate,
-multi-fidelity, and compensation adapters.
+:func:`evaluate` converts evaluator outputs with :func:`designopt.core.coerce_evaluation`.
+This module also provides mapping, surrogate, multi-fidelity, and compensation adapters.
 A deficit at or below zero satisfies its requirement. A positive deficit indicates a violation.
 An empty matrix with shape ``(n_samples, 0)`` confirms that no requirements of that type exist.
 ``None`` indicates optional metadata or data that was not retained.
@@ -32,8 +31,11 @@ from designopt.core import (
     BottomUpMapping,
     CallableMapping,
     DeficitScoringPolicy,
+    DesignEvaluator,
     MappingResult,
     SurrogateMapping,
+    coerce_evaluation,
+    coerce_mapping_result,
 )
 from designopt.core import deficit_to_label_score as deficit_to_label_score
 from designopt.core import measure_to_deficit as measure_to_deficit
@@ -58,30 +60,6 @@ from .models import (
 
 
 @runtime_checkable
-class DesignEvaluator(Protocol):
-    """Input and result rules for evaluators that return portable data with one sample per row.
-
-    Objects qualify by providing the specified evaluate method, without inheriting a common concrete
-    class. This is structural typing; Protocol declares the required interface.
-    """
-
-    def evaluate(self, samples: FloatArray) -> object:
-        """Evaluate candidate data using the enclosing workflow input and result rules.
-
-        Parameters
-        ----------
-        samples : FloatArray
-            Values with samples on the first axis.
-
-        Returns
-        -------
-        object
-            Evaluator-specific outputs whose leading dimension aligns with ``samples``.
-        """
-        ...
-
-
-@runtime_checkable
 class CompositeDesignEvaluator(DesignEvaluator, Protocol):
     """Advertise logical aggregation with separately counted rows evaluated by the underlying model.
 
@@ -91,100 +69,6 @@ class CompositeDesignEvaluator(DesignEvaluator, Protocol):
     """
 
     model_work_is_composite: ClassVar[bool]
-
-
-def coerce_evaluation(value: object, number_samples: int) -> DesignEvaluation:
-    """Convert a supported evaluator result to :class:`DesignEvaluation`.
-
-    Converting supported tuples or objects to one standard result type is coercion. Required row
-    counts still validate before the result is accepted.
-
-    Parameters
-    ----------
-    value : object
-        A ``DesignEvaluation``; a one-, two- or three-item tuple containing
-        performance deficits, physical deficits, and optional metadata; or an
-        object exposing recognized singular/plural deficit attributes.
-    number_samples : int
-        Required number of rows in the returned deficit matrices.
-
-    Returns
-    -------
-    DesignEvaluation
-        Normalized evaluation.  Deficit matrices have ``number_samples`` rows.
-
-    Raises
-    ------
-    TypeError
-        If an object result exposes no recognized deficit attributes.
-    ValueError
-        If a tuple has an unsupported number of entries or the result has the wrong row count.
-        Absent output arrays normalize to aligned zero-column matrices; scalar
-        deficits are supported only for a single sample.
-    """
-
-    if isinstance(value, DesignEvaluation):
-        result = value
-    elif isinstance(value, tuple):
-        if len(value) not in (1, 2, 3):
-            raise ValueError("evaluator tuples must contain one, two or three values")
-        result = DesignEvaluation(
-            _deficit_array(value[0], number_samples, "performance_deficit"),
-            _deficit_array(
-                value[1] if len(value) >= 2 else None,
-                number_samples,
-                "physical_feasibility_deficit",
-            ),
-            value[2] if len(value) == 3 else None,
-        )
-    else:
-        performance = _attribute(value, "performance_deficit", "performance_deficits")
-        physical = _attribute(
-            value,
-            "physical_feasibility_deficit",
-            "physical_feasibility_deficits",
-            "feasibility_deficit",
-        )
-        output = getattr(
-            value,
-            "metadata",
-            getattr(value, "output", getattr(value, "evaluation_output", None)),
-        )
-        result = DesignEvaluation(
-            _deficit_array(performance, number_samples, "performance_deficit"),
-            _deficit_array(physical, number_samples, "physical_feasibility_deficit"),
-            output,
-        )
-    if result.performance_deficit.shape[0] != number_samples:
-        raise ValueError("evaluator returned the wrong number of sample rows")
-    return result
-
-
-def _deficit_array(value: object, number_samples: int, name: str) -> FloatArray:
-    """Normalize scalar, vector, absent and empty output arrays with a declared shape."""
-    if value is None:
-        return np.empty((number_samples, 0), dtype=float)
-    array = as_float_array(value, name=name)
-    if array.ndim == 0 and number_samples == 1:
-        array = array.reshape(1, 1)
-    elif array.ndim == 1:
-        if array.size == 0:
-            array = np.empty((number_samples, 0), dtype=float)
-        elif number_samples == 1:
-            array = array.reshape(1, -1)
-        elif array.size == number_samples:
-            array = array.reshape(number_samples, 1)
-    if array.ndim != 2 or array.shape[0] != number_samples:
-        raise ValueError(f"{name} must contain one row per sample")
-    return array
-
-
-def _attribute(value: object, *names: str) -> object:
-    """Return the first available named attribute or reject the result form."""
-    for name in names:
-        if hasattr(value, name):
-            return getattr(value, name)
-    raise TypeError(f"evaluator result lacks any of {names!r}")
 
 
 def evaluate(
@@ -213,10 +97,13 @@ def evaluate(
     Returns
     -------
     DesignEvaluation
-        Coerced deficits with exactly ``n_samples`` rows.
+        Deficits converted by :func:`designopt.core.coerce_evaluation`, with exactly
+        ``n_samples`` rows.
 
     Raises
     ------
+    TypeError
+        If the evaluator result has none of the forms that ``coerce_evaluation`` accepts.
     ModelWorkLimitError
         If an underlying-model batch would exceed the actual-work cap. Its summary
         reports prior attempted model rows; rejected rows do not consume work.
@@ -389,13 +276,11 @@ class MappingEvaluationOutput(ImmutableArrayRecord):
 class MappingEvaluator(ImmutableArrayRecord):
     """Evaluate a bottom-up mapping against performance and physical limits.
 
-    Ordinary functions or objects that can be called follow the same input and result rules as
-    :class:`CallableMapping`:
-    they may return a performance array, ``(performance, physical)`` or
-    ``(performance, physical, metadata)``. Wrapping a function or object that can be called
-    explicitly is
-    useful when it needs parameters, a separate feasibility function, or a
-    default feasibility measure.
+    A mapping object's ``response`` method and an ordinary function or callable object return
+    the forms that :func:`designopt.core.coerce_mapping_result` accepts: a ``MappingResult``,
+    a ``(performance[, physical[, metadata]])`` tuple, or a performance array. Wrap a function
+    in :class:`CallableMapping` explicitly when it needs parameters, a separate feasibility
+    function, or a default feasibility measure.
     A bottom-up mapping converts design coordinates into model quantities.
     The evaluator compares these raw quantities with limits to obtain signed requirement deficits.
     Preserve signed-infinity response signals. A raw positive-infinity measure rejects its
@@ -485,16 +370,19 @@ class MappingEvaluator(ImmutableArrayRecord):
 
         Raises
         ------
+        TypeError
+            If a ``response`` method returns a type that
+            :func:`designopt.core.coerce_mapping_result` does not accept.
         ValueError
             If ``samples`` is not two-dimensional or a mapping measure has a
             different number of rows.
         """
         design_sample = as_samples(samples)
         result = self._mapping_response(design_sample)
-        performance_measure = _measure_or_empty(result.performance, design_sample.shape[0])
-        physical_measure = _measure_or_empty(
-            result.physical_feasibility,
-            design_sample.shape[0],
+        absent = np.empty((design_sample.shape[0], 0))
+        performance_measure = absent if result.performance is None else result.performance
+        physical_measure = (
+            absent if result.physical_feasibility is None else result.physical_feasibility
         )
         performance, performance_factor = _measure_deficit(
             performance_measure,
@@ -521,19 +409,15 @@ class MappingEvaluator(ImmutableArrayRecord):
         )
 
     def _mapping_response(self, samples: FloatArray) -> MappingResult:
-        """Invoke a mapping object or adapt an ordinary function or object that can be called."""
+        """Invoke a mapping object or adapt an ordinary function or object that can be called.
+
+        Convert a ``response`` result with :func:`designopt.core.coerce_mapping_result`, the
+        same conversion that :class:`~designopt.core.CallableMapping` applies to a function
+        result. Both mapping forms therefore accept the same result forms.
+        """
         if hasattr(self.mapping, "response"):
-            return self.mapping.response(samples)
+            return coerce_mapping_result(self.mapping.response(samples), samples.shape[0])
         return CallableMapping(self.mapping).response(samples)
-
-
-def _measure_or_empty(measure: FloatArray | None, n_sample: int) -> FloatArray:
-    """Normalize an absent measure to an aligned zero-column matrix."""
-    if measure is None:
-        return np.empty((n_sample, 0), dtype=float)
-    if measure.shape[0] != n_sample:
-        raise ValueError("mapping output must contain one row per design sample")
-    return measure
 
 
 def _measure_deficit(

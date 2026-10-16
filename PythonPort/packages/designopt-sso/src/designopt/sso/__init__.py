@@ -17,7 +17,7 @@ from importlib import import_module
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from designopt.core import DesignEvaluation
+    from designopt.core import DesignEvaluation, DesignEvaluator
     from designopt.sso._geometry_policy import GeometryWorkPolicy
     from designopt.sso._work import (
         ModelWorkLimitError,
@@ -79,7 +79,6 @@ if TYPE_CHECKING:
         CompensationSampleResult,
         CompensationScoring,
         CompositeDesignEvaluator,
-        DesignEvaluator,
         FastForwardEvaluationOutput,
         FastForwardEvaluator,
         MappingEvaluationOutput,
@@ -200,7 +199,7 @@ _EXPORT_MODULES: dict[str, str] = {
     "CornerTrimmingOptions": "designopt.sso.regions",
     "CutDiagnostics": "designopt.sso.component",
     "DesignEvaluation": "designopt.core",
-    "DesignEvaluator": "designopt.sso.evaluation",
+    "DesignEvaluator": "designopt.core",
     "DesignLabels": "designopt.sso.models",
     "DesignParameter": "designopt.sso.xray",
     "DesignVariable": "designopt.sso.xray",

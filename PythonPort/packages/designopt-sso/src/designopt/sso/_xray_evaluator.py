@@ -19,9 +19,10 @@ from typing import Any
 
 import numpy as np
 
+from designopt.core import DesignEvaluator
 from designopt.core.arrays import ImmutableArrayRecord, read_only_array
 
-from .evaluation import DesignEvaluator, evaluate
+from .evaluation import evaluate
 from .models import DesignEvaluation
 
 KNOWN_NUMERIC_CHANNELS = (

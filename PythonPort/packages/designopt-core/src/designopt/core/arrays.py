@@ -28,6 +28,7 @@ __all__ = [
     "IntArray",
     "as_float_array",
     "as_integer_array",
+    "as_output_group",
     "as_samples",
     "as_vector",
     "expand_row",
@@ -461,6 +462,72 @@ def as_samples(value: object, *, name: str = "samples", finite: bool = True) -> 
     result = as_float_array(value, name=name, ndim=2)
     if finite and not np.all(np.isfinite(result)):
         raise ValueError(f"{name} must contain only finite values")
+    return result
+
+
+def as_output_group(value: object, n_sample: int, *, name: str, finite: bool = False) -> FloatArray:
+    """Convert one returned output group to a real matrix with one row per design.
+
+    An output group, also called a channel, is the performance or the physical-feasibility part
+    of an evaluator or mapping result. Its columns are requirements for deficits and measured
+    quantities for measures. For ``n_sample`` requested designs:
+
+    - a matrix keeps its shape and must have ``n_sample`` rows;
+    - an empty vector, such as ``[]``, becomes ``(n_sample, 0)``: the group has no columns;
+    - another vector with ``n_sample`` entries becomes one column ``(n_sample, 1)``;
+    - for one design, a vector with ``k`` entries becomes one row ``(1, k)``;
+    - for one design, a scalar becomes ``(1, 1)``.
+
+    Parameters
+    ----------
+    value : array_like
+        Returned group values.
+    n_sample : int
+        Number of requested designs.
+    name : str
+        Group name used in errors.
+    finite : bool, default=False
+        Whether to reject infinity. NaN is always rejected.
+
+    Returns
+    -------
+    numpy.ndarray
+        Real ``float64`` matrix with shape ``(n_sample, n_columns)``.
+
+    Raises
+    ------
+    ValueError
+        If values are nonreal, the shape matches no rule above, values contain NaN, or
+        ``finite=True`` and values contain infinity.
+
+    Notes
+    -----
+    An empty vector holds no value for any design, so its only consistent meaning is "no
+    columns". The request supplies its row count. This rule is tested first, so ``[]`` has the
+    same meaning for one design and for an empty batch. The orientation rules keep each row
+    paired with its design: a vector becomes a column only when its length equals the request
+    size, and a row only for one design. Signed infinities stay unless ``finite=True``; they
+    are engineering response signals, while NaN is malformed data.
+    """
+    array = as_float_array(value, name=name)
+    if array.ndim == 0:
+        if n_sample != 1:
+            raise ValueError(f"{name} scalar is only valid for one design sample")
+        array = array.reshape(1, 1)
+    elif array.ndim == 1:
+        if array.size == 0:
+            array = array.reshape(n_sample, 0)
+        elif array.size == n_sample:
+            array = array.reshape(n_sample, 1)
+        elif n_sample == 1:
+            array = array.reshape(1, -1)
+        else:
+            raise ValueError(f"{name} must contain one row per design sample")
+    result = as_samples(array, name=name, finite=finite)
+    if np.any(np.isnan(result)):
+        raise ValueError(f"{name} must not contain NaN")
+    if result.shape[0] != n_sample:
+        raise ValueError(f"{name} must contain one row per design sample")
     return result
 
 

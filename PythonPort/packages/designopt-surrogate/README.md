@@ -173,6 +173,8 @@ Classifier truth accepts documented signed-infinity requirement signals while re
 Negative infinity is neutral for an upper-only requirement and fails a finite lower bound.
 Positive infinity in selected measures rejects a design even when all bounds are disabled.
 `measure_choice` determines which response group supplies labels; the other group and mapping metadata remain available.
+Bottom-up mappings return the result forms of the [core result contract](../designopt-core/README.md#evaluator-and-mapping-results).
+Regression training also requires finite measures.
 The classifier fits finite Boolean labels, so raw infinite response values do not become numerical training targets.
 
 ## Observed classification uncertainty

@@ -23,7 +23,7 @@ from typing import ClassVar, cast
 
 import numpy as np
 
-from .evaluation import DesignEvaluator
+from designopt.core import DesignEvaluator
 
 type Evaluator = DesignEvaluator | Callable[..., object]
 type PlotOptions = Mapping[str, object]

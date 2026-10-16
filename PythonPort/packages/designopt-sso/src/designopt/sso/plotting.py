@@ -25,7 +25,7 @@ from matplotlib.axes import Axes
 from matplotlib.collections import PathCollection
 from matplotlib.figure import Figure
 
-from designopt.core import BottomUpMapping, DeficitScoringPolicy
+from designopt.core import BottomUpMapping, DeficitScoringPolicy, DesignEvaluator
 from designopt.core.arrays import ImmutableArrayRecord, as_float_array
 from designopt.sso.box_plotting import plot_box as plot_box
 from designopt.sso.box_plotting import plot_intervals as plot_intervals
@@ -34,7 +34,6 @@ from ._figure_export import _retain_figure
 from .box import postprocess_box
 from .component import postprocess_components
 from .evaluation import (
-    DesignEvaluator,
     MappingEvaluator,
     label_evaluation,
 )

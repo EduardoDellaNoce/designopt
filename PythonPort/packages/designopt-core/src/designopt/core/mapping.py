@@ -3,7 +3,8 @@
 Mappings can call functions, use predictive models, restore fixed variables, or build functional
 design variables. Each result keeps one response row per design. Combining mappings applies
 design transformations before system evaluation. Each transformation preserves the
-design/response row pairing.
+design/response row pairing. ``coerce_mapping_result`` converts every mapping result with one
+contract, which all DesignOpt packages share.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -24,6 +25,7 @@ from designopt.core.arrays import (
     IntArray,
     as_float_array,
     as_integer_array,
+    as_output_group,
     as_samples,
     as_vector,
 )
@@ -170,7 +172,9 @@ class BottomUpMapping(Protocol):
         Returns
         -------
         MappingResult
-            Performance and optional feasibility measures for every row.
+            Performance and optional feasibility measures for every row. Consumers convert
+            the result with :func:`coerce_mapping_result`, so the tuple and performance-array
+            forms that it accepts also work.
         """
 
 
@@ -224,8 +228,9 @@ class CallableMapping:
 
     Notes
     -----
-    A supplied system function may return a performance array, ``(performance, feasibility)``,
-    ``(performance, feasibility, metadata)``, or a :class:`MappingResult`.
+    A supplied system function returns one of the forms that :func:`coerce_mapping_result`
+    accepts: a :class:`MappingResult`, a ``(performance[, feasibility[, metadata]])`` tuple, or a
+    performance array.
     """
 
     system_function: SystemFunction
@@ -319,12 +324,14 @@ class CallableMapping:
 
         Raises
         ------
+        TypeError
+            If the system function returns an unsupported result type.
         ValueError
             If a measure is nonreal, contains NaN, or lacks one row per sample.
         """
         samples = as_samples(design_sample)
         system_value = self._invoke(self.system_function, samples)
-        result = _coerce_mapping_result(system_value, samples.shape[0])
+        result = coerce_mapping_result(system_value, samples.shape[0])
         if result.physical_feasibility is not None:
             return result
         if self.feasibility_function is None:
@@ -382,39 +389,86 @@ class CallableMapping:
         return _invoke_with_parameters(function, samples, parameters, mode)
 
 
-def _coerce_mapping_result(value: object, n_sample: int) -> MappingResult:
-    """Convert a supplied function result to :class:`MappingResult`.
+def coerce_mapping_result(value: object, n_sample: int, *, finite: bool = False) -> MappingResult:
+    """Convert a mapping response to a :class:`MappingResult` with one row per design.
 
-    Accept an existing record, a measure array, or a tuple containing two or three values. Tuple
-    positions hold performance, feasibility, and optional metadata. Require one row per design
-    in every supplied measure group, including zero-column groups. This keeps response rows
-    paired with the input designs.
+    A mapping function and a ``response`` method can return the same three forms:
 
-    Converting supported input representations to a required result type is coercion. Here
-    coercion also checks shapes so every output row still describes its original design.
+    - a :class:`MappingResult`, returned unchanged after the row and finiteness checks;
+    - a tuple ``(performance[, physical_feasibility[, metadata]])`` with one to three entries;
+    - a bare array, which is the performance group alone.
+
+    ``None`` marks an absent output group and stays ``None``. Every supplied group follows the
+    shape rule of :func:`~designopt.core.arrays.as_output_group`. For example, an empty vector,
+    such as ``[]``, becomes an ``(n_sample, 0)`` matrix: the group has no columns.
+    :func:`~designopt.core.evaluation.coerce_evaluation` applies the same rule to deficits.
+
+    Parameters
+    ----------
+    value : object
+        Result of a mapping function or of a ``response`` method.
+    n_sample : int
+        Number of designs in the request. Every supplied group must have this row count.
+    finite : bool, default=False
+        Reject infinite values. Surrogate regression training and surrogate predictions use
+        ``True``. With ``False``, signed infinities stay as engineering response signals.
+
+    Returns
+    -------
+    MappingResult
+        Real measure matrices without NaN, one row per design, and the returned metadata.
+
+    Raises
+    ------
+    TypeError
+        If ``value`` is an object that is not array data, such as a
+        :class:`~designopt.core.evaluation.DesignEvaluation`.
+    ValueError
+        If a tuple has another length, or a group has the wrong shape, contains NaN, or,
+        with ``finite=True``, contains infinity.
+
+    Notes
+    -----
+    Converting supported result forms to one required type is coercion. The shape checks keep
+    each response row paired with the design that produced it. A bare array is the performance
+    group because a mapping always has that group first, as a single-output mapping
+    function does. A deficit record is rejected because deficits are not raw measures.
     """
     if isinstance(value, MappingResult):
-        result = value
-    elif isinstance(value, tuple):
-        if len(value) == 2:
-            result = MappingResult(
-                _coerce_optional_measure(value[0], n_sample, "performance"),
-                _coerce_optional_measure(value[1], n_sample, "physical_feasibility"),
-            )
-        elif len(value) == 3:
-            result = MappingResult(
-                _coerce_optional_measure(value[0], n_sample, "performance"),
-                _coerce_optional_measure(value[1], n_sample, "physical_feasibility"),
-                value[2],
-            )
-        else:
-            raise ValueError("mapping tuple results must contain two or three values")
+        for name, array in (
+            ("performance", value.performance),
+            ("physical_feasibility", value.physical_feasibility),
+        ):
+            if array is None:
+                continue
+            if array.shape[0] != n_sample:
+                raise ValueError(f"{name} must contain one row per design sample")
+            if finite and not np.all(np.isfinite(array)):
+                raise ValueError(f"{name} must contain only finite values")
+        return value
+    if isinstance(value, tuple):
+        if not 1 <= len(value) <= 3:
+            raise ValueError("a mapping result tuple must contain one, two, or three values")
+        performance = value[0]
+        physical = value[1] if len(value) > 1 else None
+        metadata = value[2] if len(value) > 2 else None
     else:
-        result = MappingResult(_coerce_measure(value, n_sample, "performance"))
-    for array in (result.performance, result.physical_feasibility):
-        if array is not None and array.shape[0] != n_sample:
-            raise ValueError("mapping output must contain one row per design sample")
-    return result
+        performance = np.asarray(value)
+        if performance.ndim == 0 and performance.dtype == object:
+            raise TypeError(
+                "a mapping result must be a MappingResult, a (performance[, physical_feasibility"
+                f"[, metadata]]) tuple, or a performance array; got {type(value).__name__}"
+            )
+        physical, metadata = None, None
+    return MappingResult(
+        None
+        if performance is None
+        else as_output_group(performance, n_sample, name="performance", finite=finite),
+        None
+        if physical is None
+        else as_output_group(physical, n_sample, name="physical_feasibility", finite=finite),
+        metadata,
+    )
 
 
 def _coerce_feasibility_result(
@@ -424,14 +478,14 @@ def _coerce_feasibility_result(
     """Separate a supplied feasibility function result into measures and auxiliary output.
 
     A two-entry tuple contains the measure array followed by additional model information. A
-    single array has no additional information. Validate one real measure row without NaN
-    per design.
+    single array has no additional information. The measure follows the shape rule of
+    :func:`~designopt.core.arrays.as_output_group`.
     """
     if isinstance(value, tuple):
         if len(value) != 2:
             raise ValueError("a feasibility function tuple must contain measure and output")
-        return _coerce_measure(value[0], n_sample, "physical_feasibility"), value[1]
-    return _coerce_measure(value, n_sample, "physical_feasibility"), None
+        return as_output_group(value[0], n_sample, name="physical_feasibility"), value[1]
+    return as_output_group(value, n_sample, name="physical_feasibility"), None
 
 
 def _repeat_default(
@@ -497,46 +551,6 @@ def _validate_parameter_mode(value: object, name: str) -> str:
     if mode not in {"single", "expand", "omit"}:
         raise ValueError(f"{name} must be 'single', 'expand', or 'omit'")
     return mode
-
-
-def _coerce_optional_measure(value: object, n_sample: int, name: str) -> FloatArray | None:
-    """Validate a supplied measure output group and preserve its declared empty dimensions."""
-    if value is None:
-        return None
-    return _coerce_measure(value, n_sample, name)
-
-
-def _coerce_measure(value: object, n_sample: int, name: str, *, finite: bool = False) -> FloatArray:
-    """Convert supplied function measures to a real matrix without NaN, with one sample per row.
-
-    Retain signed-infinity response signals unless finite is true. Predictions require finite
-    values so an invalid numerical prediction cannot become a model-rejection signal.
-
-    A scalar is valid only for one sample. A vector holds one measure per sample, or multiple
-    measures when there is one sample. Validate row counts after reshaping so conversion cannot
-    silently change which design a response describes.
-
-    Changing supported scalar, vector, and matrix representations to the required matrix form is
-    coercion. Shape validation prevents this coercion from changing sample-to-response pairing.
-    """
-    array = as_float_array(value, name=name)
-    if array.ndim == 0:
-        if n_sample != 1:
-            raise ValueError(f"{name} scalar is only valid for one design sample")
-        array = array.reshape(1, 1)
-    elif array.ndim == 1:
-        if array.size == n_sample:
-            array = array.reshape(n_sample, 1)
-        elif n_sample == 1:
-            array = array.reshape(1, -1)
-        else:
-            raise ValueError(f"{name} must contain one row per design sample")
-    result = as_samples(array, name=name, finite=finite)
-    if np.any(np.isnan(result)):
-        raise ValueError(f"{name} must not contain NaN")
-    if result.shape[0] != n_sample:
-        raise ValueError(f"{name} must contain one row per design sample")
-    return result
 
 
 class Predictor(Protocol):
@@ -684,8 +698,8 @@ class SurrogateMapping:
             mean_value = getattr(prediction, "mean", None)
             if mean_value is not None and not callable(mean_value):
                 prediction = mean_value
-            return _coerce_measure(
-                prediction, samples.shape[0], name, finite=True
+            return as_output_group(
+                prediction, samples.shape[0], name=name, finite=True
             ), prediction_output
         return _repeat_default(default, samples.shape[0], f"default_{name}", finite=True), None
 
@@ -805,7 +819,7 @@ class FixedVariableMapping:
             reconstructed.
         """
         expanded = self.expand(design_sample)
-        return _coerce_mapping_result(self.mapping.response(expanded), expanded.shape[0])
+        return coerce_mapping_result(self.mapping.response(expanded), expanded.shape[0])
 
     def reduce_bounds(self, lower: object, upper: object) -> tuple[FloatArray, FloatArray]:
         """Remove fixed-variable columns from the full-design bounds.
@@ -1124,7 +1138,7 @@ class ContinuousVariableMapping:
             raw = cast(FunctionalDesignMapping, self.system_function).response(functional_samples)
         else:
             raw = self.system_function(functional_samples)
-        return _coerce_mapping_result(raw, samples.shape[0])
+        return coerce_mapping_result(raw, samples.shape[0])
 
     @classmethod
     def from_design_spaces(

@@ -14,9 +14,10 @@ For each requested design, each supplied function or model channel must return o
 A channel is one returned group of response columns.
 Validate batches before combining them.
 Empty batches retain their known output width.
-An evaluation channel with no requirements has zero columns and the same sample row count.
-Mapping channels use `None` for absence.
-A supplied `(n_samples, 0)` matrix is retained and validated.
+The `designopt-core` README section "Evaluator and mapping results" states the accepted evaluator and mapping result forms.
+It also states the shape rule for each returned group, including the `(n_samples, 0)` meaning of an empty vector.
+The [core evaluation reference](api/modules/designopt/core/evaluation.md) documents `coerce_evaluation`.
+The [core mapping reference](api/modules/designopt/core/mapping.md) documents `coerce_mapping_result`.
 A `(0, n_outputs)` matrix preserves the known output width of an empty batch.
 Numeric mapping adapters consume numeric matrices.
 `FunctionalDesignMapping` consumes a sequence of tuples of interpolation functions.

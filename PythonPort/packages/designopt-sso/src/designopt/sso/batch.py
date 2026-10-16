@@ -32,6 +32,7 @@ from typing import Any, Protocol, cast
 
 import numpy as np
 
+from designopt.core import DesignEvaluator
 from designopt.core.arrays import ImmutableArrayRecord
 from designopt.core.input_limits import InputLimits
 from designopt.core.io import (
@@ -58,7 +59,6 @@ from .component import (
     preserve_viable_cut_cost,
     trim_components,
 )
-from .evaluation import DesignEvaluator
 from .models import (
     Box,
     BoxOptimizationResult,

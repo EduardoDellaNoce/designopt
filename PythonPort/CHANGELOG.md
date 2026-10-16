@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `docs/contracts.md` and the point, sso, and surrogate READMEs refer to the core README section
+  "Evaluator and mapping results" for evaluator and mapping result forms instead of restating them.
+
 - The repository policy stage of `run_local_quality_checks.py` checks lazily loaded package initializers.
   For each initializer with an `_EXPORT_MODULES` map, the `TYPE_CHECKING` imports, the map, and the literal `__all__`
   must list the same names, and the imports and the map must name the same owning module.

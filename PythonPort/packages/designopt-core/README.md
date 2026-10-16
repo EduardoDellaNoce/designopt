@@ -116,3 +116,59 @@ These count ratios return `NaN` when their denominator is zero.
 Both preserve the source table when `number_levels=None` and use linear interpolation by default for requested levels.
 Their function help lists constant, polynomial, and slope-based interpolation choices and the accepted SciPy options.
 Higher-order interpolation can exceed the channel range; the result clips each channel to [0, 1].
+
+## Evaluator and mapping results
+
+An evaluator returns requirement deficits from `evaluate(samples)`.
+A mapping returns raw measures from `response(samples)` or as a plain function.
+`designopt.core` owns one contract for these results.
+Every package converts them with the same two functions, `coerce_evaluation` and `coerce_mapping_result`.
+
+`coerce_evaluation(value, n)` accepts three forms:
+
+- a `DesignEvaluation`;
+- a tuple `(performance_deficit[, physical_feasibility_deficit[, metadata]])`;
+- an object with the attributes `performance_deficit`, `physical_feasibility_deficit`, and `metadata`.
+
+`coerce_mapping_result(value, n, *, finite=False)` accepts three forms:
+
+- a `MappingResult`;
+- a tuple `(performance[, physical_feasibility[, metadata]])`;
+- a bare array, which is the performance group alone.
+
+A `response` method and a plain mapping function return the same forms. Other values raise `TypeError`.
+`coerce_evaluation` rejects a bare array and a measure result, such as `MappingResult`.
+`coerce_mapping_result` rejects a deficit record, such as `DesignEvaluation`.
+`finite=True` also rejects infinite measures. Surrogate regression training and surrogate predictions use it.
+
+An output group, also called a channel, is the performance or the physical-feasibility part of a result.
+Its columns are requirements for deficits and measured quantities for measures.
+Both functions apply one shape rule to each returned group, implemented by `designopt.core.arrays.as_output_group`.
+For `n` requested designs:
+
+| Returned group | Result |
+| --- | --- |
+| Matrix with `n` rows | Unchanged |
+| Empty vector, such as `[]` | `(n, 0)`: the group has no columns |
+| Vector with `n` entries | `(n, 1)`: one column |
+| Vector with `k` entries, for one design | `(1, k)` |
+| Scalar, for one design | `(1, 1)` |
+
+For example, `coerce_mapping_result(([1.0, 2.0, 3.0], []), 3)` returns a `(3, 1)` performance matrix.
+Its physical-feasibility matrix has shape `(3, 0)`.
+
+Any other shape raises `ValueError`. NaN always raises `ValueError`.
+A deficit group returned as `None` becomes `(n, 0)`: that group has no requirements.
+A measure group returned as `None` stays `None`: the mapping did not produce it.
+
+These rules keep each result row paired with the design that produced it.
+An empty vector holds no value for any design.
+Its only consistent meaning is "no columns", and the request supplies its row count.
+A vector becomes a column only when its length equals the request size. It becomes a row only for one design.
+A bare array is accepted for a mapping, because a mapping always has a performance group first.
+It is rejected for an evaluation, because it does not state which deficit group it holds.
+Measures are rejected where deficits are required, and deficits where measures are required.
+A raw measure read as a deficit gives wrong satisfaction signs and scores.
+
+`DesignEvaluator` is runtime-checkable.
+`isinstance(value, DesignEvaluator)` checks only that `value` has an `evaluate` attribute.

@@ -19,6 +19,7 @@ from time import perf_counter
 
 import numpy as np
 
+from designopt.core import DesignEvaluator
 from designopt.core.geometry import bounding_boxes
 from designopt.core.geometry import grow_box as grow_box
 
@@ -41,7 +42,7 @@ from ._workflow_policy import (
 from ._workflow_policy import (
     growth_rate_adaptation_volume_conservative as growth_rate_adaptation_volume_conservative,
 )
-from .evaluation import DesignEvaluator, evaluate, label_evaluation
+from .evaluation import evaluate, label_evaluation
 from .models import (
     BoolArray,
     Box,
@@ -817,7 +818,7 @@ def optimize_box(
     ----------
     evaluator : DesignEvaluator or callable
         Evaluates a design matrix with one sample per row and returns a value accepted by
-        :func:`designopt.sso.evaluation.coerce_evaluation`.
+        :func:`designopt.core.coerce_evaluation`.
     initial_box : Box or array-like
         Initial viable design or hyperrectangle.  A point has shape ``(n_variables,)``. A
         shape ``(2, n_variables)`` with lower and upper bounds in the rows.

@@ -14,7 +14,9 @@ from numpy.testing import assert_allclose
 
 from designopt.core import (
     CallableMapping,
+    DesignEvaluation,
 )
+from designopt.core.arrays import FloatArray
 from designopt.sso import (
     FastForwardEvaluator,
     MappingEvaluationOutput,
@@ -73,6 +75,25 @@ class MappingEvaluatorBehaviorTests(unittest.TestCase):
         output = cast(MappingEvaluationOutput, evaluation.metadata)
         assert_allclose(output.performance_normalization_factor, [2.0])
         assert_allclose(output.physical_feasibility_normalization_factor, [1.0])
+
+    def test_response_method_accepts_the_tuple_form_of_a_mapping_function(self) -> None:
+        """Default limits (-inf, 0] give normalization factor one, so deficits equal measures."""
+
+        class TupleMapping:
+            def response(self, samples: FloatArray) -> tuple[FloatArray, FloatArray]:
+                return samples[:, :1], samples[:, 1:]
+
+        evaluation = MappingEvaluator(TupleMapping()).evaluate(np.array([[-1.0, 2.0]]))
+        assert_allclose(evaluation.performance_deficit, [[-1.0]], atol=1e-12)
+        assert_allclose(evaluation.physical_feasibility_deficit, [[2.0]], atol=1e-12)
+
+    def test_response_method_that_returns_deficits_raises_type_error(self) -> None:
+        class DeficitMapping:
+            def response(self, samples: FloatArray) -> DesignEvaluation:
+                return DesignEvaluation(samples[:, :1], np.empty((len(samples), 0)))
+
+        with self.assertRaisesRegex(TypeError, "MappingResult"):
+            MappingEvaluator(DeficitMapping()).evaluate(np.array([[0.0]]))
 
     def test_fast_forward_evaluator_supports_default_deficits(self) -> None:
         """Absent fast-forward models repeat explicitly supplied default deficits."""

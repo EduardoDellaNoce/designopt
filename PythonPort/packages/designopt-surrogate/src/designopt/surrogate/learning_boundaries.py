@@ -23,7 +23,7 @@ from typing import Any, Protocol
 
 import numpy as np
 
-from designopt.core import BottomUpMapping, MappingResult
+from designopt.core import BottomUpMapping, coerce_mapping_result
 from designopt.core.arrays import FloatArray, ImmutableArrayRecord
 from designopt.core.geometry import Box
 from designopt.surrogate.model_protocols import RetainedPredictionModel, _real_numeric_array
@@ -150,60 +150,36 @@ def _use_performance(measure_choice: str | int) -> bool:
     raise ValueError("measure_choice must be 'performance' or 'physical-feasibility'")
 
 
-def _as_optional_measure(
-    value: object, rows: int, name: str, *, allow_infinite: bool = False
-) -> FloatArray | None:
-    """Normalize an optional measure matrix while retaining ``None`` as unavailable.
-
-    A response vector becomes a matrix with one output column. That added axis has
-    length one, called a singleton dimension.
-    The default rejects every nonfinite value. The scoped truth mode retains signed
-    infinities while rejecting NaN because NaN cannot determine an engineering label.
-    """
-    if value is None:
-        return None
-    array = _real_numeric_array(value, name=name)
-    if array.ndim == 1:
-        array = array[:, None]
-    invalid_values = np.isnan(array) if allow_infinite else ~np.isfinite(array)
-    if array.ndim != 2 or array.shape[0] != rows or np.any(invalid_values):
-        requirement = (
-            "real sample-major matrix without NaN"
-            if allow_infinite
-            else "finite sample-major matrix"
-        )
-        raise ValueError(f"{name} must be a {requirement}")
-    return array
-
-
 def _evaluate_bottom_up(
     mapping: BottomUpMapping | Callable[[FloatArray], object],
     designs: FloatArray,
     *,
     allow_infinite: bool = False,
 ) -> BottomUpEvaluation:
-    """Normalize built-in mapping outputs and callable response batches.
+    """Evaluate a bottom-up mapping and convert its result with the core mapping contract.
 
     Parameters
     ----------
     mapping : BottomUpMapping or callable
-        A response-capable mapping, or callable returning MappingResult, a
-        (performance, physical_feasibility[, metadata]) tuple, or performance only.
+        A response-capable mapping, or a callable. Either returns a result that
+        :func:`designopt.core.coerce_mapping_result` accepts.
     designs : ndarray of shape (n_samples, n_dimensions)
         Finite designs already validated by the workflow.
     allow_infinite : bool, default=False
-        Retain signed infinite physical responses for classification labels or
-        calibration truth. Regression-training callers keep the finite default.
+        Retain signed infinite responses for classification labels or calibration truth.
+        Regression-training callers keep the finite default.
 
     Returns
     -------
     BottomUpEvaluation
         Sample-major available channels with one row per design. Values are finite
-        unless allow_infinite is true; NaN always raises an error. Vector responses
-        become one column; None preserves an unavailable channel.
+        unless allow_infinite is true; NaN always raises an error. None preserves an
+        unavailable channel.
 
     Raises
     ------
+    TypeError
+        If the result has none of the forms that ``coerce_mapping_result`` accepts.
     ValueError
         If tuple structure, numeric type, row alignment, NaN, or the scoped
         finiteness requirement is invalid.
@@ -212,33 +188,13 @@ def _evaluate_bottom_up(
     -----
     A callable is a function or object that supports a function call.
     Each response channel is a response group, such as performance or physical
-    feasibility.
+    feasibility. Regression targets must be finite, so ``finite=True`` is the default
+    conversion. Label truth keeps signed infinity because it is an explicit requirement signal.
     """
 
     raw = mapping.response(designs) if hasattr(mapping, "response") else mapping(designs)
-    performance_value: object
-    physical_value: object
-    metadata: object
-    if isinstance(raw, MappingResult):
-        performance_value = raw.performance
-        physical_value = raw.physical_feasibility
-        metadata = raw.metadata
-    elif isinstance(raw, tuple):
-        if len(raw) not in (2, 3):
-            raise ValueError("bottom-up mapping tuples must contain two or three values")
-        performance_value, physical_value = raw[:2]
-        metadata = raw[2] if len(raw) == 3 else None
-    else:
-        performance_value, physical_value, metadata = raw, None, None
-    return BottomUpEvaluation(
-        _as_optional_measure(
-            performance_value, designs.shape[0], "performance", allow_infinite=allow_infinite
-        ),
-        _as_optional_measure(
-            physical_value, designs.shape[0], "physical_feasibility", allow_infinite=allow_infinite
-        ),
-        metadata,
-    )
+    result = coerce_mapping_result(raw, designs.shape[0], finite=not allow_infinite)
+    return BottomUpEvaluation(result.performance, result.physical_feasibility, result.metadata)
 
 
 def _chosen_measure(evaluation: BottomUpEvaluation, use_performance: bool) -> FloatArray:

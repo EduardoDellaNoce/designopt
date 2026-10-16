@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Behavior change: sso uses the core evaluator contract. `designopt.sso.DesignEvaluator` is now the same object as
+  `designopt.core.DesignEvaluator`. Its `evaluate` method takes the batch by position and is annotated to return `DesignEvaluation`.
+  Remove `designopt.sso.evaluation.coerce_evaluation`. Use `designopt.core.coerce_evaluation`.
+  An evaluator result object must expose `performance_deficit`, `physical_feasibility_deficit`, and `metadata`.
+  The alias names `performance_deficits`, `physical_feasibility_deficits`, `feasibility_deficit`, `output`, and
+  `evaluation_output` are no longer read. Such a result raises `TypeError` that names the accepted forms.
+  An object without `metadata` also raises `TypeError`. Before, its metadata was `None`.
+  `DesignEvaluation` records, tuples, and objects with the three attribute names give unchanged results.
+- Behavior change: `MappingEvaluator` converts the result of a `response` method with `designopt.core.coerce_mapping_result`,
+  as `CallableMapping` does for a function. A tuple or a bare performance array from `response` now works.
+  Before, it raised `AttributeError`. Another result type, such as `DesignEvaluation`, raises `TypeError`.
+  An output group returned as an empty vector gives zero columns, as the core rule states.
 - Behavior change: Remove the modules `designopt.sso.family.common`, `designopt.sso.family.components`, and
   `designopt.sso.family.search`. They only re-exported names. Import these names from `designopt.sso.family`.
   Import names that the package root does not export, such as `OrderMode`, `ScoreFunction`, `PatternKey`,

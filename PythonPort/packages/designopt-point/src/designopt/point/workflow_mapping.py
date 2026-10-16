@@ -17,6 +17,12 @@ from typing import Literal
 
 import numpy as np
 
+from designopt.core import (
+    BottomUpMapping,
+    DesignEvaluator,
+    coerce_evaluation,
+    coerce_mapping_result,
+)
 from designopt.core.arrays import as_float_array
 from designopt.core.evaluation import (
     ScoreFunction,
@@ -38,20 +44,19 @@ from designopt.point.results import (
     OptimizationStatus,
 )
 from designopt.point.workflow_contracts import (
-    DeficitEvaluator,
     MappedOptimizationResult,
-    ResponseMapping,
     ResponseRecord,
     SolverFunction,
     SolverOptions,
-    _DeficitResponse,
-    _MeasureResponse,
 )
 from designopt.point.workflow_dispatch import solve
 
+# Performance matrix, physical-feasibility matrix, and metadata of one model batch.
+type _ResponseParts = tuple[FloatArray, FloatArray, object | None]
+
 
 def optimize_quantities_of_interest(
-    mapping: ResponseMapping,
+    mapping: BottomUpMapping,
     initial_design: object,
     lower: object,
     upper: object,
@@ -87,9 +92,10 @@ def optimize_quantities_of_interest(
 
     Parameters
     ----------
-    mapping : ResponseMapping
-        Bottom-up response provider returning performance, physical-feasibility,
-        and optional metadata for full design rows.
+    mapping : BottomUpMapping
+        Bottom-up response provider for full design rows. Its ``response`` method returns a
+        result that :func:`designopt.core.coerce_mapping_result` accepts. An absent output
+        group becomes a zero-column matrix with one row per design.
     initial_design : object
         Exactly one initial design, as a vector or a one-row sample-major matrix.
         Population solvers generate candidates from this design and the bounds.
@@ -145,8 +151,30 @@ def optimize_quantities_of_interest(
     The mapping receives reconstructed full designs.
     """
 
+    def measures(designs: FloatArray) -> _ResponseParts:
+        """Return the mapping measures of full designs with absent groups as empty matrices.
+
+        Parameters
+        ----------
+        designs : FloatArray
+            Full design rows with fixed coordinates restored.
+
+        Returns
+        -------
+        _ResponseParts
+            Performance and physical-feasibility measure matrices with one row per design,
+            and the mapping metadata. An absent group has zero columns.
+        """
+        result = coerce_mapping_result(mapping.response(designs), designs.shape[0])
+        absent = np.empty((designs.shape[0], 0))
+        return (
+            absent if result.performance is None else result.performance,
+            absent if result.physical_feasibility is None else result.physical_feasibility,
+            result.metadata,
+        )
+
     return _optimize_mapped_quantities(
-        mapping,
+        measures,
         initial_design,
         lower,
         upper,
@@ -163,7 +191,7 @@ def optimize_quantities_of_interest(
 
 
 def _optimize_mapped_quantities(
-    mapping: ResponseMapping,
+    response: Callable[[FloatArray], _ResponseParts],
     initial_design: object,
     lower: object,
     upper: object,
@@ -188,8 +216,9 @@ def _optimize_mapped_quantities(
 
     Parameters
     ----------
-    mapping, initial_design, lower, upper, objective
-        Model response provider, full initial design, bounds, and response-to-objective mapper.
+    response, initial_design, lower, upper, objective
+        Function returning the response parts of full designs, the full initial design, bounds,
+        and the response-to-objective mapper.
     inequality, equality
         Optional response-to-constraint mappers using one usable sample per row.
     fixed_variables
@@ -210,7 +239,7 @@ def _optimize_mapped_quantities(
     """
     initial, bounds, fixed = _workflow_inputs(initial_design, lower, upper, fixed_variables)
     cache = _ResponseCache(
-        mapping.response,
+        response,
         initial,
         fixed,
         response_retention,
@@ -266,7 +295,7 @@ def _optimize_mapped_quantities(
 
 
 def optimize_performance_score(
-    evaluator: DeficitEvaluator,
+    evaluator: DesignEvaluator,
     initial_design: object,
     lower: object,
     upper: object,
@@ -297,9 +326,10 @@ def optimize_performance_score(
 
     Parameters
     ----------
-    evaluator : DeficitEvaluator
+    evaluator : DesignEvaluator
         Provider of performance and physical-feasibility deficits with one sample per row.
-        A response that exposes only measure fields raises TypeError.
+        Its ``evaluate`` method returns a result that :func:`designopt.core.coerce_evaluation`
+        accepts. A measure result, such as ``MappingResult``, raises TypeError.
     initial_design : object
         Exactly one initial design, as a vector or a one-row sample-major matrix.
         Population solvers generate candidates from this design and the bounds.
@@ -353,46 +383,30 @@ def optimize_performance_score(
     The evaluator receives reconstructed full designs.
     """
 
-    class EvaluatorMapping:
-        """Describe callbacks used to map workflow evaluations.
+    def deficits(designs: FloatArray) -> _ResponseParts:
+        """Return the evaluator deficits of full designs.
 
-        Forward mapping response requests to the supplied deficit evaluator.
-        The adapter lets the score workflow reuse quantity optimization and its shared response
-        cache.
+        :func:`designopt.core.coerce_evaluation` rejects a measure result. A measure is a raw
+        quantity, and a deficit is its signed requirement residual. Scoring measures as
+        deficits would rank designs by the wrong quantity.
+
+        Parameters
+        ----------
+        designs : FloatArray
+            Full design rows with fixed coordinates restored.
+
+        Returns
+        -------
+        _ResponseParts
+            Performance and physical-feasibility deficit matrices with one row per design,
+            and the evaluator metadata.
         """
-
-        def response(self, samples: FloatArray) -> object:
-            """Evaluate and normalize the mapped model response.
-
-            Return evaluator.evaluate(samples) without changing its response output groups.
-            The quantity workflow then normalizes the returned deficit arrays and metadata.
-            Reject a response that exposes only measure fields.
-            A measure is a raw quantity, and a deficit is its signed requirement residual.
-            Scoring measures as deficits would rank designs by the wrong quantity.
-
-            Parameters
-            ----------
-            samples : FloatArray
-                Design points with one sample per row or recorded evaluations.
-
-            Returns
-            -------
-            object
-                Evaluator response exposing performance and physical-feasibility
-                deficit arrays and optional metadata.
-
-            Raises
-            ------
-            TypeError
-                If the response exposes measure fields but no deficit fields.
-            """
-            value = evaluator.evaluate(samples)
-            if isinstance(value, _MeasureResponse) and not isinstance(value, _DeficitResponse):
-                raise TypeError(
-                    "evaluator must return performance and physical-feasibility deficits, "
-                    "not measures"
-                )
-            return value
+        evaluation = coerce_evaluation(evaluator.evaluate(designs), designs.shape[0])
+        return (
+            evaluation.performance_deficit,
+            evaluation.physical_feasibility_deficit,
+            evaluation.metadata,
+        )
 
     def objective(performance: FloatArray, _physical: FloatArray) -> FloatArray:
         """Evaluate the locally defined scalar objective.
@@ -448,7 +462,7 @@ def optimize_performance_score(
         return finite_solver_residuals(physical, physical_feasibility_weight)
 
     return _optimize_mapped_quantities(
-        EvaluatorMapping(),
+        deficits,
         initial_design,
         lower,
         upper,
@@ -475,7 +489,7 @@ class _ResponseCache:
 
     def __init__(
         self,
-        response: Callable[[FloatArray], object],
+        response: Callable[[FloatArray], _ResponseParts],
         initial: FloatArray,
         fixed: np.ndarray,
         retention: Literal["none", "metrics", "all"],
@@ -580,7 +594,7 @@ class _ResponseCache:
                 self.last_served_free = free.copy()
                 return record
         designs = self.expand(free)
-        performance, physical, metadata = _response_parts(self.response(designs), designs.shape[0])
+        performance, physical, metadata = self.response(designs)
         record = ResponseRecord(designs, performance, physical, metadata)
         self.last_free = free.copy()
         self.last_record = record
@@ -602,65 +616,6 @@ class _ResponseCache:
             else:
                 self.history[-1] = record
         return record
-
-
-def _response_parts(
-    value: object, sample_count: int
-) -> tuple[FloatArray, FloatArray, object | None]:
-    """Split a response object or tuple into performance and feasibility parts.
-
-    Read performance, physical, and metadata fields or a one-, two-, or three-item response tuple.
-    Normalize both response output groups to the requested sample count so later mappers receive
-    aligned
-    matrices.
-    """
-    if isinstance(value, _DeficitResponse):
-        performance_raw = value.performance_deficit
-        physical_raw = value.physical_feasibility_deficit
-        metadata = value.metadata
-    elif isinstance(value, _MeasureResponse):
-        performance_raw = value.performance_measure
-        physical_raw = value.physical_feasibility_measure
-        metadata = value.metadata
-    elif isinstance(value, tuple) and len(value) in (1, 2, 3):
-        performance_raw = value[0]
-        physical_raw = None if len(value) == 1 else value[1]
-        metadata = value[2] if len(value) == 3 else None
-    else:
-        raise TypeError(
-            "mapping response must be a one/two/three-item tuple or expose "
-            "performance and physical fields."
-        )
-    performance = _response_array(performance_raw, sample_count, "performance")
-    physical = _response_array(physical_raw, sample_count, "physical_feasibility")
-    return performance, physical, metadata
-
-
-def _response_array(value: object, sample_count: int, name: str) -> FloatArray:
-    """Normalize a workflow response component to array with one sample per row form.
-
-    Return a real response matrix with one row per sample, preserving infinity signals.
-    Treat None or an empty vector as a output group with zero columns and resolve a vector by sample
-    count.
-    Reject incompatible output shapes before an objective or constraint mapper consumes them.
-    """
-    if value is None:
-        return np.empty((sample_count, 0), dtype=np.float64)
-    array = as_float_array(value, name=name)
-    if array.ndim == 0 and sample_count == 1:
-        array = array.reshape(1, 1)
-    elif array.ndim == 1:
-        if array.size == 0:
-            array = np.empty((sample_count, 0), dtype=np.float64)
-        elif sample_count == 1:
-            array = array.reshape(1, -1)
-        elif array.size == sample_count:
-            array = array.reshape(sample_count, 1)
-    if array.ndim != 2 or array.shape[0] != sample_count:
-        raise ValueError(f"{name} must return one row per design sample.")
-    if np.any(np.isnan(array)):
-        raise ValueError(f"{name} must not contain NaN.")
-    return array.copy()
 
 
 def _mapped_constraints(
