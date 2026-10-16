@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 import numpy as np
 from numpy.typing import NDArray
 from scipy.integrate import trapezoid
+from scipy.interpolate import PchipInterpolator
 
 from designopt.core.arrays import (
     FloatArray,
@@ -756,110 +757,24 @@ def _parallel_stiffness(
     fine = np.linspace(0.0, 1.0, interpolation_points)
     stiffness = np.zeros(moduli[0].shape[0], dtype=np.float64)
     for length, modulus, area in zip(length_values, moduli, areas, strict=True):
-        for index in range(len(stiffness)):
-            rigidity = _positive_profile_values(modulus[index], fine) * _positive_profile_values(
-                area[index], fine
-            )
-            stiffness[index] += 1.0 / (length * trapezoid(1.0 / rigidity, fine))
+        rigidity = _interpolate_profiles(modulus, fine) * _interpolate_profiles(area, fine)
+        stiffness += 1.0 / (length * trapezoid(1.0 / rigidity, fine, axis=1))
     if not np.all(np.isfinite(stiffness)):
         raise ValueError("continuous stiffness is not finite")
     return stiffness
 
 
-def _positive_profile_values(profile: FloatArray, coordinates: FloatArray) -> FloatArray:
-    """Evaluate a positive profile without introducing new extrema.
+def _interpolate_profiles(controls: FloatArray, coordinates: FloatArray) -> FloatArray:
+    """Evaluate each row of equally spaced control values at unit-interval coordinates.
 
-    Parameters
-    ----------
-    profile : ndarray of shape (n_points,)
-        One or more validated finite positive values at equally spaced points from zero to one.
-    coordinates : ndarray
-        Evaluation coordinates in the closed unit interval.
-
-    Returns
-    -------
-    ndarray
-        Positive interpolated values, retaining every exact control-point value.
-
-    Notes
-    -----
-    Use one cubic segment per interval, with slopes that avoid new extrema.
-    This method is shape-preserving piecewise cubic Hermite interpolation (PCHIP).
-    Interior slopes use harmonic means between same-sign secants. A secant is the
-    straight-line slope between neighboring values. At a turning point, the slope is zero.
-    Endpoints use a one-sided slope estimate, limited to preserve the interval shape.
-    Compute each slope relative to its interval's secant. These ratios remain bounded
-    even when the unscaled slope exceeds the floating-point range.
-    Blend adjacent positive values on their local scale. Restore knots directly so a
-    very small endpoint cannot disappear through normalization.
-    Match exact control coordinates directly. Nearby coordinates remain inside their cubic
-    intervals; no distance tolerance snaps them to control values.
+    Rows with two or more control values use PCHIP (see :func:`two_bar_continuous_stiffness`).
+    One control value gives a constant profile. The result has shape
+    ``(n_samples, coordinates.size)``.
     """
-    if profile.size == 1:
-        return np.full(coordinates.shape, profile[0])
-    differences = np.diff(profile)
-    left_ratios = np.ones(differences.shape)
-    right_ratios = np.ones(differences.shape)
-    if differences.size > 1:
-        for current, adjacent, destination in (
-            (differences[1:], differences[:-1], left_ratios[1:]),
-            (differences[:-1], differences[1:], right_ratios[:-1]),
-        ):
-            same_direction = (np.sign(current) == np.sign(adjacent)) & (current != 0.0)
-            smaller = np.minimum(np.abs(current), np.abs(adjacent))
-            larger = np.maximum(np.abs(current), np.abs(adjacent))
-            ratio = np.divide(smaller, larger, out=np.zeros_like(smaller), where=larger != 0.0)
-            destination[:] = np.where(
-                same_direction,
-                np.where(np.abs(adjacent) >= np.abs(current), 2.0, 2.0 * ratio) / (1.0 + ratio),
-                0.0,
-            )
-        for current, adjacent, destination, index in (
-            (differences[0], differences[1], left_ratios, 0),
-            (differences[-1], differences[-2], right_ratios, -1),
-        ):
-            if current == 0.0:
-                destination[index] = 0.0
-            else:
-                with np.errstate(over="ignore"):
-                    ratio = abs(adjacent) / abs(current)
-                destination[index] = (
-                    max(0.0, (3.0 - ratio) / 2.0)
-                    if np.sign(current) == np.sign(adjacent)
-                    else min(3.0, (3.0 + ratio) / 2.0)
-                )
-    control_coordinates = np.linspace(0.0, 1.0, profile.size)
-    intervals = np.clip(
-        np.searchsorted(control_coordinates, coordinates, side="right") - 1,
-        0,
-        differences.size - 1,
-    )
-    interval_width = control_coordinates[intervals + 1] - control_coordinates[intervals]
-    fraction = (coordinates - control_coordinates[intervals]) / interval_width
-    reverse_fraction = (control_coordinates[intervals + 1] - coordinates) / interval_width
-    left = left_ratios[intervals]
-    right = right_ratios[intervals]
-    end_weight = fraction * (
-        left + fraction * (3.0 - 2.0 * left - right + fraction * (-2.0 + left + right))
-    )
-    start_weight = reverse_fraction * (
-        right
-        + reverse_fraction * (3.0 - 2.0 * right - left + reverse_fraction * (-2.0 + right + left))
-    )
-    # Evaluate both weights directly. Subtracting a near-unit weight from one can
-    # erase the small contribution next to an extreme control value.
-    start_weight = np.clip(start_weight, 0.0, 1.0)
-    end_weight = np.clip(end_weight, 0.0, 1.0)
-    start, end = profile[intervals], profile[intervals + 1]
-    local_scale = np.maximum(start, end)
-    with np.errstate(under="ignore"):
-        normalized = start_weight * (start / local_scale) + end_weight * (end / local_scale)
-        values = np.maximum(np.minimum(start, end), np.minimum(normalized, 1.0) * local_scale)
-    knot_indices = np.minimum(
-        np.searchsorted(control_coordinates, coordinates, side="left"), profile.size - 1
-    )
-    at_control_point = coordinates == control_coordinates[knot_indices]
-    return np.where(at_control_point, profile[knot_indices], values)
+    if controls.shape[1] == 1:
+        return np.repeat(controls, coordinates.size, axis=1)
+    knots = np.linspace(0.0, 1.0, controls.shape[1])
+    return np.asarray(PchipInterpolator(knots, controls, axis=1)(coordinates), dtype=np.float64)
 
 
 def _model(

@@ -128,7 +128,8 @@ This error is not a `TrussDesignRejectedError`, so a range failure never appears
 ## Continuous bars and response signals
 
 Continuous-bar models return the sum of two axial stiffnesses.
-Interpolate positive modulus and area profiles over a unit spatial coordinate.
+Interpolate positive modulus and area profiles over a unit spatial coordinate with
+`scipy.interpolate.PchipInterpolator`, a shape-preserving piecewise cubic Hermite interpolator (PCHIP).
 Compliance is extension per unit axial force; stiffness is its reciprocal.
 Integrating reciprocal axial rigidity gives each bar's compliance.
 The required `interpolation_points` count sets a uniform compliance quadrature grid for each bar.

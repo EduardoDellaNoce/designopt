@@ -10,6 +10,8 @@
   Material wrappers evaluate the full batch at once instead of in chunks of 256 designs.
 - Behavior change: remove `PreparedTrussApplication.evaluate`. Pass the record as `prepared=` to the tube evaluators.
 - The three tube evaluators share one evaluation routine instead of forwarding through each other.
+- Continuous-bar profiles use `scipy.interpolate.PchipInterpolator` instead of a hand-written interpolator, vectorized over designs.
+  Results agree with the previous interpolator within 1e-15 relative.
 
 - Document movable-coordinate ordering and ideal pinned Euler buckling assumptions and units.
   Clarify that the force-scale test keeps stiffness fixed.

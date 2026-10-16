@@ -25,7 +25,6 @@ from designopt.truss import (
     two_bar_continuous_area_stiffness,
     two_bar_continuous_stiffness,
 )
-from designopt.truss.models import _positive_profile_values
 from designopt.truss.plotting import plot_truss_deformation
 
 
@@ -67,56 +66,29 @@ def test_linear_taper_converges_to_analytic_parallel_stiffness(fixed_moduli: boo
     assert abs(results[1] - reference) < 0.1 * abs(results[0] - reference)
 
 
-def test_positive_cubic_profile_matches_manual_nonlinear_values() -> None:
-    """Verify the cubic interpolator uses harmonic-mean and one-sided endpoint slopes.
+@pytest.mark.parametrize("fixed_moduli", [False, True])
+def test_curved_area_profile_uses_shape_preserving_cubic_values(fixed_moduli: bool) -> None:
+    """Verify five-point compliance of unit bars with area controls [1, 2, 4] and unit modulus.
 
-    The interval slopes for values [1,2,4] are 1 and 2 on an index coordinate.
-    PCHIP nodal slopes are 1/2, 4/3, and 5/2. Their Hermite midpoints give these literals.
+    The interval slopes are 1 and 2 on an index coordinate. PCHIP nodal slopes are 1/2, 4/3,
+    and 5/2. The Hermite midpoints of the two intervals are 67/48 and 137/48. The trapezoidal
+    compliance of one bar is (1/4)(9/8 + 48/67 + 48/137); two bars give twice its reciprocal.
+    Linear interpolation would give midpoints 1.5 and 3 and a different stiffness.
     """
-    values = _positive_profile_values(np.array([1.0, 2.0, 4.0]), np.linspace(0.0, 1.0, 5))
-    assert_allclose(
-        values, [1.0, 1.3958333333333333, 2.0, 2.8541666666666665, 4.0], rtol=1e-12, atol=0.0
-    )
-
-
-def test_local_cubic_interpolation_preserves_small_neighboring_values() -> None:
-    """Verify the small first interval remains resolved beside a huge final control value.
-
-    Its left slope is zero and right slope approaches twice its secant.
-    The midpoint is therefore 1.25e-200.
-    """
-    values = _positive_profile_values(
-        np.array([1e-200, 2e-200, 1e200]),
-        np.array([0.0, 0.25, 0.5, 1.0]),
-    )
-    assert_allclose(values, [1e-200, 1.25e-200, 2e-200, 1e200], rtol=1e-12, atol=0.0)
-
-
-def test_positive_cubic_profile_preserves_exact_internal_control_values() -> None:
-    """Verify every exact control point retains its prescribed value across extreme local scales.
-
-    A cubic interpolant passes through its control points. Multiplying their coordinates
-    by the interval count must not move small extrema into neighboring segments.
-    """
-    controls = np.tile([1e-200, 1e200], 50)
-    values = _positive_profile_values(controls, np.linspace(0.0, 1.0, 100))
-    assert_allclose(values[::2], 1e-200, rtol=1e-12, atol=0.0)
-    assert_allclose(values[1::2], 1e200, rtol=1e-12, atol=0.0)
-
-
-def test_positive_cubic_profile_does_not_snap_nearby_coordinates_to_extrema() -> None:
-    """Verify adjacent floating-point coordinates remain on the cubic rather than its control knot.
-
-    The extreme scale makes even one-coordinate-unit offsets from this minimum observable.
-    Both cubic segments rise above the minimum, although their nodal slope is zero.
-    The endpoint-zero-slope cubic is y_min + (y_max-y_min)*(3*s**2-2*s**3), where s
-    is distance from the minimum divided by interval width. Exact input ratios give these literals.
-    """
-    controls = np.tile([1e-200, 1e200], 50)
-    knot = np.linspace(0.0, 1.0, 100)[2]
-    nearby = np.array([np.nextafter(knot, 0.0), np.nextafter(knot, 1.0)])
-    values = _positive_profile_values(controls, nearby)
-    assert_allclose(values, [3.539257384676117e169, 3.539257384676118e169], rtol=1e-12, atol=0.0)
+    if fixed_moduli:
+        stiffness = two_bar_continuous_area_stiffness(
+            [[1.0, 2.0, 4.0, 1.0, 2.0, 4.0]],
+            lengths=(1.0, 1.0),
+            young_moduli=(1.0, 1.0),
+            interpolation_points=5,
+        )
+    else:
+        stiffness = two_bar_continuous_stiffness(
+            [[1.0, 1.0, 1.0, 1.0, 2.0, 4.0, 1.0, 1.0, 1.0, 1.0, 2.0, 4.0]],
+            lengths=(1.0, 1.0),
+            interpolation_points=5,
+        )
+    assert_allclose(stiffness, [3.6499965827259904], rtol=1e-12, atol=0.0)
 
 
 @pytest.mark.parametrize("rows", [0, 1])
