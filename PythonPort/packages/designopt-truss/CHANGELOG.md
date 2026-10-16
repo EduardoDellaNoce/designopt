@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The README now shows how to use an application model as a mapping, with `truss_performance_names` and a checked
+  two-bar example. This material was in the removed `docs/api/truss.md`.
 - The tube evaluators compute tube area, second moment of area, Euler load, mass, and the thickness deficit
   for all designs in one array operation. Each design keeps one equilibrium solve. Results are bit-identical.
   Run time is unchanged within measurement noise, because the equilibrium solve takes about 93% of it

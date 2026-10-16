@@ -2,6 +2,8 @@
 documentation.
 
 Run these source consistency rules in the local static-policy session.
+The documentation is the authored Markdown in the workspace, such as READMEs and changelogs.
+Links and heading fragments follow the GitHub rendering of repository Markdown.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -15,12 +17,9 @@ import unicodedata
 from collections import defaultdict
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Any
 from urllib.parse import unquote, urlsplit
 
-from tooling.docs_api import module_reference_pages
 from tooling.repository import workspace_source_files
-from tooling.workspace import discover_workspace
 
 PYTHON_ROOT = Path(__file__).resolve().parents[1]
 
@@ -40,7 +39,7 @@ def _python_markdown(python_root: Path = PYTHON_ROOT) -> tuple[Path, ...]:
 
 
 def _slug_base(heading: str) -> str:
-    """Return a repository-facing GitHub heading anchor from rendered heading text.
+    """Return a GitHub heading anchor from rendered heading text.
 
     Remove formatting and punctuation, normalize case, and replace whitespace with
     hyphens.
@@ -59,7 +58,7 @@ def _slug_base(heading: str) -> str:
 
 
 class _RenderedMarkdown(HTMLParser):
-    """Collect rendered links, headings, and anchors outside literal code.
+    """Collect rendered links and headings outside literal code.
 
     Hypertext Markup Language (HTML) tags identify what the Markdown renderer displays.
     Keep inline code text inside a real heading because that text contributes to its anchor.
@@ -69,7 +68,6 @@ class _RenderedMarkdown(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.targets: list[str] = []
         self.headings: list[str] = []
-        self.anchors: set[str] = set()
         self._code_depth = 0
         self._heading_parts: list[str] | None = None
 
@@ -80,8 +78,6 @@ class _RenderedMarkdown(HTMLParser):
         if self._code_depth:
             return
         attributes = dict(attrs)
-        if attributes.get("id"):
-            self.anchors.add(str(attributes["id"]))
         if tag in {"h1", "h2", "h3", "h4", "h5", "h6"}:
             self._heading_parts = []
         target = (
@@ -108,79 +104,38 @@ class _RenderedMarkdown(HTMLParser):
             self._heading_parts.append(data)
 
 
-def _render_markdown(
-    markdown: Path, python_root: Path, *, content: str | None = None
-) -> _RenderedMarkdown:
-    """Parse authored Markdown with the documentation renderer and configured extensions.
+def _render_markdown(markdown: Path) -> _RenderedMarkdown:
+    """Parse authored Markdown with heading, table, and fenced-code support.
 
-    Use MkDocs' built-in heading, table, and fence extensions.
-    For docs, read additional Markdown extensions from the workspace configuration.
-    Repository-facing documents use the standard rendering context for GitHub headings.
     Missing renderer dependencies fail with an actionable installation instruction.
-    This source check renders one document; it does not build the documentation site.
     """
     try:
-        # Renderer dependencies have no inline types or required stub distributions.
+        # The renderer has no inline types or required stub distribution.
         import markdown as markdown_renderer  # type: ignore[import-untyped]
-        import yaml  # type: ignore[import-untyped]
     except ImportError as error:
         raise ValueError(
-            "documentation-renderer: install the locked docs group with "
-            "uv sync --locked --all-packages --group dev --group docs"
+            "documentation-renderer: install the locked dev group with "
+            "uv sync --locked --all-packages --group dev"
         ) from error
-    extensions = ["toc", "tables", "fenced_code"]
-    configurations: dict[str, Any] = {}
-    config_file = python_root / "mkdocs.yml"
-    if config_file.is_file() and markdown.resolve().is_relative_to(
-        (python_root / "docs").resolve()
-    ):
-        config = yaml.safe_load(config_file.read_text(encoding="utf-8")) or {}
-        if not isinstance(config, dict):
-            raise ValueError("documentation-renderer: expected a configuration mapping")
-        configured = config.get("markdown_extensions", []) or []
-        if isinstance(configured, dict):
-            configured = [{name: options} for name, options in configured.items()]
-        if not isinstance(configured, list):
-            raise ValueError("documentation-renderer: invalid markdown_extensions configuration")
-        for entry in configured:
-            if isinstance(entry, str):
-                extensions.append(entry)
-            elif isinstance(entry, dict) and len(entry) == 1:
-                name, options = next(iter(entry.items()))
-                extensions.append(name)
-                configurations[name] = options or {}
-            else:
-                raise ValueError(
-                    "documentation-renderer: invalid markdown_extensions configuration"
-                )
-    rendered = markdown_renderer.Markdown(
-        extensions=list(dict.fromkeys(extensions)), extension_configs=configurations
-    ).convert(markdown.read_text(encoding="utf-8") if content is None else content)
+    rendered = markdown_renderer.Markdown(extensions=["toc", "tables", "fenced_code"]).convert(
+        markdown.read_text(encoding="utf-8")
+    )
     document = _RenderedMarkdown()
     document.feed(rendered)
     document.close()
     return document
 
 
-def _anchors(
-    markdown: Path, *, python_root: Path = PYTHON_ROOT, content: str | None = None
-) -> set[str]:
-    """Return destination anchors for the document's presentation context.
+def _anchors(markdown: Path) -> set[str]:
+    """Return the GitHub heading anchors of one document, with duplicate suffixes.
 
-    For docs and generated references, use only the configured renderer's actual IDs.
-    For repository-facing documents outside docs, use GitHub heading slugs and duplicate suffixes.
-    Do not combine the two conventions or certify raw attribute syntax as an anchor.
-
-    An anchor identifies a location within a document. Repeated headings receive
-    different anchors so links remain unambiguous.
+    Repeated headings receive different anchors so links remain unambiguous.
+    Raw attribute syntax, such as ``{#custom}``, stays literal heading text.
     """
 
-    document = _render_markdown(markdown, python_root, content=content)
-    if markdown.resolve().is_relative_to((python_root / "docs").resolve()):
-        return document.anchors
     anchors: set[str] = set()
     occurrences: defaultdict[str, int] = defaultdict(int)
-    for heading in document.headings:
+    for heading in _render_markdown(markdown).headings:
         base = _slug_base(heading)
         suffix = occurrences[base]
         anchors.add(base if suffix == 0 else f"{base}-{suffix}")
@@ -188,41 +143,17 @@ def _anchors(
     return anchors
 
 
-def _generated_reference_documents(python_root: Path) -> dict[Path, str]:
-    """Calculate virtual module-reference targets from the documentation build's source policy.
-
-    Discover source roots without importing runtime modules or requiring Git metadata.
-    Reuse the build hook's page generation so new source modules require no inventory edit.
-    Return no virtual pages for a controlled document root without project metadata.
-    """
-    if not (python_root / "pyproject.toml").is_file():
-        return {}
-    source_roots = [
-        project.root / "src"
-        for project in discover_workspace(python_root)
-        if project.buildable and project.import_roots
-    ]
-    if not source_roots:
-        return {}
-    return {
-        (python_root / "docs" / relative).resolve(): content
-        for relative, content in module_reference_pages(source_roots).items()
-    }
-
-
 def check_python_markdown_local_links_and_anchors_resolve(python_root: Path = PYTHON_ROOT) -> None:
     """Reject local file links or Markdown fragments that do not resolve.
 
     Decode link paths and compare fragments with the destination document anchors.
-    Exclude
-    external links.
+    Exclude external links.
     """
 
     python_root = python_root.resolve()
     errors: list[str] = []
-    generated: dict[Path, str] | None = None
     for document in _python_markdown(python_root):
-        for target in _render_markdown(document, python_root).targets:
+        for target in _render_markdown(document).targets:
             parsed = urlsplit(target)
             if parsed.scheme.casefold() in {"http", "https", "mailto", "data"} or target.startswith(
                 "//"
@@ -232,17 +163,12 @@ def check_python_markdown_local_links_and_anchors_resolve(python_root: Path = PY
             destination = (
                 document if not relative_path else (document.parent / relative_path).resolve()
             )
-            content = None
             if not destination.exists():
-                if generated is None:
-                    generated = _generated_reference_documents(python_root)
-                content = generated.get(destination)
-            if not destination.exists() and content is None:
                 errors.append(f"{document.relative_to(python_root).as_posix()}: missing {target!r}")
                 continue
             if parsed.fragment and destination.suffix.casefold() == ".md":
                 fragment = unquote(parsed.fragment)
-                if fragment not in _anchors(destination, python_root=python_root, content=content):
+                if fragment not in _anchors(destination):
                     errors.append(
                         f"{document.relative_to(python_root).as_posix()}: "
                         f"missing anchor {parsed.fragment!r} in "

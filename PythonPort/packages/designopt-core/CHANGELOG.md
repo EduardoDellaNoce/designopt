@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The README now holds the core method explanations and contracts from the removed `docs/core-numerics.md`,
+  `docs/contracts.md`, and `docs/api/core.md`: deficit conversion and scoring with a worked example, the
+  normalization-factor order, the conversion and scoring policies, `evaluate_samples` output shapes, the mapping
+  adapters, derivative tensor shapes and step rules, region search, grids, integration, immutable records,
+  staged outputs, and run archives. Statements about removed machinery were not carried over: the plotting
+  `resource_policy` limits and the `sort_min_distance` budget diagnostic.
 - Behavior change: `Box.measure`, `Box.unit_coordinates`, and `grow_box` use their plain formulas with the side
   length `upper - lower`. The README section "Supported numeric domain" states them. The rescue arithmetic for a side
   length that overflows is removed: the logarithmic measure, the halved unit coordinates, and the split growth

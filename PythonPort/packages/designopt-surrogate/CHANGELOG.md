@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- The README now holds the surrogate method explanations from the removed `docs/surrogates.md` and
+  `docs/api/surrogates.md`: a worked fit-and-predict example, the GP prediction equations, the model capability
+  protocols, the learning routes and their result records, the snapshot modes, `final_checkpoint`, cross-validation
+  weights, and boundary-plot returns. Statements that differed from the code are corrected: the final round's
+  snapshot is decided before its update, so no pending checkpoint corrects the history; `cross_validate` always
+  refits on all data; uncertainty validation has no `InsufficientEvidence` status, because the search checks at
+  least one row; a one-dimensional `plot_surrogate_boundary` returns an empty marker line when the level is not
+  crossed. Statements about removed work policies, byte caps, and `resource_policy` are not carried over.
 - Behavior change: `cross_validate` has one partition parameter, `data_validation_partition`, with default 5.
   It takes a balanced fold count or one positive fold label per sample. The duplicate `n_folds` is removed and
   raises `TypeError`. Results are unchanged.

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The README now holds the application contracts of the removed workspace page `docs/xray.md`: job cancellation and
+  deadlines, controller error handling, selection status, and the window design. It links
+  the designopt-sso README for the engine. The old page said that most `patch_options` are not interpreted; the
+  controller applies them to the bound highlight patches.
 - Document the required workbook sheet schema and optional-cell defaults.
 - Report clicked-pair coordinates and named quantities with their units in selection status.
   Preserve selection data and explain controlled workbook and application test collaborators.

@@ -983,38 +983,6 @@ def security(session: nox.Session) -> None:
 
 
 @nox.session
-def docs(session: nox.Session) -> None:
-    """Build the complete DesignOpt documentation site and treat warnings as failures.
-
-    Parameters
-    ----------
-    session : nox.Session
-        Environment containing all importable packages, Material for MkDocs, and the
-        Python
-        mkdocstrings handler.
-
-    Notes
-    -----
-    Install all documented packages so mkdocstrings resolves maintained public
-    interfaces during
-    the build.
-
-    MkDocs builds a documentation website from Markdown files. mkdocstrings generates
-    reference text from Python objects and docstrings.
-
-    A Nox session runs named commands in an isolated Python environment.
-    """
-
-    _configure_headless_environment(session)
-    _sync_locked(
-        session,
-        WORKSPACE_INSTALLS,
-        ("--all-extras", "--no-default-groups", "--group", "docs"),
-    )
-    session.run("python", "-m", "mkdocs", "build", "--strict")
-
-
-@nox.session
 def package(session: nox.Session) -> None:
     """Build wheels and source distributions, retain them, and test each exact installed
     archive

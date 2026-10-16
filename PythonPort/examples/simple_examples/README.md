@@ -30,6 +30,12 @@ These scripts print numerical results and do not need external datasets.
 The sphere's validation fraction estimates feasibility from sampled points.
 Finite samples cannot prove that every point in the box meets the requirement.
 
+`point_optimization.run_constrained_workflows()` returns a `SequentialOptimizationResult` and a mixed-integer population result.
+The sequential result keeps `search_result` and `refinement_result` separately.
+Inspect each phase's status and actual evaluation counts before using the final point.
+Inequality residuals use `c(x) <= 0`; check those residuals and the bounds independently.
+The [bounded starting recipes](../tutorials/README.md#choose-a-bounded-workflow) add an analytic acceptance check and a deliberately budget-limited outcome.
+
 ## Benchmark studies and plots
 
 | Example | Purpose | Output when run directly |

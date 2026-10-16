@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- The README now holds the method explanations and result contracts of the removed workspace pages
+  `docs/solution-space-optimization.md`, `docs/xray.md`, and the SSO and X-Ray API pages. It opens with the box
+  growth-and-trimming method, its equations, and a worked example with an analytic reference. It adds the evaluator
+  adapters, compensation, model-work limits, region protocol and scores, hit-and-run limits, batch seeding, product
+  families, projections, and the Box X-Ray engine (domain, workbook schema, sessions, exports, and resource limits).
+  Statements about removed controls are not carried over: `SsoResourcePolicy`, `ResourceBudgetPolicy`,
+  `WorkbookReadLimits` (now core `InputLimits`), `SlicePlotPolicy`, the corner `maximum_work_bytes` limit, and the
+  projection `maximum_total_samples`, `maximum_evidence_bytes`, and `maximum_axes` limits.
 - Behavior change: SSO operations that use core `Box` measures or unit coordinates raise the `ValueError` of `Box`
   when a domain side length is not finite. Examples are region generation and box membership with such bounds,
   `geometry_change`, the box convergence test, and the normalized A-space path distance of `CompensationEvaluator`.

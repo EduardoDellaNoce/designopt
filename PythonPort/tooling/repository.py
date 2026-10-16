@@ -97,7 +97,7 @@ def workspace_source_files(workspace: Path) -> tuple[Path, ...]:
 
     Notes
     -----
-    Exclude names selected by excluded_source_name and docs/_build output.
+    Exclude names selected by excluded_source_name.
     Outside project src and tests trees, exclude named output directories and local settings.
     Exclude root names starting .env., .coverage., .nox-, .pytest-, or .venv-.
     Outside src and tests trees, a directory with pyvenv.cfg is an environment.
@@ -119,11 +119,7 @@ def workspace_source_files(workspace: Path) -> tuple[Path, ...]:
                 entry.name in GENERATED_PROJECT_DIRECTORY_NAMES
                 or entry.name.startswith((".env.", ".coverage.", ".nox-", ".pytest-", ".venv-"))
             )
-            if (
-                excluded_source_name(entry.name)
-                or project_output
-                or relative.as_posix() == "docs/_build"
-            ):
+            if excluded_source_name(entry.name) or project_output:
                 continue
             resolved = entry.resolve(strict=True)
             if not resolved.is_relative_to(root):

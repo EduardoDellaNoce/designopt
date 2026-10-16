@@ -45,7 +45,7 @@ def test_documentation_scan_accepts_a_relative_root(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     "generated",
-    ("build", "reports", "RESULTS", "env", "venv", "artifacts", "docs/_build"),
+    ("build", "reports", "RESULTS", "env", "venv", "artifacts"),
 )
 def test_documentation_scan_excludes_generated_output(tmp_path: Path, generated: str) -> None:
     """Ignore broken links in generated documents while checking authored documentation.

@@ -771,7 +771,7 @@ def verify_attestation(path: Path, release: VerifiedRelease, publish_url: str | 
     Match both approvals to release digests and reject incomplete or unrelated attestations.
     These checks do not authenticate people or establish independence from the author.
     The release owner must separately authenticate identities, review external evidence,
-    and establish reviewer independence. See ``docs/releasing.md`` for that release policy.
+    and establish reviewer independence. See ``CONTRIBUTING.md`` for that release policy.
     """
 
     payload = _object(

@@ -77,6 +77,9 @@ Its value is `dot(force, displacement) / norm(force)` over the complete load cas
 For zero load, this value is zero.
 Mass, stress, and buckling columns follow in that order.
 Use returned `performance_names` to align requirements with output columns.
+`truss_performance_names(definition, normalized_stress=True)` gives the same names for tube and material models.
+The default `normalized_stress=False` names the physical stresses of movable-node models.
+`include_mass` and `include_buckling` describe a layout without those columns.
 
 Tube and material models return dimensionless `stress_to_yield_ratio[index]` output columns.
 An upper acceptance limit of one represents the yield-strength condition.
@@ -85,6 +88,40 @@ Compression gives nonnegative buckling demand; tension gives zero buckling deman
 If mass or buckling inputs are absent, movable-node models preserve those values as `-inf`.
 Set `available_measures_only=True` to omit unavailable columns.
 In both two and three dimensions, endpoint marker colors follow their element colors.
+
+Material-property evaluations provide `.to_mapping_result()`, so an application model can serve as a mapping.
+This example uses metres, newtons, kilograms, and pascals.
+Each design row holds `radius, thickness, modulus` for each of the two bars.
+
+```python
+import numpy as np
+
+from designopt.core.mapping import CallableMapping
+from designopt.truss import (
+    PreparedTrussApplication,
+    evaluate_truss_bar_properties_fixed_material,
+    truss_performance_names,
+    two_bar_definition,
+)
+
+definition = two_bar_definition()  # 60 kN downward load at the free node
+prepared = PreparedTrussApplication(definition)
+
+
+def evaluate(designs):
+    return evaluate_truss_bar_properties_fixed_material(
+        designs, definition, density=7800.0, yield_strength=250e6, prepared=prepared
+    ).to_mapping_result()
+
+
+result = CallableMapping(evaluate).response([[0.03, 0.003, 210e9, 0.03, 0.003, 210e9]])
+names = truss_performance_names(definition, normalized_stress=True)
+print(dict(zip(names, np.round(result.performance[0], 3))))
+```
+
+Both bars use half their yield strength (`stress_to_yield_ratio` 0.499).
+The compressed bar uses 0.185 of its Euler buckling load; the bar in tension has zero buckling demand.
+The physical-feasibility group holds one wall-thickness deficit per bar, `thickness - radius`, here -0.027.
 
 ## Prepared geometry and repeated batches
 

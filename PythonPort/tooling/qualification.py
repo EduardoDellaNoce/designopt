@@ -252,7 +252,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--release-support",
         action="store_true",
-        help="Also qualify security, documentation, Python runtimes, and dependency ranges.",
+        help="Also qualify security, Python runtimes, and dependency ranges.",
     )
     parser.add_argument(
         "--skip-stage",
@@ -1576,7 +1576,7 @@ def stage_commands(
     environment_root : pathlib.Path or None, optional
         Private execution directory for isolated Nox environments.
     release_support : bool, optional
-        Add security, documentation, runtime matrix, and dependency-range checks.
+        Add security, runtime matrix, and dependency-range checks.
     python_root : pathlib.Path, optional
         Source workspace for metadata and package commands. Real runs use a private candidate.
 
@@ -1652,12 +1652,6 @@ def stage_commands(
             "security",
             "Source and dependency security",
             _nox_command(nox_root, "security"),
-            timeout_seconds=900,
-        ),
-        StageDefinition(
-            "docs",
-            "Strict documentation build",
-            _nox_command(nox_root, "docs"),
             timeout_seconds=900,
         ),
         StageDefinition(

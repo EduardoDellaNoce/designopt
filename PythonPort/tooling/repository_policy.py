@@ -147,7 +147,7 @@ def check_repository(root: Path, *, publication: bool = False) -> list[Diagnosti
         try:
             check(root)
         except (AssertionError, ValueError, OSError) as error:
-            errors.append(Diagnostic("documentation", str(root / "docs"), str(error)))
+            errors.append(Diagnostic("documentation", str(root), str(error)))
     return errors
 
 

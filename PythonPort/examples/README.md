@@ -60,12 +60,37 @@ print(box.lower, box.upper, validation_fraction)
 Importing a module does not run its example.
 The installed `designopt` packages contain the numerical methods.
 These scripts demonstrate the public APIs.
-For algorithm options, read [point optimization](../docs/point-optimization.md)
-and the [documentation home](../docs/index.md).
+For algorithm options, read the component guides listed in the
+[workspace README](../README.md#solve-and-check-a-design).
+
+## If the first run fails
+
+- **Import or setup failure.** Run source examples from `PythonPort` after the
+  [source installation](../README.md#installation-and-availability).
+  Example modules are development assets under `examples/`, not installed runtime modules.
+  If a required dependency is missing, repair the environment. Do not substitute an unrelated model.
+- **Shape or real-value diagnostic.** Keep design arrays `(n_samples, n_variables)` and response arrays
+  `(n_samples, n_measures)`. Retain a response column even for one measure.
+  Complex values, including arrays with zero imaginary parts, are rejected before numeric conversion.
+  Read the named parameter in the diagnostic and check that input.
+- **Budget exhausted or solver unsuccessful.** Inspect `status`, `success`, `converged`, `budget_exhausted`,
+  and the actual counts of a point result. Evaluate final bounds and physical residuals independently;
+  inequality callbacks use `c(x) <= 0`. An incumbent is the best design found so far.
+  A feasible incumbent from a limited search does not establish an optimum.
+  For a solution space region, inspect the termination evidence and sample the returned region independently.
+  A validation fraction describes the tested samples; it does not guarantee feasibility for unsampled designs.
+- **Physical model rejects a candidate.** Keep coordinate, force, mass, and modulus units consistent with the requirements.
+  For tubes, sample radius and wall fraction, then set `thickness = radius * wall_fraction` with `0 < wall_fraction <= 1`.
+  Independent radius and thickness bounds can create invalid sections.
+  Use the returned measure names to align limits with output columns.
+- **Headless figure export fails.** Set `MPLBACKEND=Agg` before starting Python and choose a writable destination.
+  Agg is Matplotlib's plotting backend for image output without a display.
+  Do not change the global backend after importing plotting libraries.
+  Save returned figures with `figure.savefig(path)` and close only figures that your code owns.
 
 ## Source layout and verification
 
 - The former flat scripts now reside in the two problem folders. Include the folder in commands and imports. The ellipse and distance models moved from `engineering_applications.py` to [simple_examples/geometric_models.py](simple_examples/geometric_models.py).
-- [tests](tests/) verifies behavior. Full script checks run without a display in temporary directories through the dedicated examples lane, a separate check group. See [local verification](../README.md#local-verification).
+- [tests](tests/) verifies behavior. Full script checks run without a display in temporary directories through the dedicated examples lane, a separate check group. See [local checks](../CONTRIBUTING.md#local-checks).
 - Application inputs reside under `application_examples/data`. Drone snapshots, saved copies of catalogue data, reside in its `quadrotor_catalogues` subdirectory. Keep that directory when copying source examples. Read the [provenance and redistribution-rights record](application_examples/data/quadrotor_catalogues/provenance.json). Runtime distributions exclude these source-example inputs.
 - For long studies, select an output directory explicitly. Importing the library creates no result folders.

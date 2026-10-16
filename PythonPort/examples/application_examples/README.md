@@ -34,6 +34,10 @@ Keep those units when modifying a design.
 The truss solve assumes pin joints, axial bar action, linear elasticity, and small displacements.
 A positive bar force means tension; a negative force means compression.
 The tube study compares compressive axial force with an ideal Euler buckling load.
+`run_tube_designs()` samples radius in metres and a dimensionless wall fraction, then sets `thickness = radius * wall_fraction`.
+This parameterization avoids invalid independent radius and thickness draws.
+Material inputs use pascals (Pa) and kilograms per cubic metre.
+Stress-to-yield and buckling ratios have an upper acceptance limit of one.
 Joint restraint, imperfections, bending, and large displacements can require a different model.
 
 ## Car-crash workbook and figures
@@ -56,7 +60,7 @@ result = run()  # Evaluate without writing files or opening a window.
 
 Pass `save_directory="my-results"` to save the exported files.
 Pass `show=True` to open the interactive interface.
-See [Box X-Ray](../../docs/xray.md).
+The [X-Ray application README](../../apps/designopt-xray/README.md) explains the controller, readiness, and exports.
 Blank initial solution bounds select the central half of each design range.
 Unavailable lower limits for energy and deformation order remove only those lower bounds.
 Both requirements remain active with upper limits of zero.

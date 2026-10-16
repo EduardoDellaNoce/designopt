@@ -2,12 +2,25 @@
 
 ## Unreleased
 
+- Remove `PythonPort/docs/`, `mkdocs.yml`, the MkDocs build hooks `tooling/docs_api.py` and `tooling/docs_examples.py`,
+  the nox `docs` session, the `docs` stage of `run_pre_release_checks.py --release-support`, and the `docs` dependency group.
+  The method explanations, result contracts, and options moved into the component READMEs.
+  The component table, the solve-and-check example, and the task guide moved into the workspace README.
+  Component boundaries, engineering rules, local checks, and the release procedure moved into `CONTRIBUTING.md`.
+  Trust boundaries and the security gate moved into `SECURITY.md`. First-run help moved into `examples/README.md`.
+  Statements about removed machinery, such as `ResourceBudgetPolicy`, `resource_policy`, and `WorkbookReadLimits`, were dropped.
+  The workspace README no longer states that `solve` accepts the wrapper names.
+  The repository policy stage still checks local links and heading fragments in every authored Markdown file.
+  It now uses GitHub heading identifiers everywhere; the MkDocs-specific anchor rules and their tests are removed.
+  Python-Markdown, which renders the files for this check, moved from the `docs` group into the `dev` group.
+  Use `uv sync --locked --all-packages --group dev`.
 - The point example `examples/simple_examples/point_optimization.py` calls `solve` with solver names and workflow
   options instead of the removed `optimization_*_wrapper` functions. Its results are bit-identical.
+  The workspace README no longer states that `solve` accepts the wrapper names.
 - Example crash models use plain formulas in ordinary engineering magnitudes; the exact-rational and exponent-scaled
   rescue arithmetic is removed. A crash response that is not finite raises ValueError that names the response.
   An acceleration that underflows to zero is no longer an error. In-domain results are bit-identical.
-- `docs/contracts.md` and the point, sso, and surrogate READMEs refer to the core README section
+- The point, sso, and surrogate READMEs refer to the core README section
   "Evaluator and mapping results" for evaluator and mapping result forms instead of restating them.
 
 - The repository policy stage of `run_local_quality_checks.py` checks lazily loaded package initializers.
@@ -39,7 +52,7 @@
 - Require execution outcomes in strict local behavior qualification. Ignore ambient pytest selection options in strict runs.
   Own worker descendants and expose a configurable suite deadline. Keep diagnostic selection available separately.
 - Check documentation links in their rendered context. Literal code examples do not create links or heading anchors.
-  Add narrowly scoped docstring-presence lint and direct links to generated component API references.
+  Add narrowly scoped docstring-presence lint.
 - Bind release preparation to the selected project version and retained dependency lock.
   Finalize qualification only after owned cleanup. Upload verified private archive copies in the separate publication command.
   Validate packaged legal-file bytes against their declared sources.

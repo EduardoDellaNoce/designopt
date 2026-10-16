@@ -185,6 +185,34 @@ Keep the bounded first lesson: its sampled feasibility estimates do not certify 
 
 **Prerequisites:** Tutorial 02.
 
+## Choose a bounded workflow
+
+**File:** [starting_recipes.py](starting_recipes.py)
+
+Choose point optimization when you need one design that minimizes an objective.
+Choose solution space optimization when you need a region that meets inclusive performance limits.
+These recipes use dimensionless variables. For a physical model, state the coordinate, force, mass, and response units before defining limits.
+
+`run_point()` minimizes the squared distance to `[1, 1]` with the inequality `x + y - 1 <= 0` inside `[0, 2]^2`.
+The analytic optimum is `[0.5, 0.5]` with objective 0.5.
+Sequential least squares programming (SLSQP) receives at most 40 iterations.
+Separate callback-row caps allow at most 200 objective rows and 200 constraint rows.
+A callback-row cap limits how many design rows a supplied function may evaluate.
+The recipe rejects failed termination or an independently detected final infeasibility, then checks the analytic answer.
+
+`run_region()` searches for designs whose squared radius is at most one, starting from the feasible origin.
+Each iteration samples 100 designs, and a fixed seed makes the search repeatable.
+A separate seed draws the validation samples, which do not consume search work.
+The returned purity is a sampled fraction, not a proof of feasibility.
+For export without a display, pass `figure_path="region.png"` under `MPLBACKEND=Agg`.
+The recipe creates its own figure and clears it on every outcome.
+
+`run_budget_limited_point()` allows pattern search only one objective row.
+It returns the feasible initial design `[0.25, 0.25]` with objective 1.125 and status `MAX_EVALUATIONS`.
+This feasible incumbent, the best evaluated design so far, does not establish an optimum.
+Inspect `budget_exhausted`, `converged`, `success`, and the actual counts.
+Callback-row caps and the native solver limits are separate controls.
+
 ## Run the tutorials
 
 From `PythonPort`, follow [dependency setup](../../README.md), then run:

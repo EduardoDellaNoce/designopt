@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The README now holds the point method explanations from the removed `docs/point-optimization.md` and
+  `docs/api/point.md`: the problem statement with a worked constrained example, the solver capability table, the
+  custom-solver `call_style` contract, the collaborator call layouts, the workflow options, mapped-workflow infinity
+  handling, LP and QP conventions, and the result signals. The README states that `INFEASIBLE` means that the run
+  returned no feasible design; only the LP and QP solvers certify infeasibility. The `resource_policy` options that
+  the removed pages described for plots, animations, and coefficient recovery no longer exist and are not documented.
 - Behavior change: Point finite differences (`finite_difference_gradient`, `finite_difference_jacobian`,
   `finite_difference_hessian` and the native methods that use them) now have one stated numeric domain:
   ordinary engineering magnitudes in double precision. The point README section "Finite-difference derivatives"

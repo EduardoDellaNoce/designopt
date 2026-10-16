@@ -14,6 +14,8 @@ Before these projects are published to an index, install all three local project
 The `designopt` distribution also includes this application.
 Before installing by package name from an index, verify the account that published the package and inspect its published files.
 The application can be released separately from the engine.
+The [designopt-sso README](../../packages/designopt-sso/README.md#box-x-ray-engine) explains the engine:
+domain configuration, the workbook schema, sessions, result freshness, exports, and resource limits.
 
 ## Create a small interactive study
 
@@ -81,12 +83,19 @@ Background submission advances it once to reserve a child seed.
 The worker then uses a separate generator, which isolates its draws from later controller work.
 A seed initializes a generator; its state records the current position in the sequence of random draws.
 
-`designopt.sso.xray.XRayResourceLimits` sets workbook limits and validates projection work before allocation.
-`XRayWorkPlan` estimates projection pairs, evaluations, figures, memory, and output size.
-`XRayOptimizationWorkPlan` estimates phase schedules, evaluator rows, and optimizer memory.
+Each job evaluates a copied session on one background worker. The live session changes only when the controller commits the result.
+Projection jobs check cancellation between variable pairs and evaluation batches.
+An optimization job cannot stop inside the optimizer; cancellation discards its result after the optimizer returns.
+The domain's `XRayResourceLimits.maximum_wall_time_seconds`, default 3,600 s, sets the job deadline.
 Worker deadlines discard results that arrive too late.
 They cannot stop arbitrary Python functions supplied by the caller.
 If a model function exceeds its deadline, new jobs are rejected until that function returns.
+Therefore `XRayOptimizationWorkPlan.hard_deadline_enforced` is `False` for this in-process worker.
+
+Synchronous engine methods return their result or raise the model error.
+Controller `refresh()`, `optimize()`, and `save_safely()` store a recoverable failure in `last_error` instead.
+`save()` raises write and validation errors.
+After synchronous controller work without a display, check `controller.last_error`, then `controller.ready`, before you use projections.
 
 The `--evaluator` target imports and executes Python with the current process's permissions.
 Use a trusted workbook and evaluator module.
@@ -108,6 +117,10 @@ Use Ctrl+Enter to apply a row.
 Use Alt+D/Q/P/O to select an editor.
 Use Escape to close the editor.
 
+Click a projection sample to inspect its full design and cached quantities.
+The status shows the clicked pair's display names and coordinates, with units, then up to two named quantities.
+Raw measures show their configured units. Normalized deficits are dimensionless, because their conversion removes physical units.
+The status also counts the omitted design values and quantities.
 Nearest-sample selection uses cached quantities and does not evaluate the model again.
 Selection divides coordinate differences by each variable's design-space length before measuring distance.
 This prevents a variable with larger units from dominating the nearest-sample choice.
@@ -156,26 +169,31 @@ It excludes internal renderer, desktop-window, and model-function allocations.
 Save estimates file bytes before writing, then checks actual combined bytes in its staging folder.
 Compression and metadata can change the final file size.
 
+## Window design and exports
+
+This application uses Matplotlib sliders, buttons, checkboxes, and click-and-drag bound lines.
+The bound hit test uses the domain's `patch_relative_width`.
+`patch_options` supplies Matplotlib properties for the bound highlight patches.
+This application saves PNG images, a CSV table, and an NPZ archive.
+It has no workbook writer, so the table is a CSV file.
+
 ## Engine results and recorded evidence
 
-The engine provides `compute_projections`, `compute_optimization`, `commit_result`, and a `session_record` that can be converted to a portable file representation without the application.
-Results identify their domain and revision.
+The controller computes results through the engine's `compute_projections` and `compute_optimization`.
+It applies them with `commit_result`, which rejects a result from another domain or revision.
 Changing the bound domain clears old samples so they cannot be used with a different domain.
 Before combining results, projection batches validate every raw-output and deficit channel.
 A channel is a named output array, such as raw performance measures or normalized deficits.
 Its column count and element type must agree across batches. Each row belongs to one design sample.
 This required column-and-type layout is the output schema.
-Limits for one evaluator call remain separate from total-work and evidence-storage limits.
 
-General projection rendering can retain only projected coordinates, labels, and scores.
-In that mode, raw arrays are explicitly unavailable.
 Session NPZ exports preserve raw measures, deficits, normalization and range metadata, and a versioned JavaScript Object Notation (JSON) record.
 The record separates resolved operation inputs, completion details, effective work plans, and initial random number generator (RNG) states from domain defaults.
-Converting these records into portable file representations is serialization.
 The recorded inputs and producing configuration describe how results arose. This is provenance.
 It cannot verify hidden state inside caller-supplied model functions.
 
-`controller.job_service.worker_diagnostics()` reports running model functions and functions that exceeded their deadlines.
+`controller.job_service.worker_diagnostics()` reports `closed`, `residual_callbacks`, `timed_out_callbacks`, and `interpreter_exit_may_wait`.
+These fields identify running model functions and functions that exceeded their deadlines.
 These reports are separate from a job-completion message issued when its deadline expires.
 Closing a window can leave a Python function running and delay Python process exit.
 The controller discards its late result and clears the diagnostics when it finishes.
