@@ -508,7 +508,7 @@ def validate_uncertainty_threshold(
 
     Parameters
     ----------
-    model : SurrogateModel
+    model : PredictionModel
         Fitted model used to predict the validation designs.
     validation_designs : array_like
         Nonempty finite sample-major (one row per sample) design matrix.

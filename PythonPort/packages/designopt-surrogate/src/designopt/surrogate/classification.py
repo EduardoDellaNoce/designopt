@@ -674,8 +674,8 @@ def train_svm_active(
     initial_region_growth : float, default=0.1
         Nonnegative fraction used to grow ``initial_region``.
     number_new_samples_per_iteration : int, default=1
-        Positive maximum number of lowest-uncertainty distinct candidates
-        selected in each round.
+        Positive maximum number of distinct candidates selected in each round. The candidates
+        with the smallest absolute boundary distance, which are the most uncertain, come first.
     initial_sampling_function, sampling_function : BoxSamplingFunction, optional
         Initial-design and per-round candidate generators, respectively.
     initial_sampling_options, sampling_options : mapping, optional
