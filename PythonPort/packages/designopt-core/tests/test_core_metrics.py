@@ -1,0 +1,125 @@
+"""Check binary confusion matrices and count-based classification metrics.
+
+Literal labels and counts give hand-computed category memberships and ratios. An undefined
+ratio, with a zero denominator, is NaN.
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+from numpy.testing import assert_allclose, assert_array_equal
+
+from designopt.core.metrics import (
+    classification_evaluation_metrics,
+    classification_metrics,
+    confusion_matrix,
+)
+
+
+def test_each_label_combination_belongs_to_one_category() -> None:
+    matrix = confusion_matrix([1, 1, 0, 0], [1, 0, 1, 0])
+    assert matrix.true_positive_count == 1
+    assert matrix.true_negative_count == 1
+    assert matrix.false_positive_count == 1
+    assert matrix.false_negative_count == 1
+
+
+def test_balanced_category_counts_give_half_accuracy_and_f1() -> None:
+    metrics = classification_metrics([1, 1, 0, 0], [1, 0, 1, 0])
+    # Two of four predictions are correct. F1 is 2 / (2 + 1 + 1).
+    # Matthews correlation has numerator 1 * 1 - 1 * 1, which is zero.
+    assert metrics.accuracy == pytest.approx(0.5, abs=1e-12)
+    assert metrics.f1_score == pytest.approx(0.5, abs=1e-12)
+    assert metrics.matthews_correlation == pytest.approx(0.0, abs=1e-12)
+
+
+def test_undefined_ratio_is_nan() -> None:
+    """No predicted or expected positives leave precision and recall with zero denominators."""
+    metrics = classification_metrics([0, 0], [0, 0])
+    assert np.isnan(metrics.precision)
+    assert np.isnan(metrics.recall)
+
+
+@pytest.mark.parametrize(
+    ("expected", "predicted", "token"),
+    [([0, 2], [0, 1], "expected"), ([0, 1], [0, 2], "predicted")],
+)
+def test_nonbinary_labels_are_rejected(
+    expected: list[int], predicted: list[int], token: str
+) -> None:
+    with pytest.raises(ValueError, match=token):
+        confusion_matrix(expected, predicted)
+
+
+def test_confusion_matrix_preserves_label_shape() -> None:
+    expected = np.array([[1, 1, 0, 0], [0, 1, 1, 0]], dtype=bool)
+    predicted = np.array([[1, 0, 1, 0], [0, 1, 0, 1]], dtype=bool)
+    matrix = confusion_matrix(expected, predicted)
+    assert_array_equal(
+        matrix.false_positive, [[False, False, True, False], [False, False, False, True]]
+    )
+
+
+def test_confusion_matrix_rejects_mismatched_label_shapes() -> None:
+    with pytest.raises(ValueError, match=r"expected.*predicted"):
+        confusion_matrix(np.array([[1], [0]]), np.array([[1, 0]]))
+
+
+def test_independent_confusion_results_compare_classification_values() -> None:
+    first = confusion_matrix([1, 0, 1, 0], [1, 1, 0, 0])
+    same = confusion_matrix([True, False, True, False], [True, True, False, False])
+    different = confusion_matrix([1, 0, 1, 0], [1, 0, 0, 0])
+    assert first.true_positive_count == 1
+    assert first.false_positive_count == 1
+    assert first == same
+    assert first != different
+
+
+@pytest.mark.parametrize(
+    ("counts", "expected"),
+    [
+        # FP, FN, TP, TN = 2, 1, 3, 4: accuracy 7/10, precision 3/5, recall 3/4,
+        # specificity 4/6, and F1 2 * 3 / (2 * 3 + 2 + 1).
+        ((2, 1, 3, 4), [0.7, 0.6, 0.75, 2 / 3, 2 / 3]),
+        ((False, False, True, True), [1.0, 1.0, 1.0, 1.0, 1.0]),
+    ],
+    ids=["numeric", "logical"],
+)
+def test_evaluation_metrics_accept_nonnegative_scalar_counts(
+    counts: tuple[object, ...], expected: list[float]
+) -> None:
+    assert_allclose(classification_evaluation_metrics(*counts), expected)
+
+
+def test_evaluation_metrics_reduce_binary_membership_by_test_column() -> None:
+    array_metrics = classification_evaluation_metrics(
+        [[0, 1], [0, 0]], [[1, 0], [0, 0]], [[0, 0], [1, 1]], [[0, 0], [0, 0]]
+    )
+    expected = ([0.5, 0.5], [1.0, 0.5], [0.5, 1.0], [np.nan, 0.0], [2 / 3, 2 / 3])
+    for actual, wanted in zip(array_metrics, expected, strict=True):
+        assert_allclose(actual, wanted, equal_nan=True)
+
+
+@pytest.mark.parametrize("count", [1.0, 1e6])
+def test_equal_counts_give_half_at_any_count_scale(count: float) -> None:
+    actual = classification_evaluation_metrics(count, count, count, count)
+    assert_allclose(actual, [0.5] * 5, rtol=1e-15)
+
+
+def test_evaluation_metrics_zero_denominators_are_nan() -> None:
+    assert np.all(np.isnan(classification_evaluation_metrics(0.0, 0.0, 0.0, 0.0)))
+
+
+def test_count_sums_outside_the_numeric_domain_raise() -> None:
+    """The accuracy denominator 2e308 + 2 exceeds the double-precision range."""
+    with pytest.raises(ValueError, match="accuracy"):
+        classification_evaluation_metrics(1e308, 1e308, 1.0, 1.0)
+
+
+def test_evaluation_metrics_reject_mixed_scalar_and_membership_inputs() -> None:
+    with pytest.raises(ValueError, match="scalar counts"):
+        classification_evaluation_metrics(0, [[0], [0]], [[1], [0]], [[0], [1]])

@@ -1,7 +1,8 @@
-"""Check replacement of output files, restoration after failure, and cleanup.
+"""Check staged output files: commit on success, restoration after failure, and cleanup.
 
-Controlled replacement and rendering failures verify that previous destination contents survive
-handled failures.
+The context writes new bytes to temporary files and replaces the destinations only after a
+normal exit. Controlled replacement and rendering failures show that previous destination
+contents survive handled failures.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -11,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from designopt.core.io.outputs import staged_output_files
+from designopt.core.io import staged_output_files
 
 
 def test_success_commits_existing_and_new_output_bytes(tmp_path: Path) -> None:

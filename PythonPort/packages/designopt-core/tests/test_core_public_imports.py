@@ -31,7 +31,6 @@ _CORE_FACADES = (
 
 def _run_fresh(code: str) -> None:
     """Run an isolated Python interpreter and report complete import-failure output."""
-
     completed = subprocess.run(
         [sys.executable, "-c", code],
         check=False,
@@ -44,8 +43,6 @@ def _run_fresh(code: str) -> None:
 
 @pytest.mark.parametrize("module_name", _CORE_FACADES)
 def test_each_public_core_facade_imports_first(module_name: str) -> None:
-    """Every public core module imports and exposes its public names in a fresh Python process."""
-
     _run_fresh(
         "import importlib; "
         f"module = importlib.import_module({module_name!r}); "
@@ -64,8 +61,10 @@ def test_geometry_and_regions_behave_consistently_in_either_import_order(
     first: str,
     second: str,
 ) -> None:
-    """Both import orders give grid and region operations that accept geometry boxes."""
+    """The grid midpoint of [0, 1] is 0.5, where 2x is 1.
 
+    The boundary x = 0.6 lies at the step 0.4 from the start 0.2.
+    """
     _run_fresh(
         "import importlib; import numpy as np; "
         f"importlib.import_module({first!r}); "
