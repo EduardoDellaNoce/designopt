@@ -12,7 +12,7 @@ from __future__ import annotations
 import math
 import pickle
 from collections import OrderedDict
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 import numpy as np
@@ -24,7 +24,6 @@ from designopt.core.geometry.ellipsoid import Ellipsoid
 from designopt.core.integrate import integrate_runge_kutta
 from designopt.core.metrics.classification import confusion_matrix
 from designopt.core.numdiff import (
-    _weighted_derivative,
     gradient,
     gradient_from_function_values,
     hessian,
@@ -392,46 +391,95 @@ def test_wide_point_path_segments_have_euclidean_length() -> None:
 
 @pytest.mark.parametrize("retain_trace", [True, False])
 def test_large_finite_constant_has_zero_axial_and_mixed_derivatives(retain_trace: bool) -> None:
-    """A constant response has zero first and second derivatives at every controlled point."""
+    """A constant response has zero first and second derivatives at every controlled point.
+
+    The seven-point weights sum to about 1e-16 in float64, not to zero. Without the subtraction
+    of the first response, a constant of 1e6 gives derivatives of about 1e-10, above the
+    tolerance 1e-12.
+    """
 
     def constant(points: np.ndarray) -> np.ndarray:
         """Return large positive and negative finite constants as separate outputs."""
-        return np.full((len(points), 2), 1e308) * np.array([1.0, -1.0])
+        return np.full((len(points), 2), 1e6) * np.array([1.0, -1.0])
 
     first = gradient(
         constant,
         [[0.0, 0.0]],
         step_size=1.0,
-        relative_points=(0, 1, 2),
+        relative_points=(-3, -2, -1, 0, 1, 2, 3),
         retain_evaluation_trace=retain_trace,
     )
-    second = hessian(constant, [[0.0, 0.0]], step_size=1.0, retain_evaluation_trace=retain_trace)
+    second = hessian(
+        constant,
+        [[0.0, 0.0]],
+        step_size=1.0,
+        relative_points=(-3, -2, -1, 0, 1, 2, 3),
+        retain_evaluation_trace=retain_trace,
+    )
     assert_allclose(first.values, np.zeros((1, 2, 2)), atol=1e-12)
     assert_allclose(second.values, np.zeros((1, 2, 2, 2)), atol=1e-12)
     assert_allclose(second.gradient_values, np.zeros((1, 2, 2)), atol=1e-12)
 
 
 def test_large_constant_signal_has_zero_derivatives() -> None:
-    """Shifted endpoint stencils also cancel a constant finite response."""
-    result = signal_derivative(np.full(7, 1e308), derivative_order=2)
+    """Shifted endpoint stencils also cancel a constant finite response.
+
+    Without the subtraction, the seven-point second-derivative weights give up to about 3e-9
+    for a constant of 1e6, above the tolerance 1e-12.
+    """
+    result = signal_derivative(np.full(7, 1e6), derivative_order=2)
     assert_allclose(result, np.zeros(7), atol=1e-12)
 
 
-def test_weighted_derivative_scales_opposite_extreme_responses_before_cancellation() -> None:
-    """An overflowing raw subtraction can still produce a finite derivative after scaling."""
-    result = _weighted_derivative(np.array([[-1e308], [1e308]]), np.array([-0.5, 0.5]), (1e308,))
-    assert_allclose(result, [1.0], rtol=1e-12, atol=1e-12)
+def _forbidden(points: np.ndarray) -> np.ndarray:
+    """Fail if an input outside the supported domain reaches the callback."""
+    raise RuntimeError("callback reached")
 
 
-def test_large_steps_preserve_a_finite_quadratic_hessian() -> None:
-    """Scaling before dividing by two large steps recovers the analytic curvature of 0.02."""
+def _step_of_two_e308(points: np.ndarray) -> np.ndarray:
+    """Return -1e308 left of the origin and 1e308 at and right of it."""
+    return np.where(points[:, 0] < 0.0, -1e308, 1e308)
 
-    def quadratic(points: np.ndarray) -> np.ndarray:
-        """Evaluate a quadratic whose value and step are individually representable."""
-        return 1e308 * (points[:, 0] / 1e155) ** 2
 
-    result = hessian(quadratic, [[0.0]], step_size=1e155)
-    assert_allclose(result.values, [[[[0.02]]]], rtol=1e-12, atol=1e-12)
+@pytest.mark.parametrize(
+    "differentiate",
+    [
+        lambda: gradient(_forbidden, [[0.0]], step_size=1e-310),
+        lambda: hessian(_forbidden, [[0.0]], step_size=1e155),
+        lambda: hessian(_forbidden, [[0.0]], step_size=1e-160),
+        lambda: gradient_from_function_values([[0.0], [1.0]], False, [-0.5, 0.5], [[1e-310]]),
+        lambda: signal_derivative(np.arange(7.0), 1e-200, 2),
+    ],
+    ids=["gradient", "hessian-large", "hessian-small", "reuse", "signal"],
+)
+def test_step_product_outside_normal_range_raises_value_error(
+    differentiate: Callable[[], object],
+) -> None:
+    """Each step product leaves the normal float64 range [2.2e-308, 1.8e308].
+
+    The gradient step 1e-310 is subnormal. The Hessian squares are 1e310 and 1e-320.
+    The signal square 1e-400 underflows to zero.
+    """
+    with pytest.raises(ValueError, match=r"step.*not a normal float64 number"):
+        differentiate()
+
+
+@pytest.mark.parametrize(
+    "differentiate",
+    [
+        lambda: gradient(_step_of_two_e308, [[0.0]], step_size=0.1),
+        lambda: hessian(_step_of_two_e308, [[0.0]], step_size=0.1),
+        lambda: gradient_from_function_values([[-1e308], [1e308]], False, [-1.0, 1.0], [[1.0]]),
+        lambda: signal_derivative([-1e308, 1e308, -1e308], 1.0, 1, 3),
+    ],
+    ids=["gradient", "hessian", "reuse", "signal"],
+)
+def test_derivative_outside_float64_range_raises_value_error_naming_its_entry(
+    differentiate: Callable[[], object],
+) -> None:
+    """Finite responses of size 1e308 differ by 2e308, above the float64 maximum of 1.8e308."""
+    with pytest.raises(ValueError, match=r"sample 0.*not finite"):
+        differentiate()
 
 
 def test_reused_nonzero_sum_weights_keep_the_constant_contribution() -> None:
@@ -440,40 +488,9 @@ def test_reused_nonzero_sum_weights_keep_the_constant_contribution() -> None:
     assert_allclose(result, [[[8.0]]], rtol=1e-12, atol=1e-12)
 
 
-@pytest.mark.parametrize(
-    ("values", "weights", "step", "expected"),
-    [
-        ([1e308, 1e308], [-1.0, 1.0 + 1e-15], 1.0, 1.1102230246251566e293),
-        ([0.0, 1e308], [1e308, 1e-308], 1.0, 1.0),
-        ([1e308, 1e308], [2.0, -2.0], 1.0, 0.0),
-        ([1e-308, 1e-308], [0.5, 0.5], 1e-308, 1.0),
-        ([1e308, 0.0], [1e308, 0.0], 1e308, 1e308),
-        ([1e308, 1e308, 1e308], [2.0, -2.0, 1e-308], 1.0, 1.0),
-    ],
-)
-def test_supplied_weights_preserve_small_and_cancelling_contributions(
-    values: list[float], weights: list[float], step: float, expected: float
-) -> None:
-    """Literal supplied weights keep finite derivatives across extreme response scales."""
-    result = gradient_from_function_values(np.array(values)[:, None], False, weights, [[step]])
-    assert_allclose(result, [[[expected]]], rtol=1e-12, atol=1e-12)
-
-
 @pytest.mark.parametrize("differentiate", [gradient, hessian])
 def test_zero_output_width_preserves_derivative_dimensions(differentiate: object) -> None:
     """A callback with no output channels still returns the declared derivative axes."""
     result = differentiate(lambda rows: np.empty((len(rows), 0)), [[0.0, 0.0]], step_size=1.0)
     expected = (1, 0, 2) if differentiate is gradient else (1, 0, 2, 2)
     assert result.values.shape == expected
-
-
-@pytest.mark.parametrize("differentiate", [gradient, hessian])
-def test_unrepresentable_derivative_reports_a_controlled_range_error(differentiate: object) -> None:
-    """Finite callback values cannot certify a derivative outside floating-point range."""
-
-    def finite_step(points: np.ndarray) -> np.ndarray:
-        """Return a large finite change across the origin."""
-        return np.where(points[:, 0] < 0.0, -1e308, 1e308)
-
-    with pytest.raises(OverflowError, match="derivative"):
-        differentiate(finite_step, [[0.0]], step_size=0.1)

@@ -6,6 +6,10 @@ each color's purpose, such as accepted or rejected samples. Other functions sele
 palettes, decode hexadecimal values, or interpolate ordered color maps. Packaged data and fixed
 name tables keep exact color values, independent of the Matplotlib version.
 
+Supported numeric domain for packed decimal colors: channel widths of at most 255 hexadecimal
+digits, so that the channel scale 16**number_digits - 1 is a finite float64 number. A wider
+channel raises ValueError that names number_digits.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -707,7 +711,7 @@ def convert_base10hexcode_to_rgb(value: object, number_digits: int = 2) -> NDArr
     value : array_like
         Nonnegative packed integers below ``2**63``.
     number_digits : int, default=2
-        Positive hexadecimal digit width per channel. Booleans are invalid.
+        Positive hexadecimal digit width per channel, at most 255. Booleans are invalid.
 
     Returns
     -------
@@ -718,6 +722,8 @@ def convert_base10hexcode_to_rgb(value: object, number_digits: int = 2) -> NDArr
     ------
     ValueError
         If the channel width is invalid or a packed value is outside its supported range.
+        A width above 255 gives a channel scale ``16**number_digits - 1`` beyond the float64
+        range, outside the supported domain.
 
     Notes
     -----
@@ -725,8 +731,7 @@ def convert_base10hexcode_to_rgb(value: object, number_digits: int = 2) -> NDArr
     The least-significant channel is red, followed by green and blue.
     Each hexadecimal digit stores four bits. Division separates channels for widths below
     sixteen. Wider channels contain every supported packed value entirely in red.
-    Scaling by a power of two avoids constructing large channel bases. This is exponent scaling.
-    Very wide channels correctly round their normalized red value to floating-point zero.
+    Each channel is divided by its largest value, ``16**number_digits - 1``.
     """
 
     if (
@@ -748,13 +753,17 @@ def convert_base10hexcode_to_rgb(value: object, number_digits: int = 2) -> NDArr
         raise ValueError("packed colors must be nonnegative integers")
     packed = np.asarray(raw, dtype=np.int64)
     if number_digits >= 16:
-        result = np.zeros((*packed.shape, 3), dtype=np.float64)
-        bits = 4 * int(number_digits)
-        # Inputs are below 2**63. At 1138 bits, even the largest red value rounds to zero.
-        if bits < 1138:
-            result[..., 0] = np.ldexp(packed.astype(np.float64), -bits) / (
-                1.0 - np.ldexp(1.0, -bits)
+        # The base 16**16 = 2**64 exceeds int64 storage; packed values below 2**63 are all red.
+        with np.errstate(over="ignore"):
+            scale = np.float64(16.0) ** number_digits - 1.0
+        # Local domain check: the plain division needs a finite channel scale.
+        if not np.isfinite(scale):
+            raise ValueError(
+                f"number_digits={number_digits} gives a channel scale 16**number_digits - 1 "
+                "beyond the float64 range, outside the supported domain"
             )
+        result = np.zeros((*packed.shape, 3), dtype=np.float64)
+        result[..., 0] = packed / scale
         return result
     base = 16 ** int(number_digits)
     red = packed % base

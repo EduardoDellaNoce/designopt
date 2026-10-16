@@ -87,7 +87,7 @@ def test_real_object_array_sentinels_remain_caller_owned() -> None:
         as_samples(samples, name="limits", finite=True)
 
 
-@pytest.mark.parametrize("scale", [1e-200, 1.0, 1e200])
+@pytest.mark.parametrize("scale", [1e-6, 1.0, 1e6])
 def test_ellipsoid_radius_is_invariant_under_uniform_scale(scale: float) -> None:
     """Center, boundary and double-axis radius retain their dimensionless meaning."""
 
@@ -100,22 +100,26 @@ def test_ellipsoid_radius_is_invariant_under_uniform_scale(scale: float) -> None
 
 
 def test_rotated_anisotropic_ellipsoid_uses_local_principal_axes() -> None:
-    """A rotated boundary remains a unit radius despite extreme axis magnitude."""
+    """The rotation maps (6e4, 8e4) to the local point (1e5, 0), on the 1e5 semi-axis."""
 
     rotation = np.array([[0.6, -0.8], [0.8, 0.6]])
-    shape = Ellipsoid(np.zeros(2), np.array([1e200, 2e200]), rotation)
-    assert_allclose(shape.normalized_radius_squared([[6e199, 8e199]]), [1], rtol=1e-14)
-    with pytest.raises(OverflowError, match="quadratic_form"):
-        _ = shape.quadratic_form
+    shape = Ellipsoid(np.zeros(2), np.array([1e5, 2e5]), rotation)
+    assert_allclose(shape.normalized_radius_squared([[6e4, 8e4]]), [1], rtol=1e-14)
 
 
-def test_ellipsoid_centered_difference_can_exceed_physical_float_range() -> None:
-    """Finite opposite-sign coordinates retain a representable dimensionless radius."""
+def test_ellipsoid_radius_outside_float64_range_raises_value_error() -> None:
+    """The offset 1e308 - (-1e308) = 2e308 exceeds the float64 maximum of 1.8e308."""
 
-    shape = Ellipsoid(np.array([-1e308, 0]), np.full(2, 1e308), np.eye(2))
-    assert_allclose(
-        shape.normalized_radius_squared([[-1e308, 0], [0, 0], [1e308, 0]]), [0, 1, 4], atol=1e-14
-    )
+    wide = Ellipsoid(np.array([-1e308, 0]), np.full(2, 1e308), np.eye(2))
+    with pytest.raises(ValueError, match="radius squared of sample 1"):
+        wide.normalized_radius_squared([[0, 0], [1e308, 0]])
+
+
+def test_quadratic_form_outside_float64_range_raises_value_error() -> None:
+    """The semi-axes 1e200 give inverse squares of 1e-400, which underflow to zero."""
+
+    with pytest.raises(ValueError, match="quadratic_form"):
+        _ = Ellipsoid(np.zeros(2), np.full(2, 1e200), np.eye(2)).quadratic_form
 
 
 @pytest.mark.parametrize("invalid", [[[0.9, 1.9]], [[False, True]], [[0j, 1j]], [[0, np.inf]]])

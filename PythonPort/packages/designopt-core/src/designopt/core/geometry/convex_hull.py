@@ -70,6 +70,7 @@ def _local_facet_projections(
         projected_magnitude = np.sum(np.abs(differences) * np.abs(normal), axis=1)
         facet_magnitude = float(np.sum(np.abs(normal) * hull_extent))
         local_scale = np.maximum(projected_magnitude, facet_magnitude)
+        # Scale-aware tolerance protects boundary membership; tiny keeps a zero scale positive.
         tolerances[:, facet] = 10.0 * np.abs(
             np.spacing(np.maximum(local_scale, np.finfo(np.float64).tiny))
         )

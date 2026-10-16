@@ -5,6 +5,12 @@ makes measure scales comparable. Weights control the importance of limits and ra
 ``coerce_evaluation`` converts every evaluator result with one contract, which all DesignOpt
 packages share.
 
+Supported numeric domain: ordinary engineering magnitudes in double precision.
+Normalized deficits use the plain formulas (lower_limit - measure) / factor and
+(measure - upper_limit) / factor. They do not rescale differences that leave the float64 range.
+A deficit, weighted solver residual, or score that is not finite for finite inputs raises
+ValueError that names the quantity.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -502,6 +508,7 @@ def measure_normalization_factor(
     if np.any(np.isfinite(lower) & np.isfinite(upper) & (lower > upper)):
         raise ValueError("finite lower limits must not exceed upper limits")
 
+    # An overflowing span is unsuitable and takes the next documented fallback, abs(upper).
     with np.errstate(over="ignore", invalid="ignore"):
         factor = upper - lower
 
@@ -597,8 +604,9 @@ def measure_to_deficit(
     ------
     ValueError
         If measures contain NaN, shapes are incompatible, limits are reversed, factors are
-        invalid, or weights are not positive and finite. Nonfinite converted deficits from
-        finite observations and finite active limits also raise a range diagnostic.
+        invalid, or weights are not positive and finite. A deficit that is not finite for a
+        finite observation and a finite active limit also raises. The module docstring states
+        the supported numeric domain.
 
     Notes
     -----
@@ -669,12 +677,12 @@ def measure_to_deficit(
     upper_deficit = np.full(values.shape, -np.inf)
     active_lower = np.isfinite(lower)
     active_upper = np.isfinite(upper)
-    lower_deficit[:, active_lower] = _scaled_difference(
-        lower[active_lower], values[:, active_lower], factor[active_lower]
-    )
-    upper_deficit[:, active_upper] = _scaled_difference(
-        values[:, active_upper], upper[active_upper], factor[active_upper]
-    )
+    # Out-of-range differences give infinity; the finiteness check below reports them.
+    with np.errstate(over="ignore", invalid="ignore"):
+        below_lower = lower[active_lower] - values[:, active_lower]
+        lower_deficit[:, active_lower] = below_lower / factor[active_lower]
+        above_upper = values[:, active_upper] - upper[active_upper]
+        upper_deficit[:, active_upper] = above_upper / factor[active_upper]
     lower_deficit[:, lower == np.inf] = np.inf
     upper_deficit[:, upper == -np.inf] = np.inf
     lower_deficit[(values == np.inf) & (lower == np.inf)] = 0.0
@@ -691,22 +699,6 @@ def measure_to_deficit(
     if np.any(np.isinf(deficit[finite_response])) or np.any(np.isnan(deficit)):
         raise ValueError("normalized deficit is not representable as finite float64")
     return deficit, factor
-
-
-def _scaled_difference(left: FloatArray, right: FloatArray, factor: FloatArray) -> FloatArray:
-    """Return scaled differences and repair overflowing finite subtractions.
-
-    NumPy matches operand shapes from their trailing axes and expands compatible length-one
-    axes. This is broadcasting; it lets one per-measure factor apply to every sample row.
-    Halving finite operands before subtraction preserves some differences whose unscaled
-    subtraction overflows.
-    """
-    with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
-        difference = left - right
-        result = difference / factor
-        overflow = ~np.isfinite(difference) & np.isfinite(left) & np.isfinite(right)
-        alternative = (left / 2.0 - right / 2.0) / (factor / 2.0)
-    return np.asarray(np.where(overflow, alternative, result), dtype=np.float64)
 
 
 def finite_solver_residuals(measure_deficit: object, deficit_weight: object = 1.0) -> FloatArray:
@@ -847,6 +839,7 @@ def deficit_to_label_score(
     bad = ~label & ~rejected
     if np.any(bad):
         if score_bad is None:
+            # The Euclidean norm uses hypot reductions.
             with np.errstate(over="ignore"):
                 score[bad] = np.hypot.reduce(violated[bad] * weights, axis=1)
         elif isinstance(score_bad, str) and score_bad.casefold() in {"worst-case", "max"}:
@@ -864,6 +857,7 @@ def deficit_to_label_score(
             good = deficits[label]
             active = ~np.isnan(good)
             active_weights = np.where(active, weights, 0.0)
+            # Row-maximum scaling makes equal weights exactly one, independent of a common factor.
             maxima = np.max(active_weights, axis=1, initial=0.0)
             maxima[maxima == 0.0] = 1.0
             scaled_weights = active_weights / maxima[:, None]

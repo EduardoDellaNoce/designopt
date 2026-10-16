@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- Behavior change: Core numerics have one stated numeric domain: ordinary engineering magnitudes in double precision.
+  The README section "Supported numeric domain" states it. The rescue arithmetic for values outside it is removed:
+  binary-exponent and exact-fraction sums in `numdiff`, the exponent-scaled ellipsoid radius, the halved deficit
+  difference in `measure_to_deficit`, and the exponent-scaled wide-channel decoding in `convert_base10hexcode_to_rgb`.
+  Outside the domain, a local check now raises `ValueError` that names the quantity:
+  - `gradient`, `hessian`, `gradient_from_function_values`, and `signal_derivative` raise when the step product
+    (`h`, `h**2` or `h_i*h_j`, or `h**k`) is not a normal float64 number, before the function is called, and
+    when a derivative is not finite. Before, steps such as 1e155 in a Hessian returned rescued values, and a
+    derivative outside the float64 range raised `OverflowError`.
+  - `Ellipsoid.normalized_radius_squared` and `classify` raise when a squared normalized radius is not finite, for
+    example when `x - center` overflows. Before, an overflowing offset gave a rescued radius and an overflowing
+    square gave infinity. `Ellipsoid.quadratic_form` raises `ValueError` instead of `OverflowError`.
+  - `measure_to_deficit` raises when `measure - limit` overflows. Before, halved operands gave a finite deficit.
+  - `convert_base10hexcode_to_rgb` raises for `number_digits` above 255. Before, it returned values near zero.
+  The zero-sum constant subtraction and the step representability check stay. In-domain results are unchanged:
+  at 1,000 random points with `|x|` from 1e-6 to 1e6, with absolute and relative steps, gradients and Jacobians
+  with the stencils `(-1, 0, 1)` and `(0, 1)` and the reuse path are bit-identical. Ellipsoid radii, deficits, and
+  colors with up to 255 digits are bit-identical. Other gradient stencils, Hessians, and signal derivatives differ
+  by at most 4.3e-16 times the sum of the absolute weighted terms, the rounding scale of the weighted sum.
 - Behavior change: Each option and record field has one name. These duplicate spellings are removed:
   `MappingResult.performance_measure` and `.physical_feasibility_measure` (use `performance` and
   `physical_feasibility`); `ContinuousVariableMapping.from_design_spaces(number_of_stencils=...)` (use

@@ -34,6 +34,7 @@ Both routines validate actual offsets before calling the function.
 They raise a `step_size` error if an offset collapses, overflows, or differs by more than `1e-4` of its requested magnitude.
 This detects loss from numeric representation.
 It does not certify derivatives from noisy or poorly scaled callbacks.
+The core README section "Supported numeric domain" states the other `ValueError` signals outside the domain.
 
 Use relative steps or nondimensional coordinates when a physical coordinate
 has a large origin:

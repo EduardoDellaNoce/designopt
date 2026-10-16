@@ -86,9 +86,12 @@ def test_packed_colors_preserve_channel_order_and_support_wide_channels() -> Non
             convert_base10hexcode_to_rgb(255, width), [expected, 0, 0], rtol=1e-12, atol=1e-30
         )
     np.testing.assert_allclose(convert_base10hexcode_to_rgb(2**63 - 1, 16), [0.5, 0, 0], atol=1e-12)
-    np.testing.assert_allclose(
-        convert_base10hexcode_to_rgb(255, 10**12), [0, 0, 0], atol=np.finfo(float).tiny
-    )
+
+
+def test_packed_color_channel_scale_beyond_float64_range_raises_value_error() -> None:
+    """The scale 16**256 = 2**1024 exceeds the float64 maximum of about 2**1024 - 2**971."""
+    with pytest.raises(ValueError, match="number_digits"):
+        convert_base10hexcode_to_rgb(255, 256)
 
 
 @pytest.mark.parametrize("value", [-1, 1.5, True, 2**63, 1 + 1j])

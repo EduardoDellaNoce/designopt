@@ -4,6 +4,13 @@ Rotate each centered point into the principal-axis frame. Divide each coordinate
 semi-axis length. The sum of squared normalized coordinates is at most one for points inside the
 ellipsoid.
 
+Supported numeric domain: ordinary engineering magnitudes in double precision.
+The radius uses the plain formula sum(((x - center) @ rotation / semi_axes)**2).
+It does not rescale coordinates, offsets, or squares that leave the float64 range.
+Outside the domain, a local check raises ValueError that names the quantity:
+a squared normalized radius or a quadratic_form matrix that is not finite, or an inverse
+squared semi-axis that underflows to zero.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -90,9 +97,7 @@ class Ellipsoid(ImmutableArrayRecord):
         """Return the matrix ``Q`` for the normalized squared radius ``offset.T @ Q @ offset``.
 
         It is positive definite: every nonzero offset gives a positive squared radius.
-
-        If the matrix cannot be represented in floating-point storage, raise ``OverflowError``.
-        Membership uses local coordinates instead.
+        Membership does not use this matrix; it uses local coordinates instead.
 
         Returns
         -------
@@ -102,24 +107,26 @@ class Ellipsoid(ImmutableArrayRecord):
 
         Raises
         ------
-        OverflowError
-            If axis reciprocals squared or the resulting matrix cannot be represented as a
-            finite positive-radius quadratic form. Radius evaluation remains available
-            independently of this property.
+        ValueError
+            If an inverse squared semi-axis underflows to zero or the matrix is not finite.
+            The module docstring states the supported numeric domain.
         """
 
-        with np.errstate(over="ignore", under="ignore", divide="ignore", invalid="ignore"):
+        with np.errstate(over="ignore", under="ignore", invalid="ignore"):
             inverse_axes_squared = (1.0 / self.semi_axes) ** 2
             result = self.rotation @ np.diag(inverse_axes_squared) @ self.rotation.T
-        if np.any(inverse_axes_squared <= 0.0) or not np.all(np.isfinite(result)):
-            raise OverflowError("quadratic_form is not representable for these semi_axes")
+        # Local domain check: a zero or infinite entry loses the positive-definite form.
+        if np.any(inverse_axes_squared == 0.0) or not np.all(np.isfinite(result)):
+            raise ValueError(
+                "quadratic_form is not representable for these semi_axes, outside the "
+                "supported domain"
+            )
         return result
 
     def normalized_radius_squared(self, samples: object) -> FloatArray:
         """Return the squared normalized radius for each sample.
 
-        Compute in the principal-axis frame to avoid constructing an unrepresentable
-        quadratic-form matrix.
+        Compute in the principal-axis frame. This does not need the quadratic-form matrix.
 
         The principal axes are perpendicular directions aligned with the ellipsoid. Centering,
         rotating, and scaling each point is an affine transformation that maps its boundary to
@@ -137,8 +144,11 @@ class Ellipsoid(ImmutableArrayRecord):
             One squared normalized radius per sample. Values below one are inside the
             ellipsoid, one lies on its boundary, and values above one are outside.
 
-        Values below one are inside the ellipsoid, one lies on its boundary, and values above
-        one are outside.
+        Raises
+        ------
+        ValueError
+            If the sample width does not match, or if a squared normalized radius is not
+            finite. The module docstring states the supported numeric domain.
         """
 
         points = as_samples(samples)
@@ -146,26 +156,17 @@ class Ellipsoid(ImmutableArrayRecord):
             raise ValueError("sample width must match ellipsoid dimension")
         if self.dimension == 0:
             return np.zeros(points.shape[0])
-        with np.errstate(over="ignore", under="ignore", divide="ignore", invalid="ignore"):
-            local = (points - self.center) @ self.rotation
-            normalized = local / self.semi_axes
-            extreme = np.any(~np.isfinite(local), axis=1)
-            if np.any(extreme):
-                # For finite opposite-sign center and query coordinates, the physical
-                # difference can overflow while the normalized radius remains finite.
-                affected = points[extreme]
-                scale = np.maximum(np.max(np.abs(affected), axis=1), np.max(np.abs(self.center)))
-                scale[scale == 0.0] = 1.0
-                scaled_local = (
-                    affected / scale[:, None] - self.center / scale[:, None]
-                ) @ self.rotation
-                scale_mantissa, scale_exponent = np.frexp(scale)
-                axes_mantissa, axes_exponent = np.frexp(self.semi_axes)
-                normalized[extreme] = np.ldexp(
-                    scaled_local * scale_mantissa[:, None] / axes_mantissa,
-                    scale_exponent[:, None] - axes_exponent,
-                )
-            return np.asarray(np.sum(normalized * normalized, axis=1), dtype=np.float64)
+        # Out-of-range offsets or squares give infinity or NaN; the check below reports them.
+        with np.errstate(over="ignore", invalid="ignore"):
+            normalized = (points - self.center) @ self.rotation / self.semi_axes
+            radius_squared = np.sum(normalized * normalized, axis=1)
+        nonfinite = np.flatnonzero(~np.isfinite(radius_squared))
+        if nonfinite.size:
+            raise ValueError(
+                f"normalized radius squared of sample {int(nonfinite[0])} is not finite, "
+                "outside the supported domain"
+            )
+        return np.asarray(radius_squared, dtype=np.float64)
 
     def classify(self, samples: object, *, tolerance: float = 0.0) -> tuple[BoolArray, FloatArray]:
         """Return inclusive membership and the squared normalized radius minus one.

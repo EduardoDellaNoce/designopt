@@ -29,7 +29,7 @@ Ellipsoid membership uses local principal-axis coordinates divided by the corres
 Principal axes are perpendicular directions aligned with the ellipsoid.
 Each semi-axis length runs from the center to the boundary.
 It does not require the explicit quadratic-form matrix.
-If the requested `quadratic_form` cannot be represented, that property raises `OverflowError`.
+The section "Supported numeric domain" states the radius and `quadratic_form` signals outside the domain.
 A convex-hull facet is a boundary face.
 Facet construction requires points that span every coordinate direction.
 Linear-programming (LP) membership also supports segments, planes, and single-point hulls.
@@ -117,6 +117,32 @@ Their supported domain is ordinary counts. A count sum that is not finite raises
 Both preserve the source table when `number_levels=None` and use linear interpolation by default for requested levels.
 Their function help lists constant, polynomial, and slope-based interpolation choices and the accepted SciPy options.
 Higher-order interpolation can exceed the channel range; the result clips each channel to [0, 1].
+
+## Supported numeric domain
+
+The supported numeric domain is ordinary engineering magnitudes in double precision.
+The functions below use their plain formulas. They do not rescale sums, products, or differences that leave the float64 range.
+Outside the domain, a local check raises `ValueError` that names the quantity.
+A normal float64 number is finite and at least about 2.2e-308 in magnitude.
+A subnormal number is smaller and has fewer significant bits.
+
+- Finite differences in [`numdiff.py`](src/designopt/core/numdiff.py) divide a weighted response sum by a step product.
+  The product is `h` for a gradient, `h_i*h_j` for a Hessian, and `h**k` for a k-th signal derivative.
+  A step product that is not a normal float64 number raises before the function is called.
+  A step that collapses or rounds by more than `1e-4` of its size at the base coordinate also raises before the call.
+  A derivative that is not finite raises and names its sample, output, and dimensions.
+  Derivative weights sum to zero, so the weighted sum first subtracts the first response.
+  This keeps a large constant response offset out of the sum and reduces cancellation error.
+- Ellipsoid membership in [`ellipsoid.py`](src/designopt/core/geometry/ellipsoid.py) uses `sum(((x - center) @ rotation / semi_axes)**2)`.
+  A squared normalized radius that is not finite raises and names its sample.
+  `quadratic_form` raises when an inverse squared semi-axis underflows to zero or the matrix is not finite.
+- `measure_to_deficit` uses `(lower_limit - measure) / factor` and `(measure - upper_limit) / factor`.
+  A deficit that is not finite for a finite measure and a finite active limit raises.
+- `convert_base10hexcode_to_rgb` divides each channel by `16**number_digits - 1`.
+  A channel width above 255 hexadecimal digits makes this scale infinite and raises.
+- Classification ratios divide plain count sums, as stated above.
+
+`Box` interval arithmetic and the default violation norm keep the scale-aware forms described above.
 
 ## Evaluator and mapping results
 

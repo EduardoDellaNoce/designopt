@@ -234,15 +234,23 @@ def test_scoring_configuration_is_validated_independently_of_data_branch(
         deficit_to_label_score(deficits, **{f"score_{branch}_options": "invalid"})
 
 
-def test_normalized_extreme_difference_is_representable_and_inactive_is_preserved() -> None:
-    """Scaled arithmetic computes a violation of two and retains absent-limit infinity."""
+def test_normalized_difference_is_returned_and_absent_limit_is_preserved() -> None:
+    """The violation (3 - 1) / 1 is two; an absent upper limit leaves negative infinity."""
     deficits, _ = measure_to_deficit(
-        [[1e308, 2.0]], upper_limit=[-1e308, np.inf], normalization_factor=[1e308, 1.0]
+        [[3.0, 2.0]], upper_limit=[1.0, np.inf], normalization_factor=[1.0, 1.0]
     )
     assert_allclose(deficits[:, 0], [2.0], rtol=1e-12)
     assert np.isneginf(deficits[:, 1]).all()
+
+
+def test_difference_outside_float64_range_raises_value_error() -> None:
+    """The difference 1e308 - (-1e308) = 2e308 exceeds the float64 maximum of 1.8e308.
+
+    The normalized value 2e308 / 1e308 = 2 would be finite, but the plain formula forms the
+    difference first.
+    """
     with pytest.raises(ValueError, match="representable"):
-        measure_to_deficit([[1e308]], upper_limit=-1e308, normalization_factor=1.0)
+        measure_to_deficit([[1e308]], upper_limit=-1e308, normalization_factor=1e308)
 
 
 def test_extreme_box_fixed_volume_zero_growth_and_clipped_growth() -> None:
