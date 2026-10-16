@@ -204,8 +204,10 @@ inconsistent data can leave a nonzero residual at a valid optimum.
   available after old records are discarded. Wrapper `log_history_limit` forwards
   that cap to both callback loggers.
 - All scalar wrappers expose evaluation logging and feasible-start recovery.
-  The local and pattern wrappers can return the best feasible logged point;
-  linear-constraint matrices and integer-variable metadata are accepted by the
+  The local and pattern wrappers can return the best feasible design among the start,
+  the retained history, and the final design. Evaluation logs do not add candidates,
+  so logging does not change the returned design or the counts.
+  Linear-constraint matrices and integer-variable metadata are accepted by the
   wrappers that support them.
 - `optimization_pattern_search_local_wrapper` runs two phases.
   The native pattern-search result seeds Sequential Least Squares Programming (SLSQP).

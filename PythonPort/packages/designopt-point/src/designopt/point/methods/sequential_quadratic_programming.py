@@ -81,6 +81,7 @@ from designopt.point.methods._constrained import (
     _constrained_has_converged,
     _constrained_result,
     _jacobians,
+    _objective_evaluator,
     _objective_gradient,
     _required_constraints,
     _single_initial,
@@ -323,7 +324,7 @@ def sequential_quadratic_programming(
 
     options = SqpOptions() if options is None else options
     constraints = _required_constraints(problem)
-    evaluator = ObjectiveEvaluator(problem)
+    evaluator = _objective_evaluator(problem)
     current = _single_initial(problem)
     initial_objective_value = evaluator.scalar(current)
     current_objective_value = initial_objective_value
@@ -382,8 +383,12 @@ def sequential_quadratic_programming(
                     curvature_tolerance=options.curvature_tolerance,
                 )
         else:
+            # Zero multipliers make the Lagrangian equal to the objective.
+            # The objective scalar then gives the same Hessian without constraint rows.
             hessian_objective = evaluator.scalar
-            if options.use_lagrangian_quadratic_formulation:
+            if options.use_lagrangian_quadratic_formulation and (
+                np.any(inequality_multipliers) or np.any(equality_multipliers)
+            ):
                 hessian_objective = partial(
                     _lagrangian_value,
                     evaluator=evaluator,

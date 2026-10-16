@@ -40,6 +40,30 @@
   reports `feasible=False`. Before, Bayesian optimization, sampling, pattern search, the SciPy adapters and an
   empty Pareto archive reported `INFEASIBLE`. The accounting layer now makes this verdict once. The duplicate
   final checks in nine methods are gone, so most constrained runs report one constraint evaluation fewer.
+- Behavior change: SQP, MMA and SLP evaluate only the objective where they discarded the constraint values.
+  Objective-gradient probes, SLP line-search probes and SQP Hessian probes with all multipliers zero
+  no longer call the constraint callbacks. The default evaluation options gave those constraint terms
+  zero weight, and with zero multipliers the SQP Lagrangian equals the objective. Thus the values are unchanged.
+  The SQP merit search and the Lagrangian Hessian with nonzero multipliers still use the residuals.
+  Without an evaluation budget, iteration histories, returned points, objectives and statuses are unchanged.
+  Reported constraint counts drop, and an `EvaluationBudget` with a constraint limit runs out later.
+  Such a run therefore stops at a later design, and its budget incumbent can differ.
+  With `EvaluationBudget(constraints=25)` on the module docstring example, SQP now stops with the incumbent
+  `x = 0.5` instead of `x = 0.04`, and SLP converges instead of stopping.
+  Measured on `(x0 - 0.3)**2 + (x1 - 0.7)**2` with `x0 <= 0.8`, `x1 <= 0.9` and `x0 + x1 = 0.8`
+  from `(0.5, 0.5)`, each constraint callback received these design rows before and after:
+  SQP 172 and 83, MMA 210 and 144, SLP 145 and 58.
+  The reported constraint counts, with two callbacks per design, are 344 and 166, 420 and 288, 290 and 116.
+  On the module docstring examples, the counts are SQP 77 and 39, MMA 51 and 31, SLP 49 and 20.
+- Behavior change: `log_evaluations=True` no longer changes the result of the SciPy constrained local and pattern-search wrappers.
+  Best-feasible selection compares the start, the retained history and the final design, with or without logs.
+  Before, every logged objective sample was also a candidate, and its constraints were evaluated again.
+  A finite-difference probe could then replace the result. On the constrained Rosenbrock example problem
+  (`make_problem("rosenbrock_constrained")` in `examples/simple_examples/point_optimization.py`), the logged SciPy constrained local wrapper
+  returned `x0 = 0.5000000149` instead of `0.5` and used 143 instead of 84 constraint rows.
+  Selection now evaluates the candidate constraints in one batch. It reuses these residuals for the final-design
+  check and for the residual record of a selected design. Unlogged runs use one constraint row fewer,
+  or two when a retained design replaces the result. That problem now uses 83 rows with or without logs.
 
 - Explain Gaussian-process scale, mapped bounds, solver starting points, merit contours, and reference-arrow geometry.
   Remove an ignored private convergence input. Preserve constraint-source feasibility tolerances.

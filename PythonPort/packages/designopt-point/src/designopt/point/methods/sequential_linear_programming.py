@@ -63,7 +63,6 @@ from designopt.point._accounting import account_evaluations
 from designopt.point.differentiation import (
     is_negligible_step,
 )
-from designopt.point.evaluation import ObjectiveEvaluator
 from designopt.point.line_search import GoldenSectionOptions, golden_section_search
 from designopt.point.methods._constrained import (
     ConstraintConvergence,
@@ -74,6 +73,7 @@ from designopt.point.methods._constrained import (
     _constrained_has_converged,
     _constrained_result,
     _jacobians,
+    _objective_evaluator,
     _objective_gradient,
     _required_constraints,
     _single_initial,
@@ -305,7 +305,7 @@ def sequential_linear_programming(
 
     options = SlpOptions() if options is None else options
     constraints = _required_constraints(problem)
-    evaluator = ObjectiveEvaluator(problem)
+    evaluator = _objective_evaluator(problem)
     current = _single_initial(problem)
     initial_objective_value = evaluator.scalar(current)
     current_objective_value = initial_objective_value

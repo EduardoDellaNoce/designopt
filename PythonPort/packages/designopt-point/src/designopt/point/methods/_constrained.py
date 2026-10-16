@@ -21,7 +21,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 from scipy.optimize import linprog
@@ -272,6 +272,20 @@ def _required_constraints(problem: OptimizationProblem) -> NonlinearConstraints:
     if problem.constraints is None:
         raise ValueError("this optimizer requires nonlinear constraints.")
     return problem.constraints
+
+
+def _objective_evaluator(problem: OptimizationProblem) -> ObjectiveEvaluator:
+    """Return an evaluator that scores only the scalarized objective of problem.
+
+    Remove the nonlinear and linear constraint sources before construction.
+    Objective probes for gradients, Hessians, and line searches then call no constraint callback.
+    The constrained local methods evaluate residuals explicitly where they use them.
+
+    The default EvaluationOptions give every constraint term zero weight.
+    Thus the evaluator scalar equals the scalarized objective with or without constraint sources.
+    Removing the sources keeps every value and saves only the discarded constraint rows.
+    """
+    return ObjectiveEvaluator(replace(problem, constraints=None, linear_constraints=None))
 
 
 def _single_initial(problem: OptimizationProblem) -> FloatArray:

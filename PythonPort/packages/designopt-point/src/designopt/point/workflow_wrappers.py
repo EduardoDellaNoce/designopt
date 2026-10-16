@@ -4,6 +4,7 @@ Apply optional evaluation logging, initial feasibility recovery, and selection o
 candidates.
 Separate preparation and main solver policies while preserving problem constraints and design
 metadata.
+Evaluation logs only record callback calls. They do not change the returned design or the counts.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -48,7 +49,6 @@ from designopt.point.results import (
 )
 from designopt.point.workflow_logging import (
     ConstraintLogger,
-    ObjectiveLog,
     ObjectiveLogger,
     _merge_constraint_logs,
     _merge_objective_logs,
@@ -117,7 +117,7 @@ def optimization_constrained_local_wrapper(
     -------
     OptimizationResult
         SLSQP result with feasible-start result and optional objective/constraint
-        call logs attached; may be replaced by the best logged feasible point.
+        call logs attached; may be replaced by the best retained feasible point.
     """
 
     augmented = _with_wrapper_metadata(
@@ -286,7 +286,7 @@ def optimization_pattern_search_wrapper(
     -------
     OptimizationResult
         Pattern-search result with optional evaluation logs and feasible-start
-        recovery; may report the best logged feasible design when requested.
+        recovery; may report the best retained feasible design when requested.
     """
 
     augmented = _with_wrapper_metadata(
@@ -839,12 +839,16 @@ def _run_scalar_wrapper(
 def _return_best_feasible(
     problem: OptimizationProblem, result: OptimizationResult
 ) -> OptimizationResult:
-    """Select the best feasible point retained by logs or normalized history.
+    """Select the best feasible design among the start, retained history, and final result.
 
-    Compare initial, retained-history, final, and available logged scalar objective candidates.
-    Check constraints and bounds, then choose a feasible candidate when it improves the result or
-    replaces an infeasible result.
-    Retained evidence limits which previous candidates remain available for selection.
+    Compare the scalar objectives of these candidates and check their constraints and bounds.
+    Choose a feasible candidate when it improves the result or replaces an infeasible result.
+    Evaluate the candidate constraints in one batch. Reuse those residuals for the final-design
+    check and for the residual record of a selected design.
+
+    Evaluation logs are observations and add no candidates.
+    Thus a logged run returns the same design, objective, and counts as an unlogged run.
+    Retained history limits which earlier candidates remain available for selection.
     """
 
     points = [result.initial_point, *(item.point for item in result.history), result.point]
@@ -853,29 +857,23 @@ def _return_best_feasible(
         *(item.objective_value for item in result.history),
         result.objective_value,
     ]
-    if isinstance(result.objective_log, ObjectiveLog):
-        logged_values = result.objective_log.objectives
-        if logged_values.ndim == 2 and logged_values.shape[1] == 1:
-            points.extend(result.objective_log.samples)
-            values.extend(logged_values[:, 0])
     samples = as_points(_as_real_array(points, name="points"), dimension=problem.bounds.dimension)
     objectives = _as_real_array(values, name="values").reshape(-1)
     if objectives.size != samples.shape[0]:
         return result
-    feasible = (
-        np.ones(samples.shape[0], dtype=bool)
+    residuals = (
+        ConstraintValues.empty(samples.shape[0])
         if problem.constraints is None
-        else problem.constraints.evaluate(samples).feasible()
+        else problem.constraints.evaluate(samples)
     )
-    feasible &= problem.bounds.contains(samples)
+    satisfies_constraints = residuals.feasible()
+    feasible = satisfies_constraints & problem.bounds.contains(samples)
     if not np.any(feasible):
         return result
     indices = np.flatnonzero(feasible)
     best = int(indices[np.argmin(objectives[feasible])])
-    if objectives[best] >= result.objective_value and (
-        problem.constraints is None
-        or bool(problem.constraints.evaluate(result.point).feasible()[0])
-    ):
+    # The final result is the last candidate row.
+    if objectives[best] >= result.objective_value and satisfies_constraints[-1]:
         return result
     selected = replace(
         result,
@@ -884,12 +882,15 @@ def _return_best_feasible(
         message=result.message + " Selected the best retained feasible design.",
     )
     if isinstance(selected, (PatternSearchResult, ConstrainedOptimizationResult)):
-        residuals = (
-            ConstraintValues.empty(1)
-            if problem.constraints is None
-            else problem.constraints.evaluate(samples[best])
+        return replace(
+            selected,
+            final_constraints=ConstraintValues(
+                residuals.inequality[best : best + 1],
+                residuals.equality[best : best + 1],
+                residuals.inequality_tolerance,
+                residuals.equality_tolerance,
+            ),
         )
-        return replace(selected, final_constraints=residuals)
     return selected
 
 

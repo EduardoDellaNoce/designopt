@@ -3,6 +3,7 @@ uses.
 
 Independent callback counters include initial evaluations, derivative probes, and final feasibility
 checks.
+Objective-only probes call no constraint callback, and evaluation logs change no result or count.
 Stored weights must remain unchanged after callers modify their original arrays.
 Constrained stationarity uses the same scalar objective as the optimization run.
 This check searches linearized feasible directions for significant first-order objective decrease.
@@ -21,13 +22,21 @@ import pytest
 from designopt.point import Bounds, NonlinearConstraints, OptimizationProblem
 from designopt.point.adapters import scipy_minimize
 from designopt.point.evaluation import ScalarizationOptions, scalarize_linear
+from designopt.point.methods.method_of_moving_asymptotes import method_of_moving_asymptotes
 from designopt.point.methods.penalty_barrier import penalty_barrier
 from designopt.point.methods.sequential_linear_programming import (
     SlpOptions,
     sequential_linear_programming,
 )
+from designopt.point.methods.sequential_quadratic_programming import (
+    sequential_quadratic_programming,
+)
 from designopt.point.methods.steepest_descent import steepest_descent
 from designopt.point.results import OptimizationResult, OptimizationStatus
+from designopt.point.workflow_wrappers import (
+    optimization_constrained_local_wrapper,
+    optimization_pattern_search_wrapper,
+)
 
 
 @pytest.mark.parametrize("solver", [scipy_minimize, sequential_linear_programming])
@@ -60,6 +69,60 @@ def test_counts_cover_actual_objective_and_constraint_rows(
     assert result.counts.objective_batches == batches["objective"]
     assert result.counts.constraint_batches == batches["constraints"]
     assert rows["objective"] > 0 and rows["constraints"] > 0
+
+
+@pytest.mark.parametrize(
+    "solver",
+    [sequential_quadratic_programming, method_of_moving_asymptotes, sequential_linear_programming],
+)
+def test_constrained_local_objective_probes_call_no_constraint_callback(
+    solver: Callable[..., OptimizationResult],
+) -> None:
+    """Objective-only probes leave fewer constraint rows than objective rows.
+
+    The analytic optimum of (x - 1)**2 subject to x <= 0.5 is x = 0.5 with objective 0.25.
+    The objective slope there is 1. The default objective-change tolerance 1e-6 therefore
+    matches a design and objective tolerance of 1e-6.
+    The analytic Jacobian removes constraint finite differences. Constraint rows then come only
+    from iterates, merit trials, and final checks. Objective gradient probes add objective rows.
+    An evaluator that also called the constraints at each objective probe would make the
+    constraint count at least the objective count.
+    """
+    problem = OptimizationProblem(
+        lambda points: (points[:, 0] - 1.0) ** 2,
+        [[0.0]],
+        Bounds([-2.0], [2.0]),
+        NonlinearConstraints(inequality=lambda points: points[:, :1] - 0.5),
+    )
+    result = solver(problem, jacobian_function=lambda _, point: (np.ones((1, 1)), np.empty((0, 1))))
+    assert result.success
+    np.testing.assert_allclose(result.point, [0.5], atol=1e-6)
+    assert result.objective_value == pytest.approx(0.25, abs=1e-6)
+    assert result.counts.constraints < result.counts.objective
+
+
+@pytest.mark.parametrize(
+    "wrapper", [optimization_constrained_local_wrapper, optimization_pattern_search_wrapper]
+)
+def test_evaluation_logging_leaves_returned_design_and_counts_unchanged(
+    wrapper: Callable[..., OptimizationResult],
+) -> None:
+    """A logged run repeats the unlogged arithmetic, so 1e-15 relative covers its results."""
+    problem = OptimizationProblem(
+        lambda points: (points[:, 0] - 1.0) ** 2,
+        [[0.0]],
+        Bounds([-1.0], [1.0]),
+        NonlinearConstraints(inequality=lambda points: points[:, :1] ** 2 - 0.25),
+    )
+    plain = wrapper(problem, find_feasible_initial_point=False)
+    logged = wrapper(problem, find_feasible_initial_point=False, log_evaluations=True)
+    assert logged.objective_log is not None and logged.constraint_log is not None
+    np.testing.assert_allclose(logged.point, plain.point, rtol=1e-15, atol=0.0)
+    assert logged.objective_value == pytest.approx(plain.objective_value, rel=1e-15, abs=0.0)
+    assert logged.counts.objective == plain.counts.objective
+    assert logged.counts.constraints == plain.counts.constraints
+    assert logged.counts.objective_batches == plain.counts.objective_batches
+    assert logged.counts.constraint_batches == plain.counts.constraint_batches
 
 
 def test_scipy_iteration_budget_retains_termination_reason() -> None:
