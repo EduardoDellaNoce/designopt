@@ -56,9 +56,10 @@
   wheel and sdist member lists, generated-file and unsafe-path rejection, and byte comparison of package and license
   files with the source) and the hand-written dependency-closure resolver `workspace_installs`.
   `uv export` now lists the workspace projects that a session needs.
-- Tooling tests are grouped by behavior: `test_behavior_test_runner.py`, `test_process_tree.py`,
-  `test_pre_release_checks.py`, `test_local_quality_checks.py`, `test_publication.py`, `test_release_preparation.py`,
-  `test_security_checks.py`, and `test_source_selection.py`. Tests of retired behavior are deleted.
+- Tooling tests are grouped by behavior: `test_tooling_behavior_test_runner.py`, `test_tooling_process_tree.py`,
+  `test_tooling_pre_release_checks.py`, `test_tooling_local_quality_checks.py`, `test_tooling_publication.py`,
+  `test_tooling_release_preparation.py`, `test_tooling_security_checks.py`, and `test_tooling_source_selection.py`.
+  Tests of retired behavior are deleted.
 
 - Remove `PythonPort/docs/`, `mkdocs.yml`, the MkDocs build hooks `tooling/docs_api.py` and `tooling/docs_examples.py`,
   the nox `docs` session, the `docs` stage of `run_pre_release_checks.py --release-support`, and the `docs` dependency group.

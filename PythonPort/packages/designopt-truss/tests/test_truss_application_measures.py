@@ -1,0 +1,161 @@
+"""Check application truss measures for several loaded degrees of freedom and optional outputs.
+
+A degree of freedom (DOF) is one nodal displacement coordinate. The symmetric two-bar truss has
+bar length L = sqrt(5)/2, horizontal stiffness 8EA/(5L), and vertical stiffness 2EA/(5L), with
+Young modulus E and cross-section area A. These formulas give the expected displacement in the
+load direction and the bar stresses. The material wrappers expand the same bar properties, so
+all three entry points must agree.
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+
+import numpy as np
+import pytest
+from numpy.testing import assert_allclose
+
+from designopt.core import CallableMapping
+from designopt.truss import (
+    TrussApplicationDefinition,
+    evaluate_movable_node_truss,
+    evaluate_truss_bar_properties,
+    evaluate_truss_bar_properties_dependent_material,
+    evaluate_truss_bar_properties_fixed_material,
+    truss_performance_names,
+    two_bar_definition,
+)
+
+# A tube with outer radius 0.1 and wall thickness 0.02 has area pi*(0.1**2 - 0.08**2).
+_TUBE_AREA = 0.0036 * np.pi
+
+
+def _loaded_definition(load: float, extra_load: float) -> TrussApplicationDefinition:
+    """Return the two-bar truss with vertical load, horizontal load, and a supported-node load.
+
+    The supported node carries horizontal force 0.2. A load on a prescribed DOF still belongs
+    to the requested load direction.
+    """
+    definition = two_bar_definition(load=load)
+    forces = definition.node_forces.copy()
+    forces[2, 0] = extra_load
+    forces[0, 0] = 0.2
+    return replace(definition, node_forces=forces)
+
+
+def _expected_response(load: float, extra_load: float, area: float) -> tuple[float, np.ndarray]:
+    """Return the load-direction displacement and the two bar stresses for E = 100."""
+    load_scale = np.sqrt(load**2 + extra_load**2 + 0.2**2)
+    displacement = 5 * np.sqrt(5) * (extra_load**2 / 16 + load**2 / 4) / (100 * area * load_scale)
+    forces = np.sqrt(5) * np.array([extra_load / 4 + load / 2, extra_load / 4 - load / 2])
+    return displacement, np.abs(forces) / area
+
+
+@pytest.mark.parametrize("load", [0.0, -1.0])
+@pytest.mark.parametrize("extra_load", [0.0, 0.3])
+def test_material_wrappers_give_the_analytic_response_for_each_loaded_degree(
+    load: float, extra_load: float
+) -> None:
+    """Zero, one, and several loaded DOFs give the same analytic response in all entry points."""
+    definition = _loaded_definition(load, extra_load)
+    basic = np.array([[0.1, 0.02, 100.0, 0.1, 0.02, 100.0]])
+    fixed = evaluate_truss_bar_properties_fixed_material(
+        basic, definition, density=1.0, yield_strength=10.0
+    )
+    dependent = evaluate_truss_bar_properties_dependent_material(
+        basic,
+        definition,
+        density_estimator=lambda _: np.array(1.0),
+        yield_strength_estimator=lambda _: np.array(10.0),
+    )
+    full = evaluate_truss_bar_properties(
+        [[0.1, 0.02, 100.0, 1.0, 10.0, 0.1, 0.02, 100.0, 1.0, 10.0]], definition
+    )
+    assert_allclose(fixed.performance, dependent.performance)
+    assert_allclose(fixed.performance, full.performance)
+    displacement, stresses = _expected_response(load, extra_load, _TUBE_AREA)
+    assert_allclose(fixed.performance[0, 0], displacement, rtol=1e-12, atol=1e-12)
+    # Stress-to-yield ratios divide each stress by the yield strength 10.
+    assert_allclose(fixed.performance[0, 2:4], stresses / 10, rtol=1e-12, atol=1e-12)
+    assert fixed.performance.shape[1] == len(truss_performance_names(definition))
+
+
+@pytest.mark.parametrize("load", [0.0, -1.0])
+@pytest.mark.parametrize("extra_load", [0.0, 0.3])
+def test_available_only_movable_truss_gives_the_analytic_response_for_each_loaded_degree(
+    load: float, extra_load: float
+) -> None:
+    performance = evaluate_movable_node_truss(
+        np.empty((1, 0)),
+        _loaded_definition(load, extra_load),
+        cross_section_areas=1.0,
+        young_moduli=100.0,
+        available_measures_only=True,
+    )
+    assert np.isfinite(performance).all()
+    displacement, stresses = _expected_response(load, extra_load, 1.0)
+    assert_allclose(performance[0, 0], displacement, rtol=1e-12, atol=1e-12)
+    assert_allclose(performance[0, 1:3], stresses, rtol=1e-12, atol=1e-12)
+
+
+def test_application_result_converts_to_an_equal_mapping_result() -> None:
+    result = evaluate_truss_bar_properties_fixed_material(
+        [[0.1, 0.02, 100.0, 0.1, 0.02, 100.0]],
+        two_bar_definition(load=-1.0),
+        density=1.0,
+        yield_strength=10.0,
+    )
+    mapped = CallableMapping(lambda _: result.to_mapping_result()).response(np.array([[0.0]]))
+    assert_allclose(mapped.performance, result.performance, rtol=1e-14, atol=1e-14)
+    assert_allclose(mapped.physical_feasibility, result.physical_feasibility, atol=1e-14)
+
+
+def test_thin_wall_geometry_deficit_is_wall_thickness_minus_outer_radius() -> None:
+    """Thickness 0.002 and outer radius 0.02 give the satisfied deficit 0.002 - 0.02 = -0.018."""
+    result = evaluate_truss_bar_properties(
+        np.array([[0.02, 0.002, 200e9, 7800.0, 250e6] * 2]), two_bar_definition()
+    )
+    assert_allclose(result.physical_feasibility, [[-0.018, -0.018]], atol=1e-15)
+
+
+def test_movable_node_model_reconstructs_geometry_and_optional_outputs() -> None:
+    """Missing coordinates, represented by not-a-number (NaN), are filled for each sample.
+
+    Unavailable mass and buckling use -inf. Two symmetric bars have L = sqrt(5)/2 and vertical
+    stiffness 2EA/(5L). Density 7800 gives mass 7.8*sqrt(5). The compressed bar has Euler
+    buckling demand sqrt(5)/(32*pi**2); the tensioned bar has none.
+    """
+    base = two_bar_definition(load=-1000.0)
+    movable = TrussApplicationDefinition(
+        np.array([[0.0, 0.0], [0.0, 1.0], [np.nan, np.nan]]),
+        base.prescribed_displacements,
+        base.node_forces,
+        base.connectivity,
+    )
+    no_optional = evaluate_movable_node_truss(
+        np.array([[1.0, 0.5]]), movable, cross_section_areas=1e-3, young_moduli=200e9
+    )
+    assert no_optional.shape == (1, 6)
+    assert np.isneginf(no_optional[0, 1])
+    assert np.all(np.isneginf(no_optional[0, -2:]))
+    assert_allclose(
+        no_optional[0, [0, 2, 3]],
+        [5 * np.sqrt(5) / 800_000, 500_000 * np.sqrt(5), 500_000 * np.sqrt(5)],
+        rtol=1e-12,
+        atol=1e-10,
+    )
+    complete = evaluate_movable_node_truss(
+        np.array([[1.0, 0.5]]),
+        movable,
+        cross_section_areas=1e-3,
+        young_moduli=200e9,
+        density=7800.0,
+        moments_of_inertia=1e-7,
+    )
+    assert np.all(np.isfinite(complete))
+    assert_allclose(complete[0, [0, 2, 3]], no_optional[0, [0, 2, 3]], rtol=1e-12)
+    assert_allclose(complete[0, 1], 7.8 * np.sqrt(5), rtol=1e-12)
+    assert_allclose(complete[0, -2:], [np.sqrt(5) / (32 * np.pi**2), 0.0], rtol=1e-12, atol=1e-12)

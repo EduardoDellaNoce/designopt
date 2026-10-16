@@ -15,7 +15,6 @@ from pathlib import Path
 import pytest
 
 from tooling.documentation_policy import (
-    _anchors,
     check_documented_extras_exist_in_project_metadata,
     check_python_markdown_local_links_and_anchors_resolve,
 )
@@ -23,12 +22,19 @@ from tooling.repository import copy_workspace_source
 
 
 def test_repository_headings_get_github_duplicate_suffixes(tmp_path: Path) -> None:
-    """Verify GitHub heading targets without certifying literal attribute syntax."""
+    """Verify GitHub heading targets without certifying literal attribute syntax.
+
+    GitHub numbers a repeated heading and keeps ``{#custom}`` as heading text.
+    """
+    headings = "# Setup\n# Setup\n# Input {#custom}\n\n"
     document = tmp_path / "guide.md"
-    document.write_text("# Setup\n# Setup\n# Input {#custom}\n", encoding="utf-8")
-    anchors = _anchors(document)
-    assert {"setup", "setup-1", "input-custom"} <= anchors
-    assert "custom" not in anchors
+    document.write_text(
+        headings + "[a](#setup) [b](#setup-1) [c](#input-custom)\n", encoding="utf-8"
+    )
+    check_python_markdown_local_links_and_anchors_resolve(tmp_path)
+    document.write_text(headings + "[d](#custom)\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="custom"):
+        check_python_markdown_local_links_and_anchors_resolve(tmp_path)
 
 
 def test_angle_brackets_preserve_spaces_in_link_target(tmp_path: Path) -> None:

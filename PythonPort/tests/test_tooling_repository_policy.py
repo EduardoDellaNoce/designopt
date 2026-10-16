@@ -1,5 +1,6 @@
-"""Check license and lazy export diagnostics with controlled Python sources.
+"""Check build-input, license, and lazy export diagnostics with controlled project sources.
 
+A declared build input must exist. A missing input produces a build-input diagnostic.
 A declared license header identifies compliant source. Missing headers produce diagnostics.
 A lazily loaded package lists each export under TYPE_CHECKING, in _EXPORT_MODULES, and in __all__.
 Disagreeing listings produce diagnostics.
@@ -13,7 +14,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from tooling.repository_policy import lazy_export_errors, source_license_errors
+from tooling.repository_policy import lazy_export_errors, metadata_errors, source_license_errors
 
 _AGREEING_LAZY_PACKAGE = """
 from typing import TYPE_CHECKING
@@ -45,6 +46,15 @@ def _write_package(source_root: Path, source: str) -> Path:
     initializer.parent.mkdir(parents=True)
     initializer.write_text(source, encoding="utf-8")
     return initializer
+
+
+def test_missing_declared_build_input_is_diagnosed(tmp_path: Path) -> None:
+    """Verify that a missing build input is reported without prescribing a package inventory."""
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nlicense="MIT"\n[tool.hatch.build.targets.wheel]\npackages=["missing"]\n',
+        encoding="utf-8",
+    )
+    assert any(error.rule == "build-input" for error in metadata_errors(tmp_path))
 
 
 def test_license_diagnostic_names_the_offending_source(tmp_path: Path) -> None:
