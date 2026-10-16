@@ -206,6 +206,7 @@ class CompensationEvaluatorBehaviorTests(unittest.TestCase):
             initial_design: np.ndarray,
             lower_bound: np.ndarray,
             upper_bound: np.ndarray,
+            **_: object,
         ) -> CompensationOptimizationStep:
             del lower_bound, upper_bound
             evaluated = evaluate_b_space(initial_design)

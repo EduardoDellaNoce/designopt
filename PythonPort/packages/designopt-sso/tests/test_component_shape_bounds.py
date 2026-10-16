@@ -17,6 +17,7 @@ from designopt.sso import (
     PlanarRegion,
     RegionDefinition,
     SamplingResult,
+    ShapeSamplingControls,
     ShapeType,
     optimize_components,
 )
@@ -59,8 +60,8 @@ def test_default_shapes_preserve_eligible_evidence_within_component_bounds(
         box,
         shape_type,
         np.random.default_rng(19),
-        maximum_shape_samples=row_limit,
-    )
+        controls=ShapeSamplingControls(maximum_shape_samples=row_limit),
+    ).samples
     assert shapes.shape == (row_limit, 3)
     assert np.all(np.isfinite(shapes))
     assert np.all(shapes >= box.lower) and np.all(shapes <= box.upper)
@@ -80,7 +81,7 @@ def test_shape_budget_applies_to_total_eligible_augmentation_rows(
             Box([0.2, 0.25, 0.3], [0.6, 0.75, 0.7]),
             shape_type,
             np.random.default_rng(19),
-            maximum_shape_samples=row_limit,
+            controls=ShapeSamplingControls(maximum_shape_samples=row_limit),
         )
 
 
@@ -98,14 +99,24 @@ def test_excluded_shapes_outside_the_box_do_not_consume_shape_budget(shape_type:
         Box([0.4], [0.6]),
         shape_type,
         np.random.default_rng(1),
-        maximum_shape_samples=0,
-    )
+        controls=ShapeSamplingControls(maximum_shape_samples=0),
+    ).samples
     assert shapes.shape == (0, 1)
 
 
 def _strictly_good(points: np.ndarray) -> DesignEvaluation:
     """Label every evaluated controlled design acceptable and useful."""
     return DesignEvaluation(-np.ones((len(points), 1)), np.empty((len(points), 0)))
+
+
+def _fixed_shape_sampler(rows: list[list[float]]) -> object:
+    """Return a custom shape sampler that reports fixed rows and no sampling work."""
+
+    def sampler(*args: object, controls: ShapeSamplingControls) -> SamplingResult:
+        points = np.asarray(rows, dtype=float)
+        return SamplingResult(points, np.empty((0, points.shape[1])), 0, 0)
+
+    return sampler
 
 
 @pytest.mark.parametrize("outside", [0.3, np.nextafter(0.4, -np.inf)])
@@ -123,7 +134,7 @@ def test_custom_shape_sampler_rows_outside_current_box_are_rejected(outside: flo
                 number_samples=1,
                 growth_rate=0.1,
                 adaptive_growth=False,
-                shape_sampler=lambda *args: np.array([[outside]]),
+                shape_sampler=_fixed_shape_sampler([[outside]]),
             ),
             rng=np.random.default_rng(2),
         )
@@ -144,7 +155,7 @@ def test_custom_shape_sampler_cannot_exceed_total_row_budget() -> None:
                 growth_rate=0.1,
                 adaptive_growth=False,
                 maximum_shape_samples=2,
-                shape_sampler=lambda *args: np.array([[0.45], [0.5], [0.55]]),
+                shape_sampler=_fixed_shape_sampler([[0.45], [0.5], [0.55]]),
             ),
             rng=np.random.default_rng(2),
         )
@@ -159,7 +170,9 @@ def test_custom_advanced_complements_outside_current_box_are_rejected() -> None:
             Box([0.2, 0.25, 0.3], [0.6, 0.75, 0.7]),
             ShapeType.ADVANCED,
             np.random.default_rng(1),
-            candidate_sampler=lambda regions, layout, count, rng: SamplingResult(
-                np.tile([0.1, 0.5, 0.5], (count, 1)), np.empty((0, 3)), count, 1
+            controls=ShapeSamplingControls(
+                candidate_sampler=lambda regions, layout, count, rng, *, controls: SamplingResult(
+                    np.tile([0.1, 0.5, 0.5], (count, 1)), np.empty((0, 3)), count, 1
+                ),
             ),
         )

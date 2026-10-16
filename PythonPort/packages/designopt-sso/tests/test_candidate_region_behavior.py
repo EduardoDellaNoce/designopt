@@ -23,6 +23,7 @@ from designopt.sso import (
     PlanarCut,
     PlanarRegion,
     RegionDefinition,
+    SamplingControls,
     sample_all_feasible,
     sample_individual_feasible,
     sample_set_hit_and_run,
@@ -528,6 +529,30 @@ class CandidateSamplingBehaviorTests(unittest.TestCase):
                 direction_sampler=directions,
                 sampling_method_options={"direction": 1.0},
                 direction_sampler_options={"direction": 1.0},
+            )
+
+    def test_hit_and_run_honors_padding_caps_and_rejects_a_proposal_cap(self) -> None:
+        """Hit-and-run returns no padding, and its walk budgets replace a proposal cap."""
+
+        region = BoundingBoxRegion(Box(np.zeros(1), np.ones(1))).generated([[0.2], [0.8]])
+        layout = ComponentLayout((np.array([0]),), 1)
+        sampled = sample_set_hit_and_run(
+            (region,),
+            layout,
+            2,
+            np.random.default_rng(3),
+            controls=SamplingControls(maximum_padding=0),
+            number_candidate_samples=4,
+        )
+        self.assertEqual(sampled.samples.shape, (2, 1))
+        self.assertEqual(sampled.padding_samples.shape, (0, 1))
+        with self.assertRaisesRegex(ValueError, "maximum_evaluations"):
+            sample_set_hit_and_run(
+                (region,),
+                layout,
+                2,
+                np.random.default_rng(3),
+                controls=SamplingControls(maximum_evaluations=100),
             )
 
 

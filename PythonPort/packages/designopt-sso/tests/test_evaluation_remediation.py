@@ -58,7 +58,11 @@ def test_compensation_verifies_stale_solver_evidence_and_counts_every_row() -> N
         return _quadratic(samples)
 
     def dishonest(
-        evaluate_b: Callable, initial: np.ndarray, lower: np.ndarray, upper: np.ndarray
+        evaluate_b: Callable,
+        initial: np.ndarray,
+        lower: np.ndarray,
+        upper: np.ndarray,
+        **_: object,
     ) -> CompensationOptimizationStep:
         """Supply stale good evidence without evaluating the claimed candidate."""
         del evaluate_b, initial, lower, upper
@@ -95,7 +99,11 @@ def test_compensation_counts_callback_work_and_reuses_final_verification_without
         return _quadratic(samples)
 
     def solver(
-        evaluate_b: Callable, initial: np.ndarray, lower: np.ndarray, upper: np.ndarray
+        evaluate_b: Callable,
+        initial: np.ndarray,
+        lower: np.ndarray,
+        upper: np.ndarray,
+        **_: object,
     ) -> CompensationOptimizationStep:
         """Perform several model queries independently of built-in Python solver counts."""
         del initial, lower, upper
@@ -199,7 +207,11 @@ def test_satisfying_incumbent_precedes_custom_score_of_violating_solver_candidat
         return np.full(len(deficits), -10.0)
 
     def solver(
-        evaluate_b: Callable, initial: np.ndarray, lower: np.ndarray, upper: np.ndarray
+        evaluate_b: Callable,
+        initial: np.ndarray,
+        lower: np.ndarray,
+        upper: np.ndarray,
+        **_: object,
     ) -> CompensationOptimizationStep:
         """Force a bounded violating candidate despite the good initial witness."""
         del initial, lower, upper
@@ -431,17 +443,18 @@ def test_multifidelity_rejects_nonboolean_masks_before_high_work(decision: objec
         raise AssertionError(f"unexpected high rows {len(samples)}")
 
     with pytest.raises(TypeError, match="Boolean"):
-        MultiFidelityEvaluator(low, unexpected, lambda evaluation: decision).evaluate(
+        MultiFidelityEvaluator(low, unexpected, lambda samples, evaluation: decision).evaluate(
             np.array([[0.0], [1.0]])
         )
 
 
 def test_explicit_infinite_threshold_selects_all_while_omission_disables() -> None:
     """The supplied threshold enables a band even when it is unbounded."""
+    samples = np.zeros((2, 1))
     evaluation = DesignEvaluation([[-1], [1]], np.empty((2, 0)))
-    np.testing.assert_array_equal(score_threshold_decision(evaluation), [False, False])
+    np.testing.assert_array_equal(score_threshold_decision(samples, evaluation), [False, False])
     np.testing.assert_array_equal(
-        score_threshold_decision(evaluation, performance_threshold=np.inf), [True, True]
+        score_threshold_decision(samples, evaluation, performance_threshold=np.inf), [True, True]
     )
 
 
@@ -484,7 +497,7 @@ def test_multifidelity_rejects_genuinely_different_raw_requirement_schemas() -> 
         return DesignEvaluation(-np.ones((len(samples), 2)), np.empty((len(samples), 0)))
 
     with pytest.raises(ValueError, match="schemas"):
-        MultiFidelityEvaluator(low, high, lambda evaluation: np.array([True])).evaluate(
+        MultiFidelityEvaluator(low, high, lambda samples, evaluation: np.array([True])).evaluate(
             np.array([[2.0]])
         )
 
@@ -519,13 +532,13 @@ def test_case_aware_factory_creates_independent_evaluator_configuration() -> Non
 
 
 def test_factory_internal_failure_propagates_unchanged() -> None:
-    """Factory argument detection never catches an error raised inside its body."""
+    """An error raised inside the factory body propagates unchanged."""
 
     class FactoryFailureError(RuntimeError):
         """Owned controlled test example diagnostic for a factory body failure."""
 
     def failed_factory(case: BatchCase) -> object:
-        """Raise a controlled body error from a valid case-aware signature."""
+        """Raise a controlled body error."""
         del case
         raise FactoryFailureError("controlled factory body")
 
@@ -549,7 +562,7 @@ def test_multifidelity_rejects_invalid_samples_before_any_model_work(
 
     with pytest.raises(ValueError, match=diagnostic):
         MultiFidelityEvaluator(
-            unexpected, unexpected, lambda evaluation: np.array([True])
+            unexpected, unexpected, lambda samples, evaluation: np.array([True])
         ).evaluate(np.array([[value]]))
 
 

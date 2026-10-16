@@ -18,6 +18,7 @@ from designopt.sso import (
     BoxSsoOptions,
     ComponentLayout,
     ComponentSsoOptions,
+    ComponentTrimmingControls,
     DesignEvaluation,
     LeannessPolicy,
     PlanarCut,
@@ -207,8 +208,9 @@ def test_trimming_tie_keeps_usable_candidate_and_records_work_limit() -> None:
         (_defined(Box([0, 0], [1, 1])),),
         ComponentLayout(([0, 1],), 2),
         cut_cost=lambda diagnostic: (float(diagnostic.viable_inside),),
-        geometry_work=GeometryWorkPolicy(1),
-        retain_diagnostics=False,
+        controls=ComponentTrimmingControls(
+            geometry_work=GeometryWorkPolicy(1), retain_diagnostics=False
+        ),
     )
     assert result.regions[0].classify(points[:1]).is_inside[0]
     assert result.residual_exclusions == 0
@@ -331,7 +333,7 @@ def test_optimizer_retains_region_and_reports_unavailable_boundary_work() -> Non
             apply_leanness=LeannessPolicy.NEVER,
             use_padding=False,
             use_shape_samples_exploration=False,
-            candidate_sampler=lambda regions, layout, count, rng: SamplingResult(
+            candidate_sampler=lambda regions, layout, count, rng, *, controls: SamplingResult(
                 points, np.empty((0, 2)), count, 1
             ),
         ),

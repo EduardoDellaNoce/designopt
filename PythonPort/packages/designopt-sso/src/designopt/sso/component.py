@@ -10,9 +10,10 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from ._component_orchestration import optimize_components, postprocess_components
-from ._component_regions import sample_component_shapes
+from ._component_regions import ShapeSamplingControls, sample_component_shapes
 from ._component_trimming import (
     ComponentChoiceStrategy,
+    ComponentTrimmingControls,
     ComponentTrimResult,
     CutCostStrategy,
     CutDiagnostics,
@@ -33,10 +34,12 @@ from .regions.planar import planar_cut_candidates, planar_trimming_candidates
 __all__ = [
     "ComponentChoiceStrategy",
     "ComponentTrimResult",
+    "ComponentTrimmingControls",
     "CutCostStrategy",
     "CutDiagnostics",
     "OptimalComponentChoiceStrategy",
     "SelectionCriterion",
+    "ShapeSamplingControls",
     "balanced_component_choice",
     "choose_component_trim_result",
     "component_trimming_component_choice",

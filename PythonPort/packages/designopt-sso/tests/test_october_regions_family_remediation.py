@@ -48,6 +48,7 @@ from designopt.sso.regions import (
     PlanarRegion,
     RegionDefinition,
     RegionQuery,
+    SamplingControls,
     geometry_change,
     geometry_is_subset,
     geometry_key,
@@ -501,7 +502,11 @@ def test_sampling_proposal_budget_and_cancellation_stop_sampling() -> None:
     layout = ComponentLayout((np.array([0]),), 1)
     with pytest.raises(RuntimeError, match="sampling limit"):
         sample_all_feasible(
-            [region], layout, 3, np.random.default_rng(1), maximum_evaluations=2, maximum_padding=0
+            [region],
+            layout,
+            3,
+            np.random.default_rng(1),
+            controls=SamplingControls(maximum_evaluations=2, maximum_padding=0),
         )
     with pytest.raises(RuntimeError, match="cancelled"):
         sample_all_feasible(

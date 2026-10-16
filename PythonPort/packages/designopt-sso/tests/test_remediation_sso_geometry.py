@@ -15,8 +15,10 @@ from designopt.sso import (
     BoundingBoxRegion,
     Box,
     BoxSsoOptions,
+    BoxTrimmingControls,
     ComponentLayout,
     ComponentSsoOptions,
+    ComponentTrimmingControls,
     ConvexHullRegion,
     CornerCut,
     CornerRemovalRegion,
@@ -27,7 +29,9 @@ from designopt.sso import (
     PlanarTrimmingOptions,
     RegionDefinition,
     RequirementSpace,
+    SamplingControls,
     SamplingResult,
+    ShapeSamplingControls,
     ShapeType,
     box_measure_minimum_length,
     box_measure_volume,
@@ -328,7 +332,11 @@ def test_bounded_trim_search_reports_incompleteness() -> None:
             return np.empty((len(np.asarray(samples)), 0), dtype=bool), ()
 
     box = trim_box(
-        [[0.2], [0.5], [0.8]], [True, False, True], [[1, 1]], Box([0], [1]), maximum_passes=1
+        [[0.2], [0.5], [0.8]],
+        [True, False, True],
+        [[1, 1]],
+        Box([0], [1]),
+        controls=BoxTrimmingControls(maximum_passes=1),
     )
     assert box.passes_completed == 1 and not box.search_complete
     component = trim_components(
@@ -337,7 +345,7 @@ def test_bounded_trim_search_reports_incompleteness() -> None:
         [[1, 1]],
         (NoProposalRegion(Box([0], [1])),),
         ComponentLayout(([0],), 1),
-        maximum_passes=1,
+        controls=ComponentTrimmingControls(maximum_passes=1),
     )
     assert not component.search_complete and component.residual_exclusions == 1
 
@@ -370,7 +378,7 @@ def test_shape_work_is_preflighted_and_inside_outside_groups_stay_separate() -> 
             Box([0, 0], [1, 1]),
             ShapeType.SIMPLE,
             np.random.default_rng(1),
-            maximum_shape_samples=3,
+            controls=ShapeSamplingControls(maximum_shape_samples=3),
         )
     shapes = sample_component_shapes(
         regions,
@@ -378,8 +386,8 @@ def test_shape_work_is_preflighted_and_inside_outside_groups_stay_separate() -> 
         Box([0, 0], [1, 1]),
         ShapeType.SIMPLE,
         np.random.default_rng(1),
-        maximum_shape_samples=4,
-    )
+        controls=ShapeSamplingControls(maximum_shape_samples=4),
+    ).samples
     assert shapes.shape == (4, 2)
     np.testing.assert_allclose(shapes.min(axis=0), [0.1, 0.1], atol=1e-12)
     np.testing.assert_allclose(shapes.max(axis=0), [0.9, 0.9], atol=1e-12)
@@ -477,7 +485,7 @@ def test_no_trim_consolidation_uses_latest_useful_evidence(
             ComponentLayout(([0],), 1),
             options=ComponentSsoOptions(
                 **common,
-                candidate_sampler=lambda regions, layout, count, rng: SamplingResult(
+                candidate_sampler=lambda regions, layout, count, rng, *, controls: SamplingResult(
                     points, np.empty((0, 1)), count, 1
                 ),
                 use_shape_samples_consolidation=False,
@@ -522,7 +530,7 @@ def test_rejected_growth_cannot_replace_retained_leanness_evidence(component: bo
             ComponentLayout(([0],), 1),
             options=ComponentSsoOptions(
                 **common,
-                candidate_sampler=lambda regions, layout, count, rng: SamplingResult(
+                candidate_sampler=lambda regions, layout, count, rng, *, controls: SamplingResult(
                     sampler(regions[0].sampling_box, count, rng), np.empty((0, 1)), count, 1
                 ),
                 use_shape_samples_exploration=False,
@@ -664,10 +672,12 @@ def test_useful_shape_rows_are_intermediate_anchors_only(policy: LeannessPolicy)
             adaptive_growth=False,
             apply_leanness=policy,
             trimmer=trimmer,
-            candidate_sampler=lambda regions, layout, count, rng: SamplingResult(
+            candidate_sampler=lambda regions, layout, count, rng, *, controls: SamplingResult(
                 points, np.empty((0, 1)), count, 1
             ),
-            shape_sampler=lambda *args: np.array([[0.7]]),
+            shape_sampler=lambda *args, controls: SamplingResult(
+                np.array([[0.7]]), np.empty((0, 1)), 0, 0
+            ),
             shape_samples_useful_exploration=True,
         ),
     )
@@ -709,7 +719,7 @@ def test_partial_trim_search_records_honest_iteration_evidence(component: bool) 
             options=ComponentSsoOptions(
                 **common,
                 use_shape_samples_exploration=False,
-                candidate_sampler=lambda regions, layout, count, rng: SamplingResult(
+                candidate_sampler=lambda regions, layout, count, rng, *, controls: SamplingResult(
                     points, np.empty((0, 1)), count, 1
                 ),
             ),
@@ -805,7 +815,7 @@ def test_both_optimizer_callbacks_receive_joint_anchors_and_distinct_exclusions(
                 **common,
                 use_shape_samples_exploration=False,
                 use_shape_samples_consolidation=False,
-                candidate_sampler=lambda regions, layout, count, rng: SamplingResult(
+                candidate_sampler=lambda regions, layout, count, rng, *, controls: SamplingResult(
                     points, np.empty((0, 1)), count, 1
                 ),
             ),
@@ -855,8 +865,8 @@ def test_sampler_rejects_outside_and_nonreal_rows_before_evaluation(
                 ComponentLayout(([0],), 1),
                 options=ComponentSsoOptions(
                     **common,
-                    candidate_sampler=lambda regions, layout, count, rng: SamplingResult(
-                        values, np.empty((0, 1)), count, 1
+                    candidate_sampler=lambda regions, layout, count, rng, *, controls: (
+                        SamplingResult(values, np.empty((0, 1)), count, 1)
                     ),
                 ),
             )
@@ -965,7 +975,7 @@ def test_custom_component_trim_cannot_expand_the_active_candidate() -> None:
                 maximum_consolidation_iterations=1,
                 use_shape_samples_consolidation=False,
                 trimmer=trimmer,
-                candidate_sampler=lambda regions, layout, count, rng: SamplingResult(
+                candidate_sampler=lambda regions, layout, count, rng, *, controls: SamplingResult(
                     np.array([[0.4], [0.6]]), np.empty((0, 1)), count, 1
                 ),
             ),
@@ -1022,7 +1032,7 @@ def test_custom_trim_unknown_work_facts_remain_unavailable(component: bool) -> N
             options=ComponentSsoOptions(
                 **common,
                 use_shape_samples_consolidation=False,
-                candidate_sampler=lambda regions, layout, count, rng: SamplingResult(
+                candidate_sampler=lambda regions, layout, count, rng, *, controls: SamplingResult(
                     np.array([[0.2], [0.8]]), np.empty((0, 1)), count, 1
                 ),
             ),
@@ -1086,7 +1096,7 @@ def test_adaptation_uses_the_actual_pre_growth_measure(component: bool) -> None:
             options=ComponentSsoOptions(
                 **common,
                 use_shape_samples_exploration=False,
-                candidate_sampler=lambda regions, layout, count, rng: SamplingResult(
+                candidate_sampler=lambda regions, layout, count, rng, *, controls: SamplingResult(
                     points, np.empty((0, 2)), count, 1
                 ),
             ),
@@ -1110,7 +1120,12 @@ def test_advanced_shape_complements_use_the_configured_candidate_sampler() -> No
     )
 
     def sampler(
-        regions: tuple[object, ...], layout: ComponentLayout, count: int, rng: np.random.Generator
+        regions: tuple[object, ...],
+        layout: ComponentLayout,
+        count: int,
+        rng: np.random.Generator,
+        *,
+        controls: SamplingControls,
     ) -> SamplingResult:
         """Provide literal feasible complements independent of implementation scheduling."""
         return SamplingResult(np.tile([0.5, 0.6], (count, 1)), np.empty((0, 2)), count, 1)
@@ -1121,11 +1136,57 @@ def test_advanced_shape_complements_use_the_configured_candidate_sampler() -> No
         Box([0.2, 0.3], [0.8, 0.7]),
         ShapeType.ADVANCED,
         np.random.default_rng(0),
-        candidate_sampler=sampler,
-        maximum_shape_samples=4,
-    )
+        controls=ShapeSamplingControls(maximum_shape_samples=4, candidate_sampler=sampler),
+    ).samples
     assert Box([0.2, 0.3], [0.8, 0.7]).classify(shapes)[0].all()
     np.testing.assert_allclose(shapes.min(axis=0), [0.2, 0.3], atol=1e-12)
     np.testing.assert_allclose(shapes.max(axis=0), [0.8, 0.7], atol=1e-12)
     # One coordinate defines a boundary; the other uses its configured complement.
     assert np.all(np.isclose(shapes[:, 0], 0.5) ^ np.isclose(shapes[:, 1], 0.6))
+
+
+@pytest.mark.parametrize("cap, completes", [(3, False), (4, True)])
+def test_advanced_complement_cap_applies_to_a_custom_candidate_sampler(
+    cap: int, completes: bool
+) -> None:
+    """Each complement call needs rows * components proposals, whatever sampler is configured."""
+    domain = Box([0], [1])
+    regions = (
+        PlanarRegion(domain).generated([[0.2], [0.8]]),
+        PlanarRegion(domain).generated([[0.3], [0.7]]),
+    )
+    received: list[SamplingControls] = []
+
+    def sampler(
+        regions: tuple[object, ...],
+        layout: ComponentLayout,
+        count: int,
+        rng: np.random.Generator,
+        *,
+        controls: SamplingControls,
+    ) -> SamplingResult:
+        """Return literal feasible complements and keep the received controls."""
+        received.append(controls)
+        return SamplingResult(np.tile([0.5, 0.6], (count, 1)), np.empty((0, 2)), count, 1)
+
+    candidate_controls = SamplingControls(maximum_evaluations=cap, maximum_padding=0)
+    controls = ShapeSamplingControls(
+        candidate_sampler=sampler, candidate_controls=candidate_controls
+    )
+    arguments = (
+        regions,
+        ComponentLayout(([0], [1]), 2),
+        Box([0.2, 0.3], [0.8, 0.7]),
+        ShapeType.ADVANCED,
+        np.random.default_rng(0),
+    )
+    if not completes:
+        # Two boundary rows in each of two components need at least four proposals.
+        with pytest.raises(RuntimeError, match="maximum_evaluations"):
+            sample_component_shapes(*arguments, controls=controls)
+        return
+    shapes = sample_component_shapes(*arguments, controls=controls)
+    assert shapes.samples.shape == (4, 2)
+    assert received and all(item == candidate_controls for item in received)
+    # The custom sampler reports two proposals and one batch for each component call.
+    assert (shapes.attempted_count, shapes.batches) == (4, 2)

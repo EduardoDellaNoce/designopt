@@ -44,11 +44,13 @@ def _check_sampling_cancelled(cancellation: Callable[[], bool] | None) -> None:
 
 @dataclass(frozen=True, slots=True, eq=False)
 class SamplingResult(ImmutableArrayRecord):
-    """Generated feasible samples and padding-generation diagnostics.
+    """Generated samples, padding-generation diagnostics, and proposal work.
 
     ``samples`` and ``padding_samples`` both have ``layout.dimension`` columns.
     ``attempted_count`` counts generated proposals and ``batches`` counts
     proposal batches or completed chains, depending on the sampler.
+    Candidate samplers return feasible samples. Shape samplers return boundary-shape rows
+    and no padding rows.
 
     Attributes
     ----------
@@ -66,6 +68,71 @@ class SamplingResult(ImmutableArrayRecord):
     padding_samples: FloatArray
     attempted_count: int
     batches: int
+
+
+@dataclass(frozen=True, slots=True)
+class SamplingControls:
+    """Proposal and padding caps that a caller passes to a candidate-region sampler.
+
+    Component solution space optimization (SSO) calls every candidate sampler as
+    ``sampler(regions, layout, number_samples, rng, *, controls=SamplingControls(...))``.
+    Built-in and custom samplers receive the same object and must honor both caps.
+    The built-in samplers accept these caps only through ``controls``.
+
+    Attributes
+    ----------
+    maximum_evaluations : int or None, default=None
+        Hard cap on proposals in one sampler call, in the unit of
+        ``SamplingResult.attempted_count``. A proposal is one candidate-region membership test,
+        not a model evaluation. ``None`` sets no cap.
+    maximum_padding : int or None, default=None
+        Hard cap on returned padding rows. ``None`` returns every padding row that the sampler
+        retains. Zero requests no padding.
+
+    Raises
+    ------
+    ValueError
+        If ``maximum_evaluations`` is not a positive integer or ``None``, or if
+        ``maximum_padding`` is not a nonnegative integer or ``None``.
+
+    Notes
+    -----
+    Component SSO applies one pre-check to every sampler. It stops with ``work-limit``
+    before the sampler call when ``number_samples * n_components`` exceeds
+    ``maximum_evaluations``. Separate rejection sampling of each component needs at least
+    that many proposals, because each component must accept ``number_samples`` local rows.
+    The rule does not depend on how the sampler is wrapped. It is conservative for a sampler
+    that proposes complete designs, which can need fewer proposals.
+    """
+
+    maximum_evaluations: int | None = None
+    maximum_padding: int | None = None
+
+    def __post_init__(self) -> None:
+        """Require each cap to be an integer in its documented range or None."""
+        if self.maximum_evaluations is not None and (
+            isinstance(self.maximum_evaluations, bool)
+            or not isinstance(self.maximum_evaluations, int)
+            or self.maximum_evaluations <= 0
+        ):
+            raise ValueError("maximum_evaluations must be a positive integer or None")
+        if self.maximum_padding is not None and (
+            isinstance(self.maximum_padding, bool)
+            or not isinstance(self.maximum_padding, int)
+            or self.maximum_padding < 0
+        ):
+            raise ValueError("maximum_padding must be a nonnegative integer or None")
+
+
+# Shared default of the built-in samplers. The record is frozen, so sharing it is safe.
+_DEFAULT_SAMPLING_CONTROLS = SamplingControls()
+
+
+def _require_sampling_controls(controls: object) -> SamplingControls:
+    """Return ``controls`` after checking that it is a ``SamplingControls`` record."""
+    if not isinstance(controls, SamplingControls):
+        raise TypeError("controls must be SamplingControls")
+    return controls
 
 
 def _sampling_options(
@@ -148,9 +215,8 @@ def sample_all_feasible(
     number_samples: int,
     rng: np.random.Generator,
     *,
-    maximum_padding: int | None = None,
+    controls: SamplingControls = _DEFAULT_SAMPLING_CONTROLS,
     maximum_batches: int = 1_000,
-    maximum_evaluations: int | None = None,
     sample_design_space: bool = False,
     sampler: SamplingMethod | None = None,
     sampling_method_options: Mapping[str, object] | None = None,
@@ -173,15 +239,14 @@ def sample_all_feasible(
         Required number of accepted complete designs.
     rng : numpy.random.Generator
         Generator used for every proposal.
-    maximum_padding : int, optional
-        Maximum rejected complete designs retained as padding; ``None`` keeps
-        all rejected rows encountered before the last accepted row. Retained
-        padding memory grows with the number of rejected proposals.
+    controls : SamplingControls, default=SamplingControls()
+        ``maximum_evaluations`` caps the total count of complete-design proposals. Refills use
+        only the remaining needed rows and the remaining allowance. ``maximum_padding`` caps
+        the rejected complete designs retained as padding. ``None`` keeps all rejected rows
+        encountered before the last accepted row. Retained padding memory grows with the number
+        of rejected proposals.
     maximum_batches : int, default=1000
         Hard proposal-batch limit.
-    maximum_evaluations : int, optional
-        Hard total proposal count. Refills use only the remaining needed rows
-        and remaining allowance.
     sample_design_space : bool, default=False
         Sample full region bounds instead of tighter sampling boxes.
     sampler : callable, optional
@@ -207,7 +272,9 @@ def sample_all_feasible(
     if not layout.require_complete:
         raise ValueError("all-feasible sampling requires a complete component partition")
     sample_design_space = _strict_logical(sample_design_space, "sample_design_space")
-    _validate_sampling_limits(number_samples, maximum_padding, maximum_batches, maximum_evaluations)
+    maximum_evaluations = _require_sampling_controls(controls).maximum_evaluations
+    maximum_padding = controls.maximum_padding
+    _validate_sampling_limits(number_samples, maximum_batches)
     if cancellation is not None and not callable(cancellation):
         raise TypeError("cancellation must be callable or None")
     base_sampler = _sample_uniform if sampler is None else sampler
@@ -282,9 +349,8 @@ def sample_individual_feasible(
     number_samples: int,
     rng: np.random.Generator,
     *,
-    maximum_padding: int | None = None,
+    controls: SamplingControls = _DEFAULT_SAMPLING_CONTROLS,
     maximum_batches: int = 1_000,
-    maximum_evaluations: int | None = None,
     maximum_evaluations_per_component: int | None = None,
     sample_design_space: bool = False,
     sampler: SamplingMethod | None = None,
@@ -315,15 +381,13 @@ def sample_individual_feasible(
         the assembled full-design sample matrix.
     rng : np.random.Generator
         Random generator used for sampling. Sampling advances its state.
-    maximum_padding : int | None
-        Maximum retained padding rows. ``None`` retains every rejected row before the last
-        accepted row of each component. Retained padding memory grows with the number of
-        rejected proposals.
+    controls : SamplingControls, default=SamplingControls()
+        ``maximum_evaluations`` is a hard operation total that counts local proposals across
+        all components and padding completion. ``maximum_padding`` caps the retained padding
+        rows. ``None`` retains every rejected row before the last accepted row of each
+        component. Retained padding memory grows with the number of rejected proposals.
     maximum_batches : int
         Maximum proposal batches permitted for each component.
-    maximum_evaluations : int | None
-        Hard operation total counting proposals across all components and
-        padding completion.
     maximum_evaluations_per_component : int | None
         Additional optional proposal cap for each component.
     sample_design_space : bool
@@ -361,12 +425,11 @@ def sample_individual_feasible(
     if require_complete_component_partition and not complete:
         raise ValueError("components must form a complete zero-based partition")
     sample_design_space = _strict_logical(sample_design_space, "sample_design_space")
-    _validate_sampling_limits(number_samples, maximum_padding, maximum_batches, maximum_evaluations)
+    maximum_evaluations = _require_sampling_controls(controls).maximum_evaluations
+    maximum_padding = controls.maximum_padding
+    _validate_sampling_limits(number_samples, maximum_batches, maximum_evaluations_per_component)
     if cancellation is not None and not callable(cancellation):
         raise TypeError("cancellation must be callable or None")
-    _validate_sampling_limits(
-        number_samples, None, maximum_batches, maximum_evaluations_per_component
-    )
     base_sampler = _sample_uniform if sampler is None else sampler
     if not callable(base_sampler):
         raise TypeError("sampler must be callable or None")
@@ -494,29 +557,25 @@ def _sample_uniform(
 
 def _validate_sampling_limits(
     number_samples: int,
-    maximum_padding: int | None,
     maximum_batches: int,
-    maximum_evaluations: int | None,
+    maximum_evaluations_per_component: int | None = None,
 ) -> None:
-    """Validate rejection-sampling counts and optional hard limits."""
+    """Validate the requested row count and the sampler's own batch and component caps.
+
+    ``SamplingControls`` validates the caller's proposal and padding caps when it is built.
+    """
     for value, name, minimum in (
         (number_samples, "number_samples", 0),
         (maximum_batches, "maximum_batches", 1),
     ):
         if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
             raise ValueError(f"{name} must be an integer not less than {minimum}")
-    if maximum_padding is not None and (
-        isinstance(maximum_padding, bool)
-        or not isinstance(maximum_padding, int)
-        or maximum_padding < 0
+    if maximum_evaluations_per_component is not None and (
+        isinstance(maximum_evaluations_per_component, bool)
+        or not isinstance(maximum_evaluations_per_component, int)
+        or maximum_evaluations_per_component <= 0
     ):
-        raise ValueError("maximum_padding must be a nonnegative integer or None")
-    if maximum_evaluations is not None and (
-        isinstance(maximum_evaluations, bool)
-        or not isinstance(maximum_evaluations, int)
-        or maximum_evaluations <= 0
-    ):
-        raise ValueError("maximum_evaluations must be a positive integer or None")
+        raise ValueError("maximum_evaluations_per_component must be a positive integer or None")
 
 
 def sample_set_hit_and_run(
@@ -525,6 +584,7 @@ def sample_set_hit_and_run(
     number_samples: int,
     rng: np.random.Generator,
     *,
+    controls: SamplingControls = _DEFAULT_SAMPLING_CONTROLS,
     number_chains: int | None = None,
     number_candidate_samples: int | None = None,
     steps_per_sample: int = 3,
@@ -585,6 +645,10 @@ def sample_set_hit_and_run(
         Number of final full designs.
     rng : numpy.random.Generator
         Generator for seeds, directions, chord positions, and selection.
+    controls : SamplingControls, default=SamplingControls()
+        Caller caps. This sampler returns no padding rows, so it honors every
+        ``maximum_padding``. Its walk budgets limit its work, so it rejects a
+        ``maximum_evaluations`` cap.
     number_chains, number_candidate_samples : int, optional
         Alias controls for the candidate chain count per component. The latter
         takes precedence and must be at least ``number_samples``. If both are
@@ -648,7 +712,7 @@ def sample_set_hit_and_run(
         If no feasible seed can be found.
     ValueError
         If limits, layout, strategy options, or caller-supplied configured function outputs are
-        invalid.
+        invalid, or if ``controls.maximum_evaluations`` is set.
 
     Notes
     -----
@@ -670,6 +734,11 @@ def sample_set_hit_and_run(
         or number_samples < 0
     ):
         raise ValueError("number_samples must be a nonnegative integer")
+    if _require_sampling_controls(controls).maximum_evaluations is not None:
+        raise ValueError(
+            "sample_set_hit_and_run does not support controls.maximum_evaluations; "
+            "its walk budgets limit the work"
+        )
     if region_limit_line_search_options is not None:
         if isinstance(region_limit_line_search_options, Mapping):
             normalized_options = {

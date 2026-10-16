@@ -199,7 +199,7 @@ def test_component_evolution_exports_into_new_nested_directory(tmp_path: Path) -
             save_is_acceptable=True,
             save_candidate_regions_before_trim=True,
             save_candidate_regions_after_trim=True,
-            candidate_sampler=lambda regions, layout, count, rng: SamplingResult(
+            candidate_sampler=lambda regions, layout, count, rng, *, controls: SamplingResult(
                 np.array([[0.4], [0.6]]), np.empty((0, 1)), count, 1
             ),
         ),

@@ -17,10 +17,8 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-import inspect
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from functools import partial
 from typing import ClassVar, Literal, Protocol, cast, runtime_checkable
 
 import numpy as np
@@ -784,42 +782,18 @@ class MultiFidelityOutput(ImmutableArrayRecord):
     raw_physical_feasibility_deficit: FloatArray | None = None
 
 
-def _decision_accepts_samples(decision: Callable[..., BoolArray]) -> bool:
-    """Return whether a decision function requires the sample and evaluation."""
-    try:
-        signature = inspect.signature(decision)
-    except (TypeError, ValueError):
-        return True
-    required_positional = 0
-    for parameter in signature.parameters.values():
-        if parameter.kind is inspect.Parameter.VAR_POSITIONAL:
-            return True
-        if (
-            parameter.kind
-            in (
-                inspect.Parameter.POSITIONAL_ONLY,
-                inspect.Parameter.POSITIONAL_OR_KEYWORD,
-            )
-            and parameter.default is inspect.Parameter.empty
-        ):
-            required_positional += 1
-    return required_positional >= 2
-
-
 @dataclass(frozen=True, slots=True)
 class MultiFidelityEvaluator:
     """Use high fidelity only for samples selected by a low-fidelity result.
 
-    ``decision`` receives the evaluated design sample and the complete
-    low-fidelity evaluation, and must return a Boolean mask of shape
-    ``(n_samples,)``.  These are the decision-function input and result rules, in
-    which the sample matrix precedes the low-fidelity deficits and evaluator
-    output, so that a decision may depend on the designs themselves and not
-    only on their deficits.  A single-argument decision function receiving just the
-    evaluation is still accepted, and is detected from the decision function parameter list.
-    Optional positional configuration parameters on a legacy decision function do not
-    change that classification. Decision functions whose parameter list cannot be inspected
-    are called with both arguments. High-fidelity rows replace the corresponding
+    The evaluator always calls ``decision(samples, low_evaluation)`` with the evaluated
+    design sample and the complete low-fidelity evaluation. The decision must return a
+    Boolean mask of shape ``(n_samples,)``. The sample matrix precedes the low-fidelity
+    and result rules, in which the sample matrix precedes the low-fidelity deficits and
+    evaluator output, so that a decision may depend on the designs themselves and not
+    only on their deficits. A decision that uses only the evaluation still accepts the
+    sample as its first argument, as :func:`score_threshold_decision` does. Bind decision
+    options with ``functools.partial``. High-fidelity rows replace the corresponding
     low-fidelity rows without changing input order.
     Low fidelity uses an approximate model; high fidelity uses a more detailed model.
     The selection mask contains true for rows that require high-fidelity replacement.
@@ -835,12 +809,9 @@ class MultiFidelityEvaluator:
         Evaluator applied to every input row.
     high_fidelity : DesignEvaluator
         Evaluator applied only to rows selected by ``decision``.
-    decision : Callable[[FloatArray, DesignEvaluation], BoolArray] or \
-Callable[[DesignEvaluation], BoolArray]
-        Function or callable object that returns the high-fidelity selection mask aligned with input
-        rows. It takes
-        either the design sample and the low-fidelity evaluation or only the
-        latter.
+    decision : Callable[[FloatArray, DesignEvaluation], BoolArray]
+        Function or callable object called as ``decision(samples, low_evaluation)``. It returns
+        the high-fidelity selection mask aligned with input rows.
     low_schema, high_schema : EvaluationSchema or None
         Optional declarations for opaque child evaluators. Otherwise, query an
         optional child ``get_channel_schema()`` method without model work.
@@ -848,10 +819,7 @@ Callable[[DesignEvaluation], BoolArray]
 
     low_fidelity: DesignEvaluator
     high_fidelity: DesignEvaluator
-    decision: (
-        Callable[[FloatArray, DesignEvaluation], BoolArray]
-        | Callable[[DesignEvaluation], BoolArray]
-    )
+    decision: Callable[[FloatArray, DesignEvaluation], BoolArray]
     model_work: ModelWorkPolicy = field(default_factory=ModelWorkPolicy)
     low_schema: EvaluationSchema | None = None
     high_schema: EvaluationSchema | None = None
@@ -947,17 +915,11 @@ Callable[[DesignEvaluation], BoolArray]
                 "physical",
             )
         decision_evaluation = DesignEvaluation(performance, physical, low.metadata)
-        if samples.shape[0] == 0:
-            selected = np.zeros(0, dtype=bool)
-        elif _decision_accepts_samples(self.decision):
-            selected = cast(
-                Callable[[FloatArray, DesignEvaluation], BoolArray],
-                self.decision,
-            )(samples, decision_evaluation)
-        else:
-            selected = cast(Callable[[DesignEvaluation], BoolArray], self.decision)(
-                decision_evaluation
-            )
+        selected = (
+            np.zeros(0, dtype=bool)
+            if samples.shape[0] == 0
+            else self.decision(samples, decision_evaluation)
+        )
         uncertain = np.asarray(selected)
         if uncertain.dtype != np.bool_:
             raise TypeError("multi-fidelity decision must return a Boolean mask")
@@ -1081,6 +1043,7 @@ def _align_validity_requirement(
 
 
 def score_threshold_decision(
+    samples: FloatArray,
     evaluation: DesignEvaluation,
     *,
     performance_threshold: float | tuple[float, float] | None = None,
@@ -1114,6 +1077,10 @@ def score_threshold_decision(
 
     Parameters
     ----------
+    samples : FloatArray
+        Design rows aligned with ``evaluation``. This rule uses only the scores, so it
+        ignores the sample values. The argument gives the function the decision signature
+        of :class:`MultiFidelityEvaluator`.
     evaluation : DesignEvaluation
         Deficit matrices whose rows are classified.
     performance_threshold, physical_threshold : float or (float, float), optional
@@ -1321,9 +1288,16 @@ class CompensationOptimizer(Protocol):
         initial_design: FloatArray,
         lower_bound: FloatArray,
         upper_bound: FloatArray,
+        *,
+        scoring: CompensationScoring,
+        noisy_repeats: bool,
         **options: object,
     ) -> CompensationOptimizationStep:
-        """Optimize bounded B-space variables for a fixed A-space design."""
+        """Optimize bounded B-space variables for a fixed A-space design.
+
+        The compensation evaluator always passes its ``scoring`` policy and ``noisy_repeats``
+        setting, followed by ``optimizer_options``.
+        """
         ...
 
 
@@ -1795,9 +1769,13 @@ class CompensationEvaluator:
         vector is accepted as well and is split by ``a_space_mask``, its A-space
         part being exposed through ``a_space_initial_design``.
     optimizer : Callable[..., CompensationOptimizationStep]
-        Bounded optimization strategy for the compensating B variables.
+        Bounded optimization strategy for the compensating B variables. The evaluator always
+        calls ``optimizer(evaluate_b_space, initial_design, lower_bound, upper_bound,
+        scoring=scoring, noisy_repeats=noisy_repeats, **optimizer_options)``. See
+        :class:`CompensationOptimizer`.
     optimizer_options : Mapping[str, object]
-        Keyword arguments forwarded to the bounded optimizer.
+        Keyword arguments forwarded to the bounded optimizer. They cannot contain ``scoring``
+        or ``noisy_repeats``, which the evaluator passes.
     a_space_order_passes : int | None, default=1
         Number of leading A-space rows tried as nearest-neighbor path starts; ``None`` tries all
         within the cap.
@@ -1877,13 +1855,13 @@ class CompensationEvaluator:
     scoring : CompensationScoring
         One policy for initial ranking, built-in objective, final ranking and
         retained score. Satisfaction checks use deficits independently of scores.
-        For the native optimizer, including ``functools.partial`` configuration,
-        this policy overrides optimizer-bound scoring options.
+        The evaluator passes this policy to every optimizer as ``scoring``. It replaces a
+        ``scoring`` value bound with ``functools.partial``.
     use_additional_initial : bool, default=True
         Enable the additional-start source independently of the given start.
     noisy_repeats : bool, default=False
         Retain repeated starts and disable built-in optimizer cache reuse.
-        This setting also overrides the native optimizer's bound repeat policy.
+        The evaluator passes this setting to every optimizer as ``noisy_repeats``.
     verify_optimizer_evaluation : bool, default=True
         Resolve each returned design against owned base-model evidence before
         decisions. Identical repeatable designs reuse owned evidence;
@@ -2088,6 +2066,12 @@ class CompensationEvaluator:
             if not isinstance(getattr(self, name), bool):
                 raise TypeError(f"{name} must be bool")
         self.optimizer_options = dict(self.optimizer_options)
+        for name in ("scoring", "noisy_repeats"):
+            if name in self.optimizer_options:
+                raise ValueError(
+                    f"optimizer_options cannot contain {name!r}; the evaluator passes it, "
+                    f"so set the CompensationEvaluator field {name!r}"
+                )
         self.a_space_distance_options = dict(self.a_space_distance_options)
         if self.a_space_degenerate_distance_policy not in ("error", "euclidean", "pseudoinverse"):
             raise ValueError(
@@ -2424,13 +2408,6 @@ class CompensationEvaluator:
                 closest_options,
                 degenerate_distance_policy=self.a_space_degenerate_distance_policy,
             )
-        optimizer_options = dict(self.optimizer_options)
-        native_optimizer = self.optimizer
-        while isinstance(native_optimizer, partial):
-            native_optimizer = native_optimizer.func
-        if native_optimizer is scipy_compensation_optimizer:
-            optimizer_options["scoring"] = self.scoring
-            optimizer_options["noisy_repeats"] = self.noisy_repeats
         b_space_center = (
             Box(self.b_space_lower_bound, self.b_space_upper_bound).interpolate(
                 np.full((1, self._b_indices.size), 0.5)
@@ -2544,7 +2521,9 @@ class CompensationEvaluator:
                         initial_candidate.design,
                         self.b_space_lower_bound,
                         self.b_space_upper_bound,
-                        **optimizer_options,
+                        scoring=self.scoring,
+                        noisy_repeats=self.noisy_repeats,
+                        **self.optimizer_options,
                     )
                     if optimized.design.shape != (self._b_indices.size,):
                         raise ValueError(

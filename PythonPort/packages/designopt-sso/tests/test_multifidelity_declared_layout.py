@@ -79,9 +79,9 @@ def test_selection_changes_values_but_preserves_declared_group_widths(mask: list
         physical_model=_IdentityPredictor(),
         treat_designs_outside_prediction_range_as_bad=True,
     )
-    result = MultiFidelityEvaluator(_exact, high, lambda evaluation: np.array(mask)).evaluate(
-        np.array([[-0.5], [2.0]])
-    )
+    result = MultiFidelityEvaluator(
+        _exact, high, lambda samples, evaluation: np.array(mask)
+    ).evaluate(np.array([[-0.5], [2.0]]))
     assert result.performance_deficit.shape == (2, 2)
     assert result.physical_feasibility_deficit.shape == (2, 2)
     np.testing.assert_allclose(result.performance_deficit[:, 0], [-0.5, 2.0], atol=1e-12)
@@ -150,7 +150,7 @@ def test_observed_width_and_role_must_agree_with_known_schema() -> None:
     wrong_width = MultiFidelityEvaluator(
         _exact,
         _forbidden,
-        lambda evaluation: np.zeros(1, dtype=bool),
+        lambda samples, evaluation: np.zeros(1, dtype=bool),
         low_schema=EvaluationSchema(2, 1),
     )
     with pytest.raises(ValueError, match="declared schema"):
@@ -254,22 +254,28 @@ def test_schema_discovery_preserves_unknowns_and_uses_surrogate_training_width()
 @pytest.mark.parametrize("status", ["NoErrorsObserved", "InsufficientEvidence"])
 def test_unavailable_calibration_with_explicit_status_selects_all(status: str) -> None:
     """Lack of observed calibration errors never silently certifies untested predictions."""
+    samples = np.zeros((3, 1))
     evaluation = DesignEvaluation([[-4.0], [-0.1], [2.0]], np.empty((3, 0)))
-    selected = score_threshold_decision(evaluation, performance_calibration_status=status)
+    selected = score_threshold_decision(samples, evaluation, performance_calibration_status=status)
     np.testing.assert_array_equal(selected, [True, True, True])
-    np.testing.assert_array_equal(score_threshold_decision(evaluation), [False, False, False])
+    np.testing.assert_array_equal(
+        score_threshold_decision(samples, evaluation), [False, False, False]
+    )
 
 
 def test_empirical_no_error_policy_requires_and_uses_an_explicit_interval() -> None:
     """An explicit empirical band selects only its scored rows and rejects an unavailable band."""
+    samples = np.zeros((3, 1))
     evaluation = DesignEvaluation([[-4.0], [-0.1], [2.0]], np.empty((3, 0)))
     with pytest.raises(ValueError, match="explicit interval"):
         score_threshold_decision(
+            samples,
             evaluation,
             performance_calibration_status="NoErrorsObserved",
             no_errors_observed_policy="empirical",
         )
     selected = score_threshold_decision(
+        samples,
         evaluation,
         performance_threshold=0.2,
         performance_calibration_status="NoErrorsObserved",
@@ -280,10 +286,14 @@ def test_empirical_no_error_policy_requires_and_uses_an_explicit_interval() -> N
 
 def test_physical_calibration_status_and_interval_are_independent() -> None:
     """Physical calibration can force refinement independently of disabled performance rules."""
+    samples = np.zeros((2, 1))
     evaluation = DesignEvaluation([[-4.0], [-2.0]], [[-3.0], [0.1]])
-    selected = score_threshold_decision(evaluation, physical_calibration_status="NoErrorsObserved")
+    selected = score_threshold_decision(
+        samples, evaluation, physical_calibration_status="NoErrorsObserved"
+    )
     np.testing.assert_array_equal(selected, [True, True])
     selected = score_threshold_decision(
+        samples,
         evaluation,
         physical_threshold=0.2,
         physical_calibration_status="ObservedErrors",
@@ -293,9 +303,11 @@ def test_physical_calibration_status_and_interval_are_independent() -> None:
 
 def test_conservative_calibration_still_validates_supplied_intervals() -> None:
     """A conservative selection does not hide invalid configuration values."""
+    samples = np.zeros((1, 1))
     evaluation = DesignEvaluation([[-1.0]], np.empty((1, 0)))
     with pytest.raises(ValueError, match="lower bound"):
         score_threshold_decision(
+            samples,
             evaluation,
             performance_threshold=(1.0, -1.0),
             performance_calibration_status="NoErrorsObserved",

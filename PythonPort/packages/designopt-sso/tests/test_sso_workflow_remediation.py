@@ -31,13 +31,14 @@ from designopt.sso import (
     PlanarCut,
     PlanarRegion,
     RegionDefinition,
+    SamplingControls,
     SamplingResult,
     ShapeType,
     optimize_components,
+    sample_component_shapes,
     sample_individual_feasible,
     scipy_compensation_optimizer,
 )
-from designopt.sso._component_regions import _SamplerCounts, sample_component_shapes
 from designopt.sso._geometry_policy import GeometryUnavailableError
 from designopt.sso.batch import (
     batch_sso_stochastic_analysis,
@@ -105,38 +106,37 @@ def test_simple_shape_completion_counts_local_rows() -> None:
     """Two missing component coordinates require two local completion proposals."""
     domain = Box([0, 0], [1, 1])
     layout = ComponentLayout(([0], [1]), 2)
-    counts = _SamplerCounts()
-    rows = sample_component_shapes(
+    result = sample_component_shapes(
         shape_regions(second_has_definition=False),
         layout,
         domain,
         ShapeType.SIMPLE,
         np.random.default_rng(9),
-        counts=counts,
     )
+    rows = result.samples
     assert rows.shape == (2, 2)
+    assert result.padding_samples.shape == (0, 2)
     assert np.all(domain.classify(rows)[0])
     assert np.min(rows[:, 0]) == pytest.approx(0.0)
     assert np.max(rows[:, 0]) == pytest.approx(1.0)
-    assert counts.proposals == 2
+    assert result.attempted_count == 2
 
 
-def test_advanced_shapes_report_native_complement_work() -> None:
+def test_advanced_shapes_report_complement_sampler_work() -> None:
     """Two boundaries per component require eight local complement proposals."""
     domain = Box([0, 0], [1, 1])
     layout = ComponentLayout(([0], [1]), 2)
-    counts = _SamplerCounts()
-    rows = sample_component_shapes(
+    result = sample_component_shapes(
         shape_regions(),
         layout,
         domain,
         ShapeType.ADVANCED,
         np.random.default_rng(9),
-        counts=counts,
     )
-    assert rows.shape == (4, 2)
-    assert np.all(domain.classify(rows)[0])
-    assert counts.proposals == 8
+    assert result.samples.shape == (4, 2)
+    assert result.padding_samples.shape == (0, 2)
+    assert np.all(domain.classify(result.samples)[0])
+    assert result.attempted_count == 8
 
 
 @pytest.mark.parametrize("phase", ["exploration", "consolidation"])
@@ -149,9 +149,11 @@ def test_advanced_shapes_count_primary_and_complement_proposals_in_each_phase(ph
         layout: ComponentLayout,
         count: int,
         rng: np.random.Generator,
+        *,
+        controls: SamplingControls,
     ) -> SamplingResult:
         """Return controlled feasible designs with truthful local proposal units."""
-        del regions, rng
+        del regions, rng, controls
         generated.append(count * len(layout.indices))
         return SamplingResult(
             np.full((count, layout.dimension), 0.5),
@@ -195,8 +197,8 @@ def test_advanced_shapes_count_primary_and_complement_proposals_in_each_phase(ph
 
 
 @pytest.mark.parametrize("mode", ["partial", "configured"])
-def test_native_sampling_wrappers_preserve_bound_proposal_caps(mode: str) -> None:
-    """Native rejection work cannot exceed the bound sampler proposal budget."""
+def test_sampler_proposals_cannot_exceed_maximum_sampler_evaluations(mode: str) -> None:
+    """Rejection work stops at the configured three-proposal cap."""
     generated = []
 
     def rejected(box: Box, count: int, rng: np.random.Generator) -> FloatArray:
@@ -214,24 +216,18 @@ def test_native_sampling_wrappers_preserve_bound_proposal_caps(mode: str) -> Non
         number_samples=1,
         use_padding=False,
         apply_leanness=LeannessPolicy.NEVER,
+        maximum_sampler_evaluations=3,
     )
     if mode == "partial":
         config = ComponentSsoOptions(
             **options,
-            candidate_sampler=partial(
-                sample_individual_feasible,
-                sampler=rejected,
-                maximum_evaluations=3,
-            ),
+            candidate_sampler=partial(sample_individual_feasible, sampler=rejected),
         )
     else:
         config = sso_stochastic_options(
             "component",
             options,
-            candidate_space_sampling_options={
-                "sampler": rejected,
-                "maximum_evaluations": 3,
-            },
+            candidate_space_sampling_options={"sampler": rejected},
         )
     with pytest.raises(RuntimeError, match="sampling limit"):
         optimize_components(
@@ -245,70 +241,133 @@ def test_native_sampling_wrappers_preserve_bound_proposal_caps(mode: str) -> Non
     assert sum(len(rows) for rows in generated) == 3
 
 
-def test_native_sampling_wrapper_preflight_preserves_rng_when_minimum_cannot_fit() -> None:
-    """Two components need four local rows; a bound three-proposal budget cannot supply them."""
-    config = ComponentSsoOptions(
-        maximum_exploration_iterations=0,
-        maximum_consolidation_iterations=1,
-        number_samples=2,
-        candidate_sampler=partial(sample_individual_feasible, maximum_evaluations=3),
+def _wrapped_individual_sampler(wrapping: str) -> object:
+    """Return the built-in individual sampler, plain or wrapped in a selected way."""
+    if wrapping == "plain":
+        return sample_individual_feasible
+    if wrapping == "partial":
+        return partial(sample_individual_feasible, maximum_batches=1000)
+    return lambda regions, layout, count, rng, *, controls: sample_individual_feasible(
+        regions, layout, count, rng, controls=controls
     )
+
+
+def _inside_centered_circle(samples: FloatArray) -> DesignEvaluation:
+    """Accept designs inside the circle of radius 0.5 around (0.5, 0.5)."""
+    radius = np.sum((samples - 0.5) ** 2, axis=1, keepdims=True)
+    return DesignEvaluation(radius - 0.25, np.empty((len(samples), 0)))
+
+
+def test_sampler_wrapping_does_not_change_a_capped_run() -> None:
+    """Plain, partial, and lambda forms of one sampler receive the same controls."""
+    runs = [
+        optimize_components(
+            _inside_centered_circle,
+            Box([0.3, 0.3], [0.7, 0.7]),
+            Box([0, 0], [1, 1]),
+            ComponentLayout(([0], [1]), 2),
+            options=ComponentSsoOptions(
+                maximum_exploration_iterations=3,
+                maximum_consolidation_iterations=2,
+                number_samples=10,
+                maximum_sampler_evaluations=200,
+                candidate_sampler=_wrapped_individual_sampler(wrapping),
+            ),
+            rng=np.random.default_rng(5),
+        )
+        for wrapping in ("plain", "partial", "lambda")
+    ]
+    reference = runs[0]
+    assert reference.iterations
+    for run in runs[1:]:
+        assert run.termination_reason is reference.termination_reason
+        assert len(run.iterations) == len(reference.iterations)
+        assert run.final_measure == pytest.approx(reference.final_measure, rel=1e-12, abs=1e-12)
+        assert [record.sampler_proposals for record in run.iterations] == [
+            record.sampler_proposals for record in reference.iterations
+        ]
+
+
+@pytest.mark.parametrize("wrapping", ["plain", "partial", "lambda"])
+def test_sampler_cap_below_component_minimum_stops_before_sampling(wrapping: str) -> None:
+    """Two components need four local rows; a three-proposal cap cannot supply them."""
+    evaluated = []
+
+    def model(samples: FloatArray) -> DesignEvaluation:
+        """Record model work, which the cap must prevent."""
+        evaluated.append(len(samples))
+        return accepted(samples)
+
     generator = np.random.default_rng(2)
     initial_state = generator.bit_generator.state
     result = optimize_components(
-        accepted,
+        model,
         Box([0, 0], [1, 1]),
         Box([0, 0], [1, 1]),
         ComponentLayout(([0], [1]), 2),
-        options=config,
+        options=ComponentSsoOptions(
+            maximum_exploration_iterations=0,
+            maximum_consolidation_iterations=1,
+            number_samples=2,
+            maximum_sampler_evaluations=3,
+            candidate_sampler=_wrapped_individual_sampler(wrapping),
+        ),
         rng=generator,
     )
     assert not result.iterations
-    assert result.termination_reason.value == "work-limit"
+    assert not evaluated
+    assert result.termination_reason is SsoTerminationReason.WORK_LIMIT
     assert generator.bit_generator.state == initial_state
 
 
-@pytest.mark.parametrize(
-    "field,value",
-    [
-        ("maximum_evaluations", 0),
-        ("maximum_evaluations", -1),
-        ("maximum_evaluations", False),
-        ("maximum_padding", False),
-    ],
-)
-@pytest.mark.parametrize("mode", ["partial", "configured"])
-def test_native_sampler_bound_limits_are_validated_before_preflight(
-    field: str,
-    value: int | bool,
-    mode: str,
-) -> None:
-    """Invalid native limits fail before sampling instead of becoming a work-limit result."""
-    domain = Box([0], [1])
-    options = dict(
-        maximum_exploration_iterations=0, maximum_consolidation_iterations=1, number_samples=1
+@pytest.mark.parametrize("use_padding", [True, False])
+def test_custom_sampler_receives_the_configured_caps_in_controls(use_padding: bool) -> None:
+    """The sampler sees the proposal cap and the padding cap, or zero padding when disabled."""
+    received: list[SamplingControls] = []
+
+    def sampler(
+        regions: object,
+        layout: ComponentLayout,
+        count: int,
+        rng: np.random.Generator,
+        *,
+        controls: SamplingControls,
+    ) -> SamplingResult:
+        """Record the controls and return controlled feasible rows."""
+        del regions, rng
+        received.append(controls)
+        return SamplingResult(
+            np.full((count, layout.dimension), 0.5), np.empty((0, layout.dimension)), count, 1
+        )
+
+    optimize_components(
+        accepted,
+        Box([0], [1]),
+        Box([0], [1]),
+        ComponentLayout(([0],), 1),
+        options=ComponentSsoOptions(
+            maximum_exploration_iterations=0,
+            maximum_consolidation_iterations=1,
+            number_samples=2,
+            maximum_padding=4,
+            use_padding=use_padding,
+            maximum_sampler_evaluations=7,
+            candidate_sampler=sampler,
+            use_shape_samples_consolidation=False,
+            apply_leanness=LeannessPolicy.NEVER,
+        ),
+        rng=np.random.default_rng(3),
     )
-    if mode == "partial":
-        config = ComponentSsoOptions(
-            **options,
-            candidate_sampler=partial(sample_individual_feasible, **{field: value}),
-        )
-    else:
-        config = sso_stochastic_options(
-            "component", options, candidate_space_sampling_options={field: value}
-        )
-    generator = np.random.default_rng(2)
-    initial_state = generator.bit_generator.state
-    with pytest.raises(ValueError, match=field):
-        optimize_components(
-            accepted,
-            domain,
-            domain,
-            ComponentLayout(([0],), 1),
-            options=config,
-            rng=generator,
-        )
-    assert generator.bit_generator.state == initial_state
+    assert received
+    assert all(item.maximum_evaluations == 7 for item in received)
+    assert all(item.maximum_padding == (4 if use_padding else 0) for item in received)
+
+
+@pytest.mark.parametrize("value", [0, -1, False])
+def test_invalid_maximum_sampler_evaluations_is_rejected_by_options(value: int | bool) -> None:
+    """A proposal cap must be a positive integer or None."""
+    with pytest.raises(ValueError, match="maximum_sampler_evaluations"):
+        ComponentSsoOptions(maximum_sampler_evaluations=value)
 
 
 @pytest.mark.parametrize("stage", ["ordinary", "intermediate", "final"])
@@ -354,10 +413,15 @@ def test_component_geometry_unavailable_preserves_evidence_and_reports_truthfull
             )
 
     def sampler(
-        regions: object, layout: ComponentLayout, count: int, rng: np.random.Generator
+        regions: object,
+        layout: ComponentLayout,
+        count: int,
+        rng: np.random.Generator,
+        *,
+        controls: SamplingControls,
     ) -> SamplingResult:
         """Supply two in-box rows with manually controlled requirement classes."""
-        del regions, count, rng
+        del regions, count, rng, controls
         rows = domain.interpolate(np.array([[0.2] * layout.dimension, [0.8] * layout.dimension]))
         return SamplingResult(rows, np.empty((0, layout.dimension)), 2, 1)
 
@@ -437,8 +501,8 @@ def test_component_geometry_unavailable_preserves_evidence_and_reports_truthfull
         assert np.all(region.classify(region.bounds.interpolate([[0.2], [0.8]])).is_inside)
 
 
-@pytest.mark.parametrize("wrapped", [False, True])
-def test_native_compensation_wrappers_use_evaluator_scoring(wrapped: bool) -> None:
+@pytest.mark.parametrize("wrapping", ["plain", "partial", "lambda"])
+def test_compensation_optimizer_wrappers_use_evaluator_scoring(wrapping: str) -> None:
     """The selected quadratic objective has its analytic minimum at B=0.8."""
 
     def model(samples: FloatArray) -> DesignEvaluation:
@@ -454,13 +518,15 @@ def test_native_compensation_wrappers_use_evaluator_scoring(wrapped: bool) -> No
         del weights
         return deficits[:, 1]
 
-    optimizer = scipy_compensation_optimizer
-    if wrapped:
-        optimizer = partial(
+    optimizer = {
+        "plain": scipy_compensation_optimizer,
+        "partial": partial(
             partial(scipy_compensation_optimizer, method="SLSQP"),
             scoring=CompensationScoring(),
             noisy_repeats=True,
-        )
+        ),
+        "lambda": lambda *args, **kwargs: scipy_compensation_optimizer(*args, **kwargs),
+    }[wrapping]
     evaluated = CompensationEvaluator(
         model,
         [True, False],
@@ -497,7 +563,7 @@ def test_compensation_attributes_actual_nested_leaf_rows(nested: bool) -> None:
     base = MultiFidelityEvaluator(
         low,
         high,
-        lambda evaluation: np.ones(len(evaluation.performance_deficit), dtype=bool),
+        lambda samples, evaluation: np.ones(len(samples), dtype=bool),
     )
     if nested:
         base = CompensationEvaluator(
@@ -537,7 +603,7 @@ def test_nested_leaf_work_still_stops_before_global_budget_is_exceeded() -> None
     base = MultiFidelityEvaluator(
         leaf,
         leaf,
-        lambda evaluation: np.ones(len(evaluation.performance_deficit), dtype=bool),
+        lambda samples, evaluation: np.ones(len(samples), dtype=bool),
     )
     evaluator = CompensationEvaluator(
         base,
@@ -774,10 +840,15 @@ def test_component_progress_measure_matches_the_accepted_iteration_state(
     domain = Box([0.0], [1.0])
 
     def sampler(
-        regions: Sequence[object], layout: ComponentLayout, count: int, rng: np.random.Generator
+        regions: Sequence[object],
+        layout: ComponentLayout,
+        count: int,
+        rng: np.random.Generator,
+        *,
+        controls: SamplingControls,
     ) -> SamplingResult:
         """Return one retained point and one rejected point inside the input interval."""
-        del regions, layout, count, rng
+        del regions, layout, count, rng, controls
         return SamplingResult(np.array([[0.2], [0.8]]), np.empty((0, 1)), 2, 1)
 
     def evaluate(points: np.ndarray) -> DesignEvaluation:

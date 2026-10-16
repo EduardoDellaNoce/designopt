@@ -255,12 +255,12 @@ class BatchFactoryCompletionTests(unittest.TestCase):
         del rng
         return evaluator.marker
 
-    def test_zero_argument_factory_is_supported_and_isolated(self) -> None:
-        """A zero-input factory creates one evaluator per case."""
+    def test_factory_that_ignores_the_case_creates_one_evaluator_per_case(self) -> None:
+        """A factory that does not use case data still creates an isolated evaluator per case."""
 
         calls = 0
 
-        def factory() -> MinimalEvaluator:
+        def factory(_case: BatchCase) -> MinimalEvaluator:
             nonlocal calls
             calls += 1
             return MinimalEvaluator(f"factory-{calls}")
@@ -289,7 +289,7 @@ class BatchFactoryCompletionTests(unittest.TestCase):
 
         cases = (BatchCase("one", "", {}),)
         with self.assertRaisesRegex(TypeError, "DesignEvaluator"):
-            run_batch(cases, forbidden_runner, evaluator_factory=lambda: object())
+            run_batch(cases, forbidden_runner, evaluator_factory=lambda _case: object())
 
     def test_invalid_case_sequence_is_rejected_before_runner(self) -> None:
         """An invalid later case prevents any partial batch."""

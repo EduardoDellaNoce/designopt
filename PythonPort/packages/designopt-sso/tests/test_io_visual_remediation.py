@@ -40,9 +40,9 @@ from designopt.sso import (
 from designopt.sso.batch import (
     BatchResult,
     BatchRun,
-    _configure_callback,
     batch_sso_stochastic_analysis,
     run_batch,
+    sso_stochastic_options,
 )
 from designopt.sso.plotting import (
     plot_candidate_space_1d,
@@ -208,16 +208,44 @@ def test_typed_blank_and_explicit_infinite_caps_preserve_intent() -> None:
     assert result.metrics == (7, None)
 
 
-def test_bound_callback_keeps_tighter_outer_pass_cap() -> None:
-    """Configuration cannot override a stricter hard pass budget supplied by its caller."""
-
-    def callback(*, maximum_passes: int) -> int:
-        """Return the cap observed by the actual configured function."""
-        return maximum_passes
-
-    bound = _configure_callback(callback, {"maximum_passes": 8})
-    assert bound(maximum_passes=3) == 3
-    assert bound(maximum_passes=10) == 8
+@pytest.mark.parametrize(
+    ("solution_space_type", "options_name", "options", "key"),
+    [
+        ("box", "TrimmingOperationOptions", {"MaximumPasses": 3}, "maximum_passes"),
+        (
+            "component",
+            "CandidateSpaceSamplingOptions",
+            {"MaxFunctionEvaluations": 5},
+            "MaxFunctionEvaluations",
+        ),
+        (
+            "component",
+            "CandidateSpaceSamplingOptions",
+            {"MaxNumberPaddingSamples": 2},
+            "MaxNumberPaddingSamples",
+        ),
+        (
+            "component",
+            "TrimmingOperationOptions",
+            {"geometry_work": GeometryWorkPolicy(maximum_cells=30)},
+            "geometry_work",
+        ),
+        (
+            "component",
+            "TrimmingOperationOptions",
+            {"retain_diagnostics": True},
+            "retain_diagnostics",
+        ),
+        ("component", "TrimmingOperationOptions", {"controls": None}, "controls"),
+        ("box", "SamplingMethodOptions", {"RandomStream": 3}, "RandomStream"),
+    ],
+)
+def test_batch_callback_options_reject_values_that_the_workflow_passes(
+    solution_space_type: str, options_name: str, options: dict[str, object], key: str
+) -> None:
+    """Caps and the random generator reach callbacks only through the workflow."""
+    with pytest.raises(ValueError, match=key):
+        sso_stochastic_options(solution_space_type, {options_name: options})
 
 
 @pytest.mark.parametrize(
@@ -427,45 +455,6 @@ def test_empty_batch_runs_return_empty_results_without_work() -> None:
     assert run_batch((), runner).runs == ()
 
 
-def test_bound_geometry_policies_intersect_and_keep_diagnostics_opt_in() -> None:
-    """Bound trimming policies cannot relax caller caps or re-enable disabled diagnostics."""
-
-    def callback(
-        *, geometry_work: GeometryWorkPolicy, retain_diagnostics: bool
-    ) -> tuple[int, bool]:
-        """Return the effective work limit and retention choice observed by the supplied function
-        or object.
-        """
-        return geometry_work.maximum_cells, retain_diagnostics
-
-    bound = _configure_callback(
-        callback,
-        {
-            "geometry_work": GeometryWorkPolicy(maximum_cells=30),
-            "retain_diagnostics": True,
-        },
-    )
-    assert bound(
-        geometry_work=GeometryWorkPolicy(maximum_cells=11),
-        retain_diagnostics=False,
-    ) == (11, False)
-    assert bound(
-        geometry_work=GeometryWorkPolicy(maximum_cells=60),
-        retain_diagnostics=True,
-    ) == (30, True)
-
-
-def test_bound_callback_preserves_positional_outer_pass_cap() -> None:
-    """A positional hard pass budget survives configured keyword binding."""
-
-    def callback(maximum_passes: int) -> int:
-        """Return the observed pass budget."""
-        return maximum_passes
-
-    bound = _configure_callback(callback, {"maximum_passes": 8})
-    assert bound(3) == 3
-
-
 @pytest.mark.parametrize("size", [0, 1])
 def test_projection_empty_and_fully_disabled_channels_keep_neutral_score(size: int) -> None:
     """Absent requirements and disabled physical requirements keep the neutral good score."""
@@ -621,7 +610,7 @@ def test_projection_rejects_complex_sampler_output_without_discarding_imaginary_
             """Fail if complex output is silently coerced and reaches evaluation."""
             raise AssertionError("unexpected evaluation")
 
-    def sampler(box: Box, number_samples: int, *, rng: np.random.Generator) -> np.ndarray:
+    def sampler(box: Box, number_samples: int, rng: np.random.Generator) -> np.ndarray:
         """Return a controlled complex with one sample per row design batch."""
         return np.full((number_samples, box.dimension), 0.5 + 0j)
 

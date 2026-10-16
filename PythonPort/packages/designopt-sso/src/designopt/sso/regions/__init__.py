@@ -55,6 +55,7 @@ from .planar import (
     prune_planar_cuts,
 )
 from .sampling import (
+    SamplingControls,
     SamplingResult,
     sample_all_feasible,
     sample_individual_feasible,
@@ -84,6 +85,7 @@ __all__ = [
     "RegionClassification",
     "RegionDefinition",
     "RegionQuery",
+    "SamplingControls",
     "SamplingMethod",
     "SamplingResult",
     "TrimmableCandidateRegion",

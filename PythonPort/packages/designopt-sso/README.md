@@ -30,6 +30,11 @@ Observed widths and explicit metadata roles must agree with known declarations.
 Combined metadata retains ordinary raw deficits separately from validity requirements.
 Unused high-fidelity metadata remains `None`.
 
+The evaluator always calls the decision as `decision(samples, low_evaluation)`.
+A decision can therefore use the design values as well as the low-fidelity deficits.
+`score_threshold_decision(samples, evaluation, ...)` uses only the scores and ignores the sample values.
+Bind its options with `functools.partial(score_threshold_decision, performance_threshold=0.15)`.
+
 Pass calibration statuses to `score_threshold_decision` through `performance_calibration_status` and `physical_calibration_status`.
 An unavailable threshold without a status disables that group.
 `NoErrorsObserved` uses the conservative policy by default and selects every row for high-fidelity evaluation.
@@ -70,7 +75,8 @@ These rules prevent construction of an unexpectedly large complete assignment se
 
 Draw proposals and keep only points inside the required regions. This is rejection sampling.
 Rejection samplers request only the remaining rows and unused proposal allowance.
-For both all-feasible and individual-feasible sampling, `maximum_evaluations` limits all generated proposals in the operation.
+For both all-feasible and individual-feasible sampling, `controls.maximum_evaluations` limits all generated proposals in the operation.
+`controls` is a `SamplingControls` record; see [Custom callbacks](#custom-callbacks).
 The count includes fresh rows used to fill padding.
 Independent component sampling also accepts `maximum_evaluations_per_component`.
 If completing optional padding would exceed a limit, retain less padding.
@@ -231,6 +237,7 @@ Unsupported analytical or custom comparisons raise an error.
 A complete iteration must fit its remaining allowance. Padding and shape rows are not evaluated.
 `maximum_trimming_passes` limits each trimming search.
 `maximum_shape_samples` checks constructed shape rows before sampling and defaults to 100000.
+`maximum_sampler_evaluations` caps the candidate-region proposals of each sampler call. It defaults to `None`, no cap.
 These controls do not limit every solver operation or total elapsed time.
 The optimizers have no memory or row caps beyond these budgets.
 Memory and run time follow the sample counts, iteration counts, and retention flags that you choose.
@@ -310,6 +317,33 @@ The standard error estimates sampling uncertainty. It does not prove feasibility
 ## Custom callbacks
 
 A function supplied for the workflow to call is a callback.
+Each strategy kind has one fixed call. The orchestrator passes its caps in a frozen keyword-only `controls` record.
+
+| Strategy | Call | `controls` record and fields | SSO options that set the fields |
+| --- | --- | --- | --- |
+| `candidate_sampler` | `sampler(regions, layout, number_samples, rng, *, controls)` returns `SamplingResult` | `SamplingControls`: `maximum_evaluations`, `maximum_padding` | `maximum_sampler_evaluations`; `maximum_padding`, or 0 when `use_padding=False` |
+| `shape_sampler` | `shape_sampler(regions, layout, sampling_box, shape_type, rng, *, controls)` returns `SamplingResult` without padding rows | `ShapeSamplingControls`: `maximum_shape_samples`, `candidate_sampler`, `candidate_controls` | `maximum_shape_samples`; `candidate_sampler`; `maximum_sampler_evaluations` with no padding |
+| component `trimmer` | `trimmer(samples, is_viable, order, regions, layout, *, cut_cost, component_choice, optimal_choice, passes, controls)` | `ComponentTrimmingControls`: `maximum_passes`, `geometry_work`, `retain_diagnostics` | `maximum_trimming_passes`, `geometry_work`, `save_trimming_diagnostics` |
+| box `trimmer` | `trimmer(samples, is_viable, order, candidate_box, *, measure, slack, passes, controls)` | `BoxTrimmingControls`: `maximum_passes` | `maximum_trimming_passes` |
+
+A built-in strategy, a wrapped built-in such as a `functools.partial` or a `lambda`, and a custom strategy receive the same record.
+The built-ins accept these caps only through `controls`. A custom strategy must honor every field.
+With a pass cap, a trimmer must also report `passes_completed` and `search_complete`.
+The orchestrator replaces a `controls` value bound with `functools.partial`, so set caps through the SSO options.
+Batch callback options, such as `CandidateSpaceSamplingOptions`, cannot set `controls`, a cap, `geometry_work`, `retain_diagnostics`, or `rng`.
+They raise `ValueError` that names the key and the SSO option to set.
+Because the call does not depend on how a strategy is wrapped, the same configuration gives the same work limits.
+
+Before each candidate-sampler call, component SSO stops with `work-limit` when `number_samples * n_components` exceeds `maximum_evaluations`.
+Each component must accept `number_samples` local rows, so separate sampling of each component needs at least that many proposals.
+The rule is the same for every sampler. It is conservative for a sampler that proposes complete designs.
+`sample_set_hit_and_run` rejects a proposal cap, because its walk budgets limit its work.
+Shape completion applies the same pre-check to each component's complement rows and raises `RuntimeError`.
+Every shape sampler reports its proposals and batches in its `SamplingResult`. Iteration records add them to `sampler_proposals` and `sampler_batches`.
+
+`CompensationEvaluator` always calls `optimizer(evaluate_b_space, initial_design, lower_bound, upper_bound, scoring=..., noisy_repeats=..., **optimizer_options)`.
+A custom optimizer must accept these two keywords. `optimizer_options` cannot contain them.
+
 A custom evaluated sampler must return the requested number of finite real rows inside the active candidate.
 A custom function receives documented inputs and must return results with the documented shapes and values.
 A custom trimmer must return a finite nonnegative measure and contained, supported geometry.
@@ -323,6 +357,9 @@ It must respect the active proposal bounds and shape-row limit.
 Ordinary ranking scores must be finite. Positive infinity explicitly rejects a model result.
 Negative infinity cannot serve as a special marker for an unavailable ranking score.
 Projection masks disable ordinary requirements but preserve explicit model rejection.
+A projection row is model rejected when a deficit is positive infinity or a model-validity column is positive,
+such as the prediction-range column of an out-of-range surrogate prediction.
+`evaluate_selective_projection` defines the validity columns and the sampler call; X-Ray sessions use the same rule.
 Projection results retain `model_rejected` flags even when full numeric evidence is omitted.
 Rejected rows use the gray plot category and have no ordinary requirement violation category.
 Its default label names both physical infeasibility and model rejection.

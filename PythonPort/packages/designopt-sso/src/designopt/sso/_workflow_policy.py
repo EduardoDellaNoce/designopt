@@ -11,10 +11,6 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-import inspect
-from collections.abc import Callable
-from functools import partial
-
 import numpy as np
 
 from .models import CommonSsoOptions, OptimizationPhase, SsoTerminationReason
@@ -215,44 +211,13 @@ def _adapt_growth(
     return float(np.clip(rate * factor, options.minimum_growth_rate, options.maximum_growth_rate))
 
 
-def _require_trimmer_budget(trimmer: Callable[..., object], maximum_passes: int | None) -> None:
-    """Reject a capped supplied function or object without an explicit pass-budget parameter.
-
-    A custom strategy must declare ``maximum_passes`` and return completed-pass
-    and completion evidence. A missing parameter is a configuration error;
-    Run this validation before generating or evaluating samples.
-    """
-    if maximum_passes is None:
-        return
-    try:
-        parameter = inspect.signature(trimmer).parameters.get("maximum_passes")
-    except (TypeError, ValueError) as error:
-        raise TypeError("capped trimmer must declare maximum_passes") from error
-    if parameter is None or parameter.kind not in (
-        inspect.Parameter.POSITIONAL_OR_KEYWORD,
-        inspect.Parameter.KEYWORD_ONLY,
-    ):
-        raise TypeError("capped trimmer must declare maximum_passes")
-
-
-def _trimming_pass_limit(trimmer: Callable[..., object], maximum_passes: int | None) -> int | None:
-    """Combine configured built-in pass settings with the outer hard cap by minimum."""
-    if maximum_passes is None:
-        return None
-    current = trimmer
-    limit = maximum_passes
-    while isinstance(current, partial):
-        bound = current.keywords.get("maximum_passes")
-        if bound is not None:
-            if isinstance(bound, bool) or not isinstance(bound, int) or bound < 1:
-                raise ValueError("bound maximum_passes must be a positive integer")
-            limit = min(limit, bound)
-        current = current.func
-    return limit
-
-
 def _validate_trimming_work(result: object, maximum_passes: int | None) -> None:
-    """Require valid completed-work evidence from a budgeted strategy."""
+    """Require valid completed-work evidence from a trimmer that received a pass cap.
+
+    Every trimmer receives the cap through its ``controls`` argument. With a cap, the result
+    must report an integer ``passes_completed`` within the cap and a Boolean ``search_complete``.
+    These facts let the orchestrator report an incomplete search truthfully.
+    """
     if maximum_passes is None:
         return
     completed = getattr(result, "passes_completed", None)

@@ -27,7 +27,9 @@ from designopt.sso import (
     PlanarCut,
     PlanarRegion,
     RegionDefinition,
+    SamplingControls,
     SamplingResult,
+    ShapeSamplingControls,
     ShapeType,
     component_trimming_component_choice,
     component_trimming_cost,
@@ -82,10 +84,12 @@ class FixedComponentSampler:
         layout: ComponentLayout,
         number_samples: int,
         rng: np.random.Generator,
+        *,
+        controls: SamplingControls,
     ) -> SamplingResult:
         """Generate alternating accepted and rejected evaluated rows."""
 
-        del regions, rng
+        del regions, rng, controls
         base = np.array([[0.2, 0.2], [0.8, 0.8]])
         samples = np.resize(base, (number_samples, layout.dimension))
         return SamplingResult(samples, self.padding.copy(), number_samples, 1)
@@ -499,11 +503,13 @@ class ComponentBehaviorTests(unittest.TestCase):
             sampling_box: Box,
             shape_type: ShapeType,
             rng: np.random.Generator,
-        ) -> np.ndarray:
-            """Return one repeatable shape-defining design."""
+            *,
+            controls: ShapeSamplingControls,
+        ) -> SamplingResult:
+            """Return one repeatable shape-defining design without sampling work."""
 
-            del regions, layout, sampling_box, shape_type, rng
-            return np.array([[0.4, 0.4]])
+            del regions, layout, sampling_box, shape_type, rng, controls
+            return SamplingResult(np.array([[0.4, 0.4]]), np.empty((0, 2)), 0, 0)
 
         options = ComponentSsoOptions(
             maximum_exploration_iterations=1,
@@ -560,7 +566,7 @@ class ComponentBehaviorTests(unittest.TestCase):
             layout,
             12,
             np.random.default_rng(8),
-            maximum_padding=None,
+            controls=SamplingControls(maximum_padding=None),
         )
         self.assertTrue(np.all(sampled.samples[:, 2] <= 0.2))
         self.assertTrue(np.all(sampled.samples[:, 0] <= 0.3))
@@ -615,8 +621,7 @@ class ComponentBehaviorTests(unittest.TestCase):
             layout,
             4,
             np.random.default_rng(1),
-            maximum_padding=0,
-            maximum_evaluations=4,
+            controls=SamplingControls(maximum_evaluations=4, maximum_padding=0),
             sample_design_space=True,
             sampler=base_sampler,
         )
@@ -625,8 +630,7 @@ class ComponentBehaviorTests(unittest.TestCase):
             layout,
             4,
             np.random.default_rng(2),
-            maximum_padding=0,
-            maximum_evaluations=4,
+            controls=SamplingControls(maximum_evaluations=4, maximum_padding=0),
             sample_design_space=True,
             sampler=base_sampler,
         )
@@ -767,10 +771,12 @@ class ComponentBehaviorTests(unittest.TestCase):
             layout: ComponentLayout,
             number_samples: int,
             rng: np.random.Generator,
+            *,
+            controls: SamplingControls,
         ) -> SamplingResult:
             """Return one acceptable design and nine rejected designs."""
 
-            del regions, layout, number_samples, rng
+            del regions, layout, number_samples, rng, controls
             samples = np.full((10, 2), 0.55)
             samples[0] = 0.45
             return SamplingResult(samples, np.empty((0, 2)), 10, 1)

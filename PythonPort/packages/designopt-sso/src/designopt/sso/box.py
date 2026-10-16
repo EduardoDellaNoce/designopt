@@ -29,8 +29,6 @@ from ._work import ModelWorkLimitError, _ModelWorkBudget
 from ._workflow_policy import (
     _adapt_growth,
     _reconcile_termination,
-    _require_trimmer_budget,
-    _trimming_pass_limit,
     _validate_trimming_work,
 )
 from ._workflow_policy import (
@@ -87,6 +85,44 @@ class BoxTrimResult:
         """Yield the selected geometric result and its measured objective."""
         yield self.candidate_box
         yield self.measure
+
+
+@dataclass(frozen=True, slots=True)
+class BoxTrimmingControls:
+    """Work cap that box SSO passes to a box trimmer.
+
+    Box solution space optimization (SSO) calls every box trimmer with the keyword
+    ``controls``. The built-in and custom trimmers receive the same object, so wrapping a
+    trimmer does not change its cap. A custom trimmer must honor ``maximum_passes``. With a
+    pass cap, it must also return a :class:`BoxTrimResult` that reports ``passes_completed``
+    and ``search_complete``. :func:`trim_box` accepts the cap only through ``controls``.
+
+    Attributes
+    ----------
+    maximum_passes : int or None, default=None
+        Positive cap on evaluated order/anchor passes. A capped search returns its best
+        completed candidate and reports ``search_complete=False``. ``None`` sets no cap.
+
+    Raises
+    ------
+    ValueError
+        If ``maximum_passes`` is not a positive integer or ``None``.
+    """
+
+    maximum_passes: int | None = None
+
+    def __post_init__(self) -> None:
+        """Require a positive integer pass cap or None."""
+        if self.maximum_passes is not None and (
+            isinstance(self.maximum_passes, bool)
+            or not isinstance(self.maximum_passes, int)
+            or self.maximum_passes < 1
+        ):
+            raise ValueError("maximum_passes must be a positive integer or None")
+
+
+# Shared default of the built-in trimmer. The record is frozen, so sharing it is safe.
+_DEFAULT_BOX_TRIMMING_CONTROLS = BoxTrimmingControls()
 
 
 def _measure_value(measure: BoxMeasure, box: Box, fraction: float) -> float:
@@ -331,7 +367,7 @@ def trim_box(
     measure: BoxMeasure = box_measure_volume,
     slack: float = 0.5,
     passes: TrimmingPasses = TrimmingPasses.FULL,
-    maximum_passes: int | None = None,
+    controls: BoxTrimmingControls = _DEFAULT_BOX_TRIMMING_CONTROLS,
 ) -> BoxTrimResult:
     """Trim a box by greedily removing nonviable samples.
 
@@ -364,8 +400,8 @@ def trim_box(
         for one anchor choice collectively retain all available anchors.
         This can occur in the initial unanchored group. Fewer passes save work
         but can select different geometry; FULL does not enumerate all possible cuts.
-    maximum_passes : int, optional
-        Positive cap on evaluated order/anchor passes. The best completed
+    controls : BoxTrimmingControls, default=BoxTrimmingControls()
+        ``maximum_passes`` caps the evaluated order/anchor passes. The best completed
         candidate is returned with explicit search-completeness diagnostics.
         A skipped duplicate pass (see Notes) counts toward this cap.
 
@@ -410,12 +446,9 @@ def trim_box(
     initial = candidate_box or Box(np.min(points, axis=0), np.max(points, axis=0))
     if isinstance(passes, str):
         passes = TrimmingPasses(passes.casefold().replace("-", "_"))
-    if maximum_passes is not None and (
-        isinstance(maximum_passes, bool)
-        or not isinstance(maximum_passes, int)
-        or maximum_passes < 1
-    ):
-        raise ValueError("maximum_passes must be a positive integer or None")
+    if not isinstance(controls, BoxTrimmingControls):
+        raise TypeError("controls must be BoxTrimmingControls")
+    maximum_passes = controls.maximum_passes
     initial_inside = initial.classify(points)[0]
     if removal.size == 0:
         initial_measure, _ = _candidate_statistics(initial, initial_inside, viable, measure)
@@ -704,11 +737,7 @@ def _trim_box_candidate(
         measure=measure,
         slack=options.trimming_slack,
         passes=options.trimming_passes,
-        **(
-            {"maximum_passes": _trimming_pass_limit(trimmer, options.maximum_trimming_passes)}
-            if options.maximum_trimming_passes is not None
-            else {}
-        ),
+        controls=BoxTrimmingControls(options.maximum_trimming_passes),
     )
     _validate_trimming_work(raw_result, options.maximum_trimming_passes)
     if isinstance(raw_result, BoxTrimResult):
@@ -885,7 +914,6 @@ def optimize_box(
     """
 
     config = BoxSsoOptions() if options is None else options
-    _require_trimmer_budget(config.trimmer or trim_box, config.maximum_trimming_passes)
     generator = config.random_generator(rng)
     initial = coerce_box(initial_box)
     if initial.dimension != design_space.dimension:

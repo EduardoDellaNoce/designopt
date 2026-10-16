@@ -10,11 +10,8 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-import inspect
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass
-from functools import partial
-from typing import cast
+from collections.abc import Sequence
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -31,16 +28,16 @@ from .regions import (
     CandidateRegion,
     ComponentLayout,
     PlanarRegion,
+    SamplingControls,
     SamplingResult,
     sample_individual_feasible,
 )
 from .regions.geometry import validate_geometry_comparable
-from .regions.sampling import _validate_sampling_limits
 
 
 @dataclass(slots=True)
 class _SamplerCounts:
-    """Accumulate the sampler work of one component optimization.
+    """Accumulate the sampler work of one component optimization or one shape-sampling call.
 
     Attributes
     ----------
@@ -135,6 +132,59 @@ def _region_shape_points(region: CandidateRegion, sampling_box: Box) -> FloatArr
     return np.empty((0, region.bounds.dimension), dtype=float)
 
 
+@dataclass(frozen=True, slots=True)
+class ShapeSamplingControls:
+    """Shape-row cap and complement sampler that component SSO passes to a shape sampler.
+
+    Component solution space optimization (SSO) calls every shape sampler as
+    ``shape_sampler(regions, layout, sampling_box, shape_type, rng, *, controls=...)``.
+    The built-in and custom shape samplers receive the same object and must honor it.
+    :func:`sample_component_shapes` accepts these values only through ``controls``.
+
+    Attributes
+    ----------
+    maximum_shape_samples : int or None, default=100000
+        Maximum constructed shape rows. ``None`` removes the cap.
+    candidate_sampler : ComponentSamplingStrategy, default=sample_individual_feasible
+        Candidate sampler that completes rows with designs inside the current regions.
+        Component SSO passes its configured candidate sampler.
+    candidate_controls : SamplingControls, default=SamplingControls(maximum_padding=0)
+        Controls passed unchanged to every ``candidate_sampler`` call. Component SSO passes
+        its sampler proposal cap and no padding, because shape completion uses no padding rows.
+
+    Raises
+    ------
+    ValueError
+        If ``maximum_shape_samples`` is not a nonnegative integer or ``None``.
+    TypeError
+        If ``candidate_sampler`` is not callable or ``candidate_controls`` is not
+        ``SamplingControls``.
+    """
+
+    maximum_shape_samples: int | None = 100_000
+    candidate_sampler: ComponentSamplingStrategy = sample_individual_feasible
+    candidate_controls: SamplingControls = field(
+        default_factory=lambda: SamplingControls(maximum_padding=0)
+    )
+
+    def __post_init__(self) -> None:
+        """Require each control to have its documented type and range."""
+        if self.maximum_shape_samples is not None and (
+            isinstance(self.maximum_shape_samples, bool)
+            or not isinstance(self.maximum_shape_samples, int)
+            or self.maximum_shape_samples < 0
+        ):
+            raise ValueError("maximum_shape_samples must be nonnegative or None")
+        if not callable(self.candidate_sampler):
+            raise TypeError("candidate_sampler must be callable")
+        if not isinstance(self.candidate_controls, SamplingControls):
+            raise TypeError("candidate_controls must be SamplingControls")
+
+
+# Shared default of the built-in shape sampler. The record is frozen, so sharing it is safe.
+_DEFAULT_SHAPE_CONTROLS = ShapeSamplingControls()
+
+
 def sample_component_shapes(
     regions: Sequence[CandidateRegion],
     layout: ComponentLayout,
@@ -142,10 +192,8 @@ def sample_component_shapes(
     shape_type: ShapeType,
     rng: np.random.Generator,
     *,
-    maximum_shape_samples: int | None = 100_000,
-    candidate_sampler: ComponentSamplingStrategy | None = None,
-    counts: _SamplerCounts | None = None,
-) -> FloatArray:
+    controls: ShapeSamplingControls = _DEFAULT_SHAPE_CONTROLS,
+) -> SamplingResult:
     """Assemble full-design points from component boundary definitions.
     Complement coordinates are the design variables outside the component whose boundary is being
     sampled.
@@ -170,26 +218,29 @@ def sample_component_shapes(
         SIMPLE's uniformly completed coordinates need not lie inside their regions.
     rng : np.random.Generator
         Random generator used for sampling. Sampling advances its state.
-    maximum_shape_samples : int | None, default=100000
-        Maximum eligible constructed rows, checked before sampling. ``None`` removes
-        the cap. The cap is checked before sampling complement coordinates.
-    candidate_sampler : callable, optional
-        Feasible full-design sampler used for advanced complement rows, with
-        the same region/layout/count/generator inputs as component sampling.
-    counts : _SamplerCounts or None
-        Sampler-work totals of the calling component optimization. Advanced sampler
-        proposals retain their reported units. Simple completion counts generated
-        local rows.
+    controls : ShapeSamplingControls, default=ShapeSamplingControls()
+        ``maximum_shape_samples`` caps the eligible constructed rows. The cap is checked
+        before any complement coordinates are sampled. ADVANCED calls
+        ``controls.candidate_sampler`` with ``controls.candidate_controls`` for each
+        component's complement rows.
 
     Returns
     -------
-    FloatArray
-        Full-design shape samples with shape ``(n_shape_samples, layout.dimension)``.
+    SamplingResult
+        ``samples`` holds the full-design shape rows with shape
+        ``(n_shape_samples, layout.dimension)``. ``padding_samples`` is empty.
+        ``attempted_count`` and ``batches`` report the sampling work. ADVANCED reports
+        the complement sampler's proposals and batches in their reported units.
+        SIMPLE counts each uniformly generated local row as one proposal and each
+        filled component group as one batch.
 
     Raises
     ------
     RuntimeError
-        If a bound ``maximum_evaluations`` of the complement sampler cannot supply the rows.
+        If ``controls.candidate_controls.maximum_evaluations`` is smaller than
+        ``n_rows * n_components`` for one component's complement rows. Every candidate
+        sampler receives this pre-check, because separate rejection sampling of each
+        component needs at least that many proposals.
     ValueError
         If shape rows exceed their cap or complementary sampling returns invalid rows.
 
@@ -203,6 +254,10 @@ def sample_component_shapes(
     requirements for these constructed rows.
     """
 
+    if not isinstance(controls, ShapeSamplingControls):
+        raise TypeError("controls must be ShapeSamplingControls")
+    empty = np.empty((0, layout.dimension), dtype=float)
+    work = _SamplerCounts()
     component_boxes = tuple(
         Box(sampling_box.lower[indices], sampling_box.upper[indices]) for indices in layout.indices
     )
@@ -227,13 +282,13 @@ def sample_component_shapes(
         for region, box in zip(regions, component_boxes, strict=True)
     )
     if not definitions or not any(points.shape[0] for points in definitions):
-        return np.empty((0, layout.dimension), dtype=float)
+        return SamplingResult(empty, empty.copy(), 0, 0)
     required = (
         sum(max(points.shape[0] for points in group) for group in groups)
         if shape_type is ShapeType.SIMPLE
         else sum(points.shape[0] for points in definitions)
     )
-    if maximum_shape_samples is not None and required > maximum_shape_samples:
+    if controls.maximum_shape_samples is not None and required > controls.maximum_shape_samples:
         raise ValueError("shape samples exceed maximum_shape_samples")
     if shape_type is ShapeType.SIMPLE:
         rows = []
@@ -249,59 +304,24 @@ def sample_component_shapes(
                         sampling_box.upper[indices],
                         (count - available, indices.size),
                     )
-                    if counts is not None:
-                        counts.charge(count - available, 1)
+                    work.charge(count - available, 1)
             rows.append(result)
-        return np.vstack(rows)
-    complement_sampler = (
-        sample_individual_feasible if candidate_sampler is None else candidate_sampler
-    )
-    native_sampler = inspect.unwrap(complement_sampler)
-    while isinstance(native_sampler, partial):
-        native_sampler = inspect.unwrap(native_sampler.func)
-    owns_complement_limits = native_sampler is sample_individual_feasible
-    complement_proposal_limit = None
-    if owns_complement_limits:
-        bound_sampler = inspect.unwrap(complement_sampler)
-        while isinstance(bound_sampler, partial):
-            bound_proposals = bound_sampler.keywords.get("maximum_evaluations")
-            _validate_sampling_limits(
-                0,
-                bound_sampler.keywords.get("maximum_padding"),
-                1,
-                bound_proposals,
-            )
-            if bound_proposals is not None:
-                complement_proposal_limit = (
-                    bound_proposals
-                    if complement_proposal_limit is None
-                    else min(complement_proposal_limit, bound_proposals)
-                )
-            bound_sampler = inspect.unwrap(bound_sampler.func)
+        return SamplingResult(np.vstack(rows), empty, work.proposals, work.batches)
+    proposal_limit = controls.candidate_controls.maximum_evaluations
     advanced_rows: list[FloatArray] = []
     for points, indices in zip(definitions, layout.indices, strict=True):
         if points.shape[0] == 0:
             continue
-        if (
-            owns_complement_limits
-            and complement_proposal_limit is not None
-            and points.shape[0] * len(layout.indices) > complement_proposal_limit
-        ):
+        if proposal_limit is not None and points.shape[0] * len(layout.indices) > proposal_limit:
             raise RuntimeError("shape complements exceed maximum_evaluations")
-        sampled = (
-            cast(Callable[..., SamplingResult], complement_sampler)(
-                regions,
-                layout,
-                points.shape[0],
-                rng,
-                maximum_padding=0,
-                maximum_evaluations=complement_proposal_limit,
-            )
-            if owns_complement_limits
-            else complement_sampler(regions, layout, points.shape[0], rng)
+        sampled = controls.candidate_sampler(
+            regions,
+            layout,
+            points.shape[0],
+            rng,
+            controls=controls.candidate_controls,
         )
-        if counts is not None:
-            counts.charge(sampled.attempted_count, sampled.batches)
+        work.charge(sampled.attempted_count, sampled.batches)
         complements = _points(
             sampled.samples, layout.dimension, "candidate_sampler shape complements"
         ).copy()
@@ -313,8 +333,11 @@ def sample_component_shapes(
             raise ValueError("candidate_sampler shape complements must lie inside sampling_box")
         complements[:, indices] = points
         advanced_rows.append(complements)
-    return (
-        np.vstack(advanced_rows) if advanced_rows else np.empty((0, layout.dimension), dtype=float)
+    return SamplingResult(
+        np.vstack(advanced_rows) if advanced_rows else empty,
+        empty.copy(),
+        work.proposals,
+        work.batches,
     )
 
 

@@ -27,6 +27,7 @@ from designopt.sso import (
     CompensationEvaluationOutput,
     CompensationEvaluator,
     CompensationOptimizationStep,
+    CompensationScoring,
     ComponentLayout,
     ComponentSsoOptions,
     ConvexHullRegion,
@@ -43,6 +44,7 @@ from designopt.sso import (
     PlanarRegion,
     QuantityOfInterest,
     RequirementSpace,
+    SamplingControls,
     SamplingResult,
     TrimmingOrderMode,
     TrimmingPasses,
@@ -402,9 +404,11 @@ class WorkflowTests(unittest.TestCase):
             layout: ComponentLayout,
             count: int,
             rng: np.random.Generator,
+            *,
+            controls: SamplingControls,
         ) -> SamplingResult:
             """Return three known fractional x positions inside the current box."""
-            del layout, count, rng
+            del layout, count, rng, controls
             interval = regions[0].sampling_box
             x_values = interval.lower[0] + np.array([0.2, 0.4, 0.9]) * interval.lengths[0]
             points = np.column_stack((x_values, np.full(3, 0.3)))
@@ -606,16 +610,18 @@ class WorkflowTests(unittest.TestCase):
                 )
 
         evaluator = MultiFidelityEvaluator(
-            low, High(), lambda result: result.performance_deficit[:, 0] > 0
+            low, High(), lambda samples, result: result.performance_deficit[:, 0] > 0
         )
         output = evaluator.evaluate(np.array([[0.0, 0.0], [1.0, 1.0]]))
         np.testing.assert_allclose(output.performance_deficit[:, 0], [-0.5, -2.0])
 
-    def test_multifidelity_decision_receives_design_sample(self) -> None:
-        """The callable decision function receives the design sample.
+    def test_multifidelity_calls_every_decision_with_sample_and_evaluation(self) -> None:
+        """Every decision is called as ``decision(samples, low_evaluation)``.
 
         The second row requests the high-fidelity result from its design coordinate.
         Selection therefore depends on the design input, not only the low-fidelity response.
+        The built-in threshold decision has the same signature. Its band [-1, 1] contains
+        only the first row's low-fidelity score 0. A single-argument decision is not adapted.
         """
 
         class Fixed:
@@ -642,31 +648,19 @@ class WorkflowTests(unittest.TestCase):
         np.testing.assert_array_equal(output.metadata.is_uncertain, [False, True])
         np.testing.assert_allclose(seen["samples"], design_sample)
 
-        legacy = MultiFidelityEvaluator(
+        threshold = MultiFidelityEvaluator(
             Fixed(0.0),
             Fixed(10.0),
-            lambda evaluation: np.asarray(evaluation.performance_deficit[:, 0] > 1.0, dtype=bool),
+            partial(score_threshold_decision, performance_threshold=1.0),
         ).evaluate(design_sample)
-        np.testing.assert_allclose(legacy.performance_deficit, [[0.0], [12.0]])
+        np.testing.assert_allclose(threshold.performance_deficit, [[10.0], [2.0]])
 
-        def configurable_legacy_decision(
-            evaluation: DesignEvaluation, threshold: float = 1.0
-        ) -> np.ndarray:
-            return np.asarray(evaluation.performance_deficit[:, 0] > threshold, dtype=bool)
-
-        configurable_legacy = MultiFidelityEvaluator(
-            Fixed(0.0),
-            Fixed(10.0),
-            configurable_legacy_decision,
-        ).evaluate(design_sample)
-        np.testing.assert_allclose(configurable_legacy.performance_deficit, [[0.0], [12.0]])
-
-        variadic = MultiFidelityEvaluator(
-            Fixed(0.0),
-            Fixed(10.0),
-            lambda *arguments: np.asarray(arguments[0][:, 0] > 1.0, dtype=bool),
-        ).evaluate(design_sample)
-        np.testing.assert_allclose(variadic.performance_deficit, [[0.0], [12.0]])
+        with self.assertRaises(TypeError):
+            MultiFidelityEvaluator(
+                Fixed(0.0),
+                Fixed(10.0),
+                lambda evaluation: np.asarray(evaluation.performance_deficit[:, 0] > 1.0),
+            ).evaluate(design_sample)
 
     def test_multifidelity_threshold_weights_and_independent_bounds(self) -> None:
         """Threshold decisions honor weights and one-sided bound overrides."""
@@ -675,13 +669,16 @@ class WorkflowTests(unittest.TestCase):
             np.array([[0.1, 0.1], [-0.3, -0.3], [0.8, 0.8]]),
             np.array([[-2.0], [0.0], [2.0]]),
         )
-        unweighted = score_threshold_decision(evaluation, performance_threshold=0.2)
+        samples = np.zeros((3, 1))
+        unweighted = score_threshold_decision(samples, evaluation, performance_threshold=0.2)
         weighted = score_threshold_decision(
+            samples,
             evaluation,
             performance_threshold=0.2,
             performance_deficit_weight=[10.0, 1.0],
         )
         one_sided = score_threshold_decision(
+            samples,
             evaluation,
             physical_lower_threshold=-0.1,
             physical_upper_threshold=0.1,
@@ -693,15 +690,17 @@ class WorkflowTests(unittest.TestCase):
     def test_multifidelity_threshold_rejects_invalid_contracts(self) -> None:
         """Negative, reversed, missing-column, and mis-sized options fail early."""
 
+        samples = np.zeros((2, 1))
         evaluation = DesignEvaluation(np.zeros((2, 1)), np.empty((2, 0)))
         with self.assertRaisesRegex(ValueError, "nonnegative"):
-            score_threshold_decision(evaluation, performance_threshold=-1.0)
+            score_threshold_decision(samples, evaluation, performance_threshold=-1.0)
         with self.assertRaisesRegex(ValueError, "must not exceed"):
-            score_threshold_decision(evaluation, performance_threshold=(2.0, 1.0))
+            score_threshold_decision(samples, evaluation, performance_threshold=(2.0, 1.0))
         with self.assertRaisesRegex(ValueError, "at least one deficit"):
-            score_threshold_decision(evaluation, physical_threshold=0.1)
+            score_threshold_decision(samples, evaluation, physical_threshold=0.1)
         with self.assertRaisesRegex(ValueError, "weights"):
             score_threshold_decision(
+                samples,
                 evaluation,
                 performance_threshold=0.1,
                 performance_deficit_weight=[1.0, 2.0],
@@ -729,6 +728,7 @@ class WorkflowTests(unittest.TestCase):
             initial_design: NDArray[np.float64],
             lower_bound: NDArray[np.float64],
             upper_bound: NDArray[np.float64],
+            **_: object,
         ) -> CompensationOptimizationStep:
             del initial_design, lower_bound, upper_bound
             calls.append(np.array([1.0]))
@@ -790,8 +790,12 @@ class WorkflowTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "full-space"):
             evaluator.evaluate(np.zeros((1, 2)))
 
-    def test_compensation_binds_optimizer_options(self) -> None:
-        """Optimizer keyword options are explicit and preserved in the rich trace."""
+    def test_compensation_passes_scoring_repeats_and_optimizer_options(self) -> None:
+        """Every optimizer receives the evaluator's scoring and repeat policy and its options.
+
+        Bound options are preserved in the rich trace. Options cannot also set the two
+        values that the evaluator passes.
+        """
 
         class FullEvaluator:
             def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
@@ -801,7 +805,8 @@ class WorkflowTests(unittest.TestCase):
                     samples.copy(),
                 )
 
-        calls: list[int] = []
+        calls: list[tuple[int, CompensationScoring, bool]] = []
+        scoring = CompensationScoring(performance_weight=np.array([2.0]))
 
         def optimizer(
             evaluate_b_space: Callable[[NDArray[np.float64]], DesignEvaluation],
@@ -809,10 +814,12 @@ class WorkflowTests(unittest.TestCase):
             lower_bound: NDArray[np.float64],
             upper_bound: NDArray[np.float64],
             *,
+            scoring: CompensationScoring,
+            noisy_repeats: bool,
             marker: int,
         ) -> CompensationOptimizationStep:
             del initial_design, lower_bound, upper_bound
-            calls.append(marker)
+            calls.append((marker, scoring, noisy_repeats))
             design = np.array([0.25])
             evaluated = evaluate_b_space(design)
             return CompensationOptimizationStep(design, evaluated, -0.0, marker)
@@ -825,15 +832,27 @@ class WorkflowTests(unittest.TestCase):
             b_space_initial_design=np.array([0.8]),
             optimizer=optimizer,
             optimizer_options={"marker": 31},
+            scoring=scoring,
+            noisy_repeats=True,
             use_b_space_center=False,
             skip_optimization_if_feasible=False,
             maximum_optimizations=1,
             save_optimization_method_output=True,
         )
         result = evaluator.evaluate(np.array([[0.5]]))
-        self.assertEqual(calls, [31])
+        self.assertEqual(calls, [(31, scoring, True)])
         assert isinstance(result.metadata, CompensationEvaluationOutput)
         self.assertEqual(result.metadata.samples[0].optimizer_outputs, (31,))
+        for name in ("scoring", "noisy_repeats"):
+            with self.assertRaisesRegex(ValueError, name):
+                CompensationEvaluator(
+                    FullEvaluator(),
+                    np.array([True, False]),
+                    np.zeros(2),
+                    np.ones(2),
+                    optimizer=optimizer,
+                    optimizer_options={"marker": 31, name: None},
+                )
 
     def test_compensation_retention_controls_absent_and_empty_metadata(self) -> None:
         """Declared empty schemas retain axes while disabled metadata remains ``None``."""

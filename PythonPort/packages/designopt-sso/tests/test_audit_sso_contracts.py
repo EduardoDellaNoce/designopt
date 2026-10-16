@@ -17,10 +17,12 @@ from designopt.core import DeficitScoringPolicy
 from designopt.sso import (
     Box,
     BoxSsoOptions,
+    BoxTrimmingControls,
     CompensationEvaluator,
     CompensationOptimizationStep,
     ComponentLayout,
     ComponentSsoOptions,
+    ComponentTrimmingControls,
     DesignEvaluation,
     FastForwardEvaluator,
     GeometryWorkPolicy,
@@ -30,7 +32,9 @@ from designopt.sso import (
     ModelWorkPolicy,
     MultiFidelityEvaluator,
     PlanarRegion,
+    SamplingControls,
     SamplingResult,
+    TrimmingPasses,
     evaluate,
     label_evaluation,
     optimize_box,
@@ -47,6 +51,23 @@ from designopt.sso._component_trimming import (
 from designopt.sso._sample_contracts import _binary_labels, _points, _trim_inputs
 from designopt.sso._workflow_policy import _adapt_growth, _reconcile_termination
 from designopt.sso.models import SsoTerminationReason
+
+
+def _fixed_candidate_sampler(points: np.ndarray) -> Callable[..., SamplingResult]:
+    """Return a candidate sampler that supplies the same controlled rows on every call."""
+
+    def sampler(
+        regions: object,
+        layout: object,
+        count: int,
+        rng: np.random.Generator,
+        *,
+        controls: SamplingControls,
+    ) -> SamplingResult:
+        """Return the controlled rows and no padding."""
+        return SamplingResult(points, np.empty((0, points.shape[1])), count, 1)
+
+    return sampler
 
 
 @pytest.mark.parametrize(
@@ -191,9 +212,7 @@ def test_workflow_retained_scores_use_the_same_scoring_policy(component: bool) -
             ComponentLayout(([0],), 1),
             options=ComponentSsoOptions(
                 **common,
-                candidate_sampler=lambda regions, layout, count, rng: SamplingResult(
-                    points, np.empty((0, 1)), count, 1
-                ),
+                candidate_sampler=_fixed_candidate_sampler(points),
                 use_shape_samples_exploration=False,
             ),
         )
@@ -234,18 +253,15 @@ def test_threshold_decision_uses_the_configured_channel_scoring(channel: str) ->
         deficits if channel == "physical" else empty,
     )
     band = {f"{channel}_threshold": (2.5, 3.5)}
-    assert not score_threshold_decision(evaluation, **band)[0]
+    samples = np.zeros((1, 1))
+    assert not score_threshold_decision(samples, evaluation, **band)[0]
     assert score_threshold_decision(
-        evaluation, **band, **{f"{channel}_scoring": DeficitScoringPolicy(score_bad="max")}
+        samples, evaluation, **band, **{f"{channel}_scoring": DeficitScoringPolicy(score_bad="max")}
     )[0]
 
 
-@pytest.mark.parametrize("component", [False, True])
-@pytest.mark.parametrize("bound", [False, True])
-def test_native_trimmer_selection_and_bound_options_preserve_outer_cap(
-    component: bool, bound: bool
-) -> None:
-    """Explicit and partially configured built-in Python trimmers cannot waive the workflow cap."""
+def _capped_trim_run(component: bool, trimmer: Callable[..., object]) -> object:
+    """Run one exploration iteration with a one-pass cap and a controlled kept/excluded pair."""
     points = np.array([[0.2], [0.8]])
 
     def evaluator(samples: np.ndarray) -> DesignEvaluation:
@@ -263,51 +279,163 @@ def test_native_trimmer_selection_and_bound_options_preserve_outer_cap(
     )
     domain = Box([0], [1])
     if component:
-        trimmer = (
-            partial(trim_components, cut_cost=lambda diagnostic: (float(diagnostic.viable_inside),))
-            if bound
-            else trim_components
-        )
         options = ComponentSsoOptions(
             **common,
-            candidate_sampler=lambda regions, layout, count, rng: SamplingResult(
-                points, np.empty((0, 1)), count, 1
-            ),
+            candidate_sampler=_fixed_candidate_sampler(points),
             use_shape_samples_exploration=False,
             trimmer=trimmer,
         )
-        result = optimize_components(
-            evaluator, domain, domain, ComponentLayout(([0],), 1), options=options
+        return optimize_components(
+            evaluator,
+            domain,
+            domain,
+            ComponentLayout(([0],), 1),
+            options=options,
+            rng=np.random.default_rng(3),
+        )
+    return optimize_box(
+        evaluator,
+        domain,
+        domain,
+        options=BoxSsoOptions(**common, sampler=lambda box, count, rng: points, trimmer=trimmer),
+        rng=np.random.default_rng(3),
+    )
+
+
+@pytest.mark.parametrize("component", [False, True])
+@pytest.mark.parametrize("wrapper", ["partial", "lambda"])
+def test_wrapped_builtin_trimmer_gives_the_plain_capped_result(
+    component: bool, wrapper: str
+) -> None:
+    """Wrapping a built-in trimmer cannot waive or change the workflow pass cap."""
+    builtin: Callable[..., object] = trim_components if component else trim_box
+    wrapped: Callable[..., object] = (
+        partial(builtin, passes=TrimmingPasses.FULL)
+        if wrapper == "partial"
+        else lambda *args, **kwargs: builtin(*args, **kwargs)
+    )
+    plain = _capped_trim_run(component, builtin)
+    result = _capped_trim_run(component, wrapped)
+    # The one-pass cap stops the full anchor search before it is complete.
+    assert plain.iterations[0].trimming_passes_completed <= 1
+    assert plain.iterations[0].trimming_search_complete is False
+    assert plain.termination_reason is SsoTerminationReason.WORK_LIMIT
+    assert (
+        result.iterations[0].trimming_passes_completed
+        == plain.iterations[0].trimming_passes_completed
+    )
+    assert (
+        result.iterations[0].trimming_search_complete
+        == plain.iterations[0].trimming_search_complete
+    )
+    assert result.termination_reason is plain.termination_reason
+    queries = np.array([[0.1], [0.3], [0.5], [0.7], [0.9]])
+    if component:
+        np.testing.assert_array_equal(
+            result.candidate_regions[0].classify(queries).is_inside,
+            plain.candidate_regions[0].classify(queries).is_inside,
         )
     else:
-        trimmer = partial(trim_box, slack=0.2) if bound else trim_box
-        result = optimize_box(
+        np.testing.assert_allclose(
+            result.candidate_box.as_array(), plain.candidate_box.as_array(), atol=1e-12, rtol=0
+        )
+
+
+@pytest.mark.parametrize("component", [False, True])
+def test_custom_trimmer_receives_the_configured_controls(component: bool) -> None:
+    """A custom trimmer receives the configured pass cap, geometry limit, and retention choice."""
+    received: list[object] = []
+    points = np.array([[0.2], [0.8]])
+
+    def evaluator(samples: np.ndarray) -> DesignEvaluation:
+        """Classify the lower point good and the upper point bad."""
+        return DesignEvaluation(samples - 0.5, np.empty((len(samples), 0)))
+
+    common = dict(
+        number_samples=2,
+        maximum_exploration_iterations=1,
+        maximum_consolidation_iterations=0,
+        maximum_trimming_passes=3,
+        adaptive_growth=False,
+        apply_leanness=LeannessPolicy.NEVER,
+    )
+    domain = Box([0], [1])
+    if component:
+
+        def component_trimmer(*args: object, controls: object, **kwargs: object) -> object:
+            """Record the received controls and delegate to the built-in trimmer."""
+            received.append(controls)
+            return trim_components(*args, controls=controls, **kwargs)
+
+        optimize_components(
+            evaluator,
+            domain,
+            domain,
+            ComponentLayout(([0],), 1),
+            options=ComponentSsoOptions(
+                **common,
+                candidate_sampler=_fixed_candidate_sampler(points),
+                use_shape_samples_exploration=False,
+                geometry_work=GeometryWorkPolicy(maximum_cells=77),
+                save_trimming_diagnostics=True,
+                trimmer=component_trimmer,
+            ),
+        )
+        expected: object = ComponentTrimmingControls(
+            maximum_passes=3,
+            geometry_work=GeometryWorkPolicy(maximum_cells=77),
+            retain_diagnostics=True,
+        )
+    else:
+
+        def box_trimmer(*args: object, controls: object, **kwargs: object) -> object:
+            """Record the received controls and delegate to the built-in trimmer."""
+            received.append(controls)
+            return trim_box(*args, controls=controls, **kwargs)
+
+        optimize_box(
             evaluator,
             domain,
             domain,
             options=BoxSsoOptions(
-                **common, sampler=lambda box, count, rng: points, trimmer=trimmer
+                **common, sampler=lambda box, count, rng: points, trimmer=box_trimmer
             ),
         )
-    record = result.iterations[0]
-    assert record.trimming_passes_completed <= 1
-    assert record.trimming_search_complete is False
-    assert result.termination_reason is SsoTerminationReason.WORK_LIMIT
+        expected = BoxTrimmingControls(maximum_passes=3)
+    assert received
+    assert all(item == expected for item in received)
 
 
-def test_unsupported_custom_trimmer_cap_rejects_before_evaluation() -> None:
-    """A function without a declared maximum_passes cannot silently accept a pass limit."""
+def test_capped_custom_trimmer_must_report_its_completed_passes() -> None:
+    """A capped trim result without pass evidence cannot be reported as complete work."""
 
-    def unsupported(*args: object, **kwargs: object) -> object:
-        """Represent an arbitrary strategy without a pass-budget input and result rules."""
-        raise AssertionError("unsupported callback was invoked")
+    def unreported(
+        samples: object,
+        is_viable: object,
+        order: object,
+        candidate_box: Box,
+        *,
+        measure: object,
+        slack: float,
+        passes: object,
+        controls: BoxTrimmingControls,
+    ) -> tuple[Box, float]:
+        """Return the input box without completed-pass or completeness evidence."""
+        return candidate_box, 1.0
 
-    with pytest.raises(TypeError, match="maximum_passes"):
+    with pytest.raises(ValueError, match="passes_completed"):
         optimize_box(
             _constant,
             Box([0], [1]),
             Box([0], [1]),
-            options=BoxSsoOptions(trimmer=unsupported, maximum_trimming_passes=1),
+            options=BoxSsoOptions(
+                trimmer=unreported,
+                maximum_trimming_passes=1,
+                number_samples=2,
+                maximum_exploration_iterations=1,
+                maximum_consolidation_iterations=0,
+                adaptive_growth=False,
+            ),
         )
 
 
@@ -349,7 +477,10 @@ def test_multifidelity_work_cap_preflights_high_rows_and_reports_actual_low_work
         raise AssertionError("unexpected high model work")
 
     evaluator = MultiFidelityEvaluator(
-        _constant, unexpected, lambda result: np.ones(2, dtype=bool), model_work=ModelWorkPolicy(2)
+        _constant,
+        unexpected,
+        lambda samples, result: np.ones(2, dtype=bool),
+        model_work=ModelWorkPolicy(2),
     )
     with pytest.raises(ModelWorkLimitError) as caught:
         evaluator.evaluate(np.array([[0.0], [1.0]]))
@@ -357,7 +488,7 @@ def test_multifidelity_work_cap_preflights_high_rows_and_reports_actual_low_work
     assert caught.value.summary.low_rows == 2
     assert caught.value.summary.high_rows == 0
     complete = MultiFidelityEvaluator(
-        _constant, _constant, lambda result: np.array([True, False])
+        _constant, _constant, lambda samples, result: np.array([True, False])
     ).evaluate(np.array([[0.0], [1.0]]))
     assert complete.metadata.model_work.total_rows == 3
     assert complete.metadata.model_work.high_rows == 1
@@ -373,7 +504,13 @@ def test_compensation_work_cap_covers_initial_and_solver_trials() -> None:
         return DesignEvaluation(np.ones((len(samples), 1)), np.empty((len(samples), 0)))
 
     def solver(
-        callback: Callable, initial: np.ndarray, lower: np.ndarray, upper: np.ndarray
+        callback: Callable,
+        initial: np.ndarray,
+        lower: np.ndarray,
+        upper: np.ndarray,
+        *,
+        scoring: object,
+        noisy_repeats: bool,
     ) -> CompensationOptimizationStep:
         """Try another B design after the known initial trial."""
         callback(np.array([0.4]))
@@ -398,7 +535,13 @@ def test_compensation_reuses_known_successful_solver_design_without_new_model_wo
         return _constant(samples)
 
     def solver(
-        callback: Callable, initial: np.ndarray, lower: np.ndarray, upper: np.ndarray
+        callback: Callable,
+        initial: np.ndarray,
+        lower: np.ndarray,
+        upper: np.ndarray,
+        *,
+        scoring: object,
+        noisy_repeats: bool,
     ) -> CompensationOptimizationStep:
         """Return already evaluated successful evidence for the identical design."""
         result = callback(initial)
@@ -471,9 +614,7 @@ def test_final_leanness_after_a_pure_consolidation_sample_keeps_only_the_useful_
             adaptive_growth=False,
             apply_leanness=leanness,
             use_shape_samples_consolidation=False,
-            candidate_sampler=lambda regions, layout, count, rng: SamplingResult(
-                points, np.empty((0, 2)), count, 1
-            ),
+            candidate_sampler=_fixed_candidate_sampler(points),
         ),
     )
     assert result.termination_reason is SsoTerminationReason.ITERATION_LIMIT
@@ -513,7 +654,7 @@ def test_omitted_cut_history_keeps_the_generated_diagnostic_count() -> None:
         (PlanarRegion(Box([0], [1])),),
         ComponentLayout(([0],), 1),
         passes="single",
-        retain_diagnostics=False,
+        controls=ComponentTrimmingControls(retain_diagnostics=False),
     )
     assert result.diagnostics == ()
     assert result.diagnostics_generated >= 1
@@ -559,52 +700,6 @@ def test_shared_growth_policy_clips_custom_factor_to_configured_range() -> None:
     options = BoxSsoOptions(growth_adaptation=lambda purity, target, dimension, fraction: 2.0)
     actual = _adapt_growth(0.1, 0.5, 2.0, 1.0, 1, options)
     assert actual == pytest.approx(0.15, abs=1e-12)
-
-
-@pytest.mark.parametrize("component", [False, True])
-def test_bound_native_trimmer_can_tighten_the_workflow_pass_cap(component: bool) -> None:
-    """A one-pass built-in Python binding is preserved inside an eight-pass outer allowance."""
-    points = np.array([[0.2], [0.8]])
-
-    def evaluator(samples: np.ndarray) -> DesignEvaluation:
-        """Return one kept and one excluded sample."""
-        return DesignEvaluation(samples - 0.5, np.empty((len(samples), 0)))
-
-    common = dict(
-        number_samples=2,
-        maximum_exploration_iterations=1,
-        maximum_consolidation_iterations=0,
-        maximum_trimming_passes=8,
-        trimming_passes="full",
-        adaptive_growth=False,
-        apply_leanness=LeannessPolicy.NEVER,
-    )
-    domain = Box([0], [1])
-    if component:
-        options = ComponentSsoOptions(
-            **common,
-            trimmer=partial(trim_components, maximum_passes=1),
-            candidate_sampler=lambda regions, layout, count, rng: SamplingResult(
-                points, np.empty((0, 1)), count, 1
-            ),
-            use_shape_samples_exploration=False,
-        )
-        result = optimize_components(
-            evaluator, domain, domain, ComponentLayout(([0],), 1), options=options
-        )
-    else:
-        result = optimize_box(
-            evaluator,
-            domain,
-            domain,
-            options=BoxSsoOptions(
-                **common,
-                trimmer=partial(trim_box, maximum_passes=1),
-                sampler=lambda box, count, rng: points,
-            ),
-        )
-    assert result.iterations[0].trimming_passes_completed <= 1
-    assert result.iterations[0].trimming_search_complete is False
 
 
 def test_default_numeric_config_equality_treats_matching_unavailable_markers_consistently() -> None:

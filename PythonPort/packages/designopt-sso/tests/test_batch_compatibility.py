@@ -581,7 +581,7 @@ class BatchCompatibilityTests(unittest.TestCase):
             Box(-np.ones(2), np.ones(2)),
             desired_pairs=((0, 1),),
             number_samples=2,
-            sampling_method=lambda box, count, **options: np.array([[-0.2, -0.2], [0.2, 0.2]]),
+            sampling_method=lambda box, count, rng, **options: np.array([[-0.2, -0.2], [0.2, 0.2]]),
             rng=np.random.default_rng(6),
         )
         self.assertEqual(len(projections), 1)

@@ -42,17 +42,20 @@ from ._geometry_policy import GeometryEvidence, GeometryWorkPolicy
 from ._work import ModelWorkPolicy, ModelWorkSummary
 
 if TYPE_CHECKING:
-    from .box import BoxTrimResult
+    from .box import BoxTrimmingControls, BoxTrimResult
     from .component import (
         ComponentChoiceStrategy,
+        ComponentTrimmingControls,
         ComponentTrimResult,
         CutCostStrategy,
         CutDiagnostics,
         OptimalComponentChoiceStrategy,
+        ShapeSamplingControls,
     )
     from .regions import (
         CandidateRegion,
         ComponentLayout,
+        SamplingControls,
         SamplingResult,
         TrimmableCandidateRegion,
     )
@@ -123,7 +126,11 @@ class TrimmingOrderStrategy(Protocol):
 
 
 class BoxTrimmingStrategy(Protocol):
-    """Trim a box using evaluated sample labels."""
+    """Trim a box using evaluated sample labels.
+
+    Box SSO always calls a box trimmer with these keywords. ``controls`` carries the pass cap,
+    which the trimmer must honor.
+    """
 
     def __call__(
         self,
@@ -135,14 +142,18 @@ class BoxTrimmingStrategy(Protocol):
         measure: Callable[[Box, float], float],
         slack: float,
         passes: TrimmingPasses,
-        maximum_passes: int | None = None,
+        controls: BoxTrimmingControls,
     ) -> tuple[Box, float] | BoxTrimResult:
         """Return a contained box and finite nonnegative measure, with optional search evidence."""
         ...
 
 
 class ComponentSamplingStrategy(Protocol):
-    """Generate evaluated designs and optional padding designs."""
+    """Generate evaluated designs and optional padding designs.
+
+    Component SSO always passes ``controls``. The sampler must honor its proposal and padding
+    caps.
+    """
 
     def __call__(
         self,
@@ -150,13 +161,20 @@ class ComponentSamplingStrategy(Protocol):
         layout: ComponentLayout,
         number_samples: int,
         rng: np.random.Generator,
+        *,
+        controls: SamplingControls,
     ) -> SamplingResult:
         """Generate full-design candidate samples and padding diagnostics."""
         ...
 
 
 class ComponentTrimmingStrategy(Protocol):
-    """Trim a sequence of component candidate regions."""
+    """Trim a sequence of component candidate regions.
+
+    Component SSO always calls a component trimmer with these keywords. ``controls`` carries
+    the pass cap, the geometric work limit, and the diagnostics retention choice, which the
+    trimmer must honor.
+    """
 
     def __call__(
         self,
@@ -166,15 +184,23 @@ class ComponentTrimmingStrategy(Protocol):
         regions: Sequence[CandidateRegion],
         layout: ComponentLayout,
         *,
-        maximum_passes: int | None = None,
-        **kwargs: object,
+        cut_cost: CutCostStrategy,
+        component_choice: ComponentChoiceStrategy,
+        optimal_choice: OptimalComponentChoiceStrategy | None,
+        passes: TrimmingPasses,
+        controls: ComponentTrimmingControls,
     ) -> ComponentTrimResult:
         """Trim component regions using aligned sample labels and removal orders."""
         ...
 
 
 class ComponentShapeStrategy(Protocol):
-    """Generate full-design samples that define component boundaries."""
+    """Generate full-design samples that define component boundaries.
+
+    Component SSO always passes ``controls`` with the shape-row cap, the candidate sampler,
+    and its controls. The strategy returns its rows and sampling work in a ``SamplingResult``
+    with no padding rows.
+    """
 
     def __call__(
         self,
@@ -183,7 +209,9 @@ class ComponentShapeStrategy(Protocol):
         sampling_box: Box,
         shape_type: ShapeType,
         rng: np.random.Generator,
-    ) -> FloatArray:
+        *,
+        controls: ShapeSamplingControls,
+    ) -> SamplingResult:
         """Generate full-design points that define component-region boundaries."""
         ...
 
@@ -848,8 +876,8 @@ class CommonSsoOptions:
     maximum_trimming_passes : int, optional
         Hard cap on completed order/anchor passes. Direct trimming results
         expose incomplete search independently of residual rejected samples.
-        Configured built-ins may tighten this cap. Custom configured functions must
-        declare ``maximum_passes`` and return completed-work evidence.
+        Every trimmer receives this cap as ``controls.maximum_passes``. With a cap, a
+        trimmer must return ``passes_completed`` and ``search_complete`` evidence.
     performance_scoring, physical_scoring : DeficitScoringPolicy
         Read-only performance and physical-deficit ranking policies. Satisfaction labels are derived
         directly from deficits, independently of configured function score signs.
@@ -1240,7 +1268,7 @@ class BoxSsoOptions(CommonSsoOptions):
         ``None`` selects uniform sampling.
     trimmer : BoxTrimmingStrategy | None
         Optional strategy that removes excluded sample rows from the candidate box while protecting
-        viable rows.
+        viable rows. Box SSO calls it with ``controls=BoxTrimmingControls(...)``.
     save_candidate_box_before_trim : bool
         Whether each iteration retains the candidate box before trimming.
     save_candidate_box_after_trim : bool
@@ -1296,7 +1324,15 @@ class ComponentSsoOptions(CommonSsoOptions):
         Hard total full-design padding row maximum. All resolved minimum and
         maximum entries must be ordered, including repeat-last tails.
     maximum_shape_samples : int | None, default=100000
-        Maximum generated shape rows, checked by the built-in shape sampler before construction.
+        Maximum generated shape rows. Every shape sampler receives it through
+        ``ShapeSamplingControls``. The built-in shape sampler checks it before construction.
+        Component SSO rejects a returned shape sample with more rows.
+    maximum_sampler_evaluations : int | None, default=None
+        Hard proposal cap for each candidate-sampler call, passed as
+        ``SamplingControls.maximum_evaluations``. A proposal is one candidate-region membership
+        test, not a model evaluation. The same cap applies to each call that completes shape
+        rows. Before each call, component SSO stops with ``work-limit`` when
+        ``number_samples * n_components`` exceeds the cap. ``None`` sets no cap.
     use_padding : bool
         If true, include generated padding rows as acceptable, non-useful
         evidence during component trimming.
@@ -1335,17 +1371,20 @@ class ComponentSsoOptions(CommonSsoOptions):
         Removal-order and anchor search policy. See :class:`TrimmingPasses`
         for the distinct box/component shortcuts and work-versus-geometry tradeoff.
     candidate_sampler : ComponentSamplingStrategy | None
-        Optional strategy returning candidate full designs and diagnostics.
+        Optional strategy returning candidate full designs and diagnostics. Component SSO calls
+        it with ``controls=SamplingControls(...)``.
     padding_sampler : Callable[[Box, int, np.random.Generator], FloatArray] | None
         Optional sampler for padding designs inside component proposal boxes.
     shape_sampler : ComponentShapeStrategy | None
-        Optional strategy for generating component boundary-shape samples.
+        Optional strategy for generating component boundary-shape samples. Component SSO calls
+        it with ``controls=ShapeSamplingControls(...)``.
     candidate_factories : callable or tuple of callable, optional
         One shared factory or one per component. A factory receives local outer
         bounds and returns a configured region whose initialize_from_box method
         applies the numeric seed. None uses PlanarRegion with default settings.
     trimmer : ComponentTrimmingStrategy | None
         Optional strategy that trims component regions while preserving viable full-design rows.
+        Component SSO calls it with ``controls=ComponentTrimmingControls(...)``.
     optimal_choice : OptimalComponentChoiceStrategy | None
         Optional strategy for choosing among eligible trimming candidates.
     cut_cost : CutCostStrategy | None
@@ -1368,6 +1407,7 @@ class ComponentSsoOptions(CommonSsoOptions):
     minimum_padding: Schedule | None = None
     maximum_padding: Schedule | None = None
     maximum_shape_samples: int | None = 100_000
+    maximum_sampler_evaluations: int | None = None
     use_padding: bool = True
     use_shape_samples_exploration: bool = True
     use_shape_samples_consolidation: bool = True
@@ -1434,6 +1474,12 @@ class ComponentSsoOptions(CommonSsoOptions):
             or self.maximum_shape_samples < 0
         ):
             raise ValueError("maximum_shape_samples must be nonnegative or None")
+        if self.maximum_sampler_evaluations is not None and (
+            isinstance(self.maximum_sampler_evaluations, bool)
+            or not isinstance(self.maximum_sampler_evaluations, int)
+            or self.maximum_sampler_evaluations <= 0
+        ):
+            raise ValueError("maximum_sampler_evaluations must be a positive integer or None")
         for name in (
             "use_padding",
             "use_shape_samples_exploration",

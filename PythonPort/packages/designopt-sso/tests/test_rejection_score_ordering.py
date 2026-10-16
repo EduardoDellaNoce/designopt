@@ -78,7 +78,7 @@ def test_optimizer_trims_infinite_requirement_rejection(component: bool) -> None
                 **common,
                 use_shape_samples_exploration=False,
                 use_padding=False,
-                candidate_sampler=lambda regions, layout, count, rng: SamplingResult(
+                candidate_sampler=lambda regions, layout, count, rng, *, controls: SamplingResult(
                     points, np.empty((0, 1)), count, 1
                 ),
             ),

@@ -35,6 +35,7 @@ from designopt.sso.regions import (
     CandidateRegion,
     ComponentLayout,
     RegionDefinition,
+    SamplingControls,
     SamplingResult,
     sample_all_feasible,
     sample_individual_feasible,
@@ -279,7 +280,12 @@ def test_refill_uses_only_needed_rows_within_remaining_allowance(
         return np.array([[0], [0.5], [0.5], [0.5]]) if count == 4 else np.full((count, 1), 0.5)
 
     result = sampler_function(
-        [region], layout, 4, np.random.default_rng(4), maximum_evaluations=5, sampler=sampler
+        [region],
+        layout,
+        4,
+        np.random.default_rng(4),
+        controls=SamplingControls(maximum_evaluations=5),
+        sampler=sampler,
     )
     assert result.attempted_count == 5
     np.testing.assert_allclose(result.samples, np.full((4, 1), 0.5), atol=1e-12)
@@ -291,14 +297,18 @@ def test_individual_sampler_obeys_global_total_and_optional_component_caps() -> 
     layout = ComponentLayout((np.array([0]), np.array([1])), 2)
     with pytest.raises(RuntimeError, match="sampling limit"):
         sample_individual_feasible(
-            regions, layout, 4, np.random.default_rng(1), maximum_evaluations=4
+            regions,
+            layout,
+            4,
+            np.random.default_rng(1),
+            controls=SamplingControls(maximum_evaluations=4),
         )
     result = sample_individual_feasible(
         regions,
         layout,
         4,
         np.random.default_rng(1),
-        maximum_evaluations=8,
+        controls=SamplingControls(maximum_evaluations=8),
         maximum_evaluations_per_component=4,
     )
     assert result.attempted_count == 8

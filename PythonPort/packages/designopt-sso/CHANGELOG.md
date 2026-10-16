@@ -2,6 +2,85 @@
 
 ## Unreleased
 
+- Behavior change: Each SSO strategy kind has one fixed call with a keyword-only `controls` record.
+  Component SSO calls every candidate sampler as `sampler(regions, layout, number_samples, rng, *, controls)`
+  with `SamplingControls(maximum_evaluations, maximum_padding)`. It calls every shape sampler as
+  `shape_sampler(regions, layout, sampling_box, shape_type, rng, *, controls)` with
+  `ShapeSamplingControls(maximum_shape_samples, candidate_sampler, candidate_controls)`. It calls every component
+  trimmer with `cut_cost`, `component_choice`, `optimal_choice`, `passes`, and
+  `controls=ComponentTrimmingControls(maximum_passes, geometry_work, retain_diagnostics)`. Box SSO calls every box
+  trimmer with `measure`, `slack`, `passes`, and `controls=BoxTrimmingControls(maximum_passes)`.
+  `designopt.sso` exports the four frozen records. Before, the orchestrators passed caps only to an object that
+  unwrapped (through `functools.partial` and `inspect.unwrap`) to `sample_individual_feasible` or
+  `sample_component_shapes`, or to a trimmer whose parameter list declared the cap. A wrapped built-in, such as a
+  `lambda`, and a custom strategy received no caps and no pre-check. A custom strategy must now accept `controls`
+  and honor its fields. A strategy without a `controls` parameter raises `TypeError` at its first call.
+  Before, a capped custom trimmer without `maximum_passes` raised `TypeError` before sampling.
+  Results of every built-in default route are identical (box and component runs, batch runs, and tutorials compared).
+- Behavior change: The built-in strategies accept caps only through `controls`.
+  `sample_individual_feasible` and `sample_all_feasible` replace `maximum_evaluations` and `maximum_padding` with
+  `controls=SamplingControls(...)`. `sample_set_hit_and_run` accepts `controls` and raises `ValueError` for
+  `controls.maximum_evaluations`, because its walk budgets limit its work. `trim_components` replaces
+  `maximum_passes`, `geometry_work`, and `retain_diagnostics` with `controls=ComponentTrimmingControls(...)`.
+  `trim_box` replaces `maximum_passes` with `controls=BoxTrimmingControls(...)`. `sample_component_shapes` replaces
+  `maximum_shape_samples`, `candidate_sampler`, and the private `counts` with `controls=ShapeSamplingControls(...)`.
+  It now returns a `SamplingResult` with the shape rows, no padding rows, and its proposal work, instead of an array.
+  A custom shape sampler must also return a `SamplingResult`. Component SSO adds its reported work to
+  `sampler_proposals` and `sampler_batches`. Before, only the built-in shape sampler reported work.
+  A shape sampler that returns padding rows raises `ValueError`.
+  A cap bound with `functools.partial`, such as `partial(trim_box, maximum_passes=2)`, now raises `TypeError`.
+  Before, the smaller of the bound cap and the option applied. Use the SSO options instead.
+- Behavior change: New option `ComponentSsoOptions.maximum_sampler_evaluations` (default `None`) caps the proposals of
+  each candidate-sampler call and of each call that completes shape rows. It replaces a `maximum_evaluations` bound on
+  `sample_individual_feasible`. Before each candidate-sampler call, component SSO stops with `work-limit` when
+  `number_samples * n_components` exceeds the cap. This pre-check now applies to every sampler. Before, a `lambda`
+  that called `sample_individual_feasible` with the same cap raised `RuntimeError` during sampling instead of
+  stopping with `work-limit`. The shape-completion pre-check, which raises `RuntimeError`, also applies to every
+  candidate sampler now. The padding cap comes only from `maximum_padding` and `use_padding`.
+- Behavior change: Batch callback options, such as `CandidateSpaceSamplingOptions` and `TrimmingOperationOptions`,
+  reject the keys `controls`, `maximum_passes`, `maximum_evaluations` (`MaxFunctionEvaluations`),
+  `maximum_padding` (`MaxNumberPaddingSamples`), `maximum_shape_samples`, `geometry_work`, `retain_diagnostics`,
+  and `rng` (`RandomStream`). The `ValueError` names the key and the option to set: `maximum_trimming_passes`,
+  `maximum_sampler_evaluations`, `maximum_padding`, `maximum_shape_samples`, `geometry_work`,
+  `save_trimming_diagnostics`, or `random_state`. Before, the callback wrapper used the smaller of a bound cap and the
+  workflow cap, intersected geometry policies, combined retention choices, and let a bound `rng` replace the
+  workflow generator. The wrapper no longer reads the callback's parameter list. A bound option still replaces a
+  workflow keyword of the same name, such as `passes` or `slack`. It no longer replaces a positional argument.
+  `maximum_sampler_evaluations` accepts infinity for no cap, as the other evaluation caps do.
+- Behavior change: `iter_batch`, `run_batch`, `batch_sso_stochastic_analysis`, and
+  `iter_batch_sso_stochastic_analysis` always call `evaluator_factory(case)`. Before, they inspected the factory's
+  parameter list and called a zero-argument factory without the case. Remove `ZeroArgumentEvaluatorFactory` and
+  `BatchEvaluatorFactory` from `designopt.sso.batch`. Annotate factories with `CaseEvaluatorFactory`.
+  Rewrite a zero-argument factory as `lambda _case: factory()`.
+- Behavior change: `MultiFidelityEvaluator` always calls `decision(samples, low_evaluation)`. Before, it inspected the
+  decision's parameter list and called a decision with fewer than two required positional parameters as
+  `decision(low_evaluation)`. `score_threshold_decision` now takes `(samples, evaluation, *, ...)` and ignores the
+  sample values, so `functools.partial(score_threshold_decision, performance_threshold=0.15)` is a decision.
+  Rewrite a single-argument decision as `lambda samples, evaluation: decision(evaluation)`.
+  Selections are unchanged.
+- Behavior change: `CompensationEvaluator` always calls
+  `optimizer(evaluate_b_space, initial_design, lower_bound, upper_bound, scoring=..., noisy_repeats=..., **optimizer_options)`.
+  Before, it passed `scoring` and `noisy_repeats` only to an optimizer that unwrapped through `functools.partial` to
+  `scipy_compensation_optimizer`. A `lambda` around the built-in then used the default scoring instead of the
+  evaluator's. A custom optimizer must accept the two keywords. `optimizer_options` that contain `scoring` or
+  `noisy_repeats` raise `ValueError` when the evaluator is built. Results of the built-in optimizer are unchanged.
+- Plot projections and X-Ray session projections use one sampling and classification function.
+  `evaluate_selective_projection` documents the sampler call and the model-rejection rule.
+- Behavior change: X-Ray projections mark model rejection with the rule of `evaluate_selective_projection`.
+  A row is rejected when a deficit is positive infinity, or when a model-validity column is positive.
+  Model-validity columns follow the ordinary columns that the metadata entries `raw_performance_deficit`
+  and `raw_physical_feasibility_deficit` declare. Before, X-Ray read only the `*_prediction_range_valid` masks
+  of `FastForwardEvaluator`. A `MultiFidelityEvaluator` with a range-checked `FastForwardEvaluator` child has no
+  such masks, so X-Ray reported an out-of-range prediction as an ordinary violation of a column that is not a
+  quantity of interest. Example: for a model trusted on `[0.2, 0.6]^2`, the design `(0.9, 0.9)` had
+  `model_rejected=False` and `requirement_violated=2`. Now it has `model_rejected=True` and `requirement_violated=0`.
+  The X-Ray application draws such rows in the gray category, and CSV and NPZ exports record the rejection.
+  `FastForwardEvaluator` results are unchanged. A range mask without a validity column no longer marks a rejection;
+  the built-in evaluators always add the column.
+- Behavior change: `evaluate_selective_projection` and `plot_selective_projection` call a custom `sampling_method`
+  as `sampling_method(projection_box, number_samples, rng, **sampling_options)`, as X-Ray sessions and region
+  samplers do. Before, they passed the generator as the keyword argument `rng=`. A sampler that accepts the
+  generator only as a keyword argument must now accept it as the third positional argument.
 - `trim_box` no longer reruns an anchored pass that exactly duplicates the unanchored pass with the same removal order.
   A pass is an exact duplicate when that unanchored pass kept the anchor inside its final box.
   The anchored pass would then select the same cuts and box. The skipped pass counts as completed in `passes_completed`

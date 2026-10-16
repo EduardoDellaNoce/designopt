@@ -15,11 +15,9 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import copy
-import inspect
 import logging
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
-from functools import partial
 from time import perf_counter
 
 import numpy as np
@@ -28,6 +26,7 @@ from designopt.core import DesignEvaluator
 
 from ._component_convergence import _component_converged, _component_geometry_evidence
 from ._component_regions import (
+    ShapeSamplingControls,
     _combined_sampling_box,
     _component_measures,
     _initial_component_regions,
@@ -35,6 +34,7 @@ from ._component_regions import (
     sample_component_shapes,
 )
 from ._component_trimming import (
+    ComponentTrimmingControls,
     ComponentTrimResult,
     CutDiagnostics,
     _component_leanness_pass,
@@ -50,8 +50,6 @@ from ._work import ModelWorkLimitError, _ModelWorkBudget
 from ._workflow_policy import (
     _adapt_growth,
     _reconcile_termination,
-    _require_trimmer_budget,
-    _trimming_pass_limit,
     _validate_trimming_work,
 )
 from .box import (
@@ -80,11 +78,11 @@ from .regions import (
     ComponentLayout,
     CornerRemovalRegion,
     PlanarRegion,
+    SamplingControls,
     SamplingResult,
     sample_individual_feasible,
 )
 from .regions.geometry import geometry_change_evidence, geometry_is_subset
-from .regions.sampling import _validate_sampling_limits
 
 _LOGGER = logging.getLogger("designopt.sso.component")
 
@@ -186,7 +184,10 @@ def _trim_with_options(
     options: ComponentSsoOptions,
     rng: np.random.Generator,
 ) -> tuple[ComponentTrimResult, float]:
-    """Invoke configured/default component trimming strategies consistently.
+    """Invoke the configured or default component trimmer with one fixed call.
+
+    Every trimmer receives the same keywords. ``controls`` carries the pass cap, the geometric
+    work limit, and the diagnostics retention choice from ``options``.
 
     Returns
     -------
@@ -200,18 +201,6 @@ def _trim_with_options(
     trimmer: Callable[..., ComponentTrimResult] = (
         trim_components if options.trimmer is None else options.trimmer
     )
-    try:
-        declared_controls: Mapping[str, inspect.Parameter] = inspect.signature(trimmer).parameters
-    except (TypeError, ValueError):
-        declared_controls = {}
-    native_controls = {
-        name: value
-        for name, value in {
-            "geometry_work": options.geometry_work,
-            "retain_diagnostics": options.save_trimming_diagnostics,
-        }.items()
-        if name in declared_controls
-    }
     start = perf_counter()
     order = orderer(
         ~acceptable,
@@ -231,11 +220,10 @@ def _trim_with_options(
         component_choice=options.component_choice or balanced_component_choice,
         optimal_choice=options.optimal_choice,
         passes=options.trimming_passes,
-        **native_controls,
-        **(
-            {"maximum_passes": _trimming_pass_limit(trimmer, options.maximum_trimming_passes)}
-            if options.maximum_trimming_passes is not None
-            else {}
+        controls=ComponentTrimmingControls(
+            maximum_passes=options.maximum_trimming_passes,
+            geometry_work=options.geometry_work,
+            retain_diagnostics=options.save_trimming_diagnostics,
         ),
     )
     _validate_trimming_work(result, options.maximum_trimming_passes)
@@ -396,10 +384,15 @@ def _prepare_component_trim(
     rng: np.random.Generator,
     previous_samples: FloatArray,
     previous_labels: DesignLabels | None,
-    shape_sampler: Callable[..., object],
+    shape_sampler: Callable[..., SamplingResult],
+    shape_controls: ShapeSamplingControls,
     sampler_counts: _SamplerCounts,
 ) -> _PreparedComponentTrim:
-    """Combine current, reused, shape, and padding samples for one trim pass."""
+    """Combine current, reused, shape, and padding samples for one trim pass.
+
+    Every shape sampler receives ``shape_controls`` and returns a ``SamplingResult``.
+    Its reported proposals and batches are added to ``sampler_counts``.
+    """
 
     considered_samples = samples
     considered_labels = labels
@@ -424,29 +417,18 @@ def _prepare_component_trim(
             if phase is OptimizationPhase.EXPLORATION
             else options.shape_type_consolidation
         )
-        native_shape_sampler = inspect.unwrap(shape_sampler)
-        while isinstance(native_shape_sampler, partial):
-            native_shape_sampler = inspect.unwrap(native_shape_sampler.func)
-        shape_samples = _points(
-            shape_sampler(
-                before_regions,
-                layout,
-                sampling_box,
-                shape_type,
-                rng,
-                **(
-                    {
-                        "maximum_shape_samples": options.maximum_shape_samples,
-                        "candidate_sampler": options.candidate_sampler,
-                        "counts": sampler_counts,
-                    }
-                    if native_shape_sampler is sample_component_shapes
-                    else {}
-                ),
-            ),
-            samples.shape[1],
-            "shape_sampler samples",
+        shaped = shape_sampler(
+            before_regions,
+            layout,
+            sampling_box,
+            shape_type,
+            rng,
+            controls=shape_controls,
         )
+        sampler_counts.charge(shaped.attempted_count, shaped.batches)
+        shape_samples = _points(shaped.samples, samples.shape[1], "shape_sampler samples")
+        if np.asarray(shaped.padding_samples).size:
+            raise ValueError("shape_sampler must return no padding samples")
         if (
             shape_samples.ndim != 2
             or shape_samples.shape[1] != samples.shape[1]
@@ -454,8 +436,8 @@ def _prepare_component_trim(
         ):
             raise ValueError("shape_sampler returned invalid samples")
         if (
-            options.maximum_shape_samples is not None
-            and shape_samples.shape[0] > options.maximum_shape_samples
+            shape_controls.maximum_shape_samples is not None
+            and shape_samples.shape[0] > shape_controls.maximum_shape_samples
         ):
             raise ValueError("shape samples exceed maximum_shape_samples")
         if np.any(shape_samples < sampling_box.lower) or np.any(shape_samples > sampling_box.upper):
@@ -574,7 +556,6 @@ def optimize_components(
     """
 
     config = ComponentSsoOptions() if options is None else options
-    _require_trimmer_budget(config.trimmer or trim_components, config.maximum_trimming_passes)
     generator = config.random_generator(rng)
     initial_state = copy.deepcopy(generator.bit_generator.state)
     if component_layout.dimension != design_space.dimension:
@@ -625,34 +606,18 @@ def optimize_components(
     candidate_sampler = (
         sample_individual_feasible if config.candidate_sampler is None else config.candidate_sampler
     )
-    native_candidate_sampler = inspect.unwrap(candidate_sampler)
-    while isinstance(native_candidate_sampler, partial):
-        native_candidate_sampler = inspect.unwrap(native_candidate_sampler.func)
-    owns_candidate_limits = native_candidate_sampler is sample_individual_feasible
-    candidate_proposal_limit: int | None = None
-    candidate_padding_limit = None
-    if owns_candidate_limits:
-        bound_sampler = inspect.unwrap(candidate_sampler)
-        while isinstance(bound_sampler, partial):
-            bound_proposals = bound_sampler.keywords.get("maximum_evaluations")
-            bound_padding = bound_sampler.keywords.get("maximum_padding")
-            _validate_sampling_limits(0, bound_padding, 1, bound_proposals)
-            if bound_proposals is not None:
-                candidate_proposal_limit = (
-                    bound_proposals
-                    if candidate_proposal_limit is None
-                    else min(candidate_proposal_limit, bound_proposals)
-                )
-            if bound_padding is not None:
-                candidate_padding_limit = (
-                    bound_padding
-                    if candidate_padding_limit is None
-                    else min(candidate_padding_limit, bound_padding)
-                )
-            bound_sampler = inspect.unwrap(bound_sampler.func)
     padding_sampler = sample_box if config.padding_sampler is None else config.padding_sampler
     shape_sampler = (
         sample_component_shapes if config.shape_sampler is None else config.shape_sampler
+    )
+    # Every shape sampler receives the same controls. Shape completion samples
+    # complements with the candidate sampler, its proposal cap, and no padding.
+    shape_controls = ShapeSamplingControls(
+        maximum_shape_samples=config.maximum_shape_samples,
+        candidate_sampler=candidate_sampler,
+        candidate_controls=SamplingControls(
+            maximum_evaluations=config.maximum_sampler_evaluations, maximum_padding=0
+        ),
     )
 
     for phase, maximum in (
@@ -713,35 +678,26 @@ def optimize_components(
                 break
             start = perf_counter()
             minimum_padding, maximum_padding = config.padding_limits(iteration)
-            padding_limit = maximum_padding if config.use_padding else 0
-            if candidate_padding_limit is not None:
-                padding_limit = (
-                    candidate_padding_limit
-                    if padding_limit is None
-                    else min(padding_limit, candidate_padding_limit)
-                )
+            sampler_controls = SamplingControls(
+                maximum_evaluations=config.maximum_sampler_evaluations,
+                maximum_padding=maximum_padding if config.use_padding else 0,
+            )
+            # Every component needs `requested` accepted local rows. Separate sampling
+            # of each component therefore needs at least this many proposals. The
+            # pre-check applies to every candidate sampler, however it is wrapped.
             if (
-                owns_candidate_limits
-                and candidate_proposal_limit is not None
-                and requested * len(component_layout.indices) > candidate_proposal_limit
+                sampler_controls.maximum_evaluations is not None
+                and requested * len(component_layout.indices) > sampler_controls.maximum_evaluations
             ):
                 termination_reason = SsoTerminationReason.WORK_LIMIT
                 model_work_exhausted = True
                 break
-            retention_options = (
-                {
-                    "maximum_padding": padding_limit,
-                    "maximum_evaluations": candidate_proposal_limit,
-                }
-                if owns_candidate_limits
-                else {}
-            )
             sampled: SamplingResult = candidate_sampler(
                 before_regions,
                 component_layout,
                 requested,
                 generator,
-                **retention_options,
+                controls=sampler_controls,
             )
             sampler_counts.charge(sampled.attempted_count, sampled.batches)
             samples = _points(sampled.samples, design_space.dimension, "candidate_sampler samples")
@@ -872,6 +828,7 @@ def optimize_components(
                     previous_samples,
                     previous_labels,
                     shape_sampler,
+                    shape_controls,
                     sampler_counts,
                 )
                 trimming_samples = prepared.samples

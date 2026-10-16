@@ -166,6 +166,58 @@ class OptimalComponentChoiceStrategy(Protocol):
         ...
 
 
+@dataclass(frozen=True, slots=True)
+class ComponentTrimmingControls:
+    """Work and retention caps that component SSO passes to a component trimmer.
+
+    Component solution space optimization (SSO) calls every component trimmer with the keyword
+    ``controls``. The built-in and custom trimmers receive the same object, so wrapping a
+    trimmer does not change its caps. A custom trimmer must honor every field. With a pass cap,
+    it must also report ``passes_completed`` and ``search_complete`` in its result.
+    :func:`trim_components` accepts these caps only through ``controls``.
+
+    Attributes
+    ----------
+    maximum_passes : int or None, default=None
+        Positive cap on evaluated order/anchor passes. A capped search keeps its best
+        candidate and reports ``search_complete=False``. ``None`` sets no cap.
+    geometry_work : GeometryWorkPolicy, default=GeometryWorkPolicy()
+        Cell limit for canonical geometric tie comparisons.
+    retain_diagnostics : bool, default=True
+        Retain the selected cut history. Memory grows with the number of selected
+        cuts. Final populations and work counters are available when history is omitted.
+
+    Raises
+    ------
+    ValueError
+        If ``maximum_passes`` is not a positive integer or ``None``.
+    TypeError
+        If ``geometry_work`` is not a ``GeometryWorkPolicy`` or ``retain_diagnostics`` is
+        not a bool.
+    """
+
+    maximum_passes: int | None = None
+    geometry_work: GeometryWorkPolicy = field(default_factory=GeometryWorkPolicy)
+    retain_diagnostics: bool = True
+
+    def __post_init__(self) -> None:
+        """Require each control to have its documented type and range."""
+        if self.maximum_passes is not None and (
+            isinstance(self.maximum_passes, bool)
+            or not isinstance(self.maximum_passes, int)
+            or self.maximum_passes < 1
+        ):
+            raise ValueError("maximum_passes must be a positive integer or None")
+        if not isinstance(self.geometry_work, GeometryWorkPolicy):
+            raise TypeError("geometry_work must be GeometryWorkPolicy")
+        if not isinstance(self.retain_diagnostics, bool):
+            raise TypeError("retain_diagnostics must be bool")
+
+
+# Shared default of the built-in trimmer. The record is frozen, so sharing it is safe.
+_DEFAULT_TRIMMING_CONTROLS = ComponentTrimmingControls()
+
+
 def _diagnostic_ranking(
     diagnostic: CutDiagnostics,
     selection_criteria: Sequence[SelectionCriterion],
@@ -1307,9 +1359,7 @@ def trim_components(
     component_choice: ComponentChoiceStrategy = balanced_component_choice,
     optimal_choice: OptimalComponentChoiceStrategy | None = None,
     passes: TrimmingPasses = TrimmingPasses.REDUCED,
-    maximum_passes: int | None = None,
-    geometry_work: GeometryWorkPolicy | None = None,
-    retain_diagnostics: bool = True,
+    controls: ComponentTrimmingControls = _DEFAULT_TRIMMING_CONTROLS,
 ) -> ComponentTrimResult:
     """Greedily trim a Cartesian product of component regions.
     A Cartesian product contains all combinations of local component designs.
@@ -1347,14 +1397,10 @@ def trim_components(
         REDUCED skips anchors retained by the best-ranking order result for the current anchor,
         including the unanchored group.
         This result need not be the globally selected best pass.
-    maximum_passes : int, optional
-        Positive cap on evaluated order/anchor passes. A partial search keeps
-        its best candidate and reports ``search_complete=False``.
-    geometry_work : GeometryWorkPolicy, optional
-        Cell limit for canonical geometric tie comparisons.
-    retain_diagnostics : bool, default=True
-        Retain the selected cut history. Memory grows with the number of selected
-        cuts. Final populations and work counters are available when history is omitted.
+    controls : ComponentTrimmingControls, default=ComponentTrimmingControls()
+        Pass cap, geometric tie-comparison work limit, and cut-history retention.
+        A pass cap keeps the best candidate of a partial search and reports
+        ``search_complete=False``.
 
     Returns
     -------
@@ -1381,18 +1427,11 @@ def trim_components(
     This differs from a completed proposal search that finds no useful cut.
     """
 
-    if geometry_work is not None and not isinstance(geometry_work, GeometryWorkPolicy):
-        raise TypeError("geometry_work must be GeometryWorkPolicy or None")
-    if not isinstance(retain_diagnostics, bool):
-        raise TypeError("retain_diagnostics must be bool")
+    if not isinstance(controls, ComponentTrimmingControls):
+        raise TypeError("controls must be ComponentTrimmingControls")
+    maximum_passes = controls.maximum_passes
     points, viable, removal = _trim_inputs(samples, is_viable, order, layout.dimension, "is_viable")
-    work = _TrimWork(geometry_work or GeometryWorkPolicy(), retain_diagnostics)
-    if maximum_passes is not None and (
-        isinstance(maximum_passes, bool)
-        or not isinstance(maximum_passes, int)
-        or maximum_passes < 1
-    ):
-        raise ValueError("maximum_passes must be a positive integer or None")
+    work = _TrimWork(controls.geometry_work, controls.retain_diagnostics)
     if removal.ndim == 1:
         removal = removal[:, None]
     if isinstance(passes, str):

@@ -21,11 +21,10 @@ from __future__ import annotations
 
 import copy
 import csv
-import inspect
 import re
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, fields, replace
-from functools import partial, wraps
+from dataclasses import dataclass, fields
+from functools import wraps
 from numbers import Real
 from pathlib import Path
 from typing import Any, Protocol, cast
@@ -41,7 +40,6 @@ from designopt.core.io import (
     preflight_workbook_worksheets,
 )
 
-from ._geometry_policy import GeometryWorkPolicy
 from .box import (
     box_measure_volume,
     growth_rate_adaptation_volume,
@@ -73,7 +71,6 @@ from .models import (
     TrimmingPasses,
 )
 from .regions import ComponentLayout, sample_individual_feasible
-from .regions.sampling import _validate_sampling_limits
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -111,21 +108,15 @@ class BatchCase(ImmutableArrayRecord):
         ImmutableArrayRecord.__post_init__(self)
 
 
-class ZeroArgumentEvaluatorFactory(Protocol):
-    """Factory creating a fresh evaluator without case context."""
-
-    def __call__(self) -> DesignEvaluator:
-        """Return a fresh design evaluator."""
-
-
 class CaseEvaluatorFactory(Protocol):
-    """Factory creating a fresh evaluator for one batch case."""
+    """Factory creating a fresh evaluator for one batch case.
+
+    The batch runner always calls the factory with the case. A factory that does not need
+    case data ignores its argument, for example ``lambda _case: MyEvaluator()``.
+    """
 
     def __call__(self, case: BatchCase) -> DesignEvaluator:
         """Return a fresh design evaluator configured for ``case``."""
-
-
-type BatchEvaluatorFactory = ZeroArgumentEvaluatorFactory | CaseEvaluatorFactory
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -405,27 +396,15 @@ def _validate_batch_cases(cases: object) -> tuple[BatchCase, ...]:
 
 
 def _create_evaluator(
-    factory: BatchEvaluatorFactory,
+    factory: CaseEvaluatorFactory,
     case: BatchCase,
 ) -> DesignEvaluator:
-    """Invoke a zero-argument or case-aware factory without masking failures."""
+    """Call the factory with the case and require a design evaluator result.
 
-    try:
-        signature = inspect.signature(factory)
-    except (TypeError, ValueError) as error:
-        raise TypeError("evaluator_factory must expose an inspectable call signature") from error
-    try:
-        signature.bind(case)
-    except TypeError:
-        try:
-            signature.bind()
-        except TypeError as error:
-            raise TypeError(
-                "evaluator_factory must accept either zero arguments or one BatchCase"
-            ) from error
-        evaluator = cast(ZeroArgumentEvaluatorFactory, factory)()
-    else:
-        evaluator = cast(CaseEvaluatorFactory, factory)(case)
+    Factory failures propagate unchanged.
+    """
+
+    evaluator = factory(case)
     if not isinstance(evaluator, DesignEvaluator):
         raise TypeError("evaluator_factory must return a DesignEvaluator")
     return evaluator
@@ -436,7 +415,7 @@ def iter_batch(
     runner: Callable[..., object],
     *,
     fixed_options: Mapping[str, object] | None = None,
-    evaluator_factory: BatchEvaluatorFactory | None = None,
+    evaluator_factory: CaseEvaluatorFactory | None = None,
     seed: int | None = None,
 ) -> Iterator[BatchRun]:
     """Yield generic cases with isolated evaluators and identical random number generator (RNG)
@@ -459,9 +438,8 @@ def iter_batch(
         Function called once per case with ``evaluator``, ``rng``, and the merged option keywords.
     fixed_options : Mapping[str, object] | None
         Options applied to every batch case before case-specific overrides.
-    evaluator_factory : BatchEvaluatorFactory | None
-        Optional factory that creates an evaluator per case. It can accept no arguments or the
-        current case.
+    evaluator_factory : CaseEvaluatorFactory | None
+        Optional factory that creates an evaluator per case. It receives the current case.
     seed : int | None
         Random-state input used to make operations that draw random samples reproducible.
 
@@ -511,7 +489,7 @@ def batch_sso_stochastic_analysis(
     *,
     component_layout: ComponentLayout | None = None,
     fixed_options: Mapping[str, object] | None = None,
-    evaluator_factory: BatchEvaluatorFactory | None = None,
+    evaluator_factory: CaseEvaluatorFactory | None = None,
     box_optimizer: Callable[..., BoxOptimizationResult] = optimize_box,
     box_postprocessor: Callable[[BoxOptimizationResult], BoxRunMetrics] = postprocess_box,
     component_optimizer: Callable[..., ComponentOptimizationResult] = optimize_components,
@@ -538,7 +516,7 @@ def batch_sso_stochastic_analysis(
     fixed_options : mapping or None
         Options applied before each case's nonblank overrides.
     evaluator_factory : callable or None
-        Zero-argument or case-aware factory creating isolated evaluators.
+        Factory that receives each case and creates its isolated evaluator.
     box_optimizer, component_optimizer : callable
         Optimizers for the selected box or component workflow.
     box_postprocessor, component_postprocessor : callable
@@ -611,7 +589,7 @@ def run_batch(
     runner: Callable[..., object],
     *,
     fixed_options: Mapping[str, object] | None = None,
-    evaluator_factory: BatchEvaluatorFactory | None = None,
+    evaluator_factory: CaseEvaluatorFactory | None = None,
     seed: int | None = None,
 ) -> BatchResult:
     """Run generic batch cases and retain every complete result.
@@ -625,7 +603,7 @@ def run_batch(
     fixed_options : mapping or None
         Options supplied to every case before its own overrides.
     evaluator_factory : callable or None
-        Zero-argument or case-aware factory producing each case evaluator.
+        Factory that receives each case and produces its evaluator.
     seed : int or None
         Identical independent random number generator starts for each case.
 
@@ -771,6 +749,20 @@ _NESTED_CALLBACK_OPTIONS = {
     "candidate_space_sampling_options": "candidate_sampler",
 }
 
+# The workflow passes these values to callbacks. Batch callback options cannot set them,
+# so one source owns each work cap and the random generator. Each value names the batch
+# SSO option that sets the corresponding value.
+_WORKFLOW_CALLBACK_VALUES: Mapping[str, str] = {
+    "controls": "the SSO cap options",
+    "maximum_passes": "maximum_trimming_passes",
+    "maximum_evaluations": "maximum_sampler_evaluations",
+    "maximum_padding": "maximum_padding",
+    "maximum_shape_samples": "maximum_shape_samples",
+    "geometry_work": "geometry_work",
+    "retain_diagnostics": "save_trimming_diagnostics",
+    "rng": "random_state",
+}
+
 _CALLBACK_OPTION_ALIASES = {
     "trimming_passes": "passes",
     "random_stream": "rng",
@@ -803,6 +795,7 @@ def _enum_value(name: str, value: object) -> object:
             "maximum_exploration_evaluations",
             "maximum_consolidation_evaluations",
             "maximum_trimming_passes",
+            "maximum_sampler_evaluations",
         }
         and isinstance(value, Real)
         and value == np.inf
@@ -882,7 +875,9 @@ def _build_options[OptionsT: (BoxSsoOptions, ComponentSsoOptions)](
         values.setdefault("candidate_sampler", sample_individual_feasible)
     if option_type is ComponentSsoOptions and "padding_sampler" in values:
         candidate_options = callback_options.get("candidate_sampler")
-        candidate_keywords = _callback_keywords(candidate_options)
+        candidate_keywords = _callback_keywords(
+            candidate_options, callback_name="candidate_sampler"
+        )
         if candidate_keywords is not None and "sampler" not in candidate_keywords:
             candidate_keywords["sampler"] = values["padding_sampler"]
             callback_options["candidate_sampler"] = candidate_keywords
@@ -1003,7 +998,14 @@ def _callback_keywords(
     *,
     callback_name: str = "callback",
 ) -> dict[str, object] | None:
-    """Normalize a mapping or a name/value sequence of options for a configured function."""
+    """Normalize a mapping or a flat name/value sequence of options for a configured function.
+
+    Raises
+    ------
+    ValueError
+        If an option sets a value that the workflow passes to callbacks, such as a work cap
+        or the random generator. The message names the option and the SSO option to use.
+    """
 
     def item(name: object, value: object) -> tuple[str, object]:
         """Normalize one configured function option name/value pair.
@@ -1013,27 +1015,35 @@ def _callback_keywords(
         name : object
             Stable programmatic name used for lookup and saved records.
         value : object
-            Option value paired with ``name``. Supported enum spellings and
-            infinity used to mark an unrestricted evaluation limit are converted for the
+            Option value paired with ``name``. Supported enum spellings are converted for the
             configured function's Python interface.
 
         Returns
         -------
         tuple[str, object]
             Normalized snake-case option name and its converted configured function value.
+
+        Raises
+        ------
+        ValueError
+            If the normalized name is a value that the workflow passes.
         """
         normalized = _snake_case(str(name))
         normalized = _CALLBACK_OPTION_ALIASES.get(normalized, normalized)
         if callback_name == "trimmer" and normalized == "trimming_slack":
             normalized = "slack"
+        if normalized in _WORKFLOW_CALLBACK_VALUES:
+            raise ValueError(
+                f"{callback_name} options cannot set {name!r}: the workflow passes "
+                f"{normalized!r} to the callback; set {_WORKFLOW_CALLBACK_VALUES[normalized]} "
+                "instead"
+            )
         if normalized == "passes" and isinstance(value, str):
             value = TrimmingPasses(value.casefold().replace("-", "_"))
         elif normalized == "mode" and isinstance(value, str):
             value = _enum_value("trimming_order", value)
         elif normalized == "selection" and isinstance(value, str):
             value = value.casefold().replace("-", "_")
-        elif normalized == "maximum_evaluations" and value == np.inf:
-            value = None
         return normalized, value
 
     if isinstance(raw_options, Mapping):
@@ -1057,6 +1067,11 @@ def _configure_callback(
 
     The workflow calls the supplied function during execution; this makes it a callback. The
     enclosing wrapper retains options for later calls, a closure.
+
+    A mapping or name/value sequence binds keyword options. A bound option replaces a workflow
+    keyword of the same name, such as ``passes`` or ``slack``. Options cannot set a value
+    that the workflow passes, such as ``controls``, a work cap, or ``rng``. A sequence that is
+    not name/value pairs is appended to the positional arguments.
     """
 
     if raw_options is None or (
@@ -1068,97 +1083,6 @@ def _configure_callback(
     if not callable(callback):
         raise TypeError("callback options require a callable callback")
     configured_callback = cast(Callable[..., object], callback)
-    native_callback = inspect.unwrap(configured_callback)
-    while isinstance(native_callback, partial):
-        native_callback = inspect.unwrap(native_callback.func)
-
-    try:
-        parameters = tuple(inspect.signature(configured_callback).parameters.values())
-    except (TypeError, ValueError):
-        parameters = ()
-
-    def invoke(
-        args: tuple[object, ...],
-        kwargs: dict[str, object],
-        configured: Mapping[str, object],
-    ) -> object:
-        """Merge configured keywords while respecting supplied positional args.
-
-        Parameters
-        ----------
-        args : tuple[object, ...]
-            Positional arguments forwarded to the configured function.
-        kwargs : dict[str, object]
-            Call-site keyword arguments. Configured options override duplicate
-            ordinary names; hard pass and work budgets use the tighter bound and
-            diagnostic retention requires both caller and configured opt-in.
-        configured : Mapping[str, object]
-            Normalized bound configured function options; entries matching supplied
-            positional parameters replace those positional values.
-
-        Returns
-        -------
-        object
-            Value returned by the configured function after merging configured and call-site
-            arguments.
-        """
-        if native_callback is sample_individual_feasible:
-            _validate_sampling_limits(
-                0,
-                cast(int | None, configured.get("maximum_padding")),
-                1,
-                cast(int | None, configured.get("maximum_evaluations")),
-            )
-        merged = {**kwargs, **configured}
-        caller = dict(kwargs)
-        for parameter, argument in zip(parameters, args, strict=False):
-            caller[parameter.name] = argument
-        for cap_name in (
-            "maximum_passes",
-            "maximum_evaluations",
-            "maximum_padding",
-            "maximum_shape_samples",
-        ):
-            if cap_name not in caller or cap_name not in configured:
-                continue
-            caller_cap, bound_cap = caller[cap_name], configured[cap_name]
-            merged[cap_name] = (
-                bound_cap
-                if caller_cap is None
-                else caller_cap
-                if bound_cap is None
-                else min(cast(int, caller_cap), cast(int, bound_cap))
-            )
-        outer_policy = caller.get("geometry_work")
-        bound_policy = configured.get("geometry_work")
-        if isinstance(outer_policy, GeometryWorkPolicy) and isinstance(
-            bound_policy, GeometryWorkPolicy
-        ):
-            merged["geometry_work"] = replace(
-                bound_policy,
-                **{
-                    item.name: (
-                        getattr(bound_policy, item.name)
-                        if getattr(outer_policy, item.name) is None
-                        else getattr(outer_policy, item.name)
-                        if getattr(bound_policy, item.name) is None
-                        else min(getattr(outer_policy, item.name), getattr(bound_policy, item.name))
-                    )
-                    for item in fields(bound_policy)
-                },
-            )
-        if "retain_diagnostics" in caller and "retain_diagnostics" in configured:
-            merged["retain_diagnostics"] = bool(caller["retain_diagnostics"]) and bool(
-                configured["retain_diagnostics"]
-            )
-        positional = list(args)
-        for index, parameter in enumerate(parameters[: len(positional)]):
-            if parameter.name in merged and parameter.kind in {
-                inspect.Parameter.POSITIONAL_ONLY,
-                inspect.Parameter.POSITIONAL_OR_KEYWORD,
-            }:
-                positional[index] = merged.pop(parameter.name)
-        return configured_callback(*positional, **merged)
 
     def bind_nested(mapping: dict[str, object]) -> dict[str, object]:
         """Recursively bind option values for configured functions owned by configured functions.
@@ -1195,8 +1119,8 @@ def _configure_callback(
 
         @wraps(configured_callback)
         def configured_keywords(*args: object, **kwargs: object) -> object:
-            """Invoke the configured function with normalized bound keyword options."""
-            return invoke(args, kwargs, keywords)
+            """Invoke the configured function; bound options replace equal workflow keywords."""
+            return configured_callback(*args, **{**kwargs, **keywords})
 
         return configured_keywords
     if isinstance(raw_options, Sequence) and not isinstance(raw_options, (str, bytes)):
@@ -1254,7 +1178,7 @@ def iter_batch_sso_stochastic_analysis(
     *,
     component_layout: ComponentLayout | None = None,
     fixed_options: Mapping[str, object] | None = None,
-    evaluator_factory: BatchEvaluatorFactory | None = None,
+    evaluator_factory: CaseEvaluatorFactory | None = None,
     box_optimizer: Callable[..., BoxOptimizationResult] = optimize_box,
     box_postprocessor: Callable[[BoxOptimizationResult], BoxRunMetrics] = postprocess_box,
     component_optimizer: Callable[..., ComponentOptimizationResult] = optimize_components,
@@ -1282,7 +1206,7 @@ def iter_batch_sso_stochastic_analysis(
     fixed_options : mapping, optional
         Options applied to every case before case-specific overrides.
     evaluator_factory : callable, optional
-        Zero-argument or case-aware factory creating an isolated evaluator.
+        Factory that receives each case and creates its isolated evaluator.
         When omitted, the shared ``evaluator`` instance is reused.
     box_optimizer : callable
         Box-SSO optimizer used when ``component_layout`` is omitted.

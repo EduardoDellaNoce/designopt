@@ -10,6 +10,8 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+from functools import partial
+
 import numpy as np
 
 from designopt.sso import (
@@ -42,6 +44,8 @@ def run() -> DesignEvaluation:
     evaluated each selected row.
     A deficit is a signed requirement-violation measure; nonpositive values satisfy the
     selected limit.
+    The evaluator calls the decision as ``decision(samples, low_evaluation)``.
+    ``functools.partial`` binds the threshold option to the built-in decision.
     """
     low = MappingEvaluator(
         lambda designs: (0.9 * np.sum(designs**2, axis=1))[:, None],
@@ -54,9 +58,7 @@ def run() -> DesignEvaluation:
     evaluator = MultiFidelityEvaluator(
         low,
         high,
-        lambda samples, evaluation: score_threshold_decision(
-            evaluation, performance_threshold=0.15
-        ),
+        partial(score_threshold_decision, performance_threshold=0.15),
     )
     return evaluator.evaluate(np.array([[0.0, 0.0], [1.02, 0.0], [2.0, 0.0]]))
 

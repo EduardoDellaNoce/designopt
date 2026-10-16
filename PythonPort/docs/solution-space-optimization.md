@@ -14,10 +14,9 @@ Three further adapters share the same contract:
 
 - `FastForwardEvaluator` substitutes a trained surrogate for the mapping;
 - `MultiFidelityEvaluator` runs a fast evaluator and sends uncertain samples to an expensive evaluator.
-  A caller-supplied decision callable, a function or object invoked like a function, receives the design sample and low-fidelity `DesignEvaluation`.
+  The evaluator always calls the decision callable, a function or object invoked like a function, as `decision(samples, low_evaluation)`.
   Therefore, escalation can depend on design values as well as deficits.
-  `score_threshold_decision` supplies the deficit-only policy.
-  A single-argument decision callable receiving only the evaluation is also accepted.
+  `score_threshold_decision(samples, evaluation, ...)` supplies the deficit-only policy and ignores the sample values.
 - `CompensationEvaluator` splits variables into fixed A-space variables and optimized B-space variables.
   For each A-space sample, run an inner optimization, using `scipy_compensation_optimizer` by default. Full-design bounds, a full-design
   `b_space_initial_design`, and an optional full-design `component_index` are
@@ -198,6 +197,13 @@ following the `ComponentTrimmingStrategy`, `OptimalComponentChoiceStrategy`, and
 `preserve_viable_cut_cost` are the built-in strategies; `trim_components`
 composes them into one trimming pass. `postprocess_components` mirrors
 `postprocess_box` for `ComponentOptimizationResult`.
+
+Each strategy kind has one fixed call with a keyword-only `controls` record.
+The orchestrator passes `SamplingControls` to candidate samplers, `ShapeSamplingControls` to shape samplers,
+`ComponentTrimmingControls` to component trimmers, and `BoxTrimmingControls` to box trimmers.
+Built-in, wrapped, and custom strategies receive the same record and must honor it.
+Set the caps through the SSO options. The package README section
+[Custom callbacks](../packages/designopt-sso/README.md#custom-callbacks) states the calls and fields.
 
 `shape_type_exploration` defaults to `ShapeType.ADVANCED`.
 `shape_type_consolidation` defaults to `ShapeType.SIMPLE`.
@@ -393,10 +399,9 @@ advertise `CompositeDesignEvaluator`: they set `model_work_is_composite=True`
 and route all actual leaf calls through `evaluate`.
 Logical evaluation counts refer to requested designs. Model-work counts include the underlying trials needed for those designs.
 
-`maximum_trimming_passes` applies to implicit, explicitly supplied, and bound
-built-in trimmers. Bound settings may tighten the limit. A capped custom
-trimmer must declare `maximum_passes` and return valid `passes_completed` and
-`search_complete` evidence; unsupported strategies reject at preflight.
+`maximum_trimming_passes` reaches every trimmer, built-in, wrapped, or custom, as
+`controls.maximum_passes`. With a cap, the trimmer must return valid `passes_completed` and
+`search_complete` evidence; invalid evidence raises `ValueError`.
 If a resource cap prevents complete trimming, the run reports `WORK_LIMIT`.
 This reason applies even when the retained partial geometry contains no rejected sample.
 Convergence, invalid-sample, and incomplete-work reasons keep their precedence over final logical-budget
