@@ -485,7 +485,9 @@ def _dependency_range(session: nox.Session, resolution: str) -> None:
         "packages/designopt-point/tests",
         "packages/designopt-truss/tests",
         "packages/designopt-surrogate/tests/test_surrogate_family_behavior.py",
-        "packages/designopt-sso/tests/test_solution_spaces.py",
+        "packages/designopt-surrogate/tests/test_surrogate_gaussian_process.py",
+        "packages/designopt-sso/tests/test_sso_box_workflow.py",
+        "packages/designopt-sso/tests/test_sso_component_workflow.py",
         "apps/designopt-xray/tests",
     )
 

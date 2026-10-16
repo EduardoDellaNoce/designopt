@@ -157,7 +157,7 @@ Explicit iteration loops make the methods easy to compare.
 Start with steepest descent. Compare its direction calculation with conjugate gradient, inverse BFGS, and Newton.
 BFGS means Broyden-Fletcher-Goldfarb-Shanno, a Hessian approximation update based on successive design and gradient changes.
 Each overview explains the implemented variant, bounds, safeguards, and stopping rule.
-[test_method_steps.py](tests/test_method_steps.py) checks quadratic steps against manually calculated endpoints.
+[test_point_gradient_methods.py](tests/test_point_gradient_methods.py) checks quadratic steps against manually calculated endpoints.
 It also checks restart and curvature update decisions.
 
 Compare a line search with `trust_region`.
