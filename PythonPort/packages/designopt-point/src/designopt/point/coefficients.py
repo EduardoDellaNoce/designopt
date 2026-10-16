@@ -16,7 +16,6 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_samples
-from designopt.core.resources import ResourceBudgetPolicy
 from designopt.point.problem import Bounds, _as_real_array, _as_real_scalar
 
 BatchedFunction = Callable[[FloatArray], object]
@@ -25,9 +24,9 @@ FunctionEvaluationAdapter = Callable[[BatchedFunction, FloatArray], object]
 
 @dataclass(frozen=True, slots=True, eq=False)
 class CoefficientProbeOptions(ImmutableArrayRecord):
-    """Physical probe domain and work limits for coefficient recovery.
+    """Physical probe domain, batch size, and retained evidence for coefficient recovery.
 
-    Set the physical probe domain, batch size, retained evidence, and allocation limits.
+    Set the physical probe domain, the callback batch size, and the retained probe evidence.
     Centered and scaled probes keep finite intervals and fixed coordinates within the declared
     design domain.
 
@@ -43,8 +42,9 @@ class CoefficientProbeOptions(ImmutableArrayRecord):
         Maximum callback rows per probe batch.
     retain_probes : bool
         Retain physical probe coordinates and outputs in coefficient evidence.
-    resource_policy : ResourceBudgetPolicy
-        Preallocation limits for variables, callback rows and allocated memory.
+        Each retained probe row stores ``n_variables + n_outputs`` float64 values.
+        Let ``n_free`` count the movable variables. An affine model uses ``n_free + 1`` rows.
+        A quadratic model uses ``(n_free + 1) * (n_free + 2) / 2`` rows.
     """
 
     bounds: Bounds | None = None
@@ -52,7 +52,6 @@ class CoefficientProbeOptions(ImmutableArrayRecord):
     scale: FloatArray | None = None
     batch_size: int = 256
     retain_probes: bool = True
-    resource_policy: ResourceBudgetPolicy = field(default_factory=ResourceBudgetPolicy)
 
     def __post_init__(self) -> None:
         """Validate probe controls and protect optional center and scale vectors.
@@ -65,8 +64,6 @@ class CoefficientProbeOptions(ImmutableArrayRecord):
             raise TypeError("retain_probes must be boolean")
         if self.bounds is not None and not isinstance(self.bounds, Bounds):
             raise TypeError("bounds must be Bounds or None")
-        if not isinstance(self.resource_policy, ResourceBudgetPolicy):
-            raise TypeError("resource_policy must be ResourceBudgetPolicy")
         for name in ("center", "scale"):
             value = getattr(self, name)
             if value is not None:
@@ -319,7 +316,7 @@ def extract_affine_coefficients(
         layout and metadata. points uses one design per row. If omitted, call
         each callback directly.
     probe_options : CoefficientProbeOptions | None
-        Domain, center/scale, chunk size, evidence retention and resource policy.
+        Domain, center/scale, chunk size, and evidence retention.
         Coefficients are returned in original coordinates. Fixed coordinates
         remain fixed and receive zero coefficients because their independent
         coefficients cannot be identified within the restricted domain.
@@ -385,7 +382,7 @@ def extract_quadratic_coefficients(
         layout and metadata. points uses one design per row. If omitted, call
         each callback directly.
     probe_options : CoefficientProbeOptions | None
-        Domain, center/scale, chunk size, evidence retention and resource policy.
+        Domain, center/scale, chunk size, and evidence retention.
         Coefficients are returned in original coordinates. Fixed coordinates
         remain fixed and receive zero coefficients because their independent
         coefficients cannot be identified within the restricted domain.
@@ -407,8 +404,6 @@ def extract_quadratic_coefficients(
         )
     controls = probe_options or CoefficientProbeOptions()
     center, scale, free = _probe_geometry(n_dimension, controls)
-    count = 1 + 2 * len(free) + len(free) * (len(free) - 1) // 2
-    _probe_preflight(count, n_dimension, controls)
     descriptors: list[tuple[tuple[int, float], ...]] = [()]
     for dimension in free:
         descriptors.extend((((dimension, 1.0),), ((dimension, -1.0),)))
@@ -474,8 +469,6 @@ def _probe_geometry(
     Use midpoint and half-width values for finite intervals and zero scale for fixed coordinates.
     Reject probes outside bounds or movements that floating-point arithmetic cannot represent.
     """
-    policy = options.resource_policy
-    policy.require_at_most(dimension, "maximum_variables", "coefficient variables")
     bounds = options.bounds
     if bounds is not None and bounds.dimension != dimension:
         raise ValueError("bounds must match n_dimension")
@@ -513,72 +506,6 @@ def _probe_geometry(
     return center, scale, free
 
 
-def _probe_preflight(count: int, dimension: int, options: CoefficientProbeOptions) -> None:
-    """Guard callback rows and physical coordinate storage before allocation.
-
-    Check callback row and estimated memory limits before allocating probe coordinates and
-    coefficient matrices.
-    Retaining every probe requires more coordinate storage than processing bounded batches.
-    """
-    policy = options.resource_policy
-    policy.require_at_most(count, "maximum_evaluations", "coefficient probe evaluations")
-    rows = count if options.retain_probes else min(count, options.batch_size)
-    policy.estimate_allocation(rows, dimension, copies=3, operation="coefficient coordinates")
-    policy.estimate_allocation(dimension, dimension, copies=2, operation="coefficient matrices")
-
-
-def _program_probe_preflight(
-    dimension: int,
-    quadratic: bool,
-    constraint_callbacks: int,
-    validation_rows: int,
-    options: CoefficientProbeOptions,
-) -> None:
-    """Reject a complete program recovery plan before any callback runs.
-
-    Count objective probes, affine constraint probes, and independent validation rows.
-    Count each supplied constraint callback separately, including callbacks with empty outputs.
-    Fixed coordinates need no independent coordinate probes.
-    The total limit covers the complete public operation rather than resetting at each phase.
-
-    Parameters
-    ----------
-    dimension : int
-        Number of design variables.
-    quadratic : bool
-        Recover a quadratic objective when true; otherwise recover an affine objective.
-    constraint_callbacks : int
-        Number of distinct constraint callbacks evaluated for every constraint probe.
-    validation_rows : int
-        Independent validation rows per callback, or zero when validation is disabled.
-    options : CoefficientProbeOptions
-        Physical probe geometry and operation resource limits.
-
-    Returns
-    -------
-    None
-        Return when the planned callback work fits the policy.
-
-    Raises
-    ------
-    OverflowError
-        The complete plan exceeds maximum_evaluations.
-    """
-    _, _, free = _probe_geometry(dimension, options)
-    affine_rows = 1 + len(free)
-    objective_rows = (
-        1 + 2 * len(free) + len(free) * (len(free) - 1) // 2 if quadratic else affine_rows
-    )
-    total_rows = (
-        objective_rows
-        + affine_rows * constraint_callbacks
-        + validation_rows * (1 + constraint_callbacks)
-    )
-    options.resource_policy.require_at_most(
-        total_rows, "maximum_evaluations", "program coefficient recovery and validation rows"
-    )
-
-
 def _probe_outputs(
     function: BatchedFunction | Sequence[BatchedFunction],
     descriptors: Sequence[tuple[tuple[int, float], ...]],
@@ -591,16 +518,10 @@ def _probe_outputs(
 
     Build physical probe batches from sparse coordinate changes and collect each stable output
     group.
-    Validate allocation estimates and require output widths to remain fixed across batches.
+    Require output groups and widths to remain fixed across batches.
     Chunking limits the number of callback rows submitted at once.
     """
     count = len(descriptors)
-    _probe_preflight(count, center.size, options)
-    options.resource_policy.require_at_most(
-        count * (len(function) if isinstance(function, Sequence) else 1),
-        "maximum_evaluations",
-        "coefficient callback rows",
-    )
     parts: list[list[FloatArray]] | None = None
     traces: list[CoefficientEvaluation] = []
     for start in range(0, count, options.batch_size):
@@ -611,16 +532,6 @@ def _probe_outputs(
                 points[row, coordinate] += factor * scale[coordinate]
         outputs, trace = _evaluate_outputs_with_trace(function, points, adapter)
         if parts is None:
-            width = sum(value.shape[1] for value in outputs)
-            coordinate_rows = count if options.retain_probes else min(count, options.batch_size)
-            estimate = 8 * (
-                count * max(width, 1) * 3
-                + center.size**2 * max(width, 1) * 3
-                + coordinate_rows * center.size * 3
-            )
-            options.resource_policy.require_at_most(
-                estimate, "maximum_memory_estimate_bytes", "coefficient outputs and model"
-            )
             parts = [[] for _ in outputs]
         if len(parts) != len(outputs):
             raise ValueError("function output groups must remain stable between probe batches")
@@ -764,7 +675,7 @@ def extract_program_coefficients(
         Nonnegative relative and absolute tolerance used by the validation
         comparisons. Objective differences are checked separately from offsets.
     probe_options : CoefficientProbeOptions | None
-        Domain, centered/scaled probes, chunking, evidence and resource policy
+        Domain, centered/scaled probes, chunking, and evidence retention,
         applied to extraction and independent validation alike.
 
     Returns
@@ -781,13 +692,6 @@ def extract_program_coefficients(
     tolerance = _as_real_scalar(tolerance, name="tolerance")
     if not np.isfinite(tolerance) or tolerance < 0.0:
         raise ValueError("tolerance must be nonnegative and finite")
-    constraint_calls = sum(
-        0 if function is None else len(function) if isinstance(function, Sequence) else 1
-        for function in (inequality_constraints, equality_constraints)
-    )
-    _program_probe_preflight(
-        n_dimension, mode == "quadratic", constraint_calls, 4 if validate else 0, probe_options
-    )
     objective_adapter = (
         evaluation_adapter if objective_evaluation_adapter is None else objective_evaluation_adapter
     )
@@ -911,7 +815,6 @@ def _validate_program_model(
     n_dimension = coefficients.linear.size
     base = np.linspace(-0.73, 0.91, n_dimension)
     center, scale, _ = _probe_geometry(n_dimension, probe_options)
-    _probe_preflight(4, n_dimension, probe_options)
     points = (
         center
         + np.vstack((np.zeros(n_dimension), base, -0.41 * base + 0.19, 0.67 * base - 0.23)) * scale
@@ -1039,7 +942,7 @@ def _evaluate_outputs(
     adapter : FunctionEvaluationAdapter | None
         Optional callback evaluator with adapter-specific evidence.
     options : CoefficientProbeOptions
-        Callback batch size and resource controls.
+        Callback batch size.
 
     Returns
     -------

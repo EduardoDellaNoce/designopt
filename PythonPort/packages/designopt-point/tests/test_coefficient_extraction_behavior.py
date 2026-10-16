@@ -36,6 +36,17 @@ class CoefficientTests(unittest.TestCase):
         assert_allclose(coefficients.linear, [[2.0, 3.0], [-1.0, 4.0]])
         assert_allclose(coefficients.constant, [5.0, 6.0])
 
+    def test_affine_recovery_with_129_variables(self) -> None:
+        slopes = 0.5 * np.arange(1.0, 130.0) - 30.0
+
+        def function(points: np.ndarray) -> np.ndarray:
+            return points @ slopes + 7.25
+
+        coefficients = extract_affine_coefficients(function, 129)
+        # Each unit probe differs from the origin probe by one slope; rounding stays near 1e-14.
+        assert_allclose(coefficients.linear, [slopes], rtol=0.0, atol=1e-12)
+        assert_allclose(coefficients.constant, [7.25], rtol=0.0, atol=1e-12)
+
     def test_quadratic_cross_terms(self) -> None:
         matrix = np.array([[2.0, 0.75], [0.75, -1.0]])
 

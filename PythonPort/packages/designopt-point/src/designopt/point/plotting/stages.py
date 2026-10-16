@@ -24,7 +24,6 @@ from matplotlib.collections import LineCollection, PathCollection
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 
-from designopt.core.resources import ResourceBudgetPolicy
 from designopt.point.methods.differential_evolution import DifferentialEvolutionIteration
 from designopt.point.methods.genetic_algorithm import GeneticIteration
 from designopt.point.methods.particle_swarm import ParticleSwarmIteration
@@ -40,13 +39,10 @@ from .base import (
     ProgressStyleOptions,
     SliderOptions,
     _artist_options,
-    _contour_sample_count,
     _finalize_plot,
     _objective_grid,
     _plot_contour,
-    _PlotWork,
     _population_start,
-    _preflight_plot,
     _set_design_axis_limits,
     _set_grid,
     _variable_names,
@@ -247,7 +243,6 @@ def _create_stage_axes(
     show_grid: bool | str,
     use_design_space_as_axis_limits: bool,
     styles: ProgressStyleOptions,
-    resource_policy: ResourceBudgetPolicy,
 ) -> tuple[Figure, tuple[Axes, ...]]:
     """Create, label, and optionally contour every panel of a stage figure.
 
@@ -255,24 +250,6 @@ def _create_stage_axes(
     Reuse contour evaluations for repeated pairs in a two-variable problem.
     Apply coordinate labels and bounds or observed population limits to each active axes.
     """
-    panel_count = number_rows * number_columns
-    query_pairs = (
-        len(set(axis_pairs) - {None})
-        if show_contour and result.problem.bounds.dimension == 2
-        else 0
-    )
-    grid_rows = _contour_sample_count(contour_resolution) if query_pairs else 0
-    _preflight_plot(
-        _PlotWork(
-            samples=grid_rows,
-            evaluations=query_pairs * grid_rows,
-            panels=panel_count,
-            memory_bytes=panel_count * 1500 * 1300 * 4
-            + query_pairs * grid_rows * (result.problem.bounds.dimension + 3) * 8 * 2,
-        ),
-        resource_policy,
-        operation="population stage display",
-    )
     figure, axes_array = plt.subplots(
         number_rows,
         number_columns,
@@ -295,7 +272,6 @@ def _create_stage_axes(
                     first,
                     second,
                     resolution=contour_resolution,
-                    resource_policy=resource_policy,
                     use_design_space_limits=True,
                 )
             x_grid, y_grid, objective_grid = contour_cache[pair]
@@ -896,15 +872,6 @@ def _plot_population_stage_progress(
     dimension = result.problem.bounds.dimension
     names = _variable_names(dimension, variable_names)
     styles = style_options or ProgressStyleOptions()
-    policy = (plot_options or PlotOptions()).resource_policy
-    _preflight_plot(
-        _PlotWork(
-            pairs=dimension * (dimension - 1) // 2,
-            samples=max(len(result.initial_population), *(len(item.population) for item in frames)),
-        ),
-        policy,
-        operation="population stage pairs",
-    )
     pairs = tuple(combinations(range(dimension), 2))
     titles = _STAGE_TITLES[stage]
     if stage == "particle_swarm":
@@ -932,7 +899,6 @@ def _plot_population_stage_progress(
         show_grid=show_grid,
         use_design_space_as_axis_limits=use_design_space_as_axis_limits,
         styles=styles,
-        resource_policy=policy,
     )
     if stage == "differential_evolution":
         update = _differential_evolution_stage_update(

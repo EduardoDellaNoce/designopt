@@ -2,7 +2,7 @@
 
 Analytic polynomials distinguish objective variation from a large constant offset.
 Restricted callbacks enforce a submitted row cap during recovery and validation.
-Independent callback counters compare complete work with the public resource policy.
+Independent callback counters compare complete work with the reported counts.
 Literal merit values check scalarization, constraints, and barrier rejection without timing gates.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
@@ -16,13 +16,11 @@ import pytest
 from numpy.testing import assert_allclose
 
 from designopt.core.arrays import FloatArray
-from designopt.core.resources import ResourceBudgetPolicy
 from designopt.point.coefficients import (
     CoefficientProbeOptions,
     FunctionEvaluation,
     _evaluate_outputs,
     _objective_model_matches,
-    _program_probe_preflight,
     extract_program_coefficients,
 )
 from designopt.point.evaluation import EvaluationOptions, ObjectiveEvaluator
@@ -120,21 +118,6 @@ def test_validation_rejects_changed_output_groups_across_batches() -> None:
         )
 
 
-@pytest.mark.parametrize("quadratic,limit", [(False, 10), (True, 11)])
-def test_program_preflight_counts_only_free_coordinates(quadratic: bool, limit: int) -> None:
-    """One movable coordinate needs two affine or three quadratic recovery rows."""
-    bounds = Bounds([0.0, 2.0], [1.0, 2.0])
-    controls = CoefficientProbeOptions(
-        bounds=bounds, resource_policy=ResourceBudgetPolicy(maximum_evaluations=limit)
-    )
-    _program_probe_preflight(2, quadratic, 1, 3, controls)
-    smaller = CoefficientProbeOptions(
-        bounds=bounds, resource_policy=ResourceBudgetPolicy(maximum_evaluations=limit - 1)
-    )
-    with pytest.raises(OverflowError, match="maximum_evaluations"):
-        _program_probe_preflight(2, quadratic, 1, 3, smaller)
-
-
 @pytest.mark.parametrize("quadratic", [False, True])
 def test_low_level_validation_honors_objective_constraint_and_adapter_row_caps(
     quadratic: bool,
@@ -222,10 +205,10 @@ def _counted_wrapper(
 @pytest.mark.parametrize("quadratic", [False, True])
 @pytest.mark.parametrize("constrained", [False, True])
 @pytest.mark.parametrize("validate", [False, True])
-def test_wrapper_total_limit_and_reported_work_cover_complete_operation(
+def test_wrapper_reported_work_covers_complete_operation(
     quadratic: bool, constrained: bool, validate: bool
 ) -> None:
-    """A smaller total cap fails before callbacks; a sufficient cap solves the same problem."""
+    """Reported counts include every recovery and validation row of the analytic solve."""
     observed = {"objective": 0, "constraints": 0}
     baseline = _counted_wrapper(
         quadratic, constrained, validate, observed, CoefficientProbeOptions(batch_size=1)
@@ -235,36 +218,6 @@ def test_wrapper_total_limit_and_reported_work_cover_complete_operation(
     assert_allclose(baseline.point, [expected_point], atol=1e-7, rtol=0.0)
     assert baseline.counts.objective == observed["objective"]
     assert baseline.counts.constraints == observed["constraints"]
-    complete_work = sum(observed.values())
-    rejected = {"objective": 0, "constraints": 0}
-    with pytest.raises(OverflowError, match="maximum_evaluations"):
-        _counted_wrapper(
-            quadratic,
-            constrained,
-            validate,
-            rejected,
-            CoefficientProbeOptions(
-                batch_size=1,
-                resource_policy=ResourceBudgetPolicy(maximum_evaluations=complete_work - 1),
-            ),
-        )
-    assert sum(rejected.values()) == 0
-    accepted = {"objective": 0, "constraints": 0}
-    result = _counted_wrapper(
-        quadratic,
-        constrained,
-        validate,
-        accepted,
-        CoefficientProbeOptions(
-            batch_size=1,
-            resource_policy=ResourceBudgetPolicy(maximum_evaluations=complete_work),
-        ),
-    )
-    assert result.success
-    assert_allclose(result.point, [expected_point], atol=1e-7, rtol=0.0)
-    assert sum(accepted.values()) <= complete_work
-    assert result.counts.objective == accepted["objective"]
-    assert result.counts.constraints == accepted["constraints"]
 
 
 @pytest.mark.parametrize("direction,maximum", [(1.0, 1.0), (1e-200, 1e200), (1e200, 1e-200)])

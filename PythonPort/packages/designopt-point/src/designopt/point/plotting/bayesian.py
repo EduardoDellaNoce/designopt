@@ -20,7 +20,6 @@ from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
 from designopt.core.plotting import color_palette_tol
-from designopt.core.resources import ResourceBudgetPolicy
 from designopt.point.methods.bayesian_optimization import (
     BayesianIteration,
     BayesianOptimizationResult,
@@ -34,8 +33,6 @@ from .base import (
     PlotResult,
     _close_new_figures_on_error,
     _finalize_plot,
-    _PlotWork,
-    _preflight_plot,
     _set_grid,
 )
 
@@ -76,16 +73,6 @@ def plot_bayesian(
     if not callable(getattr(model, "predict", None)):
         raise TypeError("result surrogate must provide predict.")
     model = cast(GaussianProcess, model)
-    policy = (plot_options or PlotOptions()).resource_policy
-    _preflight_plot(
-        _PlotWork(
-            samples=max(400, len(result.evaluated_points)),
-            panels=1,
-            memory_bytes=400 * 8 * 8 + 640 * 480 * 4 * 2,
-        ),
-        policy,
-        operation="Bayesian surrogate display",
-    )
     grid = np.linspace(result.problem.bounds.lower[0], result.problem.bounds.upper[0], 400).reshape(
         -1, 1
     )
@@ -187,7 +174,6 @@ def plot_bayesian_progress_1d(
     include_legend: bool = True,
     retain_figures: bool = True,
     frame_stride: int = 1,
-    resource_policy: ResourceBudgetPolicy | None = None,
 ) -> tuple[PlotResult, ...]:
     """Plot saved one-variable Bayesian models before and after selected iterations.
 
@@ -215,12 +201,11 @@ def plot_bayesian_progress_1d(
         Dictionary-like named options forwarded to :meth:`Figure.savefig`.
     retain_figures : bool
         Retain figures in the returned tuple. False saves and releases each figure.
+        Each retained figure holds its artists in memory until the caller closes it.
     frame_stride : int
         Render every stride-th recorded iteration plus the final one.
     include_legend : bool
         Whether to add the legend entries of every frame.
-    resource_policy : ResourceBudgetPolicy | None
-        Curve-sample, figure-count and retained figure-buffer limits.
 
     Returns
     -------
@@ -239,7 +224,6 @@ def plot_bayesian_progress_1d(
     A separate y-axis prevents acquisition values from being interpreted as objective values.
     Frame stride reduces rendered iteration figures and always includes the final retained
     iteration.
-    Resource figure limits apply to the initial figure and the iterations selected by stride.
     Enable BayesianOptions.retain_surrogates to retain the prediction models required by these
     views.
     Keep iteration history when per-iteration views are needed; its stride and cap limit the
@@ -266,22 +250,6 @@ def plot_bayesian_progress_1d(
     if save_options is not None and not isinstance(save_options, Mapping):
         raise TypeError("save_options must be a mapping when supplied.")
     iterations = tuple(item for item in result.history if isinstance(item, BayesianIteration))
-    policy = resource_policy or ResourceBudgetPolicy()
-    selected_figures = 1 + sum(
-        index % frame_stride == 0 or index == len(iterations) - 1
-        for index in range(len(iterations))
-    )
-    _preflight_plot(
-        _PlotWork(
-            samples=max(int(number_evaluation_points), len(result.evaluated_points)),
-            evaluations=int(number_evaluation_points),
-            panels=selected_figures,
-            memory_bytes=(selected_figures if retain_figures else 1) * 1800 * 1200 * 4
-            + int(number_evaluation_points) * 8 * 8,
-        ),
-        policy,
-        operation="Bayesian progress display",
-    )
     grid = np.linspace(
         float(result.problem.bounds.lower[0]),
         float(result.problem.bounds.upper[0]),

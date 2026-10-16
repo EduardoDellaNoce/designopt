@@ -37,16 +37,13 @@ from .base import (
     _artist_options,
     _close_new_figures_on_error,
     _constraint_grids,
-    _contour_sample_count,
     _design_limits,
     _finalize_plot,
     _history_renderer,
     _objective_grid,
     _plot_contour,
     _plot_history,
-    _PlotWork,
     _population_iterations,
-    _preflight_plot,
     _set_design_axis_limits,
     _set_grid,
     _variable_names,
@@ -274,7 +271,6 @@ def plot_objective_value_progress_nd(
     if not np.isfinite(arrow_scale) or arrow_scale < 0.0:
         raise ValueError("arrow_scale must be finite and nonnegative.")
     styles = style_options or ProgressStyleOptions()
-    policy = (plot_options or PlotOptions()).resource_policy
     if panel_budget is not None and (
         isinstance(panel_budget, bool)
         or not isinstance(panel_budget, (int, np.integer))
@@ -295,33 +291,9 @@ def plot_objective_value_progress_nd(
     ):
         raise ValueError("selected_pairs must contain distinct valid zero-based coordinate pairs.")
     panel_count = pair_count + 1
-    grid_rows = _contour_sample_count(contour_resolution) if show_contour and pair_count else 0
     population_result = result if isinstance(result, PopulationOptimizationResult) else None
     population_frames = (
         _population_iterations(population_result) if population_result and animate else ()
-    )
-    population_rows = 0
-    if population_result is not None and pair_count:
-        population_rows = len(population_result.final_population)
-        if animate:
-            population_rows = max(
-                population_rows,
-                len(population_result.initial_population),
-                *(len(item.population) for item in population_frames),
-            )
-    _preflight_plot(
-        _PlotWork(
-            samples=max(len(result.history) + 1 + population_rows, grid_rows),
-            evaluations=pair_count * grid_rows,
-            pairs=pair_count,
-            panels=panel_count,
-            memory_bytes=panel_count * 1800 * 1500 * 4
-            + pair_count * grid_rows * (dimension + 3) * 8 * 2
-            + pair_count * population_rows * 2 * 8 * 2
-            + (len(result.history) + 1) * dimension * 8 * 2,
-        ),
-        policy,
-        operation="progress display",
     )
     pairs = (
         tuple(islice(combinations(range(dimension), 2), pair_count))
@@ -349,7 +321,6 @@ def plot_objective_value_progress_nd(
                 first,
                 second,
                 resolution=contour_resolution,
-                resource_policy=(plot_options or PlotOptions()).resource_policy,
                 use_design_space_limits=contour_use_design_space_limits,
             )
             _plot_contour(
@@ -625,25 +596,6 @@ def plot_constraint_optimization_progress(
         raise ValueError("arrow_scale must be finite and nonnegative.")
     names = _variable_names(2, design_variable_names)
     styles = style_options or ProgressStyleOptions()
-    policy = (plot_options or PlotOptions()).resource_policy
-    query_rows = (
-        _contour_sample_count(contour_resolution)
-        if show_contour or show_constraint_boundaries
-        else 0
-    )
-    query_groups = int(show_contour) + int(
-        show_constraint_boundaries and result.problem.constraints is not None
-    )
-    _preflight_plot(
-        _PlotWork(
-            samples=max(len(result.history) + 1, query_rows),
-            evaluations=query_rows * query_groups,
-            panels=2,
-            memory_bytes=2 * 500 * 400 * 4 * 2 + query_rows * 5 * 8 * 2,
-        ),
-        policy,
-        operation="constraint progress display",
-    )
     figure, axes_array = plt.subplots(1, 2, figsize=(10.0, 4.0))
     axes = tuple(np.asarray(axes_array, dtype=object).reshape(-1))
     spatial_axis, history_axis = axes
@@ -653,7 +605,6 @@ def plot_constraint_optimization_progress(
             0,
             1,
             resolution=contour_resolution,
-            resource_policy=(plot_options or PlotOptions()).resource_policy,
             use_design_space_limits=contour_use_design_space_limits,
             evaluate_objective=show_contour,
         )
@@ -668,7 +619,7 @@ def plot_constraint_optimization_progress(
         )
     if show_constraint_boundaries and result.problem.constraints is not None:
         points = np.column_stack((x_grid.reshape(-1), y_grid.reshape(-1)))
-        inequality, equality = _constraint_grids(result, points, None, resource_policy=policy)
+        inequality, equality = _constraint_grids(result, points, None)
         for index in range(inequality.shape[1]):
             _plot_contour(
                 spatial_axis,
@@ -843,22 +794,13 @@ def _constraint_history_plot(
     optimization_method : str | None
         Optional method label for the figure.
     plot_options : PlotOptions | None
-        Scoped formatting, output, and resource limits.
+        Scoped formatting and output controls.
 
     Returns
     -------
     PlotResult
         Objective and violation histories against the same retained iteration coordinates.
     """
-    _preflight_plot(
-        _PlotWork(
-            samples=len(records),
-            panels=2,
-            memory_bytes=len(records) * 3 * 8 + 2 * 500 * 400 * 4 * 2,
-        ),
-        (plot_options or PlotOptions()).resource_policy,
-        operation="constraint history display",
-    )
     figure, axes_array = plt.subplots(1, 2, figsize=(10.0, 4.0))
     axes = tuple(np.asarray(axes_array, dtype=object).reshape(-1))
     iterations = [item.iteration for item in records]

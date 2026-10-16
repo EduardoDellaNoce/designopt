@@ -1,8 +1,7 @@
-"""Check exact observation reuse, combined histories, plot limits, and solver discovery.
+"""Check exact observation reuse, combined histories, plot views, and solver discovery.
 
 Literal records keep objectives and constraints attached to known designs.
 Analytic quadratics verify solver behavior.
-Forbidden callbacks verify resource rejection before work.
 All figure resources created by a test are released even when its assertion fails.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
@@ -16,23 +15,18 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 
-from designopt.core.resources import ResourceBudgetPolicy
 from designopt.point import describe_solver, list_solvers, solve
 from designopt.point.methods.pattern_search import PatternSearchOptions
 from designopt.point.plotting import (
     AnimationController,
-    PlotOptions,
     PlotResult,
     plot_constraint_optimization_progress,
     plot_objective_value_progress_nd,
     plot_point_multiobjective_optimization_results,
     plot_point_optimization_contour_2d,
-    plot_point_optimization_results,
 )
-from designopt.point.plotting.base import _contour_sample_count, _PlotWork, _preflight_plot
 from designopt.point.problem import (
     ConstraintValues,
-    NonlinearConstraints,
     OptimizationProblem,
 )
 from designopt.point.results import (
@@ -190,93 +184,25 @@ def test_animated_constraint_history_keeps_mixed_record_alignment() -> None:
     np.testing.assert_allclose(violation.get_ydata(), [0.2], atol=1e-12)
 
 
-@pytest.mark.parametrize("dashboard", [False, True])
-def test_constraint_only_grid_rejects_query_overflow_before_callback(dashboard: bool) -> None:
-    """Both constraint drawing routes enforce query rows when objective shading is disabled."""
-
-    def forbidden(points: np.ndarray) -> np.ndarray:
-        """Fail if a rejected grid reaches the constraint provider."""
-        raise AssertionError("constraint query must be rejected before work")
-
-    result = _constrained_result(2)
-    result = replace(
-        result,
-        problem=replace(result.problem, constraints=NonlinearConstraints(inequality=forbidden)),
-    )
-    options = PlotOptions(resource_policy=ResourceBudgetPolicy(maximum_evaluations=1))
-    with pytest.raises(OverflowError, match="maximum_evaluations"):
-        if dashboard:
-            plot_point_optimization_results(
-                result,
-                show_contour=False,
-                show_surface=False,
-                contour_resolution=3,
-                plot_options=options,
-            )
-        else:
-            plot_constraint_optimization_progress(
-                result, show_contour=False, contour_resolution=3, plot_options=options
-            )
-
-
-@pytest.mark.parametrize(
-    "limit", ["maximum_samples", "maximum_figures", "maximum_memory_estimate_bytes"]
-)
-def test_pareto_display_enforces_rendered_resource_limits(limit: str) -> None:
-    """Pareto sorting, scatter rows, and panels share the explicit display policy."""
-    options = PlotOptions(resource_policy=ResourceBudgetPolicy(**{limit: 1}))
-    with pytest.raises(OverflowError, match=limit):
-        plot_point_multiobjective_optimization_results(_pareto_result(), plot_options=options)
-
-
-def test_hidden_pareto_population_consumes_no_sample_budget() -> None:
-    """A two-row archive fits a two-row cap when the larger population is hidden."""
-    result = _pareto_result()
-    options = PlotOptions(resource_policy=ResourceBudgetPolicy(maximum_samples=2))
+def test_hidden_pareto_population_keeps_sorted_archive_front() -> None:
+    """Without the population, the first line is the archive front sorted by objective one."""
     plotted = plot_point_multiobjective_optimization_results(
-        result, show_population=False, plot_options=options
+        _pareto_result(), show_population=False
     )
     np.testing.assert_allclose(plotted.axes[0].lines[0].get_xdata(), [0.25, 0.75], atol=1e-12)
     np.testing.assert_allclose(plotted.axes[0].lines[0].get_ydata(), [0.75, 0.25], atol=1e-12)
 
 
-def test_small_high_dimensional_progress_selects_pairs_before_resource_checks() -> None:
-    """A small requested projection stays usable although all possible pairs exceed the cap."""
-    plotted = plot_objective_value_progress_nd(
-        _result(34),
-        show_contour=False,
-        panel_budget=2,
-        plot_options=PlotOptions(
-            resource_policy=ResourceBudgetPolicy(maximum_pairs=1, maximum_figures=2)
-        ),
-    )
+def test_panel_budget_selects_one_projection_for_high_dimensional_progress() -> None:
+    """A two-panel budget keeps the objective history of a 34-variable result."""
+    plotted = plot_objective_value_progress_nd(_result(34), show_contour=False, panel_budget=2)
     assert isinstance(plotted, PlotResult)
     np.testing.assert_allclose(plotted.axes[-1].lines[0].get_xdata(), [0, 5], atol=1e-12)
     np.testing.assert_allclose(plotted.axes[-1].lines[0].get_ydata(), [8.5, 2.125], atol=1e-12)
 
 
-def test_progress_query_budget_counts_all_selected_contours_before_work() -> None:
-    """Two selected grids cannot each consume the same total query allowance."""
-
-    def forbidden(points: np.ndarray) -> np.ndarray:
-        """Fail if combined query overflow reaches the objective."""
-        raise AssertionError("combined query work must be rejected first")
-
-    result = _result(3)
-    with pytest.raises(OverflowError, match="maximum_evaluations"):
-        plot_objective_value_progress_nd(
-            replace(result, problem=replace(result.problem, objective=forbidden)),
-            panel_budget=3,
-            contour_resolution=3,
-            plot_options=PlotOptions(resource_policy=ResourceBudgetPolicy(maximum_evaluations=9)),
-        )
-
-
 def test_history_only_panel_budget_performs_no_objective_queries() -> None:
-    """Keep recorded objective history available when every projection is omitted.
-
-    A tiny query cap still permits this display because no objective callback is needed.
-    """
+    """Keep recorded objective history available when every projection is omitted."""
 
     def forbidden(points: np.ndarray) -> np.ndarray:
         """Reject unintended scientific work for omitted backgrounds."""
@@ -286,72 +212,18 @@ def test_history_only_panel_budget_performs_no_objective_queries() -> None:
     plotted = plot_objective_value_progress_nd(
         replace(result, problem=replace(result.problem, objective=forbidden)),
         panel_budget=1,
-        plot_options=PlotOptions(resource_policy=ResourceBudgetPolicy(maximum_evaluations=1)),
     )
     assert isinstance(plotted, PlotResult)
     np.testing.assert_allclose(plotted.axes[0].lines[0].get_ydata(), [8.5, 2.125], atol=1e-12)
 
 
-def test_dashboard_rejects_combined_contour_and_gradient_queries_before_callback() -> None:
-    """A nine-row contour allowance cannot also pay for its selected gradient arrow."""
-
-    def forbidden(points: np.ndarray) -> np.ndarray:
-        """Reject any scientific work after an insufficient whole-display allowance."""
-        raise AssertionError("the complete selected display must fit before objective queries")
-
-    result = _result(2)
-    with pytest.raises(OverflowError, match="maximum_evaluations"):
-        plot_point_optimization_results(
-            replace(result, problem=replace(result.problem, objective=forbidden)),
-            show_surface=False,
-            show_constraints=False,
-            contour_resolution=3,
-            plot_options=PlotOptions(resource_policy=ResourceBudgetPolicy(maximum_evaluations=9)),
-        )
-
-
-@pytest.mark.parametrize(
-    "show_contour,show_surface,arrow_scale,limit",
-    [(True, False, 1.0, 14), (True, False, 0.0, 9), (False, True, 1.0, 9)],
-)
-def test_dashboard_queries_fit_selected_arrow_and_background_allowance(
-    show_contour: bool, show_surface: bool, arrow_scale: float, limit: int
-) -> None:
-    """Selected arrows spend derivative rows; disabled controls spend no derivative rows."""
-    queried_rows = 0
-
-    def bounded_objective(points: np.ndarray) -> np.ndarray:
-        """Return the analytic sphere within the complete selected-work allowance."""
-        nonlocal queried_rows
-        queried_rows += points.shape[0]
-        assert queried_rows <= limit
-        return np.sum(points**2, axis=1)
-
-    result = _result(2)
-    plotted = plot_point_optimization_results(
-        replace(result, problem=replace(result.problem, objective=bounded_objective)),
-        show_contour=show_contour,
-        show_surface=show_surface,
-        show_constraints=False,
-        gradient_arrow_scale=arrow_scale,
-        contour_resolution=3,
-        plot_options=PlotOptions(resource_policy=ResourceBudgetPolicy(maximum_evaluations=limit)),
-    )
-    np.testing.assert_allclose(plotted.axes[1].lines[0].get_ydata(), [0.5, 0.125], atol=1e-12)
-
-
 @pytest.mark.parametrize("resolution,error", [(True, TypeError), (2.5, TypeError), (1, ValueError)])
-def test_contour_planning_validates_resolution_before_allocation(
+def test_contour_background_rejects_invalid_resolution(
     resolution: object, error: type[Exception]
 ) -> None:
-    """Invalid square-grid sizes fail before generating a query matrix."""
+    """Invalid square-grid sizes fail before the objective background is evaluated."""
     with pytest.raises(error, match="contour_resolution"):
-        _contour_sample_count(resolution)
-
-
-def test_contour_planning_counts_square_grid_rows() -> None:
-    """Three positions on each coordinate require nine sample rows."""
-    assert _contour_sample_count(3) == 9
+        plot_objective_value_progress_nd(_result(2), contour_resolution=resolution)
 
 
 @pytest.mark.parametrize("object_array", [False, True])
@@ -379,29 +251,6 @@ def test_contour_boundaries_reject_original_complex_values(
                 replace(result, problem=replace(result.problem, objective=objective)),
                 contour_resolution=3,
             )
-
-
-@pytest.mark.parametrize(
-    "field,limit",
-    [
-        ("samples", "maximum_samples"),
-        ("evaluations", "maximum_evaluations"),
-        ("pairs", "maximum_pairs"),
-        ("panels", "maximum_figures"),
-        ("memory_bytes", "maximum_memory_estimate_bytes"),
-    ],
-)
-def test_shared_plot_preflight_enforces_each_requested_work_dimension(
-    field: str, limit: str
-) -> None:
-    """The same selected-work dimension uses the same policy limit across drawing routes."""
-    with pytest.raises(OverflowError, match=limit):
-        _preflight_plot(
-            _PlotWork(**{field: 2}), ResourceBudgetPolicy(**{limit: 1}), operation="controlled plot"
-        )
-    _preflight_plot(
-        _PlotWork(**{field: 1}), ResourceBudgetPolicy(**{limit: 1}), operation="controlled plot"
-    )
 
 
 def test_solver_descriptions_resolve_aliases_and_drive_a_bounded_solve() -> None:

@@ -19,7 +19,6 @@ from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 
-from designopt.point.differentiation import _stencil
 from designopt.point.problem import _as_real_array
 from designopt.point.results import (
     GradientIteration,
@@ -35,7 +34,6 @@ from .base import (
     _artist_options,
     _close_new_figures_on_error,
     _constraint_grids,
-    _contour_sample_count,
     _design_limits,
     _finalize_plot,
     _finite_limits,
@@ -45,8 +43,6 @@ from .base import (
     _plot_contour,
     _plot_contour_and_path,
     _plot_history,
-    _PlotWork,
-    _preflight_plot,
     _set_design_axis_limits,
     _set_grid,
     _variable_names,
@@ -329,30 +325,15 @@ def plot_point_optimization_results(
     """
 
     dimension = result.problem.bounds.dimension
-    policy = (plot_options or PlotOptions()).resource_policy
-    policy.require_at_most(dimension, "maximum_variables", "result display variables")
     if not np.isfinite(gradient_arrow_scale) or gradient_arrow_scale < 0.0:
         raise ValueError("gradient_arrow_scale must be finite and nonnegative.")
-    history_rows = len(result.history) + 1
-    panel_count = 2 + 2 * int(make_normalized_design_variable_plots)
-    panel_count += 2 * dimension * int(make_individual_design_variable_plots)
     has_constraints = show_constraints and (
         constraints is not None or result.problem.constraints is not None
     )
-    panel_count += int(dimension == 2 and (show_contour or has_constraints))
-    panel_count += int(dimension == 2 and show_surface)
-    query_rows = (
-        _contour_sample_count(contour_resolution)
-        if dimension == 2 and (show_contour or show_surface or has_constraints)
-        else 0
-    )
-    query_groups = int(show_contour or show_surface) + int(has_constraints)
     arrow_start: np.ndarray | None = None
     arrow_span: np.ndarray | None = None
-    arrow_queries = 0
     if dimension == 2 and show_contour and gradient_arrow_scale > 0.0:
-        # Use the same clipped endpoints as the contour grid. Plan the actual
-        # derivative probes before either the grid or the arrow evaluates it.
+        # Use the same clipped endpoints as the contour grid.
         limits = np.asarray(
             [
                 np.clip(
@@ -369,33 +350,6 @@ def plot_point_optimization_results(
         )
         arrow_span = limits[:, 1] - limits[:, 0]
         arrow_start = limits[:, 0] + 0.1 * arrow_span
-        # The derivative evaluates its base point once. Each nonzero weight
-        # requires one callback row. Reuse its bounds-aware stencil decision.
-        arrow_queries = 1 + sum(
-            int(
-                np.count_nonzero(
-                    _stencil(
-                        arrow_start,
-                        coordinate,
-                        np.sqrt(np.finfo(np.float64).eps),
-                        result.problem.bounds,
-                    )[1]
-                )
-            )
-            for coordinate in range(dimension)
-        )
-    _preflight_plot(
-        _PlotWork(
-            samples=max(history_rows, query_rows),
-            evaluations=query_rows * query_groups + arrow_queries,
-            panels=panel_count,
-            memory_bytes=history_rows * dimension * 8 * 4
-            + panel_count * 500 * 400 * 4 * 2
-            + query_rows * (dimension + 3) * 8 * 2,
-        ),
-        policy,
-        operation="result display",
-    )
     history = result.point_history
     names = _variable_names(dimension, design_variable_names)
     renderer = _history_renderer(line_type)
@@ -444,7 +398,6 @@ def plot_point_optimization_results(
             0,
             1,
             resolution=contour_resolution,
-            resource_policy=(plot_options or PlotOptions()).resource_policy,
             use_design_space_limits=contour_use_design_space_limits,
             evaluate_objective=show_contour or show_surface,
         )
@@ -515,9 +468,7 @@ def plot_point_optimization_results(
                 figure.colorbar(contour, ax=axis, label="Objective")
             if has_constraints:
                 grid_points = np.column_stack((x_grid.reshape(-1), y_grid.reshape(-1)))
-                inequality, equality = _constraint_grids(
-                    result, grid_points, constraints, resource_policy=policy
-                )
+                inequality, equality = _constraint_grids(result, grid_points, constraints)
                 for index in range(inequality.shape[1]):
                     _plot_contour(
                         axis,
@@ -682,17 +633,6 @@ def plot_point_optimization_contour_2d(
     if not np.isfinite(axis_font_size) or axis_font_size <= 0.0:
         raise ValueError("axis_font_size must be finite and positive.")
     count = max(2, int(np.ceil(1.0 / grid_relative_step_size)) + 1)
-    policy = (plot_options or PlotOptions()).resource_policy
-    _preflight_plot(
-        _PlotWork(
-            samples=count * count,
-            evaluations=count * count,
-            panels=1,
-            memory_bytes=count * count * 5 * 8 * 2,
-        ),
-        policy,
-        operation="objective contour grid",
-    )
     x_values = np.linspace(bounds.lower[0], bounds.upper[0], count)
     y_values = np.linspace(bounds.lower[1], bounds.upper[1], count)
     x_grid, y_grid = np.meshgrid(x_values, y_values)
@@ -790,19 +730,6 @@ def plot_point_multiobjective_optimization_results(
         raise ValueError("multiobjective plotting requires at least two objectives.")
     renderer = _history_renderer(line_type)
     styles = style_options or ProgressStyleOptions()
-    archive_rows = result.pareto_designs.shape[0]
-    population_rows = result.final_population_objectives.shape[0] if show_population else 0
-    _preflight_plot(
-        _PlotWork(
-            samples=archive_rows + population_rows,
-            panels=2,
-            memory_bytes=archive_rows * (objective_count + 5) * 8
-            + population_rows * 2 * 8 * 2
-            + 2 * 500 * 400 * 4 * 2,
-        ),
-        (plot_options or PlotOptions()).resource_policy,
-        operation="Pareto display",
-    )
     figure, axes_array = plt.subplots(1, 2, figsize=(10.0, 4.0))
     axes = tuple(np.asarray(axes_array, dtype=object).reshape(-1))
     if show_population:

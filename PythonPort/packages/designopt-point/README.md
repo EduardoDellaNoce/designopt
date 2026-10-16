@@ -108,12 +108,9 @@ Equal signed zeros identify the same coordinate. Duplicate cached rows require r
 Quantity mappers receive performance and physical-feasibility matrices, rather than design coordinates.
 Both matrices contain the same usable sample rows. Rejected model rows are omitted before mapping.
 
-Plot options apply explicit limits to selected samples, query rows, coordinate pairs, panels, and estimated memory.
-`panel_budget` selects progress views before pair limits are checked. Interactive defaults still show every permitted view.
-Objective and constraint backgrounds each consume query rows; disabling both avoids model work.
-Pareto plots count archive rows and only the visible population rows.
-The shared preflight in [`plotting/base.py`](src/designopt/point/plotting/base.py) checks known work before drawing.
-Its memory estimates cover known arrays and buffers, rather than all internal Matplotlib allocations.
+Plots draw every requested view. A progress plot of `n` variables shows `n(n-1)/2` coordinate pairs and one objective-history panel by default.
+Use `selected_pairs` or `panel_budget` to show fewer views; `panel_budget` keeps the objective history.
+Each objective or constraint background evaluates the model at `contour_resolution**2` grid points for each displayed pair. Disabling both backgrounds avoids model work.
 Plots reject complex callback values before numeric conversion, including complex values with zero imaginary parts.
 
 Combined search/refinement histories use completed search iterations to offset refinement identifiers.
@@ -268,6 +265,7 @@ A PSD matrix has nonnegative quadratic curvature in every direction.
 The stored model uses symmetric coefficients so canceling antisymmetric terms cannot corrupt objective evaluations or adapter records.
 These effective coefficients can differ from the supplied raw matrix; all solver paths use the stored symmetric model.
 Callback-based LP and QP workflows return the recovered coefficient problem, with callback recovery and validation counts.
+With `m` movable variables, affine recovery evaluates `m + 1` probe rows and quadratic recovery evaluates `(m + 1)(m + 2)/2` rows.
 Read termination evidence before claiming an optimum. Finite sampled callback agreement cannot certify the model globally.
 A Pareto archive projected onto two objectives can contain dominated projections when the full problem has more objectives.
 Connecting archive points does not certify a continuous frontier or feasible intermediate designs.

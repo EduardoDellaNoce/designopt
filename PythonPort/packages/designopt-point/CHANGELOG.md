@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Behavior change: remove algorithm and plotting resource limits that had no documented need.
+  `CoefficientProbeOptions`, `PlotOptions` and `AnimationOptions` no longer accept `resource_policy`.
+  `plot_bayesian_progress_1d` no longer accepts `resource_policy`.
+  Coefficient recovery no longer rejects more than 128 variables, although it needs only `n + 1` affine probe rows.
+  It also no longer rejects callback rows or memory estimates before it calls the model.
+  Plots no longer run the shared preflight that raised `OverflowError` for sample, query, pair, panel, figure or memory estimates.
+  For progress plots it assumed 1800 x 1500 pixels per panel and rejected 11 variables. A panel has about 500 x 400 pixels.
+  Animations and figure saving no longer estimate frame-buffer memory.
+  Results for inputs that were accepted before are unchanged.
+  Scientific budgets, such as iteration and evaluation budgets, `EvaluationBudget` and `panel_budget`, remain.
+
 - Document the cost and precision of the default `penalty_barrier` subproblem solver, differential evolution,
   and recommend a gradient-based base optimizer for smooth problems. The default is unchanged.
 - Fix crashes in linear programs, quadratic programs, SLP and SQP when HiGHS returns a point outside a variable bound by roundoff.
@@ -35,7 +46,7 @@
   Replace incidental sampling and formatting expectations with numerical, feasibility, and ownership checks.
 
 - Validate recovered objective variation independently of a large constant offset.
-  Honor callback batch limits and admit complete recovery and validation work before calling user models.
+  Honor callback batch limits during recovery and validation.
 - Normalize line interpolation coordinates without changing the physical search.
   Evaluate transformed batch merits without allocating decomposition records that callers discard.
 - Preserve the best qualified pattern-search candidate and truthful partial-poll completion signals.
@@ -43,7 +54,7 @@
   Calculate exact Pareto ranks without retaining the quadratic dominance graph.
 - Replace broadcast mapping-cache comparisons with row indexing. Preserve batch output order and avoid repeated model rows.
   Count completed sequence stages separately from caller-supplied identifiers.
-- Expose read-only solver discovery. Check the selected plot work before allocating backgrounds or fronts.
+- Expose read-only solver discovery.
   Preserve teaching panels, renderer layouts, and scientific defaults.
 
 - Preserve explicit positive-infinity barrier rejection through nested objective evaluation and native differential evolution.
@@ -58,8 +69,8 @@
   Validate genetic extension outputs and accepted line multipliers.
   Preserve penalty and Pareto stop reasons and structured quadratic program (QP) infeasibility.
 - Keep numerical derivative providers and final stationarity settings consistent within each solve.
-  Recover physical-domain coefficients in original coordinates using probe batches and allocation limits.
-  Copy nested plotting configuration, preserve unavailable derivative evidence, and protect plotting and animation resources.
+  Recover physical-domain coefficients in original coordinates using probe batches.
+  Copy nested plotting configuration and preserve unavailable derivative evidence.
   Use literal public traces as controlled drawing test data and retain selected solver integration checks.
 
 - Validate empty constraint matrices while preserving declared output groups.

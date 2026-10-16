@@ -21,7 +21,6 @@ from designopt.point.coefficients import (
     QuadraticCoefficients,
     _evaluate_outputs,
     _objective_model_matches,
-    _program_probe_preflight,
     extract_affine_coefficients,
     extract_quadratic_coefficients,
 )
@@ -93,8 +92,7 @@ def optimization_linear_programming(
         Control coefficient recovery points independently of initial_design.
         Centered/scaled callback probes. Omitted, use the supplied design bounds;
         finite intervals and fixed coordinates stay within the declared domain.
-        Batch size covers recovery and validation. The evaluation limit covers
-        all objective and constraint callback rows before the solve begins.
+        Batch size covers recovery and validation.
 
     Returns
     -------
@@ -123,13 +121,6 @@ def optimization_linear_programming(
         raise TypeError("probe_options must be CoefficientProbeOptions or None.")
     if probes.bounds is None:
         probes = replace(probes, bounds=bounds)
-    _program_probe_preflight(
-        bounds.dimension,
-        False,
-        int(constraint_function is not None),
-        3 if validate_model else 0,
-        probes,
-    )
     rows = {"objective": 0, "constraints": 0}
     batches = {"objective": 0, "constraints": 0}
     objective_function = _count_callback(objective_function, "objective", rows, batches)
@@ -224,8 +215,7 @@ def optimization_quadratic_programming(
 
     probe_options : CoefficientProbeOptions | None
         Centered/scaled callback probes within the supplied design bounds.
-        Batch size covers recovery and validation. The evaluation limit covers
-        all objective and constraint callback rows before the solve begins.
+        Batch size covers recovery and validation.
 
     Returns
     -------
@@ -250,13 +240,6 @@ def optimization_quadratic_programming(
         raise TypeError("probe_options must be CoefficientProbeOptions or None.")
     if probes.bounds is None:
         probes = replace(probes, bounds=bounds)
-    _program_probe_preflight(
-        bounds.dimension,
-        True,
-        int(constraint_function is not None),
-        3 if validate_model else 0,
-        probes,
-    )
     rows = {"objective": 0, "constraints": 0}
     batches = {"objective": 0, "constraints": 0}
     objective_function = _count_callback(objective_function, "objective", rows, batches)

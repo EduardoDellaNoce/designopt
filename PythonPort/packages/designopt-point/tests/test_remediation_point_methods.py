@@ -2,7 +2,6 @@
 
 Known coefficients and derivatives expose domain, shape, and representability errors.
 Genetic operators must preserve requested row counts and finite values.
-Plot and animation limits must reject excessive work before model or frame callbacks run.
 Unavailable derivative evidence remains distinct from measured zero values.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
@@ -25,7 +24,6 @@ from point_stage_fixtures import bayesian_stage_result, population_stage_result
 
 from designopt.core.arrays import FloatArray
 from designopt.core.numdiff import DerivativePolicy
-from designopt.core.resources import ResourceBudgetPolicy
 from designopt.point.coefficients import (
     CoefficientProbeOptions,
     FunctionEvaluation,
@@ -71,10 +69,8 @@ from designopt.point.plotting import (
     plot_create_gif_video_slider,
     plot_gradients,
     plot_point_line_search_progress,
-    plot_point_optimization_results,
     plot_population,
 )
-from designopt.point.plotting.results import plot_point_optimization_contour_2d
 from designopt.point.problem import Bounds, NonlinearConstraints, OptimizationProblem
 from designopt.point.program_models import LinearProgram, QuadraticProgram
 from designopt.point.results import (
@@ -262,23 +258,6 @@ def test_offset_independent_validation_detects_hidden_nonaffinity() -> None:
             None,
             1,
             probe_options=CoefficientProbeOptions(bounds=Bounds([-10], [10])),
-        )
-
-
-def test_coefficient_resource_limit_precedes_callback() -> None:
-    """Oversized coefficient work fails before invoking a restricted model."""
-
-    def forbidden(points: FloatArray) -> NoReturn:
-        """Fail if a rejected plan reaches the model."""
-        raise RuntimeError("callback reached")
-
-    with pytest.raises(OverflowError, match="maximum_evaluations"):
-        extract_quadratic_coefficients(
-            forbidden,
-            3,
-            probe_options=CoefficientProbeOptions(
-                resource_policy=ResourceBudgetPolicy(maximum_evaluations=2)
-            ),
         )
 
 
@@ -498,22 +477,6 @@ def test_native_frame_dpi_override_has_one_effective_value(tmp_path: Path) -> No
         np.testing.assert_allclose(saved.info["dpi"], [72.0, 72.0], atol=0.05)
 
 
-def test_contour_resource_guard_precedes_evaluation() -> None:
-    """An oversized Cartesian render grid fails before model work."""
-
-    def forbidden(points: FloatArray) -> NoReturn:
-        """Fail if rejected plotting work reaches a model."""
-        raise RuntimeError("callback reached")
-
-    with pytest.raises(OverflowError, match="maximum_samples"):
-        plot_point_optimization_contour_2d(
-            forbidden,
-            Bounds([-1, -1], [1, 1]),
-            grid_relative_step_size=0.001,
-            plot_options=PlotOptions(resource_policy=ResourceBudgetPolicy(maximum_samples=10)),
-        )
-
-
 def test_sparse_bayesian_frames_keep_initial_doe_and_actual_previous_samples() -> None:
     """Capped records cannot relabel earlier acquisition trials as initial design of experiments
     (DOE).
@@ -555,51 +518,6 @@ def test_larger_derivative_step_resolves_quantized_objective_descent() -> None:
     )
     assert coarse.objective_value < fine.objective_value - 0.1
     assert np.all(problem.bounds.contains(coarse.point))
-
-
-def test_animation_memory_limit_precedes_frame_callback() -> None:
-    """Reject animation buffers that exceed the memory limit before invoking frame updates."""
-    figure, _ = plt.subplots(figsize=(2, 1))
-
-    def forbidden(frame: int) -> NoReturn:
-        """Fail if rejected animation work reaches a user callback."""
-        raise RuntimeError("frame reached")
-
-    with pytest.raises(OverflowError, match="maximum_memory_estimate_bytes"):
-        plot_create_gif_video_slider(
-            figure,
-            2,
-            forbidden,
-            animation_options=AnimationOptions(
-                save_path="unused.gif",
-                resource_policy=ResourceBudgetPolicy(maximum_memory_estimate_bytes=10),
-            ),
-        )
-
-
-def test_combined_animation_budget_uses_its_own_dpi_despite_still_frame_override(
-    tmp_path: Path,
-) -> None:
-    """A lower still-frame dots per inch (DPI) cannot understate the combined animation buffer."""
-    figure, _ = plt.subplots(figsize=(2, 1))
-
-    def forbidden(frame: int) -> NoReturn:
-        """Fail if rejected output work reaches a frame update."""
-        raise RuntimeError("frame reached")
-
-    with pytest.raises(OverflowError, match="maximum_memory_estimate_bytes"):
-        plot_create_gif_video_slider(
-            figure,
-            1,
-            forbidden,
-            animation_options=AnimationOptions(
-                save_path=tmp_path / "unused.gif",
-                individual_frames_path=tmp_path / "frames",
-                dpi=100,
-                frame_save_options={"dpi": 72},
-                resource_policy=ResourceBudgetPolicy(maximum_memory_estimate_bytes=60000),
-            ),
-        )
 
 
 def test_benchmark_boundaries_reject_complex_and_accept_real_object_values() -> None:
@@ -694,23 +612,6 @@ def test_simple_population_animation_uses_finite_observed_unbounded_extents() ->
         assert np.all(np.isfinite(limits))
         assert limits[0] <= -0.8 and limits[1] >= 0.8
     assert animation.event_source is not None
-
-
-def test_result_dashboard_preflights_requested_panels() -> None:
-    """Before evaluating the objective background, reject dashboards over the panel limit."""
-    result = population_stage_result("differential_evolution")
-
-    def forbidden(points: FloatArray) -> NoReturn:
-        """Fail if the rejected dashboard reaches the landscape callback."""
-        raise RuntimeError("callback reached")
-
-    result = replace(result, problem=replace(result.problem, objective=forbidden))
-    with pytest.raises(OverflowError, match="maximum_figures"):
-        plot_point_optimization_results(
-            result,
-            make_individual_design_variable_plots=True,
-            plot_options=PlotOptions(resource_policy=ResourceBudgetPolicy(maximum_figures=3)),
-        )
 
 
 @pytest.mark.parametrize("solver", ["quasi_newton", "sqp"])

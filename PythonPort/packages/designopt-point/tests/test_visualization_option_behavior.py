@@ -2,8 +2,7 @@
 
 Literal gradient, population, and constrained records provide known coordinates and vectors.
 Contour geometry uses analytic residual levels. Spatial vectors use public axes projections.
-Animation checks select frames and export images. Styles and resource controls remain local to each
-figure.
+Animation checks select frames and export images. Styles remain local to each figure.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -449,6 +448,12 @@ class VisualizationOptionBehaviorTests(unittest.TestCase):
             # Public offsets for a three-dimensional scatter are projected display coordinates.
             # Depth sorting can change their order.
             assert_xy_data([axis], "history", projected)
+
+    def test_objective_progress_accepts_11_variables(self) -> None:
+        plotted = plot_objective_value_progress_nd(_gradient_result(11), contour_resolution=5)
+        assert not isinstance(plotted, AnimationController)
+        self.assertIsInstance(plotted.figure, Figure)
+        plt.close(plotted.figure)
 
     def test_objective_progress_exposes_axis_arrow_renderer_and_animation_policies(self) -> None:
         """Pairwise progress accepts Python behavior and algorithm style controls."""

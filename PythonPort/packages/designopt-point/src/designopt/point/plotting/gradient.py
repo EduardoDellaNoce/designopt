@@ -35,7 +35,6 @@ from .base import (
     SliderOptions,
     _artist_options,
     _close_new_figures_on_error,
-    _contour_sample_count,
     _finalize_plot,
     _finite_limits,
     _gradient_iterations,
@@ -44,8 +43,6 @@ from .base import (
     _plot_contour,
     _plot_objective,
     _plot_spatial_line,
-    _PlotWork,
-    _preflight_plot,
     _set_grid,
     _set_spatial_limits,
     _set_spatial_line,
@@ -150,19 +147,6 @@ def plot_point_gradient_progress(
         raise ValueError("arrow_scale must be finite.")
     names = _variable_names(dimension, design_variable_names)
     styles = style_options or ProgressStyleOptions()
-    grid_rows = _contour_sample_count(contour_resolution) if show_contour and dimension == 2 else 0
-    _preflight_plot(
-        _PlotWork(
-            samples=max(len(result.history) + 1, grid_rows),
-            evaluations=grid_rows,
-            panels=2,
-            memory_bytes=2 * 550 * 500 * 4 * 2
-            + grid_rows * (dimension + 3) * 8 * 2
-            + (len(result.history) + 1) * dimension * 8 * 4,
-        ),
-        (plot_options or PlotOptions()).resource_policy,
-        operation="gradient progress display",
-    )
     figure = plt.figure(figsize=(11.0, 5.0))
     iteration_axis = figure.add_subplot(121, projection="3d" if dimension == 3 else None)
     progress_axis = figure.add_subplot(122, projection="3d" if dimension == 3 else None)
@@ -173,7 +157,6 @@ def plot_point_gradient_progress(
             0,
             1,
             resolution=contour_resolution,
-            resource_policy=(plot_options or PlotOptions()).resource_policy,
             use_design_space_limits=contour_use_design_space_limits,
         )
         for axis in axes:
@@ -473,21 +456,6 @@ def plot_point_line_search_progress(
         dtype=np.float64,
     )
     maximum_step = max(float(np.max(step_sizes)), float(line_search.step_size), 0.0)
-    policy = (plot_options or PlotOptions()).resource_policy
-    curve_count = (
-        int(objective_value_along_line_discretization) if plot_objective_value_along_line else 0
-    )
-    _preflight_plot(
-        _PlotWork(
-            samples=max(len(trace), curve_count),
-            evaluations=curve_count,
-            panels=1,
-            memory_bytes=(curve_count * (result.problem.bounds.dimension + 2) + len(trace) * 4) * 8
-            + 640 * 480 * 4 * 2,
-        ),
-        policy,
-        operation="line display",
-    )
     figure, axis = plt.subplots()
     if plot_objective_value_along_line:
         current_design = np.asarray(step.starting_point, dtype=np.float64).reshape(-1)
