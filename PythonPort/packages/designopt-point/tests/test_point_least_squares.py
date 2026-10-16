@@ -1,0 +1,419 @@
+"""Check Gauss-Newton and Levenberg-Marquardt fits against analytic and controlled residuals.
+
+A least-squares optimum can have nonzero residuals when observations are inconsistent.
+Linear models give exact Gauss-Newton steps. Damped models give known Levenberg-Marquardt
+reductions.
+Rejected trials, sparse histories, and derivative probes must keep values, status, and work counts.
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from collections.abc import Callable
+
+import numpy as np
+import pytest
+from numpy.testing import assert_allclose
+
+from designopt.point.least_squares import (
+    LeastSquaresOptions,
+    LeastSquaresProblem,
+    LeastSquaresResult,
+)
+from designopt.point.methods.gauss_newton import GaussNewtonOptions, gauss_newton
+from designopt.point.methods.levenberg_marquardt import (
+    LevenbergMarquardtOptions,
+    levenberg_marquardt,
+)
+from designopt.point.problem import FloatArray, OptimizationProblem
+from designopt.point.results import IterationRecord, OptimizationStatus
+
+type LeastSquaresSolver = Callable[..., LeastSquaresResult]
+
+
+def _linear_fit() -> LeastSquaresProblem:
+    """Fit x to observations 1 and 3; minimizer 2 has irreducible cost 1."""
+    return LeastSquaresProblem(
+        residual=lambda points: points[:, :1] - np.array([1.0, 3.0]),
+        initial_design=np.array([0.0]),
+        jacobian=lambda point: np.ones((2, 1)),
+    )
+
+
+@pytest.mark.parametrize("solver", [gauss_newton, levenberg_marquardt])
+def test_linear_fit_reaches_nonzero_residual_stationary_solution(
+    solver: LeastSquaresSolver,
+) -> None:
+    """Both methods find the mean without requiring residuals to vanish."""
+    result = solver(_linear_fit())
+    assert result.success
+    assert_allclose(result.point, [2.0], atol=1e-8)
+    assert_allclose(result.final_residuals, [1.0, -1.0], atol=1e-8)
+    assert_allclose(result.objective_value, 1.0, atol=1e-12)
+    assert np.all(np.diff(result.objective_history) <= 1e-12)
+
+
+def test_gauss_newton_linear_step_is_minimum_norm_solution() -> None:
+    """The full step solves an overdetermined affine (linear terms plus a constant) model in one
+    iteration.
+
+    The linearized residual model is exact for affine residuals, so one full step reaches its
+    least-squares solution.
+    """
+    result = gauss_newton(_linear_fit(), options=GaussNewtonOptions(max_iterations=1))
+    assert result.success
+    first = result.history[0]
+    assert_allclose(first.starting_point, [0.0], atol=1e-12)
+    assert_allclose(first.residuals, [-1.0, -3.0], atol=1e-12)
+    assert_allclose(first.gradient, [-4.0], atol=1e-12)
+    assert_allclose(first.search_direction, [2.0], atol=1e-12)
+    assert_allclose(first.step_size, 1.0, atol=1e-12)
+    assert_allclose(first.point, [2.0], atol=1e-12)
+
+
+def test_lm_first_damped_step_has_hand_computed_model_agreement() -> None:
+    """For J=1, r=-2 and damping=1 the step is 1 and reduction is 1.5.
+
+    Damping changes model curvature, which changes the trial step and predicted reduction.
+    """
+    problem = LeastSquaresProblem(
+        lambda points: points - 2.0, np.array([0.0]), jacobian=lambda point: np.ones((1, 1))
+    )
+    result = levenberg_marquardt(
+        problem, options=LevenbergMarquardtOptions(initial_damping=1.0, max_iterations=1)
+    )
+    first = result.history[0]
+    assert_allclose(first.search_direction, [1.0], atol=1e-12)
+    assert_allclose(first.point, [1.0], atol=1e-12)
+    assert_allclose(first.predicted_reduction, 1.5, atol=1e-12)
+    assert_allclose(first.actual_reduction, 1.5, atol=1e-12)
+    assert_allclose(first.agreement_ratio, 1.0, atol=1e-12)
+    assert first.next_damping < first.damping
+    assert not result.success
+
+
+@pytest.mark.parametrize("solver", [gauss_newton, levenberg_marquardt])
+def test_rank_deficient_residuals_have_finite_minimum_norm_steps(
+    solver: LeastSquaresSolver,
+) -> None:
+    """Identical Jacobian columns preserve symmetry while solving x+y=2.
+
+    The pseudoinverse selects a minimum-norm step when residual derivatives do not determine a
+    unique direction.
+    """
+    problem = LeastSquaresProblem(
+        lambda points: points.sum(axis=1, keepdims=True) - 2.0,
+        np.array([0.0, 0.0]),
+        jacobian=lambda point: np.ones((1, 2)),
+    )
+    result = solver(problem)
+    assert result.success
+    assert_allclose(result.point, [1.0, 1.0], atol=1e-8)
+
+
+def test_gauss_newton_backtracks_when_full_linearized_step_increases_cost() -> None:
+    """Starting x²-1 at 0.1 requires shortening the linearized Newton step."""
+    result = gauss_newton(
+        LeastSquaresProblem(lambda points: points**2 - 1.0, np.array([0.1])),
+        options=GaussNewtonOptions(max_iterations=1),
+    )
+    first = result.history[0]
+    assert 0.0 < first.step_size < 1.0
+    assert first.step_accepted
+    assert first.objective_value < result.initial_objective_value
+    assert first.line_search is not None
+    assert first.line_search.iterations[0].objective > result.initial_objective_value
+    assert_allclose(first.line_search.iterations[-1].objective, first.objective_value, atol=1e-12)
+    assert_allclose(
+        first.point, first.starting_point + first.step_size * first.search_direction, atol=1e-12
+    )
+
+
+def test_gauss_newton_rejected_search_does_not_claim_convergence() -> None:
+    """A rejected full step with no permitted reductions preserves the start."""
+    result = gauss_newton(
+        LeastSquaresProblem(lambda points: points**2 - 1.0, np.array([0.1])),
+        options=GaussNewtonOptions(max_backtracks=0),
+    )
+    assert result.status is OptimizationStatus.NO_FEASIBLE_STEP
+    assert not result.success
+    assert_allclose(result.point, [0.1], atol=1e-12)
+    assert not result.history[0].step_accepted
+    assert result.history[0].trial_objective > result.objective_value
+
+
+def test_lm_rejection_preserves_iterate_and_increases_damping() -> None:
+    """A poor residual model triggers rejected attempts before converging."""
+    result = levenberg_marquardt(
+        LeastSquaresProblem(lambda points: points**2 - 1.0, np.array([0.1]))
+    )
+    first = result.history[0]
+    assert not first.step_accepted
+    assert_allclose(first.point, first.starting_point, atol=1e-12)
+    assert first.actual_reduction < 0.0
+    assert first.next_damping > first.damping
+    assert result.success
+    assert_allclose(result.point, [1.0], atol=1e-7)
+
+
+@pytest.mark.parametrize("solver", [gauss_newton, levenberg_marquardt])
+def test_finite_difference_fit_converges_on_nonlinear_residuals(solver: LeastSquaresSolver) -> None:
+    """Residual structure handles an exponential parameter fit without an analytic J."""
+    problem = LeastSquaresProblem(
+        lambda points: np.exp(points * np.array([1.0, 2.0])) - np.array([2.0, 4.0]),
+        np.array([0.5]),
+    )
+    result = solver(problem)
+    assert result.success
+    assert_allclose(result.point, [np.log(2.0)], atol=1e-8)
+
+
+@pytest.mark.parametrize("solver", [gauss_newton, levenberg_marquardt])
+def test_residual_count_includes_all_observed_numerical_probes(solver: LeastSquaresSolver) -> None:
+    """Sample and batch counts include model evaluations used by numerical Jacobians."""
+    observed_rows: list[int] = []
+
+    def residual(points: FloatArray) -> FloatArray:
+        """Observe only user-visible callback traffic while computing a linear residual."""
+        observed_rows.append(points.shape[0])
+        return points - 2.0
+
+    result = solver(LeastSquaresProblem(residual, np.array([0.0])))
+    assert result.counts.objective == sum(observed_rows)
+    assert result.counts.objective_batches == len(observed_rows)
+    assert result.counts.objective > result.n_iterations + 1
+    assert result.counts.gradient > 0
+
+
+@pytest.mark.parametrize("solver", [gauss_newton, levenberg_marquardt])
+def test_analytic_jacobian_count_matches_user_visible_callback_traffic(
+    solver: LeastSquaresSolver,
+) -> None:
+    """Gradient counts include analytic Jacobian callback evaluations."""
+    observed: list[FloatArray] = []
+
+    def jacobian(point: FloatArray) -> FloatArray:
+        """Observe derivative evaluations of one affine (linear terms plus a constant) residual."""
+        observed.append(point.copy())
+        return np.ones((1, 1))
+
+    result = solver(LeastSquaresProblem(lambda points: points - 2.0, np.array([0.0]), jacobian))
+    assert result.counts.gradient == len(observed)
+    assert result.counts.objective >= result.n_iterations + 1
+
+
+@pytest.mark.parametrize(
+    ("solver", "options"),
+    [
+        (gauss_newton, GaussNewtonOptions(max_iterations=0)),
+        (levenberg_marquardt, LevenbergMarquardtOptions(max_iterations=0)),
+    ],
+)
+def test_zero_iteration_budget_returns_initial_residuals(
+    solver: LeastSquaresSolver, options: LeastSquaresOptions
+) -> None:
+    """A zero budget evaluates the start but performs no derivative or step."""
+    result = solver(_linear_fit(), options=options)
+    assert result.status is OptimizationStatus.MAX_ITERATIONS
+    assert result.n_iterations == 0
+    assert result.counts.gradient == 0
+    assert_allclose(result.final_residuals, [-1.0, -3.0], atol=1e-12)
+    # The cost is half the squared residual norm: (1 + 9) / 2 = 5.
+    assert_allclose(result.objective_value, 5.0, atol=1e-12)
+
+
+@pytest.mark.parametrize("solver", [gauss_newton, levenberg_marquardt])
+def test_stationary_start_returns_success_without_attempted_steps(
+    solver: LeastSquaresSolver,
+) -> None:
+    """Stationarity can hold at a nonzero residual before any optimization step.
+
+    A zero residual gradient can occur with inconsistent observations and a positive residual
+    cost.
+    """
+    result = solver(
+        LeastSquaresProblem(
+            lambda points: points - np.array([1.0, 3.0]),
+            np.array([2.0]),
+            jacobian=lambda point: np.ones((2, 1)),
+        )
+    )
+    assert result.success
+    assert result.n_iterations == 0
+    assert_allclose(result.objective_value, 1.0, atol=1e-12)
+
+
+@pytest.mark.parametrize("solver", [gauss_newton, levenberg_marquardt])
+def test_histories_and_result_arrays_are_immutable_snapshots(solver: LeastSquaresSolver) -> None:
+    """Neither user inputs nor array writes can alter recorded residual models."""
+    initial = np.array([0.1])
+    problem = LeastSquaresProblem(lambda points: points**2 - 1.0, initial)
+    result = solver(problem)
+    initial[:] = 100.0
+    assert_allclose(result.initial_point, [0.1], atol=1e-12)
+    assert_allclose(result.history[0].starting_point, [0.1], atol=1e-12)
+    for array in (result.final_residuals, result.history[0].residuals, result.history[0].jacobian):
+        with pytest.raises(ValueError):
+            array.flat[0] = 0.0
+
+
+@pytest.mark.parametrize(
+    ("solver", "options_type"),
+    [(gauss_newton, GaussNewtonOptions), (levenberg_marquardt, LevenbergMarquardtOptions)],
+)
+def test_stop_callback_observes_every_attempt_with_sparse_retention(
+    solver: LeastSquaresSolver, options_type: type[LeastSquaresOptions]
+) -> None:
+    """Callbacks see omitted iterations and the triggering attempt remains retained."""
+    seen: list[int] = []
+
+    def stop(record: IterationRecord) -> bool:
+        """Request a fixed stop after the third completed attempt."""
+        seen.append(record.iteration)
+        return record.iteration == 3
+
+    result = solver(
+        LeastSquaresProblem(lambda points: points**2 - 1.0, np.array([0.1])),
+        options=options_type(history_stride=10, stop_callback=stop),
+    )
+    assert seen == [1, 2, 3]
+    assert result.status is OptimizationStatus.STOPPED
+    assert result.n_iterations == 3
+    assert result.history[-1].iteration == 3
+
+
+@pytest.mark.parametrize(
+    ("solver", "options"),
+    [
+        (gauss_newton, GaussNewtonOptions(step_tolerance=100.0)),
+        (levenberg_marquardt, LevenbergMarquardtOptions(step_tolerance=100.0)),
+    ],
+)
+def test_small_nonstationary_step_is_failure(
+    solver: LeastSquaresSolver, options: LeastSquaresOptions
+) -> None:
+    """A permissive stagnation tolerance cannot turn a remaining gradient into success.
+
+    A small displacement does not establish stationarity when the residual gradient remains
+    nonzero.
+    """
+    result = solver(
+        LeastSquaresProblem(lambda points: points**2 - 1.0, np.array([2.0])), options=options
+    )
+    assert result.status is OptimizationStatus.NO_FEASIBLE_STEP
+    assert not result.success
+
+
+def test_scalar_adapter_preserves_sample_major_cost_and_problem_name() -> None:
+    """Generic plotting receives the same half-squared residual objective."""
+    problem = LeastSquaresProblem(lambda points: points - 2.0, np.array([0.0]), name="fit")
+    adapter = problem.to_optimization_problem()
+    assert_allclose(adapter.objective(np.array([[0.0], [3.0]])), [2.0, 0.5], atol=1e-12)
+    assert np.all(np.isneginf(adapter.bounds.lower))
+    assert np.all(np.isposinf(adapter.bounds.upper))
+    assert adapter.name == problem.name
+
+
+def test_residual_evaluator_validates_shape_and_finite_values() -> None:
+    """Residual arrays must preserve sample rows and contain finite nonempty values."""
+    for callback in (
+        lambda points: np.zeros((2, 1)),
+        lambda points: np.empty((1, 0)),
+        lambda points: np.array([[np.nan]]),
+    ):
+        problem = LeastSquaresProblem(callback, np.array([0.0]))
+        with pytest.raises(ValueError, match="residual"):
+            problem.evaluate_residuals([0.0])
+
+
+@pytest.mark.parametrize("solver", [gauss_newton, levenberg_marquardt])
+def test_residual_count_change_is_rejected_during_differentiation(
+    solver: LeastSquaresSolver,
+) -> None:
+    """Reject numerical Jacobian probes whose residual width changes."""
+    problem = LeastSquaresProblem(
+        lambda points: np.zeros((1, 1 if points[0, 0] == 0.0 else 2)), np.array([0.0])
+    )
+    with pytest.raises(ValueError, match="residual"):
+        solver(problem)
+
+
+@pytest.mark.parametrize("solver", [gauss_newton, levenberg_marquardt])
+def test_residual_cost_overflow_is_rejected(solver: LeastSquaresSolver) -> None:
+    """The half squared norm of the residual 1e300 overflows, so the start has no finite cost."""
+    problem = LeastSquaresProblem(lambda points: np.full((len(points), 1), 1e300), np.array([0.0]))
+    with pytest.raises(ValueError, match="residual cost"):
+        solver(problem)
+
+
+@pytest.mark.parametrize("jacobian", [lambda point: np.ones((1, 2)), lambda point: [[np.nan]]])
+def test_invalid_analytic_jacobian_is_rejected(
+    jacobian: Callable[[FloatArray], FloatArray],
+) -> None:
+    """Derivative dimension and finiteness are part of the residual rules."""
+    problem = LeastSquaresProblem(lambda points: points, np.array([1.0]), jacobian)
+    with pytest.raises(ValueError, match="jacobian"):
+        gauss_newton(problem)
+
+
+def test_numerical_residual_jacobian_matches_an_analytic_polynomial() -> None:
+    """At (2, 3), the residuals (x**2, x*y) have the Jacobian rows (4, 0) and (3, 2)."""
+    problem = LeastSquaresProblem(
+        lambda points: np.column_stack((points[:, 0] ** 2, points[:, 0] * points[:, 1])),
+        np.array([2.0, 3.0]),
+    )
+    result = gauss_newton(problem, options=GaussNewtonOptions(max_iterations=1))
+    assert_allclose(result.history[0].jacobian, [[4.0, 0.0], [3.0, 2.0]], atol=1e-9)
+
+
+@pytest.mark.parametrize("solver", [gauss_newton, levenberg_marquardt])
+def test_scalar_problems_require_explicit_residual_model(solver: LeastSquaresSolver) -> None:
+    """Require an explicit residual problem for residual-based solvers."""
+    problem = OptimizationProblem.from_bounds(
+        lambda points: points[:, 0] ** 2, [1.0], [-2.0], [2.0]
+    )
+    with pytest.raises(TypeError, match="LeastSquaresProblem"):
+        solver(problem)
+
+
+@pytest.mark.parametrize("solver", [gauss_newton, levenberg_marquardt])
+def test_finite_residual_gradient_overflow_reports_numerical_failure(
+    solver: LeastSquaresSolver,
+) -> None:
+    """Finite residual and Jacobian callbacks can still overflow their product."""
+    problem = LeastSquaresProblem(
+        lambda points: 2.0 + 1e308 * points,
+        np.array([0.0]),
+        jacobian=lambda point: np.array([[1e308]]),
+    )
+    result = solver(problem)
+    assert result.status is OptimizationStatus.NUMERICAL_ERROR
+    assert not result.success
+    assert_allclose(result.objective_value, 2.0, atol=1e-12)
+
+
+@pytest.mark.parametrize(
+    ("options_type", "parameters", "token"),
+    [
+        (GaussNewtonOptions, {"max_backtracks": -1}, "max_backtracks"),
+        (GaussNewtonOptions, {"step_contraction_factor": 1.0}, "step_contraction_factor"),
+        (
+            GaussNewtonOptions,
+            {"sufficient_decrease_fraction": np.nan},
+            "sufficient_decrease_fraction",
+        ),
+        (GaussNewtonOptions, {"gradient_tolerance": -1.0}, "gradient_tolerance"),
+        (GaussNewtonOptions, {"jacobian_step": 0.0}, "jacobian_step"),
+        (LevenbergMarquardtOptions, {"initial_damping": 0.0}, "initial_damping"),
+        (LevenbergMarquardtOptions, {"maximum_damping": 1e-5}, "initial_damping"),
+        (LevenbergMarquardtOptions, {"damping_increase": 1.0}, "damping_increase"),
+        (LevenbergMarquardtOptions, {"damping_decrease": 1.0}, "damping_decrease"),
+        (LevenbergMarquardtOptions, {"acceptance_threshold": 0.5}, "acceptance_threshold"),
+    ],
+)
+def test_least_squares_options_reject_invalid_numerical_controls(
+    options_type: type[LeastSquaresOptions], parameters: dict[str, float], token: str
+) -> None:
+    """Invalid line-search/damping/tolerance controls fail before callback evaluation."""
+    with pytest.raises((TypeError, ValueError), match=token):
+        options_type(**parameters)
