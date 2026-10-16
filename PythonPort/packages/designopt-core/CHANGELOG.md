@@ -2,11 +2,38 @@
 
 ## Unreleased
 
+- Behavior change: `convex_hull` sets each facet offset to `-max(points @ normal)` with the Qhull normal, so each
+  plane passes through the outermost point. Qhull rounds each normal. A point, mostly a nearly coplanar one, could
+  therefore lie a few machine epsilons (eps) times the hull extent outside the plane through the facet vertices, and
+  `ConvexPolytope` raised `HullConsistencyError: equations must orient every hull point inward`. Now every point
+  satisfies every stored inequality exactly, so this check passes by construction.
+  `ConvexPolytope` checks the orientation with the stored equations: no point may have a residual
+  `x @ normal + offset` above the allowance of the facet-vertex check, `64 * eps` times the largest of
+  `|x| @ |normal|`, `|offset|`, and `|normal| @ ptp(points)`. Before, it compared each point with the plane through
+  the facet's first vertex, with an allowance of ten floating-point spacings of the local projection scale.
+  `ConvexPolytope.classify` places each plane at the stored offset or at the outermost stored point, whichever lies
+  farther out, and still measures projections from the facet's first vertex. Every stored point therefore classifies
+  inside. Before, each plane passed through the facet's first vertex.
+  On 18,912 fixed-seed random sets of two to five dimensions, `convex_hull` rejected 242 before and none now. The sets
+  have uniform random coordinates, coordinates rounded to one or two decimals, or rounded coordinates scaled and
+  translated by up to 100 times their extent. For sets that both versions accept, none of 1,866,500 uniform random
+  query labels changes. Of 2,208,362 queries placed up to 1000 eps times the extent from facets, 40,300 labels change,
+  all from outside to inside. Each changed query lies at most 13 eps times the hull extent outside the old hull, or
+  182 eps times the extent, about 2 eps times the coordinate magnitude, for translated sets.
+  Default box and component SSO runs (seeds 19 and 7) are bit-identical. `ConvexHullRegion` labels of 4,200 random
+  queries in 21 fitted regions are unchanged, and their scores change by at most 2.2 eps times the domain width.
+  A normalized `ConvexHullRegion.fit` of the thin triangle (-1, 0.7), (0, 0.7001), (1, 0.7) in
+  [-2, 2] x [-1.5, 1.5] now returns the triangle of area 1e-4. Before, it raised `GeometryUnavailableError` with
+  status `hull-consistency`. The component run with a normalized `ConvexHullRegion` and a `PlanarRegion`, 40 samples,
+  6 iterations, and seed 19 now ends with its iteration limit instead of `geometry-unavailable`, with equal measures.
+- Behavior change: `designopt-core` requires Matplotlib 3.11 or later (`matplotlib>=3.11,<4`) instead of 3.8.
+  Matplotlib before 3.11 cannot draw a three-dimensional polygon collection, such as a surface, with
+  `facecolor="none"`.
 - Behavior change: `ConvexPolytope` and `convex_hull` raise the new `HullConsistencyError`, a `ValueError`, when a
   facet equation does not pass through its facet vertices or a point lies outside a facet. `convex_hull` also raises
   it when Qhull fails. Before, both raised a plain `ValueError` with the same message. A caller that computes a hull
   from its own points can now report this rounding failure as unavailable geometry instead of invalid input.
-  The checks and their allowances are unchanged, so every hull that they accepted before is unchanged.
+  The error type change alone does not change which hulls the checks accept.
 - The README now holds the core method explanations and contracts from the removed `docs/core-numerics.md`,
   `docs/contracts.md`, and `docs/api/core.md`: deficit conversion and scoring with a worked example, the
   normalization-factor order, the conversion and scoring policies, `evaluate_samples` output shapes, the mapping

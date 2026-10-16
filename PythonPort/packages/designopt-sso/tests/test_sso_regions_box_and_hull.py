@@ -293,16 +293,19 @@ def test_subnormal_normalized_hull_reports_unrepresentable_physical_facets() -> 
 
 
 def test_thin_normalized_hull_reports_facets_that_disagree_with_its_evidence() -> None:
-    """The unit coordinate (y + 1.5) / 3 rounds by up to 5.6e-17.
+    """The unit coordinate (y + 1.5) / 3 of this triangle lies near 0.5.
 
-    The slanted facets of this thin triangle have a projection scale near 1e-4. Their allowance
-    of ten floating-point spacings is therefore near 1.4e-19. The rounding of the stored vertices
-    against the transformed facets exceeds this allowance about 800 times.
+    A normalized fit computes the facet offsets at this magnitude and transforms them back to
+    physical coordinates, so each physical offset rounds by up to about 1e-16. The physical
+    allowance is 64 * eps times the largest of |x| @ |normal|, |normal| @ ptp(points), and
+    |offset|. The triangle lies at y = 0 and is 1e-4 thick, so for a slanted facet these terms
+    are at most 1e-4 and the allowance is about 1.4e-18. The vertex residuals of the slanted
+    facets, about 8.7e-17, exceed it about 60 times.
     """
     with pytest.raises(GeometryUnavailableError) as caught:
         ConvexHullRegion.fit(
             Box([-2.0, -1.5], [2.0, 1.5]),
-            [[-1.0, 0.7], [0.0, 0.7001], [1.0, 0.7]],
+            [[-1.0, 0.0], [0.0, 0.0001], [1.0, 0.0]],
             [True, True, True],
             normalize_variables=True,
         )

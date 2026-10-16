@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Behavior change: `designopt-sso` requires Matplotlib 3.11 or later (`matplotlib>=3.11,<4`) instead of 3.8.
+  Matplotlib before 3.11 cannot draw a three-dimensional polygon collection, such as a surface, with
+  `facecolor="none"`.
 - Planar detailed redundancy checks reuse their proofs. Results are unchanged.
   - The check keeps a cut only with a non-redundancy witness: a point of the bounds that satisfies every other cut
     and violates this cut. The minimizer of the redundancy linear program is such a witness.
@@ -77,14 +80,15 @@
   - A grown region that cannot be constructed stops the run before sampling. The run keeps the last accepted regions
     and reports `geometry-unavailable`, or `work-limit` for a budget status. This also applies to the planar growth
     arithmetic error, which escaped before.
-  - The rounding allowance is unchanged, because it also decides default hull membership. A normalized fit fails it
-    most often: unit coordinates round by up to about 1e-16, and a thin hull has a much smaller allowance. For
-    example, the triangle (-1, 0.7), (0, 0.7001), (1, 0.7) in [-2, 2] x [-1.5, 1.5] exceeds it about 800 times.
+  - The fit does not relax the rounding allowance, because it also decides default hull membership. A normalized fit
+    fails it most often: unit coordinates and the transformed facet offsets round by up to about 1e-16, and a thin
+    hull near the coordinate origin has a much smaller allowance. For example, the normalized fit of the triangle
+    (-1, 0), (0, 1e-4), (1, 0) in [-2, 2] x [-1.5, 1.5] exceeds it about 60 times.
   - Example: `optimize_components` with `partial(ConvexHullRegion, normalize_variables=True)` and
     `partial(PlanarRegion, growth_direction_type="away-from-center")` on a two-component four-variable problem,
     40 samples, 6 iterations, and seed 19 raised `ValueError: equations must orient every hull point inward` in its
-    fourth iteration. It now completes six iterations and reports `geometry-unavailable` with `hull-consistency`
-    evidence.
+    fourth iteration. It now completes six iterations and ends with its iteration limit. The `convex_hull` facet
+    offset correction in `designopt-core` lets every refit of this run pass the check.
   - Evidence: a probe recorded 26,764 fixed-seed outputs of every public route of `designopt.sso.regions`, before and
     after the change. All outputs except the run above are bit-identical. Default box and component runs
     (`x0**2 <= 1` and `x1**2 <= 0.25` on [-2, 2] x [-1, 1], seeds 19 and 7) are bit-identical.

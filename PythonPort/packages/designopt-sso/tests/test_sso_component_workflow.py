@@ -426,15 +426,15 @@ def test_component_run_stops_with_work_limit_when_a_region_cannot_be_measured() 
 
 
 def test_unavailable_hull_refit_leaves_the_trim_incomplete_and_keeps_the_region() -> None:
-    """Removing the rejected row (0, 0.9) leaves the thin triangle as the new inside evidence.
+    """Removing the rejected row (0, 0.2) leaves the thin triangle as the new inside evidence.
 
     Its normalized refit fails the facet consistency check, so no removal is available.
     The run keeps the zero-growth box hull, of area 3 * 0.5 = 1.5, with all four rows inside.
     """
-    rows = np.array([[-1.0, 0.7], [0.0, 0.7001], [1.0, 0.7], [0.0, 0.9]])
+    rows = np.array([[-1.0, 0.0], [0.0, 0.0001], [1.0, 0.0], [0.0, 0.2]])
     result = optimize_components(
-        MappingEvaluator(lambda designs: designs[:, 1:2], performance_upper=np.array([0.8])),
-        Box([-1.5, 0.5], [1.5, 1.0]),
+        MappingEvaluator(lambda designs: designs[:, 1:2], performance_upper=np.array([0.1])),
+        Box([-1.5, -0.25], [1.5, 0.25]),
         Box([-2.0, -1.5], [2.0, 1.5]),
         ComponentLayout(([0, 1],), 2),
         options=ComponentSsoOptions(
@@ -465,7 +465,7 @@ def test_growth_that_cannot_refit_a_hull_stops_with_the_supplied_region() -> Non
     The run therefore stops before it evaluates a design.
     """
     domain = Box([-2.0, -1.5], [2.0, 1.5])
-    plain = ConvexHullRegion.fit(domain, [[-1.0, 0.7], [0.0, 0.7001], [1.0, 0.7]], [True] * 3)
+    plain = ConvexHullRegion.fit(domain, [[-1.0, 0.0], [0.0, 0.0001], [1.0, 0.0]], [True] * 3)
     region = replace(plain, normalize_variables=True)
     evaluated: list[int] = []
 

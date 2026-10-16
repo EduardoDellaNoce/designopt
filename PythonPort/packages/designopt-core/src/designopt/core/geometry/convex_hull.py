@@ -11,7 +11,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import combinations
 
 import numpy as np
@@ -84,10 +84,12 @@ class HullConsistencyError(ValueError):
     vertices, or when a point lies outside a facet. :func:`convex_hull` also raises it when Qhull
     stops with an error.
 
-    Qhull computes facets in floating-point arithmetic. For a nearly degenerate point set, its
-    rounding error can exceed the allowance of the checks. A caller that computes the hull from
-    its own points can therefore report the hull as unavailable. A caller that supplies the
-    equations has supplied invalid hull data. The error is a ``ValueError``.
+    Qhull computes facets in floating-point arithmetic. :func:`convex_hull` places every facet
+    plane at the outermost point, so no point lies outside a facet. For a nearly degenerate
+    point set, the rounded facet normal can still leave a facet vertex farther inside its plane
+    than the allowance. A caller that computes the hull from its own points can therefore report
+    the hull as unavailable. A caller that supplies the equations has supplied invalid hull data.
+    The error is a ``ValueError``.
     """
 
 
@@ -113,29 +115,38 @@ class ConvexPolytope(ImmutableArrayRecord):
     Raises
     ------
     HullConsistencyError
-        If an equation does not pass through its facet vertices within the allowance below,
-        or a point lies outside a facet by more than ten floating-point spacings of its local
-        projection scale.
+        If a facet vertex has a residual larger in magnitude than the allowance below, or any
+        point has a positive residual larger than the allowance.
     ValueError
         If the arrays do not describe facets of the point dimension, a normal is zero, or the
         measure is negative or not finite.
 
     Notes
     -----
-    A facet vertex ``v`` satisfies ``v @ normal + offset = 0`` up to rounding. The allowance
-    is ``64 * eps`` times the largest of ``|v| @ |normal|``, ``|offset|``, and
-    ``|normal| @ ptp(points)``. Qhull computes each offset from coordinate differences across
+    The residual of a point ``x`` on a facet is ``x @ normal + offset``. A facet vertex has a
+    zero residual and an interior point a negative residual, up to rounding. The allowance is
+    ``64 * eps`` times the largest of ``|x| @ |normal|``, ``|offset|``, and
+    ``|normal| @ ptp(points)``. Qhull computes each facet from coordinate differences across
     the hull, so its rounding error grows with the hull extent ``ptp(points)``. Without the
-    extent term, a vertex at the coordinate origin would get a zero allowance.
+    extent term, a point at the coordinate origin would get a zero allowance.
+
+    Classification measures each facet projection from the facet's first vertex. These local
+    differences keep the rounding independent of a common translation of all coordinates. The
+    classification plane lies at the larger of two outward projections from that vertex: the
+    position of the stored plane, ``-(vertex @ normal + offset)``, and the largest projection
+    of a stored point. Every stored point therefore classifies inside by construction. The two
+    positions differ by at most the allowance, because the checks above bound both residuals.
     """
 
     points: FloatArray
     facets: IntArray
     equations: FloatArray
     measure: float
+    # Outward projection of each classification plane from the facet's first vertex.
+    _plane_projections: FloatArray = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
-        """Validate the hull data and copy its arrays into read-only snapshots."""
+        """Validate the hull data, place the classification planes, and copy the arrays."""
         points = as_samples(self.points)
         facets = as_integer_array(
             self.facets, name="facets", ndim=2, minimum=0, maximum=points.shape[0] - 1
@@ -148,29 +159,40 @@ class ConvexPolytope(ImmutableArrayRecord):
         if points.shape[1] == 0 or facets.shape[0] == 0 or facets.shape[1] != points.shape[1]:
             raise ValueError("facets must be nonempty simplices matching hull dimension")
         normals = equations[:, :-1]
+        offsets = equations[:, -1]
         if np.any(np.max(np.abs(normals), axis=1) == 0.0):
             raise ValueError("equations must have nonzero facet normals")
-        references = points[facets]
-        residuals = np.einsum("fvd,fd->fv", references, normals) + equations[:, -1, None]
-        # An offset carries rounding error at the magnitude of the facet arithmetic. The hull
-        # extent bounds that magnitude, so a vertex near the coordinate origin keeps a tolerance.
-        scale = np.maximum(
-            np.einsum("fvd,fd->fv", np.abs(references), np.abs(normals)),
-            (np.abs(normals) @ np.ptp(points, axis=0))[:, None],
+        extent = np.ptp(points, axis=0)
+        # One row per point and one column per facet: the residual x @ normal + offset.
+        residuals = points @ normals.T + offsets
+        # A residual carries rounding error at the magnitude of the facet arithmetic. The hull
+        # extent bounds that magnitude, so a point near the coordinate origin keeps an allowance.
+        allowance = (
+            64.0
+            * np.finfo(float).eps
+            * np.maximum(
+                np.maximum(np.abs(points) @ np.abs(normals).T, np.abs(normals) @ extent),
+                np.abs(offsets),
+            )
         )
-        tolerance = 64.0 * np.finfo(float).eps * np.maximum(scale, np.abs(equations[:, -1, None]))
-        if np.any(np.abs(residuals) > tolerance):
+        facet_columns = np.arange(facets.shape[0])
+        vertex_entries = (facets, facet_columns[:, None])
+        if np.any(np.abs(residuals[vertex_entries]) > allowance[vertex_entries]):
             raise HullConsistencyError("equations must agree with their facet vertices")
-        projection, tolerance = _local_facet_projections(
-            points, references[:, 0], normals, np.ptp(points, axis=0)
-        )
-        if np.any(projection > tolerance):
+        if np.any(residuals > allowance):
             raise HullConsistencyError("equations must orient every hull point inward")
         if not np.isfinite(self.measure) or self.measure < 0.0:
             raise ValueError("measure must be nonnegative and finite")
+        # Place each classification plane at the stored plane or at the outermost stored point,
+        # whichever lies farther out along the normal. Projections start at the first vertex.
+        projections, _ = _local_facet_projections(points, points[facets[:, 0]], normals, extent)
+        plane_projections = np.maximum(
+            np.max(projections, axis=0), -residuals[facets[:, 0], facet_columns]
+        )
         object.__setattr__(self, "points", points)
         object.__setattr__(self, "facets", facets)
         object.__setattr__(self, "equations", equations)
+        object.__setattr__(self, "_plane_projections", plane_projections)
         ImmutableArrayRecord.__post_init__(self)
 
     @property
@@ -206,10 +228,11 @@ class ConvexPolytope(ImmutableArrayRecord):
     ) -> tuple[BoolArray, FloatArray]:
         """Classify sample points by their signed facet projections.
 
-        For each facet, subtract its reference point and take the dot product with its outward
-        normal, perpendicular to that face. For a unit normal, this scalar projection is the
-        signed outward distance. Nonunit normals scale it by their length. All nonpositive
-        values place the point inside, subject to tolerance.
+        For each facet, subtract its first vertex and take the dot product with its outward
+        normal, perpendicular to that face. Then subtract the projection of the classification
+        plane, described in the class notes. For a unit normal, the result is the signed
+        outward distance from the plane. Nonunit normals scale it by their length. All
+        nonpositive values place the point inside, subject to tolerance.
 
         Parameters
         ----------
@@ -239,6 +262,7 @@ class ConvexPolytope(ImmutableArrayRecord):
             normals,
             np.ptp(self.points, axis=0),
         )
+        projection -= self._plane_projections
         score = np.max(projection, axis=1)
         if tolerance is None:
             facet_tolerance = inferred_tolerance
@@ -316,6 +340,15 @@ def convex_hull(points: object) -> ConvexPolytope:
         If Qhull cannot construct a nondegenerate hull, or its facets fail the
         :class:`ConvexPolytope` checks. Rounding in the facet computation causes both failures
         for points that pass the rank test.
+
+    Notes
+    -----
+    Qhull rounds each facet normal, so a point can lie slightly outside the plane through the
+    facet vertices. Nearly coplanar points show this most. This function keeps the Qhull normal
+    and sets each offset to ``-max(points @ normal)``. The plane then passes through the
+    outermost point, and every point satisfies ``point @ normal + offset <= 0`` exactly in the
+    arithmetic that :class:`ConvexPolytope` repeats. The plane moves outward only by the Qhull
+    rounding, so membership changes only for points that close to a facet.
     """
 
     samples = as_samples(points)
@@ -332,14 +365,14 @@ def convex_hull(points: object) -> ConvexPolytope:
         facets = np.asarray([[lower_index], [upper_index]], dtype=np.int64)
         equations = np.asarray([[-1.0, lower], [1.0, -upper]], dtype=np.float64)
         return ConvexPolytope(samples, facets, equations, float(upper - lower))
-    local_origin = samples[0]
-    local_samples = samples - local_origin
     try:
-        hull = ScipyConvexHull(local_samples)
+        # Differences from the first point keep the Qhull arithmetic local to the hull.
+        hull = ScipyConvexHull(samples - samples[0])
     except QhullError as error:
         raise HullConsistencyError("unable to construct a nondegenerate convex hull") from error
     equations = np.asarray(hull.equations, dtype=np.float64).copy()
-    equations[:, -1] -= equations[:, :-1] @ local_origin
+    # offset = -max(points @ normal) places each plane at the outermost point.
+    equations[:, -1] = -np.max(samples @ equations[:, :-1].T, axis=0)
     return ConvexPolytope(
         samples,
         np.asarray(hull.simplices, dtype=np.int64),

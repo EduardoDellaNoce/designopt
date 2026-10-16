@@ -204,7 +204,14 @@ A convex-hull facet is a boundary face.
 Facet construction requires points that span every coordinate direction.
 `ConvexPolytope` checks that each facet equation passes through its facet vertices and keeps every hull point inside,
 within a rounding allowance. Equations that fail a check raise `HullConsistencyError`, a `ValueError`.
-`convex_hull` also raises it when Qhull fails. For nearly degenerate points, Qhull rounding can exceed the allowance.
+Qhull rounds each facet normal, so a nearly coplanar point can lie slightly outside the plane through the facet vertices.
+`convex_hull` therefore keeps the Qhull normal and sets the offset to `-max(points @ normal)`.
+Each plane then passes through the outermost point, and every point satisfies every facet inequality.
+Membership changes only for points within this rounding distance of a facet.
+`ConvexPolytope.classify` places each plane at the stored offset or at the outermost stored point, whichever lies farther out.
+It measures projections from a facet vertex, so a common translation of all coordinates does not change the rounding.
+`convex_hull` also raises `HullConsistencyError` when Qhull fails. For nearly degenerate points, the rounded normal
+can also leave a facet vertex farther inside its plane than the allowance.
 A caller that computes a hull from its own points can therefore report this error as unavailable geometry.
 Linear-programming (LP) membership also supports segments, planes, and single-point hulls.
 The LP method tests whether nonnegative weights that sum to one can express each query as a convex combination.

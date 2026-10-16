@@ -116,6 +116,56 @@ def test_convex_hull_with_a_vertex_at_the_coordinate_origin() -> None:
     assert_array_equal(hull.classify(points)[0], [True, True, True])
 
 
+def test_convex_hull_of_rounded_four_dimensional_points_contains_every_point() -> None:
+    """One-decimal coordinates make several points coplanar on a facet.
+
+    Qhull rounds each facet normal, so a coplanar point can lie a few machine epsilons outside
+    the plane through the facet vertices. Each offset is -max(points @ normal), so every point
+    satisfies every stored inequality exactly and classifies inside, also with zero tolerance.
+    """
+    points = np.array(
+        [
+            [0.3, 0.6, 0.4, 0.8],
+            [0.2, 0.2, 0.0, 0.5],
+            [0.8, 0.8, 0.6, 0.2],
+            [0.1, 0.8, 0.2, 0.7],
+            [0.4, 0.8, 0.1, 0.9],
+            [0.7, 0.4, 0.2, 0.5],
+            [0.5, 0.4, 0.2, 0.9],
+            [0.3, 0.9, 0.2, 0.6],
+            [0.9, 0.8, 0.7, 0.6],
+            [0.8, 0.6, 0.6, 0.3],
+            [0.5, 0.2, 0.5, 0.8],
+            [0.3, 0.5, 0.8, 0.4],
+            [0.6, 0.6, 0.8, 0.3],
+        ]
+    )
+    hull = convex_hull(points)
+    assert np.all(points @ hull.equations[:, :-1].T + hull.equations[:, -1] <= 0.0)
+    assert np.all(hull.classify(points)[0])
+    assert np.all(hull.classify(points, tolerance=0.0)[0])
+    assert_array_equal(
+        hull.classify([np.mean(points, axis=0), [2.0, 2.0, 2.0, 2.0]])[0], [True, False]
+    )
+
+
+def test_polytope_classification_honors_a_stored_offset_beyond_its_points() -> None:
+    """The facet x + y <= 1 + 32 * eps lies 32 * eps beyond its vertices (1, 0) and (0, 1).
+
+    The vertex allowance is 64 * eps * max(|v| @ |n|, |n| @ ptp, |offset|) = 128 * eps. The
+    queries have x + y = 1 + 16 * eps and 1 + 48 * eps. Every value is exact in binary.
+    """
+    eps = np.finfo(float).eps
+    polytope = ConvexPolytope(
+        [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+        [[0, 1], [1, 2], [2, 0]],
+        [[0.0, -1.0, 0.0], [1.0, 1.0, -(1.0 + 32.0 * eps)], [-1.0, 0.0, 0.0]],
+        0.5,
+    )
+    inside, _ = polytope.classify([[0.5, 0.5 + 16.0 * eps], [0.5, 0.5 + 48.0 * eps]], tolerance=0.0)
+    assert_array_equal(inside, [True, False])
+
+
 @pytest.mark.parametrize(
     "equations",
     [
