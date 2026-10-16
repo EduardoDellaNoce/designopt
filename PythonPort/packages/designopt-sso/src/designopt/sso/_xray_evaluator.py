@@ -1,11 +1,14 @@
-"""Apply quantity activation and evaluate projection samples in batches.
+"""Sample, evaluate, and classify two-variable projections for plots and X-Ray sessions.
 
+Apply quantity activation and evaluate projection samples in batches.
 Preserve sample alignment for normalized deficits and supported numeric metadata.
 
 Notes
 -----
 Active masks disable selected performance columns. Bounded batches limit library-owned
 temporary arrays while preserving sample order.
+``evaluate_projection_pair`` holds the one projection contract that
+:func:`designopt.sso.plotting.evaluate_selective_projection` and the X-Ray session use.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -15,15 +18,22 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, fields, is_dataclass, replace
-from typing import Any
+from typing import Any, Literal, NamedTuple
 
 import numpy as np
 
-from designopt.core import DesignEvaluator
-from designopt.core.arrays import ImmutableArrayRecord, read_only_array
+from designopt.core import DeficitScoringPolicy, DesignEvaluator
+from designopt.core.arrays import (
+    BoolArray,
+    FloatArray,
+    ImmutableArrayRecord,
+    IntArray,
+    as_float_array,
+    read_only_array,
+)
 
-from .evaluation import evaluate
-from .models import DesignEvaluation
+from .evaluation import evaluate, label_evaluation
+from .models import Box, DesignEvaluation, RequirementSpace
 
 KNOWN_NUMERIC_CHANNELS = (
     "performance_measure",
@@ -231,3 +241,175 @@ def evaluate_projection_batches(
         np.concatenate([piece.physical_feasibility_deficit for piece in pieces]),
         metadata_result,
     )
+
+
+class ProjectionPairEvaluation(NamedTuple):
+    """Hold the samples, evaluation, and row diagnostics of one projection pair.
+
+    Every array has one entry or one row per sample. ``requirement_violated`` is a one-based
+    performance column index; zero means no ordinary violation. The two masks have one entry
+    per effective deficit column, including model-validity columns.
+    """
+
+    samples: FloatArray
+    evaluation: DesignEvaluation
+    score: FloatArray
+    is_good: BoolArray
+    is_feasible: BoolArray
+    requirement_violated: IntArray
+    model_rejected: BoolArray
+    performance_active: BoolArray
+    physical_feasibility_active: BoolArray
+
+
+def evaluate_projection_pair(
+    evaluator: DesignEvaluator | Callable[..., object],
+    solution_box: Box,
+    design_space: Box,
+    pair: tuple[int, int],
+    number_samples: int,
+    rng: np.random.Generator,
+    *,
+    batch_size: int,
+    sampling_method: Callable[..., object] | None = None,
+    sampling_options: Mapping[str, object] | None = None,
+    requirement_space: RequirementSpace = RequirementSpace.OMEGA_2,
+    performance_active: object | None = None,
+    physical_feasibility_active: object | None = None,
+    performance_scoring: DeficitScoringPolicy | None = None,
+    physical_scoring: DeficitScoringPolicy | None = None,
+    marker_colors_criterion: Literal["worst", "random"] = "worst",
+    admit_channels: Callable[[Mapping[str, tuple[int, np.dtype[Any]]]], None] | None = None,
+    cancel_requested: Callable[[], bool] | None = None,
+) -> ProjectionPairEvaluation:
+    """Sample, evaluate, and classify one two-variable projection.
+
+    Sample the two ``pair`` coordinates over the design space and every other coordinate
+    inside the solution box. Evaluate the rows in batches of at most ``batch_size``.
+    Then label performance, physical feasibility, model rejection, and the performance
+    requirement that colors each bad row.
+
+    The default sampler draws uniform rows from ``rng``. A custom sampler is called as
+    ``sampling_method(projection_box, number_samples, rng, **sampling_options)``. It must
+    return a finite real ``(number_samples, n_variables)`` array inside the projection box.
+
+    Notes
+    -----
+    A row is model rejected when a deficit is positive infinity, or when a model-validity
+    requirement is positive. Model-validity requirements are the deficit columns after the
+    ordinary requirement columns that the metadata entries ``raw_performance_deficit`` and
+    ``raw_physical_feasibility_deficit`` declare. ``FastForwardEvaluator`` and
+    ``MultiFidelityEvaluator`` append such a column for a surrogate prediction outside its
+    trusted range. A rejected row has no ordinary violation index, because its model result
+    is unavailable rather than a finite requirement violation.
+
+    Active masks replace inactive finite deficits with negative infinity, the neutral value.
+    A mask that matches only the ordinary columns keeps every validity column active.
+    Positive infinity stays, so a mask cannot hide a rejection.
+    The worst criterion selects the largest active performance deficit. The random criterion
+    draws one violated active column from ``rng`` for each bad row, so it advances ``rng``.
+    """
+    lower = solution_box.lower.copy()
+    upper = solution_box.upper.copy()
+    lower[list(pair)] = design_space.lower[list(pair)]
+    upper[list(pair)] = design_space.upper[list(pair)]
+    if sampling_method is None:
+        samples = rng.uniform(lower, upper, (number_samples, design_space.dimension))
+    else:
+        projection_box = Box(lower, upper)
+        samples = as_float_array(
+            sampling_method(projection_box, number_samples, rng, **dict(sampling_options or {})),
+            name="sampling_method samples",
+            ndim=2,
+        )
+        if samples.shape != (number_samples, design_space.dimension) or np.any(
+            ~np.isfinite(samples)
+        ):
+            raise ValueError("sampling_method must return the requested finite sample-major array")
+        if np.any(samples < projection_box.lower) or np.any(samples > projection_box.upper):
+            raise ValueError("sampling_method samples must lie within projection bounds")
+    evaluation = evaluate_projection_batches(
+        evaluator,
+        samples,
+        batch_size=batch_size,
+        admit_channels=admit_channels,
+        cancel_requested=cancel_requested,
+    )
+
+    performance = np.asarray(evaluation.performance_deficit, dtype=np.float64)
+    physical = np.asarray(evaluation.physical_feasibility_deficit, dtype=np.float64)
+    model_rejected = evaluation.model_rejected.copy()
+    masks: list[BoolArray] = []
+    for deficits, raw_name, active, mask_name in (
+        (performance, "raw_performance_deficit", performance_active, "performance_active"),
+        (
+            physical,
+            "raw_physical_feasibility_deficit",
+            physical_feasibility_active,
+            "physical_feasibility_active",
+        ),
+    ):
+        metadata = evaluation.metadata
+        raw = (
+            metadata.get(raw_name)
+            if isinstance(metadata, Mapping)
+            else getattr(metadata, raw_name, None)
+        )
+        ordinary_width = deficits.shape[1] if raw is None else np.asarray(raw).shape[1]
+        model_rejected |= np.any(deficits[:, ordinary_width:] > 0.0, axis=1)
+        if active is not None and np.asarray(active).size == ordinary_width < deficits.shape[1]:
+            active = np.r_[
+                _active_requirement_mask(active, ordinary_width, mask_name),
+                np.ones(deficits.shape[1] - ordinary_width, dtype=bool),
+            ]
+        masks.append(_active_requirement_mask(active, deficits.shape[1], mask_name))
+    performance_mask, physical_mask = masks
+    active_performance = performance.copy()
+    active_performance[(~performance_mask) & (performance != np.inf)] = -np.inf
+    active_physical = physical.copy()
+    active_physical[(~physical_mask) & (physical != np.inf)] = -np.inf
+    labels = label_evaluation(
+        DesignEvaluation(active_performance, active_physical),
+        requirement_space,
+        performance_scoring=performance_scoring,
+        physical_scoring=physical_scoring,
+    )
+
+    requirement_violated = np.zeros(samples.shape[0], dtype=np.int64)
+    bad_indices = np.flatnonzero(~labels.is_good_performance)
+    if bad_indices.size:
+        if marker_colors_criterion == "worst":
+            requirement_violated[bad_indices] = (
+                np.argmax(active_performance[bad_indices], axis=1) + 1
+            )
+        else:
+            for index in bad_indices:
+                violated = np.flatnonzero(active_performance[index] > 0.0)
+                requirement_violated[index] = int(rng.choice(violated)) + 1
+    requirement_violated[model_rejected] = 0
+    return ProjectionPairEvaluation(
+        samples,
+        evaluation,
+        labels.score,
+        labels.is_good_performance,
+        labels.is_physically_feasible,
+        requirement_violated,
+        model_rejected,
+        performance_mask,
+        physical_mask,
+    )
+
+
+def _active_requirement_mask(value: object | None, size: int, name: str) -> BoolArray:
+    """Validate one optional active-requirement mask.
+
+    ``None`` activates all ``size`` columns. Otherwise require a Boolean vector of length
+    ``size``; raise ``ValueError`` for another type or length.
+    """
+
+    if value is None:
+        return np.ones(size, dtype=bool)
+    mask = np.asarray(value)
+    if mask.dtype != np.bool_ or mask.shape != (size,):
+        raise ValueError(f"{name} must be a boolean vector matching the deficit columns")
+    return np.asarray(mask, dtype=bool)

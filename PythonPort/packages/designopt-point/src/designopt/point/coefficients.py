@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_samples
+from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_output_group
 from designopt.point.problem import Bounds, _as_real_array, _as_real_scalar
 
 BatchedFunction = Callable[[FloatArray], object]
@@ -294,8 +294,9 @@ def extract_affine_coefficients(
     An absent callback or empty callback sequence returns empty coefficients.
 
     A callback takes rows with shape ``(n_samples, n_variables)``.
-    Return one output row per sample.
-    A one-dimensional result represents one scalar per row, not multiple outputs at one design.
+    Return one output row per sample. Each result follows the output-group shape rule of
+    :func:`designopt.core.arrays.as_output_group`: a vector with one entry per sample is one
+    output column, and the empty vector is a group without columns.
     A sequence of callbacks contributes columns to one output group.
     A tuple returned by one callback instead defines separate output groups and coefficient models.
     Output groups and column counts must remain stable between probe batches.
@@ -360,8 +361,9 @@ def extract_quadratic_coefficients(
     polynomial assumption and floating-point arithmetic.
 
     A callback takes rows with shape ``(n_samples, n_variables)``.
-    Return one output row per sample.
-    A one-dimensional result represents one scalar per row, not multiple outputs at one design.
+    Return one output row per sample. Each result follows the output-group shape rule of
+    :func:`designopt.core.arrays.as_output_group`: a vector with one entry per sample is one
+    output column, and the empty vector is a group without columns.
     A sequence of callbacks contributes columns to one output group.
     A tuple returned by one callback instead defines separate output groups and coefficient models.
     Output groups and column counts must remain stable between probe batches.
@@ -1011,19 +1013,13 @@ def _evaluate_outputs_with_trace(
 
 
 def _normalize_output(value: object, number_points: int) -> FloatArray:
-    """Normalize one callback output to an aligned matrix with one sample per row.
+    """Normalize one callback output to an aligned finite matrix with one sample per row.
 
-    Require a real sample-row output matrix with the requested row count.
-    One-dimensional output becomes one column so coefficients retain consistent output orientation.
+    Apply the output-group shape rule of :func:`designopt.core.arrays.as_output_group`.
+    A vector with one entry per point becomes one column. For one point, a vector becomes one
+    row and a scalar one value. The empty vector is a group without columns.
     """
-
-    values = _as_real_array(value, name="output")
-    if values.ndim == 1:
-        values = values[:, None]
-    result = as_samples(values, name="function values")
-    if result.shape[0] != number_points:
-        raise ValueError("function must return one row per evaluation point")
-    return result
+    return as_output_group(value, number_points, name="output", finite=True)
 
 
 def _validate_dimension(value: int) -> None:

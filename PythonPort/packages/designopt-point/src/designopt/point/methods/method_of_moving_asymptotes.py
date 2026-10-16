@@ -6,8 +6,8 @@ Return accepted endpoints, evaluator objectives, actual residuals, counts, and
 iteration records.
 Use SciPy sequential least squares programming (SLSQP) for each subproblem
 unless a callback replaces it.
-The standalone mma_subproblem interface also accepts approximation coefficients
-directly.
+The public mma_subproblem solves one subproblem from its approximation coefficients
+with the same solver path.
 Final feasibility and default stationarity verification qualify convergence
 after objective stagnation.
 The stationarity check searches linearized feasible directions for significant first-order objective
@@ -51,9 +51,10 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from functools import partial
+from typing import Any
 
 import numpy as np
 from scipy.optimize import minimize
@@ -78,7 +79,6 @@ from designopt.point.options import _validate_integer
 from designopt.point.problem import (
     Bounds,
     FloatArray,
-    NonlinearConstraints,
     OptimizationProblem,
     _as_real_array,
     _normalize_real_fields,
@@ -86,7 +86,6 @@ from designopt.point.problem import (
 from designopt.point.results import (
     ConstrainedIteration,
     ConstrainedOptimizationResult,
-    OptimizationResult,
     OptimizationStatus,
     StopCallback,
     _retain_history,
@@ -215,6 +214,29 @@ MmaSubproblemSolver = Callable[
 ]
 
 
+@dataclass(frozen=True, slots=True, eq=False)
+class MmaSubproblemResult(ImmutableArrayRecord):
+    """Hold the candidate and solver evidence of one MMA reciprocal subproblem.
+
+    Attributes
+    ----------
+    point : FloatArray
+        Candidate design with shape ``(n_variables,)``, in absolute design coordinates.
+    objective_value : float
+        Reciprocal approximation objective at ``point``; NaN when ``point`` is not finite.
+    success : bool
+        SciPy SLSQP success flag, false for a non-finite candidate. A custom
+        ``subproblem_solver`` reports no flag, so its finite design gives True.
+    message : str
+        SciPy SLSQP termination message; empty for a custom ``subproblem_solver``.
+    """
+
+    point: FloatArray
+    objective_value: float
+    success: bool
+    message: str
+
+
 @account_evaluations
 def method_of_moving_asymptotes(
     problem: OptimizationProblem,
@@ -333,80 +355,33 @@ def method_of_moving_asymptotes(
             problem.bounds.upper,
         )
 
-        scipy_constraints: list[dict[str, object]] = []
-        for row in range(current_constraints.inequality.shape[1]):
-            scipy_constraints.append(
-                {
-                    "type": "ineq",
-                    "fun": partial(
-                        _reciprocal_value,
-                        row=row + 1,
-                        positive=p,
-                        negative=q,
-                        constant=r,
-                        lower_asymptote=lower_asymptote,
-                        upper_asymptote=upper_asymptote,
-                        multiplier=-1.0,
-                    ),
-                }
-            )
-        for row in range(current_constraints.equality.shape[1]):
-            initial_residual = float(current_constraints.equality[0, row])
-            gradient = equality_jacobian[row]
-            scipy_constraints.append(
-                {
-                    "type": "eq",
-                    "fun": partial(
-                        _linearized_equality,
-                        initial_residual=initial_residual,
-                        gradient=gradient,
-                        center=current.copy(),
-                    ),
-                }
-            )
-        reciprocal_objective = partial(
-            _reciprocal_value,
-            row=0,
-            positive=p,
-            negative=q,
-            constant=r,
-            lower_asymptote=lower_asymptote,
-            upper_asymptote=upper_asymptote,
-            multiplier=1.0,
-        )
         evaluator.subproblem_evaluations += 1
+        candidate_raw, solved, solver_message = _solve_reciprocal_subproblem(
+            current,
+            p,
+            q,
+            r,
+            lower_asymptote,
+            upper_asymptote,
+            lower,
+            upper,
+            current_constraints.equality[0],
+            equality_jacobian,
+            tolerance=options.tolerance,
+            max_iterations=options.subproblem_max_iterations,
+            subproblem_solver=subproblem_solver,
+        )
         if subproblem_solver is None:
-            result = minimize(
-                reciprocal_objective,
-                current,
-                method="SLSQP",
-                bounds=list(zip(lower, upper, strict=True)),
-                constraints=scipy_constraints,
-                options={
-                    "maxiter": options.subproblem_max_iterations,
-                    "ftol": options.tolerance,
-                    "disp": False,
-                },
-            )
-            if result.x is None or not np.all(np.isfinite(result.x)):
+            if candidate_raw is None or not np.all(np.isfinite(candidate_raw)):
                 status = OptimizationStatus.NUMERICAL_ERROR
                 message = "The MMA reciprocal subproblem failed numerically."
                 break
-            if not result.success:
+            if not solved:
                 status = OptimizationStatus.NO_FEASIBLE_STEP
-                message = "MMA subproblem did not converge: " + str(result.message)
+                message = "MMA subproblem did not converge: " + solver_message
                 break
-            candidate_raw = result.x
-        else:
-            candidate_raw = subproblem_solver(
-                reciprocal_objective,
-                current.copy(),
-                Bounds(lower, upper),
-                tuple(scipy_constraints),
-                options.tolerance,
-            )
-            if not np.all(np.isfinite(candidate_raw)):
-                raise ValueError("subproblem_solver returned non-finite values.")
+        elif not np.all(np.isfinite(candidate_raw)):
+            raise ValueError("subproblem_solver returned non-finite values.")
         candidate = problem.bounds.clip(candidate_raw)[0]
         next_objective_value = evaluator.scalar(candidate)
         next_constraints = constraints.evaluate(candidate)
@@ -503,6 +478,104 @@ def _linearized_equality(
     return initial_residual + float(gradient @ (point - center))
 
 
+def _solve_reciprocal_subproblem(
+    initial: FloatArray,
+    positive: FloatArray,
+    negative: FloatArray,
+    constant: FloatArray,
+    lower_asymptote: FloatArray,
+    upper_asymptote: FloatArray,
+    lower: FloatArray,
+    upper: FloatArray,
+    equality_values: FloatArray,
+    equality_gradients: FloatArray,
+    *,
+    tolerance: float,
+    max_iterations: int,
+    subproblem_solver: MmaSubproblemSolver | None,
+) -> tuple[Any, bool, str]:
+    """Build and solve one reciprocal Method of Moving Asymptotes (MMA) subproblem.
+
+    Row zero of ``positive``, ``negative``, and ``constant`` is the objective; later rows are
+    inequality residuals, nonpositive when satisfied. Equalities are linearized about
+    ``initial`` from ``equality_values`` and one gradient row per equality.
+    SciPy SLSQP solves within ``lower`` and ``upper`` from ``initial``, with ``tolerance`` as
+    ``ftol`` and at most ``max_iterations`` iterations. A ``subproblem_solver`` receives the
+    reciprocal objective, a copy of ``initial``, the bounds, the SciPy constraint
+    dictionaries, and ``tolerance`` instead.
+
+    Returns
+    -------
+    tuple
+        The raw candidate design, the solver success flag, and the solver message.
+        A custom solver reports success ``True`` and an empty message. The caller decides how
+        a non-finite or unsuccessful candidate ends its search.
+
+    Notes
+    -----
+    SciPy expects nonnegative inequality functions, so each inequality row uses
+    ``multiplier=-1``. The bounds must lie strictly between the asymptotes; then every
+    reciprocal denominator stays positive and the subproblem is convex and separable.
+    """
+    scipy_constraints: list[dict[str, object]] = []
+    for row in range(1, constant.size):
+        scipy_constraints.append(
+            {
+                "type": "ineq",
+                "fun": partial(
+                    _reciprocal_value,
+                    row=row,
+                    positive=positive,
+                    negative=negative,
+                    constant=constant,
+                    lower_asymptote=lower_asymptote,
+                    upper_asymptote=upper_asymptote,
+                    multiplier=-1.0,
+                ),
+            }
+        )
+    for row in range(equality_values.size):
+        scipy_constraints.append(
+            {
+                "type": "eq",
+                "fun": partial(
+                    _linearized_equality,
+                    initial_residual=float(equality_values[row]),
+                    gradient=equality_gradients[row],
+                    center=initial.copy(),
+                ),
+            }
+        )
+    reciprocal_objective = partial(
+        _reciprocal_value,
+        row=0,
+        positive=positive,
+        negative=negative,
+        constant=constant,
+        lower_asymptote=lower_asymptote,
+        upper_asymptote=upper_asymptote,
+        multiplier=1.0,
+    )
+    if subproblem_solver is None:
+        result = minimize(
+            reciprocal_objective,
+            initial,
+            method="SLSQP",
+            bounds=list(zip(lower, upper, strict=True)),
+            constraints=scipy_constraints,
+            options={"maxiter": max_iterations, "ftol": tolerance, "disp": False},
+        )
+        return result.x, bool(result.success), str(result.message)
+    candidate = subproblem_solver(
+        reciprocal_objective,
+        initial.copy(),
+        Bounds(lower, upper),
+        tuple(scipy_constraints),
+        tolerance,
+    )
+    return candidate, True, ""
+
+
 def mma_subproblem(
     initial_design: object,
     positive_coefficients: object,
@@ -515,66 +588,68 @@ def mma_subproblem(
     equality_initial_values: object | None = None,
     equality_gradients: object | None = None,
     *,
-    optimization_function: Callable[..., OptimizationResult] | None = None,
-    optimization_options: Mapping[str, object] | None = None,
-) -> OptimizationResult:
+    options: MmaOptions | None = None,
+    subproblem_solver: MmaSubproblemSolver | None = None,
+) -> MmaSubproblemResult:
     """Solve one coefficient-based Method of Moving Asymptotes (MMA) subproblem.
 
-    Row zero defines the reciprocal objective; remaining rows define inequality
-    residuals.
-    Linearize equalities about initial_design using equality_initial_values and
-    equality_gradients.
-    Require each subproblem bound strictly inside its corresponding reciprocal
-    asymptotes.
-    Use the package SciPy sequential least squares programming (SLSQP) adapter by
-    default.
-    A custom optimizer receives OptimizationProblem and an options keyword and must
-    return OptimizationResult.
-    Return that delegated result with its approximation objective and termination
-    evidence.
-    Reciprocal coefficients define the local model; solver success must be
-    assessed from the returned status.
+    Minimize the reciprocal objective ``sum(p/(U-x) + q/(x-L)) + r`` of row zero subject to
+    the reciprocal inequality rows that follow, nonpositive when satisfied.
+    Linearize equalities about ``initial_design`` from ``equality_initial_values`` and
+    ``equality_gradients``. Require each bound strictly inside its asymptotes.
+    :func:`method_of_moving_asymptotes` solves every outer iteration with this same solver
+    path: SciPy SLSQP with ``options.tolerance`` as ``ftol`` and at most
+    ``options.subproblem_max_iterations`` iterations, unless ``subproblem_solver`` replaces it.
 
-    Separable means the reciprocal objective and inequality rows sum independent coordinate terms.
-    Asymptotes mark where those terms would diverge.
-    The selected bounds keep the denominator of each term nonzero.
+    Separable means that each reciprocal row sums independent coordinate terms.
+    An asymptote marks where a term would diverge. Bounds strictly inside the asymptotes keep
+    every denominator positive. Nonnegative coefficients then make each term convex, so the
+    subproblem is convex.
 
     Parameters
     ----------
     initial_design : object
         One initial design vector, flattened to the subproblem dimension.
     positive_coefficients : object
-        Matrix of reciprocal terms divided by ``upper_asymptote - x``;
-        row zero is the objective and remaining rows are inequalities.
+        Nonnegative matrix of terms divided by ``upper_asymptote - x``; row zero is the
+        objective and later rows are inequalities. One vector means the objective only.
     negative_coefficients : object
-        Matching reciprocal coefficients divided by ``x - lower_asymptote``.
+        Matching nonnegative terms divided by ``x - lower_asymptote``.
     constants : object
-        One additive constant for every objective/inequality approximation row.
-    lower_asymptote : object
-        Per-variable reciprocal asymptotes strictly below the subproblem region.
-    upper_asymptote : object
-        Per-variable reciprocal asymptotes strictly above the subproblem region.
-    lower_bound : object
-        Per-variable lower bounds.
-    upper_bound : object
-        Per-variable upper bounds.
+        One additive constant for every objective/inequality row.
+    lower_asymptote, upper_asymptote : object
+        Per-variable asymptotes strictly below and above the subproblem bounds.
+    lower_bound, upper_bound : object
+        Per-variable subproblem bounds.
     equality_initial_values : object | None
         Equality residuals at ``initial_design``; omitted means no equalities.
     equality_gradients : object | None
         Matrix with one first-order equality gradient per residual.
-    optimization_function : Callable[..., OptimizationResult] | None
-        Solver accepting the constructed problem and ``options`` keyword;
-        the SciPy SLSQP adapter is used when omitted.
-    optimization_options : Mapping[str, object] | None
-        Dictionary-like named settings forwarded to the selected subproblem optimizer.
+    options : MmaOptions | None
+        Source of ``tolerance`` and ``subproblem_max_iterations``. ``None`` uses the
+        :class:`MmaOptions` defaults, 1e-6 and 200.
+    subproblem_solver : MmaSubproblemSolver | None
+        Optional replacement solver with the call of the ``subproblem_solver`` argument of
+        :func:`method_of_moving_asymptotes`. It must return a finite design vector.
 
     Returns
     -------
-    OptimizationResult
-        Returned subproblem candidate, approximation objective, termination status,
-        evaluation counts, and the delegated optimizer's iteration history.
+    MmaSubproblemResult
+        Candidate design, approximation objective, and solver success evidence.
+        Inspect ``success`` before using the candidate.
+
+    Raises
+    ------
+    TypeError
+        If ``options`` is not ``MmaOptions`` or ``None``.
+    ValueError
+        If shapes are incompatible, coefficients are not finite, the bounds do not lie
+        strictly inside the asymptotes, or a ``subproblem_solver`` returns a non-finite design.
     """
 
+    options = MmaOptions() if options is None else options
+    if not isinstance(options, MmaOptions):
+        raise TypeError("options must be MmaOptions or None.")
     initial = _as_real_array(initial_design, name="initial_design").reshape(-1)
     bounds = Bounds(
         _as_real_array(lower_bound, name="lower_bound"),
@@ -600,7 +675,6 @@ def mma_subproblem(
         raise ValueError("MMA coefficient arrays have incompatible shapes.")
     if not all(np.all(np.isfinite(value)) for value in (positive, negative, constant)):
         raise ValueError("MMA coefficients must contain only finite values.")
-
     equality_values = (
         np.empty(0, dtype=np.float64)
         if equality_initial_values is None
@@ -616,91 +690,37 @@ def mma_subproblem(
     if equality_matrix.shape != (equality_values.size, initial.size):
         raise ValueError("equality values and gradients have incompatible shapes.")
 
-    def approximations(points: FloatArray) -> FloatArray:
-        """Return all reciprocal approximation values for the supplied design rows.
-
-        Use captured coefficients and asymptotes to produce one objective column
-        followed by inequality columns.
-        Separable reciprocal terms describe each coordinate's contribution to the local
-        model.
-
-        Parameters
-        ----------
-        points : FloatArray
-            Design points with one sample per row to evaluate.
-
-        Returns
-        -------
-        FloatArray
-            Reciprocal approximation matrix with shape
-            ``(n_points, 1 + n_inequalities)``; column zero is the objective.
-        """
-        return np.asarray(
-            np.sum(
-                positive[None, :, :] / (upper - points[:, None, :])
-                + negative[None, :, :] / (points[:, None, :] - lower),
-                axis=2,
-            )
-            + constant,
-            dtype=np.float64,
-        )
-
-    def objective(points: FloatArray) -> FloatArray:
-        """Return the reciprocal objective column for each design row.
-
-        Select column zero from the captured approximation model.
-        The optimizer uses this scalar column while combined supplies the remaining
-        residual output groups.
-
-        Parameters
-        ----------
-        points : FloatArray
-            Design points with one sample per row to evaluate.
-
-        Returns
-        -------
-        FloatArray
-            Approximate objective for each sample row, shape ``(n_points,)``.
-        """
-        return approximations(points)[:, 0]
-
-    def combined(points: FloatArray) -> tuple[FloatArray, FloatArray]:
-        """Return reciprocal inequality and linearized equality residual matrices.
-
-        Use approximation columns after zero for inequalities.
-        Use equality_initial_values plus design displacement times equality_gradients
-        for equalities.
-        Keep one residual row per design so the delegated optimizer can evaluate
-        batches consistently.
-
-        Parameters
-        ----------
-        points : FloatArray
-            Design points with one sample per row to evaluate.
-
-        Returns
-        -------
-        tuple[FloatArray, FloatArray]
-            Inequality and equality residual matrices, in that order, with
-            one row per sample and one column per corresponding constraint.
-        """
-        inequality = approximations(points)[:, 1:]
-        equality = equality_values + (points - initial) @ equality_matrix.T
-        return inequality, equality
-
-    problem = OptimizationProblem(
-        objective=objective,
-        initial_design=initial,
-        bounds=bounds,
-        constraints=NonlinearConstraints(combined=combined),
-        name="mma_subproblem",
+    candidate, success, message = _solve_reciprocal_subproblem(
+        initial,
+        positive,
+        negative,
+        constant,
+        lower,
+        upper,
+        bounds.lower,
+        bounds.upper,
+        equality_values,
+        equality_matrix,
+        tolerance=options.tolerance,
+        max_iterations=options.subproblem_max_iterations,
+        subproblem_solver=subproblem_solver,
     )
-    keyword_options = {} if optimization_options is None else dict(optimization_options)
-    if optimization_function is None:
-        from designopt.point.adapters import scipy_minimize
-
-        return scipy_minimize(problem, method="SLSQP", options=keyword_options)
-    result = optimization_function(problem, options=keyword_options)
-    if not isinstance(result, OptimizationResult):
-        raise TypeError("optimization_function must return an OptimizationResult.")
-    return result
+    point = _as_real_array(candidate, name="subproblem design").reshape(-1)
+    finite = bool(np.all(np.isfinite(point)))
+    if subproblem_solver is not None and not finite:
+        raise ValueError("subproblem_solver returned non-finite values.")
+    objective_value = (
+        _reciprocal_value(
+            point,
+            row=0,
+            positive=positive,
+            negative=negative,
+            constant=constant,
+            lower_asymptote=lower,
+            upper_asymptote=upper,
+            multiplier=1.0,
+        )
+        if finite
+        else float("nan")
+    )
+    return MmaSubproblemResult(point, objective_value, success and finite, message)

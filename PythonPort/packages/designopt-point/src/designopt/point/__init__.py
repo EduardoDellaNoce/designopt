@@ -118,6 +118,7 @@ if TYPE_CHECKING:
     from designopt.point.methods.linear_program import LPBackendOptions, solve_linear_program
     from designopt.point.methods.method_of_moving_asymptotes import (
         MmaOptions,
+        MmaSubproblemResult,
         method_of_moving_asymptotes,
         mma_subproblem,
     )
@@ -327,6 +328,7 @@ _EXPORT_MODULES = {
     "GeneticAlgorithmOptions": "designopt.point.methods.genetic_algorithm",
     "LocalOptions": "designopt.point.options",
     "MmaOptions": "designopt.point.methods.method_of_moving_asymptotes",
+    "MmaSubproblemResult": "designopt.point.methods.method_of_moving_asymptotes",
     "ModifiedNewtonOptions": "designopt.point.methods.modified_newton",
     "ParetoSearchOptions": "designopt.point.methods.pareto_search",
     "ParticleSwarmOptions": "designopt.point.methods.particle_swarm",
@@ -495,6 +497,7 @@ __all__: list[str] = [
     "LocalOptions",
     "MappedOptimizationResult",
     "MmaOptions",
+    "MmaSubproblemResult",
     "ModifiedNewtonOptions",
     "MultiobjectiveOptimizationResult",
     "NelderMeadIteration",

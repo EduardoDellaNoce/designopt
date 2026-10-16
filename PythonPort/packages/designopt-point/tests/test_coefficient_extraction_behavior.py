@@ -18,6 +18,7 @@ import numpy as np
 from numpy.testing import assert_allclose
 
 from designopt.point.coefficients import (
+    CoefficientProbeOptions,
     FunctionEvaluation,
     extract_affine_coefficients,
     extract_program_coefficients,
@@ -57,6 +58,24 @@ class CoefficientTests(unittest.TestCase):
         assert_allclose(coefficients.quadratic[0], matrix)
         assert_allclose(coefficients.linear[0], [3.0, 4.0])
         assert_allclose(coefficients.constant, [5.0])
+
+    def test_one_point_probe_batch_reads_a_vector_as_one_output_row(self) -> None:
+        def function(points: np.ndarray) -> np.ndarray:
+            values = points @ np.array([[2.0, -1.0], [3.0, 4.0]]) + [5.0, 6.0]
+            return values[0] if points.shape[0] == 1 else values
+
+        coefficients = extract_affine_coefficients(
+            function, 2, probe_options=CoefficientProbeOptions(batch_size=1)
+        )
+        # Unit probes about the origin difference exact affine values; rounding stays near 1e-15.
+        assert_allclose(coefficients.linear, [[2.0, 3.0], [-1.0, 4.0]], rtol=0.0, atol=1e-12)
+        assert_allclose(coefficients.constant, [5.0, 6.0], rtol=0.0, atol=1e-12)
+
+    def test_empty_vector_output_is_a_group_without_columns(self) -> None:
+        coefficients = extract_affine_coefficients(lambda points: [], 3)
+        assert not isinstance(coefficients, tuple)
+        self.assertEqual(coefficients.linear.shape, (0, 3))
+        self.assertEqual(coefficients.constant.shape, (0,))
 
     def test_empty_function_returns_typed_empty_coefficients(self) -> None:
         """Absent coefficient callbacks produce empty typed records."""

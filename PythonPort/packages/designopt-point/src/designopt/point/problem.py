@@ -17,7 +17,7 @@ import numpy as np
 
 from designopt.core.arrays import BoolArray as BoolArray
 from designopt.core.arrays import FloatArray as FloatArray
-from designopt.core.arrays import ImmutableArrayRecord
+from designopt.core.arrays import ImmutableArrayRecord, as_output_group
 from designopt.core.arrays import IntArray as IntArray
 from designopt.core.arrays import as_float_array as _core_as_real_array
 
@@ -815,35 +815,14 @@ def _normalize_constraint_output(
     """Normalize finite real residuals, retaining known width for empty batches.
 
     Return a finite real residual matrix with one row per requested sample.
-    Preserve declared matrix width for empty batches, while None and the empty vector denote an
-    absent output group.
-
-    ``None`` and the one-dimensional empty shorthand denote an absent output group.
-    Supplied matrices must have one row per requested sample, including empty
-    matrices. Scalars are accepted only for one sample; vectors describe one
-    column per sample or, for one sample, multiple constraint columns.
+    ``None`` denotes an absent output group. Other values follow the output-group shape rule
+    of :func:`designopt.core.arrays.as_output_group`: the empty vector is also an absent group,
+    a vector with one entry per sample is one column, and for one sample a vector is one row.
+    Supplied matrices keep their declared width, also for an empty batch.
     """
     if value is None:
         return np.empty((sample_count, 0), dtype=np.float64)
-    array = _as_real_array(value, name=name)
-    if array.ndim == 1 and array.size == 0:
-        return np.empty((sample_count, 0), dtype=np.float64)
-    if array.ndim == 0:
-        if sample_count != 1:
-            raise ValueError(f"{name} constraint returned one value for {sample_count} samples.")
-        array = array.reshape(1, 1)
-    elif array.ndim == 1:
-        if array.size == sample_count:
-            array = array.reshape(sample_count, 1)
-        elif sample_count == 1:
-            array = array.reshape(1, -1)
-        else:
-            raise ValueError(f"{name} constraint returned an incompatible vector.")
-    if array.ndim != 2 or array.shape[0] != sample_count:
-        raise ValueError(f"{name} constraint must return one row per sample.")
-    if not np.all(np.isfinite(array)):
-        raise ValueError(f"{name} constraint returned non-finite values.")
-    return array
+    return as_output_group(value, sample_count, name=f"{name} constraint", finite=True)
 
 
 def normalize_constraint_matrix(

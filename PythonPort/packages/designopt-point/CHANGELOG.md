@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- `mma_subproblem` now uses the subproblem solver of `method_of_moving_asymptotes`, so one function builds and solves
+  the reciprocal subproblem for both. The method results are bit-identical. On three hand-derivable subproblems
+  (one-dimensional without constraints, one-dimensional with an active reciprocal inequality, and two-dimensional
+  with a linearized equality), the new path returns the same point and objective as the former `scipy_minimize` path.
+- Behavior change: `mma_subproblem` takes `options` (`MmaOptions`; it reads `tolerance` and
+  `subproblem_max_iterations`, by default 1e-6 and 200) and `subproblem_solver` (the callback of
+  `method_of_moving_asymptotes`) instead of `optimization_function` and `optimization_options`.
+  It returns the new `MmaSubproblemResult` (`point`, `objective_value`, `success`, `message`) instead of
+  `OptimizationResult`. Before, SciPy defaults applied (`ftol` 1e-6, 100 iterations).
+  A `subproblem_solver` that returns a non-finite design raises `ValueError`.
+- Behavior change: Coefficient extraction (`extract_affine_coefficients`, `extract_quadratic_coefficients`, and
+  `extract_program_coefficients`) and the callback probes of `optimization_linear_programming` and
+  `optimization_quadratic_programming` read each callback output with the core output-group rule
+  `designopt.core.arrays.as_output_group`, as constraint residuals already did. For one point, a vector is one
+  output row and a scalar is one value. An empty vector is a group without columns. Before, coefficient
+  extraction read every vector as one column, so these outputs raised `ValueError`, also when a probe batch held
+  one point. Results for previously accepted outputs are unchanged.
+- Invalid constraint residuals from `normalize_constraint_matrix` and constraint callbacks raise the `ValueError`
+  messages of the core output-group rule. The accepted shapes and the results are unchanged.
 - Behavior change: Population convergence criteria have one call, `criterion(state, **convergence_options)`.
   `state` is the new frozen record `PopulationState`, exported from `designopt.point`. It holds the one-based
   `iteration` and the eight states `optimum_candidate`, `optimum_candidate_previous`, `optimum_objective_value`,

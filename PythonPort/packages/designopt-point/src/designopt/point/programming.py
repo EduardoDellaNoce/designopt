@@ -15,6 +15,7 @@ from dataclasses import replace
 
 import numpy as np
 
+from designopt.core.arrays import as_output_group
 from designopt.point.coefficients import (
     AffineCoefficients,
     CoefficientProbeOptions,
@@ -286,25 +287,12 @@ def _callback_matrix(
     """Evaluate callbacks and stack their outputs as matrix columns.
 
     Forward callback keyword options and normalize outputs to a finite real matrix with one row per
-    sample.
-    A scalar output is valid only for one requested sample.
+    sample. The output-group shape rule of :func:`designopt.core.arrays.as_output_group` applies:
+    for example, a scalar output is valid only for one requested sample.
     """
-    values = _as_real_array(function(points, **dict(options)), name="objective_function")
-    if values.ndim == 0:
-        if points.shape[0] != 1:
-            raise ValueError("callback returned one value for multiple samples.")
-        values = values.reshape(1, 1)
-    elif values.ndim == 1:
-        values = (
-            values.reshape(points.shape[0], 1)
-            if values.size == points.shape[0]
-            else values.reshape(1, -1)
-        )
-    if values.ndim != 2 or values.shape[0] != points.shape[0]:
-        raise ValueError("callback must return one row per sample.")
-    if not np.all(np.isfinite(values)):
-        raise ValueError("callback returned non-finite values.")
-    return values
+    return as_output_group(
+        function(points, **dict(options)), points.shape[0], name="objective_function", finite=True
+    )
 
 
 def _extract_affine_callback(

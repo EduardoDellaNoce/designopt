@@ -1063,6 +1063,9 @@ class ExplorationCandidateStrategy:
                 if training is None or training.shape[0] == 0:
                     scores = np.ones(designs.shape[0])
                 else:
+                    # Fixed design-space lengths set the distance scale here; core
+                    # select_max_distance rescales by the pooled-point bounding box, and using it
+                    # would change the candidates that this route selects.
                     scale = np.where(
                         request.design_space.lengths > 0, request.design_space.lengths, 1.0
                     )

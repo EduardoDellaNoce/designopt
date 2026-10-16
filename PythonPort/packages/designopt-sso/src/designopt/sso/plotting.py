@@ -33,17 +33,13 @@ from designopt.sso.box_plotting import plot_intervals as plot_intervals
 from ._figure_export import _retain_figure
 from .box import postprocess_box
 from .component import postprocess_components
-from .evaluation import (
-    MappingEvaluator,
-    label_evaluation,
-)
+from .evaluation import MappingEvaluator
 from .models import (
     Box,
     BoxOptimizationResult,
     BoxRunMetrics,
     ComponentOptimizationResult,
     ComponentRunMetrics,
-    DesignEvaluation,
     FloatArray,
     OptimizationPhase,
     ProjectionEvaluation,
@@ -606,7 +602,10 @@ def evaluate_selective_projection(
     rng : np.random.Generator | None
         Random generator used for sampling. Sampling advances its state.
     sampling_method : Callable[..., object] | None
-        Optional projection sampler; ``None`` selects uniform sampling.
+        Optional projection sampler, called as
+        ``sampling_method(projection_box, number_samples, rng, **sampling_options)``.
+        It must return a finite real ``(number_samples, n_variables)`` array inside
+        ``projection_box``. ``None`` selects uniform sampling.
     sampling_options : Mapping[str, object] | None
         Keyword options forwarded only to the configured sampler.
     marker_colors_criterion : Literal['worst', 'random']
@@ -651,9 +650,15 @@ def evaluate_selective_projection(
     It does not establish that every completion satisfies the requirements or certify an
     exact projected boundary. Increasing ``number_samples`` supplies more sample evidence
     and uses more model work. Explicit rejection remains distinct from an ordinary violation.
+
+    A row is model rejected when a deficit is positive infinity or when a model-validity
+    requirement is positive. Model-validity requirements are the deficit columns after the
+    ordinary columns that the metadata entries ``raw_performance_deficit`` and
+    ``raw_physical_feasibility_deficit`` declare, such as the prediction-range column of
+    ``FastForwardEvaluator``. The X-Ray session applies the same sampling and classification.
     """
 
-    from ._xray_evaluator import evaluate_projection_batches
+    from ._xray_evaluator import evaluate_projection_pair
 
     _projection_pair_count(
         solution_box,
@@ -677,7 +682,6 @@ def evaluate_selective_projection(
     )
     if marker_colors_criterion not in {"worst", "random"}:
         raise ValueError("marker_colors_criterion must be 'worst' or 'random'")
-    option_values = {} if sampling_options is None else dict(sampling_options)
     effective_evaluator = cast(DesignEvaluator, evaluator)
     if hasattr(evaluator, "response"):
         if performance_measure_lower_limit is None or performance_measure_upper_limit is None:
@@ -693,147 +697,51 @@ def evaluate_selective_projection(
         )
     output: list[ProjectionEvaluation] = []
     for pair in pairs:
-        lower = solution_box.lower.copy()
-        upper = solution_box.upper.copy()
-        lower[list(pair)] = design_space.lower[list(pair)]
-        upper[list(pair)] = design_space.upper[list(pair)]
-        projection_box = Box(lower, upper)
-        if sampling_method is None:
-            samples = generator.uniform(lower, upper, (number_samples, design_space.dimension))
-        else:
-            samples = as_float_array(
-                sampling_method(projection_box, number_samples, rng=generator, **option_values),
-                name="sampling_method samples",
-                ndim=2,
-            )
-        if samples.shape != (number_samples, design_space.dimension) or np.any(
-            ~np.isfinite(samples)
-        ):
-            raise ValueError("sampling_method must return the requested finite sample-major array")
-        if np.any(samples < projection_box.lower) or np.any(samples > projection_box.upper):
-            raise ValueError("sampling_method samples must lie within projection bounds")
-        evaluation = evaluate_projection_batches(
-            effective_evaluator, samples, batch_size=maximum_evaluation_batch_size
-        )
-        raw_channels = {
-            name: (
-                evaluation.metadata.get(name)
-                if isinstance(evaluation.metadata, Mapping)
-                else getattr(evaluation.metadata, name, None)
-            )
-            for name in (
-                "performance_measure",
-                "physical_feasibility_measure",
-                "raw_performance_deficit",
-                "raw_physical_feasibility_deficit",
-                "performance_normalization_factor",
-                "physical_feasibility_normalization_factor",
-                "performance_prediction_range_valid",
-                "physical_prediction_range_valid",
-            )
-        }
-        performance = np.asarray(evaluation.performance_deficit, dtype=np.float64)
-        physical = np.asarray(evaluation.physical_feasibility_deficit, dtype=np.float64)
-        projection_performance_active = performance_active
-        raw_performance = raw_channels["raw_performance_deficit"]
-        if performance_active is not None and raw_performance is not None:
-            raw_width = np.asarray(raw_performance).shape[1]
-            if (
-                np.asarray(performance_active).size == raw_width
-                and raw_width < performance.shape[1]
-            ):
-                checked_mask = _active_requirement_mask(
-                    performance_active, raw_width, "performance_active"
-                )
-                projection_performance_active = np.r_[
-                    checked_mask, np.ones(performance.shape[1] - raw_width, dtype=bool)
-                ]
-        projection_physical_active = physical_feasibility_active
-        raw_physical = raw_channels["raw_physical_feasibility_deficit"]
-        if physical_feasibility_active is not None and raw_physical is not None:
-            raw_width = np.asarray(raw_physical).shape[1]
-            if (
-                np.asarray(physical_feasibility_active).size == raw_width
-                and raw_width < physical.shape[1]
-            ):
-                checked_mask = _active_requirement_mask(
-                    physical_feasibility_active, raw_width, "physical_feasibility_active"
-                )
-                projection_physical_active = np.r_[
-                    checked_mask, np.ones(physical.shape[1] - raw_width, dtype=bool)
-                ]
-        performance_mask = _active_requirement_mask(
-            projection_performance_active,
-            performance.shape[1],
-            "performance_active",
-        )
-        physical_mask = _active_requirement_mask(
-            projection_physical_active,
-            physical.shape[1],
-            "physical_feasibility_active",
-        )
-        active_performance = performance.copy()
-        active_performance[(~performance_mask) & (performance != np.inf)] = -np.inf
-        active_physical = physical.copy()
-        active_physical[(~physical_mask) & (physical != np.inf)] = -np.inf
-        model_rejected = evaluation.model_rejected.copy()
-        for deficits, raw in ((performance, raw_performance), (physical, raw_physical)):
-            if raw is not None:
-                raw_width = np.asarray(raw).shape[1]
-                model_rejected |= np.any(deficits[:, raw_width:] > 0.0, axis=1)
-        labels = label_evaluation(
-            DesignEvaluation(active_performance, active_physical),
-            requirement_space,
+        projection = evaluate_projection_pair(
+            effective_evaluator,
+            solution_box,
+            design_space,
+            pair,
+            number_samples,
+            generator,
+            batch_size=maximum_evaluation_batch_size,
+            sampling_method=sampling_method,
+            sampling_options=sampling_options,
+            requirement_space=requirement_space,
+            performance_active=performance_active,
+            physical_feasibility_active=physical_feasibility_active,
             performance_scoring=performance_scoring,
             physical_scoring=physical_scoring,
+            marker_colors_criterion=marker_colors_criterion,
         )
-        is_good = np.all(active_performance <= 0.0, axis=1)
-        is_feasible = np.all(active_physical <= 0.0, axis=1)
-        requirement_violated = np.zeros(number_samples, dtype=np.int64)
-        bad_indices = np.flatnonzero(~is_good)
-        if bad_indices.size:
-            if marker_colors_criterion == "worst":
-                requirement_violated[bad_indices] = (
-                    np.argmax(active_performance[bad_indices], axis=1) + 1
-                )
-            else:
-                for index in bad_indices:
-                    violated = np.flatnonzero(active_performance[index] > 0.0)
-                    requirement_violated[index] = int(generator.choice(violated)) + 1
-        requirement_violated[model_rejected] = 0
+        evaluation = projection.evaluation
+        metadata = evaluation.metadata
+        measures = [
+            metadata.get(name) if isinstance(metadata, Mapping) else getattr(metadata, name, None)
+            for name in ("performance_measure", "physical_feasibility_measure")
+        ]
         output.append(
             ProjectionEvaluation(
                 pair,
-                samples if retain_full_evidence else samples[:, pair],
-                labels.score,
-                is_good,
-                is_feasible,
-                requirement_violated,
+                projection.samples if retain_full_evidence else projection.samples[:, pair],
+                projection.score,
+                projection.is_good,
+                projection.is_feasible,
+                projection.requirement_violated,
                 design_space,
                 solution_box,
-                (raw_channels["performance_measure"] if retain_full_evidence else None),
-                (raw_channels["physical_feasibility_measure"] if retain_full_evidence else None),
-                performance if retain_full_evidence else None,
-                physical if retain_full_evidence else None,
-                evaluation.metadata if retain_full_evidence else None,
-                performance_mask,
-                physical_mask,
+                measures[0] if retain_full_evidence else None,
+                measures[1] if retain_full_evidence else None,
+                evaluation.performance_deficit if retain_full_evidence else None,
+                evaluation.physical_feasibility_deficit if retain_full_evidence else None,
+                metadata if retain_full_evidence else None,
+                projection.performance_active,
+                projection.physical_feasibility_active,
                 not retain_full_evidence,
-                model_rejected,
+                projection.model_rejected,
             )
         )
     return tuple(output)
-
-
-def _active_requirement_mask(value: object | None, size: int, name: str) -> np.ndarray:
-    """Validate one optional active-requirement mask."""
-
-    if value is None:
-        return np.ones(size, dtype=bool)
-    mask = np.asarray(value)
-    if mask.dtype != np.bool_ or mask.shape != (size,):
-        raise ValueError(f"{name} must be a boolean vector matching the deficit columns")
-    return np.asarray(mask, dtype=bool)
 
 
 def plot_projection(
@@ -1058,7 +966,8 @@ def plot_selective_projection(
     rng : np.random.Generator | None
         Random generator used for sampling. Sampling advances its state.
     sampling_method : Callable[..., object] | None
-        Optional projection sampler; ``None`` selects uniform sampling.
+        Optional projection sampler with the call form of
+        :func:`evaluate_selective_projection`; ``None`` selects uniform sampling.
     sampling_options : Mapping[str, object] | None
         Keyword options forwarded only to the configured sampler.
     marker_colors_criterion : Literal['worst', 'random']

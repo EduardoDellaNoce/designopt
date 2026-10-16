@@ -976,23 +976,25 @@ class CompletionRegressionTests(unittest.TestCase):
         self.assertFalse(convergence_criterion_max_population_variance(varying))
         self.assertFalse(convergence_criterion_optimum_candidate_variance(varying))
 
-    def test_mma_subproblem_reaches_the_analytic_minimum(self) -> None:
-        """A scalar convex method of moving asymptotes (MMA) subproblem reaches its controlled
-        stationary point.
-        """
+    def test_mma_subproblem_reaches_the_analytic_constrained_minimum(self) -> None:
+        """A reciprocal inequality moves the separable subproblem minimizer to its boundary."""
 
         subproblem = mma_subproblem(
-            np.array([0.5]),
-            np.array([[1.0]]),
-            np.array([[1.0]]),
-            np.array([0.0]),
+            np.array([0.9]),
+            np.array([[1.0], [0.0]]),
+            np.array([[1.0], [1.0]]),
+            np.array([0.0, -0.4]),
             np.array([-2.0]),
             np.array([2.0]),
             np.array([-1.0]),
             np.array([1.0]),
-            optimization_options={"maxiter": 50, "ftol": 1e-12},
+            options=MmaOptions(tolerance=1e-12),
         )
-        self.assertAlmostEqual(subproblem.point[0], 0.0, places=5)
+        # f(x) = 1/(2-x) + 1/(x+2) increases for x > 0; 1/(x+2) - 0.4 <= 0 requires x >= 0.5.
+        # The minimizer is x = 0.5 with f = 1/1.5 + 1/2.5 = 16/15; SLSQP meets it to 1e-9.
+        self.assertTrue(subproblem.success)
+        self.assertAlmostEqual(subproblem.point[0], 0.5, delta=1e-9)
+        self.assertAlmostEqual(subproblem.objective_value, 16.0 / 15.0, delta=1e-9)
 
     def test_callback_lp_qp_facades_and_history_controls(self) -> None:
         """Callback-based linear and quadratic programs recover coefficients and apply requested

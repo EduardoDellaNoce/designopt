@@ -6,6 +6,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Literal
 
 import numpy as np
@@ -15,7 +16,9 @@ from matplotlib.figure import Figure
 
 from designopt.core import DesignEvaluation
 from designopt.sso import Box
+from designopt.sso.evaluation import FastForwardEvaluator, MultiFidelityEvaluator
 from designopt.sso.plotting import evaluate_selective_projection, plot_projection
+from designopt.sso.xray import DesignVariable, QuantityOfInterest, XRayDomain, XRaySession
 
 
 @pytest.mark.parametrize("retain_full_evidence", [False, True])
@@ -143,3 +146,117 @@ def test_projection_gray_category_includes_physical_and_model_rejections(
             assert any(np.array_equal(membership, expected) for membership, _ in row_groups)
     finally:
         figure.clear()
+
+
+class _ValidityEvaluator:
+    """Return an ordinary column, a declared validity column, and an explicit rejection."""
+
+    def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
+        """Reject x below 0.1 explicitly and y above 0.8 through the validity column."""
+        ordinary = samples[:, :1] - 0.5
+        ordinary[samples[:, 0] < 0.1] = np.inf
+        validity = np.where(samples[:, 1:2] > 0.8, 1.0, -np.inf)
+        return DesignEvaluation(
+            np.hstack((ordinary, validity)),
+            samples[:, 1:2] - 0.9,
+            {"raw_performance_deficit": ordinary},
+        )
+
+
+def _controlled_rows(box: Box, count: int, rng: np.random.Generator) -> np.ndarray:
+    """Return good, ordinary-violation, explicit-rejection, and validity-rejection rows."""
+    del box, rng
+    return np.array([[0.3, 0.5], [0.7, 0.5], [0.05, 0.5], [0.3, 0.85]])[:count]
+
+
+@pytest.mark.parametrize("sampler", [None, _controlled_rows])
+def test_plot_and_xray_projections_return_identical_rows_and_labels(
+    sampler: Callable[..., np.ndarray] | None,
+) -> None:
+    """Both projection routes apply one sampling and classification rule to one generator."""
+    count = 4 if sampler is not None else 200
+    (plotted,) = evaluate_selective_projection(
+        _ValidityEvaluator(),
+        Box([0.25, 0.25], [0.75, 0.75]),
+        Box([0.0, 0.0], [1.0, 1.0]),
+        number_samples=count,
+        sampling_method=sampler,
+        rng=np.random.default_rng(5),
+    )
+    domain = XRayDomain(
+        _ValidityEvaluator(),
+        (DesignVariable("x", 0, 1, 0.25, 0.75), DesignVariable("y", 0, 1, 0.25, 0.75)),
+        (QuantityOfInterest("q", upper=1),),
+        number_samples_per_plot=count,
+        sampling_method=sampler,
+    )
+    (session_projection,) = (
+        XRaySession(domain).compute_projections(rng=np.random.default_rng(5)).projections
+    )
+    # Both routes perform the same arithmetic on the same rows, so values agree to rounding.
+    np.testing.assert_allclose(session_projection.samples, plotted.samples, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(session_projection.score, plotted.score, rtol=0, atol=1e-12)
+    for name in ("is_good", "is_feasible", "requirement_violated", "model_rejected"):
+        np.testing.assert_array_equal(getattr(session_projection, name), getattr(plotted, name))
+    assert np.any(plotted.model_rejected)
+
+
+def test_controlled_projection_rows_receive_the_documented_rejection_labels() -> None:
+    """Explicit infinity and a positive validity column both reject without a violation index."""
+    (projection,) = evaluate_selective_projection(
+        _ValidityEvaluator(),
+        Box([0.25, 0.25], [0.75, 0.75]),
+        Box([0.0, 0.0], [1.0, 1.0]),
+        number_samples=4,
+        sampling_method=_controlled_rows,
+    )
+    np.testing.assert_array_equal(projection.model_rejected, [False, False, True, True])
+    np.testing.assert_array_equal(projection.requirement_violated, [0, 1, 0, 0])
+    np.testing.assert_array_equal(projection.is_good, [True, False, False, False])
+
+
+class _MeanPredictor:
+    """Predict the coordinate mean; satisfying training rows span the box [0.2, 0.6]^2."""
+
+    design_samples = np.array([[0.2, 0.2], [0.6, 0.6], [0.2, 0.6], [0.6, 0.2]])
+    measures = np.array([[0.2], [0.6], [0.4], [0.4]])
+
+    def predict(self, samples: np.ndarray) -> np.ndarray:
+        """Return one finite mean prediction per design row."""
+        return np.mean(samples, axis=1, keepdims=True)
+
+
+def test_xray_projection_rejects_out_of_range_multifidelity_predictions() -> None:
+    """A positive multifidelity validity column marks model rejection, not a QOI violation."""
+    high = FastForwardEvaluator(
+        performance_model=_MeanPredictor(),
+        performance_upper=0.5,
+        treat_designs_outside_prediction_range_as_bad=True,
+    )
+
+    def low(samples: np.ndarray) -> DesignEvaluation:
+        """Return the exact mean deficit without a validity column."""
+        return DesignEvaluation(
+            np.mean(samples, axis=1, keepdims=True) - 0.5, np.empty((len(samples), 0))
+        )
+
+    def rows(box: Box, count: int, rng: np.random.Generator) -> np.ndarray:
+        """Return inside-good, outside-range, and inside-violating designs."""
+        del box, rng
+        return np.array([[0.3, 0.3], [0.9, 0.9], [0.5, 0.55]])
+
+    evaluator = MultiFidelityEvaluator(
+        low, high, lambda samples, evaluation: np.ones(len(samples), dtype=bool)
+    )
+    domain = XRayDomain(
+        evaluator,
+        (DesignVariable("x", 0, 1, 0.25, 0.75), DesignVariable("y", 0, 1, 0.25, 0.75)),
+        (QuantityOfInterest("q", upper=1),),
+        number_samples_per_plot=3,
+        sampling_method=rows,
+    )
+    (projection,) = (
+        XRaySession(domain).compute_projections(rng=np.random.default_rng(0)).projections
+    )
+    np.testing.assert_array_equal(projection.model_rejected, [False, True, False])
+    np.testing.assert_array_equal(projection.requirement_violated, [0, 0, 1])

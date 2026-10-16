@@ -63,8 +63,8 @@ def test_custom_sampler_and_active_status_control_projection_labels() -> None:
     def sampler(
         box: Box,
         count: int,
-        *,
         rng: np.random.Generator,
+        *,
         value: float,
     ) -> np.ndarray:
         del rng
@@ -91,6 +91,26 @@ def test_custom_sampler_and_active_status_control_projection_labels() -> None:
     np.testing.assert_array_equal(projection.requirement_violated, 2)
 
 
+def test_projection_sampler_receives_the_generator_as_third_positional_argument() -> None:
+    """A custom sampler gets the projection box, the row count, and the caller's generator."""
+
+    def sampler(box: Box, count: int, rng: np.random.Generator, /) -> np.ndarray:
+        return box.lower + rng.uniform(size=(count, box.dimension)) * (box.upper - box.lower)
+
+    (projection,) = evaluate_selective_projection(
+        ProjectionEvaluator(),
+        Box(np.full(3, -0.25), np.full(3, 0.25)),
+        Box(-np.ones(3), np.ones(3)),
+        desired_pairs=((0, 2),),
+        number_samples=6,
+        sampling_method=sampler,
+        rng=np.random.default_rng(4),
+    )
+    assert projection.samples.shape == (6, 3)
+    assert np.all(np.abs(projection.samples[:, [0, 2]]) <= 1.0)
+    assert np.all(np.abs(projection.samples[:, 1]) <= 0.25)
+
+
 def test_projection_plot_exposes_requirement_colors_intervals_and_navigation() -> None:
     """Projection rendering applies requirement-specific colors and supplied plot controls."""
 
@@ -100,7 +120,7 @@ def test_projection_plot_exposes_requirement_colors_intervals_and_navigation() -
         Box(-np.ones(2), np.ones(2)),
         desired_pairs=((0, 1),),
         number_samples=3,
-        sampling_method=lambda box, count, **options: np.array(
+        sampling_method=lambda box, count, rng, **options: np.array(
             [[0.5, -0.5], [-0.5, 0.5], [-0.5, -0.5]]
         ),
         physical_feasibility_active=np.array([False]),
@@ -219,7 +239,7 @@ def test_bottom_up_mapping_requires_and_applies_measure_limits() -> None:
         design,
         desired_pairs=((0, 1),),
         number_samples=2,
-        sampling_method=lambda box, count, **options: np.array([[0.25, 0.0], [0.75, 0.0]]),
+        sampling_method=lambda box, count, rng, **options: np.array([[0.25, 0.0], [0.75, 0.0]]),
         performance_measure_lower_limit=-np.inf,
         performance_measure_upper_limit=0.5,
         physical_feasibility_lower_limit=0.0,

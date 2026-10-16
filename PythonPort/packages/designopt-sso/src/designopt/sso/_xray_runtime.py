@@ -21,7 +21,7 @@ from typing import Any, cast
 
 import numpy as np
 
-from designopt.core.arrays import ImmutableArrayRecord, as_float_array, snapshot_value
+from designopt.core.arrays import ImmutableArrayRecord, snapshot_value
 from designopt.core.configuration import (
     ConfigurationCapture,
     capture_configuration,
@@ -29,14 +29,13 @@ from designopt.core.configuration import (
 )
 
 from ._xray_domain import XRayDomain, _positive_integer
-from ._xray_evaluator import KNOWN_NUMERIC_CHANNELS, evaluate_projection_batches
+from ._xray_evaluator import KNOWN_NUMERIC_CHANNELS, evaluate_projection_pair
 from ._xray_types import (
     XRayEvaluationCancelledError,
     XRayOptimizationWorkPlan,
     XRayWorkPlan,
 )
 from .box import optimize_box
-from .evaluation import label_evaluation
 from .models import (
     Box,
     BoxOptimizationResult,
@@ -361,7 +360,8 @@ class XRaySession:
         Validate numeric channels in bounded row batches. Refine allocation estimates from the
         first response schema before retaining arrays.
         Label performance and physical feasibility with the selected requirement space. Record
-        the worst violated requirement as a one-based index.
+        the worst violated requirement as a one-based index. Sampling, labels, and model
+        rejection follow :func:`designopt.sso.plotting.evaluate_selective_projection`.
         The result records the initial random number generator state, effective options,
         identity, and revision.
         commit_result rejects a different or edited domain. Arbitrary configured function
@@ -439,53 +439,36 @@ class XRaySession:
         for pair_index, pair in enumerate(domain.desired_pairs):
             if cancel_requested is not None and cancel_requested():
                 raise XRayEvaluationCancelledError("Box X-Ray projection evaluation was cancelled")
-            lower = solution_box.lower.copy()
-            upper = solution_box.upper.copy()
-            dimensions = np.asarray(pair)
-            lower[dimensions] = design_space.lower[dimensions]
-            upper[dimensions] = design_space.upper[dimensions]
-            sampling_box = Box(lower, upper)
-            samples = self._sample(sampling_box, count, generator, domain=domain)
-            evaluation = evaluate_projection_batches(
+            projection = evaluate_projection_pair(
                 evaluator,
-                samples,
+                solution_box,
+                design_space,
+                pair,
+                count,
+                generator,
                 batch_size=batch_size,
+                sampling_method=domain.sampling_method,
+                sampling_options=domain.sampling_options,
+                requirement_space=requirement_space,
                 admit_channels=admit_channels,
                 cancel_requested=cancel_requested,
             )
             if cancel_requested is not None and cancel_requested():
                 raise XRayEvaluationCancelledError("Box X-Ray projection evaluation was cancelled")
-            labels = label_evaluation(evaluation, requirement_space)
-            model_rejected = evaluation.model_rejected.copy()
-            for name in ("performance_prediction_range_valid", "physical_prediction_range_valid"):
-                valid = (
-                    evaluation.metadata.get(name)
-                    if isinstance(evaluation.metadata, Mapping)
-                    else getattr(evaluation.metadata, name, None)
-                )
-                if valid is not None:
-                    model_rejected |= ~np.all(np.asarray(valid, dtype=bool), axis=1)
-            requirement_violated = np.zeros(count, dtype=np.int64)
-            bad = np.flatnonzero(~labels.is_good_performance)
-            if bad.size:
-                requirement_violated[bad] = (
-                    np.argmax(evaluation.performance_deficit[bad], axis=1) + 1
-                )
-            requirement_violated[model_rejected] = 0
             output.append(
                 ProjectionEvaluation(
                     pair,
-                    samples,
-                    labels.score,
-                    labels.is_good_performance,
-                    labels.is_physically_feasible,
-                    requirement_violated,
+                    projection.samples,
+                    projection.score,
+                    projection.is_good,
+                    projection.is_feasible,
+                    projection.requirement_violated,
                     design_space,
                     solution_box,
-                    model_rejected=model_rejected,
+                    model_rejected=projection.model_rejected,
                 )
             )
-            evaluations.append(evaluation)
+            evaluations.append(projection.evaluation)
             if progress_callback is not None:
                 progress_callback(pair_index + 1, total_pairs)
         if configuration_status(capture_configuration(domain), producing_configuration)[
@@ -940,36 +923,6 @@ class XRaySession:
         from ._xray_export import _export_results_table
 
         return _export_results_table(self, filename)
-
-    def _sample(
-        self,
-        box: Box,
-        count: int,
-        rng: np.random.Generator,
-        *,
-        domain: XRayDomain,
-    ) -> FloatArray:
-        """Return samples inside the requested projection box.
-
-        Use uniform sampling when no sampler is configured. Otherwise, call the sampler with
-        the box, count, generator, and sampling options.
-
-        Notes
-        -----
-        Custom samples must be real, have shape ``(count, box.dimension)``, contain finite values,
-        and stay within inclusive box bounds. Reject complex values before floating-point
-        conversion, including values with zero imaginary parts.
-        """
-        sampler = domain.sampling_method
-        if sampler is None:
-            return rng.uniform(box.lower, box.upper, (count, box.dimension))
-        raw = sampler(box, count, rng, **dict(domain.sampling_options))
-        samples = as_float_array(raw, name="sampling_method", ndim=2)
-        if samples.shape != (count, box.dimension) or np.any(~np.isfinite(samples)):
-            raise ValueError("sampling_method must return a finite count-by-dimension array")
-        if np.any(samples < box.lower) or np.any(samples > box.upper):
-            raise ValueError("sampling_method returned samples outside the projection box")
-        return samples
 
 
 def _retained_projection_numeric_bytes(

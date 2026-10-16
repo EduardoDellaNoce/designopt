@@ -418,6 +418,8 @@ def select_max_distance(
         return np.empty(0, dtype=np.int64)
     n_reference = int(reference_points.shape[0])
     if normalize_dimensions:
+        # The pooled-point bounding box sets the scale, so it follows the supplied rows; the
+        # surrogate top-down maximin acquisition divides by fixed design-space lengths instead.
         combined = np.vstack((reference_points, query_points))
         normalized = Box(np.min(combined, axis=0), np.max(combined, axis=0)).unit_coordinates(
             combined

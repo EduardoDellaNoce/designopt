@@ -119,7 +119,9 @@ class XRayDomain:
     maximum_number_of_plots_per_row : int
         Maximum subplot columns used by the X-Ray figure layout.
     sampling_method : Sampler | None
-        Optional projection sampler; ``None`` selects uniform sampling.
+        Optional projection sampler, called as ``sampling_method(box, count, rng, **options)``
+        as for :func:`designopt.sso.plotting.evaluate_selective_projection`;
+        ``None`` selects uniform sampling.
     sampling_options : Mapping[str, object]
         Keyword arguments forwarded only to the projection sampler.
     number_samples_per_plot : int | None

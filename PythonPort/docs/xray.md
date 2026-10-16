@@ -178,6 +178,8 @@ The portable session record includes separate projection and optimization freshn
 These fields distinguish unknown provenance from a known change.
 Projection results retain `model_rejected` flags separately from physical feasibility and ordinary QOI violations.
 An explicit positive-infinity deficit still rejects a sample when its ordinary QOI requirement is inactive.
+A positive model-validity column also rejects a sample, for example an out-of-range prediction of a
+range-checked surrogate inside a `MultiFidelityEvaluator`.
 Rejected samples use the infeasible display style and have no ordinary violation category.
 CSV and NPZ exports preserve these flags, so rejected samples remain identifiable after export.
 The outputs use compressed NumPy archives (NPZ) and comma-separated values (CSV), respectively.
