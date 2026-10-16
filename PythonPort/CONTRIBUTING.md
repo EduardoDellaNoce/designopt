@@ -197,6 +197,8 @@ To change a dependency:
 Independent distributions can declare different Python ranges. Do not infer tested support from metadata alone.
 The `matrix` session runs selected declared CPython versions.
 The `dependencies-minimum` and `dependencies-latest` sessions run representative behavior at the range edges.
+For example, the minimum session tests Matplotlib 3.11, the lower edge of the range that the
+[README](README.md#installation-and-availability) states.
 These sessions build a wheel of every distribution, install the wheels, and run component behavior tests against them.
 The tests import the installed wheels, so a module or data file missing from a wheel fails them.
 The minimum session passes each declared third-party requirement directly to the installer,

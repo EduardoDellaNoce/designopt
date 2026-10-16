@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Behavior change: `designopt-truss` requires Matplotlib 3.11 or later (`matplotlib>=3.11,<4`) instead of 3.8.
+  Matplotlib before 3.11 cannot draw a three-dimensional polygon collection, such as a surface, with
+  `facecolor="none"`.
 - The README now shows how to use an application model as a mapping, with `truss_performance_names` and a checked
   two-bar example. This material was in the removed `docs/api/truss.md`.
 - The tube evaluators compute tube area, second moment of area, Euler load, mass, and the thickness deficit

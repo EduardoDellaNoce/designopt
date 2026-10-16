@@ -14,7 +14,7 @@ authors = [{ name = "Eduardo Rodrigues Della Noce" }]
 dependencies = [
     "designopt-core[io]>=0.1.0.dev0,<0.2",
     "designopt-sso>=0.1.0.dev0,<0.2",
-    "matplotlib>=3.8,<4",
+    "matplotlib>=3.11,<4",
     "numpy>=1.26,<3",
 ]
 

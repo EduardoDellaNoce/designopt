@@ -535,7 +535,7 @@ requires-dist = [
     { name = "cmocean", marker = "extra == 'colors'", specifier = ">=4.0.3,<5" },
     { name = "defusedxml", marker = "extra == 'all'", specifier = ">=0.7.1,<1" },
     { name = "defusedxml", marker = "extra == 'io'", specifier = ">=0.7.1,<1" },
-    { name = "matplotlib", specifier = ">=3.8,<4" },
+    { name = "matplotlib", specifier = ">=3.11,<4" },
     { name = "numpy", specifier = ">=1.26,<3" },
     { name = "openpyxl", marker = "extra == 'all'", specifier = ">=3.1,<4" },
     { name = "openpyxl", marker = "extra == 'io'", specifier = ">=3.1,<4" },
@@ -573,7 +573,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "designopt-core", editable = "packages/designopt-core" },
-    { name = "matplotlib", specifier = ">=3.8,<4" },
+    { name = "matplotlib", specifier = ">=3.11,<4" },
     { name = "numpy", specifier = ">=1.26,<3" },
     { name = "scipy", specifier = ">=1.11.4,<2" },
 ]
@@ -602,7 +602,7 @@ requires-dist = [
     { name = "designopt-core", editable = "packages/designopt-core" },
     { name = "designopt-core", extras = ["io"], marker = "extra == 'all'", editable = "packages/designopt-core" },
     { name = "designopt-core", extras = ["io"], marker = "extra == 'io'", editable = "packages/designopt-core" },
-    { name = "matplotlib", specifier = ">=3.8,<4" },
+    { name = "matplotlib", specifier = ">=3.11,<4" },
     { name = "numpy", specifier = ">=1.26,<3" },
     { name = "scipy", specifier = ">=1.11.4,<2" },
 ]
@@ -623,7 +623,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "designopt-core", editable = "packages/designopt-core" },
-    { name = "matplotlib", specifier = ">=3.8,<4" },
+    { name = "matplotlib", specifier = ">=3.11,<4" },
     { name = "numpy", specifier = ">=1.26,<3" },
     { name = "scikit-learn", specifier = ">=1.4,<2" },
     { name = "scipy", specifier = ">=1.11.4,<2" },
@@ -643,7 +643,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "designopt-core", editable = "packages/designopt-core" },
-    { name = "matplotlib", specifier = ">=3.8,<4" },
+    { name = "matplotlib", specifier = ">=3.11,<4" },
     { name = "numpy", specifier = ">=1.26,<3" },
     { name = "scipy", specifier = ">=1.11.4,<2" },
 ]
@@ -663,7 +663,7 @@ dependencies = [
 requires-dist = [
     { name = "designopt-core", extras = ["io"], editable = "packages/designopt-core" },
     { name = "designopt-sso", editable = "packages/designopt-sso" },
-    { name = "matplotlib", specifier = ">=3.8,<4" },
+    { name = "matplotlib", specifier = ">=3.11,<4" },
     { name = "numpy", specifier = ">=1.26,<3" },
 ]
 

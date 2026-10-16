@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Behavior change: `designopt-point` requires Matplotlib 3.11 or later (`matplotlib>=3.11,<4`) instead of 3.8.
+  Matplotlib before 3.11 cannot draw a three-dimensional polygon collection, such as a surface, with
+  `facecolor="none"`.
 - Behavior change: `solve(..., return_best_feasible=True)` now gives the returned design a status that describes it.
   When selection returns an earlier design, `status` is the new `OptimizationStatus.BEST_FEASIBLE_SELECTED` and
   `success` is `False`. The solver did not stop at that design, so its termination is not a convergence

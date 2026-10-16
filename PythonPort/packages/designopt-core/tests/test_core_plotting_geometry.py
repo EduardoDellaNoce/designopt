@@ -177,7 +177,7 @@ def test_one_and_three_dimensional_plots_keep_their_geometry(figure: Figure) -> 
     assert hull in axes_3d.collections
     _assert_rendered_points(axes_3d, hull, points)
     surface = plot_ellipsoid_3d(
-        axes_3d, [0.0, 0.0, 0.0], [2.0, 1.0, 0.5], np.pi / 2, number_points=9, edgecolor="black"
+        axes_3d, [0.0, 0.0, 0.0], [2.0, 1.0, 0.5], np.pi / 2, number_points=9, facecolor="none"
     )
     assert surface in axes_3d.collections
     # The quarter turn about x moves the semi-axis 1 to z and the semi-axis 0.5 to y.

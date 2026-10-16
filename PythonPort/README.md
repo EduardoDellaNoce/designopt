@@ -120,6 +120,8 @@ For point optimization alone, pass `./packages/designopt-core` and
 `all` extras. The umbrella includes all of them by default; its existing
 `designopt[io]`, `designopt[colors]`, and `designopt[all]` spellings remain valid.
 Only the surrogate component requires scikit-learn.
+Every component and the X-Ray application require Matplotlib 3.11 or later, before 4 (`matplotlib>=3.11,<4`).
+Matplotlib before 3.11 cannot draw a three-dimensional polygon collection, such as a surface, with `facecolor="none"`.
 
 Read each version with `importlib.metadata.version("designopt-point")` or `version("designopt")`.
 The namespace follows Python Enhancement Proposal (PEP) 420 and has no `designopt/__init__.py`.

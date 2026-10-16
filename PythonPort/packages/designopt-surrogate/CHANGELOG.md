@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Behavior change: `designopt-surrogate` requires Matplotlib 3.11 or later (`matplotlib>=3.11,<4`) instead of 3.8.
+  Matplotlib before 3.11 cannot draw a three-dimensional polygon collection, such as a surface, with
+  `facecolor="none"`.
 - The learning trainers share their round bookkeeping, and each entry point keeps its own algorithm in reading order.
   `train_active`, `train_bayesian_uncertainty`, `train_top_down`, and `train_svm_active` build `LearningRunOptions`
   with one validating function and read their budgets from it. One rule sets the initial evaluation count, the

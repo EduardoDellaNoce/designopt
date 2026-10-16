@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Behavior change: `designopt-xray` requires Matplotlib 3.11 or later (`matplotlib>=3.11,<4`) instead of 3.8.
+  Matplotlib before 3.11 cannot draw a three-dimensional polygon collection, such as a surface, with
+  `facecolor="none"`.
 - Behavior change: the job deadline `maximum_wall_time_seconds` is a stop condition of the cooperative checks, not a
   timer thread. After the deadline, a projection job stops at its next check between batches or pairs and reports
   `XRayJobTimedOut`. An optimization reports the timeout when the optimizer returns. Before, a timer reported the
@@ -35,7 +38,7 @@
 - Explain job deadlines, actual worker return, cancellation, editor ownership, and render estimates in the application help.
   Preserve application behavior. Test seeded projections and numerical styles without fixing random draws or display formatting.
 
-- Preserve identity hashing and weak callback ownership under the supported Matplotlib 3.8 minimum.
+- Preserve identity hashing and weak callback ownership under the supported Matplotlib minimum.
   Retire controllers and clear obsolete selections when a replacement projection is committed.
 - Return independent selections only when their producing configuration is current.
   Reject malformed samplers, paired response dtype changes, negative indices, and duplicate variable pairs before work.

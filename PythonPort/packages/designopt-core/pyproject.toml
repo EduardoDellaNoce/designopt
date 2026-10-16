@@ -14,7 +14,7 @@ authors = [{ name = "Eduardo Rodrigues Della Noce" }]
 dependencies = [
     "numpy>=1.26,<3",
     "scipy>=1.11.4,<2",
-    "matplotlib>=3.8,<4",
+    "matplotlib>=3.11,<4",
     "pillow>=10.1,<13",
 ]
 
