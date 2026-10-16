@@ -21,7 +21,6 @@ from matplotlib.figure import Figure
 from numpy.testing import assert_allclose
 
 from designopt.core.geometry import Box
-from designopt.core.resources import ResourceBudgetPolicy
 from designopt.surrogate import (
     GaussianProcessSurrogate,
     LinearSurrogate,
@@ -374,23 +373,9 @@ def test_top_down_can_skip_repeated_evaluations_and_report_them() -> None:
     assert result.iterations[0].selected_designs.size == 0
 
 
-def test_plotting_budget_and_failed_predictions_do_not_leak_figures() -> None:
-    """Grid budgets reject before prediction, and failed plots created by the component close their
-    figures.
-    """
+def test_failed_section_predictions_do_not_leak_figures() -> None:
+    """A failed plot closes the figures that the plotting function created."""
     model = LinearSurrogate().fit(np.array([[0.0], [1.0]]), np.array([0.0, 1.0]))
-    figure = Figure()
-    try:
-        with pytest.raises(OverflowError, match="maximum_samples"):
-            plot_surrogate_boundary(
-                figure.subplots(),
-                model,
-                0.5,
-                interpolation_points=8,
-                resource_policy=ResourceBudgetPolicy(maximum_samples=1),
-            )
-    finally:
-        figure.clear()
 
     class Broken:
         design_samples = model.design_samples

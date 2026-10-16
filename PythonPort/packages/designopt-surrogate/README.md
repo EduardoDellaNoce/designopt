@@ -42,6 +42,12 @@ Configured noise above that floor remains effective. `fit_failure_action="error"
 Invalid options and unrelated callback errors propagate through direct fitting and model selection.
 If reduced fitting also fails, Python's exception context retains the primary failure.
 Numerical recovery adds a bounded attempt with a simpler covariance; it does not establish model accuracy.
+A GP fit with `n` training rows stores `n`-by-`n` covariance arrays and their Cholesky factor, about `8 * n**2` bytes each.
+The factorization takes on the order of `n**3` operations, and every likelihood evaluation repeats it.
+The library does not limit `n`. Prediction processes query rows in fixed blocks of about 32 MiB of temporaries.
+A total-degree polynomial basis in `d` dimensions has `comb(d + p, p)` terms for degree `p`.
+`maximum_terms` (default 100,000) is the enumeration budget for this combinatorial count.
+Fitting stores an `n_samples`-by-`n_terms` feature matrix and solves least squares on it.
 Cascade-forward networks connect original inputs and earlier hidden outputs directly to each later layer.
 Hidden activations are unit outputs after applying their configured activation functions.
 Cascade-network training adds a squared-weight penalty to prediction error. This is L2 regularization, also called weight decay.
@@ -55,7 +61,7 @@ Response uncertainty also includes modeled observation noise.
 Built-in acquisition routes request latent uncertainty from predictors that explicitly support that option.
 An acquisition function assigns each proposed design a score for choosing the next expensive evaluation.
 
-## Active-learning selection and work limits
+## Active-learning selection, budgets, and retained history
 
 Active learning selects new designs from model predictions before invoking the expensive response evaluator.
 Limit routes rank predicted response boundaries with a configurable acquisition score.
@@ -73,23 +79,47 @@ After evaluation, workflows append accepted observations and update or refit the
 Known designs are not evaluated again by default.
 Explicit repeated-evaluation controls permit additional observations of noisy functions.
 
-Learning results retain effective controls and actual completed work counts.
-`LearningWorkPolicy` bounds prediction rows, proposal rounds, retained training rows, and stored trace arrays.
-These limits apply across the full operation, including retry and acquisition optimizer queries.
+Scientific budgets stop a learning run. Each trainer accepts the same four controls:
+
+| Control | Unit | Stop reason |
+| --- | --- | --- |
+| `iterations` | requested rounds | `iterations_completed` |
+| `max_evaluations` | new expensive evaluations, including initialization | `evaluation_budget` |
+| `maximum_model_fits` | initial and update fits | `fit_budget` |
+| `maximum_no_progress_rounds` (default 1) | consecutive rounds without a new design | `no_novel_designs` |
+
+`no_novel_designs` also reports an initialization that found no novel design.
+Top-down training reports `iterations_completed` when the allowance runs out in the last iteration.
+A round starts only while one evaluation and one fit remain.
+The trainers truncate each proposal batch to the remaining evaluation budget.
+For example, rounds of two designs under `max_evaluations=3` evaluate two designs and then one design.
+The run spends the budget exactly and never exceeds it.
+The same rule decides, before the update, whether a round is the final round.
+Budgets limit cost; reaching one does not establish model accuracy or convergence.
+
+Learning results retain effective controls, `evaluated_rows`, `model_fits`, and `completed_rounds`.
+`train_active` also reports `proposal_rounds`, because an all-known candidate pool uses a proposal round but completes no round.
 The trace is the sequence of completed training-round records.
-Set `retain_trace=False` and supply `trace_sink` to pass each completed record to a caller-supplied function.
-Final training data and aggregate work remain available.
+Set `retain_trace=False` and supply `trace_sink` to pass each completed record to a caller-supplied function without storing it.
+Final training data and the round counts remain available.
+
+Retained history costs memory. A trace record stores the selected designs and responses of one round.
+Options that store candidate pools multiply this cost.
+`save_candidates` in the built-in candidate strategies and `retain_candidates` in `train_svm_active`
+store about `8 * number_candidates * (n_dimensions + 1)` bytes per round.
+`save_candidate_acquisition` in `train_active` stores only the scores, `8 * candidate_count` bytes per round.
 
 Snapshot policies can preserve pre-update model state. Deep copying recursively copies nested data according to object copying rules.
 This keeps saved state separate from the mutable model, whose fitted fields can change during training.
+The default snapshot mode keeps metrics only and copies no model.
+A full-model snapshot of a Gaussian process with `n` training rows holds an `n`-by-`n` covariance factor, about `8 * n**2` bytes.
+`save_models=True` keeps one such copy per round. Checkpoints keep one copy per `cadence` rounds and the final round.
+The library does not limit this memory. Choose the snapshot mode, the cadence, and the iteration count to fit the available memory.
 Result records prevent field reassignment and protect copied numeric arrays against ordinary writes. These numeric results are immutable.
 
-High-level top-down mapping with point-prediction models requests 1000 candidates when
-`point_candidate_count` is omitted. Automatic random pools shrink to fit the row cap
-and eighty percent of the estimated-memory cap. Explicit counts must fit before
-physical initialization. The estimate excludes callback workspace.
-`effective_options.route_options["candidate_budget"]` records requested and effective
-counts and estimated storage. Narrow sampler-specific caps remain effective.
+High-level top-down mapping with point-prediction models requests 1000 candidates per random route when
+`point_candidate_count` is omitted. An explicit count, such as one million, replaces the default,
+and supplied acquisition state takes precedence. `effective_options.candidate_count` records the count used.
 
 All learning trainers accept `initial_evaluation_ledger`, a matrix of previously
 evaluated coordinates. Return `evaluation_ledger` on the result for a later run.
@@ -112,9 +142,7 @@ Coordinate/objective-only callbacks provide no convergence evidence. Their valid
 Configuration errors and callback failures still propagate to the caller.
 A callback is a caller-supplied function called during the workflow.
 
-All six regional samplers accept `resource_policy` to bound sample rows and estimated known arrays before allocation.
-The default allows 2,000,000 rows and 512 mebibytes of estimated arrays; exceeding a bound raises `OverflowError`.
-The estimate excludes collaborator and pairwise-distance implementation workspace.
+A random regional pool of `n` candidates in `d` dimensions stores about `8 * n * (4 * d + 8)` bytes while it is ranked.
 Proposal bounds can be narrower than historical training bounds. Line samplers project selected starts without changing observations.
 Their default start selector samples with replacement, so ray starts can use repeated training rows.
 Set `initial_point_selection_options={"replace": False}` for distinct indices when enough training rows are available.
@@ -138,9 +166,8 @@ Enabling repeats preserves multiple observations at the same coordinates, includ
 Acquisition chooses designs for the next physical evaluation.
 
 The classifier's initial `candidate_count` remains a strict request and is validated before physical evaluation or fitting.
-Duplicate retry pools grow up to the requested multiplier, then stop at the row and estimated-array byte caps.
-The byte estimate covers known candidate arrays, not custom sampler or model workspace.
-The effective retry count appears in the result's effective options.
+A duplicate retry draws `candidate_count * duplicate_retry_multiplier` candidates.
+The retry count appears in the result's effective options.
 
 Classifier truth accepts documented signed-infinity requirement signals while rejecting `NaN` (not a number).
 Negative infinity is neutral for an upper-only requirement and fails a finite lower bound.
@@ -153,12 +180,12 @@ The classifier fits finite Boolean labels, so raw infinite response values do no
 Uncertainty validation returns the maximum absolute predicted score among observed classification errors.
 Treat scores on that boundary as uncertain: `abs(score) <= threshold`.
 If no error is observed, the threshold is `None` and status is `NoErrorsObserved`.
-If no candidate was evaluated, status is `InsufficientEvidence` and the threshold remains `None`.
 Unavailable thresholds must not imply trust; use physical evaluation by default.
 This result describes observed coverage and does not establish reliability for unsampled designs.
 Results report checked rows, error counts, and the checked absolute-score range.
 
 `find_uncertainty_score` limits expensive physical evaluations to 500 rows by default.
+The evaluation budget and the candidate count are positive, so the search always checks at least one row.
 Its `evaluation_batch_size` defaults to 64 rows per mapping call.
 The evaluation budget is separate from cheap candidate prediction and batch storage.
 These defaults control cost; they do not guarantee statistical reliability.

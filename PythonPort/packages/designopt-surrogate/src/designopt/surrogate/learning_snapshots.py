@@ -66,15 +66,10 @@ class ActiveLearningSnapshotPolicy:
     """Deterministic (reproducible for the same inputs) retention policy for pre-update
     active-learning state.
 
-    ``METRICS_ONLY`` retains no extra model state and is the memory-safe
-    default. ``PARAMETERS`` calls ``parameter_snapshotter`` at selected
+    ``METRICS_ONLY`` retains no extra model state and is the default.
+    ``PARAMETERS`` calls ``parameter_snapshotter`` at selected
     iterations. ``CHECKPOINTS`` deep-copies full models at its interval, while
     ``FULL_MODELS`` copies the full model at every iteration.
-    If a predictor budget can stop the next proposal unexpectedly, final-state
-    retention captures each completed pre-update state. The workflow keeps one
-    bounded pending record and releases it after the next completed round.
-    This adds one parameter or model copy per completed round. Retention caps
-    include its known arrays. Metrics-only mode makes no model-state copies.
 
     Parameters
     ----------
@@ -85,9 +80,9 @@ class ActiveLearningSnapshotPolicy:
     retain_final : bool, default=True
         Also retain the final iteration when it is off interval. The final
         post-update model is always present in the result independently.
-        Workflows expose this pre-update record as final_checkpoint. When the
-        next proposal reveals finality, live events keep their original cadence
-        and the result provides the final checkpoint without replaying an event.
+        Workflows expose this pre-update record as final_checkpoint.
+        The workflows decide finality before the update of each round, so the live
+        event of the final round already carries its snapshot.
     parameter_snapshotter : ModelParameterSnapshotter, optional
         Required only for ``PARAMETERS`` mode and rejected for other modes.
 
@@ -97,6 +92,16 @@ class ActiveLearningSnapshotPolicy:
     at selected rounds.
     A deep copy also copies nested data. Cadence is the interval between retained
     rounds, counted from one.
+
+    Memory and run-time cost. Each full-model snapshot holds a deep copy of the
+    pre-update model. A Gaussian process with ``n`` training rows stores its training
+    arrays and an ``n``-by-``n`` covariance factor, about ``8 * n**2`` bytes.
+    ``FULL_MODELS`` keeps one copy per round, so a run that adds ``b`` rows per round for
+    ``k`` rounds keeps about ``8 * k * (n + k * b)**2`` bytes at most.
+    ``CHECKPOINTS`` keeps about ``k / cadence + 1`` copies. ``PARAMETERS`` keeps what
+    ``parameter_snapshotter`` returns. The copy time grows with the copied state.
+    The library does not limit this memory. Choose the mode, the cadence, and the
+    iteration count so the retained copies fit the available memory.
     """
 
     mode: SnapshotMode = SnapshotMode.METRICS_ONLY
@@ -204,7 +209,8 @@ def _capture_model_snapshot[T](
     iteration, total_iterations : int
         Current one-based round and requested nonnegative round count.
     actual_final : bool, default=False
-        Current completed round is final because of configured work or progress.
+        Current round is final because a budget, the iteration count, or the
+        no-progress allowance forbids the next round.
 
     Returns
     -------

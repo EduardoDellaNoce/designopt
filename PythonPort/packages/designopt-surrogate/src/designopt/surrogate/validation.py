@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from typing import Literal
 
 import numpy as np
@@ -30,7 +30,6 @@ from designopt.core import (
 )
 from designopt.core.arrays import FloatArray, ImmutableArrayRecord
 from designopt.core.geometry import Box, bounding_boxes
-from designopt.core.resources import ResourceBudgetPolicy
 from designopt.surrogate.active_learning import (
     uniform_design_box_sampler,
 )
@@ -41,12 +40,6 @@ from designopt.surrogate.learning_boundaries import (
     _evaluate_bottom_up,
     _use_performance,
     _validate_box_sample,
-)
-from designopt.surrogate.learning_work import (
-    LearningLedger,
-    LearningWorkEvidence,
-    LearningWorkPolicy,
-    effective_work_policy,
 )
 from designopt.surrogate.metrics import RegressionMetrics, regression_metrics
 from designopt.surrogate.model_protocols import (
@@ -110,7 +103,6 @@ class CrossValidationResult(ImmutableArrayRecord):
     fold_metrics: tuple[RegressionMetrics, ...] = ()
     folds: tuple[CrossValidationFold, ...] = ()
     save_only_performance_metrics: bool = False
-    work: LearningWorkEvidence = field(default_factory=LearningWorkEvidence)
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -165,13 +157,13 @@ class UncertaintyValidationIteration(ImmutableArrayRecord):
 class UncertaintyScoreSearchResult(ImmutableArrayRecord):
     """Bounded score-stratified evidence with an optional observed-error threshold.
 
-    ``threshold`` remains None when no error was observed. ``status`` distinguishes
-    ``NoErrorsObserved`` from ``InsufficientEvidence``, which means no row was checked.
+    ``threshold`` remains None with ``status='NoErrorsObserved'`` when no error was
+    observed. The search checks at least one row, because the evaluation budget and the
+    candidate count are positive.
     ``tested_rows`` and ``error_count`` count completed observations. The absolute
     predicted-score range describes checked rows, not a certified interval.
 
-    ``requested_evaluation_budget`` records the caller's physical-row cap.
-    ``evaluation_budget`` includes a smaller supplied resource-policy cap.
+    ``evaluation_budget`` records the caller's physical-row budget.
     ``evaluation_batch_size`` bounds physical rows per mapping call. Candidate
     prediction remains separate from expensive physical evaluation.
     """
@@ -185,17 +177,15 @@ class UncertaintyScoreSearchResult(ImmutableArrayRecord):
     evaluated_score: FloatArray
     evaluated_label: FloatArray
     iterations: tuple[UncertaintyValidationIteration, ...]
-    status: Literal["ObservedErrors", "NoErrorsObserved", "InsufficientEvidence"]
+    status: Literal["ObservedErrors", "NoErrorsObserved"]
     tested_rows: int
     error_count: int
-    tested_absolute_score_range: tuple[float, float] | None
+    tested_absolute_score_range: tuple[float, float]
     candidate_count: int
-    requested_evaluation_budget: int
     evaluation_budget: int
     evaluation_batch_size: int
     conversion_policy: DeficitConversionPolicy | None = None
     scoring_policy: DeficitScoringPolicy | None = None
-    work: LearningWorkEvidence = field(default_factory=LearningWorkEvidence)
 
 
 def cross_validate(
@@ -214,7 +204,6 @@ def cross_validate(
     diagnostic_weights: FloatArray | None = None,
     fit_metadata: FitMetadataPolicy | None = None,
     fit_adapter: FitAdapter | None = None,
-    work_policy: LearningWorkPolicy | None = None,
 ) -> CrossValidationResult:
     """Fit deterministic (reproducible for the same inputs) folds without depending on scikit-learn.
 
@@ -235,7 +224,10 @@ def cross_validate(
         Explicit partition specification taking precedence over ``n_folds``.
     save_only_performance_metrics : bool, default=False
         Omit the data-heavy :class:`CrossValidationFold` records when true;
-        aggregate and per-fold metrics are still retained.
+        aggregate and per-fold metrics are still retained. Each fold record copies
+        the training and validation data and keeps its fitted model, so the records
+        store about ``8 * n_folds * n_samples * (n_dimensions + n_outputs)`` bytes
+        of arrays plus the fold models.
     shuffle : bool, default=True
         Randomize sample order before assigning balanced scalar-count folds.
         Explicit assignment vectors are never shuffled.
@@ -258,8 +250,6 @@ def cross_validate(
     fit_adapter : callable, optional
         Receives (model, designs, measures, training_weights, fit_metadata) and
         returns the fitted model. Use for metadata beyond built-in adapters.
-    work_policy : LearningWorkPolicy, optional
-        Predictor-row, fold-round, retained-training and evidence controls.
     n_predictors : int, optional
         Predictor count excluding the intercept. Omission uses the fitted
         model's ``n_predictors`` when available; otherwise adjusted R-squared
@@ -369,20 +359,6 @@ def cross_validate(
             if not np.any(diagnostics[folds == fold] > 0):
                 raise ValueError(f"diagnostic_weights must have positive mass in fold {fold + 1}")
     metadata = (fit_metadata or FitMetadataPolicy()).subset(np.arange(x.shape[0]), x.shape[0])
-    ledger = LearningLedger(effective_work_policy(work_policy, ResourceBudgetPolicy()))
-    ledger.require_training(x.shape[0])
-    if (
-        ledger.policy.maximum_predictor_rows is not None
-        and x.shape[0] > ledger.policy.maximum_predictor_rows
-    ):
-        raise OverflowError("maximum_predictor_rows insufficient for cross-validation rows")
-    if (
-        ledger.policy.maximum_proposal_rounds is not None
-        and number_folds > ledger.policy.maximum_proposal_rounds
-    ):
-        raise OverflowError("maximum_proposal_rounds insufficient for cross-validation folds")
-    if not save_only_performance_metrics and ledger.policy.retain_trace:
-        ledger.require_retention(number_folds * x.shape[0] * (3 * x.shape[1] + 3 * y.shape[1]) * 8)
 
     def fit_rows(indices: np.ndarray) -> TrainableModel:
         """Fit a fresh model with metadata selected on both covariance axes.
@@ -420,7 +396,6 @@ def cross_validate(
             if selected_metadata.static_options or selected_metadata.row_metadata:
                 keywords["fit_metadata"] = selected_metadata
             model = model.fit(x[indices], y[indices], **keywords)
-        ledger.fit_completed(model)
         return model
 
     predictions = np.empty_like(y)
@@ -435,15 +410,10 @@ def cross_validate(
                 fold + 1,
                 number_folds,
             )
-        if not ledger.begin_round():
-            raise OverflowError("maximum_proposal_rounds insufficient for cross-validation folds")
         model = fit_rows(np.flatnonzero(~held_out))
-        ledger.request_prediction(int(np.count_nonzero(held_out)))
         fold_prediction = validate_prediction_batch(
             model.predict(x[held_out]), int(np.count_nonzero(held_out)), y.shape[1]
         ).mean
-        ledger.completed_predictor_rows += int(np.count_nonzero(held_out))
-        ledger.completed_rounds += 1
         predictions[held_out] = fold_prediction
         predictors = (
             n_predictors if n_predictors is not None else getattr(model, "n_predictors", None)
@@ -455,7 +425,7 @@ def cross_validate(
             n_predictors=predictors,
         )
         fold_metrics.append(metrics)
-        if not save_only_performance_metrics and ledger.policy.retain_trace:
+        if not save_only_performance_metrics:
             fold_records.append(
                 CrossValidationFold(
                     fold=fold,
@@ -468,10 +438,7 @@ def cross_validate(
                     metrics=metrics,
                 )
             )
-    for record in fold_records:
-        ledger.retain(record)
     fitted = fit_rows(np.arange(x.shape[0]))
-    ledger.retain((predictions, y, folds, fitted))
     return CrossValidationResult(
         predictions=predictions,
         true_measures=y.copy(),
@@ -488,7 +455,6 @@ def cross_validate(
         fold_metrics=tuple(fold_metrics),
         folds=tuple(fold_records),
         save_only_performance_metrics=bool(save_only_performance_metrics),
-        work=ledger.evidence(),
     )
 
 
@@ -663,11 +629,9 @@ def find_uncertainty_score(
     evaluation_batch_size: int = 64,
     rng: np.random.Generator | None = None,
     maximum_evaluations: int = 500,
-    resource_policy: ResourceBudgetPolicy | None = None,
     conversion_policy: DeficitConversionPolicy | None = None,
     scoring_policy: DeficitScoringPolicy | None = None,
     normalization_reference: FloatArray | None = None,
-    work_policy: LearningWorkPolicy | None = None,
 ) -> UncertaintyScoreSearchResult:
     """Estimate the maximum observed error score over score-stratified candidates.
 
@@ -691,7 +655,9 @@ def find_uncertainty_score(
     sampling_options : mapping, optional
         Keyword arguments forwarded to ``sampling_function``.
     number_candidate_samples : int, default=100000
-        Positive candidate-pool size.
+        Positive candidate-pool size. The result keeps the sorted pool and five
+        aligned score arrays, about ``8 * number_candidate_samples * (n_dimensions
+        + n_outputs + 5)`` bytes.
     evaluation_batch_size : int, default=64
         Maximum physical rows per bottom-up mapping call. This controls batch
         storage independently of the total physical-evaluation budget.
@@ -700,11 +666,9 @@ def find_uncertainty_score(
         when omitted.
 
     maximum_evaluations : int, default=500
-        Hard expensive-row cap over the candidate pool; unchecked results are
+        Hard expensive-row budget over the candidate pool; unchecked results are
         NaN. No observed misclassification returns threshold None and an explicit
-        status. The default is a work policy, not a statistical guarantee.
-    resource_policy : ResourceBudgetPolicy, optional
-        Bounds candidate arrays/counts and the expensive-row cap.
+        status. The default limits cost; it is not a statistical guarantee.
     conversion_policy : DeficitConversionPolicy, optional
         Normalization and directional limit weights. If supplied, override the limit
         arguments. Freeze normalization to the observed reference.
@@ -720,10 +684,9 @@ def find_uncertainty_score(
         Sampling box, candidates sorted by absolute predicted score, predicted
         deficits/scores/labels, sparse evaluated scores and labels, search
         threshold, and complete iteration trace. Counts, checked absolute-score
-        range, and effective budgets describe completed coverage. Unchecked
-        entries in both evaluated arrays remain NaN. Zero checked rows report
-        ``InsufficientEvidence``; checked rows without errors report
-        ``NoErrorsObserved``. Both leave threshold unavailable.
+        range, and the evaluation budget describe completed coverage. Unchecked
+        entries in both evaluated arrays remain NaN. Checked rows without errors
+        report ``NoErrorsObserved`` and leave the threshold unavailable.
 
     Candidates are sorted by absolute predicted score and up to
     ``maximum_evaluations`` (default 500) evenly spaced ranks are evaluated.
@@ -758,24 +721,12 @@ def find_uncertainty_score(
     ):
         if isinstance(value, bool) or not isinstance(value, int) or value < 1:
             raise ValueError(f"{name} must be a positive integer")
-    resource = resource_policy or ResourceBudgetPolicy()
-    ledger = LearningLedger(effective_work_policy(work_policy, resource))
-    resource.require_at_most(number_candidate_samples, "maximum_samples", "uncertainty candidates")
-    requested_evaluation_budget = maximum_evaluations
-    if resource_policy is not None:
-        maximum_evaluations = min(maximum_evaluations, resource.maximum_evaluations)
     use_performance = _use_performance(measure_choice)
     training = model.design_samples
     measure_train = model.measures
     if training is None or measure_train is None:
         raise ValueError("model must contain fitted training designs and measures")
     training_designs = _real_numeric_array(training, "training designs")
-    if training_designs.ndim == 2:
-        resource.estimate_allocation(
-            number_candidate_samples,
-            training_designs.shape[1] + 8,
-            operation="uncertainty candidates",
-        )
     training_measures = _real_numeric_array(measure_train, "training measures")
     if training_measures.ndim == 1:
         training_measures = training_measures[:, None]
@@ -788,10 +739,6 @@ def find_uncertainty_score(
         or np.any(~np.isfinite(training_measures))
     ):
         raise ValueError("model training data must be finite aligned matrices")
-    ledger.require_training(training_designs.shape[0])
-    ledger.require_retention(
-        number_candidate_samples * (training_designs.shape[1] + training_measures.shape[1] + 5) * 8
-    )
     conversion = _frozen_conversion(
         conversion_policy,
         lower_limits,
@@ -822,11 +769,9 @@ def find_uncertainty_score(
         raise ValueError(
             "sampling_function must return a finite number_candidate_samples-by-dimension matrix"
         )
-    ledger.request_prediction(candidates.shape[0])
     predicted_measures = validate_prediction_batch(
         model.predict(candidates), candidates.shape[0], training_measures.shape[1]
     ).mean
-    ledger.completed_predictor_rows += candidates.shape[0]
     if predicted_measures.shape[1] != training_measures.shape[1]:
         raise ValueError("model prediction width does not match its training measures")
     predicted_deficit, _ = conversion.convert(predicted_measures)
@@ -849,8 +794,6 @@ def find_uncertainty_score(
         )
     )
     for iteration, start in enumerate(range(0, coverage.size, evaluation_batch_size), 1):
-        if not ledger.begin_round():
-            break
         check = coverage[start : start + evaluation_batch_size]
         evaluate_indices = check
         evaluation = _evaluate_bottom_up(
@@ -877,35 +820,17 @@ def find_uncertainty_score(
             np.asarray(evaluated_label[evaluate_indices], dtype=bool),
             check.copy(),
         )
-        ledger.completed_rounds += 1
-        if ledger.policy.retain_trace:
-            ledger.retain(record)
-            records.append(record)
+        records.append(record)
     observed = np.isfinite(evaluated_label)
     errors = observed & (predicted_label != evaluated_label)
     tested_rows = int(np.count_nonzero(observed))
     error_count = int(np.count_nonzero(errors))
     threshold = float(np.max(np.abs(predicted_score[errors]))) if error_count else None
-    status: Literal["ObservedErrors", "NoErrorsObserved", "InsufficientEvidence"] = (
-        "ObservedErrors"
-        if error_count
-        else ("NoErrorsObserved" if tested_rows else "InsufficientEvidence")
+    status: Literal["ObservedErrors", "NoErrorsObserved"] = (
+        "ObservedErrors" if error_count else "NoErrorsObserved"
     )
     absolute_score = np.abs(predicted_score[observed])
-    tested_absolute_score_range = (
-        (float(np.min(absolute_score)), float(np.max(absolute_score))) if tested_rows else None
-    )
-
-    ledger.retain(
-        (
-            candidates,
-            predicted_deficit,
-            predicted_score,
-            predicted_label,
-            evaluated_score,
-            evaluated_label,
-        )
-    )
+    tested_absolute_score_range = (float(np.min(absolute_score)), float(np.max(absolute_score)))
     return UncertaintyScoreSearchResult(
         threshold=threshold,
         sampling_box=sampling_box,
@@ -921,10 +846,8 @@ def find_uncertainty_score(
         error_count=error_count,
         tested_absolute_score_range=tested_absolute_score_range,
         candidate_count=number_candidate_samples,
-        requested_evaluation_budget=requested_evaluation_budget,
         evaluation_budget=maximum_evaluations,
         evaluation_batch_size=evaluation_batch_size,
         conversion_policy=conversion,
         scoring_policy=scoring,
-        work=ledger.evidence(),
     )

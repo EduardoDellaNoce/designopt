@@ -1,6 +1,6 @@
 """Verify surrogate boundary repairs with controlled collaborators and analytic limits.
 
-Learning callbacks expose known candidates, immutable arrays, and bounded work.
+Learning callbacks expose known candidates, immutable arrays, and evaluation budgets.
 Kernel checks use the zero-covariance and large-shape analytic limits.
 These tests observe public predictions, returned history, and rejected configuration.
 
@@ -19,7 +19,6 @@ from numpy.testing import assert_allclose
 
 from designopt.core.arrays import BoolArray, FloatArray
 from designopt.core.geometry import Box
-from designopt.core.resources import ResourceBudgetPolicy
 from designopt.surrogate.active_learning import (
     BayesianUncertaintyIteration,
     BayesianUncertaintyResult,
@@ -34,7 +33,6 @@ from designopt.surrogate.classification import (
 )
 from designopt.surrogate.gaussian_process import GaussianProcessSurrogate
 from designopt.surrogate.learning_snapshots import ActiveLearningSnapshotPolicy, SnapshotMode
-from designopt.surrogate.learning_work import LearningLedger, LearningWorkPolicy
 from designopt.surrogate.models import LinearSurrogate, Prediction
 from designopt.surrogate.sampling import (
     sample_exploration_line_search,
@@ -82,8 +80,10 @@ class _ResponseModel:
         )
 
     def predict(self, designs: FloatArray) -> Prediction:
-        """Return analytic means and fixed uncertainty for candidate-ranking controls."""
-        return Prediction(designs[:, :1], np.ones((designs.shape[0], 1)))
+        """Return the analytic mean x in every fitted output column with unit uncertainty."""
+        columns = 1 if self.measures is None else self.measures.shape[1]
+        mean = np.repeat(designs[:, :1], columns, axis=1)
+        return Prediction(mean, np.ones_like(mean))
 
 
 class _NoCopyResponseModel(_ResponseModel):
@@ -120,31 +120,38 @@ def _response(designs: FloatArray) -> FloatArray:
     return designs[:, :1]
 
 
-def _budgeted_checkpoint_run(
+_INITIAL_DESIGNS = np.array([[0.0]])
+_ROUND_DESIGNS = (np.array([[0.3], [0.2]]), np.array([[0.6], [0.7]]))
+
+
+def _two_responses(designs: FloatArray) -> FloatArray:
+    """Evaluate the analytic response y=x in two identical output columns."""
+    return np.hstack((designs[:, :1], designs[:, :1]))
+
+
+def _uneven_budget_run(
     route: str,
     policy: ActiveLearningSnapshotPolicy,
-    work: LearningWorkPolicy,
     events: list[TopDownIteration | BayesianUncertaintyIteration | SvmActiveLearningIteration],
     *,
-    completed: int = 1,
+    retain_trace: bool = True,
     copyable: bool = True,
 ) -> TopDownActiveLearningResult | BayesianUncertaintyResult | SvmActiveLearningResult:
-    """Control each learning route so the next proposal ends before completing a record.
+    """Run two-design rounds under a budget of three new evaluations.
 
-    Return the route's public result. Finite coordinate sequences supply the requested
-    completed rounds. Query sizes or a classifier retry make the next proposal exceed
-    its predictor budget. The fixture keeps learning decisions inside each real trainer.
+    Every route resumes from one observation at x=0 and proposes the same two novel
+    designs in each round. Top-down uses one controlled strategy call per round.
+    Bayesian learning proposes one design for each of two outputs. The classifier
+    selects two designs per round. The learning decisions stay inside each real trainer.
     """
-    model_type = _ResponseModel if copyable else _NoCopyResponseModel
-    model = model_type().fit(np.array([[0.0]]), np.array([[0.0]]))
-    novel = [np.array([[0.25 * index]]) for index in range(1, completed + 1)]
-    choices = iter(novel)
+    rounds = iter(_ROUND_DESIGNS)
     if route == "top_down":
+        model_type = _ResponseModel if copyable else _NoCopyResponseModel
 
         def strategy(request: CandidateRequest) -> CandidateSelection:
-            """Request two rows before selecting a controlled novel design."""
-            request.model.predict(np.array([[0.25], [0.75]]))
-            return CandidateSelection(next(choices), np.ones(1))
+            """Propose the next controlled pair of novel designs."""
+            designs = next(rounds)
+            return CandidateSelection(designs, np.ones(designs.shape[0]))
 
         return train_top_down(
             model_type,
@@ -152,59 +159,109 @@ def _budgeted_checkpoint_run(
             np.empty((0, 1)),
             Box([0], [1]),
             upper_limits=1,
-            initial_model=model,
-            iterations=completed + 2,
+            initial_model=model_type().fit(_INITIAL_DESIGNS, np.array([[0.0]])),
+            iterations=4,
+            individual_limit_cadence=np.inf,
             limit_strategy=strategy,
+            max_evaluations=3,
             snapshot_policy=policy,
-            work_policy=work,
+            retain_trace=retain_trace,
             trace_sink=events.append,
         )
     if route == "bayesian":
+        model_type = _ResponseModel if copyable else _NoCopyResponseModel
+        choices = iter(np.vstack(_ROUND_DESIGNS))
 
         def optimizer(acquisition: Callable[[FloatArray], FloatArray], *_: object) -> FloatArray:
-            """Use two uncertainty queries; the trainer also scores its returned row."""
-            acquisition(np.array([[0.25], [0.75]]))
-            return next(choices)
+            """Return the next controlled design for one output."""
+            return next(choices)[None, :]
 
         return train_bayesian_uncertainty(
-            _response,
+            _two_responses,
             Box([0], [1]),
-            initial_model=model,
-            iterations=completed + 2,
+            initial_model=model_type().fit(_INITIAL_DESIGNS, np.array([[0.0, 0.0]])),
+            iterations=4,
             batch_size=1,
-            sampling_function=lambda *_: np.array([[0.25]]),
+            sampling_function=lambda *_: np.array([[0.5]]),
             optimizer=optimizer,
+            max_evaluations=3,
             snapshot_policy=policy,
-            work_policy=work,
+            retain_trace=retain_trace,
             trace_sink=events.append,
             logging_level=None,
         )
     classifier_type = _BoundaryClassifier if copyable else _NoCopyBoundaryClassifier
-    pools = iter([*novel, novel[-1], np.array([[0.75], [0.8]])])
     return train_svm_active(
         _response,
         Box([0], [1]),
         upper_limits=0.5,
-        initial_model=classifier_type(np.array([[0.0]]), np.array([True])),
+        initial_model=classifier_type(_INITIAL_DESIGNS.copy(), np.array([True])),
         classifier_trainer=lambda designs, labels, *_: classifier_type(
             designs.copy(), labels.copy()
         ),
-        iterations=completed + 2,
-        candidate_count=1,
-        duplicate_retry_multiplier=2,
-        sampling_function=lambda *_: next(pools),
+        iterations=4,
+        candidate_count=2,
+        number_new_samples_per_iteration=2,
+        sampling_function=lambda *_: next(rounds),
+        max_evaluations=3,
         snapshot_policy=policy,
-        work_policy=work,
+        retain_trace=retain_trace,
         trace_sink=events.append,
         logging_level=None,
     )
 
 
-def _checkpoint_budget(route: str, completed: int = 1) -> int:
-    """Return the manual row cap that permits completed rounds and rejects the next query."""
-    return {"top_down": 2 * completed + 1, "bayesian": 3 * completed + 1, "svm": completed + 1}[
-        route
-    ]
+def _snapshot_designs(
+    record: TopDownIteration | BayesianUncertaintyIteration | SvmActiveLearningIteration,
+) -> FloatArray | None:
+    """Return the retained pre-update training designs of a record, or None."""
+    if record.model_parameters_before_update is not None:
+        return np.asarray(record.model_parameters_before_update)
+    if record.model_before_update is not None:
+        return np.asarray(record.model_before_update.design_samples)
+    return None
+
+
+class _LatentAwareModel(_ResponseModel):
+    """Predict y=x with latent deviation 0.1 and response deviation 0.5."""
+
+    def predict(self, designs: FloatArray, *, uncertainty_kind: str | None = None) -> Prediction:
+        """Return the deviation of the requested kind; response is the default kind."""
+        kind = "latent" if uncertainty_kind == "latent" else "response"
+        mean = designs[:, :1]
+        return Prediction(mean, np.full_like(mean, 0.1 if kind == "latent" else 0.5), kind)
+
+
+def test_custom_strategy_sees_latent_acquisition_uncertainty() -> None:
+    """A custom strategy that calls request.model.predict receives latent uncertainty.
+
+    The model adds noise variance 0.5**2 - 0.1**2 = 0.24 only to response uncertainty,
+    so latent deviation 0.1 identifies the acquisition quantity.
+    """
+    seen: list[tuple[Prediction, FloatArray | None]] = []
+
+    def strategy(request: CandidateRequest) -> CandidateSelection:
+        """Record the strategy view of the model, then propose one novel design."""
+        seen.append(
+            (request.model.predict(np.array([[0.25], [0.75]])), request.model.design_samples)
+        )
+        return CandidateSelection(np.array([[0.5]]), np.ones(1))
+
+    train_top_down(
+        _LatentAwareModel,
+        _response,
+        np.array([[0.0]]),
+        Box([0], [1]),
+        upper_limits=1,
+        iterations=1,
+        individual_limit_cadence=np.inf,
+        limit_strategy=strategy,
+    )
+    prediction, designs = seen[0]
+    assert prediction.uncertainty_kind == "latent"
+    assert_allclose(prediction.standard_deviation, [[0.1], [0.1]], atol=1e-12)
+    assert_allclose(prediction.mean, [[0.25], [0.75]], atol=1e-12)
+    assert_allclose(designs, [[0.0]], atol=1e-12)
 
 
 @pytest.mark.parametrize("strategy_type", [LimitCandidateStrategy, ExplorationCandidateStrategy])
@@ -406,31 +463,6 @@ def test_tiny_length_scale_preserves_coincident_covariance(kernel: str) -> None:
     assert np.all(np.isfinite(prediction.standard_deviation))
 
 
-def test_native_distance_recovery_respects_prediction_and_covariance_caps() -> None:
-    """Tiny-scale recovery respects matrix bounds and rejects an undersized query cap."""
-    settings = {
-        "kernel": "matern32",
-        "standardize": False,
-        "basis": "zero",
-        "length_scale": 1e-320,
-        "noise": 0.1,
-        "optimize_hyperparameters": False,
-    }
-    designs = np.array([[1.0], [2.0]])
-    measures = np.array([[0.0], [1.0]])
-    with pytest.raises(ValueError, match="maximum_covariance_matrix_bytes"):
-        GaussianProcessSurrogate(**settings, maximum_covariance_matrix_bytes=31).fit(
-            designs, measures
-        )
-    model = GaussianProcessSurrogate(
-        **settings, maximum_covariance_matrix_bytes=32, prediction_working_memory_bytes=34
-    ).fit(designs, measures)
-    assert_allclose(model.predict(designs).mean, [[0.0], [0.9090909090909091]], atol=1e-10)
-    model.prediction_working_memory_bytes = 33
-    with pytest.raises(ValueError, match="prediction_working_memory_bytes"):
-        model.predict(designs)
-
-
 def test_basic_learning_retries_known_pools_within_the_allowance() -> None:
     """The second proposal can supply a novel row without fitting an empty first round."""
     pools = iter([np.array([[0.0]]), np.array([[0.25]])])
@@ -445,12 +477,12 @@ def test_basic_learning_retries_known_pools_within_the_allowance() -> None:
         iterations=2,
         candidate_count=1,
         sampling_function=lambda *_: next(pools),
-        work_policy=LearningWorkPolicy(maximum_no_progress_rounds=2),
+        maximum_no_progress_rounds=2,
     )
     assert_allclose(result.design_samples, [[0.0], [0.25]], atol=1e-12)
-    assert result.work.proposal_rounds == 2
+    assert result.proposal_rounds == 2
     assert result.model_fits == 2
-    assert result.work.completed_rounds == 1
+    assert result.completed_rounds == 1
 
 
 def test_basic_no_progress_allowance_stops_an_all_known_sampler() -> None:
@@ -466,12 +498,12 @@ def test_basic_no_progress_allowance_stops_an_all_known_sampler() -> None:
         iterations=5,
         candidate_count=1,
         sampling_function=lambda *_: np.array([[0.0]]),
-        work_policy=LearningWorkPolicy(maximum_no_progress_rounds=2),
+        maximum_no_progress_rounds=2,
     )
     assert result.stop_reason == "no_novel_designs"
-    assert result.work.proposal_rounds == 2
+    assert result.proposal_rounds == 2
     assert result.evaluated_rows == 1
-    assert result.work.completed_rounds == 0
+    assert result.completed_rounds == 0
 
 
 @pytest.mark.parametrize("value", [1.5, True, None])
@@ -515,11 +547,67 @@ def test_top_down_iterations_are_rejected_before_initial_sampling(value: object)
         )
 
 
+@pytest.mark.parametrize("route", ["top_down", "bayesian", "svm"])
 @pytest.mark.parametrize("value", [None, 0, -1, 1.5, True])
-def test_no_progress_control_requires_a_positive_integer(value: object) -> None:
-    """A required retry allowance cannot use the optional-cap None convention."""
+def test_no_progress_control_requires_a_positive_integer(route: str, value: object) -> None:
+    """A required retry allowance cannot use the optional-budget None convention."""
     with pytest.raises(ValueError, match="maximum_no_progress_rounds"):
-        LearningWorkPolicy(maximum_no_progress_rounds=value)
+        if route == "top_down":
+            train_top_down(
+                _ResponseModel,
+                _response,
+                np.array([[0.0]]),
+                Box([0], [1]),
+                maximum_no_progress_rounds=value,  # type: ignore[arg-type]
+            )
+        elif route == "bayesian":
+            train_bayesian_uncertainty(
+                _response,
+                Box([0], [1]),
+                maximum_no_progress_rounds=value,  # type: ignore[arg-type]
+                logging_level=None,
+            )
+        else:
+            train_svm_active(
+                _response,
+                Box([0], [1]),
+                maximum_no_progress_rounds=value,  # type: ignore[arg-type]
+                logging_level=None,
+            )
+
+
+def test_basic_no_progress_control_requires_a_positive_integer() -> None:
+    """The basic trainer rejects a zero allowance before evaluating its initial designs."""
+
+    def forbidden(_: FloatArray) -> FloatArray:
+        """Fail if an invalid allowance reaches a physical evaluator."""
+        pytest.fail("invalid allowance reached evaluation")
+
+    with pytest.raises(ValueError, match="maximum_no_progress_rounds"):
+        train_active(
+            _ResponseModel,
+            forbidden,
+            np.array([[0.0]]),
+            lower_bounds=np.array([0]),
+            upper_bounds=np.array([1]),
+            lower_limits=np.array([-np.inf]),
+            upper_limits=np.array([1]),
+            iterations=1,
+            maximum_no_progress_rounds=0,
+        )
+
+
+@pytest.mark.parametrize("value", [1, None, "yes"])
+def test_retain_trace_control_requires_a_bool(value: object) -> None:
+    """Only an exact bool selects whether completed records are stored."""
+    with pytest.raises(TypeError, match="retain_trace"):
+        train_top_down(
+            _ResponseModel,
+            _response,
+            np.array([[0.0]]),
+            Box([0], [1]),
+            retain_trace=value,  # type: ignore[arg-type]
+        )
 
 
 def test_cross_validation_checks_every_diagnostic_fold_before_model_creation() -> None:
@@ -553,7 +641,7 @@ def test_cross_validation_keeps_zero_entries_when_each_fold_has_positive_mass() 
 
 
 def _mapping_run(
-    work_policy: LearningWorkPolicy,
+    retain_trace: bool,
     sink: Callable[[TopDownIteration], None] | None = None,
 ) -> TopDownActiveLearningResult:
     """Evaluate one novel mapping row with a wide unselected response channel."""
@@ -572,142 +660,21 @@ def _mapping_run(
         iterations=1,
         initial_sampling_function=lambda *_: np.array([[0.0]]),
         limit_strategy=lambda _: CandidateSelection(np.array([[0.5]]), np.ones(1)),
-        work_policy=work_policy,
+        retain_trace=retain_trace,
         trace_sink=sink,
         logging_level=None,
     )
 
 
-def test_mapping_retention_charges_complete_response_channels() -> None:
-    """A retained wide physical channel cannot escape a small trace byte cap."""
-    with pytest.raises(OverflowError, match="maximum_retained_bytes"):
-        _mapping_run(LearningWorkPolicy(maximum_retained_bytes=512))
-    result = _mapping_run(LearningWorkPolicy(maximum_retained_bytes=20_000))
-    assert result.work.retained_bytes >= 8_000 + 40
-    assert result.work.retained_bytes <= 20_000
-    assert_allclose(result.iterations[0].performance, [[0.5]], atol=1e-12)
-
-
 def test_mapping_streaming_does_not_accumulate_wide_response_channels() -> None:
     """Metrics-only streaming keeps complete live channels without retained trace storage."""
     seen: list[TopDownIteration] = []
-    result = _mapping_run(
-        LearningWorkPolicy(maximum_retained_bytes=512, retain_trace=False), seen.append
-    )
+    result = _mapping_run(False, seen.append)
     assert result.iterations == ()
-    assert result.work.retained_bytes == 0
+    assert result.completed_rounds == 1
     assert_allclose(seen[0].performance, [[0.5]], atol=1e-12)
     assert_allclose(seen[0].physical_feasibility, np.ones((1, 1_000)), atol=1e-12)
     assert result.final_checkpoint is None
-
-
-@pytest.mark.parametrize("mode", [SnapshotMode.CHECKPOINTS, SnapshotMode.PARAMETERS])
-@pytest.mark.parametrize("retain_trace", [False, True])
-def test_uneven_predictor_budget_retains_the_actual_pre_update_checkpoint(
-    mode: SnapshotMode,
-    retain_trace: bool,
-) -> None:
-    """An unexpected next-round stop preserves the last pre-update state without sink replay."""
-
-    def strategy(request: CandidateRequest) -> CandidateSelection:
-        """Use two predictor rows per proposal so a three-row budget ends unevenly."""
-        request.model.predict(np.array([[0.25], [0.5]]))
-        return CandidateSelection(np.array([[0.25]]), np.ones(1))
-
-    seen: list[TopDownIteration] = []
-    policy = ActiveLearningSnapshotPolicy(
-        mode,
-        cadence=10,
-        parameter_snapshotter=(lambda model: model.measures)
-        if mode is SnapshotMode.PARAMETERS
-        else None,
-    )
-    result = train_top_down(
-        _ResponseModel,
-        _response,
-        np.array([[0.0]]),
-        Box([0], [1]),
-        upper_limits=1,
-        iterations=3,
-        limit_strategy=strategy,
-        trace_sink=seen.append,
-        work_policy=LearningWorkPolicy(maximum_predictor_rows=3, retain_trace=retain_trace),
-        snapshot_policy=policy,
-    )
-    assert result.stop_reason == "predictor_row_budget"
-    assert result.work.completed_rounds == 1
-    checkpoint = result.final_checkpoint
-    assert checkpoint is not None
-    if mode is SnapshotMode.CHECKPOINTS:
-        assert checkpoint.model_before_update is not None
-        assert_allclose(checkpoint.model_before_update.design_samples, [[0.0]], atol=1e-12)
-    else:
-        assert_allclose(checkpoint.model_parameters_before_update, [[0.0]], atol=1e-12)
-    assert_allclose(result.design_samples, [[0.0], [0.25]], atol=1e-12)
-    assert result.model is not None
-    assert_allclose(result.model.measures, [[0.0], [0.25]], atol=1e-12)
-    assert [event.iteration for event in seen] == [1]
-    assert seen[0].model_before_update is None
-    assert seen[0].model_parameters_before_update is None
-    if retain_trace:
-        assert result.iterations[-1].model_before_update is not None or (
-            result.iterations[-1].model_parameters_before_update is not None
-        )
-    else:
-        assert result.iterations == ()
-    assert (
-        0
-        < result.work.retained_bytes
-        <= result.effective_options.work_policy.maximum_retained_bytes
-    )
-
-
-@pytest.mark.parametrize("route", ["bayesian", "svm"])
-@pytest.mark.parametrize("mode", [SnapshotMode.CHECKPOINTS, SnapshotMode.PARAMETERS])
-@pytest.mark.parametrize("retain_trace", [False, True])
-def test_counterpart_budget_stops_retain_final_state_without_replaying_events(
-    route: str, mode: SnapshotMode, retain_trace: bool
-) -> None:
-    """Optimizer queries and classifier retries preserve the actual final pre-update state."""
-    policy = ActiveLearningSnapshotPolicy(
-        mode,
-        cadence=10,
-        parameter_snapshotter=(lambda model: model.design_samples)
-        if mode is SnapshotMode.PARAMETERS
-        else None,
-    )
-    events: list[TopDownIteration | BayesianUncertaintyIteration | SvmActiveLearningIteration] = []
-    result = _budgeted_checkpoint_run(
-        route,
-        policy,
-        LearningWorkPolicy(
-            maximum_predictor_rows=_checkpoint_budget(route), retain_trace=retain_trace
-        ),
-        events,
-    )
-    assert result.stop_reason == "predictor_row_budget"
-    assert result.work.completed_rounds == 1
-    assert [event.iteration for event in events] == [1]
-    assert events[0].model_before_update is None
-    assert events[0].model_parameters_before_update is None
-    checkpoint = result.final_checkpoint
-    assert checkpoint is not None
-    if mode is SnapshotMode.CHECKPOINTS:
-        assert checkpoint.model_before_update is not None
-        assert_allclose(checkpoint.model_before_update.design_samples, [[0.0]], atol=1e-12)
-    else:
-        assert_allclose(checkpoint.model_parameters_before_update, [[0.0]], atol=1e-12)
-    assert_allclose(result.design_samples, [[0.0], [0.25]], atol=1e-12)
-    assert result.model is not None
-    assert_allclose(result.model.design_samples, [[0.0], [0.25]], atol=1e-12)
-    if retain_trace:
-        final_record = result.iterations[-1]
-        assert final_record.model_before_update is not None or (
-            final_record.model_parameters_before_update is not None
-        )
-    else:
-        assert result.iterations == ()
-    assert result.work.retained_bytes > 0
 
 
 @pytest.mark.parametrize("route", ["top_down", "bayesian", "svm"])
@@ -717,7 +684,7 @@ def test_counterpart_budget_stops_retain_final_state_without_replaying_events(
 def test_modes_without_final_retention_accept_noncopyable_models(
     route: str, mode: SnapshotMode
 ) -> None:
-    """Metrics and off-cadence retain_final=False modes need no pending model-state copy."""
+    """Metrics and off-cadence retain_final=False modes copy no model state, also when final."""
 
     def forbidden(_: object) -> object:
         """Reject an unnecessary parameter snapshot outside its requested cadence."""
@@ -730,61 +697,50 @@ def test_modes_without_final_retention_accept_noncopyable_models(
         parameter_snapshotter=forbidden if mode is SnapshotMode.PARAMETERS else None,
     )
     events: list[TopDownIteration | BayesianUncertaintyIteration | SvmActiveLearningIteration] = []
-    result = _budgeted_checkpoint_run(
-        route,
-        policy,
-        LearningWorkPolicy(maximum_predictor_rows=_checkpoint_budget(route), retain_trace=False),
-        events,
-        copyable=False,
-    )
-    assert result.stop_reason == "predictor_row_budget"
+    result = _uneven_budget_run(route, policy, events, retain_trace=False, copyable=False)
+    assert result.stop_reason == "evaluation_budget"
     assert result.final_checkpoint is None
-    assert result.work.retained_bytes == 0
-    assert [event.iteration for event in events] == [1]
-    assert_allclose(result.design_samples, [[0.0], [0.25]], atol=1e-12)
+    assert [event.iteration for event in events] == [1, 2]
+    assert_allclose(result.design_samples, [[0.0], [0.3], [0.2], [0.6]], atol=1e-12)
 
 
 @pytest.mark.parametrize("route", ["top_down", "bayesian", "svm"])
-def test_streamed_pending_checkpoint_replacement_stays_within_one_record_cap(route: str) -> None:
-    """Two rounds replace pending state and retain the last pre-update coordinates."""
+@pytest.mark.parametrize("mode", [SnapshotMode.CHECKPOINTS, SnapshotMode.PARAMETERS])
+@pytest.mark.parametrize("retain_trace", [False, True])
+def test_uneven_evaluation_budget_ends_with_a_short_final_round_that_keeps_its_snapshot(
+    route: str, mode: SnapshotMode, retain_trace: bool
+) -> None:
+    """Two-design rounds under a three-design budget end after a final one-design round.
+
+    The budget is not a multiple of the batch size. Truncating the second batch spends
+    the budget exactly and never exceeds it. All three trainers apply the same stop rule
+    before the update, so the live event of the final round already carries its
+    pre-update snapshot, and final_checkpoint holds that same round.
+    """
     policy = ActiveLearningSnapshotPolicy(
-        SnapshotMode.PARAMETERS,
+        mode,
         cadence=10,
-        parameter_snapshotter=lambda model: model.design_samples,
+        parameter_snapshotter=(lambda model: model.design_samples)
+        if mode is SnapshotMode.PARAMETERS
+        else None,
     )
     events: list[TopDownIteration | BayesianUncertaintyIteration | SvmActiveLearningIteration] = []
-    result = _budgeted_checkpoint_run(
-        route,
-        policy,
-        LearningWorkPolicy(
-            maximum_predictor_rows=_checkpoint_budget(route, 2),
-            retain_trace=False,
-            maximum_retained_bytes=64,
-        ),
-        events,
-        completed=2,
-    )
-    assert result.work.completed_rounds == 2
+    result = _uneven_budget_run(route, policy, events, retain_trace=retain_trace)
+    assert result.stop_reason == "evaluation_budget"
+    # Round one evaluates two designs and round two one design: 2 + 1 = 3 = budget.
+    assert result.evaluated_rows == 3
+    assert result.completed_rounds == 2
+    assert_allclose(result.design_samples, [[0.0], [0.3], [0.2], [0.6]], atol=1e-12)
     assert [event.iteration for event in events] == [1, 2]
-    assert result.final_checkpoint is not None
-    assert_allclose(
-        result.final_checkpoint.model_parameters_before_update, [[0.0], [0.25]], atol=1e-12
-    )
-    assert_allclose(result.design_samples, [[0.0], [0.25], [0.5]], atol=1e-12)
-    assert 0 < result.work.retained_bytes <= 64
-
-
-def test_retention_replacement_checks_the_cap_before_changing_evidence() -> None:
-    """Replacing a pending reservation cannot exceed the declared byte limit silently."""
-    ledger = LearningLedger(LearningWorkPolicy(maximum_retained_bytes=32))
-    initial = np.ones(2)
-    ledger.retain(initial)
-    replacement = np.ones(4)
-    ledger.replace_retained(initial, replacement)
-    assert ledger.evidence().retained_bytes == 32
-    with pytest.raises(OverflowError, match="maximum_retained_bytes"):
-        ledger.replace_retained(replacement, np.ones(5))
-    assert ledger.evidence().retained_bytes == 32
+    # Round one is off cadence and not final, so it keeps no snapshot.
+    assert _snapshot_designs(events[0]) is None
+    # The final round keeps the model fitted before its update: x = 0, 0.3, and 0.2.
+    assert_allclose(_snapshot_designs(events[1]), [[0.0], [0.3], [0.2]], atol=1e-12)
+    checkpoint = result.final_checkpoint
+    assert checkpoint is not None
+    assert checkpoint.iteration == 2
+    assert_allclose(_snapshot_designs(checkpoint), [[0.0], [0.3], [0.2]], atol=1e-12)
+    assert len(result.iterations) == (2 if retain_trace else 0)
 
 
 @pytest.mark.parametrize("sampler", [sample_limit_random, sample_exploration_random])
@@ -842,15 +798,15 @@ def test_regional_optimized_known_rows_leave_novel_starts_available(
 def test_regional_refinement_fallback_keeps_query_batches_within_the_trial_cap(
     known_refinement: bool,
 ) -> None:
-    """Novel optimized rows and per-trial start fallbacks fit the declared sample limit."""
+    """Novel optimized rows and per-trial start fallbacks stay within the trial batch size."""
 
     class LimitedModel(_ResponseModel):
-        """Accept prediction batches within the explicit two-row sample cap."""
+        """Accept prediction batches within the two-row trial batch."""
 
         def predict(self, designs: FloatArray) -> Prediction:
             """Reject oversized consumer queries and otherwise return analytic predictions."""
             if designs.shape[0] > 2:
-                raise OverflowError("maximum_samples")
+                raise AssertionError("prediction query exceeded the trial batch")
             return super().predict(designs)
 
     outcomes = iter([0.5, 0.5] if known_refinement else [0.1, 0.9])
@@ -868,7 +824,6 @@ def test_regional_refinement_fallback_keeps_query_batches_within_the_trial_cap(
         batch_trial_size=2,
         sampling_function=lambda *_: np.array([[0.25], [0.75]]),
         optimizer=optimizer,
-        resource_policy=ResourceBudgetPolicy(maximum_samples=2),
         evaluation_ledger=np.array([[0.5]]),
         allow_repeated_evaluations=False,
     )

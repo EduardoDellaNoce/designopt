@@ -1,4 +1,4 @@
-"""Test physical evaluation eligibility and candidate sizing at public learning boundaries.
+"""Test physical evaluation eligibility at public learning boundaries.
 
 Known-coordinate ledgers contain no responses. Controlled evaluators expose which designs
 receive physical observations. Formula predictors isolate selection from fitting products.
@@ -18,7 +18,6 @@ from numpy.testing import assert_allclose
 from designopt.core import MappingResult
 from designopt.core.arrays import FloatArray
 from designopt.core.geometry import Box
-from designopt.core.resources import ResourceBudgetPolicy
 from designopt.surrogate.active_learning import train_active, train_bayesian_uncertainty
 from designopt.surrogate.learning_boundaries import (
     _eligible_evaluation_rows,
@@ -181,75 +180,6 @@ def test_exhausted_initial_ledger_returns_unavailable_model(workflow: str) -> No
     assert result.measures.shape[0] == 0
     assert result.evaluated_rows == 0
     assert result.model_fits == 0
-
-
-def test_default_random_count_adapts_before_small_budget_acquisition() -> None:
-    """An omitted Python thousand-row request reaches acquisition under a small cap."""
-    mapping = ObservedMapping()
-    result = train_top_down_mapping(
-        mapping,
-        np.zeros(20),
-        np.ones(20),
-        0,
-        4,
-        model_type="point-prediction",
-        model_factory=lambda **kwargs: FormulaSurrogate(),
-        number_initial_evaluations=2,
-        initial_sampling_function=lambda box, count, rng: np.vstack((np.zeros(20), np.ones(20))),
-        sampling_limits_options={
-            "sampling_function": lambda box, count, rng: np.full((count, 20), 0.5)
-        },
-        resource_policy=ResourceBudgetPolicy(maximum_memory_estimate_bytes=16384),
-        iterations=1,
-        logging_level="off",
-    )
-    assert result.effective_options is not None
-    budget = result.effective_options.route_options["candidate_budget"]
-    assert budget["effective_count"] < budget["requested_count"]
-    assert budget["estimated_bytes"] < 16384
-    assert_allclose(result.iterations[0].selected_designs, np.full((1, 20), 0.5), atol=1e-12)
-
-
-def test_explicit_random_count_rejects_before_physical_initialization() -> None:
-    """Explicit counts keep strict byte checks instead of being silently reduced."""
-    mapping = ObservedMapping()
-    with pytest.raises(OverflowError, match="maximum_memory_estimate_bytes"):
-        train_top_down_mapping(
-            mapping,
-            np.zeros(20),
-            np.ones(20),
-            0,
-            4,
-            model_type="point-prediction",
-            point_candidate_count=1000,
-            model_factory=lambda **kwargs: FormulaSurrogate(),
-            resource_policy=ResourceBudgetPolicy(maximum_memory_estimate_bytes=16384),
-            iterations=1,
-            logging_level="off",
-        )
-    assert not mapping.observed
-
-
-def test_narrow_random_sampler_cap_rejects_before_physical_initialization() -> None:
-    """A route-specific byte cap remains effective before the first physical row."""
-    mapping = ObservedMapping()
-    with pytest.raises(OverflowError, match="maximum_memory_estimate_bytes"):
-        train_top_down_mapping(
-            mapping,
-            np.zeros(20),
-            np.ones(20),
-            0,
-            4,
-            model_type="point-prediction",
-            point_candidate_count=1000,
-            model_factory=lambda **kwargs: FormulaSurrogate(),
-            sampling_limits_options={
-                "resource_policy": ResourceBudgetPolicy(maximum_memory_estimate_bytes=16384)
-            },
-            iterations=1,
-            logging_level="off",
-        )
-    assert not mapping.observed
 
 
 def test_top_down_preserves_repeated_observations_selected_in_one_batch() -> None:

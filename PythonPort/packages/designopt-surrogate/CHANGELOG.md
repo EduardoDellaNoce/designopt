@@ -2,6 +2,52 @@
 
 ## Unreleased
 
+- Behavior change: Remove `ResourceBudgetPolicy` governance and the learning work ledger from learning, validation, sampling, and plotting.
+  These functions do not read untrusted input. Scientific budgets stay as method options.
+  Remove the `resource_policy` parameter from `train_active`, `train_bayesian_uncertainty`, `train_top_down`, `train_top_down_mapping`,
+  `train_svm_active`, `find_uncertainty_score`, the six regional samplers, `plot_surrogate_boundary`,
+  `plot_classifier_decision_boundary_2d`, `plot_classifier_decision_boundary_3d`, and `plot_top_down_iteration_progress`.
+  Remove `work_policy` from the five trainers, `cross_validate`, and `find_uncertainty_score`.
+  Remove `LearningWorkPolicy`, `LearningWorkEvidence`, and the `learning_work` module.
+  `LearningRunOptions` moves to `learning_boundaries` and stays exported from `designopt.surrogate`.
+  Its `resource_policy` and `work_policy` fields become `maximum_no_progress_rounds` and `retain_trace`.
+  `maximum_no_progress_rounds` (default 1) and `retain_trace` (default `True`) become keyword options of every trainer.
+  The removed caps were 2,000,000 candidate or grid rows, a 512 MiB memory estimate, 512 progress figures,
+  and the optional predictor-row, proposal-round, retained-training-row, and retained-byte caps.
+  An explicit `resource_policy` also lowered `max_evaluations` to its `maximum_evaluations`. These limits no longer raise `OverflowError`.
+  The stop reasons `predictor_row_budget` and `proposal_round_budget` no longer occur. Use `iterations` to limit rounds;
+  every round is one proposal round.
+  `find_uncertainty_score` no longer reports `InsufficientEvidence`, which only the proposal-round cap produced.
+  Its `tested_absolute_score_range` is always a tuple, and the `requested_evaluation_budget` field is removed.
+  Learning results replace the `work` record with `completed_rounds`; `ActiveLearningResult` also reports `proposal_rounds`.
+  `CrossValidationResult` and `UncertaintyScoreSearchResult` lose `work`, and top-down route options lose `candidate_budget`.
+  `cross_validate` keeps fold records unless `save_only_performance_metrics=True`; `find_uncertainty_score` always keeps its batch records.
+  The automatic point-model pool is now always 1000 candidates; the caps reduced it only above 13,419 design dimensions.
+  The classifier retry pool is now `candidate_count * duplicate_retry_multiplier`; the caps reduced the default only above 2,234 dimensions.
+  Candidate strategies receive an `AcquisitionModel` as `request.model` instead of a counting adapter.
+  Its `predict` still returns latent uncertainty from models that support `uncertainty_kind`.
+  An unavailable-model `train_top_down` result now records its route options in `effective_options`.
+  Remove the model memory caps. `GaussianProcessSurrogate` loses `maximum_covariance_matrix_bytes`
+  (default 256 MiB, which refused more than 5,792 training rows) and `prediction_working_memory_bytes`.
+  Prediction keeps the previous default block of about 32 MiB of temporaries as a fixed size, so predictions are unchanged.
+  A different block size changes predictions by up to 7e-11 through linear-algebra rounding, so no other size was chosen.
+  `PolynomialSurrogate`, `polynomial_exponents`, and `polynomial_features` lose `maximum_exponent_bytes`/`maximum_bytes`
+  (64 MiB), `maximum_feature_matrix_bytes`/`maximum_matrix_bytes` (512 MiB), and `feature_working_memory_bytes`/`working_memory_bytes`.
+  Feature tiles keep the previous default of 2,097,152 values as a fixed size. `maximum_terms` (default 100,000) stays.
+  It is the enumeration budget for the `comb(d + p, p)` basis terms. `maximum_model_selection_fits` also stays as an enumeration budget.
+  Docstrings and the README state the memory cost of traces, candidate pools, model snapshots, GP fits, and polynomial features.
+  Fixed-seed default runs of every trainer, validator, and plot give identical results before and after this change.
+
+- Behavior change: All learning trainers decide their final round with one rule.
+  Before, top-down training marked a round final under a predictor-row cap only when the requested rows equaled the cap.
+  Bayesian and classifier training predicted the rows of the next round instead.
+  When neither rule detected finality, each trainer kept a pending copy of the pre-update state.
+  It replaced the last trace record after the run, and the live event of that round lacked its snapshot.
+  Now each round applies the stop rule of the next round start to its own counts before the update.
+  A budget that is not a multiple of the batch size ends with a short batch that spends it exactly.
+  The decision is exact, so the live event of the final round carries its snapshot and no pending copies are kept.
+  Runs without a predictor-row cap select the same final round as before.
+
 - Behavior change: `GaussianProcessSurrogate` optimizes its hyperparameters from `optimizer_starts=5` starting length scales.
   It keeps the converged result with the lowest negative log marginal likelihood, so each fit runs up to five optimizations.
   One start could stop at a length scale on its lower bound and predict a constant, as in tutorial 03 (validation RMSE 0.31, now 0.014).
@@ -18,26 +64,25 @@
 
 - Explain acquisition factors through boundary distance and predictive deviation. Correct acquisition-update callback timing.
   State that historical ray-sampling rows may lie outside proposal bounds and replacement-selected starts can repeat.
-- Document resource and nonconvergence policies, wrapper-owned scientific defaults, and regression metric conventions.
+- Document nonconvergence policies, wrapper-owned scientific defaults, and regression metric conventions.
   Explain analytic test references and forwarded callback options. Preserve models, histories, and search defaults.
 
-- Explain sampling, covariance, metrics, learning work, and validation contracts through behavior and theory.
+- Explain sampling, covariance, metrics, learning budgets, and validation contracts through behavior and theory.
   Keep numerical methods and defaults unchanged. Isolate model fixtures and use numerical tolerances and stable parameter diagnostics.
 
 - Select novel sampling candidates before truncation. Keep standalone regional sampling defaults and explicit repeated-observation options.
   Accept read-only input arrays by making owned copies when mutation is necessary.
 - Stabilize Gaussian-process kernels and sampling directions on extreme finite inputs.
-  Validate learning controls and cross-validation work before physical evaluation.
-- Account for enriched traces before retaining them. Expose the final off-cadence model checkpoint without replaying iteration callbacks.
+  Validate learning controls before physical evaluation.
+- Enrich traces before retaining them. Expose the final off-cadence model checkpoint without replaying iteration callbacks.
   Preserve one live sink event per completed learning iteration.
 - Resolve prediction keyword support at the query boundary. Preserve minimal opaque callbacks and propagate callback errors directly.
   Load public surrogate symbols on demand within the existing distribution.
-- Admit known boundary-extraction storage and expose classifier plotting resource limits.
-  Keep teaching geometry and display choices available.
+- Keep teaching geometry and display choices available in boundary and classifier plots.
 
 - Accept historical model and evaluation rows outside a narrowed query box.
   Project sampling starts and regional bounds into the current box; reject newly proposed exterior rows.
-- Specialize degree-zero and degree-one polynomial features while preserving feature order and resource limits.
+- Specialize degree-zero and degree-one polynomial features while preserving feature order and the term budget.
   Retain public classifier responses and remove only duplicate checks.
 - Validate real numeric inputs and prediction dimensions across built-in models, estimator wrappers, classifier retries, and uncertainty scans.
   An estimator is a Python object with fitting and prediction methods.
@@ -49,9 +94,9 @@
   Filter known Bayesian candidates before selection. Bayesian candidates use a probability model for unknown responses.
   Report acquisition optimizer convergence separately from candidate usefulness.
   Acquisition scores rank proposed designs. Convergence means the optimizer met its stopping criteria.
-- Add operation-wide learning work and retention limits. Retain effective options and actual final checkpoints.
+- Retain effective options and actual final checkpoints.
   A checkpoint is a saved model-state copy at a selected training round.
-  Pass completed records to a caller function and check initial or resumed training sizes before allocation.
+  Pass completed records to a caller function.
 - Support aligned estimator fitting metadata and independent cross-validation training and diagnostic weights.
   Metadata is additional fitting data or controls aligned with observations.
   Cross-validation predicts groups withheld from the corresponding training fits.

@@ -21,7 +21,6 @@ from matplotlib.artist import Artist
 from matplotlib.axes import Axes
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 
-from designopt.core.resources import ResourceBudgetPolicy
 from designopt.surrogate.model_protocols import RetainedPredictionModel, _real_numeric_array
 from designopt.surrogate.plotting_geometry import _marching_tetrahedra
 
@@ -35,7 +34,6 @@ def plot_surrogate_boundary(
     fixed_variables: np.ndarray | None = None,
     interpolation_points: int = 100,
     y_value: float = 0.0,
-    resource_policy: ResourceBudgetPolicy | None = None,
     domain_bounds: np.ndarray | None = None,
     **artist_options: object,
 ) -> tuple[Artist, ...]:
@@ -57,7 +55,9 @@ def plot_surrogate_boundary(
         three coordinates must be free. All coordinates are free when omitted.
     interpolation_points : int, default=100
         Number of grid coordinates along each free dimension; must be at least
-        two.
+        two. The model predicts ``interpolation_points ** k`` designs for ``k`` free
+        coordinates. With three free coordinates and the default, this is one million
+        predictions and about ``8 * 10**6 * (n_dimensions + 16)`` bytes of grid arrays.
     y_value : float, default=0.0
         Vertical coordinate used for the one-dimensional crossing markers.
     **artist_options : object
@@ -67,11 +67,6 @@ def plot_surrogate_boundary(
 
     domain_bounds : ndarray of shape (2, n_dimensions), optional
         Finite ordered plotting bounds; defaults to training-data extrema.
-    resource_policy : ResourceBudgetPolicy, optional
-        Checks total grid points and known array bytes before mesh creation and extraction.
-        Screening and retained triangle arrays share the memory allowance with the grid.
-        The default permits two million grid points and 512 mebibytes of estimated arrays.
-        Model work, Python object headers, and Matplotlib storage are excluded.
 
     Returns
     -------
@@ -89,8 +84,6 @@ def plot_surrogate_boundary(
         If interpolation_points, fixed_variables, domain_bounds, or the surface level is invalid.
     IndexError
         If measure_index is outside the model prediction columns.
-    OverflowError
-        If the grid or known grid/extraction arrays exceed the resource policy.
 
     Notes
     -----
@@ -140,12 +133,6 @@ def plot_surrogate_boundary(
     free = np.flatnonzero(np.isnan(fixed))
     if not 1 <= free.size <= 3:
         raise ValueError("one, two, or three design variables must remain free")
-    policy = resource_policy or ResourceBudgetPolicy()
-    total = interpolation_points ** int(free.size)
-    policy.require_at_most(total, "maximum_samples", "surrogate boundary grid")
-    grid_bytes = policy.estimate_allocation(
-        total, train.shape[1] + 16, operation="surrogate boundary grid"
-    )
     intervals = [np.linspace(lower[index], upper[index], interpolation_points) for index in free]
     if free.size == 1:
         complete = np.tile(fixed, (interpolation_points, 1))
@@ -190,8 +177,6 @@ def plot_surrogate_boundary(
             grids[2],
             prediction,
             float(performance_limit),
-            resource_policy=policy,
-            retained_bytes=grid_bytes,
         )
         collection = Poly3DCollection(triangles, **cast(dict[str, Any], artist_options))
         surface_axes = cast(Any, axes)

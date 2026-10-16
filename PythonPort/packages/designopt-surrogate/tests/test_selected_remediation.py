@@ -1,4 +1,4 @@
-"""Test surrogate input handling, fitting metadata, uncertainty, and learning work limits.
+"""Test surrogate input handling, fitting metadata, uncertainty, and learning budgets.
 
 Controlled models and callbacks give formula-based predictions and selected designs.
 Separate observed evidence, retained state, and optimizer convergence to check each public result.
@@ -26,7 +26,6 @@ from sklearn.preprocessing import StandardScaler
 
 from designopt.core import DeficitConversionPolicy, DeficitScoringPolicy
 from designopt.core.geometry import Box
-from designopt.core.resources import ResourceBudgetPolicy
 from designopt.surrogate import (
     AcquisitionOptimizationResult,
     ActiveLearningSnapshotPolicy,
@@ -38,7 +37,6 @@ from designopt.surrogate import (
     ExplorationCandidateStrategy,
     FitMetadataPolicy,
     GaussianProcessSurrogate,
-    LearningWorkPolicy,
     LimitCandidateStrategy,
     LinearSurrogate,
     ModelSelectionPolicy,
@@ -51,7 +49,6 @@ from designopt.surrogate import (
     find_uncertainty_score,
     gaussian_misclassification_probability,
     predict_measures,
-    train_active,
     train_bayesian_uncertainty,
     train_svm_active,
     train_svm_classifier,
@@ -67,7 +64,6 @@ from designopt.surrogate.classification import (
 )
 from designopt.surrogate.learning_boundaries import _validate_box_sample
 from designopt.surrogate.learning_snapshots import _capture_model_snapshot
-from designopt.surrogate.learning_work import LearningLedger
 from designopt.surrogate.model_protocols import validate_prediction_batch
 from designopt.surrogate.plotting_geometry import _marching_tetrahedra
 from designopt.surrogate.polynomial_models import polynomial_features
@@ -291,7 +287,6 @@ def test_weighted_cv_subsets_training_and_diagnostic_weights(covariance: bool) -
     assert_allclose(result.predictions, [[1.0], [1.0], [3.0], [3.0]], atol=1e-12)
     assert_allclose(result.model.predict([[0.0]]).mean, [[2.0]], atol=1e-12)
     assert_allclose(result.metrics.mse, [1.0], atol=1e-12)
-    assert result.work.completed_predictor_rows == 4
 
 
 def test_fit_metadata_subsets_and_appends_actual_row_payloads() -> None:
@@ -426,58 +421,7 @@ def test_score_search_encloses_unequal_errors_across_separate_batches() -> None:
     assert result.threshold == pytest.approx(0.375)
     assert_allclose(np.abs(result.predicted_score), [0.125, 0.125, 0.375, 0.375], atol=1e-12)
     assert_allclose(result.evaluated_score, -result.predicted_score, atol=1e-12)
-    assert result.work.completed_predictor_rows == 4
-    assert result.work.completed_rounds == 4
-
-
-@pytest.mark.parametrize("workflow", ["bayesian", "svm", "top_down", "active"])
-def test_initialization_resource_cap_precedes_sampler_and_evaluator(workflow: str) -> None:
-    """A small declared sample cap rejects oversized initialization immediately."""
-    resource = ResourceBudgetPolicy(maximum_samples=2)
-    with pytest.raises(OverflowError, match="maximum_samples"):
-        if workflow == "bayesian":
-            train_bayesian_uncertainty(
-                forbidden,
-                Box([0.0], [1.0]),
-                iterations=0,
-                number_initial_evaluations=5,
-                batch_size=1,
-                initial_sampling_function=forbidden,
-                resource_policy=resource,
-            )
-        elif workflow == "svm":
-            train_svm_active(
-                forbidden,
-                Box([0.0], [1.0]),
-                iterations=0,
-                number_initial_evaluations=5,
-                candidate_count=1,
-                initial_sampling_function=forbidden,
-                resource_policy=resource,
-            )
-        elif workflow == "top_down":
-            train_top_down_mapping(
-                forbidden,
-                [0.0],
-                [1.0],
-                iterations=0,
-                number_initial_evaluations=5,
-                initial_sampling_function=forbidden,
-                resource_policy=resource,
-            )
-        else:
-            train_active(
-                CoordinateSurrogate,
-                forbidden,
-                np.linspace(0, 1, 5)[:, None],
-                lower_bounds=[0.0],
-                upper_bounds=[1.0],
-                lower_limits=[-np.inf],
-                upper_limits=[0.0],
-                iterations=0,
-                candidate_count=1,
-                resource_policy=resource,
-            )
+    assert len(result.iterations) == 4
 
 
 @pytest.mark.parametrize("count", [1, 3])
@@ -584,36 +528,11 @@ def test_direct_geometry_helper_constructs_planar_isosurface() -> None:
     assert_allclose(np.vstack(faces)[:, 0], 0.25, atol=1e-12)
 
 
-def test_predictor_and_round_budgets_preserve_work_units() -> None:
-    """Predictor-row exhaustion is independent of expensive-row and round limits."""
-    model = CoordinateSurrogate().fit(np.array([[0.25]]), np.array([[0.25]]))
-    result = train_bayesian_uncertainty(
-        forbidden,
-        Box([0.0], [1.0]),
-        initial_model=model,
-        iterations=4,
-        batch_size=2,
-        sampling_function=paired_sampler,
-        optimizer=identity_optimizer,
-        work_policy=LearningWorkPolicy(maximum_predictor_rows=1),
-        logging_level="off",
-    )
-    assert result.stop_reason == "predictor_row_budget"
-    assert result.evaluated_rows == 0
-    assert result.work.completed_predictor_rows == 0
-    assert result.effective_options.work_policy.maximum_predictor_rows == 1
-    ledger = LearningLedger(LearningWorkPolicy(maximum_proposal_rounds=1, maximum_training_rows=2))
-    assert ledger.begin_round()
-    assert not ledger.begin_round()
-    with pytest.raises(OverflowError, match="maximum_training_rows"):
-        ledger.require_training(3)
-
-
 def test_streamed_learning_matches_retained_learning_outcomes() -> None:
     """No-retained-trace mode preserves selected designs and completed work."""
     streamed: list = []
 
-    def run(policy: LearningWorkPolicy, sink: Callable | None = None) -> BayesianUncertaintyResult:
+    def run(retain_trace: bool, sink: Callable | None = None) -> BayesianUncertaintyResult:
         """Run the same formula-based candidate problem with either evidence mode."""
         return train_bayesian_uncertainty(
             lambda x: x,
@@ -623,18 +542,17 @@ def test_streamed_learning_matches_retained_learning_outcomes() -> None:
             batch_size=2,
             sampling_function=paired_sampler,
             optimizer=identity_optimizer,
-            work_policy=policy,
+            retain_trace=retain_trace,
             trace_sink=sink,
             logging_level="off",
         )
 
-    retained = run(LearningWorkPolicy())
-    streamed_result = run(LearningWorkPolicy(retain_trace=False), streamed.append)
+    retained = run(True)
+    streamed_result = run(False, streamed.append)
     assert_allclose(streamed_result.design_samples, retained.design_samples, rtol=0.0, atol=1e-12)
     assert streamed_result.iterations == ()
     assert_allclose(streamed[0].evaluated_designs, [[0.75]], atol=1e-12)
-    assert streamed_result.work.completed_rounds == retained.work.completed_rounds
-    assert streamed_result.work.retained_bytes == 0
+    assert streamed_result.completed_rounds == retained.completed_rounds == 1
 
 
 @pytest.mark.parametrize("stop", ["fit_budget", "no_novel_designs"])
@@ -692,20 +610,6 @@ def test_actual_final_snapshot_covers_fit_and_no_novel_counterparts(
             else record.model_before_update.design_samples
         )
         assert_allclose(data, [[0.25]], atol=1e-12)
-
-
-def test_resumed_training_limit_is_independent_of_new_evaluation_budget() -> None:
-    """Stored observations are uncharged expensive rows but obey retention limits."""
-    model = CoordinateSurrogate().fit(np.array([[0.25], [0.75]]), np.array([[0.25], [0.75]]))
-    with pytest.raises(OverflowError, match="maximum_training_rows"):
-        train_bayesian_uncertainty(
-            forbidden,
-            Box([0.0], [1.0]),
-            initial_model=model,
-            iterations=0,
-            work_policy=LearningWorkPolicy(maximum_training_rows=1),
-            max_evaluations=0,
-        )
 
 
 def test_top_down_selected_output_preserves_named_latent_uncertainty() -> None:
@@ -901,9 +805,7 @@ def test_uncertainty_search_query_boundary_precedes_expensive_evaluation() -> No
         )
 
 
-@pytest.mark.parametrize(
-    "stop", ["evaluation_budget", "fit_budget", "no_novel_designs", "predictor_row_budget"]
-)
+@pytest.mark.parametrize("stop", ["evaluation_budget", "fit_budget", "no_novel_designs"])
 @pytest.mark.parametrize("mode", [SnapshotMode.PARAMETERS, SnapshotMode.CHECKPOINTS])
 def test_classifier_sparse_final_snapshot_follows_actual_stop(
     stop: str, mode: SnapshotMode
@@ -931,9 +833,6 @@ def test_classifier_sparse_final_snapshot_follows_actual_stop(
         else paired_sampler,
         max_evaluations=1 if stop == "evaluation_budget" else None,
         maximum_model_fits=1 if stop == "fit_budget" else None,
-        work_policy=LearningWorkPolicy(maximum_predictor_rows=2)
-        if stop == "predictor_row_budget"
-        else None,
         snapshot_policy=policy,
         logging_level="off",
     )
@@ -962,45 +861,10 @@ def test_completion_log_reports_actual_budget_limited_round(
         sampling_function=paired_sampler,
         max_evaluations=1,
     )
-    assert result.work.completed_rounds == 1
+    assert result.completed_rounds == 1
     assert result.effective_options.maximum_evaluations == 1
     messages = [record.getMessage() for record in caplog.records]
     assert any("evaluation_budget" in message and "1" in message for message in messages)
-
-
-def test_trace_preflight_rejects_retention_before_candidate_generation() -> None:
-    """A known candidate history exceeding its byte cap starts no proposal work."""
-    with pytest.raises(OverflowError, match="maximum_retained_bytes"):
-        train_bayesian_uncertainty(
-            forbidden,
-            Box([0.0], [1.0]),
-            initial_model=CoordinateSurrogate().fit(np.array([[0.25]]), np.array([[0.25]])),
-            iterations=4,
-            batch_size=2,
-            sampling_function=forbidden,
-            work_policy=LearningWorkPolicy(maximum_retained_bytes=1),
-            logging_level="off",
-        )
-
-
-def test_retained_byte_cap_includes_ordinary_mapping_array_evidence() -> None:
-    """Retained arrays inside mapping metadata count toward the maximum retained bytes."""
-    ledger = LearningLedger(LearningWorkPolicy(maximum_retained_bytes=16))
-    with pytest.raises(OverflowError, match="maximum_retained_bytes"):
-        ledger.retain({"observed": np.array([1.0, 2.0, 3.0])})
-
-
-@pytest.mark.parametrize("cap", ["maximum_predictor_rows", "maximum_proposal_rounds"])
-def test_cross_validation_preflights_known_total_before_fitting(cap: str) -> None:
-    """Known fold and held-out query totals fail before a model is constructed."""
-    with pytest.raises(OverflowError, match=cap):
-        cross_validate(
-            forbidden,
-            np.arange(4.0)[:, None],
-            np.arange(4.0),
-            n_folds=2,
-            work_policy=LearningWorkPolicy(**{cap: 1}),
-        )
 
 
 def test_gaussian_inside_complement_retains_multioutput_far_tail_mass() -> None:
@@ -1122,7 +986,7 @@ def test_top_down_stream_preserves_all_evaluated_mapping_channels() -> None:
         limit_strategy=lambda request: CandidateSelection([[0.75]], [1.0]),
         pure_exploration_cadence=None,
         individual_limit_cadence=np.inf,
-        work_policy=LearningWorkPolicy(retain_trace=False),
+        retain_trace=False,
         trace_sink=records.append,
         logging_level="off",
     )
@@ -1132,21 +996,21 @@ def test_top_down_stream_preserves_all_evaluated_mapping_channels() -> None:
     assert records[0].mapping_metadata["sensor"] == "controlled"
 
 
-def test_top_down_empty_round_final_checkpoint_preserves_proposal_stop_reason() -> None:
-    """A proposal-capped empty route retains final state without claiming no-progress exhaustion."""
+def test_top_down_empty_final_round_keeps_its_checkpoint_without_claiming_no_progress() -> None:
+    """An empty last iteration retains final state while the no-progress allowance remains."""
     result = train_top_down(
         CoordinateSurrogate,
         forbidden,
         np.empty((0, 1)),
         Box([0.0], [1.0]),
         initial_model=CoordinateSurrogate().fit(np.array([[0.25]]), np.array([[0.25]])),
-        iterations=4,
+        iterations=1,
         individual_limit_cadence=None,
         pure_exploration_cadence=None,
-        work_policy=LearningWorkPolicy(maximum_proposal_rounds=1, maximum_no_progress_rounds=3),
+        maximum_no_progress_rounds=3,
         snapshot_policy=ActiveLearningSnapshotPolicy(SnapshotMode.CHECKPOINTS, cadence=3),
     )
-    assert result.stop_reason == "proposal_round_budget"
+    assert result.stop_reason == "iterations_completed"
     assert_allclose(result.iterations[-1].model_before_update.design_samples, [[0.25]], atol=1e-12)
 
 

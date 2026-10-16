@@ -567,7 +567,7 @@ class SurrogateModel(UpdatingModel, Protocol):
 
 
 def _positive_integer(value: int, name: str) -> int:
-    """Validate a non-Boolean positive integer resource limit."""
+    """Validate a non-Boolean positive integer option."""
 
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         raise ValueError(f"{name} must be a positive integer")

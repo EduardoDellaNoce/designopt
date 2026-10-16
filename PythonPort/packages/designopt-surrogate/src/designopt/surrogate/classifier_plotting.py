@@ -25,7 +25,6 @@ from mpl_toolkits.mplot3d.axes3d import Axes3D
 from numpy.typing import NDArray
 
 from designopt.core.arrays import FloatArray, as_samples
-from designopt.core.resources import ResourceBudgetPolicy
 from designopt.surrogate.model_protocols import _real_numeric_array
 from designopt.surrogate.plotting_geometry import _crosses_level, _marching_tetrahedra
 
@@ -65,7 +64,6 @@ def plot_classifier_decision_boundary_2d(
     resolution: int = 201,
     level: float = 0.0,
     score_index: int = 0,
-    resource_policy: ResourceBudgetPolicy | None = None,
     **artist_options: object,
 ) -> tuple[Artist, ...]:
     """Plot a classifier's zero-score contours over its 2-D training domain.
@@ -80,14 +78,12 @@ def plot_classifier_decision_boundary_2d(
         Nonempty finite matrix with two nonconstant columns; its extrema define
         the rectangular query grid.
     resolution : int, default=201
-        Number of grid coordinates per dimension; must be at least two.
+        Number of grid coordinates per dimension; must be at least two. The
+        classifier scores ``resolution**2`` designs.
     level : float, default=0.0
         Finite decision-score level to contour.
     score_index : int, default=0
         Nonnegative score column selected from a matrix-valued decision function.
-    resource_policy : ResourceBudgetPolicy, optional
-        Bounds grid points and known query/grid arrays. Defaults to two million points
-        and 512 mebibytes of estimated arrays. Classifier and Matplotlib work are excluded.
     **artist_options : object
         Keyword properties forwarded to :meth:`Axes.contour`.
 
@@ -101,8 +97,6 @@ def plot_classifier_decision_boundary_2d(
     ------
     ValueError
         If training_samples, resolution, level, score_index, or classifier scores are invalid.
-    OverflowError
-        If the grid point count or estimated arrays exceed the resource policy.
 
     Notes
     -----
@@ -116,8 +110,7 @@ def plot_classifier_decision_boundary_2d(
     The caller owns the supplied axes and remains responsible for closing its figure.
     """
 
-    policy = resource_policy or ResourceBudgetPolicy()
-    samples, intervals = _grid_intervals(training_samples, 2, resolution, policy)
+    samples, intervals = _grid_intervals(training_samples, 2, resolution)
     first, second = np.meshgrid(intervals[0], intervals[1], indexing="xy")
     query = np.column_stack((first.ravel(), second.ravel()))
     scores = _signed_score(classifier, query, score_index).reshape(first.shape)
@@ -138,7 +131,6 @@ def plot_classifier_decision_boundary_3d(
     resolution: int = 25,
     level: float = 0.0,
     score_index: int = 0,
-    resource_policy: ResourceBudgetPolicy | None = None,
     **artist_options: object,
 ) -> Poly3DCollection:
     """Plot a classifier's implicit decision surface over a 3-D domain.
@@ -154,15 +146,13 @@ def plot_classifier_decision_boundary_3d(
         Nonempty finite matrix with three nonconstant columns; its extrema
         define the cuboid query grid.
     resolution : int, default=25
-        Number of grid coordinates per dimension; must be at least two.
+        Number of grid coordinates per dimension; must be at least two. The
+        classifier scores ``resolution**3`` designs, so the work grows with the cube
+        of the resolution.
     level : float, default=0.0
         Finite decision-score level extracted from the grid.
     score_index : int, default=0
         Nonnegative score column selected from a matrix-valued decision function.
-    resource_policy : ResourceBudgetPolicy, optional
-        Bounds grid points and known query, screening, and triangle arrays together.
-        Defaults to two million grid points and 512 mebibytes of estimated arrays.
-        Classifier work, Python object headers, and Matplotlib storage are excluded.
     **artist_options : object
         Keyword properties used to construct the surface collection.
 
@@ -176,8 +166,6 @@ def plot_classifier_decision_boundary_3d(
     ------
     ValueError
         If training_samples, resolution, level, score_index, or classifier scores are invalid.
-    OverflowError
-        If the grid point count or known grid/extraction arrays exceed the resource policy.
 
     A compact marching-tetrahedra implementation keeps this visualization
     within NumPy and Matplotlib; scikit-image is not required.
@@ -196,8 +184,7 @@ def plot_classifier_decision_boundary_3d(
     The caller owns the supplied axes and remains responsible for closing its figure.
     """
 
-    policy = resource_policy or ResourceBudgetPolicy()
-    samples, intervals = _grid_intervals(training_samples, 3, resolution, policy)
+    samples, intervals = _grid_intervals(training_samples, 3, resolution)
     first, second, third = np.meshgrid(*intervals, indexing="ij")
     query = np.column_stack((first.ravel(), second.ravel(), third.ravel()))
     scores = _signed_score(classifier, query, score_index).reshape(first.shape)
@@ -207,8 +194,6 @@ def plot_classifier_decision_boundary_3d(
         third,
         scores,
         level,
-        resource_policy=policy,
-        retained_bytes=resolution**3 * (3 + 16) * 8,
     )
     collection = Poly3DCollection(triangles, **artist_options)
     axes.add_collection3d(collection)
@@ -422,9 +407,8 @@ def _grid_intervals(
     training_samples: object,
     dimension: int,
     resolution: int,
-    resource_policy: ResourceBudgetPolicy,
 ) -> tuple[FloatArray, tuple[FloatArray, ...]]:
-    """Validate training bounds and reject an excessive grid before creating intervals.
+    """Validate training bounds and resolution, then create the grid intervals.
 
     Parameters
     ----------
@@ -434,8 +418,6 @@ def _grid_intervals(
         Required coordinate count, two or three for the public plotting routes.
     resolution : int
         At least two nodes along each coordinate.
-    resource_policy : ResourceBudgetPolicy
-        Grid-point and known-array byte limits. Extraction shares this policy separately.
 
     Returns
     -------
@@ -446,23 +428,12 @@ def _grid_intervals(
     ------
     ValueError
         If samples have invalid dimensions or constant coordinates, or resolution is invalid.
-    OverflowError
-        If planned grid points or known grid arrays exceed the policy.
-
-    Notes
-    -----
-    Multiply node counts to estimate total grid points before mesh allocation.
-    Reserve sixteen extra float columns per node for known plotting preparation arrays.
     """
     samples = as_samples(training_samples, name="training_samples")
     if samples.shape[0] == 0 or samples.shape[1] != dimension:
         raise ValueError(f"training_samples must be a nonempty matrix with {dimension} columns")
     if not isinstance(resolution, int) or isinstance(resolution, bool) or resolution < 2:
         raise ValueError("resolution must be an integer of at least two")
-    policy = resource_policy
-    total = resolution**dimension
-    policy.require_at_most(total, "maximum_samples", "classifier grid")
-    policy.estimate_allocation(total, dimension + 16, operation="classifier grid")
     lower = np.min(samples, axis=0)
     upper = np.max(samples, axis=0)
     if np.any(lower == upper):

@@ -2,7 +2,7 @@
 
 Controlled samplers propose known, novel, and repeated designs. The trainer fits only
 physically observed labels. A coordinate ledger excludes past observations without
-inventing their responses. Row and estimated-array byte limits bound retry pools.
+inventing their responses. A duplicate retry draws a larger candidate pool.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -18,7 +18,6 @@ import pytest
 from numpy.testing import assert_allclose, assert_array_equal
 
 from designopt.core.geometry import Box
-from designopt.core.resources import ResourceBudgetPolicy
 from designopt.surrogate.classification import (
     ClassificationPrediction,
     classify_designs,
@@ -110,8 +109,7 @@ def test_exhausted_initial_ledger_returns_unavailable_model_without_labels() -> 
     assert result.initial_evaluation.physical_feasibility is None
     assert result.evaluated_rows == 0
     assert result.model_fits == 0
-    assert result.work.outer_fits == 0
-    assert result.work.completed_predictor_rows == 0
+    assert result.completed_rounds == 0
     assert_allclose(result.evaluation_ledger, [[0.0], [1.0]], atol=1e-12)
 
 
@@ -239,19 +237,11 @@ def test_repeat_control_preserves_multiple_observations_at_one_coordinate(initia
     assert_allclose(result.evaluation_ledger, [[0.5]], atol=1e-12)
 
 
-@pytest.mark.parametrize("cap", ["rows", "bytes"])
-def test_duplicate_retry_shrinks_to_each_work_cap_and_can_find_a_novel_design(cap: str) -> None:
-    """A permitted retry can recover a novel design while respecting either resource cap."""
-    policy = (
-        ResourceBudgetPolicy(maximum_samples=3)
-        if cap == "rows"
-        else ResourceBudgetPolicy(maximum_memory_estimate_bytes=216)
-    )
+def test_duplicate_retry_pool_multiplies_the_candidate_count_and_finds_a_novel_design() -> None:
+    """A retry draws candidate_count times the multiplier and can recover a novel design."""
 
     def sample(box: Box, count: int, rng: np.random.Generator) -> np.ndarray:
-        """Offer a novel row only in a larger pool and reject oversized requests."""
-        if count > 3:
-            raise AssertionError("retry exceeded its resource cap")
+        """Offer a novel row only in a pool larger than the standard request."""
         designs = np.full((count, 1), 0.5)
         if count > 2:
             designs[-1] = 0.6
@@ -265,42 +255,15 @@ def test_duplicate_retry_shrinks_to_each_work_cap_and_can_find_a_novel_design(ca
         candidate_count=2,
         duplicate_retry_multiplier=10,
         sampling_function=sample,
-        resource_policy=policy,
         iterations=1,
         logging_level="off",
     )
 
     assert result.iterations[0].used_duplicate_retry
+    # The retry pool holds candidate_count * duplicate_retry_multiplier = 2 * 10 rows.
+    assert result.iterations[0].candidate_designs.shape == (20, 1)
     assert_allclose(result.iterations[0].evaluated_designs, [[0.6]], atol=1e-12)
     assert result.evaluated_rows == 1
-
-
-@pytest.mark.parametrize("cap", ["rows", "bytes"])
-def test_explicit_candidate_request_exceeding_a_cap_fails_before_initial_evaluation(
-    cap: str,
-) -> None:
-    """A strict candidate request is validated before any costly initialization work."""
-
-    def forbidden(*args: object, **kwargs: object) -> None:
-        """Reject mapping, fitting, and sampling when preflight should fail."""
-        raise AssertionError("invalid candidate configuration reached expensive work")
-
-    policy = (
-        ResourceBudgetPolicy(maximum_samples=1)
-        if cap == "rows"
-        else ResourceBudgetPolicy(maximum_memory_estimate_bytes=100)
-    )
-    with pytest.raises(OverflowError, match="maximum_"):
-        train_svm_active(
-            forbidden,
-            Box([0.0], [1.0]),
-            classifier_trainer=forbidden,
-            initial_sampling_function=forbidden,
-            sampling_function=forbidden,
-            candidate_count=2,
-            resource_policy=policy,
-            logging_level="off",
-        )
 
 
 @pytest.mark.parametrize("known", [[[np.nan]], [[np.inf]], [[0.2, 0.3]]])

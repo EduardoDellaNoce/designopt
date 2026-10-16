@@ -1,7 +1,7 @@
 """Fit bounded Gaussian process models and select kernel and mean-basis families.
 
 Return posterior means and latent or response standard deviations.
-Covariance fitting uses training observations; prediction processes bounded query chunks.
+Covariance fitting uses training observations; prediction processes query rows in blocks.
 This module depends on core arrays and shared model interfaces, independently of other model
 families.
 
@@ -77,8 +77,9 @@ _SCIPY_MINIMIZE_METHODS = frozenset(
     }
 )
 
-_DEFAULT_MAXIMUM_GP_COVARIANCE_BYTES = 256 * 1024**2
-_DEFAULT_GP_PREDICTION_WORKING_BYTES = 32 * 1024**2
+# Prediction splits query rows into blocks whose pairwise temporaries use about 32 MiB.
+# The block size is fixed, so it is not a limit and never refuses a query.
+_PREDICTION_BLOCK_BYTES = 32 * 1024**2
 
 
 class _OptimizerConfigurationError(ValueError):
@@ -154,15 +155,15 @@ class GaussianProcessSurrogate:
     optimizer options, an observable fit-failure policy, and optional
     cross-validated search over discrete kernel and basis families.
 
-    ``maximum_covariance_matrix_bytes`` caps each unavoidable dense training
-    covariance matrix. Posterior queries are split into exact blocks whose
-    pairwise matrices fit ``prediction_working_memory_bytes``; returned mean and
-    deviation arrays are outside that working-memory allowance. The estimate
-    covers two cross-covariance work arrays and a Boolean pairwise mask for native
-    kernels, including logarithmic-distance recovery. Scaled coordinate buffers,
-    arbitrary callable-kernel temporaries, Basic Linear Algebra Subprograms (BLAS)
-    workspace, and total process memory are excluded. The training cap applies to
-    each dense covariance-sized array, including the native recovery buffer.
+    Memory and run-time cost. A fit with ``n`` training rows stores dense ``n``-by-``n``
+    covariance arrays and their Cholesky factor, about ``8 * n**2`` bytes each, and the
+    factorization takes on the order of ``n**3`` operations. Every likelihood
+    evaluation of the hyperparameter optimization repeats this factorization.
+    The library does not limit ``n``; choose the training size for the available memory.
+    Prediction processes query rows in blocks whose pairwise temporaries use about
+    32 MiB. The block size depends only on the training-row count and the kernel type.
+    It is the previous default block, so predictions are unchanged. Another block size
+    can change predictions in the last digits through linear-algebra rounding.
 
     Response uncertainty is the default. ``noise`` is observation-noise variance
     in the response coordinates used for fitting. Standardization makes these
@@ -282,11 +283,6 @@ class GaussianProcessSurrogate:
         Defaults use modulo folds and original-unit, unweighted mean squared error.
     maximum_model_selection_fits : int, default=256
         Positive bound on candidate-family scoring fits plus the final fit.
-    maximum_covariance_matrix_bytes : int, default=268435456
-        Positive byte cap for each dense training covariance-sized array.
-    prediction_working_memory_bytes : int, default=33554432
-        Positive byte cap used to choose exact prediction blocks. It must admit
-        one query against the fitted training rows. Returned prediction arrays are excluded.
     optimizer : callable or None, default=None
         Optional covariance optimizer replacing :func:`scipy.optimize.minimize`.
         Receive ``optimizer(objective, initial, method=..., bounds=..., options=...)``.
@@ -363,8 +359,6 @@ class GaussianProcessSurrogate:
     model_selection_policy: ModelSelectionPolicy = field(default_factory=ModelSelectionPolicy)
     model_selection_fit_count: int = field(default=0, init=False)
     maximum_model_selection_fits: int = 256
-    maximum_covariance_matrix_bytes: int = _DEFAULT_MAXIMUM_GP_COVARIANCE_BYTES
-    prediction_working_memory_bytes: int = _DEFAULT_GP_PREDICTION_WORKING_BYTES
     design_samples: FloatArray | None = field(default=None, init=False)
     measures: FloatArray | None = field(default=None, init=False)
     used_fallback: tuple[bool, ...] = field(default=(), init=False)
@@ -431,18 +425,6 @@ class GaussianProcessSurrogate:
             raise ValueError("kernel_candidates must be nonempty when supplied")
         if self.basis_candidates is not None and not self.basis_candidates:
             raise ValueError("basis_candidates must be nonempty when supplied")
-        _positive_integer(
-            self.maximum_covariance_matrix_bytes,
-            "maximum_covariance_matrix_bytes",
-        )
-        prediction_bytes = _positive_integer(
-            self.prediction_working_memory_bytes,
-            "prediction_working_memory_bytes",
-        )
-        if prediction_bytes < np.dtype(np.float64).itemsize:
-            raise ValueError(
-                "prediction_working_memory_bytes must allow at least one float64 value"
-            )
         for name, bounds in (
             ("length_scale_bounds", self.length_scale_bounds),
             ("noise_bounds", self.noise_bounds),
@@ -793,9 +775,8 @@ class GaussianProcessSurrogate:
         if not callable(kernel):
             return np.ones(samples.shape[0], dtype=np.float64)
         diagonal = np.empty(samples.shape[0], dtype=np.float64)
-        float_bytes = np.dtype(np.float64).itemsize
-        matrix_elements = max(self.prediction_working_memory_bytes // float_bytes, 1)
-        block_rows = max(isqrt(matrix_elements), 1)
+        # A square block of 2048 rows holds the fixed 32 MiB of float64 values.
+        block_rows = isqrt(_PREDICTION_BLOCK_BYTES // np.dtype(np.float64).itemsize)
         for start in range(0, samples.shape[0], block_rows):
             stop = min(start + block_rows, samples.shape[0])
             block = samples[start:stop]
@@ -803,25 +784,8 @@ class GaussianProcessSurrogate:
             diagonal[start:stop] = np.diag(covariance)
         return diagonal
 
-    def _validate_covariance_budget(self, sample_count: int) -> None:
-        """Reject a training covariance matrix that exceeds the configured cap.
-
-        A covariance matrix contains one float64 value per training-design pair.
-        Its storage grows with the square of ``sample_count``.
-        This check bounds each covariance-sized numeric array before allocation;
-        it does not estimate total process memory.
-        """
-
-        required_bytes = sample_count * sample_count * np.dtype(np.float64).itemsize
-        if required_bytes > self.maximum_covariance_matrix_bytes:
-            raise ValueError(
-                "Gaussian-process covariance matrix requires "
-                f"{required_bytes} bytes, exceeding maximum_covariance_matrix_bytes="
-                f"{self.maximum_covariance_matrix_bytes}"
-            )
-
     def _prediction_chunk_rows(self, training_count: int) -> int:
-        """Choose a query block that bounds pairwise posterior temporaries.
+        """Choose the query rows of one prediction block.
 
         Parameters
         ----------
@@ -831,12 +795,8 @@ class GaussianProcessSurrogate:
         Returns
         -------
         int
-            Positive query-row count admitted by ``prediction_working_memory_bytes``.
-
-        Raises
-        ------
-        ValueError
-            If ``prediction_working_memory_bytes`` cannot hold one query row.
+            Positive query-row count. The block's pairwise temporaries use about the
+            fixed 32 MiB. At least one row is returned for any training size.
 
         Notes
         -----
@@ -844,12 +804,11 @@ class GaussianProcessSurrogate:
         Cross-covariance and its Cholesky solution each contain one value per pair.
         Native kernels also retain a Boolean mask for extreme-distance recovery.
         Callable kernels need a square query covariance block for their prior diagonal.
-        Admit these arrays together, then compute the same prediction in smaller blocks.
-        The cap excludes output arrays, coordinate arrays, and custom-kernel workspace.
+        The block size depends only on the training-row count and the kernel type.
         """
 
         float_bytes = np.dtype(np.float64).itemsize
-        working_elements = max(self.prediction_working_memory_bytes // float_bytes, 1)
+        block_elements = _PREDICTION_BLOCK_BYTES // float_bytes
         # Cross-covariance and its Cholesky solution coexist while computing variance.
         # Callable kernels also need a square self-covariance block
         # to obtain the prior diagonal through the public matrix interface.
@@ -857,20 +816,12 @@ class GaussianProcessSurrogate:
         if not callable(self._fitted_kernel):
             # Native covariance evaluation can retain a Boolean recovery mask.
             pair_bytes += np.dtype(np.bool_).itemsize
-        rows = self.prediction_working_memory_bytes // max(pair_bytes * training_count, 1)
+        rows = _PREDICTION_BLOCK_BYTES // max(pair_bytes * training_count, 1)
         if callable(self._fitted_kernel):
             rows = min(
-                rows, isqrt(training_count * training_count + working_elements) - training_count
+                rows, isqrt(training_count * training_count + block_elements) - training_count
             )
-        if rows < 1:
-            minimum_bytes = max(pair_bytes * training_count, float_bytes)
-            if callable(self._fitted_kernel):
-                minimum_bytes += float_bytes
-            raise ValueError(
-                "prediction_working_memory_bytes is too small for one query; "
-                f"at least {minimum_bytes} bytes are required"
-            )
-        return rows
+        return max(rows, 1)
 
     def _optimization_flags(self) -> tuple[bool, bool]:
         """Resolve whether Gaussian process (GP) length-scale and noise likelihood optimization are
@@ -1101,7 +1052,6 @@ class GaussianProcessSurrogate:
         candidate = copy(self)
         candidate.__post_init__()
         x, y = _training_matrices(design_samples, measures)
-        candidate._validate_covariance_budget(x.shape[0])
         candidate._fit_validated(x, y)
         for model_field in fields(self):
             setattr(self, model_field.name, getattr(candidate, model_field.name))

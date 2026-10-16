@@ -20,7 +20,7 @@ from __future__ import annotations
 import copy
 import logging
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from typing import Any, Protocol, cast
 
 import numpy as np
@@ -28,7 +28,6 @@ import numpy as np
 from designopt.core import BottomUpMapping
 from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord
 from designopt.core.geometry import Box
-from designopt.core.resources import ResourceBudgetPolicy
 from designopt.core.validation import is_binary_label_array
 from designopt.surrogate.active_learning import (
     uniform_design_box_sampler,
@@ -37,28 +36,23 @@ from designopt.surrogate.fitting import FitMetadataPolicy, observation_weights
 from designopt.surrogate.learning_boundaries import (
     BottomUpEvaluation,
     BoxSamplingFunction,
+    LearningRunOptions,
+    _budget_stop_reason,
     _chosen_measure,
     _eligible_evaluation_rows,
     _evaluate_bottom_up,
     _evaluation_limit,
     _initial_novel_sample,
+    _is_final_round,
     _stable_unique_rows,
     _use_performance,
     _validate_box_sample,
+    _validate_progress_controls,
     _validated_evaluation_ledger,
 )
 from designopt.surrogate.learning_snapshots import (
     ActiveLearningSnapshotPolicy,
-    SnapshotMode,
     _capture_model_snapshot,
-)
-from designopt.surrogate.learning_work import (
-    LearningBudgetExceededError,
-    LearningLedger,
-    LearningRunOptions,
-    LearningWorkEvidence,
-    LearningWorkPolicy,
-    effective_work_policy,
 )
 from designopt.surrogate.logging_options import logging_level as _logging_level
 from designopt.surrogate.model_protocols import _real_numeric_array
@@ -515,11 +509,11 @@ class SvmActiveLearningResult(ImmutableArrayRecord):
     the random source before training. The model is None when initialization finds
     no eligible design. The evaluation ledger retains previously evaluated coordinates
     independently of classifier training data; it contains no response measurements.
-    final_checkpoint holds the actual final pre-update record when final state
-    retention is enabled, including streamed runs. Metrics-only mode and
-    retain_final=False leave it unavailable. A retry can reveal predictor-budget
-    finality after the last live event; that event is not replayed.
+    final_checkpoint holds the record of the final round, with its pre-update state,
+    when final state retention is enabled, including streamed runs. Metrics-only mode
+    and retain_final=False leave it unavailable.
     It is also None when no learning round completes.
+    ``completed_rounds`` counts completed rounds, also when the trace is not retained.
     """
 
     model: ClassificationModel | None
@@ -538,7 +532,7 @@ class SvmActiveLearningResult(ImmutableArrayRecord):
     stop_reason: str = "iterations_completed"
     model_fits: int = 0
     effective_options: LearningRunOptions | None = None
-    work: LearningWorkEvidence = field(default_factory=LearningWorkEvidence)
+    completed_rounds: int = 0
     evaluation_ledger: FloatArray = field(default_factory=lambda: np.empty((0, 0)))
     final_checkpoint: SvmActiveLearningIteration | None = None
 
@@ -640,8 +634,8 @@ def train_svm_active(
     initial_evaluation_ledger: FloatArray | None = None,
     max_evaluations: int | None = None,
     maximum_model_fits: int | None = None,
-    resource_policy: ResourceBudgetPolicy | None = None,
-    work_policy: LearningWorkPolicy | None = None,
+    maximum_no_progress_rounds: int = 1,
+    retain_trace: bool = True,
 ) -> SvmActiveLearningResult:
     """Train a classifier by repeatedly sampling nearest its decision boundary.
 
@@ -688,8 +682,8 @@ def train_svm_active(
         Keyword arguments forwarded to the corresponding sampling function.
     duplicate_retry_multiplier : int, default=10
         Positive factor multiplying ``candidate_count`` when the first selected
-        batch contains no eligible design. Clamp the retry count to the row and
-        estimated-array byte caps. The initial candidate count remains a strict request.
+        batch contains no eligible design. The retry pool has
+        ``candidate_count * duplicate_retry_multiplier`` rows.
     logging_level : int, str, or None, default="info"
         Standard logging level, ``"off"``, or ``None``.
     logger : logging.Logger, optional
@@ -708,21 +702,22 @@ def train_svm_active(
         resumed observations. Truncate the final batch to the remaining budget.
     maximum_model_fits : int, optional
         Cap initial and update fits. None permits all configured iterations.
-    resource_policy : ResourceBudgetPolicy, optional
-        Limit known candidate counts and estimated arrays. If explicitly supplied,
-        also limit expensive evaluations. Exclude custom implementation workspace.
-    work_policy : LearningWorkPolicy, optional
-        Operation-wide predictor/round/training/trace limits and no-progress
-        stopping. Both standard and retry predictions charge the same row cap.
+    maximum_no_progress_rounds : int, default=1
+        Consecutive rounds without a novel design, after the duplicate retry, that
+        stop the run with ``no_novel_designs``.
+    retain_trace : bool, default=True
+        Store every completed SvmActiveLearningIteration in the result.
     snapshot_policy : ActiveLearningSnapshotPolicy, optional
         Controls full, checkpoint, parameter-only, or absent model snapshots.
+        :class:`ActiveLearningSnapshotPolicy` states the memory and run-time cost of
+        each mode.
     retain_candidates : bool, default=True
-        Retain candidate designs and scores in each iteration record.
+        Retain candidate designs and scores in each iteration record. A retained
+        trace then stores about ``8 * candidate_count * (n_dimensions + 1)`` bytes per
+        round, and a retry round stores ``duplicate_retry_multiplier`` times more.
     trace_sink : callable, optional
-        Receive each completed trace record for external streaming. Set
-        retain_trace=False in work_policy to omit retained iteration records.
-        Finality discovered by a later retry does not replay the live event.
-        Retrieve the actual final pre-update state from result.final_checkpoint.
+        Receive each completed trace record as it completes. Set
+        ``retain_trace=False`` to stream records without storing them.
 
     Returns
     -------
@@ -737,8 +732,6 @@ def train_svm_active(
     ------
     ValueError
         If configuration, sampling/classifier batches or mapping outputs are invalid.
-    OverflowError
-        If allocation, retained-training or trace-array caps are exceeded.
 
     Notes
     -----
@@ -750,7 +743,6 @@ def train_svm_active(
 
     Exact coordinates identify known designs. Nearby coordinates remain distinct.
     A coordinate ledger records past evaluations without inventing missing labels.
-    Estimated byte limits cover known arrays, not custom sampler or model workspace.
 
     Physical truth can contain signed-infinity requirement signals, but cannot
     contain NaN. Negative infinity is neutral for an upper-only requirement.
@@ -779,23 +771,12 @@ def train_svm_active(
         number_new_samples_per_iteration,
         duplicate_retry_multiplier,
     )
+    _validate_progress_controls(maximum_no_progress_rounds, retain_trace)
     policy = snapshot_policy or ActiveLearningSnapshotPolicy()
-    resource = resource_policy or ResourceBudgetPolicy()
-    ledger = LearningLedger(effective_work_policy(work_policy, resource))
     limit = _evaluation_limit(max_evaluations)
-    if resource_policy is not None:
-        limit = min(limit, resource.maximum_evaluations)
     fit_limit = _evaluation_limit(maximum_model_fits, name="maximum_model_fits")
-    resource.require_at_most(candidate_count, "maximum_samples", "SVM candidate pool")
-    resource.estimate_allocation(
-        candidate_count, design_space.dimension + 2, copies=3, operation="SVM candidates"
-    )
-    retry_count = min(
-        candidate_count * duplicate_retry_multiplier,
-        resource.maximum_samples,
-        resource.maximum_memory_estimate_bytes // (8 * 3 * (design_space.dimension + 2)),
-    )
-    evaluated_rows, fits = 0, 0
+    retry_count = candidate_count * duplicate_retry_multiplier
+    evaluated_rows, fits, completed_rounds = 0, 0, 0
     stop_reason = "iterations_completed"
     level = _logging_level(logging_level)
     output_logger = logging.getLogger(__name__) if logger is None else logger
@@ -808,8 +789,8 @@ def train_svm_active(
         None if np.isinf(limit) else int(limit),
         None if np.isinf(fit_limit) else int(fit_limit),
         allow_repeated_evaluations,
-        resource,
-        ledger.policy,
+        maximum_no_progress_rounds,
+        retain_trace,
         initial_rng_state,
         {
             "two_class_options": dict(two_class_options or {}),
@@ -845,11 +826,6 @@ def train_svm_active(
 
     if initial_model is None:
         initial_count = int(min(number_initial_evaluations, limit))
-        resource.require_at_most(initial_count, "maximum_samples", "SVM initialization")
-        resource.estimate_allocation(
-            initial_count, design_space.dimension, copies=3, operation="SVM initialization"
-        )
-        ledger.require_training(initial_count)
         if initial_count == 0 or fit_limit == 0:
             raise ValueError("initialization requires an evaluation and model fit")
         if level is not None:
@@ -884,7 +860,6 @@ def train_svm_active(
                 (),
                 stop_reason="no_novel_designs",
                 effective_options=effective,
-                work=ledger.evidence(),
                 evaluation_ledger=known,
             )
         initial_evaluation = _evaluate_bottom_up(
@@ -910,7 +885,6 @@ def train_svm_active(
         all_performance = initial_evaluation.performance
         all_physical = initial_evaluation.physical_feasibility
         evaluated_rows, fits = initial_designs.shape[0], 1
-        ledger.fit_completed(model)
     else:
         model = initial_model
         designs = _real_numeric_array(model.design_samples, "design_samples")
@@ -927,126 +901,83 @@ def train_svm_active(
         raise ValueError("lower_limits must not exceed upper_limits")
     known = _stable_unique_rows(np.vstack((known, designs)))
 
-    ledger.require_training(designs.shape[0])
-    ledger.preflight_history(
-        model,
-        iterations,
-        retry_count * (design_space.dimension + 1) * 8 if retain_candidates else 0,
-        number_new_samples_per_iteration,
-        policy,
-    )
     records: list[SvmActiveLearningIteration] = []
-    pending_checkpoint: SvmActiveLearningIteration | None = None
-    pending_charged = False
-    pending_final_needed = (
-        policy.retain_final
-        and policy.mode in {SnapshotMode.PARAMETERS, SnapshotMode.CHECKPOINTS}
-        and ledger.policy.maximum_predictor_rows is not None
-    )
+    final_checkpoint: SvmActiveLearningIteration | None = None
     for iteration in range(1, iterations + 1):
-        if evaluated_rows >= limit:
-            stop_reason = "evaluation_budget"
-            break
-        if fits >= fit_limit:
-            stop_reason = "fit_budget"
-            break
-        if not ledger.begin_round():
-            stop_reason = "proposal_round_budget"
+        budget_stop = _budget_stop_reason(evaluated_rows, limit, fits, fit_limit)
+        if budget_stop is not None:
+            stop_reason = budget_stop
             break
         if level is not None:
             output_logger.log(level, "Starting iteration %d...", iteration)
-        try:
+        candidates = _validate_box_sample(
+            sampling_function(
+                design_space,
+                candidate_count,
+                generator,
+                **dict(sampling_options or {}),
+            ),
+            design_space,
+            expected_rows=candidate_count,
+        )
+        prediction = validate_classification_batch(model.predict(candidates), candidates.shape[0])
+        uncertainty = np.abs(prediction.boundary_distance)
+        order = np.argsort(uncertainty, kind="stable")
+        eligible = _eligible_evaluation_rows(candidates[order], known, allow_repeated_evaluations)
+        selected = eligible[:number_new_samples_per_iteration]
+        used_retry = False
+        if selected.shape[0] == 0:
+            used_retry = True
+            if level is not None:
+                output_logger.log(
+                    level,
+                    "  No new unique samples to evaluate. Trying with larger candidate pool...",
+                )
             candidates = _validate_box_sample(
                 sampling_function(
                     design_space,
-                    candidate_count,
+                    retry_count,
                     generator,
                     **dict(sampling_options or {}),
                 ),
                 design_space,
-                expected_rows=candidate_count,
+                expected_rows=retry_count,
             )
-            ledger.request_prediction(candidates.shape[0])
             prediction = validate_classification_batch(
                 model.predict(candidates), candidates.shape[0]
             )
-            ledger.completed_predictor_rows += candidates.shape[0]
             uncertainty = np.abs(prediction.boundary_distance)
-            order = np.argsort(uncertainty, kind="stable")
             eligible = _eligible_evaluation_rows(
-                candidates[order], known, allow_repeated_evaluations
+                candidates[np.argsort(uncertainty, kind="stable")],
+                known,
+                allow_repeated_evaluations,
             )
             selected = eligible[:number_new_samples_per_iteration]
-            used_retry = False
-            if selected.shape[0] == 0:
-                used_retry = True
-                if level is not None:
-                    output_logger.log(
-                        level,
-                        "  No new unique samples to evaluate. Trying with larger candidate pool...",
-                    )
-                resource.require_at_most(retry_count, "maximum_samples", "SVM retry candidates")
-                resource.estimate_allocation(
-                    retry_count,
-                    design_space.dimension + 2,
-                    copies=3,
-                    operation="SVM retry candidates",
+            if selected.shape[0] == 0 and level is not None:
+                output_logger.warning(
+                    "No distinct replacement candidate in iteration %d", iteration
                 )
-                candidates = _validate_box_sample(
-                    sampling_function(
-                        design_space,
-                        retry_count,
-                        generator,
-                        **dict(sampling_options or {}),
-                    ),
-                    design_space,
-                    expected_rows=retry_count,
-                )
-                ledger.request_prediction(candidates.shape[0])
-                prediction = validate_classification_batch(
-                    model.predict(candidates), candidates.shape[0]
-                )
-                ledger.completed_predictor_rows += candidates.shape[0]
-                uncertainty = np.abs(prediction.boundary_distance)
-                eligible = _eligible_evaluation_rows(
-                    candidates[np.argsort(uncertainty, kind="stable")],
-                    known,
-                    allow_repeated_evaluations,
-                )
-                selected = eligible[:number_new_samples_per_iteration]
-                if selected.shape[0] == 0 and level is not None:
-                    output_logger.warning(
-                        "No distinct replacement candidate in iteration %d", iteration
-                    )
-        except LearningBudgetExceededError:
-            stop_reason = "predictor_row_budget"
-            break
         if np.isfinite(limit):
             selected = selected[: int(limit - evaluated_rows)]
-        ledger.require_training(designs.shape[0] + selected.shape[0])
         no_progress = no_progress + 1 if selected.shape[0] == 0 else 0
-        actual_final = (
-            evaluated_rows + selected.shape[0] >= limit
-            or fits + int(bool(selected.shape[0])) >= fit_limit
-            or no_progress >= ledger.policy.maximum_no_progress_rounds
-            or iteration == iterations
-            or ledger.proposal_rounds == ledger.policy.maximum_proposal_rounds
-            or (
-                ledger.policy.maximum_predictor_rows is not None
-                and ledger.requested_predictor_rows + candidate_count
-                > ledger.policy.maximum_predictor_rows
-            )
+        actual_final = _is_final_round(
+            iteration,
+            iterations,
+            no_progress,
+            maximum_no_progress_rounds,
+            evaluated_rows + selected.shape[0],
+            limit,
+            fits + int(bool(selected.shape[0])),
+            fit_limit,
         )
         model_parameters, model_before = _capture_model_snapshot(
             policy,
             model,
             iteration,
             iterations,
-            actual_final=actual_final or pending_final_needed,
+            actual_final=actual_final,
         )
         evaluation = BottomUpEvaluation(None, None)
-        if np.isfinite(limit):
-            selected = selected[: int(limit - evaluated_rows)]
         new_labels = np.empty(0, dtype=bool)
         if selected.shape[0]:
             evaluation = _evaluate_bottom_up(bottom_up_mapping, selected, allow_infinite=True)
@@ -1072,7 +1003,6 @@ def train_svm_active(
             )
             evaluated_rows += selected.shape[0]
             fits += 1
-            ledger.fit_completed(model)
         record = SvmActiveLearningIteration(
             iteration,
             model_before,
@@ -1086,43 +1016,21 @@ def train_svm_active(
             used_retry,
             model_parameters,
         )
-        emitted = record
-        if not policy.retains_iteration(iteration, iterations, actual_final=actual_final) and (
-            model_before is not None or model_parameters is not None
-        ):
-            emitted = replace(record, model_before_update=None, model_parameters_before_update=None)
-        if pending_charged:
-            ledger.replace_retained(pending_checkpoint, None)
-        pending_checkpoint, pending_charged = None, False
-        ledger.completed_rounds += 1
-        if ledger.policy.retain_trace:
-            ledger.retain(emitted)
-            records.append(emitted)
-        if policy.retain_final and (model_before is not None or model_parameters is not None):
-            pending_checkpoint = record
-            if not ledger.policy.retain_trace or record is not emitted:
-                ledger.retain(record)
-                pending_charged = True
+        completed_rounds += 1
+        if retain_trace:
+            records.append(record)
+        has_snapshot = model_before is not None or model_parameters is not None
+        final_checkpoint = record if policy.retain_final and has_snapshot else None
         if trace_sink is not None:
-            trace_sink(emitted)
+            trace_sink(record)
         if level is not None:
             output_logger.log(level, "Done with iteration %d!", iteration)
-        if no_progress >= ledger.policy.maximum_no_progress_rounds:
+        if no_progress >= maximum_no_progress_rounds:
             stop_reason = "no_novel_designs"
             break
 
-    if (
-        pending_checkpoint is not None
-        and ledger.policy.retain_trace
-        and records
-        and records[-1] is not pending_checkpoint
-    ):
-        if pending_charged:
-            ledger.replace_retained(pending_checkpoint, None)
-        ledger.replace_retained(records[-1], pending_checkpoint)
-        records[-1] = pending_checkpoint
     if level is not None:
-        output_logger.log(level, "Completed %d rounds; %s", ledger.completed_rounds, stop_reason)
+        output_logger.log(level, "Completed %d rounds; %s", completed_rounds, stop_reason)
 
     return SvmActiveLearningResult(
         model,
@@ -1141,7 +1049,7 @@ def train_svm_active(
         stop_reason,
         fits,
         effective,
-        ledger.evidence(),
+        completed_rounds,
         known,
-        final_checkpoint=pending_checkpoint,
+        final_checkpoint=final_checkpoint,
     )

@@ -46,16 +46,11 @@ if TYPE_CHECKING:
         plot_classifier_training_data_3d,
     )
     from designopt.surrogate.fitting import FitMetadataPolicy
-    from designopt.surrogate.learning_boundaries import BottomUpEvaluation
+    from designopt.surrogate.learning_boundaries import BottomUpEvaluation, LearningRunOptions
     from designopt.surrogate.learning_snapshots import (
         ActiveLearningSnapshotPolicy,
         ModelParameterSnapshotter,
         SnapshotMode,
-    )
-    from designopt.surrogate.learning_work import (
-        LearningRunOptions,
-        LearningWorkEvidence,
-        LearningWorkPolicy,
     )
     from designopt.surrogate.metrics import RegressionMetrics, regression_metrics
     from designopt.surrogate.model_protocols import validate_prediction_batch
@@ -144,9 +139,7 @@ _EXPORT_MODULES: dict[str, str] = {
     "ExplorationCandidateStrategy": "designopt.surrogate.top_down",
     "FitMetadataPolicy": "designopt.surrogate.fitting",
     "GaussianProcessSurrogate": "designopt.surrogate.models",
-    "LearningRunOptions": "designopt.surrogate.learning_work",
-    "LearningWorkEvidence": "designopt.surrogate.learning_work",
-    "LearningWorkPolicy": "designopt.surrogate.learning_work",
+    "LearningRunOptions": "designopt.surrogate.learning_boundaries",
     "LimitCandidateStrategy": "designopt.surrogate.top_down",
     "LinearSurrogate": "designopt.surrogate.models",
     "ModelParameterSnapshotter": "designopt.surrogate.learning_snapshots",
@@ -285,8 +278,6 @@ __all__: list[str] = [
     "FitMetadataPolicy",
     "GaussianProcessSurrogate",
     "LearningRunOptions",
-    "LearningWorkEvidence",
-    "LearningWorkPolicy",
     "LimitCandidateStrategy",
     "LinearSurrogate",
     "ModelParameterSnapshotter",

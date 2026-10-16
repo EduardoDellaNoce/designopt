@@ -2,9 +2,8 @@
 
 Use random pools, bounded line searches, or acquisition optimization.
 Maximin selection prefers the candidate farthest from its nearest observed design.
-The default ResourceBudgetPolicy limits known candidate arrays to 2,000,000 rows
-and 512 mebibytes (MiB) of estimated simultaneous storage.
-These checks exclude arbitrary optimizer and pairwise-distance implementation workspace.
+A random pool of ``n`` candidates in ``d`` dimensions stores about ``8 * n * (4 * d + 8)``
+bytes while it is ranked. Choose the candidate count with this cost in mind.
 
 An acquisition function assigns each design a score for choosing the next expensive
 evaluation.
@@ -27,7 +26,6 @@ from scipy.optimize import minimize
 from designopt.core import measure_normalization_factor, measure_to_deficit
 from designopt.core.arrays import FloatArray, IntArray
 from designopt.core.geometry import Box, region_limit_line_search, select_max_distance
-from designopt.core.resources import ResourceBudgetPolicy
 from designopt.surrogate.acquisition import (
     AcquisitionOptimizationResult,
     accepted_optimizer_designs,
@@ -406,9 +404,7 @@ def _positive_integer(value: object, name: str) -> int:
     return int(value)
 
 
-def _candidate_count(
-    parameters: object, resource_policy: ResourceBudgetPolicy | None = None
-) -> int:
+def _candidate_count(parameters: object) -> int:
     """Resolve the requested positive number of candidate designs from acquisition options."""
     value = parameters
     if isinstance(parameters, Mapping):
@@ -418,11 +414,7 @@ def _candidate_count(
                 break
         else:
             raise ValueError("acquisition_parameters must contain NumberOfCandidates")
-    count = _positive_integer(value, "NumberOfCandidates")
-    (resource_policy or ResourceBudgetPolicy()).require_at_most(
-        count, "maximum_samples", "regional candidate pool"
-    )
-    return count
+    return _positive_integer(value, "NumberOfCandidates")
 
 
 def _exploration_factor(parameters: object) -> float:
@@ -542,14 +534,8 @@ def _sample(
     count: int,
     rng: np.random.Generator,
     options: Mapping[str, object] | None = None,
-    resource_policy: ResourceBudgetPolicy | None = None,
 ) -> FloatArray:
-    """Bound known storage, then draw and validate a finite candidate batch."""
-    policy = resource_policy or ResourceBudgetPolicy()
-    policy.require_at_most(count, "maximum_samples", "regional candidate/start pool")
-    policy.estimate_allocation(
-        count, 4 * box.dimension + 8, operation="regional candidate/start arrays"
-    )
+    """Draw and validate a finite candidate batch of the requested size."""
     return _validate_box_sample(
         sampler(box, count, rng, **dict(options or {})),
         box,
@@ -752,7 +738,6 @@ def sample_limit_random(
     distance_metric: str = "euclidean",
     distance_options: Mapping[str, object] | None = None,
     rng: np.random.Generator | None = None,
-    resource_policy: ResourceBudgetPolicy | None = None,
     evaluation_ledger: FloatArray | None = None,
     allow_repeated_evaluations: bool = True,
 ) -> FloatArray:
@@ -787,11 +772,6 @@ def sample_limit_random(
     rng : numpy.random.Generator, optional
         Generator controlling candidate sampling.
 
-    resource_policy : ResourceBudgetPolicy, optional
-        Bounds sample rows and estimated known array storage before allocation.
-        Defaults permit 2,000,000 rows and 512 mebibytes (MiB) of estimated arrays.
-        Exceeding a bound raises OverflowError. The estimate excludes collaborator
-        and pairwise-distance implementation workspace.
     evaluation_ledger : ndarray or None
         Previously evaluated coordinates supplied by a learning workflow.
     allow_repeated_evaluations : bool, default=True
@@ -829,7 +809,7 @@ def sample_limit_random(
     intervals.
     """
 
-    count = _candidate_count(acquisition_parameters, resource_policy)
+    count = _candidate_count(acquisition_parameters)
     lower = _limit(lower_limit, measure_index, -np.inf)
     upper = _limit(upper_limit, measure_index, np.inf)
     if lower > upper:
@@ -839,9 +819,7 @@ def sample_limit_random(
     region_points = training[good] if np.any(good) else training
     region = _grown_training_box(region_points, design_space, region_growth_rate)
     generator = np.random.default_rng() if rng is None else rng
-    candidates = _sample(
-        sampling_function, region, count, generator, sampling_options, resource_policy
-    )
+    candidates = _sample(sampling_function, region, count, generator, sampling_options)
     candidates = candidates[
         _candidate_eligibility(
             candidates, design_space, evaluation_ledger, allow_repeated_evaluations
@@ -875,7 +853,6 @@ def sample_exploration_random(
     distance_metric: str = "euclidean",
     distance_options: Mapping[str, object] | None = None,
     rng: np.random.Generator | None = None,
-    resource_policy: ResourceBudgetPolicy | None = None,
     evaluation_ledger: FloatArray | None = None,
     allow_repeated_evaluations: bool = True,
 ) -> FloatArray:
@@ -909,11 +886,6 @@ def sample_exploration_random(
     rng : numpy.random.Generator, optional
         Generator controlling sampling.
 
-    resource_policy : ResourceBudgetPolicy, optional
-        Bounds sample rows and estimated known array storage before allocation.
-        Defaults permit 2,000,000 rows and 512 mebibytes (MiB) of estimated arrays.
-        Exceeding a bound raises OverflowError. The estimate excludes collaborator
-        and pairwise-distance implementation workspace.
     evaluation_ledger : ndarray or None
         Previously evaluated coordinates supplied by a learning workflow.
     allow_repeated_evaluations : bool, default=True
@@ -945,7 +917,7 @@ def sample_exploration_random(
     responses, not confirmed new observations.
     """
 
-    count = _candidate_count(acquisition_parameters, resource_policy)
+    count = _candidate_count(acquisition_parameters)
     lower = None if lower_limit is None else _limit(lower_limit, measure_index, -np.inf)
     upper = None if upper_limit is None else _limit(upper_limit, measure_index, np.inf)
     training, training_measure = _training(model, design_space, measure_index)
@@ -953,9 +925,7 @@ def sample_exploration_random(
     region_points = training[in_region] if np.any(in_region) else training
     region = _grown_training_box(region_points, design_space, region_growth_rate)
     generator = np.random.default_rng() if rng is None else rng
-    candidates = _sample(
-        sampling_function, region, count, generator, sampling_options, resource_policy
-    )
+    candidates = _sample(sampling_function, region, count, generator, sampling_options)
     candidates = candidates[
         _candidate_eligibility(
             candidates, design_space, evaluation_ledger, allow_repeated_evaluations
@@ -994,7 +964,6 @@ def _line_inputs(
     rng: np.random.Generator,
     *,
     exploration: bool,
-    resource_policy: ResourceBudgetPolicy | None = None,
 ) -> tuple[FloatArray, FloatArray, FloatArray, float | None, float | None]:
     """Select bounded ray starts and return owned unit directions for regional search.
 
@@ -1020,8 +989,6 @@ def _line_inputs(
         Generator passed to both collaborators.
     exploration : bool
         Select the requested response region when true; select feasible training rows otherwise.
-    resource_policy : ResourceBudgetPolicy or None
-        Candidate and known-array allocation caps.
 
     Returns
     -------
@@ -1034,8 +1001,6 @@ def _line_inputs(
     ------
     ValueError
         If training data, limits, norm order, selected indices, or directions are invalid.
-    OverflowError
-        If the requested candidate count or estimated arrays exceed their resource cap.
 
     Notes
     -----
@@ -1044,10 +1009,7 @@ def _line_inputs(
     This preserves the ray while avoiding overflow and underflow from finite scale extremes.
     New direction arrays preserve buffers owned by the sampling collaborator.
     """
-    count = _candidate_count(acquisition_parameters, resource_policy)
-    (resource_policy or ResourceBudgetPolicy()).estimate_allocation(
-        count, 12 * design_space.dimension + 8, operation="regional line-search arrays"
-    )
+    count = _candidate_count(acquisition_parameters)
     if np.isnan(vector_norm) or vector_norm < 1:
         raise ValueError("vector_norm must be at least one or positive infinity")
     lower = (
@@ -1119,7 +1081,6 @@ def sample_limit_line_search(
     distance_metric: str = "euclidean",
     distance_options: Mapping[str, object] | None = None,
     rng: np.random.Generator | None = None,
-    resource_policy: ResourceBudgetPolicy | None = None,
     evaluation_ledger: FloatArray | None = None,
     allow_repeated_evaluations: bool = True,
 ) -> FloatArray:
@@ -1162,11 +1123,6 @@ def sample_limit_line_search(
     rng : numpy.random.Generator, optional
         Generator controlling start and direction choices.
 
-    resource_policy : ResourceBudgetPolicy, optional
-        Bounds sample rows and estimated known array storage before allocation.
-        Defaults permit 2,000,000 rows and 512 mebibytes (MiB) of estimated arrays.
-        Exceeding a bound raises OverflowError. The estimate excludes collaborator
-        and pairwise-distance implementation workspace.
     evaluation_ledger : ndarray or None
         Previously evaluated coordinates supplied by a learning workflow.
     allow_repeated_evaluations : bool, default=True
@@ -1217,7 +1173,6 @@ def sample_limit_line_search(
         direction_sampling_options,
         generator,
         exploration=False,
-        resource_policy=resource_policy,
     )
     assert lower is not None and upper is not None
 
@@ -1292,7 +1247,6 @@ def sample_exploration_line_search(
     distance_metric: str = "euclidean",
     distance_options: Mapping[str, object] | None = None,
     rng: np.random.Generator | None = None,
-    resource_policy: ResourceBudgetPolicy | None = None,
     evaluation_ledger: FloatArray | None = None,
     allow_repeated_evaluations: bool = True,
 ) -> FloatArray:
@@ -1334,11 +1288,6 @@ def sample_exploration_line_search(
     rng : numpy.random.Generator, optional
         Generator controlling random choices and chord interpolation.
 
-    resource_policy : ResourceBudgetPolicy, optional
-        Bounds sample rows and estimated known array storage before allocation.
-        Defaults permit 2,000,000 rows and 512 mebibytes (MiB) of estimated arrays.
-        Exceeding a bound raises OverflowError. The estimate excludes collaborator
-        and pairwise-distance implementation workspace.
     evaluation_ledger : ndarray or None
         Previously evaluated coordinates supplied by a learning workflow.
     allow_repeated_evaluations : bool, default=True
@@ -1387,7 +1336,6 @@ def sample_exploration_line_search(
         direction_sampling_options,
         generator,
         exploration=True,
-        resource_policy=resource_policy,
     )
 
     def criterion(designs: FloatArray) -> NDArray[np.bool_]:
@@ -1513,7 +1461,6 @@ def sample_limit_optimal_acquisition(
     optimizer_options: Mapping[str, object] | None = None,
     nonconvergence: Literal["use_candidate", "error"] = "use_candidate",
     rng: np.random.Generator | None = None,
-    resource_policy: ResourceBudgetPolicy | None = None,
     evaluation_ledger: FloatArray | None = None,
     allow_repeated_evaluations: bool = True,
 ) -> FloatArray:
@@ -1552,11 +1499,6 @@ def sample_limit_optimal_acquisition(
     rng : numpy.random.Generator, optional
         Generator controlling trial starts and stochastic optimizers.
 
-    resource_policy : ResourceBudgetPolicy, optional
-        Bounds sample rows and estimated known array storage before allocation.
-        Defaults permit 2,000,000 rows and 512 mebibytes (MiB) of estimated arrays.
-        Exceeding a bound raises OverflowError. The estimate excludes collaborator
-        and pairwise-distance implementation workspace.
     evaluation_ledger : ndarray or None
         Previously evaluated coordinates supplied by a learning workflow.
     allow_repeated_evaluations : bool, default=True
@@ -1591,9 +1533,7 @@ def sample_limit_optimal_acquisition(
         raise ValueError("lower_limit must not exceed upper_limit")
     count = _positive_integer(batch_trial_size, "batch_trial_size")
     generator = np.random.default_rng() if rng is None else rng
-    starts = _sample(
-        sampling_function, design_space, count, generator, sampling_options, resource_policy
-    )
+    starts = _sample(sampling_function, design_space, count, generator, sampling_options)
 
     def acquisition(designs: FloatArray) -> FloatArray:
         """Evaluate limit acquisition for the selected predicted measure.
@@ -1691,7 +1631,6 @@ def sample_exploration_optimal_acquisition(
     optimizer_options: Mapping[str, object] | None = None,
     nonconvergence: Literal["use_candidate", "error"] = "use_candidate",
     rng: np.random.Generator | None = None,
-    resource_policy: ResourceBudgetPolicy | None = None,
     evaluation_ledger: FloatArray | None = None,
     allow_repeated_evaluations: bool = True,
 ) -> FloatArray:
@@ -1734,11 +1673,6 @@ def sample_exploration_optimal_acquisition(
     rng : numpy.random.Generator, optional
         Generator controlling starts and stochastic optimization.
 
-    resource_policy : ResourceBudgetPolicy, optional
-        Bounds sample rows and estimated known array storage before allocation.
-        Defaults permit 2,000,000 rows and 512 mebibytes (MiB) of estimated arrays.
-        Exceeding a bound raises OverflowError. The estimate excludes collaborator
-        and pairwise-distance implementation workspace.
     evaluation_ledger : ndarray or None
         Previously evaluated coordinates supplied by a learning workflow.
     allow_repeated_evaluations : bool, default=True
@@ -1782,9 +1716,7 @@ def sample_exploration_optimal_acquisition(
     upper = None if upper_limit is None else _limit(upper_limit, measure_index, np.inf)
     count = _positive_integer(batch_trial_size, "batch_trial_size")
     generator = np.random.default_rng() if rng is None else rng
-    starts = _sample(
-        sampling_function, design_space, count, generator, sampling_options, resource_policy
-    )
+    starts = _sample(sampling_function, design_space, count, generator, sampling_options)
 
     def acquisition(designs: FloatArray) -> FloatArray:
         """Evaluate pure predictive-uncertainty acquisition.

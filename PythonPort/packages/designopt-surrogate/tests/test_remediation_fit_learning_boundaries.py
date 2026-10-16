@@ -22,7 +22,6 @@ from matplotlib.figure import Figure
 from numpy.testing import assert_allclose
 
 from designopt.core.geometry import Box
-from designopt.core.resources import ResourceBudgetPolicy
 from designopt.surrogate.active_learning import (
     gaussian_misclassification_acquisition,
     gaussian_misclassification_probability,
@@ -417,13 +416,11 @@ def test_svm_resume_selects_novel_ranked_rows_before_batch_truncation() -> None:
     assert result.stop_reason == "evaluation_budget"
 
 
-def test_svm_retry_pool_respects_the_sample_policy_without_repeating_evaluations() -> None:
-    """A duplicate retry stays within its row cap and leaves known rows unevaluated."""
+def test_svm_duplicate_retry_leaves_known_rows_unevaluated() -> None:
+    """A duplicate retry that finds only known rows evaluates no design."""
     initial = ClassifierFixture(np.array([[0.5]]), np.array([True]))
 
     def sampler(box: Box, count: int, rng: np.random.Generator) -> np.ndarray:
-        if count > 2:
-            raise AssertionError("oversized retry reached sampler")
         return np.full((count, 1), 0.5)
 
     def measure(x: np.ndarray) -> np.ndarray:
@@ -437,7 +434,6 @@ def test_svm_retry_pool_respects_the_sample_policy_without_repeating_evaluations
         candidate_count=2,
         sampling_function=sampler,
         duplicate_retry_multiplier=3,
-        resource_policy=ResourceBudgetPolicy(maximum_samples=2),
         iterations=1,
         logging_level="off",
     )
@@ -613,21 +609,6 @@ def test_boundary_failure_preserves_existing_artists_on_borrowed_axes() -> None:
     assert_allclose(sentinel.get_ydata(), [1.0, 0.0], atol=1e-12)
 
 
-def test_boundary_grid_budget_fails_before_modifying_borrowed_axes() -> None:
-    """Bounded allocation leaves preexisting caller data available."""
-    axes = Figure().subplots()
-    sentinel = axes.plot([0.0, 1.0], [1.0, 0.0])[0]
-    with pytest.raises(OverflowError, match="maximum_samples"):
-        plot_surrogate_boundary(
-            axes,
-            AffineField(np.array([[-1.0], [1.0]])),
-            0.0,
-            interpolation_points=5,
-            resource_policy=ResourceBudgetPolicy(maximum_samples=4),
-        )
-    assert sentinel.axes is axes
-
-
 def test_invalid_weighted_update_preserves_the_prior_linear_predictions() -> None:
     """A rejected raw combined-weight data never changes the existing fit."""
     model = LinearSurrogate().fit(np.array([[0.0], [1.0]]), np.array([[1.0], [3.0]]))
@@ -730,26 +711,6 @@ def test_acquisition_rejects_nontext_named_uncertainty_option() -> None:
             np.array([0.0]),
             np.array([1.0]),
             uncertainty_kind=np.array(["latent", "response"]),
-        )
-
-
-def test_optimal_candidate_start_budget_rejects_before_sampling() -> None:
-    """A declared oversized start pool cannot reach an injected sampler."""
-    model = LinearSurrogate().fit(np.array([[0.0], [1.0]]), np.array([[0.0], [1.0]]))
-
-    def forbidden_sampler(box: Box, count: int, rng: np.random.Generator) -> np.ndarray:
-        raise AssertionError("oversized starts must be rejected before sampling")
-
-    with pytest.raises(OverflowError, match="maximum_samples"):
-        sample_limit_optimal_acquisition(
-            model,
-            Box([0.0], [1.0]),
-            0,
-            0.25,
-            0.75,
-            1.0,
-            batch_trial_size=ResourceBudgetPolicy().maximum_samples + 1,
-            sampling_function=forbidden_sampler,
         )
 
 

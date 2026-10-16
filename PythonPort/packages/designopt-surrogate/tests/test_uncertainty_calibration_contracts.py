@@ -19,8 +19,7 @@ from numpy.testing import assert_allclose
 
 from designopt.core import MappingResult
 from designopt.core.geometry import Box
-from designopt.core.resources import ResourceBudgetPolicy
-from designopt.surrogate import LearningWorkPolicy, Prediction
+from designopt.surrogate import Prediction
 from designopt.surrogate.learning_boundaries import _evaluate_bottom_up
 from designopt.surrogate.validation import (
     find_uncertainty_score,
@@ -102,7 +101,7 @@ def test_physical_budget_and_batch_limit_are_independent() -> None:
     assert all(batch.shape[0] <= 4 for batch in evaluated)
     assert result.tested_rows == 6
     assert result.evaluation_budget == 6
-    assert result.work.completed_predictor_rows == 17
+    assert np.count_nonzero(np.isfinite(result.predicted_score)) == 17
     assert np.count_nonzero(np.isfinite(result.evaluated_label)) == 6
     assert result.threshold is None
     assert result.status == "NoErrorsObserved"
@@ -132,25 +131,6 @@ def test_default_calibration_caps_physical_rows() -> None:
     assert result.tested_rows < result.candidate_count
     assert result.tested_rows == sum(physical_rows)
     assert np.isnan(result.evaluated_label).any()
-
-
-def test_resource_budget_limits_physical_observations() -> None:
-    """A smaller supplied resource cap reduces physical work and remains visible in diagnostics."""
-    result = find_uncertainty_score(
-        lambda designs: designs[:, :1],
-        CoordinatePrediction(),
-        -np.inf,
-        0.0,
-        number_candidate_samples=9,
-        maximum_evaluations=6,
-        resource_policy=ResourceBudgetPolicy(maximum_evaluations=3),
-        sampling_function=calibration_points,
-    )
-
-    assert result.tested_rows == 3
-    assert result.requested_evaluation_budget == 6
-    assert result.evaluation_budget == 3
-    assert np.count_nonzero(np.isfinite(result.evaluated_label)) == 3
 
 
 def test_error_envelope_is_independent_of_physical_batch_size() -> None:
@@ -188,31 +168,6 @@ def test_error_envelope_is_independent_of_physical_batch_size() -> None:
         assert result.threshold == pytest.approx(0.75)
         assert_allclose(result.tested_absolute_score_range, [0.0, 1.0], atol=1e-12)
     assert_allclose(results[0].evaluated_score, results[1].evaluated_score, atol=1e-12)
-
-
-def test_zero_physical_coverage_reports_insufficient_evidence() -> None:
-    """A zero-round policy leaves threshold and score range unavailable without physical calls."""
-
-    def forbidden(designs: np.ndarray) -> np.ndarray:
-        """Fail clearly if a physical evaluation bypasses the proposal-round budget."""
-        pytest.fail("physical evaluation exceeded the zero-round budget")
-
-    result = find_uncertainty_score(
-        forbidden,
-        CoordinatePrediction(),
-        -np.inf,
-        0.0,
-        number_candidate_samples=9,
-        sampling_function=calibration_points,
-        work_policy=LearningWorkPolicy(maximum_proposal_rounds=0),
-    )
-
-    assert result.status == "InsufficientEvidence"
-    assert result.threshold is None
-    assert result.tested_absolute_score_range is None
-    assert result.tested_rows == 0
-    assert result.error_count == 0
-    assert np.isnan(result.evaluated_label).all()
 
 
 def test_standalone_no_errors_report_observed_coverage() -> None:

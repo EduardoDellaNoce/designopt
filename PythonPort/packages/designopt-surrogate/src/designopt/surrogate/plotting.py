@@ -21,7 +21,6 @@ import numpy as np
 from matplotlib.figure import Figure
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 
-from designopt.core.resources import ResourceBudgetPolicy
 from designopt.surrogate.model_protocols import _real_numeric_array
 from designopt.surrogate.models import SurrogateModel
 from designopt.surrogate.plotting_geometry import _marching_tetrahedra
@@ -331,7 +330,6 @@ def plot_top_down_iteration_progress(
     evaluated_options: dict[str, object] | None = None,
     lower_boundary_options: dict[str, object] | None = None,
     upper_boundary_options: dict[str, object] | None = None,
-    resource_policy: ResourceBudgetPolicy | None = None,
     plot_domain: str = "training",
 ) -> tuple[Figure, ...]:
     """Plot every measure/iteration boundary from top-down active learning.
@@ -358,10 +356,7 @@ def plot_top_down_iteration_progress(
 
     plot_domain : {"training", "design_space"}, default="training"
         Training extrema or the full design-space box, consistently in 2-D/3-D.
-    resource_policy : ResourceBudgetPolicy, optional
-        Bounds figure count, cached grids/predictions, screening, and retained triangle bytes.
-        Model work, Python object headers, and Matplotlib storage are excluded.
-        Rejection does not reduce interpolation or isosurface resolution.
+
     Returns
     -------
     tuple of matplotlib.figure.Figure
@@ -372,14 +367,15 @@ def plot_top_down_iteration_progress(
     ------
     ValueError
         If resolutions, plot_domain, design dimension, or retained snapshots are invalid.
-    OverflowError
-        If figure/grid counts, cached arrays, screening, or triangle bytes exceed resource_policy.
 
     Notes
     -----
     Both dimensional routes use the same selected plot domain. Retain full
     models or model checkpoints during training to draw progress boundaries.
     If rendering fails, close figures created here. The caller owns returned figures.
+    The call creates one figure for each output and each retained snapshot. Each
+    snapshot predicts ``interpolation_points**2`` or ``isosurface_points**3`` grid
+    designs once, and the cache keeps these predictions until the call returns.
 
     Use each retained pre-update model to predict finite response limits over the
     selected plotting domain. Show its training designs and that iteration's new
@@ -413,19 +409,6 @@ def plot_top_down_iteration_progress(
     dimension = result.design_space.dimension
     if dimension not in (2, 3):
         raise ValueError("top-down progress plots require two or three design variables")
-    policy = resource_policy or ResourceBudgetPolicy()
-    retained = sum(record.model_before_update is not None for record in result.iterations)
-    policy.require_at_most(
-        retained * result.measures.shape[1], "maximum_figures", "progress figures"
-    )
-    grid_rows = interpolation_points**2 if dimension == 2 else isosurface_points**3
-    policy.require_at_most(grid_rows, "maximum_samples", "progress grid")
-    cache_bytes = policy.estimate_allocation(
-        grid_rows,
-        2 * dimension + result.measures.shape[1],
-        copies=max(1, retained),
-        operation="progress prediction caches",
-    )
     training_style: dict[str, object] = {
         "s": 28,
         "facecolors": "none",
@@ -548,8 +531,6 @@ def plot_top_down_iteration_progress(
                             grids[2],
                             volume,
                             float(limit),
-                            resource_policy=policy,
-                            retained_bytes=cache_bytes,
                         )
                         collection = Poly3DCollection(triangles, **cast(dict[str, Any], style))
                         plot_axis.add_collection3d(collection)

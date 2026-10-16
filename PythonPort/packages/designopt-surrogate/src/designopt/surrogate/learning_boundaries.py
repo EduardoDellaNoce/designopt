@@ -1,9 +1,11 @@
-"""Validate learning inputs and normalize mapping outputs without console output.
+"""Validate learning inputs, normalize mapping outputs, and apply the shared stop rule.
 
 Preserve absent channels as None and pair available response rows with design rows.
 Shared checks apply the same dimensions and box-membership rules across learning workflows.
 Regression responses must be finite. Classification and calibration truth can retain signed
 infinite signals through an explicit scope option. NaN always raises an error.
+Every learning trainer uses the same evaluation-budget and fit-budget stop rule.
+The same rule decides which completed round is the final round.
 
 A response channel is one available response group, such as performance or physical
 feasibility.
@@ -17,7 +19,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Any, Protocol
 
 import numpy as np
 
@@ -95,6 +97,40 @@ class BottomUpEvaluation(ImmutableArrayRecord):
     performance: FloatArray | None
     physical_feasibility: FloatArray | None
     metadata: object | None = None
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class LearningRunOptions(ImmutableArrayRecord):
+    """Effective controls retained independently of history mode.
+
+    Parameters
+    ----------
+    iterations, candidate_count : int
+        Requested rounds and pool size (zero when route-specific).
+    maximum_evaluations, maximum_model_fits : int or None
+        Effective budgets for new expensive rows and for initial and update fits.
+        None means no budget.
+    allow_repeated_evaluations : bool
+        Whether deliberate repeats are permitted.
+    maximum_no_progress_rounds : int
+        Consecutive rounds without a new evaluated design that stop the run.
+    retain_trace : bool
+        Whether the result stores the completed-round records.
+    initial_rng_state : mapping
+        Immutable (cannot be changed) initial random-generator state.
+    route_options : mapping, optional
+        Effective route-specific configuration and callback option mappings.
+    """
+
+    iterations: int
+    candidate_count: int
+    maximum_evaluations: int | None
+    maximum_model_fits: int | None
+    allow_repeated_evaluations: bool
+    maximum_no_progress_rounds: int
+    retain_trace: bool
+    initial_rng_state: Mapping[str, Any]
+    route_options: Mapping[str, object] | None = None
 
 
 def _use_performance(measure_choice: str | int) -> bool:
@@ -360,6 +396,107 @@ def _evaluation_limit(value: int | None, *, name: str = "max_evaluations") -> in
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise ValueError(f"{name} must be a nonnegative integer or None")
     return value
+
+
+def _validate_progress_controls(maximum_no_progress_rounds: object, retain_trace: object) -> None:
+    """Validate the no-progress allowance and the trace-retention switch.
+
+    Raises
+    ------
+    ValueError
+        If ``maximum_no_progress_rounds`` is not a positive non-Boolean integer.
+    TypeError
+        If ``retain_trace`` is not bool.
+    """
+    if (
+        isinstance(maximum_no_progress_rounds, bool)
+        or not isinstance(maximum_no_progress_rounds, int)
+        or maximum_no_progress_rounds < 1
+    ):
+        raise ValueError("maximum_no_progress_rounds must be a positive integer")
+    if not isinstance(retain_trace, bool):
+        raise TypeError("retain_trace must be bool")
+
+
+def _budget_stop_reason(
+    evaluated_rows: int,
+    evaluation_limit: int | float,
+    fits: int,
+    fit_limit: int | float,
+) -> str | None:
+    """Return the scientific budget that forbids another learning round, or None.
+
+    Parameters
+    ----------
+    evaluated_rows, fits : int
+        New expensive evaluations and model fits completed in the current run.
+    evaluation_limit, fit_limit : int or float
+        Budgets from ``_evaluation_limit``. Infinity means no budget.
+
+    Returns
+    -------
+    str or None
+        ``"evaluation_budget"`` when no evaluation remains. Otherwise ``"fit_budget"``
+        when no fit remains. Otherwise None.
+
+    Notes
+    -----
+    A productive round evaluates at least one new design and then fits the model.
+    It can start only while both budgets have at least one unit left.
+    The evaluation budget takes precedence.
+    """
+    if evaluated_rows >= evaluation_limit:
+        return "evaluation_budget"
+    if fits >= fit_limit:
+        return "fit_budget"
+    return None
+
+
+def _is_final_round(
+    iteration: int,
+    iterations: int,
+    no_progress: int,
+    maximum_no_progress_rounds: int,
+    evaluated_rows: int,
+    evaluation_limit: int | float,
+    fits: int,
+    fit_limit: int | float,
+) -> bool:
+    """Return whether no further learning round can start after the current round.
+
+    Parameters
+    ----------
+    iteration, iterations : int
+        One-based current round and requested round count.
+    no_progress, maximum_no_progress_rounds : int
+        Consecutive rounds without a new evaluated design, including the current round,
+        and the allowance that stops the run.
+    evaluated_rows, fits : int
+        Counts after the evaluation and model update of the current round.
+    evaluation_limit, fit_limit : int or float
+        Budgets from ``_evaluation_limit``. Infinity means no budget.
+
+    Returns
+    -------
+    bool
+        True when the current round is the last round of the run.
+
+    Notes
+    -----
+    The trainers decide finality before the update so the snapshot policy can keep the
+    final pre-update model. Each trainer truncates a proposal batch to the remaining
+    evaluation budget. A budget that is not a multiple of the batch
+    size therefore ends with a short batch that spends the budget exactly. The same
+    budget stop rule then forbids the next round. This look-ahead applies the stop
+    rule of the next round start to the counts after the current round.
+    The decision is therefore exact: it never marks a round final when a further
+    round runs, and it never misses the last round.
+    """
+    return (
+        iteration == iterations
+        or no_progress >= maximum_no_progress_rounds
+        or _budget_stop_reason(evaluated_rows, evaluation_limit, fits, fit_limit) is not None
+    )
 
 
 def _model_training_data(model: RetainedPredictionModel) -> tuple[FloatArray, FloatArray]:

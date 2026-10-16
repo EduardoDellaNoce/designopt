@@ -2,7 +2,7 @@
 
 Use predicted boundary risk or predictive deviation to rank candidates.
 Evaluate eligible designs, append observations, and refit the model after each accepted batch.
-Sampling, optimization, fitting, and history retention use explicit callback and work controls.
+Sampling, optimization, fitting, and history retention use explicit callbacks and budgets.
 
 A surrogate is a fitted approximation of an expensive response calculation.
 Choosing new observations from current predictions is active learning. This directs
@@ -21,7 +21,7 @@ from __future__ import annotations
 import copy
 import logging
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol, cast
 
 import numpy as np
@@ -31,7 +31,6 @@ from scipy.special import ndtr
 from designopt.core import BottomUpMapping
 from designopt.core.arrays import FloatArray, ImmutableArrayRecord
 from designopt.core.geometry import Box
-from designopt.core.resources import ResourceBudgetPolicy
 from designopt.surrogate.acquisition import (
     AcquisitionOptimizationResult,
     accepted_optimizer_designs,
@@ -39,16 +38,20 @@ from designopt.surrogate.acquisition import (
 from designopt.surrogate.learning_boundaries import (
     BottomUpEvaluation,
     BoxSamplingFunction,
+    LearningRunOptions,
+    _budget_stop_reason,
     _chosen_measure,
     _eligible_evaluation_rows,
     _evaluate_bottom_up,
     _evaluation_limit,
     _existing_rows,
     _initial_novel_sample,
+    _is_final_round,
     _model_training_data,
     _stable_unique_rows,
     _use_performance,
     _validate_box_sample,
+    _validate_progress_controls,
     _validated_evaluation_ledger,
 )
 from designopt.surrogate.learning_snapshots import (
@@ -57,17 +60,12 @@ from designopt.surrogate.learning_snapshots import (
     _capture_model_snapshot,
     _resolve_snapshot_policy,
 )
-from designopt.surrogate.learning_work import (
-    CountedPredictionModel,
-    LearningBudgetExceededError,
-    LearningLedger,
-    LearningRunOptions,
-    LearningWorkEvidence,
-    LearningWorkPolicy,
-    effective_work_policy,
-)
 from designopt.surrogate.logging_options import logging_level as _logging_level
-from designopt.surrogate.model_protocols import _real_numeric_array, validate_prediction_batch
+from designopt.surrogate.model_protocols import (
+    _acquisition_prediction,
+    _real_numeric_array,
+    validate_prediction_batch,
+)
 from designopt.surrogate.models import (
     GaussianProcessSurrogate,
     Prediction,
@@ -559,6 +557,9 @@ class ActiveLearningResult(ImmutableArrayRecord):
     """Final model, accumulated training data, and complete selection trace.
 
     The selection trace is the sequence of saved records for completed training rounds.
+    ``proposal_rounds`` counts every candidate pool drawn. ``completed_rounds`` counts
+    rounds that evaluated a selected design. An all-known pool counts only as a proposal
+    round. Both counts remain available when the trace is not retained.
     """
 
     model: SurrogateModel | None
@@ -569,7 +570,8 @@ class ActiveLearningResult(ImmutableArrayRecord):
     stop_reason: str = "iterations_completed"
     model_fits: int = 0
     effective_options: LearningRunOptions | None = None
-    work: LearningWorkEvidence = field(default_factory=LearningWorkEvidence)
+    proposal_rounds: int = 0
+    completed_rounds: int = 0
     evaluation_ledger: FloatArray | None = None
 
 
@@ -593,8 +595,8 @@ def train_active(
     initial_evaluation_ledger: FloatArray | None = None,
     max_evaluations: int | None = None,
     maximum_model_fits: int | None = None,
-    resource_policy: ResourceBudgetPolicy | None = None,
-    work_policy: LearningWorkPolicy | None = None,
+    maximum_no_progress_rounds: int = 1,
+    retain_trace: bool = True,
     trace_sink: Callable[[Any], None] | None = None,
 ) -> ActiveLearningResult:
     """Train by selecting, evaluating, and refitting the largest acquisition score.
@@ -646,15 +648,17 @@ def train_active(
         resumed observations. Truncate the final batch to the remaining budget.
     maximum_model_fits : int, optional
         Cap initial and update fits. None permits all configured iterations.
-    resource_policy : ResourceBudgetPolicy, optional
-        Limit known candidate counts and estimated arrays. If explicitly supplied,
-        also limit expensive evaluations. Exclude custom implementation workspace.
-    work_policy : LearningWorkPolicy, optional
-        Operation-wide predictor/round/training/trace limits and no-progress
-        stopping. Omission uses default controls and a resource-derived byte cap.
+    maximum_no_progress_rounds : int, default=1
+        Consecutive all-known candidate pools that stop the run with
+        ``no_novel_designs``. A larger value permits retries with new pools.
+    retain_trace : bool, default=True
+        Store every completed ActiveLearningIteration in the result. Each record
+        holds two vectors of the design width and output width. With
+        ``save_candidate_acquisition=True`` it also holds ``candidate_count`` scores,
+        so the trace stores about ``8 * iterations * candidate_count`` bytes.
     trace_sink : callable, optional
-        Receives every completed ActiveLearningIteration. Set retain_trace=False
-        in work_policy to stream without retaining iteration records.
+        Receives every completed ActiveLearningIteration as it completes. Set
+        ``retain_trace=False`` to stream records without storing them.
 
     Returns
     -------
@@ -662,21 +666,20 @@ def train_active(
         Final refitted model, accumulated designs and measures, and one trace
         record per completed round when trace retention is enabled. Each round
         selects the maximum eligible acquisition score. Effective options and
-        work counts remain available independently of retained history.
+        round counts remain available independently of retained history.
 
     Raises
     ------
     ValueError
         If designs, limits, callback output batches or initialization controls are invalid.
-    OverflowError
-        If a declared allocation, retained-training or evidence cap is exceeded.
 
     Notes
     -----
     Predict candidates with the current model and select the largest eligible
     acquisition score. Evaluate that design, append the observed response, and create a
-    fresh fitted model. Work limits can stop proposals, fits, predictions, or evaluation
-    rows independently.
+    fresh fitted model. The iteration count, the evaluation budget, the fit budget, and
+    the no-progress allowance can each stop the run. ``stop_reason`` names the first
+    of them that applies.
 
     The default acquisition subtracts nearest-boundary distance from exploration-scaled
     predictive deviation, then takes the largest score across outputs. On bounded outputs,
@@ -701,9 +704,7 @@ def train_active(
         if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
             qualifier = "nonnegative" if minimum == 0 else "positive"
             raise ValueError(f"{name} must be a {qualifier} integer")
-    policy = resource_policy or ResourceBudgetPolicy()
-    ledger = LearningLedger(effective_work_policy(work_policy, policy))
-    policy.require_at_most(candidate_count, "maximum_samples", "active-learning candidate pool")
+    _validate_progress_controls(maximum_no_progress_rounds, retain_trace)
     x = _real_numeric_array(initial_designs, name="initial_designs")
     if x.ndim != 2 or x.shape[0] == 0:
         raise ValueError("initial_designs must be a nonempty sample matrix")
@@ -720,34 +721,26 @@ def train_active(
     if np.any(~np.isfinite(x)) or np.any(x < lower) or np.any(x > upper):
         raise ValueError("initial_designs must be finite and in bounds")
     known = _validated_evaluation_ledger(initial_evaluation_ledger, Box(lower, upper))
-    policy.estimate_allocation(
-        candidate_count, 4 * x.shape[1] + 8, operation="active-learning candidates"
-    )
     limit = _evaluation_limit(max_evaluations)
-    if resource_policy is not None:
-        limit = min(limit, policy.maximum_evaluations)
     fit_limit = _evaluation_limit(maximum_model_fits, name="maximum_model_fits")
     x = _eligible_evaluation_rows(x, known, allow_repeated_evaluations)
     if np.isfinite(limit):
         x = x[: int(limit)]
-    policy.require_at_most(x.shape[0], "maximum_samples", "initial training")
-    policy.estimate_allocation(x.shape[0], x.shape[1], copies=3, operation="initial designs")
-    ledger.require_training(x.shape[0])
     if fit_limit == 0 or limit == 0:
         raise ValueError("initialization requires an evaluation and model fit")
     generator = rng if rng is not None else np.random.default_rng()
     initial_rng_state = copy.deepcopy(generator.bit_generator.state)
+    effective = LearningRunOptions(
+        iterations,
+        candidate_count,
+        None if np.isinf(limit) else int(limit),
+        None if np.isinf(fit_limit) else int(fit_limit),
+        allow_repeated_evaluations,
+        maximum_no_progress_rounds,
+        retain_trace,
+        initial_rng_state,
+    )
     if not x.shape[0]:
-        effective = LearningRunOptions(
-            iterations,
-            candidate_count,
-            None if np.isinf(limit) else int(limit),
-            None if np.isinf(fit_limit) else int(fit_limit),
-            allow_repeated_evaluations,
-            policy,
-            ledger.policy,
-            initial_rng_state,
-        )
         return ActiveLearningResult(
             None,
             x,
@@ -755,7 +748,6 @@ def train_active(
             (),
             stop_reason="no_novel_designs",
             effective_options=effective,
-            work=ledger.evidence(),
             evaluation_ledger=known,
         )
     y = _real_numeric_array(measure_function(x), name="measure_function")
@@ -764,31 +756,18 @@ def train_active(
     if y.ndim != 2 or y.shape[0] != x.shape[0] or np.any(~np.isfinite(y)):
         raise ValueError("measure_function returned an invalid number of rows")
     known = _stable_unique_rows(np.vstack((known, x)))
-    policy.estimate_allocation(
-        candidate_count,
-        x.shape[1] + y.shape[1] + 2,
-        copies=3,
-        operation="active-learning candidates",
-    )
-    ledger.require_retention(
-        iterations * (candidate_count if save_candidate_acquisition else 0) * 8
-    )
     records: list[ActiveLearningIteration] = []
     model = model_factory().fit(x, y)
-    ledger.fit_completed(model)
     evaluated_rows, fits = x.shape[0], 1
+    proposal_rounds, completed_rounds = 0, 0
     stop_reason = "iterations_completed"
     no_progress = 0
     for iteration in range(1, iterations + 1):
-        if evaluated_rows >= limit:
-            stop_reason = "evaluation_budget"
+        budget_stop = _budget_stop_reason(evaluated_rows, limit, fits, fit_limit)
+        if budget_stop is not None:
+            stop_reason = budget_stop
             break
-        if fits >= fit_limit:
-            stop_reason = "fit_budget"
-            break
-        if not ledger.begin_round():
-            stop_reason = "proposal_round_budget"
-            break
+        proposal_rounds += 1
         candidates = _real_numeric_array(
             sampling_function(lower, upper, candidate_count, generator), name="sampling designs"
         )
@@ -801,40 +780,26 @@ def train_active(
             or np.any(candidates > upper)
         ):
             raise ValueError("sampling_function returned invalid or out-of-bounds candidates")
-        if candidates.ndim == 2:
-            policy.require_at_most(
-                candidates.shape[0], "maximum_samples", "returned candidate pool"
+        acquisition = (
+            _real_numeric_array(
+                acquisition_function(
+                    _acquisition_prediction(model, candidates),
+                    lower_limits,
+                    upper_limits,
+                    exploration_factor,
+                ),
+                "acquisition_function",
             )
-            policy.estimate_allocation(
-                candidates.shape[0],
-                x.shape[1] + y.shape[1] + 2,
-                copies=3,
-                operation="returned candidates",
-            )
-        try:
-            acquisition = (
-                _real_numeric_array(
-                    acquisition_function(
-                        CountedPredictionModel(model, ledger).predict(candidates),
-                        lower_limits,
-                        upper_limits,
-                        exploration_factor,
-                    ),
-                    "acquisition_function",
-                )
-                .reshape(-1)
-                .copy()
-            )
-        except LearningBudgetExceededError:
-            stop_reason = "predictor_row_budget"
-            break
+            .reshape(-1)
+            .copy()
+        )
         if acquisition.shape != (candidates.shape[0],) or np.any(~np.isfinite(acquisition)):
             raise ValueError("acquisition_function returned invalid scores")
         if not allow_repeated_evaluations:
             existing = _existing_rows(candidates, known)
             if np.all(existing):
                 no_progress += 1
-                if no_progress >= ledger.policy.maximum_no_progress_rounds:
+                if no_progress >= maximum_no_progress_rounds:
                     stop_reason = "no_novel_designs"
                     break
                 continue
@@ -842,7 +807,6 @@ def train_active(
         no_progress = 0
         selected_index = int(np.argmax(acquisition))
         selected = candidates[selected_index : selected_index + 1]
-        ledger.require_training(x.shape[0] + selected.shape[0])
         measured = _real_numeric_array(measure_function(selected), name="measure_function")
         if measured.ndim == 1:
             measured = measured[:, None]
@@ -856,9 +820,8 @@ def train_active(
             candidate_acquisition=acquisition if save_candidate_acquisition else None,
             repeated_evaluations=int(np.count_nonzero(_existing_rows(selected, known))),
         )
-        ledger.completed_rounds += 1
-        if ledger.policy.retain_trace:
-            ledger.retain(record)
+        completed_rounds += 1
+        if retain_trace:
             records.append(record)
         if trace_sink is not None:
             trace_sink(record)
@@ -866,19 +829,8 @@ def train_active(
         known = _stable_unique_rows(np.vstack((known, selected)))
         y = np.vstack((y, measured))
         model = model_factory().fit(x, y)
-        ledger.fit_completed(model)
         evaluated_rows += selected.shape[0]
         fits += 1
-    effective = LearningRunOptions(
-        iterations,
-        candidate_count,
-        None if np.isinf(limit) else int(limit),
-        None if np.isinf(fit_limit) else int(fit_limit),
-        allow_repeated_evaluations,
-        policy,
-        ledger.policy,
-        initial_rng_state,
-    )
     return ActiveLearningResult(
         model,
         x,
@@ -888,7 +840,8 @@ def train_active(
         stop_reason,
         fits,
         effective,
-        ledger.evidence(),
+        proposal_rounds,
+        completed_rounds,
         known,
     )
 
@@ -971,11 +924,11 @@ class BayesianUncertaintyResult(ImmutableArrayRecord):
     A Gaussian process predicts responses from covariance between observed and queried
     designs.
     The trace stores training-round records, and the saved generator state describes the
-    random source before training.
-    final_checkpoint holds the actual final pre-update record when final state
-    retention is enabled. It remains available when iteration history is streamed.
-    Metrics-only mode and retain_final=False leave it unavailable. A predictor
-    budget can discover finality after the last live event; that event is not replayed.
+    random source before training. ``completed_rounds`` counts completed rounds, also
+    when the trace is not retained.
+    final_checkpoint holds the record of the final round, with its pre-update state, when
+    final state retention is enabled. It remains available when iteration history is
+    streamed. Metrics-only mode and retain_final=False leave it unavailable.
     It is also None when no learning round completes.
     """
 
@@ -993,7 +946,7 @@ class BayesianUncertaintyResult(ImmutableArrayRecord):
     stop_reason: str = "iterations_completed"
     model_fits: int = 0
     effective_options: LearningRunOptions | None = None
-    work: LearningWorkEvidence = field(default_factory=LearningWorkEvidence)
+    completed_rounds: int = 0
     evaluation_ledger: FloatArray | None = None
     final_checkpoint: BayesianUncertaintyIteration | None = None
 
@@ -1026,8 +979,8 @@ def train_bayesian_uncertainty(
     initial_evaluation_ledger: FloatArray | None = None,
     max_evaluations: int | None = None,
     maximum_model_fits: int | None = None,
-    resource_policy: ResourceBudgetPolicy | None = None,
-    work_policy: LearningWorkPolicy | None = None,
+    maximum_no_progress_rounds: int = 1,
+    retain_trace: bool = True,
     trace_sink: Callable[[Any], None] | None = None,
     nonconvergence: Literal["use_candidate", "error"] = "use_candidate",
 ) -> BayesianUncertaintyResult:
@@ -1079,6 +1032,7 @@ def train_bayesian_uncertainty(
     snapshot_policy : ActiveLearningSnapshotPolicy, optional
         Policy for metrics only, parameters, periodic checkpoints, or full models. The default
         stores metrics without model parameters or full pre-update models.
+        :class:`ActiveLearningSnapshotPolicy` states the memory and run-time cost of each mode.
     logging_level : int, str, or None, default="info"
         Standard logging level, ``"off"``, or ``None``.
     logger : logging.Logger, optional
@@ -1099,17 +1053,17 @@ def train_bayesian_uncertainty(
         resumed observations. Truncate the final batch to the remaining budget.
     maximum_model_fits : int, optional
         Cap initial and update fits. None permits all configured iterations.
-    resource_policy : ResourceBudgetPolicy, optional
-        Limit known candidate counts and estimated arrays. If explicitly supplied,
-        also limit expensive evaluations. Exclude custom implementation workspace.
-    work_policy : LearningWorkPolicy, optional
-        Operation-wide predictor/round/training/trace limits and no-progress
-        stopping. Optimizer calls are charged to the same predictor-row cap.
+    maximum_no_progress_rounds : int, default=1
+        Consecutive rounds without a novel proposal that stop the run with
+        ``no_novel_designs``.
+    retain_trace : bool, default=True
+        Store every completed BayesianUncertaintyIteration in the result. Each record
+        holds ``batch_size`` starts, optimized designs, and scores for every output,
+        about ``8 * n_outputs * batch_size * (2 * n_dimensions + 1)`` bytes, plus the
+        evaluated responses and the selected snapshot.
     trace_sink : callable, optional
-        Receives every completed BayesianUncertaintyIteration. Set retain_trace=False
-        in work_policy to stream without retaining iteration records.
-        Finality discovered on the next proposal does not replay a live event.
-        Retrieve the actual final pre-update state from result.final_checkpoint.
+        Receives every completed BayesianUncertaintyIteration as it completes. Set
+        ``retain_trace=False`` to stream records without storing them.
     nonconvergence : {"use_candidate", "error"}, default="use_candidate"
         Accept useful finite bounded coordinates after reported nonconvergence,
         or raise. Configuration and callback errors propagate in either mode.
@@ -1125,8 +1079,6 @@ def train_bayesian_uncertainty(
     ------
     ValueError
         If configuration, designs, predictions or mapping outputs are invalid.
-    OverflowError
-        If allocation, retained-training or evidence caps are exceeded.
     RuntimeError
         If nonconvergence="error" rejects a reported optimizer outcome.
 
@@ -1138,8 +1090,11 @@ def train_bayesian_uncertainty(
     -----
     Optimize predictive standard deviation separately for each output, then choose
     eligible bounded proposals. Evaluate the selected bottom-up response group and
-    update the model with actual observations. Retain work information even when model
-    snapshots or iteration records are omitted.
+    update the model with actual observations. Retain round counts even when model
+    snapshots or iteration records are omitted. A round is final when the iteration
+    count, the evaluation budget, the fit budget, or the no-progress allowance forbids
+    the next round. The snapshot policy uses this decision to keep the final
+    pre-update state.
 
     A Gaussian process models unknown responses using covariance between observed and
     queried designs.
@@ -1152,6 +1107,7 @@ def train_bayesian_uncertainty(
 
     if nonconvergence not in {"use_candidate", "error"}:
         raise ValueError("nonconvergence must be use_candidate or error")
+    _validate_progress_controls(maximum_no_progress_rounds, retain_trace)
     no_progress = 0
     resolved_snapshot_policy = _resolve_snapshot_policy(save_models, snapshot_policy)
     options = BayesianUncertaintyOptions(
@@ -1169,16 +1125,8 @@ def train_bayesian_uncertainty(
     initial_rng_state = copy.deepcopy(generator.bit_generator.state)
     use_performance = _use_performance(measure_choice)
     limit = _evaluation_limit(max_evaluations)
-    resource = resource_policy or ResourceBudgetPolicy()
-    ledger = LearningLedger(effective_work_policy(work_policy, resource))
-    if resource_policy is not None:
-        limit = min(limit, resource.maximum_evaluations)
-    resource.require_at_most(batch_size, "maximum_samples", "Bayesian starts")
-    resource.estimate_allocation(
-        batch_size, design_space.dimension + 2, copies=3, operation="Bayesian starts"
-    )
     fit_limit = _evaluation_limit(maximum_model_fits, name="maximum_model_fits")
-    evaluated_rows, fits = 0, 0
+    evaluated_rows, fits, completed_rounds = 0, 0, 0
     stop_reason = "iterations_completed"
     known = _validated_evaluation_ledger(initial_evaluation_ledger, design_space)
     effective = LearningRunOptions(
@@ -1187,8 +1135,8 @@ def train_bayesian_uncertainty(
         None if np.isinf(limit) else int(limit),
         None if np.isinf(fit_limit) else int(fit_limit),
         allow_repeated_evaluations,
-        resource,
-        ledger.policy,
+        maximum_no_progress_rounds,
+        retain_trace,
         initial_rng_state,
         {
             "model_options": dict(model_options or {}),
@@ -1208,14 +1156,6 @@ def train_bayesian_uncertainty(
     initial_evaluation = BottomUpEvaluation(None, None)
     if initial_model is None:
         initial_count = min(number_initial_evaluations, limit)
-        resource.require_at_most(int(initial_count), "maximum_samples", "Bayesian initialization")
-        resource.estimate_allocation(
-            int(initial_count),
-            design_space.dimension,
-            copies=3,
-            operation="Bayesian initialization",
-        )
-        ledger.require_training(int(initial_count))
         if initial_count == 0 or fit_limit == 0:
             raise ValueError("initialization requires an evaluation and model fit")
         if level is not None:
@@ -1243,7 +1183,6 @@ def train_bayesian_uncertainty(
                 (),
                 stop_reason="no_novel_designs",
                 effective_options=effective,
-                work=ledger.evidence(),
                 evaluation_ledger=known,
             )
         initial_evaluation = _evaluate_bottom_up(bottom_up_mapping, initial_designs)
@@ -1251,7 +1190,6 @@ def train_bayesian_uncertainty(
         model = model_factory(**dict(model_options or {})).fit(initial_designs, measures)
         designs = initial_designs.copy()
         evaluated_rows, fits = initial_designs.shape[0], 1
-        ledger.fit_completed(model)
     else:
         model = initial_model
         designs, measures = _model_training_data(model)
@@ -1259,128 +1197,107 @@ def train_bayesian_uncertainty(
             raise ValueError("initial_model design dimension does not match design_space")
     known = _stable_unique_rows(np.vstack((known, designs)))
 
-    ledger.require_training(designs.shape[0])
-    ledger.preflight_history(
-        model,
-        iterations,
-        measures.shape[1] * batch_size * (2 * design_space.dimension + 1) * 8,
-        measures.shape[1],
-        resolved_snapshot_policy,
-    )
     records: list[BayesianUncertaintyIteration] = []
-    pending_checkpoint: BayesianUncertaintyIteration | None = None
-    pending_charged = False
-    pending_final_needed = (
-        resolved_snapshot_policy.retain_final
-        and resolved_snapshot_policy.mode in {SnapshotMode.PARAMETERS, SnapshotMode.CHECKPOINTS}
-        and ledger.policy.maximum_predictor_rows is not None
-    )
+    final_checkpoint: BayesianUncertaintyIteration | None = None
     for iteration in range(1, iterations + 1):
-        if evaluated_rows >= limit:
-            stop_reason = "evaluation_budget"
-            break
-        if fits >= fit_limit:
-            stop_reason = "fit_budget"
-            break
-        if not ledger.begin_round():
-            stop_reason = "proposal_round_budget"
+        budget_stop = _budget_stop_reason(evaluated_rows, limit, fits, fit_limit)
+        if budget_stop is not None:
+            stop_reason = budget_stop
             break
         if level is not None:
             output_logger.log(level, "Starting iteration %d...", iteration)
         selections: list[BayesianMeasureSelection] = []
         proposals: list[FloatArray] = []
-        try:
-            for measure_index in range(measures.shape[1]):
-                starts = _validate_box_sample(
-                    sampling_function(
-                        design_space,
-                        batch_size,
-                        generator,
-                        **dict(sampling_options or {}),
-                    ),
+        for measure_index in range(measures.shape[1]):
+            starts = _validate_box_sample(
+                sampling_function(
                     design_space,
-                    expected_rows=batch_size,
-                )
+                    batch_size,
+                    generator,
+                    **dict(sampling_options or {}),
+                ),
+                design_space,
+                expected_rows=batch_size,
+            )
 
-                def acquisition(
-                    candidates: FloatArray,
-                    index: int = measure_index,
-                    current_model: SurrogateModel = model,
-                    output_count: int = measures.shape[1],
-                ) -> FloatArray:
-                    """Select one output column of predictive standard deviation.
+            def acquisition(
+                candidates: FloatArray,
+                index: int = measure_index,
+                current_model: SurrogateModel = model,
+                output_count: int = measures.shape[1],
+            ) -> FloatArray:
+                """Select one output column of predictive standard deviation.
 
-                    Parameters
-                    ----------
-                    candidates : numpy.ndarray
-                        Sample-major (one row per sample) designs evaluated by the optimizer.
-                    index : int, optional
-                        Captured zero-based output column for the current selection.
-                    current_model : SurrogateModel, optional
-                        Captured fitted model used for this iteration.
+                Parameters
+                ----------
+                candidates : numpy.ndarray
+                    Sample-major (one row per sample) designs evaluated by the optimizer.
+                index : int, optional
+                    Captured zero-based output column for the current selection.
+                current_model : SurrogateModel, optional
+                    Captured fitted model used for this iteration.
 
-                    Returns
-                    -------
-                    numpy.ndarray
-                        Predictive standard deviation for ``index`` at every
-                        candidate row.
+                Returns
+                -------
+                numpy.ndarray
+                    Predictive standard deviation for ``index`` at every
+                    candidate row.
 
-                    Notes
-                    -----
-                    The first output index is zero. Greater standard deviation indicates
-                    more uncertainty under the fitted model.
-                    """
-                    prediction = validate_prediction_batch(
-                        CountedPredictionModel(current_model, ledger).predict(candidates),
-                        candidates.shape[0],
-                        output_count,
-                    )
-                    if prediction.standard_deviation is None:
-                        raise ValueError("Bayesian uncertainty training requires model uncertainty")
-                    return prediction.standard_deviation[:, index]
+                Notes
+                -----
+                The first output index is zero. Greater standard deviation indicates
+                more uncertainty under the fitted model. A model that accepts
+                ``uncertainty_kind`` returns latent uncertainty, which excludes modeled
+                observation noise.
+                """
+                prediction = validate_prediction_batch(
+                    _acquisition_prediction(current_model, candidates),
+                    candidates.shape[0],
+                    output_count,
+                )
+                if prediction.standard_deviation is None:
+                    raise ValueError("Bayesian uncertainty training requires model uncertainty")
+                return prediction.standard_deviation[:, index]
 
-                optimizer_result = optimizer(
-                    acquisition, design_space, starts, generator, **dict(optimizer_options or {})
+            optimizer_result = optimizer(
+                acquisition, design_space, starts, generator, **dict(optimizer_options or {})
+            )
+            optimized = accepted_optimizer_designs(
+                optimizer_result, design_space, nonconvergence=nonconvergence
+            )
+            if optimized.shape[0] != batch_size:
+                raise ValueError("optimizer designs must match batch_size")
+            acquisition_values = _real_numeric_array(acquisition(optimized), "acquisition").reshape(
+                -1
+            )
+            if acquisition_values.shape != (batch_size,) or np.any(
+                ~np.isfinite(acquisition_values)
+            ):
+                raise ValueError("optimizer produced invalid acquisition values")
+            eligible = (
+                np.ones(optimized.shape[0], dtype=bool)
+                if allow_repeated_evaluations
+                else ~_existing_rows(optimized, known)
+            )
+            if np.any(eligible):
+                eligible_indices = np.flatnonzero(eligible)
+                selected_index = int(eligible_indices[np.argmax(acquisition_values[eligible])])
+                selected_design = optimized[selected_index].copy()
+                proposals.append(selected_design)
+            else:
+                selected_design = np.empty((0, design_space.dimension))
+            selections.append(
+                BayesianMeasureSelection(
+                    measure_index,
+                    starts.copy(),
+                    optimized.copy(),
+                    acquisition_values.copy(),
+                    selected_design,
+                    optimizer_result
+                    if isinstance(optimizer_result, AcquisitionOptimizationResult)
+                    else None,
                 )
-                optimized = accepted_optimizer_designs(
-                    optimizer_result, design_space, nonconvergence=nonconvergence
-                )
-                if optimized.shape[0] != batch_size:
-                    raise ValueError("optimizer designs must match batch_size")
-                acquisition_values = _real_numeric_array(
-                    acquisition(optimized), "acquisition"
-                ).reshape(-1)
-                if acquisition_values.shape != (batch_size,) or np.any(
-                    ~np.isfinite(acquisition_values)
-                ):
-                    raise ValueError("optimizer produced invalid acquisition values")
-                eligible = (
-                    np.ones(optimized.shape[0], dtype=bool)
-                    if allow_repeated_evaluations
-                    else ~_existing_rows(optimized, known)
-                )
-                if np.any(eligible):
-                    eligible_indices = np.flatnonzero(eligible)
-                    selected_index = int(eligible_indices[np.argmax(acquisition_values[eligible])])
-                    selected_design = optimized[selected_index].copy()
-                    proposals.append(selected_design)
-                else:
-                    selected_design = np.empty((0, design_space.dimension))
-                selections.append(
-                    BayesianMeasureSelection(
-                        measure_index,
-                        starts.copy(),
-                        optimized.copy(),
-                        acquisition_values.copy(),
-                        selected_design,
-                        optimizer_result
-                        if isinstance(optimizer_result, AcquisitionOptimizationResult)
-                        else None,
-                    )
-                )
-        except LearningBudgetExceededError:
-            stop_reason = "predictor_row_budget"
-            break
+            )
         proposed = np.vstack(proposals) if proposals else np.empty((0, design_space.dimension))
         if not allow_repeated_evaluations:
             proposed = _stable_unique_rows(proposed)
@@ -1389,19 +1306,16 @@ def train_bayesian_uncertainty(
         if not allow_repeated_evaluations:
             proposed = proposed[~existing]
         proposed = proposed[: int(limit - evaluated_rows)] if np.isfinite(limit) else proposed
-        ledger.require_training(designs.shape[0] + proposed.shape[0])
         no_progress = no_progress + 1 if not proposed.shape[0] else 0
-        actual_final = (
-            evaluated_rows + proposed.shape[0] >= limit
-            or fits + int(bool(proposed.shape[0])) >= fit_limit
-            or no_progress >= ledger.policy.maximum_no_progress_rounds
-            or iteration == iterations
-            or ledger.proposal_rounds == ledger.policy.maximum_proposal_rounds
-            or (
-                ledger.policy.maximum_predictor_rows is not None
-                and ledger.requested_predictor_rows + batch_size * measures.shape[1]
-                > ledger.policy.maximum_predictor_rows
-            )
+        actual_final = _is_final_round(
+            iteration,
+            iterations,
+            no_progress,
+            maximum_no_progress_rounds,
+            evaluated_rows + proposed.shape[0],
+            limit,
+            fits + int(bool(proposed.shape[0])),
+            fit_limit,
         )
         if proposed.shape[0]:
             evaluation = _evaluate_bottom_up(bottom_up_mapping, proposed)
@@ -1415,13 +1329,12 @@ def train_bayesian_uncertainty(
             model,
             iteration,
             iterations,
-            actual_final=actual_final or pending_final_needed,
+            actual_final=actual_final,
         )
         if proposed.shape[0]:
             model = model.update(proposed, evaluated_measure)
             evaluated_rows += proposed.shape[0]
             fits += 1
-            ledger.fit_completed(model)
         designs, measures = _model_training_data(model)
         record = BayesianUncertaintyIteration(
             iteration,
@@ -1435,45 +1348,22 @@ def train_bayesian_uncertainty(
             0 if allow_repeated_evaluations else repeated,
             repeated if allow_repeated_evaluations else 0,
         )
-        emitted = record
-        if not resolved_snapshot_policy.retains_iteration(
-            iteration, iterations, actual_final=actual_final
-        ) and (model_before is not None or model_parameters_before is not None):
-            emitted = replace(record, model_before_update=None, model_parameters_before_update=None)
-        if pending_charged:
-            ledger.replace_retained(pending_checkpoint, None)
-        pending_checkpoint, pending_charged = None, False
-        ledger.completed_rounds += 1
-        if ledger.policy.retain_trace:
-            ledger.retain(emitted)
-            records.append(emitted)
-        if resolved_snapshot_policy.retain_final and (
-            model_before is not None or model_parameters_before is not None
-        ):
-            pending_checkpoint = record
-            if not ledger.policy.retain_trace or record is not emitted:
-                ledger.retain(record)
-                pending_charged = True
+        completed_rounds += 1
+        if retain_trace:
+            records.append(record)
+        has_snapshot = model_before is not None or model_parameters_before is not None
+        keeps_final = resolved_snapshot_policy.retain_final and has_snapshot
+        final_checkpoint = record if keeps_final else None
         if trace_sink is not None:
-            trace_sink(emitted)
+            trace_sink(record)
         if level is not None:
             output_logger.log(level, "Done with iteration %d!", iteration)
-        if no_progress >= ledger.policy.maximum_no_progress_rounds:
+        if no_progress >= maximum_no_progress_rounds:
             stop_reason = "no_novel_designs"
             break
 
-    if (
-        pending_checkpoint is not None
-        and ledger.policy.retain_trace
-        and records
-        and records[-1] is not pending_checkpoint
-    ):
-        if pending_charged:
-            ledger.replace_retained(pending_checkpoint, None)
-        ledger.replace_retained(records[-1], pending_checkpoint)
-        records[-1] = pending_checkpoint
     if level is not None:
-        output_logger.log(level, "Completed %d rounds; %s", ledger.completed_rounds, stop_reason)
+        output_logger.log(level, "Completed %d rounds; %s", completed_rounds, stop_reason)
 
     return BayesianUncertaintyResult(
         model,
@@ -1489,23 +1379,8 @@ def train_bayesian_uncertainty(
         evaluated_rows,
         stop_reason,
         fits,
-        LearningRunOptions(
-            iterations,
-            batch_size,
-            None if np.isinf(limit) else int(limit),
-            None if np.isinf(fit_limit) else int(fit_limit),
-            allow_repeated_evaluations,
-            resource,
-            ledger.policy,
-            initial_rng_state,
-            {
-                "model_options": dict(model_options or {}),
-                "sampling_options": dict(sampling_options or {}),
-                "optimizer_options": dict(optimizer_options or {}),
-                "snapshot_policy": resolved_snapshot_policy,
-            },
-        ),
-        ledger.evidence(),
+        effective,
+        completed_rounds,
         known,
-        final_checkpoint=pending_checkpoint,
+        final_checkpoint=final_checkpoint,
     )
