@@ -65,6 +65,10 @@ When `F1 <= F2`, this value is also the peak acceleration for the intended colla
 The energy channel is signed kinetic energy minus available absorption work.
 A negative value means absorption margin, while the order channel retains `F1 - F2`.
 
+The crash models support ordinary engineering magnitudes in double precision, such as the workbook ranges.
+They use the plain formulas `0.5*m*v0**2 - F1*d1 - F2*d2`, `F2 / m`, and `F1 - F2`.
+A response that is not finite, for example after a product overflows, raises `ValueError` that names the response.
+
 ## Drone catalogues
 
 The default catalogues are snapshots, saved copies of data, stored in

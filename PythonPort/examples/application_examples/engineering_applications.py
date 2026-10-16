@@ -7,6 +7,13 @@ and numerical travel times.
 The adjacent xray_session.py example also uses the crash functions.
 Importing the module performs no simulation and creates no figures.
 
+Supported numeric domain: ordinary engineering magnitudes in double precision.
+The crash formulas use their plain form, for example ``0.5*m*v0**2 - F1*d1 - F2*d2``.
+They do not rescale products that leave the double-precision range.
+A crash response that is not finite raises ValueError that names the quantity.
+The cycloid functions keep a small-angle series, because near-vertical endpoints are
+ordinary geometry inside this domain.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -15,7 +22,6 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from fractions import Fraction
 
 import numpy as np
 from numpy.typing import NDArray
@@ -389,7 +395,7 @@ def car_crash_2d(designs: object, system_parameters: object) -> FloatArray:
     Returns
     -------
     ndarray of shape (n_samples, 3)
-        Columns are signed energy balance ``[J]``,
+        Columns are signed energy balance ``0.5*mass*v0**2 - F1*d1 - F2*d2`` ``[J]``,
         second-stage acceleration ``F2 / mass`` ``[m/s²]``, and deformation-order
         signal ``F1 - F2`` ``[N]``.
 
@@ -398,7 +404,7 @@ def car_crash_2d(designs: object, system_parameters: object) -> FloatArray:
     ValueError
         If the designs/configuration have invalid shapes or NaN (not a number) or
         infinite values, if vehicle mass is nonpositive, or if a computed response
-        is outside the floating-point range.
+        is not finite. The message names the response.
 
     Notes
     -----
@@ -409,6 +415,16 @@ def car_crash_2d(designs: object, system_parameters: object) -> FloatArray:
     When ``F1 <= F2``, the second-stage acceleration is also the peak acceleration
     for the intended collapse order. The signed order signal remains available
     when this condition does not hold.
+
+    Supported input domain: ordinary engineering magnitudes in double precision.
+    A typical domain has ``F1`` and ``F2`` in ``[1e5, 1e6] N`` with
+    ``[mass, d1, d2, v0] = [2000 kg, 0.3 m, 0.3 m, 15.6 m/s]``.
+    Each response uses its plain formula. Outside the domain, a product can overflow,
+    and the response that is not finite raises ValueError.
+    Near a zero balance, kinetic energy and absorption work are nearly equal.
+    Their difference then has an absolute rounding error of a few machine epsilons
+    times the kinetic energy. Machine epsilon, about ``2.2e-16``, is the relative spacing
+    of double-precision numbers. A balance smaller than this error does not establish its sign.
 
     References
     ----------
@@ -426,14 +442,7 @@ def car_crash_2d(designs: object, system_parameters: object) -> FloatArray:
     if mass <= 0.0:
         raise ValueError("vehicle mass must be positive")
     force_1, force_2 = samples.T
-    return _car_crash_outputs(
-        force_1,
-        force_2,
-        np.full(samples.shape[0], mass),
-        np.full(samples.shape[0], displacement_1),
-        np.full(samples.shape[0], displacement_2),
-        speed,
-    )
+    return _car_crash_outputs(force_1, force_2, mass, displacement_1, displacement_2, speed)
 
 
 def car_crash_5d(designs: object, initial_vehicle_speed: float) -> FloatArray:
@@ -463,14 +472,17 @@ def car_crash_5d(designs: object, initial_vehicle_speed: float) -> FloatArray:
     ------
     ValueError
         If the design matrix is invalid, if speed is not a finite real scalar,
-        if any mass is nonpositive, or if a computed response is outside the
-        floating-point range.
+        if any mass is nonpositive, or if a computed response is not finite.
+        The message names the response.
 
     Notes
     -----
     When ``F1 <= F2``, ``F2 / mass`` is the peak acceleration for the intended
     collapse order. A negative energy balance denotes available absorption margin.
-    See :func:`car_crash_2d` for the signed energy and order interpretations.
+    See :func:`car_crash_2d` for the signed energy and order interpretations
+    and for the supported input domain and rounding near a zero balance.
+    The X-Ray workbook example uses ``F1`` and ``F2`` in ``[0, 1e6] N``, mass in
+    ``[1500, 2500] kg``, ``d1`` and ``d2`` in ``[0, 0.6] m``, and ``v0 = 15.4 m/s``.
     """
 
     samples = _samples(designs, width=5, name="designs")
@@ -494,17 +506,19 @@ def car_crash_5d(designs: object, initial_vehicle_speed: float) -> FloatArray:
 def _car_crash_outputs(
     force_1: FloatArray,
     force_2: FloatArray,
-    mass: FloatArray,
-    displacement_1: FloatArray,
-    displacement_2: FloatArray,
+    mass: FloatArray | float,
+    displacement_1: FloatArray | float,
+    displacement_2: FloatArray | float,
     speed: float,
 ) -> FloatArray:
-    """Return the three crash measures from validated inputs.
+    """Return the three crash measures from validated inputs and check that each is finite.
 
     Parameters
     ----------
-    force_1, force_2, mass, displacement_1, displacement_2 : ndarray of shape (n_samples,)
-        Finite real forces, positive masses, and deformation distances for each row.
+    force_1, force_2 : ndarray of shape (n_samples,)
+        Finite real collapse forces for each row.
+    mass, displacement_1, displacement_2 : ndarray of shape (n_samples,) or float
+        Positive masses and finite deformation distances, per row or shared by all rows.
     speed : float
         Finite shared impact speed. Use one consistent force, mass, length, and time system.
 
@@ -516,74 +530,37 @@ def _car_crash_outputs(
     Raises
     ------
     ValueError
-        If an available response is outside the floating-point range.
+        If a response is not finite. The message names the response.
 
     Notes
     -----
-    Signed energy balance is initial kinetic energy minus force-displacement work.
-    The other columns are acceleration from the second force and the signed force difference.
-    NumPy applies scalar speed to every row through broadcasting, which expands compatible axes.
+    NumPy applies shared values to every row through broadcasting, which expands compatible axes.
     Array operations evaluate all design rows together; this is vectorization.
-
-    Store each product as a binary mantissa and exponent. A mantissa is the bounded
-    coefficient multiplying a power of two. Sum terms on a common scale.
-    When cancellation or a lost small term affects that sum, evaluate the row with exact
-    rational arithmetic and round once. A rational number is a ratio of integers.
-    This fallback preserves small differences between individually unrepresentable terms.
+    The energy balance subtracts the two work terms in sequence. This order equals
+    the grouping ``0.5*m*v0^2 - (F1*d1 + F2*d2)`` up to rounding.
+    The product ``speed * speed`` overflows to infinity for a Python float, but
+    ``speed**2`` raises OverflowError.
+    Overflow and invalid-operation warnings are suppressed during the formulas.
+    The finiteness check after the formulas is the single range signal.
     """
 
-    mantissas, exponents = [], []
-    for coefficient, factors in (
-        (0.5, (mass, speed, speed)),
-        (-1.0, (force_1, displacement_1)),
-        (-1.0, (force_2, displacement_2)),
-    ):
-        product = np.full(force_1.shape, coefficient)
-        exponent = np.zeros(force_1.shape, dtype=np.int32)
-        for factor in factors:
-            mantissa, factor_exponent = np.frexp(factor)
-            product *= mantissa
-            exponent += factor_exponent
-        mantissa, adjustment = np.frexp(product)
-        mantissas.append(mantissa)
-        # Zero terms must not choose the common exponent for nonzero terms.
-        exponents.append(np.where(mantissa == 0.0, -10000, exponent + adjustment))
-    mantissas_array, exponents_array = np.asarray(mantissas), np.asarray(exponents)
-    common_exponent = np.max(exponents_array, axis=0)
-    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
-        scaled = np.ldexp(mantissas_array, exponents_array - common_exponent)
-        summed = np.sum(scaled, axis=0)
-        energy = np.ldexp(summed, common_exponent)
-        acceleration = force_2 / mass
-        deformation_order = force_1 - force_2
-    magnitude = np.sum(np.abs(scaled), axis=0)
-    needs_exact = (
-        ~np.isfinite(energy)
-        | ((magnitude > 0.0) & (np.abs(summed) <= 32.0 * np.finfo(float).eps * magnitude))
-        | np.any((mantissas_array != 0.0) & (scaled == 0.0), axis=0)
-        | ((summed != 0.0) & (energy == 0.0))
-    )
-    for index in np.flatnonzero(needs_exact):
-        exact = (
-            Fraction(float(mass[index])) * Fraction(float(speed)) ** 2 / 2
-            - Fraction(float(force_1[index])) * Fraction(float(displacement_1[index]))
-            - Fraction(float(force_2[index])) * Fraction(float(displacement_2[index]))
+    with np.errstate(over="ignore", invalid="ignore"):
+        # Erem = 1/2*m*v0^2 - F1*d1 - F2*d2
+        energy_balance = (
+            0.5 * mass * speed * speed - force_1 * displacement_1 - force_2 * displacement_2
         )
-        try:
-            energy[index] = float(exact)
-        except OverflowError as error:
-            raise ValueError("energy balance numeric range is not representable") from error
-        if exact != 0 and energy[index] == 0.0:
-            raise ValueError("energy balance numeric range is not representable")
+        # a2 = F2/m
+        acceleration = force_2 / mass
+        # order = F1 - F2
+        deformation_order = force_1 - force_2
     for name, values in (
-        ("acceleration", acceleration),
-        ("deformation_order", deformation_order),
+        ("energy balance", energy_balance),
+        ("second-stage acceleration", acceleration),
+        ("deformation order", deformation_order),
     ):
-        if np.any(~np.isfinite(values)):
-            raise ValueError(f"{name} numeric range is not representable")
-    if np.any((force_2 != 0.0) & (acceleration == 0.0)):
-        raise ValueError("acceleration numeric range is not representable")
-    return np.column_stack((energy, acceleration, deformation_order))
+        if not np.all(np.isfinite(values)):
+            raise ValueError(f"crash {name} is not finite")
+    return np.column_stack((energy_balance, acceleration, deformation_order))
 
 
 def _samples(

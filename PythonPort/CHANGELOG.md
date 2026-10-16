@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Example crash models use plain formulas in ordinary engineering magnitudes; the exact-rational and exponent-scaled
+  rescue arithmetic is removed. A crash response that is not finite raises ValueError that names the response.
+  An acceleration that underflows to zero is no longer an error. In-domain results are bit-identical.
 - `docs/contracts.md` and the point, sso, and surrogate READMEs refer to the core README section
   "Evaluator and mapping results" for evaluator and mapping result forms instead of restating them.
 
