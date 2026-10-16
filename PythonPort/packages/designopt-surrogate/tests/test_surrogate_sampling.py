@@ -1,0 +1,738 @@
+"""Test random, line-search, and optimized candidate sampling for limits and exploration.
+
+A coordinate model predicts each response equal to its design coordinate. Inclusive limit
+boundaries and strict outside regions therefore give analytic selections.
+Controlled samplers, direction samplers, and optimizers isolate each selection rule.
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+
+import numpy as np
+import pytest
+from numpy.testing import assert_allclose
+from numpy.typing import NDArray
+
+from designopt.core.arrays import FloatArray
+from designopt.core.geometry import Box
+from designopt.surrogate import (
+    AcquisitionOptimizationResult,
+    GaussianProcessSurrogate,
+    LinearSurrogate,
+    Prediction,
+    sample_exploration_line_search,
+    sample_exploration_optimal_acquisition,
+    sample_exploration_random,
+    sample_limit_line_search,
+    sample_limit_optimal_acquisition,
+    sample_limit_random,
+)
+
+UNIT_BOX = Box(np.array([0.0]), np.array([1.0]))
+
+
+class CoordinateModel:
+    """Retain observations and predict y = x in every output with unit uncertainty."""
+
+    def __init__(self) -> None:
+        self.design_samples: FloatArray | None = None
+        self.measures: FloatArray | None = None
+
+    def fit(self, designs: FloatArray, measures: FloatArray) -> CoordinateModel:
+        """Retain the observations without numerical fitting."""
+        self.design_samples = np.asarray(designs, dtype=float).copy()
+        self.measures = np.asarray(measures, dtype=float).reshape(self.design_samples.shape[0], -1)
+        return self
+
+    def predict(self, designs: FloatArray) -> Prediction:
+        """Return the first coordinate in each output column and unit deviation."""
+        columns = 1 if self.measures is None else self.measures.shape[1]
+        mean = np.tile(np.asarray(designs, dtype=float)[:, :1], (1, columns))
+        return Prediction(mean, np.ones_like(mean))
+
+
+def coordinate_model(*designs: float) -> CoordinateModel:
+    """Fit the coordinate model to the given one-dimensional designs and responses."""
+    samples = np.array(designs, dtype=float)[:, None]
+    return CoordinateModel().fit(samples, samples)
+
+
+def first_point(available: int, count: int, rng: np.random.Generator) -> NDArray[np.int64]:
+    """Select the first retained observation as every line-search start."""
+    del available, rng
+    return np.zeros(count, dtype=np.int64)
+
+
+def positive_direction(count: int, dimension: int, rng: np.random.Generator) -> FloatArray:
+    """Return the all-ones search direction."""
+    del rng
+    return np.ones((count, dimension))
+
+
+def test_random_limit_and_exploration_routes_cover_regions_and_options() -> None:
+    """Random routes honor counts and vector limits for both outside regions."""
+    model = coordinate_model(0.0, 0.5, 1.0)
+    candidates = np.array([[0.1], [0.25], [0.5], [0.75], [0.9]])
+    requested_counts: list[int] = []
+
+    def sampler(box: Box, count: int, rng: np.random.Generator) -> FloatArray:
+        requested_counts.append(count)
+        return candidates.copy()
+
+    limit = sample_limit_random(
+        model,
+        UNIT_BOX,
+        0,
+        np.array([0.25, -10.0]),
+        np.array([0.75, 10.0]),
+        {"NumberOfCandidates": 5},
+        sampling_function=sampler,
+        region_growth_rate=1.0,
+        rng=np.random.default_rng(4),
+    )
+    assert float(np.min(np.abs(limit - np.array([0.25, 0.75])))) < 1e-12
+    above = sample_exploration_random(
+        model,
+        UNIT_BOX,
+        0,
+        None,
+        0.75,
+        {"number_of_candidates": 5},
+        sampling_function=sampler,
+        region_growth_rate=1.0,
+    )
+    assert float(above[0, 0]) == pytest.approx(0.9, abs=1e-12)
+    below = sample_exploration_random(
+        model, UNIT_BOX, 0, 0.25, None, 5, sampling_function=sampler, region_growth_rate=1.0
+    )
+    assert float(below[0, 0]) == pytest.approx(0.1, abs=1e-12)
+    assert requested_counts and set(requested_counts) == {5}
+    with pytest.raises(ValueError, match="minimum_tolerance"):
+        sample_limit_random(
+            model,
+            UNIT_BOX,
+            0,
+            0.25,
+            0.75,
+            5,
+            minimum_tolerance_cutoff=0.1,
+            maximum_tolerance_cutoff=0.01,
+        )
+
+
+def test_random_exploration_selects_the_farthest_eligible_candidate() -> None:
+    """Exploration ranks eligible candidates by their nearest-observation distance.
+
+    Maximin selects the largest such distance.
+    The distances for 0.25 and 0.4 are 0.25 and 0.1, respectively.
+    Both candidates lie inside the requested response interval.
+    """
+    selected = sample_exploration_random(
+        coordinate_model(0.0, 0.5, 1.0),
+        UNIT_BOX,
+        0,
+        0.2,
+        0.45,
+        2,
+        sampling_function=lambda box, count, rng: np.array([[0.25], [0.4]]),
+        region_growth_rate=1.0,
+    )
+    assert_allclose(selected, [[0.25]], rtol=1e-12, atol=1e-12)
+
+
+@pytest.mark.parametrize("function", [sample_limit_random, sample_exploration_random])
+def test_random_routes_retain_the_candidate_closest_to_unreached_limits(
+    function: Callable[..., FloatArray],
+) -> None:
+    """Random routes retain a useful proposal when no regional candidate exists.
+
+    Responses 0.4 and 0.95 lie outside the requested interval [0.6, 0.8].
+    Their nearest-boundary distances are 0.2 and 0.15, respectively.
+    Neither meets the limit route's default maximum cutoff of 0.1.
+    Both routes therefore retain 0.95 as the closest predicted-region candidate.
+    This fallback does not guarantee region membership.
+    """
+    selected = function(
+        coordinate_model(0.0, 0.5, 1.0),
+        UNIT_BOX,
+        0,
+        0.6,
+        0.8,
+        2,
+        sampling_function=lambda box, count, rng: np.array([[0.4], [0.95]]),
+        region_growth_rate=1.0,
+    )
+    assert_allclose(selected, [[0.95]], rtol=1e-12, atol=1e-12)
+
+
+@pytest.mark.parametrize("function", [sample_limit_random, sample_exploration_random])
+def test_random_sampling_is_reproducible_for_integer_and_mapping_counts(
+    function: Callable[..., FloatArray],
+) -> None:
+    """Equal generator seeds reproduce samples for both accepted count forms."""
+    model = coordinate_model(0.0, 0.5, 1.0)
+    first, second = (
+        function(
+            model,
+            UNIT_BOX,
+            0,
+            0.25,
+            0.75,
+            count,
+            region_growth_rate=1.0,
+            rng=np.random.default_rng(41),
+        )
+        for count in (20, {"NumberOfCandidates": 20})
+    )
+    assert_allclose(first, second, atol=1e-12)
+
+
+def test_narrowed_domain_samplers_preserve_historical_observations() -> None:
+    """All random and ray routes bound new proposals from exterior historical seeds.
+
+    The limit request selects the exterior lower observation. Exploration selects
+    the exterior upper observation. Projected bounds and starts permit bounded work
+    while the original observations retain their coordinate and response meaning.
+    """
+    model = coordinate_model(0.0, 1.0)
+    box = Box([0.25], [0.75])
+    random_options = {"rng": np.random.default_rng(41)}
+    line_options = {
+        "initial_point_selector": first_point,
+        "direction_sampling_function": positive_direction,
+        "max_line_search_iterations": 15,
+        "rng": np.random.default_rng(42),
+    }
+    limit_random = sample_limit_random(model, box, 0, -np.inf, 0.5, 2, **random_options)
+    explore_random = sample_exploration_random(model, box, 0, None, 0.5, 2, **random_options)
+    limit_line = sample_limit_line_search(model, box, 0, -np.inf, 0.5, 2, **line_options)
+    explore_line = sample_exploration_line_search(model, box, 0, None, 0.5, 2, **line_options)
+    proposals = np.vstack((limit_random, explore_random, limit_line, explore_line))
+    assert np.all(box.classify(proposals)[0])
+    assert np.all(np.vstack((limit_random, limit_line)) <= 0.5)
+    assert np.all(np.vstack((explore_random, explore_line)) > 0.5)
+    assert_allclose(limit_line, [[0.5]], atol=1e-4)
+    assert_allclose(model.design_samples, [[0.0], [1.0]], atol=1e-12)
+    assert_allclose(model.measures, [[0.0], [1.0]], atol=1e-12)
+
+
+def test_line_search_limit_route_finds_a_limit_boundary() -> None:
+    """A positive ray from x = 0 reaches a response limit, 0.25 or 0.75."""
+    boundary = sample_limit_line_search(
+        coordinate_model(0.0, 0.5, 1.0),
+        UNIT_BOX,
+        0,
+        0.25,
+        0.75,
+        {"NumberOfCandidates": 1},
+        initial_point_selector=first_point,
+        direction_sampling_function=positive_direction,
+        max_line_search_iterations=15,
+        rng=np.random.default_rng(7),
+    )
+    assert float(np.min(np.abs(boundary - np.array([0.25, 0.75])))) < 1e-3
+
+
+@pytest.mark.parametrize(
+    "lower,upper,inside",
+    [
+        (0.25, 0.75, lambda value: 0.25 <= value <= 0.75),
+        (None, 0.75, lambda value: value > 0.75),
+        (0.25, None, lambda value: value < 0.25),
+    ],
+)
+def test_line_search_exploration_reaches_each_requested_region(
+    lower: float | None, upper: float | None, inside: Callable[[float], bool]
+) -> None:
+    """Interval, upper exterior, and lower exterior requests give designs in their regions.
+
+    Integer and mapping count forms give the same seeded result.
+    """
+    model = coordinate_model(0.0, 0.5, 1.0)
+    first, second = (
+        sample_exploration_line_search(
+            model,
+            UNIT_BOX,
+            0,
+            lower,
+            upper,
+            count,
+            initial_point_selector=first_point,
+            direction_sampling_function=positive_direction,
+            max_line_search_iterations=15,
+            rng=np.random.default_rng(13),
+        )
+        for count in (1, {"NumberOfCandidates": 1})
+    )
+    assert_allclose(first, second, atol=1e-12)
+    assert inside(float(first[0, 0]))
+
+
+def test_optimal_routes_forward_callbacks_and_filter_exploration_region() -> None:
+    """Optimal routes prefer regional candidates and retain a fallback when none qualify.
+
+    If any candidate meets the predicted region, exclude violating candidates.
+    If all candidates violate it, retain the bounded candidate with the largest acquisition.
+    Predicted-region membership is a preference, not a guaranteed result.
+    """
+    model = coordinate_model(0.0, 0.5, 1.0)
+    received: list[tuple[float, FloatArray, FloatArray]] = []
+
+    def acquisition(
+        prediction: Prediction, lower: FloatArray, upper: FloatArray, factor: float
+    ) -> FloatArray:
+        received.append((factor, lower, upper))
+        return prediction.mean[:, 0]
+
+    def optimizer(
+        objective: Callable[[FloatArray], FloatArray],
+        box: Box,
+        start: FloatArray,
+        constraint: Callable[[FloatArray], FloatArray] | None,
+        rng: np.random.Generator,
+    ) -> tuple[FloatArray, float]:
+        del box, rng
+        if constraint is None:
+            return start.copy(), -float(objective(start[None, :])[0])
+        return start.copy(), -float(start[0])
+
+    selected = sample_limit_optimal_acquisition(
+        model,
+        UNIT_BOX,
+        0,
+        0.0,
+        1.0,
+        {"ExplorationFactor": 3.0},
+        sampling_function=lambda box, count, rng: np.array([[0.2], [0.8]]),
+        batch_trial_size=2,
+        acquisition_function=acquisition,
+        optimizer=optimizer,
+    )
+    assert_allclose(selected, [[0.8]], rtol=1e-12, atol=1e-12)
+    assert received
+    for factor, lower, upper in received:
+        assert factor == pytest.approx(3.0, abs=1e-12)
+        assert_allclose(lower, [0.0], rtol=1e-12, atol=1e-12)
+        assert_allclose(upper, [1.0], rtol=1e-12, atol=1e-12)
+
+    def explore(starts: FloatArray) -> FloatArray:
+        return sample_exploration_optimal_acquisition(
+            model,
+            UNIT_BOX,
+            0,
+            0.4,
+            0.6,
+            sampling_function=lambda box, count, rng: starts.copy(),
+            batch_trial_size=2,
+            acquisition_function=lambda prediction, lower, upper, factor: prediction.mean[:, 0],
+            optimizer=optimizer,
+        )
+
+    assert_allclose(explore(np.array([[0.5], [0.9]])), [[0.5]], rtol=1e-12, atol=1e-12)
+    # Both starts violate [0.4, 0.6]; the best bounded candidate remains useful.
+    assert_allclose(explore(np.array([[0.8], [0.9]])), [[0.9]], rtol=1e-12, atol=1e-12)
+
+
+@pytest.mark.parametrize("count", [0, -1, 1.5, np.inf, np.nan, {"NumberOfCandidates": "three"}])
+def test_sampling_rejects_invalid_candidate_counts(count: object) -> None:
+    """Only a positive integer count, directly or in a mapping, is accepted."""
+    with pytest.raises(ValueError):
+        sample_exploration_line_search(
+            coordinate_model(0.0, 0.5, 1.0), UNIT_BOX, 0, 0.25, 0.75, count
+        )
+
+
+@pytest.mark.parametrize(
+    "function,token",
+    [
+        (sample_exploration_random, "NumberOfCandidates"),
+        (sample_exploration_line_search, "NumberOfCandidates"),
+        (sample_limit_optimal_acquisition, "ExplorationFactor"),
+    ],
+)
+def test_sampling_rejects_mappings_without_their_required_field(
+    function: Callable[..., FloatArray], token: str
+) -> None:
+    """A mapping without the route's required field names that field."""
+    with pytest.raises(ValueError, match=token):
+        function(coordinate_model(0.0, 0.5, 1.0), UNIT_BOX, 0, 0.0, 1.0, {"WrongField": 1})
+
+
+def test_sampling_rejects_reversed_limits_and_unfitted_models() -> None:
+    """Reversed limits and a model without training data fail before sampling."""
+    with pytest.raises(ValueError, match="must not exceed"):
+        sample_limit_random(coordinate_model(0.0, 0.5, 1.0), UNIT_BOX, 0, 2.0, 1.0, 1)
+    with pytest.raises(ValueError, match="fitted training data"):
+        sample_limit_random(CoordinateModel(), UNIT_BOX, 0, 0.0, 1.0, 1)
+
+
+def test_low_level_sampling_callbacks_receive_all_option_mappings() -> None:
+    """Random, ray, acquisition, and optimizer callbacks receive their configured options."""
+    model = coordinate_model(0.0, 0.5, 1.0)
+    calls: list[tuple[str, int]] = []
+
+    def sampler(box: Box, count: int, rng: np.random.Generator, *, sample_token: int) -> FloatArray:
+        calls.append(("sample", sample_token))
+        return np.linspace(box.lower[0], box.upper[0], count)[:, None]
+
+    def selector(
+        available: int, count: int, rng: np.random.Generator, *, selector_token: int
+    ) -> NDArray[np.int64]:
+        calls.append(("selector", selector_token))
+        return np.zeros(count, dtype=np.int64)
+
+    def directions(
+        count: int, dimension: int, rng: np.random.Generator, *, direction_token: int
+    ) -> FloatArray:
+        calls.append(("direction", direction_token))
+        return np.ones((count, dimension))
+
+    def acquisition(
+        prediction: Prediction,
+        lower: FloatArray,
+        upper: FloatArray,
+        factor: float,
+        *,
+        acquisition_token: int,
+    ) -> FloatArray:
+        calls.append(("acquisition", acquisition_token))
+        return prediction.mean[:, 0]
+
+    def optimizer(
+        objective: Callable[[FloatArray], FloatArray],
+        box: Box,
+        start: FloatArray,
+        constraint: Callable[[FloatArray], FloatArray] | None,
+        rng: np.random.Generator,
+        *,
+        optimizer_token: int,
+    ) -> tuple[FloatArray, float]:
+        calls.append(("optimizer", optimizer_token))
+        return start.copy(), -float(objective(start[None, :])[0])
+
+    sample_limit_random(
+        model,
+        UNIT_BOX,
+        0,
+        0.25,
+        0.75,
+        5,
+        sampling_function=sampler,
+        sampling_options={"sample_token": 11},
+    )
+    sample_limit_line_search(
+        model,
+        UNIT_BOX,
+        0,
+        0.25,
+        0.75,
+        1,
+        initial_point_selector=selector,
+        initial_point_selection_options={"selector_token": 13},
+        direction_sampling_function=directions,
+        direction_sampling_options={"direction_token": 17},
+    )
+    selected = sample_limit_optimal_acquisition(
+        model,
+        UNIT_BOX,
+        0,
+        0.25,
+        0.75,
+        {"ExplorationFactor": 2.0},
+        sampling_function=sampler,
+        sampling_options={"sample_token": 19},
+        batch_trial_size=2,
+        acquisition_function=acquisition,
+        acquisition_options={"acquisition_token": 23},
+        optimizer=optimizer,
+        optimizer_options={"optimizer_token": 29},
+    )
+    assert {
+        ("sample", 11),
+        ("selector", 13),
+        ("direction", 17),
+        ("sample", 19),
+        ("acquisition", 23),
+        ("optimizer", 29),
+    } <= set(calls)
+    assert selected.shape == (1, 1)
+    assert np.all(UNIT_BOX.classify(selected)[0])
+
+
+@pytest.mark.parametrize(
+    "sampler", [sample_limit_optimal_acquisition, sample_exploration_optimal_acquisition]
+)
+@pytest.mark.parametrize("point,value", [(np.array([2.0]), 0.0), (np.array([0.5]), np.nan)])
+def test_optimal_sampler_rejects_invalid_optimizer_output(
+    sampler: Callable[..., np.ndarray], point: object, value: object
+) -> None:
+    """Optimizers cannot return outside designs or NaN objectives."""
+    model = GaussianProcessSurrogate(optimize_hyperparameters=False).fit(
+        np.array([[0.0], [1.0]]), np.array([0.0, 1.0])
+    )
+    with pytest.raises(ValueError, match="optimizer"):
+        sampler(
+            model,
+            Box([0], [1]),
+            0,
+            0.0,
+            1.0,
+            1.0,
+            batch_trial_size=1,
+            optimizer=lambda *args, **kwargs: (point, value),
+        )
+
+
+def test_selected_output_acquisition_retains_named_latent_uncertainty() -> None:
+    """Selecting one GP output passes its latent deviation to the acquisition.
+
+    At the single observation, the latent variance is 1 - 1 / 1.25 = 0.2. With factor 2
+    and response limits [0, 1] at mean 0, the margin is 2 * sqrt(0.2) - 0 = 0.894.
+    """
+    model = GaussianProcessSurrogate(
+        basis="zero",
+        standardize=False,
+        length_scale=1.0,
+        noise=0.25,
+        uncertainty_kind="latent",
+        optimize_hyperparameters=False,
+    ).fit(np.array([[0.0]]), np.array([[0.0, 0.0]]))
+    scores: list[float] = []
+
+    def optimizer(
+        acquisition: Callable[[np.ndarray], np.ndarray],
+        box: Box,
+        start: np.ndarray,
+        constraint: Callable[[np.ndarray], np.ndarray] | None,
+        rng: np.random.Generator,
+        **options: object,
+    ) -> tuple[np.ndarray, float]:
+        score = float(acquisition(start[None, :])[0])
+        scores.append(score)
+        return start.copy(), -score
+
+    selected = sample_limit_optimal_acquisition(
+        model,
+        Box([0.0], [1.0]),
+        1,
+        0.0,
+        1.0,
+        2.0,
+        sampling_function=lambda box, count, rng: np.zeros((count, 1)),
+        batch_trial_size=1,
+        acquisition_options={"uncertainty_kind": "latent"},
+        optimizer=optimizer,
+    )
+    assert_allclose(selected, [[0.0]], atol=1e-12)
+    assert_allclose(scores, [0.8944271909999159], atol=1e-12)
+
+
+@pytest.mark.parametrize("route", ["limit", "exploration"])
+def test_standalone_gp_acquisition_uses_named_latent_uncertainty(route: str) -> None:
+    """Direct samplers consume latent GP deviations despite the public response default.
+
+    The response variance exceeds the latent variance by the noise variance 0.25.
+    """
+    model = GaussianProcessSurrogate(
+        noise=0.25, optimize_hyperparameters=False, standardize=False
+    ).fit([[0.0], [1.0]], [0.0, 2.0])
+    starts = np.array([[0.3], [0.7]])
+    captured: list[Prediction] = []
+
+    def acquisition(
+        prediction: Prediction, lower: np.ndarray, upper: np.ndarray, factor: float
+    ) -> np.ndarray:
+        """Record the consumed uncertainty quantity and return its deviations."""
+        captured.append(prediction)
+        return prediction.standard_deviation[:, 0]
+
+    def optimize(
+        acquisition: Callable,
+        box: Box,
+        start: np.ndarray,
+        constraint: object,
+        rng: np.random.Generator,
+    ) -> AcquisitionOptimizationResult:
+        """Evaluate the start and preserve its usable bounded coordinates."""
+        score = acquisition(start[None, :])
+        return AcquisitionOptimizationResult(start[None, :], -score, True, "converged", 1, 0)
+
+    sampler = (
+        sample_limit_optimal_acquisition
+        if route == "limit"
+        else sample_exploration_optimal_acquisition
+    )
+    result = sampler(
+        model,
+        Box([0.0], [1.0]),
+        0,
+        -np.inf,
+        1.0,
+        0.0,
+        sampling_function=lambda box, count, rng: starts,
+        batch_trial_size=2,
+        acquisition_function=acquisition,
+        optimizer=optimize,
+        rng=np.random.default_rng(1),
+    )
+    assert np.all(Box([0.0], [1.0]).classify(result)[0])
+    assert all(prediction.uncertainty_kind == "latent" for prediction in captured)
+    deviations = np.vstack([prediction.standard_deviation for prediction in captured])
+    assert_allclose(
+        model.predict(starts).standard_deviation ** 2 - deviations**2, [[0.25], [0.25]], atol=1e-12
+    )
+
+
+def test_line_sampler_rejects_complex_direction_before_casting() -> None:
+    """Discarding imaginary direction coordinates cannot conceal invalid input."""
+    model = LinearSurrogate().fit(np.array([[0.0], [1.0]]), np.array([[0.0], [1.0]]))
+    with pytest.raises(ValueError, match="direction_sampling_function"):
+        sample_limit_line_search(
+            model,
+            Box([0.0], [1.0]),
+            0,
+            0.25,
+            0.75,
+            1,
+            direction_sampling_function=lambda count, dimension, rng: np.full(
+                (count, dimension), 1.0 + 1.0j
+            ),
+        )
+
+
+def test_line_direction_scale_preserves_boundary_coordinates() -> None:
+    """Finite extreme direction magnitudes retain the same normalized rays."""
+    model = LinearSurrogate().fit(np.array([[0.0, 0.0], [1.0, 1.0]]), np.array([[0.0], [1.0]]))
+
+    def candidate(scale: float) -> np.ndarray:
+        return sample_limit_line_search(
+            model,
+            Box([0.0, 0.0], [1.0, 1.0]),
+            0,
+            0.25,
+            0.75,
+            1,
+            vector_norm=1.0,
+            initial_point_selector=first_point,
+            direction_sampling_function=lambda count, dimension, rng: np.full(
+                (count, dimension), scale
+            ),
+            rng=np.random.default_rng(3),
+        )
+
+    assert_allclose(candidate(1e308), candidate(1.0), atol=1e-8)
+
+
+@pytest.mark.parametrize("sampler", [sample_limit_random, sample_exploration_random])
+def test_regional_random_sampling_filters_known_rows_before_region_ranking(
+    sampler: Callable[..., FloatArray],
+) -> None:
+    """A known boundary candidate cannot hide the available novel regional candidate."""
+    selected = sampler(
+        coordinate_model(0.5),
+        Box([0], [1]),
+        0,
+        0.0,
+        0.5,
+        2,
+        region_growth_rate=1.0,
+        sampling_function=lambda *_: np.array([[0.5], [0.25]]),
+        evaluation_ledger=np.array([[0.5]]),
+        allow_repeated_evaluations=False,
+    )
+    assert_allclose(selected, [[0.25]], atol=1e-12)
+
+
+@pytest.mark.parametrize(
+    "sampler", [sample_limit_optimal_acquisition, sample_exploration_optimal_acquisition]
+)
+def test_regional_optimized_known_rows_leave_novel_starts_available(
+    sampler: Callable[..., FloatArray],
+) -> None:
+    """When refinement collapses onto a known point, a novel original start remains eligible."""
+
+    def optimizer(*_: object, **__: object) -> tuple[FloatArray, float]:
+        """Return a known coordinate with a high reported optimizer gain."""
+        return np.array([0.5]), -10.0
+
+    selected = sampler(
+        coordinate_model(0.5),
+        Box([0], [1]),
+        0,
+        0.0,
+        1.0,
+        0.0,
+        batch_trial_size=2,
+        optimizer=optimizer,
+        sampling_function=lambda *_: np.array([[0.25], [0.75]]),
+        evaluation_ledger=np.array([[0.5]]),
+        allow_repeated_evaluations=False,
+    )
+    assert selected.shape == (1, 1)
+    assert min(abs(selected[0, 0] - 0.25), abs(selected[0, 0] - 0.75)) <= 1e-12
+
+
+@pytest.mark.parametrize("known_refinement", [False, True])
+def test_regional_refinement_fallback_keeps_query_batches_within_the_trial_cap(
+    known_refinement: bool,
+) -> None:
+    """Novel optimized rows and per-trial start fallbacks stay within the trial batch size."""
+
+    class LimitedModel(CoordinateModel):
+        """Accept prediction batches within the two-row trial batch."""
+
+        def predict(self, designs: FloatArray) -> Prediction:
+            """Reject oversized consumer queries and otherwise return analytic predictions."""
+            if designs.shape[0] > 2:
+                raise AssertionError("prediction query exceeded the trial batch")
+            return super().predict(designs)
+
+    outcomes = iter([0.5, 0.5] if known_refinement else [0.1, 0.9])
+
+    def optimizer(*_: object, **__: object) -> tuple[FloatArray, float]:
+        """Return known or novel refined points without hidden prediction work."""
+        return np.array([next(outcomes)]), -1.0
+
+    selected = sample_exploration_optimal_acquisition(
+        LimitedModel().fit(np.array([[0.5]]), np.array([[0.5]])),
+        Box([0], [1]),
+        0,
+        0.0,
+        1.0,
+        batch_trial_size=2,
+        sampling_function=lambda *_: np.array([[0.25], [0.75]]),
+        optimizer=optimizer,
+        evaluation_ledger=np.array([[0.5]]),
+        allow_repeated_evaluations=False,
+    )
+    assert selected.shape == (1, 1)
+    assert np.all(Box([0], [1]).classify(selected)[0])
+    assert abs(selected[0, 0] - 0.5) > 0.1
+
+
+@pytest.mark.parametrize("sampler", [sample_limit_line_search, sample_exploration_line_search])
+@pytest.mark.parametrize("allow_repeats", [False, True])
+def test_regional_line_sampling_signals_exhaustion_and_preserves_repeat_mode(
+    sampler: Callable[..., FloatArray], allow_repeats: bool
+) -> None:
+    """A point domain is empty under novelty suppression and remains selectable in repeat mode."""
+    selected = sampler(
+        coordinate_model(0.5),
+        Box([0.5], [0.5]),
+        0,
+        0.0,
+        1.0,
+        1,
+        initial_point_selector=lambda *_: np.array([0]),
+        direction_sampling_function=lambda *_: np.ones((1, 1)),
+        evaluation_ledger=np.array([[0.5]]),
+        allow_repeated_evaluations=allow_repeats,
+    )
+    if allow_repeats:
+        assert_allclose(selected, [[0.5]], atol=1e-12)
+    else:
+        assert selected.shape == (0, 1)

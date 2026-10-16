@@ -1,11 +1,8 @@
-"""Test surrogate model families, acquisition functions, metrics, and plots.
+"""Test linear, polynomial, nonlinear, cascade, and estimator-based surrogate families.
 
-Formula-based linear and quadratic responses provide expected predictions.
-Built-in and estimator-based models use the same row and output conventions.
-
-Acquisition is a score used to choose the next expensive evaluation.
-unittest.TestCase groups tests with optional setUp preparation and tearDown cleanup
-before and after each test.
+Formula-based affine and quadratic responses provide expected predictions.
+Controlled estimators and optimizers expose row alignment, weights, and failure handling.
+A failed replacement fit must leave the earlier fitted predictions usable.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -13,606 +10,928 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-import unittest
-import warnings
+from collections.abc import Callable
+from types import SimpleNamespace
+from typing import Self
 
-import matplotlib.pyplot as plt
 import numpy as np
+import pytest
+from numpy.testing import assert_allclose
+from scipy.optimize import OptimizeResult
+from sklearn.base import BaseEstimator, RegressorMixin
+from sklearn.linear_model import LinearRegression
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
 
-from designopt.core.geometry import Box
 from designopt.surrogate import (
-    DirectionalLineOptimizer,
+    CascadeForwardSurrogate,
+    FitMetadataPolicy,
     GaussianProcessSurrogate,
+    LinearSurrogate,
     NonlinearSurrogate,
     PolynomialSurrogate,
+    SklearnRegressorSurrogate,
     cascade_forward_network_surrogate,
-    cross_validate,
     ensemble_tree_surrogate,
-    gaussian_misclassification_acquisition,
-    gaussian_misclassification_probability,
-    gaussian_process_search_surrogate,
     kernel_surrogate,
     neural_network_surrogate,
-    plot_cross_validation_predictions,
-    plot_data_scatter_full,
-    plot_surrogate_sections,
     predict_measures,
-    regression_metrics,
     regression_tree_surrogate,
     stepwise_linear_surrogate,
     svm_regression_surrogate,
 )
-from designopt.surrogate.models import (
-    LinearSurrogate,
-    Prediction,
-    SurrogateModel,
-    polynomial_exponents,
+from designopt.surrogate.models import SurrogateModel, polynomial_exponents, polynomial_features
+
+
+def linear_model() -> LinearSurrogate:
+    """Create the native least-squares affine model."""
+    return LinearSurrogate()
+
+
+def affine_polynomial() -> PolynomialSurrogate:
+    """Create a degree-one polynomial, which spans the same affine responses."""
+    return PolynomialSurrogate(degree=1)
+
+
+AFFINE_FAMILIES = [
+    pytest.param(linear_model, id="linear"),
+    pytest.param(affine_polynomial, id="polynomial"),
+]
+
+
+def test_linear_multioutput_fit_and_update_recover_affine_responses() -> None:
+    """Three rows determine 1 + 2a - b and a + 3b; the update keeps both exact."""
+    x = np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]])
+    y = np.column_stack((1 + 2 * x[:, 0] - x[:, 1], x[:, 0] + 3 * x[:, 1]))
+    model = LinearSurrogate().fit(x[:3], y[:3]).update(x[3:], y[3:])
+    assert_allclose(model.predict(x).mean, y, atol=1e-12)
+
+
+def test_linear_fit_without_intercept_recovers_a_proportional_response() -> None:
+    """Disabling the intercept preserves a known slope on held-out queries."""
+    strict = LinearSurrogate(include_intercept=False).fit(
+        np.array([[-2.0], [-1.0], [1.0], [2.0]]),
+        np.array([-6.0, -3.0, 3.0, 6.0]),
+    )
+    assert_allclose(strict.predict([[-0.5], [4.0]]).mean[:, 0], [-1.5, 12.0])
+
+
+@pytest.mark.parametrize("factory", AFFINE_FAMILIES)
+def test_fit_excludes_nonfinite_rows(factory: Callable[[], SurrogateModel]) -> None:
+    """Invalid paired rows are excluded, and the retained rows determine 1 + 2x."""
+    model = factory().fit(
+        np.array([[0.0], [1.0], [2.0], [np.nan], [4.0]]),
+        np.array([1.0, 3.0, 5.0, 7.0, np.inf]),
+    )
+    assert_allclose(model.design_samples, [[0.0], [1.0], [2.0]], rtol=1e-12, atol=1e-12)
+    assert_allclose(model.predict(np.array([[3.0]])).mean, [[7.0]], atol=1e-10)
+
+
+@pytest.mark.parametrize("factory", AFFINE_FAMILIES)
+def test_update_appends_only_finite_new_rows(factory: Callable[[], SurrogateModel]) -> None:
+    """Only finite new pairs are appended, preserving previous rows and output widths."""
+    model = factory().fit(np.array([[0.0], [1.0]]), np.array([[1.0, 3.0], [3.0, 5.0]]))
+    model.update(
+        np.array([[2.0], [np.nan], [3.0]]),
+        np.array([[5.0, 7.0], [8.0, 9.0], [np.inf, 10.0]]),
+    )
+    assert_allclose(model.design_samples, [[0.0], [1.0], [2.0]], atol=1e-12)
+    assert_allclose(model.measures, [[1.0, 3.0], [3.0, 5.0], [5.0, 7.0]], atol=1e-12)
+
+
+def test_polynomial_update_requires_a_finite_new_observation() -> None:
+    """Existing data does not turn an entirely invalid new batch into a successful update."""
+    model = PolynomialSurrogate(degree=1).fit(np.array([[0.0], [1.0]]), np.array([1.0, 3.0]))
+    with pytest.raises(ValueError, match="finite"):
+        model.update(np.array([[np.nan]]), np.array([1.0]))
+
+
+@pytest.mark.parametrize("factory", AFFINE_FAMILIES)
+@pytest.mark.parametrize(
+    "designs,measures,token",
+    [
+        pytest.param([[2.0, 2.0], [3.0, 3.0]], [[5.0, 6.0]], "matching rows", id="rows"),
+        pytest.param([[2.0, 2.0, 2.0]], [[5.0, 6.0]], "dimensions", id="design-width"),
+        pytest.param([[2.0, 2.0]], [[5.0]], "dimensions", id="output-width"),
+    ],
 )
+def test_update_rejects_mismatched_rows_and_widths(
+    factory: Callable[[], SurrogateModel], designs: list[list[float]], measures: object, token: str
+) -> None:
+    """Paired-update row counts, design widths, and output widths must match the fit."""
+    fitted = factory().fit(
+        np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]),
+        np.array([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]]),
+    )
+    with pytest.raises(ValueError, match=token):
+        fitted.update(np.array(designs), np.array(measures))
 
 
-class SurrogateFamilyBehaviorTests(unittest.TestCase):
-    """Exercise nonlinear, sklearn-family, acquisition, and plot input and result rules.
+@pytest.mark.parametrize("factory", AFFINE_FAMILIES)
+def test_update_before_and_after_fit_preserves_linear_predictions(
+    factory: Callable[[], SurrogateModel],
+) -> None:
+    """The first update fits a model and later updates retain the response 1 + 2x."""
+    model = factory()
+    model.update(np.array([[0.0], [1.0]]), np.array([1.0, 3.0]))
+    model.update(np.array([[2.0]]), np.array([5.0]))
+    assert_allclose(model.predict(np.array([[3.0]])).mean, [[7.0]], atol=1e-10)
 
-    Acquisition is a score used to choose the next expensive evaluation.
+
+@pytest.mark.parametrize("matrix", [False, True])
+def test_linear_sample_weight_forms_give_the_known_weighted_fit(matrix: bool) -> None:
+    """Vector weights and a diagonal weight matrix give the same weighted linear fit."""
+    weights = np.array([1.0, 1.0, 2.0])
+    model = LinearSurrogate().fit(
+        np.array([[0.0], [1.0], [2.0]]),
+        np.array([[0.0], [1.0], [4.0]]),
+        sample_weights=np.diag(weights) if matrix else weights,
+    )
+    # The weighted linear fit has intercept -4/11 and slope 23/11.
+    assert_allclose(model.predict([[0.5], [1.5]]).mean, [[15.0 / 22.0], [61.0 / 22.0]], atol=1e-12)
+
+
+@pytest.mark.parametrize(
+    "weights",
+    [
+        pytest.param(np.ones(2), id="short"),
+        pytest.param(np.array([1.0, np.nan, 1.0]), id="nan-vector-on-discarded-row"),
+        pytest.param(np.diag([1.0, np.nan, 1.0]), id="nan-matrix-on-discarded-row"),
+    ],
+)
+def test_linear_rejects_invalid_sample_weights(weights: np.ndarray) -> None:
+    """All supplied weights are validated before invalid observation rows are removed."""
+    with pytest.raises(ValueError, match="sample_weights"):
+        LinearSurrogate().fit(
+            np.array([[0.0], [np.nan], [1.0]]),
+            np.array([[0.0], [2.0], [1.0]]),
+            sample_weights=weights,
+        )
+
+
+@pytest.mark.parametrize("scale", [1e-30, 1.0, 1e30])
+def test_positive_matrix_weight_scale_preserves_affine_predictions(scale: float) -> None:
+    """Any finite positive weight scale describes the same least-squares fit."""
+    x = np.array([[0.0], [1.0], [2.0]])
+    model = LinearSurrogate().fit(x, 1.25 + 2 * x, sample_weights=scale * np.eye(3))
+    assert_allclose(model.predict(np.array([[0.5]])).mean, [[2.25]], atol=1e-12)
+
+
+@pytest.mark.parametrize("matrix", [False, True])
+def test_weighted_update_keeps_raw_observations_and_weights_associated(matrix: bool) -> None:
+    """Filtering an invalid new row cannot shift the next observation's weight."""
+    model = LinearSurrogate().fit(np.array([[0.0], [1.0]]), np.array([[0.0], [1.0]]))
+    weights = np.array([1.0, 1.0, 0.0, 2.0])
+    model.update(
+        np.array([[np.nan], [2.0]]),
+        np.array([[9.0], [4.0]]),
+        sample_weights=np.diag(weights) if matrix else weights,
+    )
+    # The retained weighted linear fit has intercept -4/11 and slope 23/11.
+    assert_allclose(
+        model.predict(np.array([[0.5], [1.5]])).mean,
+        [[15.0 / 22.0], [61.0 / 22.0]],
+        atol=1e-12,
+    )
+    assert_allclose(model.design_samples, [[0.0], [1.0], [2.0]], atol=1e-12)
+    assert_allclose(model.measures, [[0.0], [1.0], [4.0]], atol=1e-12)
+
+
+def test_linear_update_forwards_combined_sample_weights() -> None:
+    """Weights for the combined observations can exclude an appended outlier."""
+    model = LinearSurrogate().fit(np.array([[0.0], [1.0]]), np.array([1.0, 3.0]))
+    model.update(np.array([[2.0]]), np.array([100.0]), sample_weights=np.array([1.0, 1.0, 0.0]))
+    assert_allclose(model.predict(np.array([[3.0]])).mean, [[7.0]], atol=1e-10)
+
+
+def test_invalid_weighted_update_preserves_the_prior_linear_predictions() -> None:
+    """A rejected combined weight vector never changes the existing fit."""
+    model = LinearSurrogate().fit(np.array([[0.0], [1.0]]), np.array([[1.0], [3.0]]))
+    with pytest.raises(ValueError, match="sample_weights"):
+        model.update(
+            np.array([[2.0]]), np.array([[5.0]]), sample_weights=np.array([1.0, -1.0, 1.0])
+        )
+    assert_allclose(model.predict(np.array([[0.5], [1.5]])).mean, [[2.0], [4.0]], atol=1e-12)
+
+
+def test_linear_pending_intercept_change_survives_a_failed_refit() -> None:
+    """A pending intercept change cannot corrupt predictions when the refit has no data."""
+    x = np.array([[0.0], [0.5], [1.0]])
+    linear = LinearSurrogate().fit(x, x + 1)
+    baseline = linear.predict(x).mean.copy()
+    linear.include_intercept = False
+    with pytest.raises(ValueError):
+        linear.fit(np.empty((0, 1)), np.empty((0, 1)))
+    assert_allclose(linear.predict(x).mean, baseline, atol=1e-12)
+
+
+def test_polynomial_recovers_quadratic() -> None:
+    """Five samples of 2x² - 3x + 4 determine the degree-two fit exactly."""
+    x = np.array([[-1.0], [-0.5], [0.0], [0.5], [1.0]])
+    y = 2 * x**2 - 3 * x + 4
+    model = PolynomialSurrogate(2).fit(x, y)
+    assert_allclose(model.predict(x).mean, y, atol=1e-12)
+
+
+def test_polynomial_rejects_invalid_degree_unfitted_queries_and_empty_data() -> None:
+    """Invalid degrees and unavailable finite training data fail explicitly."""
+    with pytest.raises(ValueError, match="nonnegative integer"):
+        PolynomialSurrogate(1.5)  # type: ignore[arg-type]
+    with pytest.raises(RuntimeError, match="not been fitted"):
+        PolynomialSurrogate().predict(np.array([[0.0]]))
+    with pytest.raises(ValueError, match="no finite training"):
+        PolynomialSurrogate(1).fit(np.array([[np.nan], [np.inf]]), np.array([1.0, 2.0]))
+
+
+def test_polynomial_selection_returns_the_requested_response() -> None:
+    """A selected linear output remains distinct from the quadratic output."""
+    polynomial = PolynomialSurrogate(2).fit(
+        np.array([[-1.0], [0.0], [1.0]]),
+        np.column_stack((np.array([1.0, 0.0, 1.0]), np.array([-1.0, 0.0, 1.0]))),
+    )
+    selected = predict_measures(polynomial, np.array([[0.5]]), 1)
+    assert_allclose(selected.mean, [[0.5]], atol=1e-12)
+
+
+def test_high_dimension_linear_model_predicts_an_affine_coordinate_response() -> None:
+    """A broad coordinate vector retains first and last coordinate meaning.
+
+    Only two coordinates vary in this analytic response fixture.
+    The remaining coordinates stay zero, so the query has a determined affine response.
     """
+    designs = np.zeros((3, 600))
+    designs[1, 0] = 1.0
+    designs[2, -1] = 1.0
+    model = PolynomialSurrogate(degree=1).fit(designs, np.array([1.0, 3.0, 4.0]))
+    query = np.zeros((1, 600))
+    query[0, 0] = 2.0
+    query[0, -1] = 3.0
+    assert_allclose(model.predict(query).mean, [[14.0]], atol=1e-10)
 
-    def setUp(self) -> None:
-        """Remember figures owned by other callers before each test.
 
-        unittest calls setUp before each test to prepare controlled inputs and record
-        resources for later cleanup.
-        """
-        self.existing_figures = set(plt.get_fignums())
+def test_polynomial_model_applies_its_term_budget_before_fitting() -> None:
+    """Model fit uses its configured term budget before feature construction."""
+    model = PolynomialSurrogate(degree=3, maximum_terms=1_000)
+    with pytest.raises(ValueError, match="maximum_terms"):
+        model.fit(np.zeros((2, 20)), np.zeros(2))
 
-    def tearDown(self) -> None:
-        """Close figures created by each plotting test.
 
-        unittest calls tearDown after each test to clean up resources, including after
-        test failures.
-        """
+def test_constant_and_linear_bases_preserve_affine_column_meaning() -> None:
+    """Coefficients 5 and (1, 2, 3, 4) evaluate to 5 and 30 at the design (2, 3, 4)."""
+    sample = np.array([[2.0, 3.0, 4.0]])
+    constant = polynomial_features(sample, polynomial_exponents(3, 0))
+    linear = polynomial_features(sample, polynomial_exponents(3, 1))
+    assert_allclose(constant @ np.array([[5.0]]), [[5.0]], atol=1e-12)
+    assert_allclose(linear @ np.array([[1.0], [2.0], [3.0], [4.0]]), [[30.0]], atol=1e-12)
 
-        for number in set(plt.get_fignums()) - self.existing_figures:
-            plt.close(number)
 
-    def test_nonlinear_default_recovers_independent_quadratic_outputs(self) -> None:
-        """The default nonlinear model recovers independent quadratic output curves."""
+def test_polynomial_exponents_group_terms_by_total_degree() -> None:
+    """A two-variable quadratic basis lists degree zero, then one, then two.
 
-        x = np.linspace(-2.0, 2.0, 15)[:, None]
-        y = np.column_stack((1.0 + 2.0 * x[:, 0] + 3.0 * x[:, 0] ** 2, x[:, 0] ** 2))
-        model = NonlinearSurrogate(fit_failure_action="error").fit(x, y)
-        np.testing.assert_allclose(model.predict(x).mean, y, atol=1e-8)
-        self.assertEqual(model.used_fallback, (False, False))
+    Total degree is the sum of a monomial's powers.
+    A monomial multiplies coordinates raised to integer powers.
+    """
+    np.testing.assert_array_equal(
+        polynomial_exponents(2, 2),
+        [[0, 0], [1, 0], [0, 1], [2, 0], [1, 1], [0, 2]],
+    )
 
-    def test_nonlinear_filters_invalid_rows_and_has_linear_fallback(self) -> None:
-        """Invalid training rows are ignored and failed fits are explicit."""
 
-        x = np.array([[0.0], [1.0], [2.0], [np.nan]])
-        y = np.array([1.0, 3.0, 5.0, 100.0])
+def test_polynomial_exponents_cover_distinct_degree_three_monomials() -> None:
+    """The basis contains every two-variable cubic monomial without duplicates."""
+    exponents = polynomial_exponents(2, 3)
+    assert np.unique(exponents, axis=0).shape == exponents.shape
+    exact_degree = exponents[np.sum(exponents, axis=1) == 3]
+    exact_degree = exact_degree[np.argsort(exact_degree[:, 0])]
+    np.testing.assert_array_equal(exact_degree, [[0, 3], [1, 2], [2, 1], [3, 0]])
 
-        def broken_model(parameters: np.ndarray, designs: np.ndarray) -> np.ndarray:
-            del parameters, designs
-            raise FloatingPointError("controlled numerical failure")
 
-        model = NonlinearSurrogate(
-            model_function=broken_model,
-            initial_parameters=np.array([0.0]),
-        ).fit(x, y)
-        self.assertEqual(model.used_fallback, (True,))
-        self.assertTrue(model.fit_failures[0])
-        self.assertEqual(model.fit_failure_kinds, ("numerical",))
-        np.testing.assert_allclose(
-            model.predict(np.array([[3.0]])).mean,
-            [[7.0]],
-            atol=1e-12,
+def test_high_dimension_basis_covers_monomials_with_bounded_total_degree() -> None:
+    """A 20-dimensional cubic basis has comb(23, 3) = 1771 terms of degree at most three."""
+    exponents = polynomial_exponents(20, 3)
+    assert exponents.shape == (1771, 20)
+    assert np.all(np.sum(exponents, axis=1) <= 3)
+
+
+def test_term_budget_rejects_a_larger_basis_before_enumeration() -> None:
+    """A basis of comb(n + p, p) terms passes only within its enumeration budget."""
+    # comb(3 + 1, 1) = 4 linear terms in three dimensions.
+    assert polynomial_exponents(3, 1, maximum_terms=4).shape == (4, 3)
+    with pytest.raises(ValueError, match="maximum_terms"):
+        polynomial_exponents(3, 1, maximum_terms=3)
+    # comb(20 + 3, 3) = 1771 cubic terms in twenty dimensions.
+    with pytest.raises(ValueError, match="maximum_terms"):
+        polynomial_exponents(20, 3, maximum_terms=1_000)
+
+
+def test_features_spanning_several_tiles_match_the_monomial_definition() -> None:
+    """A 1771-term basis spans several feature tiles and keeps every monomial value.
+
+    Each feature is the product of the coordinates raised to the exponent row.
+    """
+    samples = np.linspace(-1.5, 2.0, 60).reshape(3, 20)
+    exponents = polynomial_exponents(20, 3)
+    expected = np.prod(samples[:, None, :] ** exponents[None, :, :], axis=2)
+    assert_allclose(polynomial_features(samples, exponents), expected, rtol=1e-12, atol=1e-12)
+
+
+def test_features_preserve_calculated_monomial_values() -> None:
+    """Return the hand-calculated quadratic features of two designs."""
+    actual = polynomial_features(
+        np.array([[2.0, 3.0], [-1.0, 4.0]]),
+        np.array([[0, 0], [1, 0], [0, 1], [2, 0], [1, 1], [0, 2]]),
+    )
+    assert_allclose(
+        actual,
+        [[1.0, 2.0, 3.0, 4.0, 6.0, 9.0], [1.0, -1.0, 4.0, 1.0, -4.0, 16.0]],
+        rtol=1e-12,
+        atol=1e-12,
+    )
+
+
+def test_features_reject_complex_exponents() -> None:
+    """Exponents must be real integer powers."""
+    with pytest.raises(ValueError, match="exponents"):
+        polynomial_features([[2.0]], np.array([[1.0 + 0j]]))
+
+
+def test_nonlinear_default_recovers_independent_quadratic_outputs() -> None:
+    """The default nonlinear model recovers independent quadratic output curves."""
+    x = np.linspace(-2.0, 2.0, 15)[:, None]
+    y = np.column_stack((1.0 + 2.0 * x[:, 0] + 3.0 * x[:, 0] ** 2, x[:, 0] ** 2))
+    model = NonlinearSurrogate(fit_failure_action="error").fit(x, y)
+    assert_allclose(model.predict(x).mean, y, atol=1e-8)
+    assert model.used_fallback == (False, False)
+
+
+def test_nonlinear_numerical_failure_uses_an_explicit_linear_fallback() -> None:
+    """Invalid rows are ignored, and a numerical failure falls back to 1 + 2x with a record."""
+    x = np.array([[0.0], [1.0], [2.0], [np.nan]])
+    y = np.array([1.0, 3.0, 5.0, 100.0])
+
+    def broken_model(parameters: np.ndarray, designs: np.ndarray) -> np.ndarray:
+        del parameters, designs
+        raise FloatingPointError("controlled numerical failure")
+
+    model = NonlinearSurrogate(
+        model_function=broken_model,
+        initial_parameters=np.array([0.0]),
+    ).fit(x, y)
+    assert model.used_fallback == (True,)
+    assert model.fit_failures[0]
+    assert model.fit_failure_kinds == ("numerical",)
+    assert_allclose(model.predict(np.array([[3.0]])).mean, [[7.0]], atol=1e-12)
+
+
+@pytest.mark.parametrize(
+    "option", [{"method": "typo"}, {"ftol": -1}, {"loss": "typo"}, {"not_an_option": 1}]
+)
+def test_nonlinear_rejects_invalid_least_squares_options(option: dict[str, object]) -> None:
+    """Malformed optimizer configuration fails instead of fitting a fallback family."""
+    with pytest.raises(ValueError, match="least_squares_options"):
+        NonlinearSurrogate(least_squares_options=option).fit(
+            np.array([[0.0], [1.0]]), np.array([0.0, 1.0])
         )
 
-    def test_native_surrogates_ignore_nonfinite_training_rows(self) -> None:
-        """Nonfinite training rows do not change the fitted linear response."""
 
-        model = LinearSurrogate().fit(
-            np.array([[0.0], [1.0], [np.nan], [2.0]]),
-            np.array([1.0, 3.0, 100.0, 5.0]),
-        )
-        np.testing.assert_allclose(model.predict(np.array([[3.0]])).mean, [[7.0]])
-
-    def test_polynomial_rejects_invalid_degree_unfitted_queries_and_empty_data(self) -> None:
-        """Invalid degrees and unavailable finite training data fail explicitly."""
-
-        with self.assertRaisesRegex(ValueError, "nonnegative integer"):
-            PolynomialSurrogate(1.5)  # type: ignore[arg-type]
-        with self.assertRaisesRegex(RuntimeError, "not been fitted"):
-            PolynomialSurrogate().predict(np.array([[0.0]]))
-        with self.assertRaisesRegex(ValueError, "no finite training"):
-            PolynomialSurrogate(1).fit(np.array([[np.nan], [np.inf]]), np.array([1.0, 2.0]))
-
-    def test_polynomial_filters_nonfinite_design_and_response_rows(self) -> None:
-        """Invalid paired rows are excluded while the retained affine fit predicts.
-
-        An affine response is a weighted sum of coordinates plus a constant.
-        """
-        filtered = PolynomialSurrogate(1).fit(
-            np.array([[0.0], [1.0], [2.0], [np.nan], [4.0]]),
-            np.array([1.0, 3.0, 5.0, 7.0, np.inf]),
-        )
-        np.testing.assert_allclose(
-            filtered.design_samples, [[0.0], [1.0], [2.0]], rtol=1e-12, atol=1e-12
-        )
-        np.testing.assert_allclose(filtered.predict([[3.0]]).mean, [[7.0]])
-
-    def test_polynomial_selection_returns_the_requested_response(self) -> None:
-        """A selected linear output remains distinct from the quadratic output."""
-        polynomial = PolynomialSurrogate(2).fit(
-            np.array([[-1.0], [0.0], [1.0]]),
-            np.column_stack((np.array([1.0, 0.0, 1.0]), np.array([-1.0, 0.0, 1.0]))),
-        )
-        selected = predict_measures(polynomial, np.array([[0.5]]), 1)
-        np.testing.assert_allclose(selected.mean, [[0.5]], atol=1e-12)
-
-    def test_polynomial_exponents_cover_distinct_degree_three_monomials(self) -> None:
-        """The basis contains every two-variable cubic monomial without duplicates.
-
-        A monomial multiplies coordinates raised to nonnegative integer powers.
-        """
-        exponents = polynomial_exponents(2, 3)
-        self.assertEqual(np.unique(exponents, axis=0).shape, exponents.shape)
-        exact_degree = exponents[np.sum(exponents, axis=1) == 3]
-        exact_degree = exact_degree[np.argsort(exact_degree[:, 0])]
-        np.testing.assert_array_equal(exact_degree, [[0, 3], [1, 2], [2, 1], [3, 0]])
-
-    def test_linear_fit_without_intercept_recovers_a_proportional_response(self) -> None:
-        """Disabling the intercept preserves a known slope on held-out queries."""
-        strict = LinearSurrogate(include_intercept=False).fit(
-            np.array([[-2.0], [-1.0], [1.0], [2.0]]),
-            np.array([-6.0, -3.0, 3.0, 6.0]),
-        )
-        np.testing.assert_allclose(strict.predict([[-0.5], [4.0]]).mean[:, 0], [-1.5, 12.0])
-
-    def test_linear_updates_reject_mismatched_rows_inputs_and_outputs(self) -> None:
-        """All paired-update dimension mismatches fail before replacing a fit."""
-        fitted = LinearSurrogate().fit(
-            np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]),
-            np.array([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]]),
-        )
-        with self.assertRaisesRegex(ValueError, "matching rows"):
-            fitted.update(np.array([[2.0, 2.0], [3.0, 3.0]]), np.array([[5.0, 6.0]]))
-        with self.assertRaisesRegex(ValueError, "dimensions"):
-            fitted.update(np.array([[2.0, 2.0, 2.0]]), np.array([[5.0, 6.0]]))
-        with self.assertRaisesRegex(ValueError, "dimensions"):
-            fitted.update(np.array([[2.0, 2.0]]), np.array([[5.0]]))
-
-    def test_linear_surrogate_accepts_vector_and_matrix_sample_weights(self) -> None:
-        """Vector weights and a diagonal weight matrix give the same weighted linear fit."""
-
-        x = np.array([[0.0], [1.0], [2.0]])
-        y = np.array([[0.0], [1.0], [4.0]])
-        weights = np.array([1.0, 1.0, 2.0])
-        vector_model = LinearSurrogate().fit(x, y, sample_weights=weights)
-        matrix_model = LinearSurrogate().fit(x, y, sample_weights=np.diag(weights))
-        # The weighted linear fit has intercept -4/11 and slope 23/11.
-        np.testing.assert_allclose(
-            vector_model.predict([[0.5], [1.5]]).mean, [[15.0 / 22.0], [61.0 / 22.0]], atol=1e-12
-        )
-        np.testing.assert_allclose(
-            matrix_model.predict([[0.5], [1.5]]).mean, [[15.0 / 22.0], [61.0 / 22.0]], atol=1e-12
-        )
-        with self.assertRaisesRegex(ValueError, "sample_weights"):
-            LinearSurrogate().fit(x, y, sample_weights=np.ones(2))
-
-    def test_regression_metrics_match_known_weighted_errors_and_medians(self) -> None:
-        """Hand-computed errors distinguish weighted moments and a weighted median."""
-
-        known = regression_metrics([1.0, 2.0, 3.0], [1.0, 1.0, 5.0])
-        np.testing.assert_allclose(known.mae, [1.0])
-        np.testing.assert_allclose(known.mse, [5.0 / 3.0])
-        np.testing.assert_allclose(known.mean_bias_error, [-1.0 / 3.0])
-        np.testing.assert_allclose(known.mean_error, known.mean_bias_error, atol=1e-12)
-        weighted = regression_metrics(
-            [1.0, 2.0, 3.0],
-            [1.0, 1.0, 5.0],
-            sample_weights=np.array([1.0, 2.0, 3.0]),
-        )
-        np.testing.assert_allclose(weighted.mae, [4.0 / 3.0])
-        np.testing.assert_allclose(weighted.mse, [7.0 / 3.0])
-        split = regression_metrics(
-            [0.0, 1.0, 100.0],
-            [0.0, 0.0, 0.0],
-            sample_weights=np.array([1.0, 0.0, 1.0]),
-        )
-        np.testing.assert_allclose(split.median_absolute_error, [50.0])
-
-    def test_regression_metrics_preserve_quality_in_tiny_units_and_zero_mass_rows(self) -> None:
-        """Finite tiny scales and zero-weight outliers retain their statistical meaning."""
-        scale = 1e-20
-        tiny = regression_metrics(
-            scale * np.array([1.0, 2.0, 3.0]),
-            scale * np.array([2.0, 1.0, 3.0]),
-        )
-        np.testing.assert_allclose(tiny.mape, [50.0], rtol=1e-14)
-        np.testing.assert_allclose(tiny.smape, [400.0 / 9.0], rtol=1e-14)
-        np.testing.assert_allclose(tiny.r_squared, [0.0], atol=1e-12)
-        zero_weight_outlier = regression_metrics(
-            np.array([1e-20, 2e-20, 1e150]),
-            np.array([1e-20, 2e-20, 0.0]),
-            sample_weights=np.array([1.0, 1.0, 0.0]),
-        )
-        np.testing.assert_allclose(zero_weight_outlier.r_squared, [1.0])
-        np.testing.assert_allclose(zero_weight_outlier.explained_variance, [1.0])
-
-    def test_regression_metrics_warn_only_for_invalid_logarithmic_channels(self) -> None:
-        """A negative response makes its log metric unavailable without losing its peer."""
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            negative = regression_metrics(
-                np.array([[-1.0, 1.0], [1.0, 2.0]]),
-                np.array([[0.0, 1.0], [1.0, 3.0]]),
-            )
-        self.assertTrue(any(issubclass(item.category, RuntimeWarning) for item in caught))
-        self.assertTrue(np.isnan(negative.msle[0]))
-        self.assertTrue(np.isfinite(negative.msle[1]))
-
-    def test_regression_metrics_reject_invalid_predictor_count_and_weight_mass(self) -> None:
-        """Fractional predictor counts and empty effective samples fail explicitly."""
-        with self.assertRaisesRegex(ValueError, "n_predictors"):
-            regression_metrics([1.0, 2.0], [1.0, 2.0], n_predictors=0.5)  # type: ignore[arg-type]
-        with self.assertRaisesRegex(ValueError, "sample_weights"):
-            regression_metrics([1.0, 2.0], [1.0, 2.0], sample_weights=np.zeros(2))
-
-    def test_margin_and_probability_acquisitions_rank_boundary_uncertainty(self) -> None:
-        """The compatibility acquisition and probabilistic alternative differ clearly.
-
-        Acquisition is a score used to choose the next expensive evaluation.
-        """
-
-        prediction = Prediction(
-            np.array([[-1.0], [0.0], [1.0]]),
-            np.full((3, 1), 0.2),
-        )
-        lower = np.array([0.0])
-        upper = np.array([np.inf])
-        margin = gaussian_misclassification_acquisition(prediction, lower, upper)
-        probability = gaussian_misclassification_probability(prediction, lower, upper)
-        np.testing.assert_allclose(margin, [-1.0, 0.0, -1.0])
-        self.assertEqual(int(np.argmax(probability)), 1)
-        np.testing.assert_allclose(
-            gaussian_misclassification_acquisition(prediction, lower, upper, np.inf),
-            0.2,
-        )
-        two_sided = gaussian_misclassification_probability(
-            Prediction(np.array([[0.0], [2.0]]), np.ones((2, 1))),
-            np.array([-1.0]),
-            np.array([1.0]),
-        )
-        np.testing.assert_allclose(two_sided, [0.31731050786291415, 0.15730535589982697])
-
-    def test_gaussian_acquisition_covers_all_limits_selection_and_validation(self) -> None:
-        """Below, within, above, unbounded, selected-output, and invalid routes agree."""
-
-        prediction = Prediction(
-            np.array([[-1.0], [0.5], [2.0]]),
-            np.array([[0.1], [0.2], [0.3]]),
-        )
-        np.testing.assert_allclose(
-            gaussian_misclassification_acquisition(
-                prediction, np.array([0.0]), np.array([1.0]), 2.0
-            ),
-            [-0.8, -0.1, -0.4],
-        )
-        np.testing.assert_allclose(
-            gaussian_misclassification_acquisition(
-                prediction, np.array([-np.inf]), np.array([np.inf]), 2.0
-            ),
-            [0.2, 0.4, 0.6],
-        )
-        multi = Prediction(
-            np.array([[10.0, -1.0], [20.0, 0.5], [30.0, 2.0]]),
-            np.array([[1.0, 0.1], [1.0, 0.2], [1.0, 0.3]]),
-        )
-        selected = predict_measures(
-            GaussianProcessSurrogate(optimize_hyperparameters=False).fit(
-                np.array([[0.0], [1.0], [2.0]]), multi.mean
-            ),
-            np.array([[0.0], [1.0], [2.0]]),
-            1,
-        )
-        self.assertEqual(selected.mean.shape, (3, 1))
-        np.testing.assert_allclose(selected.mean[:, 0], [-1.0, 0.5, 2.0], atol=1e-5)
-
-    def test_gaussian_acquisition_rejects_reversed_limits_and_negative_exploration(self) -> None:
-        """Invalid acquisition parameters fail independently of score arithmetic.
-
-        Acquisition is a score used to choose the next expensive evaluation.
-        """
-        prediction = Prediction(np.zeros((1, 1)), np.ones((1, 1)))
-        with self.assertRaisesRegex(ValueError, "must not exceed"):
-            gaussian_misclassification_acquisition(prediction, np.array([2.0]), np.array([1.0]))
-        with self.assertRaisesRegex(ValueError, "exploration_factor"):
-            gaussian_misclassification_acquisition(
-                prediction, np.array([0.0]), np.array([1.0]), -1.0
-            )
-
-    def test_data_cross_validation_and_section_plots(self) -> None:
-        """All data and surrogate plot functions create complete figures."""
-
-        x = np.linspace(-1.0, 1.0, 9)[:, None]
-        y = 2.0 * x + 3.0
-        model = LinearSurrogate().fit(x, y)
-        validation = cross_validate(LinearSurrogate, x, y, data_validation_partition=3)
-        scatter = plot_data_scatter_full(x, y, scatter_options={"gid": "observations"})
-        validation_plot = plot_cross_validation_predictions(
-            validation, scatter_options={"gid": "held-out"}
-        )
-        sections = plot_surrogate_sections(model, line_options={"gid": "response-section"})
-        data_artists = [
-            artist
-            for axis in scatter.axes
-            for artist in axis.collections
-            if artist.get_gid() == "observations"
-        ]
-        self.assertTrue(data_artists)
-        for artist in data_artists:
-            # In the upper scatter matrix, plot response horizontally and design vertically.
-            np.testing.assert_allclose(
-                artist.get_offsets(), np.column_stack((y[:, 0], x[:, 0])), atol=1e-12
-            )
-        cv_artists = [
-            artist
-            for axis in validation_plot.axes
-            for artist in axis.collections
-            if artist.get_gid() == "held-out"
-        ]
-        self.assertTrue(cv_artists)
-        for artist in cv_artists:
-            np.testing.assert_allclose(
-                artist.get_offsets(), np.column_stack((y[:, 0], y[:, 0])), atol=1e-12
-            )
-        lines = [
-            line
-            for axis in sections.axes
-            for line in axis.lines
-            if line.get_gid() == "response-section"
-        ]
-        self.assertTrue(lines)
-        for line in lines:
-            self.assertGreater(np.ptp(line.get_xdata()), 1.0)
-            np.testing.assert_allclose(line.get_ydata(), 2.0 * line.get_xdata() + 3.0, atol=1e-12)
-
-    def test_cross_validation_preserves_explicit_fold_data_and_compact_metrics(self) -> None:
-        """Explicit fold assignments control held-out predictions and compact output."""
-
-        x = np.arange(4, dtype=float)[:, None]
-        y = np.column_stack((2.0 * x[:, 0] + 1.0, 4.0 - x[:, 0]))
-        partition = np.array([7, 3, 7, 3])
-        full = cross_validate(
-            LinearSurrogate,
-            x,
-            y,
-            data_validation_partition=partition,
-        )
-        np.testing.assert_array_equal(full.fold_index, [0, 1, 0, 1])
-        self.assertEqual(len(full.folds), 2)
-        np.testing.assert_allclose(
-            full.folds[0].design_training, [[1.0], [3.0]], rtol=1e-12, atol=1e-12
-        )
-        np.testing.assert_allclose(
-            full.folds[0].design_validation, [[0.0], [2.0]], rtol=1e-12, atol=1e-12
-        )
-        np.testing.assert_allclose(full.folds[0].predicted_measure_validation, y[[0, 2]])
-        np.testing.assert_allclose(full.fold_metrics[0].mae, 0.0, atol=1e-12)
-        np.testing.assert_allclose(full.model.predict(x).mean, y, atol=1e-12)
-
-        compact = cross_validate(
-            LinearSurrogate,
-            x,
-            y,
-            data_validation_partition=partition,
-            save_only_performance_metrics=True,
-        )
-        self.assertEqual(compact.folds, ())
-        self.assertEqual(len(compact.fold_metrics), 2)
-        self.assertTrue(compact.save_only_performance_metrics)
-        with self.assertRaisesRegex(ValueError, "partition assignments"):
-            cross_validate(LinearSurrogate, x, y, data_validation_partition=[7, 7, 7, 7])
-        with self.assertRaisesRegex(ValueError, "one row"):
-            cross_validate(LinearSurrogate, x, y[:-1], data_validation_partition=2)
-        with self.assertRaisesRegex(ValueError, "between two"):
-            cross_validate(LinearSurrogate, x, y, data_validation_partition=1)
-        with self.assertRaisesRegex(ValueError, "partition assignments"):
-            cross_validate(LinearSurrogate, x, y, data_validation_partition=[1, 2])
-
-    def test_gaussian_process_exposes_native_kernel_basis_options_and_selection(self) -> None:
-        """Verify built-in Gaussian process choices, automatic relevance determination metadata, and
-        selected-output predictions.
-
-        Automatic relevance determination uses a separate correlation length scale for
-        each design coordinate.
-        """
-
-        x = np.linspace(-1.0, 1.0, 7)[:, None]
-        y = np.column_stack((2.0 * x[:, 0] + 1.0, x[:, 0] ** 2))
-        for kernel in (
-            "squared_exponential",
-            "exponential",
-            "matern32",
-            "matern52",
-            "rational_quadratic",
-        ):
-            model = GaussianProcessSurrogate(
-                kernel=kernel,
-                basis="linear",
-                length_scale=[0.4],
-                optimize_hyperparameters=False,
-            ).fit(x, y)
-            self.assertEqual(model.used_fallback, (False, False))
-            np.testing.assert_allclose(model.fitted_length_scale, [0.4])
-            selected = predict_measures(model, x[:2], 1)
-            self.assertEqual(selected.mean.shape, (2, 1))
-            np.testing.assert_allclose(selected.mean[:, 0], [1.0, 4.0 / 9.0], atol=1e-5)
-            assert selected.standard_deviation is not None
-            self.assertEqual(selected.standard_deviation.shape, (2, 1))
-            np.testing.assert_allclose(predict_measures(model, [[0.2]], 0).mean, [[1.4]], atol=1e-5)
-
-    def test_gaussian_process_rejects_unknown_optimizer_method(self) -> None:
-        """Invalid optimizer configuration is rejected at construction."""
-
-        with self.assertRaisesRegex(ValueError, "optimizer_method"):
-            GaussianProcessSurrogate(
-                optimizer_method="not-a-scipy-method",
-                fit_failure_action="error",
-            )
-
-    def test_native_gaussian_process_searches_discrete_families(self) -> None:
-        """Verify Gaussian process search reports its cross-validated kernel and basis selection.
-
-        Cross-validation assesses predictions on observation groups withheld from the
-        corresponding fits.
-        A kernel calculates covariance or similarity between designs.
-        """
-
-        x = np.linspace(-1.0, 1.0, 12)[:, None]
-        y = np.sin(2.0 * x)
-        model = gaussian_process_search_surrogate(
-            kernel_candidates=("squared_exponential", "matern32"),
-            basis_candidates=("constant", "linear"),
-            model_selection_folds=3,
-            optimize_hyperparameters=False,
-        ).fit(x, y)
-
-        self.assertIn(model.selected_kernel, {"squared_exponential", "matern32"})
-        self.assertIn(model.selected_basis, {"constant", "linear"})
-        self.assertEqual(len(model.model_selection_scores), 4)
-        scores = {(kernel, basis): score for kernel, basis, score in model.model_selection_scores}
-        selected_score = scores[(model.selected_kernel, model.selected_basis)]
-        self.assertTrue(np.isfinite(selected_score))
-        self.assertAlmostEqual(selected_score, min(scores.values()), places=12)
-        np.testing.assert_allclose(model.predict(x[:2]).mean, y[:2], atol=1e-5)
-
-    def _assert_quadratic_predictions(self, model: SurrogateModel, tolerance: float) -> None:
-        """Compare four held-out predictions with literal quadratic responses."""
-        x = np.linspace(-1.0, 1.0, 20)[:, None]
-        prediction = model.fit(x, x**2).predict([[-0.75], [-0.25], [0.25], [0.75]]).mean
-        np.testing.assert_allclose(
-            prediction, [[0.5625], [0.0625], [0.0625], [0.5625]], atol=tolerance, rtol=0.0
+@pytest.mark.parametrize(
+    "response",
+    [
+        pytest.param(lambda beta, x: beta[0], id="scalar"),
+        pytest.param(lambda beta, x: np.array([beta[0]]), id="single-value"),
+        pytest.param(lambda beta, x: x[:, 0] + 1j, id="complex"),
+    ],
+)
+def test_nonlinear_rejects_invalid_model_function_responses(
+    response: Callable[..., np.ndarray],
+) -> None:
+    """A model response must carry one real value per training row; it never falls back."""
+    with pytest.raises(ValueError, match="model_function"):
+        NonlinearSurrogate(model_function=response, initial_parameters=np.array([1.0])).fit(
+            np.array([[0.0], [1.0]]), np.array([0.0, 1.0])
         )
 
-    def test_regression_tree_factory_learns_quadratic_response(self) -> None:
-        """A bounded tree resolves low and high held-out quadratic values."""
-        self._assert_quadratic_predictions(
-            regression_tree_surrogate(max_depth=3, random_state=0), 0.15
-        )
 
-    def test_ensemble_tree_factory_learns_quadratic_response(self) -> None:
-        """A seeded forest resolves low and high held-out quadratic values.
+def test_nonlinear_refit_failure_preserves_prior_predictions() -> None:
+    """A later-output failure cannot partially commit a replacement fit."""
+    x = np.linspace(-1.0, 1.0, 7)[:, None]
+    y = np.column_stack((1.0 + x[:, 0], 2.0 - x[:, 0]))
+    model = NonlinearSurrogate(fit_failure_action="error").fit(x, y)
+    previous_prediction = model.predict(x).mean.copy()
+    previous_designs = model.design_samples.copy()
+    previous_measures = model.measures.copy()
+    model.initial_parameters = (np.array([3.0, 1.0, 0.0]), np.array([4.0, -1.0, 0.0]))
+    completed_responses: list[np.ndarray] = []
 
-        A random seed sets the initial generator state for reproducible random choices.
-        """
-        self._assert_quadratic_predictions(
-            ensemble_tree_surrogate(n_estimators=8, random_state=0), 0.15
-        )
+    def optimizer(
+        residual: Callable[[np.ndarray], np.ndarray], initial: np.ndarray, **options: object
+    ) -> object:
+        """Accept the first controlled response and reject the later output."""
+        del options
+        if initial[0] == 4.0:
+            raise RuntimeError("later-output failure")
+        completed_responses.append(residual(initial))
+        return SimpleNamespace(success=True, x=initial.copy(), message="")
 
-    def test_kernel_factory_learns_quadratic_response(self) -> None:
-        """Kernel regression interpolates a smooth nonlinear response.
+    model.optimizer = optimizer
+    with pytest.raises(RuntimeError, match="later-output"):
+        model.fit(x + 0.1, y + 0.1)
+    # The first output's residual is (3 + x) - (1 + x) = 2 at its initial parameters.
+    assert_allclose(completed_responses[0], 2.0, atol=1e-12)
+    assert_allclose(model.design_samples, previous_designs, rtol=0.0, atol=1e-12)
+    assert_allclose(model.measures, previous_measures, rtol=0.0, atol=1e-12)
+    assert_allclose(model.predict(x).mean, previous_prediction, atol=1e-10)
 
-        A kernel calculates covariance or similarity between designs.
-        """
-        self._assert_quadratic_predictions(kernel_surrogate(alpha=1e-4, gamma=1.0), 0.01)
 
-    def test_svm_regression_factory_learns_quadratic_response(self) -> None:
-        """Support-vector regression resolves the controlled nonlinear values.
+def test_malformed_nonlinear_refit_response_preserves_prior_predictions() -> None:
+    """Invalid callback shapes reject a refit without losing either prior output."""
+    x = np.linspace(-1.0, 1.0, 7)[:, None]
+    y = np.column_stack((1.0 + x[:, 0], 2.0 - x[:, 0]))
+    model = NonlinearSurrogate(fit_failure_action="error").fit(x, y)
+    previous_prediction = model.predict(x).mean.copy()
+    model.initial_parameters = np.ones(3)
+    model.model_function = lambda parameters, samples: np.zeros(1)
+    with pytest.raises(ValueError, match="model_function"):
+        model.fit(x + 0.1, y + 0.1)
+    assert_allclose(model.predict(x).mean, previous_prediction, atol=1e-10)
 
-        Support vectors are selected training points that define the fitted support-
-        vector machine boundary.
-        """
-        self._assert_quadratic_predictions(svm_regression_surrogate(C=10.0, epsilon=0.01), 0.05)
 
-    def test_neural_network_factory_learns_quadratic_response(self) -> None:
-        """A seeded small network resolves the controlled nonlinear values.
+def test_custom_nonlinear_callback_exceptions_preserve_prior_fit_and_propagate() -> None:
+    """An arbitrary collaborator RuntimeError cannot be labeled numerical fallback."""
+    model = NonlinearSurrogate().fit(
+        np.array([[0.0], [1.0], [2.0]]), np.array([[1.0], [3.0], [5.0]])
+    )
+    before = model.predict(np.array([[0.5]])).mean
 
-        A random seed sets the initial generator state for reproducible random choices.
-        """
-        self._assert_quadratic_predictions(
-            neural_network_surrogate(
+    def invalid_callback(beta: np.ndarray, x: np.ndarray) -> np.ndarray:
+        raise RuntimeError("callback failure")
+
+    model.model_function = invalid_callback
+    model.initial_parameters = np.array([0.0])
+    with pytest.raises(RuntimeError, match="callback"):
+        model.fit(np.array([[0.0], [1.0]]), np.array([[0.0], [1.0]]))
+    assert_allclose(model.predict(np.array([[0.5]])).mean, before, atol=1e-10)
+
+
+def test_failed_initial_nonlinear_fit_remains_unfitted() -> None:
+    """All-or-nothing fitting also protects the initially empty state."""
+    failed = SimpleNamespace(success=False, x=np.zeros(3), message="fit failed")
+    model = NonlinearSurrogate(
+        initial_parameters=np.ones(3),
+        fit_failure_action="error",
+        optimizer=lambda *args, **kwargs: failed,
+    )
+    with pytest.raises(RuntimeError, match="fit failed"):
+        model.fit(np.array([[0.0], [1.0]]), np.array([0.0, 1.0]))
+    with pytest.raises(RuntimeError):
+        model.predict([[0.5]])
+
+
+def test_nonlinear_update_and_custom_response_reject_complex() -> None:
+    """Nonlinear updates and fitted prediction functions require real inputs and results."""
+    x = np.array([[-1.0], [0.0], [1.0]])
+    model = NonlinearSurrogate().fit(x, [1.0, 0.0, 1.0])
+    with pytest.raises(ValueError, match="real numeric"):
+        model.update([[0.5 + 1j]], [0.25])
+    assert_allclose(model.predict([[0.5]]).mean, [[0.25]], atol=1e-8)
+    response_state = {"complex": False}
+
+    def controlled_response(parameters: np.ndarray, designs: np.ndarray) -> np.ndarray:
+        """Return a formula-based quadratic using the numeric storage type selected by the test."""
+        values = parameters[0] + parameters[1] * designs[:, 0] ** 2
+        return values.astype(complex) if response_state["complex"] else values
+
+    model = NonlinearSurrogate(
+        model_function=controlled_response, initial_parameters=np.array([0.0, 1.0])
+    ).fit(x, [1.0, 0.0, 1.0])
+    response_state["complex"] = True
+    with pytest.raises(ValueError, match="real numeric"):
+        model.predict([[0.5]])
+
+
+def test_native_cascade_forward_topology_fit_predict_and_update() -> None:
+    """Every layer receives original and preceding hidden features."""
+    x = np.linspace(-1.0, 1.0, 17)[:, None]
+    y = np.column_stack((x[:, 0] ** 2, np.sin(2.0 * x[:, 0])))
+    model = cascade_forward_network_surrogate(
+        hidden_layer_sizes=(5, 3),
+        maximum_iterations=600,
+        random_state=4,
+    ).fit(x[:-1], y[:-1])
+    # Layer two reads 1 input + 5 hidden; the output reads 1 + 5 + 3 features.
+    assert model.hidden_weights[0].shape == (1, 5)
+    assert model.hidden_weights[1].shape == (6, 3)
+    assert model.output_weights is not None
+    assert model.output_weights.shape == (9, 2)
+    assert np.mean((model.predict(x[:-1]).mean - y[:-1]) ** 2) < 2e-3
+    model.update(x[-1:], y[-1:])
+    assert model.design_samples is not None
+    assert model.design_samples.shape == (17, 1)
+
+
+def test_cascade_forward_training_is_seeded() -> None:
+    """Equal options produce equal trained network parameters."""
+    x = np.linspace(-1.0, 1.0, 9)[:, None]
+    y = x**2
+    first = cascade_forward_network_surrogate(
+        hidden_layer_sizes=(3,), maximum_iterations=100, random_state=9
+    ).fit(x, y)
+    second = cascade_forward_network_surrogate(
+        hidden_layer_sizes=(3,), maximum_iterations=100, random_state=9
+    ).fit(x, y)
+    assert_allclose(first.hidden_weights[0], second.hidden_weights[0])
+    assert_allclose(first.predict(x).mean, second.predict(x).mean)
+
+
+def test_cascade_iteration_limit_keeps_finite_weights_and_records_the_stop() -> None:
+    """Two L-BFGS-B iterations stop at the limit; the default policy keeps that network."""
+    x = np.linspace(-1.0, 1.0, 9)[:, None]
+    model = CascadeForwardSurrogate(
+        hidden_layer_sizes=(3,), maximum_iterations=2, random_state=9
+    ).fit(x, x**2)
+    assert model.fit_failure_kinds == ("convergence",)
+    assert model.fit_failures[0] is not None
+    assert np.all(np.isfinite(model.predict(x).mean))
+
+
+def test_cascade_iteration_limit_raises_under_the_error_policy() -> None:
+    """The error policy rejects a limit-stopped refit and keeps the prior network."""
+    x = np.linspace(-1.0, 1.0, 9)[:, None]
+    y = x**2
+    model = CascadeForwardSurrogate(
+        hidden_layer_sizes=(3,), maximum_iterations=100, random_state=9
+    ).fit(x, y)
+    previous_prediction = model.predict(x).mean.copy()
+    model.maximum_iterations = 2
+    model.nonconvergence = "error"
+    with pytest.raises(RuntimeError, match="did not converge"):
+        model.fit(x + 0.1, y + 0.1)
+    assert_allclose(model.predict(x).mean, previous_prediction)
+
+
+def test_cascade_abnormal_optimizer_stop_does_not_commit_partial_state() -> None:
+    """An abnormal optimizer stop raises and preserves a prior network."""
+    x = np.linspace(-1.0, 1.0, 9)[:, None]
+    y = x**2
+    model = CascadeForwardSurrogate(
+        hidden_layer_sizes=(3,),
+        maximum_iterations=100,
+        random_state=9,
+    ).fit(x, y)
+    previous_prediction = model.predict(x).mean.copy()
+    failed = SimpleNamespace(
+        success=False,
+        status=2,
+        x=np.zeros(1),
+        fun=1.0,
+        message="abnormal termination in line search",
+    )
+    model.optimizer = lambda *args, **kwargs: failed
+    model.activation = "relu"
+    with pytest.raises(RuntimeError, match="did not converge"):
+        model.fit(x + 0.1, y + 0.1)
+    assert_allclose(model.predict(x).mean, previous_prediction)
+
+
+def test_invalid_pending_cascade_configuration_preserves_prior_fit() -> None:
+    """Activation validation runs before a cascade refit can commit."""
+    model = CascadeForwardSurrogate(hidden_layer_sizes=(2,), activation="identity").fit(
+        np.array([[0.0], [1.0], [2.0]]), np.array([[1.0], [3.0], [5.0]])
+    )
+    before = model.predict(np.array([[0.5]])).mean
+    model.activation = "missing"
+    with pytest.raises(ValueError, match="activation"):
+        model.fit(np.array([[0.0], [1.0]]), np.array([[8.0], [9.0]]))
+    assert_allclose(model.predict(np.array([[0.5]])).mean, before, atol=1e-12)
+
+
+def test_cascade_factory_exposes_optimizer_and_scoped_controls() -> None:
+    """The convenience factory can fit through a configured injected optimizer."""
+
+    def optimizer(objective: Callable, initial: np.ndarray, **options: object) -> OptimizeResult:
+        """Select the all-zero formula-based network using the explicit caller control."""
+        if options["options"]["zero_parameters"] is not True:  # type: ignore[index]
+            raise ValueError("zero_parameters")
+        parameters = np.zeros_like(initial)
+        return OptimizeResult(x=parameters, fun=objective(parameters)[0], success=True)
+
+    model = cascade_forward_network_surrogate(
+        hidden_layer_sizes=(2,), optimizer=optimizer, optimizer_options={"zero_parameters": True}
+    ).fit([[0.0], [1.0]], [1.0, 1.0])
+    assert_allclose(model.predict([[0.25], [0.75]]).mean, [[1.0], [1.0]], atol=1e-12)
+
+
+@pytest.mark.parametrize(
+    "factory",
+    [
+        pytest.param(
+            lambda: GaussianProcessSurrogate(basis="linear", optimize_hyperparameters=False),
+            id="gaussian-process",
+        ),
+        pytest.param(
+            lambda: CascadeForwardSurrogate(hidden_layer_sizes=(2,), activation="identity"),
+            id="cascade",
+        ),
+    ],
+)
+def test_standardization_retains_affine_variation_in_tiny_coordinate_units(
+    factory: Callable[[], SurrogateModel],
+) -> None:
+    """A nonconstant feature remains informative after changing its units."""
+    x = np.array([[-1.0], [-0.5], [0.0], [0.5], [1.0]])
+    model = factory().fit(x * 1e-20, 1.0 + 2.0 * x)
+    assert_allclose(
+        model.predict(np.array([[-0.25], [0.75]]) * 1e-20).mean, [[0.5], [2.5]], atol=1e-4
+    )
+
+
+class QueryRejectingRegressor:
+    """Accept fitting and reject any query sent to the estimator backend."""
+
+    def get_params(self, deep: bool = True) -> dict[str, object]:
+        """Return cloneable estimator constructor settings."""
+        del deep
+        return {}
+
+    def fit(self, designs: np.ndarray, measures: np.ndarray) -> QueryRejectingRegressor:
+        """Accept observations without requiring prediction work."""
+        del designs, measures
+        return self
+
+    def predict(self, designs: np.ndarray) -> np.ndarray:
+        """Expose any unexpected query through an observable failure."""
+        del designs
+        raise AssertionError("estimator query was not needed")
+
+
+class UncertainQueryRejectingRegressor(QueryRejectingRegressor):
+    """Advertise uncertainty support while rejecting any backend prediction."""
+
+    def predict(  # type: ignore[override]
+        self, designs: np.ndarray, *, return_std: bool = False
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Expose prediction work while declaring the supported uncertainty option."""
+        del designs, return_std
+        raise AssertionError("uncertain estimator query was not needed")
+
+
+class MeanOnlyRegressor:
+    """Estimator with copyable constructor settings that provides means without uncertainty."""
+
+    def get_params(self, deep: bool = True) -> dict[str, object]:
+        """Return the empty constructor parameter set required for cloning."""
+        del deep
+        return {}
+
+    def fit(self, design_samples: np.ndarray, measures: np.ndarray) -> MeanOnlyRegressor:
+        """Accept training data."""
+        del design_samples, measures
+        return self
+
+    def predict(self, design_samples: np.ndarray) -> np.ndarray:
+        """Return a zero mean per query row."""
+        return np.zeros(design_samples.shape[0])
+
+
+class BuggyUncertaintyRegressor(MeanOnlyRegressor):
+    """Estimator with a deliberate error in its uncertainty calculation."""
+
+    def predict(  # type: ignore[override]
+        self, design_samples: np.ndarray, *, return_std: bool = False
+    ) -> np.ndarray:
+        """Raise TypeError only while computing requested uncertainty."""
+        if return_std:
+            raise TypeError("estimator uncertainty bug")
+        return np.zeros(design_samples.shape[0])
+
+
+class WrongRowsRegressor(RegressorMixin, BaseEstimator):
+    """Estimator with copyable settings and deliberately wrong prediction row counts."""
+
+    def __init__(self, delta: int = -1) -> None:
+        self.delta = delta
+
+    def fit(self, x: np.ndarray, y: np.ndarray) -> Self:
+        """Accept observations; prediction deliberately violates row alignment."""
+        return self
+
+    def predict(self, x: np.ndarray) -> np.ndarray:
+        """Return too few or too many rows under the test-controlled delta."""
+        return np.zeros(max(0, x.shape[0] + self.delta))
+
+
+class OffsetRegressor(RegressorMixin, BaseEstimator):
+    """Estimate the mean of responses adjusted by aligned fitting metadata."""
+
+    def fit(self, x: np.ndarray, y: np.ndarray, offset: np.ndarray) -> Self:
+        """Fit a scalar adjusted mean with one offset per accepted observation."""
+        self.mean = float(np.mean(y + offset))
+        return self
+
+    def predict(self, x: np.ndarray) -> np.ndarray:
+        """Return the fitted adjusted mean at every requested design."""
+        return np.full(x.shape[0], self.mean)
+
+
+def test_sklearn_adapter_handles_vector_updates() -> None:
+    """Vector responses fit and update the adapter to the exact response 2x + 1."""
+    x = np.array([[0.0], [1.0], [2.0]])
+    model = SklearnRegressorSurrogate(LinearRegression()).fit(x[:2], 2 * x[:2, 0] + 1)
+    model.update(x[2:], 2 * x[2:, 0] + 1)
+    assert_allclose(model.predict(x).mean[:, 0], 2 * x[:, 0] + 1)
+
+
+@pytest.mark.parametrize(
+    "factory,tolerance",
+    [
+        pytest.param(
+            lambda: regression_tree_surrogate(max_depth=3, random_state=0), 0.15, id="tree"
+        ),
+        pytest.param(
+            lambda: ensemble_tree_surrogate(n_estimators=8, random_state=0), 0.15, id="forest"
+        ),
+        pytest.param(lambda: kernel_surrogate(alpha=1e-4, gamma=1.0), 0.01, id="kernel"),
+        pytest.param(lambda: svm_regression_surrogate(C=10.0, epsilon=0.01), 0.05, id="svm"),
+        pytest.param(
+            lambda: neural_network_surrogate(
                 hidden_layer_sizes=(8,), max_iter=400, solver="lbfgs", random_state=0
             ),
             0.05,
+            id="network",
+        ),
+    ],
+)
+def test_sklearn_factories_learn_a_quadratic_response(
+    factory: Callable[[], SurrogateModel], tolerance: float
+) -> None:
+    """Each factory resolves held-out values of x² from twenty samples on [-1, 1]."""
+    x = np.linspace(-1.0, 1.0, 20)[:, None]
+    prediction = factory().fit(x, x**2).predict([[-0.75], [-0.25], [0.25], [0.75]]).mean
+    assert_allclose(prediction, [[0.5625], [0.0625], [0.0625], [0.5625]], atol=tolerance, rtol=0.0)
+
+
+def test_stepwise_linear_factory_recovers_affine_response() -> None:
+    """Selected linear features retain a known nonzero slope and intercept."""
+    x = np.linspace(-1.0, 1.0, 20)[:, None]
+    model = stepwise_linear_surrogate(number_features=1, cross_validation=2).fit(x, 2 * x + 1)
+    assert_allclose(model.predict([[-0.25], [0.75]]).mean, [[0.5], [2.5]], atol=1e-12)
+
+
+def test_sklearn_factory_can_search_hyperparameters() -> None:
+    """Cross-validation selects a fitted model from the requested parameter grid."""
+    x = np.linspace(-1.0, 1.0, 18)[:, None]
+    y = (x[:, 0] ** 2)[:, None]
+    model = regression_tree_surrogate(
+        random_state=0,
+        parameter_space={"max_depth": [1, 2, 3]},
+        search_method="grid",
+        search_options={"cv": 3},
+    ).fit(x, y)
+    assert len(model.fitted_models) == 1
+    search = model.fitted_models[0]
+    assert search.best_params_["max_depth"] in {1, 2, 3}
+    scores = np.asarray(search.cv_results_["mean_test_score"])
+    assert np.isfinite(scores).all()
+    assert search.best_score_ == pytest.approx(float(np.max(scores)), abs=1e-12)
+    assert search.best_params_ == search.cv_results_["params"][search.best_index_]
+    prediction = model.predict(x).mean
+    assert np.mean((prediction - y) ** 2) < 0.1 * np.var(y)
+
+
+@pytest.mark.parametrize(
+    "estimator,has_uncertainty",
+    [(QueryRejectingRegressor(), False), (UncertainQueryRejectingRegressor(), True)],
+)
+def test_adapter_empty_selection_and_query_bypass_backend(
+    estimator: object, has_uncertainty: bool
+) -> None:
+    """Zero columns and zero rows preserve their widths without estimator queries."""
+    model = SklearnRegressorSurrogate(estimator).fit(
+        np.array([[0.0], [1.0]]), np.array([[1.0, 3.0], [3.0, 2.0]])
+    )
+    empty_selection = predict_measures(model, np.array([[0.5], [0.75]]), [False, False])
+    empty_query = predict_measures(model, np.empty((0, 1)), [1, 0, 1])
+    assert empty_selection.mean.shape == (2, 0)
+    assert empty_query.mean.shape == (0, 3)
+    if has_uncertainty:
+        assert empty_selection.standard_deviation is not None
+        assert empty_query.standard_deviation is not None
+        assert empty_selection.standard_deviation.shape == (2, 0)
+        assert empty_query.standard_deviation.shape == (0, 3)
+    else:
+        assert empty_selection.standard_deviation is None
+        assert empty_query.standard_deviation is None
+    with pytest.raises(ValueError, match="dimension"):
+        predict_measures(model, np.empty((0, 2)), [False, False])
+
+
+def test_native_svm_selection_preserves_order_and_empty_widths() -> None:
+    """The real support-vector machine backend predicts only selected output columns."""
+    model = svm_regression_surrogate(kernel="linear", C=1000.0, epsilon=1e-8, tol=1e-9).fit(
+        np.array([[0.0], [1.0], [2.0]]), np.array([[1.0, 3.0], [3.0, 2.0], [5.0, 1.0]])
+    )
+    query = np.array([[0.5], [1.5]])
+    assert_allclose(
+        predict_measures(model, query, [1, 0, 1]).mean,
+        [[2.5, 2.0, 2.5], [1.5, 4.0, 1.5]],
+        atol=1e-5,
+    )
+    assert_allclose(predict_measures(model, query, [True, False]).mean, [[2.0], [4.0]], atol=1e-5)
+    assert predict_measures(model, query, [False, False]).mean.shape == (2, 0)
+    assert predict_measures(model, np.empty((0, 1)), [True, False]).mean.shape == (0, 1)
+    assert predict_measures(model, np.empty((0, 1)), []).mean.shape == (0, 2)
+
+
+@pytest.mark.parametrize("delta", [-1, 1])
+def test_estimator_predictions_reject_wrong_query_rows(delta: int) -> None:
+    """Per-output implementations cannot truncate or enlarge a query batch."""
+    model = SklearnRegressorSurrogate(WrongRowsRegressor(delta)).fit([[0.0], [1.0]], [0.0, 1.0])
+    with pytest.raises(ValueError, match="prediction_batch"):
+        model.predict(np.array([[0.0], [0.5], [1.0]]))
+
+
+@pytest.mark.parametrize("operation", ["fit", "update", "predict"])
+@pytest.mark.parametrize("imaginary", [0.0, 1.0])
+def test_wrapped_regression_rejects_complex_without_losing_fit(
+    operation: str, imaginary: float
+) -> None:
+    """Complex observations are rejected before conversion and fitted state survives."""
+    model = SklearnRegressorSurrogate(LinearRegression()).fit([[0.0], [1.0]], [1.0, 3.0])
+    designs = np.array([[0.5 + imaginary * 1j]])
+    with pytest.raises(ValueError, match="real numeric"):
+        if operation == "predict":
+            model.predict(designs)
+        else:
+            getattr(model, operation)(designs, [2.0])
+    assert_allclose(model.predict([[0.5]]).mean, [[2.0]], atol=1e-12)
+
+
+def test_sklearn_uncertainty_detection_does_not_mask_type_errors() -> None:
+    """If uncertainty support is absent, return no deviation. Propagate estimator errors."""
+    x = np.array([[0.0], [1.0]])
+    y = np.array([0.0, 1.0])
+    mean_only = SklearnRegressorSurrogate(MeanOnlyRegressor()).fit(x, y).predict(x)
+    assert mean_only.standard_deviation is None
+    buggy = SklearnRegressorSurrogate(BuggyUncertaintyRegressor()).fit(x, y)
+    with pytest.raises(TypeError, match="uncertainty bug"):
+        buggy.predict(x)
+
+
+def test_weighted_estimator_filter_and_append_preserve_observation_weights() -> None:
+    """Filtered rows and appended observations share a manually calculated weighted mean."""
+    model = SklearnRegressorSurrogate(LinearRegression()).fit(
+        [[0.0], [0.0], [np.nan]], [0.0, 4.0, 100.0], sample_weight=np.array([1.0, 3.0, 8.0])
+    )
+    assert_allclose(model.predict([[0.0]]).mean, [[3.0]], atol=1e-12)
+    model.update([[0.0]], [0.0], sample_weight=np.array([3.0]))
+    assert_allclose(model.predict([[0.0]]).mean, [[12.0 / 7.0]], atol=1e-12)
+    model.update([[0.0]], [4.0])
+    assert_allclose(model.predict([[0.0]]).mean, [[2.0]], atol=1e-12)
+
+
+def test_pipeline_sample_weights_change_the_fitted_prediction() -> None:
+    """Weights 1 and 3 on responses 0 and 4 reach the final pipeline step as mean 3."""
+    pipeline = SklearnRegressorSurrogate(make_pipeline(StandardScaler(), LinearRegression()))
+    pipeline.fit([[0.0], [0.0]], [0.0, 4.0], sample_weight=np.array([1.0, 3.0]))
+    assert_allclose(pipeline.predict([[0.0]]).mean, [[3.0]], atol=1e-12)
+
+
+def test_fit_metadata_subsets_and_appends_actual_row_payloads() -> None:
+    """Row metadata remains aligned through selection and immutable concatenation."""
+    policy = FitMetadataPolicy(row_metadata={"offset": np.array([10.0, 20.0, 30.0])})
+    selected = policy.subset(np.array([2, 0]), 3)
+    appended = selected.appended(FitMetadataPolicy(row_metadata={"offset": np.array([40.0])}))
+    assert_allclose(appended.row_metadata["offset"], [30.0, 10.0, 40.0], rtol=0.0, atol=1e-12)
+    with pytest.raises(ValueError, match="row"):
+        policy.subset(np.array([0]), 2)
+    with pytest.raises(ValueError, match="keys"):
+        selected.appended(FitMetadataPolicy())
+
+
+def test_estimator_metadata_filters_and_appends_adjusted_responses() -> None:
+    """Fitting outcomes reflect metadata from the same filtered/appended rows."""
+    model = SklearnRegressorSurrogate(OffsetRegressor()).fit(
+        [[0.0], [np.nan], [0.0]],
+        [1.0, 100.0, 1.0],
+        fit_metadata=FitMetadataPolicy(row_metadata={"offset": [0.0, 100.0, 4.0]}),
+    )
+    assert_allclose(model.predict([[0.0]]).mean, [[3.0]], atol=1e-12)
+    model.update(
+        [[0.0]],
+        [1.0],
+        fit_metadata=FitMetadataPolicy(row_metadata={"offset": [2.0]}),
+    )
+    assert_allclose(model.predict([[0.0]]).mean, [[3.0]], atol=1e-12)
+    with pytest.raises(ValueError, match="keys"):
+        model.update([[0.0]], [1.0])
+
+
+def test_requested_unsupported_fitting_metadata_raises_at_backend() -> None:
+    """Unsupported explicit metadata is rejected instead of silently ignored."""
+    model = SklearnRegressorSurrogate(LinearRegression())
+    with pytest.raises(TypeError, match="unsupported_payload"):
+        model.fit(
+            [[0.0], [1.0]],
+            [1.0, 3.0],
+            fit_metadata=FitMetadataPolicy(static_options={"unsupported_payload": True}),
         )
-
-    def test_stepwise_linear_factory_recovers_affine_response(self) -> None:
-        """Selected linear features retain a known nonzero slope and intercept."""
-        x = np.linspace(-1.0, 1.0, 20)[:, None]
-        model = stepwise_linear_surrogate(number_features=1, cross_validation=2).fit(x, 2 * x + 1)
-        np.testing.assert_allclose(
-            model.predict([[-0.25], [0.75]]).mean, [[0.5], [2.5]], atol=1e-12
-        )
-
-    def test_sklearn_factory_can_search_hyperparameters(self) -> None:
-        """Cross-validation selects a fitted model from the requested parameter grid."""
-
-        x = np.linspace(-1.0, 1.0, 18)[:, None]
-        y = (x[:, 0] ** 2)[:, None]
-        model = regression_tree_surrogate(
-            random_state=0,
-            parameter_space={"max_depth": [1, 2, 3]},
-            search_method="grid",
-            search_options={"cv": 3},
-        ).fit(x, y)
-
-        self.assertEqual(len(model.fitted_models), 1)
-        search = model.fitted_models[0]
-        self.assertIn(search.best_params_["max_depth"], {1, 2, 3})
-        scores = np.asarray(search.cv_results_["mean_test_score"])
-        self.assertTrue(np.isfinite(scores).all())
-        self.assertAlmostEqual(search.best_score_, float(np.max(scores)), places=12)
-        self.assertEqual(search.best_params_, search.cv_results_["params"][search.best_index_])
-        prediction = model.predict(x).mean
-        self.assertLess(np.mean((prediction - y) ** 2), 0.1 * np.var(y))
-
-    def test_native_cascade_forward_topology_fit_predict_and_update(self) -> None:
-        """Every layer receives original and preceding hidden features."""
-
-        x = np.linspace(-1.0, 1.0, 17)[:, None]
-        y = np.column_stack((x[:, 0] ** 2, np.sin(2.0 * x[:, 0])))
-        model = cascade_forward_network_surrogate(
-            hidden_layer_sizes=(5, 3),
-            maximum_iterations=600,
-            random_state=4,
-        ).fit(x[:-1], y[:-1])
-        self.assertEqual(model.hidden_weights[0].shape, (1, 5))
-        self.assertEqual(model.hidden_weights[1].shape, (6, 3))
-        assert model.output_weights is not None
-        self.assertEqual(model.output_weights.shape, (9, 2))
-        self.assertLess(np.mean((model.predict(x[:-1]).mean - y[:-1]) ** 2), 2e-3)
-        model.update(x[-1:], y[-1:])
-        assert model.design_samples is not None
-        self.assertEqual(model.design_samples.shape, (17, 1))
-
-    def test_cascade_forward_training_is_seeded(self) -> None:
-        """Equal options produce equal trained network parameters."""
-
-        x = np.linspace(-1.0, 1.0, 9)[:, None]
-        y = x**2
-        first = cascade_forward_network_surrogate(
-            hidden_layer_sizes=(3,), maximum_iterations=100, random_state=9
-        ).fit(x, y)
-        second = cascade_forward_network_surrogate(
-            hidden_layer_sizes=(3,), maximum_iterations=100, random_state=9
-        ).fit(x, y)
-        np.testing.assert_allclose(first.hidden_weights[0], second.hidden_weights[0])
-        np.testing.assert_allclose(first.predict(x).mean, second.predict(x).mean)
-
-    def test_directional_line_optimizer_refines_acquisition_starts(self) -> None:
-        """The line-search active-learning option performs bounded refinement."""
-
-        optimizer = DirectionalLineOptimizer(
-            direction_sampler=lambda count, dimension, rng: np.ones((count, dimension))
-        )
-        result = optimizer(
-            lambda designs: -((designs[:, 0] - 0.3) ** 2),
-            Box(np.array([-1.0]), np.array([1.0])),
-            np.array([[-0.8]]),
-            np.random.default_rng(2),
-        )
-        np.testing.assert_allclose(result.designs, [[0.3]], atol=1e-5)
-
-
-if __name__ == "__main__":
-    unittest.main()

@@ -3,8 +3,6 @@
 Hand calculations on small fixtures give the expected metric values.
 Zero-weight observations must not affect weighted statistics or logarithmic-domain checks.
 
-pytest.mark.parametrize runs a test once for each specified input case.
-
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -14,7 +12,7 @@ import warnings
 import numpy as np
 import pytest
 
-from designopt.surrogate.metrics import regression_metrics
+from designopt.surrogate import regression_metrics
 
 
 def test_unweighted_metrics_match_hand_calculation() -> None:
@@ -30,6 +28,7 @@ def test_unweighted_metrics_match_hand_calculation() -> None:
         "smape": 100 * (1 / 1.5 + 0 + 1 / 2.5 + 2 / 3) / 4,
         "median_absolute_error": 1.0,
         "mean_bias_error": 0.5,
+        "mean_error": 0.5,
         "mean_absolute_deviation": 1.0,
         "maximum_error": 2.0,
         "msle": (np.log(2 / 3) ** 2 + np.log(4 / 3) ** 2 + np.log(5 / 3) ** 2) / 4,
@@ -89,6 +88,25 @@ def test_zero_mass_outlier_cannot_change_weighted_metrics(outlier: float) -> Non
     np.testing.assert_allclose(result.maximum_error, [outlier], rtol=2e-14)
 
 
+def test_tiny_units_and_huge_zero_mass_outliers_keep_metric_quality() -> None:
+    """Finite tiny scales and zero-weight outliers retain their statistical meaning."""
+    scale = 1e-20
+    tiny = regression_metrics(
+        scale * np.array([1.0, 2.0, 3.0]),
+        scale * np.array([2.0, 1.0, 3.0]),
+    )
+    np.testing.assert_allclose(tiny.mape, [50.0], rtol=1e-14)
+    np.testing.assert_allclose(tiny.smape, [400.0 / 9.0], rtol=1e-14)
+    np.testing.assert_allclose(tiny.r_squared, [0.0], atol=1e-12)
+    zero_weight_outlier = regression_metrics(
+        np.array([1e-20, 2e-20, 1e150]),
+        np.array([1e-20, 2e-20, 0.0]),
+        sample_weights=np.array([1.0, 1.0, 0.0]),
+    )
+    np.testing.assert_allclose(zero_weight_outlier.r_squared, [1.0])
+    np.testing.assert_allclose(zero_weight_outlier.explained_variance, [1.0])
+
+
 def test_adjusted_r_squared_requires_a_model_or_caller_count() -> None:
     """Ordinary R² remains available while the unknown adjusted metric is NaN."""
     unknown = regression_metrics([1, 2, 3, 4], [1, 2, 3, 3])
@@ -124,9 +142,7 @@ def test_all_zero_targets_give_infinite_percentage_error() -> None:
 
 
 def test_logarithmic_domain_is_defined_by_effective_observations() -> None:
-    """Verify a zero-weight negative row cannot invalidate mean squared logarithmic error for
-    positive effective data.
-    """
+    """A zero-weight negative row cannot invalidate MSLE for positive effective data."""
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         result = regression_metrics([1, 2, -10], [1, 2, -20], sample_weights=[1, 1, 0])
@@ -135,10 +151,35 @@ def test_logarithmic_domain_is_defined_by_effective_observations() -> None:
     np.testing.assert_allclose(result.rmsle, [0.0], atol=1e-12)
 
 
+def test_negative_output_warns_and_makes_only_its_logarithmic_metric_unavailable() -> None:
+    """A negative response makes its log metric unavailable without losing its peer."""
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        negative = regression_metrics(
+            np.array([[-1.0, 1.0], [1.0, 2.0]]),
+            np.array([[0.0, 1.0], [1.0, 3.0]]),
+        )
+    assert any(issubclass(item.category, RuntimeWarning) for item in caught)
+    assert np.isnan(negative.msle[0])
+    assert np.isfinite(negative.msle[1])
+
+
 def test_squared_error_outside_the_numeric_domain_raises() -> None:
     """Residuals 1e200 and 2e200 have squares beyond the double-precision range."""
     with pytest.raises(ValueError, match="mse"):
         regression_metrics([1e200, 2e200], [0.0, 0.0])
+
+
+@pytest.mark.parametrize(
+    "options,parameter",
+    [({"n_predictors": 0.5}, "n_predictors"), ({"sample_weights": np.zeros(2)}, "sample_weights")],
+)
+def test_invalid_predictor_count_or_zero_weight_mass_is_rejected(
+    options: dict[str, object], parameter: str
+) -> None:
+    """Fractional predictor counts and empty effective samples fail explicitly."""
+    with pytest.raises(ValueError, match=parameter):
+        regression_metrics([1.0, 2.0], [1.0, 2.0], **options)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("weight_scale", [1e-3, 1.0, 1e3])
@@ -148,6 +189,14 @@ def test_weighted_median_preserves_ordinary_exact_split(weight_scale: float) -> 
         [0.0, 2.0, 4.0], [0.0, 0.0, 0.0], sample_weights=weight_scale * np.array([1, 1, 2])
     )
     np.testing.assert_allclose(result.median_absolute_error, [3.0], rtol=0.0, atol=1e-12)
+
+
+def test_zero_weight_middle_error_is_not_the_weighted_median() -> None:
+    """Errors 0 and 100 carry equal mass, so the median is 50 and not the zero-weight 1."""
+    result = regression_metrics(
+        [0.0, 1.0, 100.0], [0.0, 0.0, 0.0], sample_weights=np.array([1.0, 0.0, 1.0])
+    )
+    np.testing.assert_allclose(result.median_absolute_error, [50.0], rtol=0.0, atol=1e-12)
 
 
 def test_weighted_median_resolves_repeated_mass_half_boundary() -> None:

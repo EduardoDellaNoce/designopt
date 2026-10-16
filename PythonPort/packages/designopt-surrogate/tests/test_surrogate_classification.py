@@ -1,8 +1,9 @@
-"""Check physical-evaluation eligibility and bounded classifier candidate retries.
+"""Test support-vector machine (SVM) classification and classifier active learning.
 
-Controlled samplers propose known, novel, and repeated designs. The trainer fits only
-physically observed labels. A coordinate ledger excludes past observations without
-inventing their responses. A duplicate retry draws a larger candidate pool.
+Classifier labels state whether physical responses satisfy their response limits.
+A controlled classifier with its decision boundary at x = 0.5 isolates candidate ranking
+from classifier fitting. Controlled samplers propose known, novel, and repeated designs,
+and a coordinate ledger excludes past observations without inventing their responses.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -10,6 +11,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
 
@@ -17,39 +19,277 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose, assert_array_equal
 
+from designopt.core import MappingResult
+from designopt.core.arrays import BoolArray, FloatArray
 from designopt.core.geometry import Box
-from designopt.surrogate.classification import (
+from designopt.surrogate import (
     ClassificationPrediction,
+    SvmActiveLearningOptions,
     classify_designs,
     train_svm_active,
+    train_svm_classifier,
 )
+from designopt.surrogate.classification import validate_classification_batch
+
+UNIT_BOX = Box([0.0], [1.0])
 
 
 @dataclass
 class BoundaryClassifier:
-    """Predict a signed score around the fixed boundary at one half.
+    """Predict the signed score x - 0.5 and retain the supplied training observations.
 
-    The stored design and label arrays are the supplied training observations.
-    Absolute score ranks candidates by their distance from that boundary.
+    Absolute score ranks candidates by their distance from the boundary.
     """
 
-    design_samples: np.ndarray
-    labels: np.ndarray
+    design_samples: FloatArray
+    labels: BoolArray
 
-    def predict(self, designs: np.ndarray) -> ClassificationPrediction:
+    def predict(self, designs: FloatArray) -> ClassificationPrediction:
         """Return one classification and finite score for each query row."""
         scores = designs[:, 0] - 0.5
         return ClassificationPrediction(scores >= 0, scores)
 
 
 def fit_boundary_classifier(
-    designs: np.ndarray,
-    labels: np.ndarray,
+    designs: FloatArray,
+    labels: BoolArray,
     two_class_options: Mapping[str, object] | None,
     one_class_options: Mapping[str, object] | None,
 ) -> BoundaryClassifier:
     """Retain actual observation rows as the classifier's fitted data."""
     return BoundaryClassifier(designs.copy(), labels.copy())
+
+
+def forbidden(*args: object, **kwargs: object) -> object:
+    """Fail if physical evaluation or fitting runs after a required rejection."""
+    raise AssertionError("unexpected collaborator work")
+
+
+def test_optional_svm_training_handles_two_and_one_class_data() -> None:
+    """Two-class labels and one-class inlier/outlier decisions retain their meaning."""
+    designs = np.array([[-2.0], [-1.0], [1.0], [2.0]])
+    labels = np.array([False, False, True, True])
+    two_class = train_svm_classifier(designs, labels, two_class_options={"C": 10.0})
+    assert_array_equal(two_class.predict(designs).labels, labels)
+    one_class = train_svm_classifier(
+        np.array([[-2.0], [-1.75], [-1.5], [-1.25], [-1.0]]),
+        np.zeros(5, dtype=bool),
+        one_class_options={"nu": 0.1, "gamma": 1.0},
+    )
+    assert one_class.is_one_class
+    one_prediction = one_class.predict(np.array([[-1.5], [10.0]]))
+    assert_array_equal(one_prediction.labels, [False, True])
+    assert one_prediction.boundary_distance[0] > 0.0
+    assert one_prediction.boundary_distance[1] < 0.0
+
+
+def test_svm_sample_weights_change_the_fitted_label() -> None:
+    """A tenfold weight on the true label decides two observations at one coordinate."""
+    classifier = train_svm_classifier(
+        [[0.0], [0.0]],
+        [False, True],
+        sample_weight=np.array([1.0, 10.0]),
+        two_class_options={"kernel": "linear", "class_weight": None},
+    )
+    assert_array_equal(classifier.predict([[0.0]]).labels, [True])
+
+
+def test_fitted_svm_returns_no_labels_for_an_empty_query() -> None:
+    """A valid empty query gives an empty label vector."""
+    classifier = train_svm_classifier([[0.0], [1.0]], [False, True])
+    assert classifier.predict(np.empty((0, 1))).labels.shape == (0,)
+
+
+@pytest.mark.parametrize("labels", [[0, np.nan, 1], [-1, 1, 1], [0, 2, 1]])
+def test_svm_training_rejects_missing_and_nonbinary_labels(labels: object) -> None:
+    """Unknown labels cannot silently become true-class observations."""
+    with pytest.raises(ValueError, match="labels"):
+        train_svm_classifier(np.array([[0.0], [0.5], [1.0]]), np.asarray(labels))
+
+
+def test_classification_batch_validation_rejects_misaligned_rows() -> None:
+    """One classification for two queries is rejected."""
+    with pytest.raises(ValueError, match="classification_batch"):
+        validate_classification_batch(ClassificationPrediction([True], [0.0]), 2)
+
+
+def test_classifier_truth_keeps_negative_infinity_neutral_for_upper_only_bounds() -> None:
+    """A negative-infinity response satisfies an upper-only requirement.
+
+    Adding a finite lower bound rejects that response through the inclusive lower comparison.
+    """
+    measures = np.array([[-np.inf], [0.2], [1.2]])
+    assert_array_equal(classify_designs(measures, -np.inf, 1.0), [True, True, False])
+    assert_array_equal(classify_designs(measures, 0.0, 1.0), [False, True, False])
+
+
+@pytest.mark.parametrize("bound", [-np.inf, np.nan])
+def test_classifier_truth_rejects_positive_infinity_when_bounds_are_disabled(bound: float) -> None:
+    """A physical rejection signal never becomes a true label through disabled bounds."""
+    upper = np.inf if bound == -np.inf else np.nan
+    labels = classify_designs(np.array([[-np.inf], [0.0], [np.inf]]), bound, upper)
+    assert_array_equal(labels, [True, True, False])
+
+
+@pytest.mark.parametrize("measures", [[[np.nan]], [[[0.0]]], [["invalid"]]])
+def test_classifier_truth_rejects_nan_or_malformed_measure_arrays(measures: object) -> None:
+    """Signed-infinity support does not accept missing or malformed physical truth."""
+    with pytest.raises(ValueError, match="measures"):
+        classify_designs(np.asarray(measures))
+
+
+def test_svm_trainer_receives_options_and_iterations_trace_mapping_channels() -> None:
+    """The injected trainer receives both option mappings; records keep every mapping output."""
+    observed_options: list[tuple[object, object]] = []
+
+    def trainer(
+        designs: FloatArray,
+        labels: BoolArray,
+        two_options: Mapping[str, object] | None,
+        one_options: Mapping[str, object] | None,
+    ) -> BoundaryClassifier:
+        observed_options.append((two_options, one_options))
+        return BoundaryClassifier(designs.copy(), labels.copy())
+
+    def mapping(designs: FloatArray) -> MappingResult:
+        return MappingResult(designs[:, :1], 1.0 - designs[:, :1], {"designs": designs.tolist()})
+
+    result = train_svm_active(
+        mapping,
+        UNIT_BOX,
+        0.5,
+        1.0,
+        iterations=1,
+        number_initial_evaluations=2,
+        classifier_trainer=trainer,
+        two_class_options={"C": 4.0},
+        one_class_options={"nu": 0.1},
+        candidate_count=2,
+        initial_sampling_function=lambda box, count, rng: np.array([[0.2], [0.8]]),
+        sampling_function=lambda box, count, rng: np.array([[0.49], [0.2]]),
+        rng=np.random.default_rng(3),
+    )
+    assert observed_options
+    assert all(options == ({"C": 4.0}, {"nu": 0.1}) for options in observed_options)
+    # The score |x - 0.5| ranks the novel 0.49 nearest to the boundary.
+    assert_allclose(result.iterations[0].evaluated_designs, [[0.49]], rtol=1e-12, atol=1e-12)
+    assert result.design_samples.shape == (3, 1)
+    assert result.iterations[0].mapping_metadata == {"designs": [[0.49]]}
+    assert_allclose(result.iterations[0].performance, [[0.49]], atol=1e-12)
+    assert_allclose(result.iterations[0].physical_feasibility, [[0.51]], atol=1e-12)
+
+
+def test_svm_options_reject_zero_new_samples_per_iteration() -> None:
+    """Each classifier round must request at least one new design."""
+    with pytest.raises(ValueError, match="number_new_samples"):
+        SvmActiveLearningOptions(number_new_samples_per_iteration=0)
+
+
+@pytest.mark.parametrize("level,emits", [("info", True), (None, False), ("off", False)])
+def test_svm_logging_level_controls_records_on_an_injected_logger(
+    level: str | None, emits: bool
+) -> None:
+    """An info level emits progress records; None and off emit none at any logger severity."""
+    records: list[logging.LogRecord] = []
+
+    class Handler(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record)
+
+    logger = logging.Logger("svm-progress", level=logging.DEBUG)
+    logger.addHandler(Handler())
+    train_svm_active(
+        lambda designs: designs[:, :1],
+        UNIT_BOX,
+        0.5,
+        1.0,
+        iterations=1,
+        number_initial_evaluations=2,
+        classifier_trainer=fit_boundary_classifier,
+        candidate_count=2,
+        initial_sampling_function=lambda box, count, rng: np.full((count, 1), 0.2),
+        sampling_function=lambda box, count, rng: np.full((count, 1), 0.2),
+        logging_level=level,
+        logger=logger,
+        rng=np.random.default_rng(4),
+    )
+    assert bool(records) is emits
+
+
+def test_completion_log_reports_actual_budget_limited_round(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Completion evidence includes an actual round count and stable stop token."""
+    caplog.set_level(logging.INFO, logger="designopt.surrogate.classification")
+    result = train_svm_active(
+        lambda x: x,
+        UNIT_BOX,
+        initial_model=BoundaryClassifier(np.array([[0.25]]), np.array([True])),
+        classifier_trainer=fit_boundary_classifier,
+        iterations=4,
+        candidate_count=2,
+        sampling_function=lambda box, count, rng: np.resize(np.array([[0.25], [0.75]]), (count, 1)),
+        max_evaluations=1,
+    )
+    assert result.completed_rounds == 1
+    assert result.effective_options.maximum_evaluations == 1
+    messages = [record.getMessage() for record in caplog.records]
+    assert any("evaluation_budget" in message and "1" in message for message in messages)
+
+
+def test_resumed_multioutput_svm_broadcasts_scalar_limits_without_copying_model() -> None:
+    """Resuming accepts the same scalar limits and need not copy a live classifier."""
+    fitted = train_svm_classifier(np.array([[0.0], [1.0]]), np.array([True, False]))
+
+    class LiveClassifier:
+        design_samples = fitted.design_samples
+        labels = fitted.labels
+
+        def predict(self, designs: np.ndarray) -> object:
+            return fitted.predict(designs)
+
+        def __deepcopy__(self, memo: object) -> object:
+            raise TypeError("live resources")
+
+    result = train_svm_active(
+        lambda x: np.column_stack((x[:, 0], x[:, 0] ** 2)),
+        UNIT_BOX,
+        upper_limits=0.75,
+        initial_model=LiveClassifier(),
+        iterations=1,
+        candidate_count=3,
+        sampling_function=lambda box, count, rng: np.linspace(0.2, 0.8, count)[:, None],
+        retain_candidates=False,
+        logging_level="off",
+    )
+    assert result.iterations[0].performance.shape[1] == 2
+    assert result.iterations[0].model_before_update is None
+    assert result.iterations[0].candidate_designs.size == 0
+
+
+@pytest.mark.parametrize("retry", [False, True])
+def test_classifier_query_boundary_precedes_expensive_evaluation(retry: bool) -> None:
+    """Both standard and retry prediction batches reject missing result rows."""
+
+    class MalformedClassifier(BoundaryClassifier):
+        def predict(self, designs: np.ndarray) -> ClassificationPrediction:
+            """Violate the selected query batch while keeping the other valid."""
+            rows = designs.shape[0]
+            if not retry or rows > 2:
+                rows -= 1
+            return ClassificationPrediction(np.ones(rows, dtype=bool), np.zeros(rows))
+
+    with pytest.raises(ValueError, match="classification_batch"):
+        train_svm_active(
+            forbidden,
+            UNIT_BOX,
+            initial_model=MalformedClassifier(np.array([[0.25]]), np.array([True])),
+            iterations=1,
+            candidate_count=2,
+            duplicate_retry_multiplier=2,
+            sampling_function=lambda box, count, rng: np.full((count, 1), 0.25),
+            logging_level="off",
+        )
 
 
 def test_initial_ledger_filters_known_and_duplicate_rows_before_evaluation() -> None:
@@ -63,7 +303,7 @@ def test_initial_ledger_filters_known_and_duplicate_rows_before_evaluation() -> 
 
     result = train_svm_active(
         measure,
-        Box([0.0], [1.0]),
+        UNIT_BOX,
         iterations=0,
         number_initial_evaluations=4,
         initial_sampling_function=lambda box, count, rng: np.array([[0.0], [0.5], [0.5], [1.0]]),
@@ -71,7 +311,6 @@ def test_initial_ledger_filters_known_and_duplicate_rows_before_evaluation() -> 
         classifier_trainer=fit_boundary_classifier,
         logging_level="off",
     )
-
     assert_allclose(evaluated, [[0.5]], atol=1e-12)
     assert_allclose(result.design_samples, [[0.5]], atol=1e-12)
     assert_allclose(result.performance_measures, [[-0.1]], atol=1e-12)
@@ -83,14 +322,9 @@ def test_initial_ledger_filters_known_and_duplicate_rows_before_evaluation() -> 
 
 def test_exhausted_initial_ledger_returns_unavailable_model_without_labels() -> None:
     """Known coordinates alone cannot create responses or a fitted classifier."""
-
-    def forbidden(*args: object, **kwargs: object) -> None:
-        """Reject any attempted physical evaluation or fit without novel rows."""
-        raise AssertionError("known-only initialization must not evaluate or fit")
-
     result = train_svm_active(
         forbidden,
-        Box([0.0], [1.0]),
+        UNIT_BOX,
         iterations=2,
         number_initial_evaluations=2,
         initial_sampling_function=lambda box, count, rng: np.array([[0.0], [1.0]]),
@@ -98,7 +332,6 @@ def test_exhausted_initial_ledger_returns_unavailable_model_without_labels() -> 
         classifier_trainer=forbidden,
         logging_level="off",
     )
-
     assert result.model is None
     assert result.stop_reason == "no_novel_designs"
     assert result.design_samples.shape == (0, 1)
@@ -124,7 +357,7 @@ def test_resumed_ledger_excludes_rows_absent_from_classifier_training_data() -> 
 
     result = train_svm_active(
         measure,
-        Box([0.0], [1.0]),
+        UNIT_BOX,
         initial_model=BoundaryClassifier(np.array([[0.5]]), np.array([False])),
         initial_evaluation_ledger=np.array([[0.6]]),
         classifier_trainer=fit_boundary_classifier,
@@ -133,7 +366,6 @@ def test_resumed_ledger_excludes_rows_absent_from_classifier_training_data() -> 
         iterations=1,
         logging_level="off",
     )
-
     assert_allclose(evaluated, [[0.7]], atol=1e-12)
     assert result.evaluated_rows == 1
     assert_allclose(np.sort(result.evaluation_ledger[:, 0]), [0.5, 0.6, 0.7], atol=1e-12)
@@ -143,15 +375,9 @@ def test_resumed_ledger_excludes_rows_absent_from_classifier_training_data() -> 
 def test_classifier_resume_accepts_history_outside_narrower_proposal_box(iterations: int) -> None:
     """Retain old labels while a narrow proposal box bounds new physical observations.
 
-    Parameters
-    ----------
-    iterations : int
-        Zero checks passive resume. One checks new bounded evaluation.
-
-    Notes
-    -----
     Proposal bounds preserve the response limits that define historical labels.
     The ledger excludes a previously evaluated point absent from fitted data.
+    Zero iterations check passive resume. One iteration checks new bounded evaluation.
     """
     evaluated: list[np.ndarray] = []
 
@@ -190,11 +416,6 @@ def test_classifier_resume_rejects_new_candidates_outside_narrower_box() -> None
     Broad-domain labels stay valid because the feasibility rule is unchanged.
     The sampler must still obey the current proposal box.
     """
-
-    def forbidden(designs: np.ndarray) -> np.ndarray:
-        """Fail if an invalid candidate reaches physical evaluation."""
-        raise AssertionError("exterior candidates must not be evaluated")
-
     with pytest.raises(ValueError, match="out-of-bounds"):
         train_svm_active(
             forbidden,
@@ -210,14 +431,9 @@ def test_classifier_resume_rejects_new_candidates_outside_narrower_box() -> None
 @pytest.mark.parametrize("initial", [False, True])
 def test_repeat_control_preserves_multiple_observations_at_one_coordinate(initial: bool) -> None:
     """Enabled repeats retain both same-coordinate observations and their different labels."""
-
-    def measure(designs: np.ndarray) -> np.ndarray:
-        """Model two noisy observations with different signs at the same coordinate."""
-        return np.array([[-0.1], [0.1]])
-
     result = train_svm_active(
-        measure,
-        Box([0.0], [1.0]),
+        lambda designs: np.array([[-0.1], [0.1]]),
+        UNIT_BOX,
         initial_model=None if initial else BoundaryClassifier(np.array([[0.5]]), np.array([False])),
         initial_evaluation_ledger=np.array([[0.5]]),
         classifier_trainer=fit_boundary_classifier,
@@ -230,7 +446,6 @@ def test_repeat_control_preserves_multiple_observations_at_one_coordinate(initia
         allow_repeated_evaluations=True,
         logging_level="off",
     )
-
     assert result.evaluated_rows == 2
     assert_array_equal(result.labels[-2:], [True, False])
     assert_allclose(result.design_samples[-2:], [[0.5], [0.5]], atol=1e-12)
@@ -249,7 +464,7 @@ def test_duplicate_retry_pool_multiplies_the_candidate_count_and_finds_a_novel_d
 
     result = train_svm_active(
         lambda designs: designs[:, :1],
-        Box([0.0], [1.0]),
+        UNIT_BOX,
         initial_model=BoundaryClassifier(np.array([[0.5]]), np.array([False])),
         classifier_trainer=fit_boundary_classifier,
         candidate_count=2,
@@ -258,7 +473,6 @@ def test_duplicate_retry_pool_multiplies_the_candidate_count_and_finds_a_novel_d
         iterations=1,
         logging_level="off",
     )
-
     assert result.iterations[0].used_duplicate_retry
     # The retry pool holds candidate_count * duplicate_retry_multiplier = 2 * 10 rows.
     assert result.iterations[0].candidate_designs.shape == (20, 1)
@@ -266,50 +480,60 @@ def test_duplicate_retry_pool_multiplies_the_candidate_count_and_finds_a_novel_d
     assert result.evaluated_rows == 1
 
 
+def test_svm_duplicate_retry_leaves_known_rows_unevaluated() -> None:
+    """A duplicate retry that finds only known rows evaluates no design."""
+    result = train_svm_active(
+        forbidden,
+        UNIT_BOX,
+        initial_model=BoundaryClassifier(np.array([[0.5]]), np.array([True])),
+        classifier_trainer=fit_boundary_classifier,
+        candidate_count=2,
+        sampling_function=lambda box, count, rng: np.full((count, 1), 0.5),
+        duplicate_retry_multiplier=3,
+        iterations=1,
+        logging_level="off",
+    )
+    assert result.evaluated_rows == 0
+    assert result.iterations[0].used_duplicate_retry
+    assert result.iterations[0].evaluated_designs.shape == (0, 1)
+
+
+def test_svm_resume_selects_novel_ranked_rows_before_batch_truncation() -> None:
+    """Known best-scoring designs are removed before truncating the new-candidate batch."""
+    evaluated: list[np.ndarray] = []
+
+    def measure(x: np.ndarray) -> np.ndarray:
+        evaluated.append(x.copy())
+        return x[:, :1]
+
+    result = train_svm_active(
+        measure,
+        UNIT_BOX,
+        initial_model=BoundaryClassifier(np.array([[0.5]]), np.array([True])),
+        classifier_trainer=fit_boundary_classifier,
+        candidate_count=3,
+        sampling_function=lambda box, count, rng: np.array([[0.5], [0.6], [0.7]]),
+        number_new_samples_per_iteration=2,
+        iterations=3,
+        max_evaluations=1,
+        logging_level="off",
+    )
+    assert_allclose(evaluated[0], [[0.6]], atol=1e-12)
+    assert result.evaluated_rows == 1
+    assert result.stop_reason == "evaluation_budget"
+
+
 @pytest.mark.parametrize("known", [[[np.nan]], [[np.inf]], [[0.2, 0.3]]])
 def test_invalid_initial_evaluation_ledger_fails_before_physical_evaluation(known: object) -> None:
     """Ledger coordinates must be finite and dimensionally compatible."""
-
-    def forbidden(*args: object, **kwargs: object) -> None:
-        """Reject any physical evaluation or fit with malformed ledger inputs."""
-        raise AssertionError("invalid ledger reached expensive work")
-
     with pytest.raises(ValueError, match="initial_evaluation_ledger"):
         train_svm_active(
             forbidden,
-            Box([0.0], [1.0]),
+            UNIT_BOX,
             initial_evaluation_ledger=np.asarray(known),
             classifier_trainer=forbidden,
             logging_level="off",
         )
-
-
-def test_classifier_truth_keeps_negative_infinity_neutral_for_upper_only_bounds() -> None:
-    """A negative-infinity response satisfies an upper-only requirement.
-
-    The finite upper limit remains active in both calls.
-    Adding a finite lower bound rejects that response through the inclusive lower comparison.
-    """
-    measures = np.array([[-np.inf], [0.2], [1.2]])
-
-    assert_array_equal(classify_designs(measures, -np.inf, 1.0), [True, True, False])
-    assert_array_equal(classify_designs(measures, 0.0, 1.0), [False, True, False])
-
-
-@pytest.mark.parametrize("bound", [-np.inf, np.nan])
-def test_classifier_truth_rejects_positive_infinity_when_bounds_are_disabled(bound: float) -> None:
-    """A physical rejection signal never becomes a true label through disabled bounds."""
-    upper = np.inf if bound == -np.inf else np.nan
-    labels = classify_designs(np.array([[-np.inf], [0.0], [np.inf]]), bound, upper)
-
-    assert_array_equal(labels, [True, True, False])
-
-
-@pytest.mark.parametrize("measures", [[[np.nan]], [[[0.0]]], [["invalid"]]])
-def test_classifier_truth_rejects_nan_or_malformed_measure_arrays(measures: object) -> None:
-    """Signed-infinity support does not accept missing or malformed physical truth."""
-    with pytest.raises(ValueError, match="measures"):
-        classify_designs(np.asarray(measures))
 
 
 @pytest.mark.parametrize("initial", [False, True])
@@ -329,7 +553,7 @@ def test_svm_physical_truth_preserves_requirement_signals_and_fits_boolean_label
 
     result = train_svm_active(
         truth,
-        Box([0.0], [1.0]),
+        UNIT_BOX,
         lower_limits=-np.inf,
         upper_limits=np.inf,
         initial_model=None if initial else BoundaryClassifier(np.array([[0.1]]), np.array([False])),
@@ -374,7 +598,7 @@ def test_unselected_positive_infinity_does_not_change_classifier_labels(choice: 
 
     result = train_svm_active(
         truth,
-        Box([0.0], [1.0]),
+        UNIT_BOX,
         classifier_trainer=fit_boundary_classifier,
         measure_choice=choice,
         number_initial_evaluations=1,
@@ -382,26 +606,20 @@ def test_unselected_positive_infinity_does_not_change_classifier_labels(choice: 
         iterations=0,
         logging_level="off",
     )
-
     assert_array_equal(result.labels, [True])
 
 
 @pytest.mark.parametrize("initial", [False, True])
 def test_svm_nan_truth_still_fails_before_training(initial: bool) -> None:
     """Initialization and update fitting reject NaN instead of inventing a false label."""
-
-    def forbidden_fit(*args: object, **kwargs: object) -> None:
-        """Reject training when physical truth is malformed."""
-        raise AssertionError("NaN truth reached classifier training")
-
     with pytest.raises(ValueError, match="performance"):
         train_svm_active(
             lambda designs: np.full_like(designs, np.nan),
-            Box([0.0], [1.0]),
+            UNIT_BOX,
             initial_model=None
             if initial
             else BoundaryClassifier(np.array([[0.1]]), np.array([False])),
-            classifier_trainer=forbidden_fit,
+            classifier_trainer=forbidden,
             number_initial_evaluations=1,
             candidate_count=1,
             initial_sampling_function=lambda box, count, rng: np.array([[0.5]]),
