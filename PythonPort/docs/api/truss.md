@@ -70,25 +70,18 @@ For at most 32 free coordinates, it uses the exact inverse one-norm.
 For larger systems, it uses lower estimates from evaluated vectors.
 It does not change global random state.
 
-Use `PreparedTrussApplication(definition, work_policy=...)` to retain fixed
-geometry across separate five-property batches. Its `evaluate()` method and
-both fixed/dependent material wrappers accept the optional material-feasibility
-estimator, including callable objects whose Boolean value is false. Supplied
+Use `PreparedTrussApplication(definition)` to retain fixed geometry across
+separate batches; pass it as `prepared=` to the tube evaluators. These evaluators
+accept the optional material-feasibility estimator, including callable objects whose Boolean value is false. Supplied
 channels retain their widths for empty batches.
 Not-a-number (NaN) placeholders mark movable coordinates in the application definition.
 These coordinates require the movable-node path, which prepares the changed geometry for each row.
 
-`TrussWorkPolicy(resource_policy=ResourceBudgetPolicy(), batch_size=256)` limits
-owned assembly, QR workspace, output snapshots and convenience design expansion
-using integer pre-allocation estimates. Wrappers expand at most `batch_size`
-rows at once; complete returned arrays still need to fit the policy. Results
-retain the effective policy and batch memory estimate. Sparse factor fill and
-allocations inside caller-supplied functions are outside these repeatable estimates. All
-available calculated response channels must be finite. Explicit absent mass/buckling
-signals and rejected movable-node design rows remain separate.
-Representable physical products use binary exponent scaling.
+The supported input domain is ordinary engineering magnitudes in double precision.
+Formulas use their plain form; a response that is not finite raises `ValueError`
+that names the quantity. Explicit absent mass/buckling signals and rejected
+movable-node design rows remain separate.
 Continuous compliance interpolates positive material profiles and integrates over a unit spatial coordinate.
-Local interpolation scales preserve small endpoints without normalizing the entire material profile.
 Compliance measures extension per unit force. Parallel stiffness sums the reciprocals of the two bar compliances.
 Configured quadrature counts set the uniform points used to approximate reciprocal-rigidity integrals.
 Increasing a count increases interpolation and integration work and can resolve more profile variation.

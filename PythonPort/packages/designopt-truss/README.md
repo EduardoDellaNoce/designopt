@@ -68,7 +68,7 @@ Strong sensitivity to small input changes is ill-conditioning.
 Stable systems with verified equilibrium can remain valid despite ill-conditioning.
 Condition estimates above `1e12` produce a warning and indicate sensitivity to perturbed input data.
 Results include `conditioning_estimate` and `equilibrium_backward_error`.
-Unresolved rigidity at floating-point precision and unrepresentable numeric ranges raise explicit errors.
+Unresolved rigidity at floating-point precision raises `TrussDesignRejectedError`.
 
 ## Application output columns
 
@@ -94,8 +94,6 @@ Callers cannot supply those derived fields.
 QR expresses a matrix as an orthogonal matrix times an upper triangular matrix.
 Each independent supported subsystem uses the threshold `eps * max(block.shape)`.
 
-The retained resource policy checks QR workspace estimates before dense allocation.
-A resource rejection reports unavailable work capacity; it does not establish a mechanism.
 Reuse prepared geometry with `analyze_truss(model, geometry=geometry)` when materials or loads change.
 Coordinates and connectivity must still match.
 If supports change, the solver repeats their rigidity check.
@@ -108,8 +106,9 @@ For smaller systems, all basis vectors give the inverse one-norm used by the est
 A low large-system estimate does not certify low sensitivity; the true condition number can be larger.
 The separate equilibrium backward error checks force balance at the returned displacement.
 
-`PreparedTrussApplication(definition, work_policy=TrussWorkPolicy(...))` prepares fixed geometry for repeated batches.
-Its `evaluate()` method and both material wrappers retain every supplied `material_feasibility_estimator`.
+`PreparedTrussApplication(definition)` prepares fixed geometry once for repeated batches.
+Pass it as `prepared=` to `evaluate_truss_bar_properties` and to both material wrappers.
+Each of these evaluators retains every supplied `material_feasibility_estimator`.
 This includes callable objects whose Boolean value is false. A callable object supports calls with parentheses, like a function.
 Only `None` omits the material-feasibility output group.
 Empty batches retain the defined output widths.
@@ -118,38 +117,34 @@ Definitions accept array-like source values.
 At construction, they validate force and support dimensions and exact integer connectivity within node bounds.
 For movable-node designs, fill the NaN coordinates and prepare geometry separately for each design.
 
-## Resource estimates and numeric range
+## Supported numeric domain
 
-`TrussWorkPolicy` combines a shared `ResourceBudgetPolicy` with `batch_size=256` by default.
-Integer allocation estimates cover assembly arrays, dense rigidity workspace, returned arrays, and expanded convenience designs.
-The component checks those estimates before creating the corresponding arrays.
-Wrappers expand bounded chunks, but complete returned arrays must still fit the policy.
-Results retain the effective policy and batch estimate.
-Sparse factorization can create additional nonzero entries, called fill.
-That extra storage and arrays created by supplied functions are outside these estimates.
+The supported input domain is ordinary engineering magnitudes in double precision.
+The formulas use their plain form, for example `E*A/L` for axial stiffness.
+They do not rescale products that leave the double-precision range.
+A response that is not finite raises `ValueError` that names the quantity, such as stiffness, displacement, mass, or stress.
+This error is not a `TrussDesignRejectedError`, so a range failure never appears as a structural rejection.
 
-Material products and quotients use binary exponent scaling to avoid intermediate overflow.
+## Continuous bars and response signals
+
 Continuous-bar models return the sum of two axial stiffnesses.
 Interpolate positive modulus and area profiles over a unit spatial coordinate.
-Local profile scales retain small control values beside large neighbors.
 Compliance is extension per unit axial force; stiffness is its reciprocal.
 Integrating reciprocal axial rigidity gives each bar's compliance.
 The required `interpolation_points` count sets a uniform compliance quadrature grid for each bar.
 More points increase work and can better resolve narrow low-rigidity regions.
 A coarse grid can miss those regions, although they can dominate compliance.
 No quadrature error bound is returned. Repeat with a finer grid and check that stiffness stabilizes.
-Binary exponent arithmetic combines material factors before reconstructing the final parallel stiffness.
 Available calculated response output groups must be finite: they cannot contain NaN or infinity.
 Movable-node evaluation preserves unavailable mass and buckling as negative infinity by default.
 These signals satisfy upper-only requirements and retain the fixed column layout.
 Known geometry or equilibrium failures return positive infinity in the affected design row.
 Other rows remain usable. Low-level analysis identifies these failures with `TrussDesignRejectedError`.
-Malformed inputs, resource limits, and numerical range failures remain diagnostic errors.
-Unrepresentable mass, stress, or stiffness raises a range error that names the affected quantity.
+Malformed inputs and numeric range failures remain `ValueError` diagnostics.
 
 For tube designs, specify radius and wall fraction with `thickness = radius * fraction` and `0 < fraction <= 1`.
 This parameterization avoids invalid independent radius and thickness draws.
-Thin-section formulas use factored products instead of subtracting nearly equal radius powers.
+The tube area uses the factored form `pi*t*(2*r - t)` instead of subtracting nearly equal squared radii.
 
 ## Plotting failure cleanup
 

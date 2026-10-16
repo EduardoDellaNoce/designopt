@@ -1,8 +1,6 @@
-"""Test truss validation, numerical range, geometry reuse, and plotting failure cleanup.
+"""Test truss validation, geometry reuse, and plotting failure cleanup.
 
-Controlled test data with formula-based expected results expose physical responses across
-extreme material scales. Prepared geometry must preserve rigidity checks while rebuilding
-responses for new inputs.
+Prepared geometry must preserve rigidity checks while rebuilding responses for new inputs.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -16,24 +14,17 @@ import pytest
 from matplotlib.figure import Figure
 from numpy.testing import assert_allclose
 
-from designopt.core.resources import ResourceBudgetPolicy
 from designopt.truss import (
     PreparedTrussApplication,
     TrussApplicationDefinition,
-    TrussGeometry,
     TrussModel,
-    TrussWorkPolicy,
     analyze_truss,
-    evaluate_movable_node_truss,
     evaluate_truss_bar_properties,
     evaluate_truss_bar_properties_dependent_material,
     evaluate_truss_bar_properties_fixed_material,
     prepare_truss_geometry,
     truss_stress,
-    two_bar_continuous_area_stiffness,
-    two_bar_continuous_stiffness,
 )
-from designopt.truss._numerics import positive_product_quotient, require_available_values
 from designopt.truss.plotting import plot_truss_deformation, plot_truss_element_response
 
 
@@ -125,8 +116,6 @@ def test_prepared_geometry_rebuilds_response_for_changed_loads() -> None:
     assert_allclose(reused.displacements, fresh.displacements, rtol=1e-12, atol=1e-12)
     assert_allclose(reused.displacements[1, 0], 0.2, atol=1e-12)
     assert_allclose(reused.stress, [20.0], atol=1e-12)
-    with pytest.raises(ValueError, match="work_policy"):
-        analyze_truss(changed, geometry=geometry, work_policy=TrussWorkPolicy(batch_size=1))
 
 
 class _FalsyMaterial:
@@ -155,77 +144,6 @@ def test_supplied_falsy_material_has_its_own_retained_channel(rows: int) -> None
     assert_allclose(result.physical_feasibility[:, 1], np.ones(rows), atol=1e-12)
 
 
-@pytest.mark.parametrize("scale", [1e200, 1e-200])
-def test_continuous_constant_bars_preserve_representable_extreme_stiffness(scale: float) -> None:
-    """Verify each constant bar returns E*A/L=scale without forming an overflowing E*A product."""
-    result = two_bar_continuous_stiffness(
-        [[scale] * 8], lengths=(scale, scale), interpolation_points=5
-    )
-    assert_allclose(result, [2.0 * scale], rtol=1e-12, atol=0.0)
-    fixed = two_bar_continuous_area_stiffness(
-        [[scale] * 4],
-        lengths=(scale, scale),
-        young_moduli=(scale, scale),
-        interpolation_points=5,
-    )
-    assert_allclose(fixed, [2.0 * scale], rtol=1e-12, atol=0.0)
-
-
-@pytest.mark.parametrize("scale", [1e200, 1e-200])
-def test_positive_product_quotient_avoids_unrepresentable_intermediate_product(
-    scale: float,
-) -> None:
-    """Verify binary exponent arithmetic returns a representable product after extreme-factor
-    cancellation.
-    """
-    result = positive_product_quotient((scale, [scale, 2.0 * scale]), (scale,), name="area")
-    assert_allclose(result, [scale, 2.0 * scale], rtol=1e-12, atol=0.0)
-
-
-@pytest.mark.parametrize("scale", [1e200, 1e-200])
-def test_positive_product_quotient_rejects_truly_unrepresentable_nonzero_result(
-    scale: float,
-) -> None:
-    """Verify unrepresentable nonzero results raise errors for both overflow and underflow."""
-    with pytest.raises(ValueError, match="area"):
-        positive_product_quotient((scale, scale), name="area")
-
-
-def test_positive_product_quotient_preserves_zero_through_extreme_factor_ranges() -> None:
-    """Verify genuine zero demands remain zero across extreme factor ranges."""
-    result = positive_product_quotient(
-        (0.0, 1e308, 1e308), (1e-308,), name="demand", allow_zero=True
-    )
-    assert_allclose(result, 0.0, atol=1e-12)
-
-
-def test_positive_product_quotient_does_not_hide_available_overflow_with_zero_rows() -> None:
-    """Verify a zero numerator in another row does not hide a nonzero result's overflow."""
-    with pytest.raises(ValueError, match="demand"):
-        positive_product_quotient(([0.0, 1.0], 1e308, 1e308), name="demand", allow_zero=True)
-
-
-def test_positive_product_quotient_retains_representable_subnormal_values() -> None:
-    """Verify representable subnormal results (nonzero values below the normal floating-point
-    magnitude range) survive cancellation of extreme material factors.
-    """
-    result = positive_product_quotient((1e-308, 1e-200), (1e-200,), name="area")
-    assert_allclose(result, 1e-308, rtol=1e-12, atol=0.0)
-
-
-def test_response_qualification_preserves_only_explicit_absent_sentinels() -> None:
-    """Verify explicit absent-measure markers do not permit invalid available values."""
-    result = require_available_values([[1.0, -np.inf]], name="response", allow_absent=True)
-    assert_allclose(result[:, 0], [1.0], atol=1e-12)
-    assert np.isneginf(result[0, 1])
-    for value in (np.nan, np.inf, -np.inf):
-        with pytest.raises(ValueError, match="response"):
-            require_available_values([[value]], name="response")
-    for value in (np.nan, np.inf):
-        with pytest.raises(ValueError, match="response"):
-            require_available_values([[value]], name="response", allow_absent=True)
-
-
 def test_thin_tube_cancellation_does_not_erase_mass() -> None:
     """Verify very thin tubes retain nonzero analytic mass despite radius-rounding limits."""
     definition = replace(_definition(), node_forces=np.zeros((2, 2)))
@@ -234,17 +152,8 @@ def test_thin_tube_cancellation_does_not_erase_mass() -> None:
     assert "stress_to_yield_ratio[0]" in result.performance_names
 
 
-def test_unrepresentable_available_mass_and_stress_fail_explicitly() -> None:
-    """Verify unrepresentable available mass or stress raises a contextual range error."""
-    with pytest.raises(ValueError, match="mass"):
-        evaluate_movable_node_truss(
-            np.empty((1, 0)),
-            _definition(),
-            cross_section_areas=2.0,
-            young_moduli=10.0,
-            density=1e308,
-            available_measures_only=True,
-        )
+def test_stress_that_is_not_finite_raises_value_error() -> None:
+    """Force 1e308 on area 1e-308 gives a stress outside the floating-point range."""
     with pytest.raises(ValueError, match="stress"):
         truss_stress([[-1e308, 1e308]], 1e-308)
 
@@ -269,30 +178,16 @@ def test_application_source_validation_precedes_any_empty_batch(
         replace(_definition(), **{parameter: value})
 
 
-def test_work_policy_rejects_assembly_and_result_estimates() -> None:
-    """Verify small work-policy limits reject planned assembly and result allocations."""
-    with pytest.raises(OverflowError, match="truss assembly"):
-        TrussGeometry(
-            [[0.0, 0.0], [1.0, 0.0]],
-            [[0, 1]],
-            work_policy=TrussWorkPolicy(ResourceBudgetPolicy(maximum_memory_estimate_bytes=100)),
-        )
-    with pytest.raises(OverflowError, match="truss batch"):
-        evaluate_truss_bar_properties(
-            np.tile([1.0] * 5, (30, 1)),
-            _definition(),
-            work_policy=TrussWorkPolicy(ResourceBudgetPolicy(maximum_memory_estimate_bytes=2000)),
-        )
-
-
-def test_prepared_chunked_wrappers_forward_material_feasibility() -> None:
+def test_prepared_material_wrappers_forward_material_feasibility() -> None:
     """Both material wrappers forward feasibility supplied functions and match full-property
     results.
     """
-    context = PreparedTrussApplication(_definition(), TrussWorkPolicy(batch_size=1))
+    context = PreparedTrussApplication(_definition())
     designs = [[1.0, 1.0, 10.0], [2.0, 1.0, 20.0]]
-    expected = context.evaluate(
+    expected = evaluate_truss_bar_properties(
         [[1.0, 1.0, 10.0, 1.0, 10.0], [2.0, 1.0, 20.0, 1.0, 10.0]],
+        context.definition,
+        prepared=context,
         material_feasibility_estimator=_FalsyMaterial(),
     )
     fixed = evaluate_truss_bar_properties_fixed_material(
@@ -314,8 +209,6 @@ def test_prepared_chunked_wrappers_forward_material_feasibility() -> None:
     for result in (fixed, dependent):
         assert_allclose(result.performance, expected.performance, rtol=1e-12, atol=1e-12)
         assert_allclose(result.physical_feasibility, expected.physical_feasibility, atol=1e-12)
-        assert result.work_policy.batch_size == 1
-        assert result.owned_memory_estimate_bytes > result.performance.nbytes
 
 
 def test_restored_prepared_context_evaluates_new_design() -> None:
@@ -325,10 +218,12 @@ def test_restored_prepared_context_evaluates_new_design() -> None:
     Unit density gives mass pi; yield strength ten gives stress ratio 1/pi.
     Tension gives zero buckling demand, and thickness equal to radius gives zero geometry deficit.
     """
-    context = PreparedTrussApplication(_definition(), TrussWorkPolicy(batch_size=1))
-    restored = pickle.loads(pickle.dumps(context))
-    result = restored.evaluate(
-        [[1.0, 1.0, 10.0, 1.0, 10.0]], material_feasibility_estimator=_FalsyMaterial()
+    restored = pickle.loads(pickle.dumps(PreparedTrussApplication(_definition())))
+    result = evaluate_truss_bar_properties(
+        [[1.0, 1.0, 10.0, 1.0, 10.0]],
+        restored.definition,
+        prepared=restored,
+        material_feasibility_estimator=_FalsyMaterial(),
     )
     assert_allclose(
         result.performance,

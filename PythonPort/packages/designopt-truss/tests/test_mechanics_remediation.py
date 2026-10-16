@@ -19,7 +19,12 @@ from matplotlib.collections import PathCollection
 from matplotlib.figure import Figure
 from numpy.testing import assert_allclose
 
-from designopt.truss.analysis import TrussModel, analyze_truss, truss_strain
+from designopt.truss.analysis import (
+    TrussDesignRejectedError,
+    TrussModel,
+    analyze_truss,
+    truss_strain,
+)
 from designopt.truss.models import (
     TrussApplicationDefinition,
     evaluate_movable_node_truss,
@@ -290,11 +295,11 @@ def test_translated_unit_bar_keeps_local_response() -> None:
     assert_allclose(result.displacements, [[0.0, 0.0], [0.1, 0.0]], atol=1e-12)
 
 
-@pytest.mark.parametrize("load", [1e-200, 1e200])
+@pytest.mark.parametrize("load", [1e-9, 1e9])
 def test_equilibrium_acceptance_uses_the_applied_force_scale(load: float) -> None:
     """Verify equilibrium checks use the applied force scale.
 
-    The unit bar keeps axial stiffness E*A/L = 10 for both extreme loads.
+    The unit bar keeps axial stiffness E*A/L = 10 for both loads.
     Its displacement is load/10. The equilibrium check uses the applied force magnitude.
     """
     model = TrussModel([[0.0], [1.0]], [[0, 1]], 1.0, 10.0, [[0.0], [load]], [[True], [False]])
@@ -321,43 +326,16 @@ def test_nearly_parallel_rigid_bars_keep_the_analytic_transverse_response() -> N
     assert_allclose(result.displacements[2], [0.0, 1.0], atol=1e-12)
 
 
-def test_long_prescribed_bar_has_finite_constitutive_and_geometric_strain() -> None:
-    """Verify a 1e199 extension of a 1e200 bar gives strain and unit-modulus stress .1."""
-    model = TrussModel([[0.0], [1e200]], [[0, 1]], 1.0, 1.0, [[0.0], [0.0]], [[0.0], [1e199]])
-    result = analyze_truss(model)
-    assert_allclose(result.strain, [0.1], rtol=1e-12)
-    assert_allclose(result.stress, [0.1], rtol=1e-12)
-    assert_allclose(
-        truss_strain(model.node_positions, result.displacements, [[0, 1]]), [0.1], rtol=1e-12
-    )
+def test_stiffness_outside_the_floating_point_range_is_a_value_error() -> None:
+    """Verify E=A=1e200 on a unit bar raises ValueError, not a structural rejection.
 
-
-@pytest.mark.parametrize(
-    "prescribed,load,expected", [([0.0, np.nan], 1.0, 1e-200), ([0.0, 1.0], 0.0, 1.0)]
-)
-def test_representable_stiffness_avoids_material_product_overflow(
-    prescribed: list[float],
-    load: float,
-    expected: float,
-) -> None:
-    """Verify E=A=L=1e200 gives stiffness 1e200 for free and prescribed endpoints.
-
-    Exponent scaling avoids an overflowing intermediate E*A product.
+    The product E*A/L = 1e400 exceeds the double-precision range, which is outside the
+    supported input domain.
     """
-    model = TrussModel(
-        [[0.0], [1e200]],
-        [[0, 1]],
-        1e200,
-        1e200,
-        [[0.0], [load]],
-        np.asarray(prescribed)[:, None],
-    )
-    result = analyze_truss(model)
-    assert_allclose(result.displacements[1], [expected], rtol=1e-12, atol=0.0)
-    assert np.isfinite(result.axial_forces).all()
-    assert_allclose(
-        result.axial_forces, [[-1e200 * expected, 1e200 * expected]], rtol=1e-12, atol=0.0
-    )
+    model = TrussModel([[0.0], [1.0]], [[0, 1]], 1e200, 1e200, [[0.0], [1.0]], [[True], [False]])
+    with pytest.raises(ValueError, match="stiffness") as failure:
+        analyze_truss(model)
+    assert not isinstance(failure.value, TrussDesignRejectedError)
 
 
 def test_geometric_strain_remains_distinct_from_linear_constitutive_strain() -> None:

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Behavior change: the supported numeric domain is ordinary engineering magnitudes in double precision.
+  The formulas use their plain form. The binary-exponent rescue for products outside the double-precision range is removed.
+  Such inputs now raise `ValueError` that names the quantity. In-domain results are unchanged (relative difference at most 2e-15).
+- Behavior change: remove `TrussWorkPolicy`, every `work_policy` parameter, and the memory estimates.
+  `TrussBarEvaluation` no longer has `work_policy` or `owned_memory_estimate_bytes`.
+  Material wrappers evaluate the full batch at once instead of in chunks of 256 designs.
+- Behavior change: remove `PreparedTrussApplication.evaluate`. Pass the record as `prepared=` to the tube evaluators.
+- The three tube evaluators share one evaluation routine instead of forwarding through each other.
+
 - Document movable-coordinate ordering and ideal pinned Euler buckling assumptions and units.
   Clarify that the force-scale test keeps stiffness fixed.
 
@@ -12,7 +21,7 @@
 - Explain profile integration, prepared geometry, failure diagnostics, and plotting ownership in practical help sections.
   Correct the profile guide. Test restored contexts through physical results and restore random and figure state after failure.
 
-- Integrate reciprocal material profiles in a scaled coordinate. Preserve finite compliance when intermediate products would overflow.
+- Integrate reciprocal material profiles in a scaled coordinate.
   Validate fixed material properties even when the requested design batch is empty.
 - Normalize condition estimates while retaining mechanism diagnostics and physical scale.
   Reject nonfinite deformed coordinates before creating plot artists. Preserve caller-owned axes.
