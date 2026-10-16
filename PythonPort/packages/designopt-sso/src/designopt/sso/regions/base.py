@@ -234,6 +234,19 @@ def _shape_definition(
     return np.asarray(shape, dtype=bool)
 
 
+def _extreme_evidence(definition: RegionDefinition) -> FloatArray:
+    """Return the evidence rows that hold coordinate extrema of all rows and of inside rows.
+
+    Corner and planar updates, and corner growth, keep only these earlier rows. They add the
+    new samples, moved copies, and cut anchors. The kept
+    rows preserve the lower and upper bound of every coordinate, for all and for inside
+    evidence. Without this rule the evidence grows every iteration. Measure estimates draw
+    ``measure_estimation_factor`` samples per evidence row, so their cost would grow with it.
+    """
+    keep = _shape_definition(definition.samples, definition.is_inside, include_anchors=False)
+    return np.asarray(definition.samples[keep], dtype=np.float64)
+
+
 def _bounding_box_shape_definition(
     samples: FloatArray,
     is_inside: BoolArray,

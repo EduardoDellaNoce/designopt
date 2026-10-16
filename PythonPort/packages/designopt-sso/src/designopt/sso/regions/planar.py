@@ -40,6 +40,7 @@ from .base import (
     _binary_logical,
     _definition_boxes,
     _estimate_measure,
+    _extreme_evidence,
     _integer,
     _points,
     _positive_integer,
@@ -895,6 +896,8 @@ class PlanarRegion(ImmutableArrayRecord):
         That separate pass uses bounded half-space linear programs with default
         parallel and redundancy tolerances of 1e-10 and no decimal rounding.
         Finite sample evidence does not certify a cut as redundant.
+        The merged evidence keeps only the coordinate extrema of the earlier evidence (see
+        :func:`_extreme_evidence`), then adds the new samples and all cut anchors.
         """
         combined = self.cuts + tuple(cuts)
         new_points = (
@@ -906,7 +909,7 @@ class PlanarRegion(ImmutableArrayRecord):
             return replace(self.generated(new_points, combined), sampling_bounds=self.sampling_box)
         evidence = np.vstack(
             (
-                self.definition.samples,
+                _extreme_evidence(self.definition),
                 new_points,
                 *(cut.anchor[None, :] for cut in combined),
             )

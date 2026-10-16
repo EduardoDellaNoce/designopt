@@ -2,8 +2,13 @@
 
 ## Unreleased
 
+- Behavior change (approved result change): corner and planar region updates, and corner growth, keep only the coordinate
+  extrema of earlier evidence. They add the new samples, moved copies, and cut anchors.
+  Before, every earlier row stayed, so evidence and measure cost grew each iteration and runs stopped early with `work-limit`.
+  On the separable two-component test, default runs now complete 40 iterations with region lengths near the exact 2 and 1.
+  Region shapes differ from earlier releases from about iteration 4. Measure estimates use fewer samples, so they are less precise.
 - Behavior change: `optimize_components` ends with `work-limit` when a region measure estimate exceeds its sample budget.
-  Before, the error escaped and the run crashed, for example with default options on two separable components.
+  Before, the error escaped and the run crashed.
   The run keeps the last regions that have a measure. Region estimates now raise `GeometryUnavailableError`
   with status `work-limit` for this case; it is still a `ValueError`.
 - Behavior change: an incomplete trim no longer stops a component run; the search continues, as box runs already did.

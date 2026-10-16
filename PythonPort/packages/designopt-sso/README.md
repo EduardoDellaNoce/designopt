@@ -78,7 +78,8 @@ Before geometry is generated, a bounded candidate classifies designs within its 
 This envelope is the box used to generate trial points.
 An undefined region measure remains unavailable as `None`.
 `BoundingBoxRegion.initialize_from_box` generates box geometry and evidence immediately, so its measure is available.
-`generate_candidate_space` replaces geometry and retained evidence. `update_candidate_space` adds evidence to the existing definition.
+`generate_candidate_space` replaces geometry and retained evidence. `update_candidate_space` keeps only the coordinate extrema of the existing evidence, for all and for inside rows, and adds the new samples and cut anchors.
+Corner growth keeps the same extrema plus the moved copies of every earlier row. This rule keeps the evidence bounded. Measure estimates draw `measure_estimation_factor` samples per evidence row, so their cost stays bounded too.
 Expansion grows the proposal envelope within the design domain, including an envelope initialized from a point.
 
 Component optimization accepts planar, corner, bounding-box, and convex-hull candidate regions.

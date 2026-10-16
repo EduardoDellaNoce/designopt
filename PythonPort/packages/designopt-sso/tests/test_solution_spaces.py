@@ -472,6 +472,30 @@ class WorkflowTests(unittest.TestCase):
         assert result.final_component_measure is not None
         np.testing.assert_allclose(result.final_component_measure, [2.0, 1.0], rtol=0.05)
 
+    def test_component_run_with_default_options_runs_to_its_iteration_limit(self) -> None:
+        """Updates keep only the coordinate extrema of earlier evidence, so evidence stays bounded.
+
+        Measure estimates then stay within their sample budget for every iteration.
+        """
+
+        evaluator = MappingEvaluator(
+            lambda designs: np.column_stack((designs[:, 0] ** 2, designs[:, 1] ** 2)),
+            performance_upper=np.array([1.0, 0.25]),
+        )
+        domain = Box(np.array([-2.0, -1.0]), np.array([2.0, 1.0]))
+        layout = ComponentLayout((np.array([0]), np.array([1])), dimension=2)
+        options = ComponentSsoOptions()
+        result = optimize_components(
+            evaluator,
+            np.array([0.0, 0.0]),
+            domain,
+            layout,
+            options=options,
+            rng=np.random.default_rng(19),
+        )
+        self.assertEqual(result.termination_reason, SsoTerminationReason.ITERATION_LIMIT)
+        self.assertEqual(len(result.iterations), options.maximum_iterations)
+
     def test_component_run_stops_with_work_limit_when_a_region_cannot_be_measured(
         self,
     ) -> None:

@@ -330,6 +330,43 @@ class CandidateRegionGeometryBehaviorTests(unittest.TestCase):
             np.array([0.4, 0.4]) - 0.1 / np.sqrt(2),
         )
 
+    def test_region_updates_keep_prior_coordinate_extrema_and_all_new_evidence(self) -> None:
+        """Without cuts, every row is inside, so all-row and inside-row extrema coincide.
+
+        The first four earlier rows hold the coordinate minima and maxima 0.1 and 0.9.
+        The rows (0.4, 0.5) and (0.6, 0.5) bound no coordinate, so an update drops them.
+        """
+
+        bounds = Box(np.zeros(2), np.ones(2))
+        earlier = np.array([[0.1, 0.5], [0.9, 0.5], [0.5, 0.1], [0.5, 0.9], [0.4, 0.5], [0.6, 0.5]])
+        new = np.array([[0.3, 0.3], [0.7, 0.7]])
+        for region in (CornerRemovalRegion(bounds), PlanarRegion(bounds)):
+            updated = region.generated(earlier).update_candidate_space(new)
+            assert updated.definition is not None
+            retained = {tuple(row) for row in updated.definition.samples}
+            self.assertLessEqual({tuple(row) for row in earlier[:4]}, retained)
+            self.assertLessEqual({tuple(row) for row in new}, retained)
+            self.assertFalse({tuple(row) for row in earlier[4:]} & retained)
+
+    def test_corner_growth_keeps_prior_coordinate_extrema_and_moved_copies(self) -> None:
+        """Growth by 0.1 moves each row 0.1 away from and toward the centroid (0.5, 0.5).
+
+        The interior rows (0.4, 0.5) and (0.6, 0.5) are replaced by their moved copies
+        (0.3, 0.5), (0.5, 0.5), and (0.7, 0.5). The four extreme rows stay.
+        """
+
+        bounds = Box(np.zeros(2), np.ones(2))
+        earlier = np.array([[0.1, 0.5], [0.9, 0.5], [0.5, 0.1], [0.5, 0.9], [0.4, 0.5], [0.6, 0.5]])
+        grown = CornerRemovalRegion(bounds).generated(earlier).expanded(0.1)
+        assert grown.definition is not None
+        samples = grown.definition.samples
+        for row in earlier[:4]:
+            self.assertTrue(np.any(np.all(samples == row, axis=1)))
+        for row in ([0.3, 0.5], [0.5, 0.5], [0.7, 0.5]):
+            self.assertTrue(np.any(np.all(np.isclose(samples, row, atol=1e-12), axis=1)))
+        for row in earlier[4:]:
+            self.assertFalse(np.any(np.all(np.isclose(samples, row, atol=1e-12), axis=1)))
+
     def test_corner_shape_flag_and_measure_do_not_touch_global_rng(self) -> None:
         """Honor anchor-shape policy and isolate stochastic measure estimation."""
 

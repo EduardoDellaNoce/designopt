@@ -29,6 +29,7 @@ from .base import (
     _binary_labels,
     _definition_boxes,
     _estimate_measure,
+    _extreme_evidence,
     _points,
     _positive_integer,
     _shape_definition,
@@ -776,6 +777,11 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         -------
         CornerRemovalRegion
             Read-only region containing the retained cuts and merged evidence.
+
+        Notes
+        -----
+        The merged evidence keeps only the coordinate extrema of the earlier evidence (see
+        :func:`_extreme_evidence`), then adds the new samples and all cut anchors.
         """
         combined = self.cuts + tuple(cuts)
         new_points = (
@@ -787,7 +793,7 @@ class CornerRemovalRegion(ImmutableArrayRecord):
             return replace(self.generated(new_points, combined), sampling_bounds=self.sampling_box)
         evidence = np.vstack(
             (
-                self.definition.samples,
+                _extreme_evidence(self.definition),
                 new_points,
                 *(cut.anchor[None, :] for cut in combined),
             )
@@ -950,6 +956,8 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         size as a fraction of the corresponding variable's range.
         Definition evidence moves away from and toward its inside centroid.
         All moved coordinates are clipped to the outer domain before membership is recomputed.
+        The grown evidence keeps the coordinate extrema of the earlier evidence (see
+        :func:`_extreme_evidence`), both moved copies of every earlier row, and the anchors.
         """
         if not np.isfinite(growth_rate) or growth_rate < 0:
             raise ValueError("growth_rate must be nonnegative and finite")
@@ -1048,7 +1056,7 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         )
         evidence = np.vstack(
             (
-                self.definition.samples,
+                _extreme_evidence(self.definition),
                 positive,
                 negative,
                 *(cut.anchor[None, :] for cut in anchors),
