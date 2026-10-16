@@ -894,7 +894,6 @@ class CornerRemovalRegion(ImmutableArrayRecord):
             normalize_variables=self.trimming_options.normalize_variables,
             use_vectorized_operations=self.trimming_options.use_vectorized_operations,
             maximum_candidates=self.trimming_options.maximum_candidates,
-            maximum_work_bytes=self.trimming_options.maximum_work_bytes,
         )
 
     def apply_trimming(

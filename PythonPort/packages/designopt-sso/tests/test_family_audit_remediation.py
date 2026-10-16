@@ -241,9 +241,7 @@ def test_oversized_sampler_is_rejected_before_region_classification(batch_kind: 
     with pytest.raises(ValueError, match="number_samples"):
         random_compatible_groups(
             [UnqueriedRegion(1.0)],
-            options=RandomGroupingOptions(
-                number_samples=1, maximum_classification_cells=1, maximum_work_bytes=72
-            ),
+            options=RandomGroupingOptions(number_samples=1, maximum_classification_cells=1),
             sampler=lambda lower, upper, count, rng: batch,
         )
 

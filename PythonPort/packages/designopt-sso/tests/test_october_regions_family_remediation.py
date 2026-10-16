@@ -10,7 +10,6 @@ from collections.abc import Sequence
 import numpy as np
 import pytest
 
-from designopt.core.resources import ResourceBudgetPolicy
 from designopt.sso import Box, ComponentSsoOptions
 from designopt.sso._component_regions import _initial_component_regions
 from designopt.sso.family import (
@@ -175,37 +174,25 @@ def test_box_patterns_reject_complex_and_nonbinary_values(entry: object) -> None
 
 
 @pytest.mark.parametrize("vectorized", [False, True])
-def test_away_corner_proposals_honor_owned_byte_limit(vectorized: bool) -> None:
-    """Away and all modes enforce work limits before allocating distance arrays."""
+def test_away_corner_proposal_removes_only_the_target(vectorized: bool) -> None:
+    """The away corner from the kept centroid removes the target and keeps both kept rows."""
     samples = np.array([[0, 0], [1, 1], [0.75, 0.75]])
-    with pytest.raises(ValueError, match="maximum_work_bytes"):
-        corner_removal_candidates(
-            samples,
-            0,
-            [0, 1, 1],
-            corners_to_test="away",
-            maximum_work_bytes=1,
-            use_vectorized_operations=vectorized,
-        )
     masks, cuts = corner_removal_candidates(
         samples,
         0,
         [0, 1, 1],
         corners_to_test="away",
-        maximum_work_bytes=10_000,
         use_vectorized_operations=vectorized,
     )
     assert masks[0, 0] and not np.any(masks[1:])
     assert cuts
 
 
-def test_planar_proposals_expose_a_preflight_work_budget() -> None:
+def test_planar_proposals_expose_a_preflight_candidate_budget() -> None:
     """A caller can bound proposal column work without replacing the generator."""
     with pytest.raises(ValueError, match="maximum_candidates"):
         planar_trimming_candidates([[0], [0.5], [1]], 0, [0, 1, 1], maximum_candidates=1)
-    masks, _ = planar_trimming_candidates(
-        [[0], [0.5], [1]], 0, [0, 1, 1], maximum_work_bytes=10_000
-    )
+    masks, _ = planar_trimming_candidates([[0], [0.5], [1]], 0, [0, 1, 1])
     assert np.all(masks[0]) and not np.any(masks[1:])
 
 
@@ -287,7 +274,6 @@ def test_clique_search_caps_actual_finder_work_and_reports_unresolved_variants()
     assert not result.complete
     assert set(result.unresolved_variants) == {0, 1, 2}
     assert result.termination_reason == "common-design-budget-exhausted"
-    assert result.work_plan.pair_searches == 3
 
 
 def test_clique_cancellation_returns_a_truthful_empty_cover() -> None:
@@ -508,30 +494,19 @@ def test_empty_sampling_validates_component_width_and_options(sample: object) ->
     result = sample([BoundingBoxRegion(Box([0, 0], [1, 1]))], layout, 0, np.random.default_rng(1))
     assert result.samples.shape == (0, 2)
     assert result.attempted_count == 0
-    assert result.work_plan.maximum_generated_rows == 0
 
 
-def test_sampling_resource_policy_caps_actual_proposals_and_cancels() -> None:
-    """Sampling settings limit generated rows before a supplied function performs work."""
+def test_sampling_proposal_budget_and_cancellation_stop_sampling() -> None:
+    """Two proposals cannot supply three rows, and cancellation stops before any proposal."""
     region = BoundingBoxRegion(Box([0], [1]))
     layout = ComponentLayout((np.array([0]),), 1)
-    policy = ResourceBudgetPolicy(maximum_evaluations=2)
     with pytest.raises(RuntimeError, match="sampling limit"):
         sample_all_feasible(
-            [region], layout, 3, np.random.default_rng(1), resource_policy=policy, maximum_padding=0
+            [region], layout, 3, np.random.default_rng(1), maximum_evaluations=2, maximum_padding=0
         )
     with pytest.raises(RuntimeError, match="cancelled"):
         sample_all_feasible(
             [region], layout, 1, np.random.default_rng(1), cancellation=lambda: True
-        )
-    with pytest.raises(OverflowError, match="maximum_memory_estimate_bytes"):
-        sample_all_feasible(
-            [region],
-            layout,
-            1,
-            np.random.default_rng(1),
-            maximum_padding=0,
-            resource_policy=ResourceBudgetPolicy(maximum_memory_estimate_bytes=16),
         )
 
 
@@ -650,20 +625,10 @@ def test_mixed_numeric_and_region_initialization_is_rejected() -> None:
         )
 
 
-def test_hit_and_run_generated_direction_budget_and_cancellation_are_enforced() -> None:
-    """Seeded chains respect the total generated-row cap and cooperative stop."""
+def test_hit_and_run_cancellation_stops_sampling() -> None:
+    """Seeded chains respect the cooperative stop."""
     region = BoundingBoxRegion.fit(Box([0], [1]), [[0.5]], [1])
     layout = ComponentLayout((np.array([0]),), 1)
-    with pytest.raises(RuntimeError, match="evaluation budget"):
-        sample_set_hit_and_run(
-            [region],
-            layout,
-            1,
-            np.random.default_rng(1),
-            number_chains=2,
-            steps_per_sample=1,
-            resource_policy=ResourceBudgetPolicy(maximum_evaluations=1),
-        )
     with pytest.raises(RuntimeError, match="cancelled"):
         sample_set_hit_and_run(
             [region],
@@ -672,5 +637,3 @@ def test_hit_and_run_generated_direction_budget_and_cancellation_are_enforced() 
             np.random.default_rng(1),
             cancellation=lambda: True,
         )
-    with pytest.raises(TypeError, match="resource_policy"):
-        sample_set_hit_and_run([region], layout, 0, np.random.default_rng(1), resource_policy=1)

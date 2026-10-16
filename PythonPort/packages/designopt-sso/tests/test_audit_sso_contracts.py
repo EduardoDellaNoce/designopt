@@ -31,7 +31,6 @@ from designopt.sso import (
     MultiFidelityEvaluator,
     PlanarRegion,
     SamplingResult,
-    SsoResourcePolicy,
     evaluate,
     label_evaluation,
     optimize_box,
@@ -452,29 +451,11 @@ def test_workflow_model_budget_spans_iterations_and_keeps_compact_work(component
     assert result.termination_reason is SsoTerminationReason.WORK_LIMIT
 
 
-def test_component_candidate_budget_preserves_partial_geometry_and_work_summary() -> None:
-    """A one-candidate search returns bounded work without claiming complete trimming."""
-    result = trim_components(
-        [[0.2, 0.2], [0.8, 0.8]],
-        [True, False],
-        [1],
-        (PlanarRegion(Box([0, 0], [1, 1])),),
-        ComponentLayout(([0, 1],), 2),
-        resources=SsoResourcePolicy(maximum_trimming_candidates=1),
-        retain_diagnostics=False,
-    )
-    assert result.candidates_completed <= 1
-    assert result.candidates_proposed >= result.candidates_completed
-    assert result.diagnostics == ()
-    assert result.search_complete is False
-    assert result.regions[0].classify([[0.2, 0.2]]).is_inside[0]
-
-
 @pytest.mark.parametrize("leanness", [LeannessPolicy.ALWAYS, LeannessPolicy.END_ONLY])
-def test_component_leanness_bounds_candidate_work_and_retains_safe_geometry(
+def test_final_leanness_after_a_pure_consolidation_sample_keeps_only_the_useful_row(
     leanness: LeannessPolicy,
 ) -> None:
-    """Final leanness reports bounded candidate work even when purity needs no main trim."""
+    """Final leanness uses the evidence of a consolidation sample that needed no main trim."""
     points = np.array([[0.2, 0.2], [0.8, 0.8]])
     domain = Box([0, 0], [1, 1])
     result = optimize_components(
@@ -493,15 +474,12 @@ def test_component_leanness_bounds_candidate_work_and_retains_safe_geometry(
             candidate_sampler=lambda regions, layout, count, rng: SamplingResult(
                 points, np.empty((0, 2)), count, 1
             ),
-            resources=SsoResourcePolicy(maximum_trimming_candidates=1),
         ),
     )
-    assert result.termination_reason is SsoTerminationReason.WORK_LIMIT
-    record = result.iterations[0]
-    assert record.trimming_candidates_completed <= 1
-    assert record.trimming_candidates_proposed >= record.trimming_candidates_completed
-    assert record.trimming_search_complete is False
-    assert result.candidate_regions[0].classify([[0.2, 0.2]]).is_inside[0]
+    assert result.termination_reason is SsoTerminationReason.ITERATION_LIMIT
+    np.testing.assert_array_equal(
+        result.candidate_regions[0].classify(points).is_inside, [True, False]
+    )
 
 
 def test_shared_termination_reconciliation_preserves_observed_reason_precedence() -> None:
@@ -526,49 +504,19 @@ def test_geometry_policy_rejects_invalid_work_limit() -> None:
         GeometryWorkPolicy(0)
 
 
-@pytest.mark.parametrize("component", [False, True])
-def test_allocation_admission_rejects_large_batch_before_sampling_or_model(component: bool) -> None:
-    """A requested batch beyond the scoped row cap performs no generated or evaluated work."""
-
-    def unexpected(*args: object, **kwargs: object) -> object:
-        """Fail if initial validation calls either supplied function or object."""
-        raise AssertionError("unexpected allocation or model work")
-
-    common = dict(
-        number_samples=2,
-        maximum_exploration_iterations=1,
-        maximum_consolidation_iterations=0,
-        resources=SsoResourcePolicy(maximum_sample_rows=1),
-    )
-    domain = Box([0], [1])
-    with pytest.raises(OverflowError, match="maximum_sample_rows"):
-        if component:
-            optimize_components(
-                unexpected,
-                domain,
-                domain,
-                ComponentLayout(([0],), 1),
-                options=ComponentSsoOptions(**common, candidate_sampler=unexpected),
-            )
-        else:
-            optimize_box(
-                unexpected, domain, domain, options=BoxSsoOptions(**common, sampler=unexpected)
-            )
-
-
-def test_retained_cut_history_is_bounded_independently_of_generated_diagnostics() -> None:
-    """Trimming keeps its useful geometry and count summary when bulky history is truncated."""
+def test_omitted_cut_history_keeps_the_generated_diagnostic_count() -> None:
+    """Trimming keeps its useful geometry and count summary when history is not retained."""
     result = trim_components(
         [[0.2], [0.6], [0.8]],
         [True, False, False],
         [[1, 2], [2, 1]],
         (PlanarRegion(Box([0], [1])),),
         ComponentLayout(([0],), 1),
-        resources=SsoResourcePolicy(maximum_diagnostics=1),
         passes="single",
+        retain_diagnostics=False,
     )
-    assert len(result.diagnostics) <= 1
-    assert result.diagnostics_generated >= len(result.diagnostics)
+    assert result.diagnostics == ()
+    assert result.diagnostics_generated >= 1
     assert result.regions[0].classify([[0.2]]).is_inside[0]
     assert result.final_viable_inside == 1
 

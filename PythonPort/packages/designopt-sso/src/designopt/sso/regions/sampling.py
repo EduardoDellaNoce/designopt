@@ -3,7 +3,7 @@
 Uniform rejection sampling retains inside proposals and can preserve rejected rows as padding.
 Individual sampling assembles accepted local rows into complete designs. Hit-and-run sampling
 proposes points along approximate retained chords inside proposal boxes.
-All methods enforce configured work limits before additional sampling.
+Rejection samplers stop at their proposal-batch and proposal-count budgets.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -19,136 +19,21 @@ import numpy as np
 from designopt.core.arrays import FloatArray, ImmutableArrayRecord, IntArray, as_float_array
 from designopt.core.geometry import Box, region_limit_line_search
 from designopt.core.regions import select_max_distance
-from designopt.core.resources import ResourceBudgetPolicy
 
 from .base import CandidateRegion, SamplingMethod, _strict_logical
 from .layout import ComponentLayout
 
-_MAXIMUM_UNBOUNDED_PADDING_BYTES = 256 * 1024 * 1024
 
+def _validate_region_dimensions(
+    regions: Sequence[CandidateRegion], layout: ComponentLayout
+) -> None:
+    """Require each region and its sampling box to match its component width.
 
-@dataclass(frozen=True, slots=True)
-class SamplingWorkPlan:
-    """Sampling row-work and retained owned-output allocation estimates.
-
-    Attributes
-    ----------
-    requested_rows, dimension, components : int
-        Requested complete rows, full variables and region count.
-    maximum_generated_rows : int
-        Configured upper bound on proposals across the execution.
-    retained_bytes : int
-        Estimated complete sample and padding output bytes. Configured function allocations
-        and caller-owned region evidence are excluded.
-    maximum_classification_cells : int
-        Upper estimate of generated-row membership checks. Default hit-and-run
-        includes chord refinement; caller-supplied locator internals are excluded.
-    peak_work_bytes : int
-        Conservative owned retained-output, batch, copy and chain array estimate.
+    Callers check first that ``regions`` has one entry per layout component.
     """
-
-    requested_rows: int
-    dimension: int
-    components: int
-    maximum_generated_rows: int
-    retained_bytes: int
-    maximum_classification_cells: int = 0
-    peak_work_bytes: int = 0
-
-    def __post_init__(self) -> None:
-        """Require nonnegative integer row, component and allocation estimates."""
-        for name in (
-            "requested_rows",
-            "dimension",
-            "components",
-            "maximum_generated_rows",
-            "retained_bytes",
-            "maximum_classification_cells",
-            "peak_work_bytes",
-        ):
-            value = getattr(self, name)
-            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-                raise ValueError(f"{name} must be a nonnegative integer")
-
-
-def _sampling_plan(
-    regions: Sequence[CandidateRegion],
-    layout: ComponentLayout,
-    number_samples: int,
-    maximum_generated_rows: int,
-    maximum_padding: int | None,
-    resource_policy: ResourceBudgetPolicy | None,
-    *,
-    maximum_batch_rows: int | None = None,
-    maximum_classification_checks: int = 1,
-    additional_owned_bytes: int = 0,
-) -> SamplingWorkPlan:
-    """Validate component widths and admit estimated owned sampling arrays.
-
-    Parameters
-    ----------
-    regions : sequence of CandidateRegion
-        Regions in component-layout order.
-    layout : ComponentLayout
-        Mapping from local coordinates to full-design columns.
-    number_samples : int
-        Nonnegative requested output row count.
-    maximum_generated_rows : int
-        Resolved proposal-row allowance across the operation.
-    maximum_padding : int or None
-        Retained padding cap. ``None`` estimates retention of all allowed proposals.
-    resource_policy : ResourceBudgetPolicy or None
-        Optional limits on variables, requested rows, and owned array bytes.
-    maximum_batch_rows : int or None
-        Largest proposal batch. ``None`` uses the requested output count.
-    maximum_classification_checks : int
-        Estimated membership checks per proposal and component.
-    additional_owned_bytes : int
-        Extra chain or method-specific retained allocation estimate.
-
-    Returns
-    -------
-    SamplingWorkPlan
-        Proposal, membership-cell, retained-output, and peak-array estimates.
-
-    Notes
-    -----
-    Output copies and transient batches can coexist, so peak bytes exceed output bytes.
-    Caller-owned region evidence and custom-function allocations are outside this estimate.
-    Runtime proposal accounting separately enforces the actual generated-row allowance.
-    """
-    if len(regions) != len(layout.indices):
-        raise ValueError("region and component counts differ")
     for region, indices in zip(regions, layout.indices, strict=True):
         if region.bounds.dimension != indices.size or region.sampling_box.dimension != indices.size:
             raise ValueError("region dimension must match component layout")
-    padding = maximum_generated_rows if maximum_padding is None else maximum_padding
-    retained = (number_samples + padding) * layout.dimension * 8
-    batch_rows = number_samples if maximum_batch_rows is None else maximum_batch_rows
-    cells = maximum_generated_rows * len(regions) * maximum_classification_checks
-    peak = (
-        retained * 2
-        + batch_rows * (layout.dimension * 24 + (len(regions) + 1) * 8)
-        + additional_owned_bytes
-    )
-    plan = SamplingWorkPlan(
-        number_samples,
-        layout.dimension,
-        len(regions),
-        maximum_generated_rows,
-        retained,
-        cells,
-        peak,
-    )
-    if resource_policy is not None:
-        if not isinstance(resource_policy, ResourceBudgetPolicy):
-            raise TypeError("resource_policy must be ResourceBudgetPolicy or None")
-        resource_policy.require_at_most(layout.dimension, "maximum_variables", "region sampling")
-        resource_policy.require_at_most(number_samples, "maximum_samples", "region sampling")
-        resource_policy.require_at_most(
-            peak, "maximum_memory_estimate_bytes", "region sampling arrays"
-        )
-    return plan
 
 
 def _check_sampling_cancelled(cancellation: Callable[[], bool] | None) -> None:
@@ -175,15 +60,12 @@ class SamplingResult(ImmutableArrayRecord):
         Number of proposals generated by the sampler, including rejected rows.
     batches : int
         Number of proposal batches or completed chains, depending on the sampler.
-    work_plan : SamplingWorkPlan or None
-        Owned-work estimate used for admission. ``None`` means no plan was supplied.
     """
 
     samples: FloatArray
     padding_samples: FloatArray
     attempted_count: int
     batches: int
-    work_plan: SamplingWorkPlan | None = None
 
 
 def _sampling_options(
@@ -272,7 +154,6 @@ def sample_all_feasible(
     sample_design_space: bool = False,
     sampler: SamplingMethod | None = None,
     sampling_method_options: Mapping[str, object] | None = None,
-    resource_policy: ResourceBudgetPolicy | None = None,
     cancellation: Callable[[], bool] | None = None,
 ) -> SamplingResult:
     """Rejection-sample complete designs feasible in every component region.
@@ -294,7 +175,8 @@ def sample_all_feasible(
         Generator used for every proposal.
     maximum_padding : int, optional
         Maximum rejected complete designs retained as padding; ``None`` keeps
-        all rejected rows encountered before the last accepted row.
+        all rejected rows encountered before the last accepted row. Retained
+        padding memory grows with the number of rejected proposals.
     maximum_batches : int, default=1000
         Hard proposal-batch limit.
     maximum_evaluations : int, optional
@@ -306,11 +188,6 @@ def sample_all_feasible(
         Proposal sampler returning ``(batch_size, layout.dimension)``.
     sampling_method_options : mapping, optional
         Scoped keyword arguments forwarded only to ``sampler``.
-
-    resource_policy : ResourceBudgetPolicy or None
-        Optional variable, output-byte and generated-proposal-row controls.
-        maximum_evaluations caps actual generated proposals across components;
-        caller-owned configured function allocations are excluded from the estimate.
     cancellation : callable or None
         Cooperative zero-argument predicate checked before owned sampling work.
 
@@ -333,37 +210,18 @@ def sample_all_feasible(
     _validate_sampling_limits(number_samples, maximum_padding, maximum_batches, maximum_evaluations)
     if cancellation is not None and not callable(cancellation):
         raise TypeError("cancellation must be callable or None")
-    if resource_policy is not None:
-        if not isinstance(resource_policy, ResourceBudgetPolicy):
-            raise TypeError("resource_policy must be ResourceBudgetPolicy or None")
-        maximum_evaluations = (
-            min(maximum_evaluations, resource_policy.maximum_evaluations)
-            if maximum_evaluations is not None
-            else resource_policy.maximum_evaluations
-        )
-    _validate_sampling_limits(number_samples, maximum_padding, maximum_batches, maximum_evaluations)
     base_sampler = _sample_uniform if sampler is None else sampler
     if not callable(base_sampler):
         raise TypeError("sampler must be callable or None")
     sampler_options = _sampling_options(sampling_method_options, "sampling_method_options")
-    plan = _sampling_plan(
-        regions,
-        layout,
-        number_samples,
-        maximum_evaluations
-        if maximum_evaluations is not None
-        else number_samples * maximum_batches * 1,
-        maximum_padding,
-        resource_policy,
-    )
+    _validate_region_dimensions(regions, layout)
     if number_samples == 0:
         empty = np.empty((0, layout.dimension), dtype=float)
-        return SamplingResult(empty, empty.copy(), 0, 0, plan)
+        return SamplingResult(empty, empty.copy(), 0, 0)
 
     accepted: list[FloatArray] = []
     rejected: list[FloatArray] = []
     rejected_count = 0
-    rejected_bytes = 0
     attempted = 0
     batches = 0
     need = number_samples
@@ -405,15 +263,9 @@ def sample_all_feasible(
             candidate_padding = points[:cutoff][~inside[:cutoff]]
             if maximum_padding is not None:
                 candidate_padding = candidate_padding[: max(maximum_padding - rejected_count, 0)]
-            elif rejected_bytes + candidate_padding.nbytes > _MAXIMUM_UNBOUNDED_PADDING_BYTES:
-                raise RuntimeError(
-                    "unbounded padding retention exceeds the 256 MiB safety limit; "
-                    "set maximum_padding explicitly"
-                )
             if candidate_padding.size:
                 rejected.append(candidate_padding)
                 rejected_count += candidate_padding.shape[0]
-                rejected_bytes += candidate_padding.nbytes
         need -= take
         attempted += batch_size
         batches += 1
@@ -421,7 +273,7 @@ def sample_all_feasible(
     padding = np.vstack(rejected) if rejected else np.empty((0, layout.dimension), dtype=float)
     if need:
         raise RuntimeError("candidate-region sampling limit reached before filling the sample")
-    return SamplingResult(samples, padding, attempted, batches, plan)
+    return SamplingResult(samples, padding, attempted, batches)
 
 
 def sample_individual_feasible(
@@ -437,7 +289,6 @@ def sample_individual_feasible(
     sample_design_space: bool = False,
     sampler: SamplingMethod | None = None,
     sampling_method_options: Mapping[str, object] | None = None,
-    resource_policy: ResourceBudgetPolicy | None = None,
     cancellation: Callable[[], bool] | None = None,
     require_complete_component_partition: bool = True,
 ) -> SamplingResult:
@@ -465,8 +316,9 @@ def sample_individual_feasible(
     rng : np.random.Generator
         Random generator used for sampling. Sampling advances its state.
     maximum_padding : int | None
-        Maximum retained padding rows. ``None`` permits retention within the internal byte safety
-        limit.
+        Maximum retained padding rows. ``None`` retains every rejected row before the last
+        accepted row of each component. Retained padding memory grows with the number of
+        rejected proposals.
     maximum_batches : int
         Maximum proposal batches permitted for each component.
     maximum_evaluations : int | None
@@ -483,14 +335,8 @@ def sample_individual_feasible(
         Keyword options forwarded only to the sampling method.
     require_complete_component_partition : bool
         Require components to cover every design column. If false, uncovered columns remain ``NaN``.
-
-    resource_policy : ResourceBudgetPolicy or None
-        Optional variable, output-byte and generated-proposal-row controls.
-        maximum_evaluations caps actual generated proposals across components;
-        caller-owned configured function allocations are excluded from the estimate.
     cancellation : callable or None
         Cooperative zero-argument predicate checked before owned sampling work.
-
 
     Returns
     -------
@@ -518,15 +364,6 @@ def sample_individual_feasible(
     _validate_sampling_limits(number_samples, maximum_padding, maximum_batches, maximum_evaluations)
     if cancellation is not None and not callable(cancellation):
         raise TypeError("cancellation must be callable or None")
-    if resource_policy is not None:
-        if not isinstance(resource_policy, ResourceBudgetPolicy):
-            raise TypeError("resource_policy must be ResourceBudgetPolicy or None")
-        maximum_evaluations = (
-            min(maximum_evaluations, resource_policy.maximum_evaluations)
-            if maximum_evaluations is not None
-            else resource_policy.maximum_evaluations
-        )
-    _validate_sampling_limits(number_samples, maximum_padding, maximum_batches, maximum_evaluations)
     _validate_sampling_limits(
         number_samples, None, maximum_batches, maximum_evaluations_per_component
     )
@@ -534,23 +371,13 @@ def sample_individual_feasible(
     if not callable(base_sampler):
         raise TypeError("sampler must be callable or None")
     sampler_options = _sampling_options(sampling_method_options, "sampling_method_options")
-    plan = _sampling_plan(
-        regions,
-        layout,
-        number_samples,
-        maximum_evaluations
-        if maximum_evaluations is not None
-        else number_samples * maximum_batches * len(regions),
-        maximum_padding,
-        resource_policy,
-    )
+    _validate_region_dimensions(regions, layout)
     if number_samples == 0:
         empty = np.empty((0, layout.dimension), dtype=float)
-        return SamplingResult(empty, empty.copy(), 0, 0, plan)
+        return SamplingResult(empty, empty.copy(), 0, 0)
 
     samples = np.full((number_samples, layout.dimension), np.nan, dtype=float)
     padding_components: list[FloatArray] = []
-    retained_padding_bytes = 0
     attempted_total = 0
     batches_total = 0
     attempted_components: list[int] = []
@@ -594,18 +421,9 @@ def sample_individual_feasible(
                     candidate_padding = candidate_padding[
                         : max(maximum_padding - rejected_count, 0)
                     ]
-                elif (
-                    retained_padding_bytes + candidate_padding.nbytes
-                    > _MAXIMUM_UNBOUNDED_PADDING_BYTES
-                ):
-                    raise RuntimeError(
-                        "unbounded padding retention exceeds the 256 MiB safety limit; "
-                        "set maximum_padding explicitly"
-                    )
                 if candidate_padding.size:
                     rejected.append(candidate_padding)
                     rejected_count += candidate_padding.shape[0]
-                    retained_padding_bytes += candidate_padding.nbytes
             need -= take
             attempted += batch_size
             batches += 1
@@ -640,13 +458,6 @@ def sample_individual_feasible(
         else:
             high = proposed_count - 1
     padding_count = low
-    if (
-        padding_count * layout.dimension * np.dtype(float).itemsize * 3 + retained_padding_bytes
-        > _MAXIMUM_UNBOUNDED_PADDING_BYTES
-    ):
-        raise RuntimeError(
-            "padding assembly exceeds the 256 MiB safety limit; reduce maximum_padding"
-        )
     padding = np.full((padding_count, layout.dimension), np.nan, dtype=float)
     for component_padding, region, indices in zip(
         padding_components, regions, layout.indices, strict=True
@@ -665,7 +476,7 @@ def sample_individual_feasible(
                 rng,
                 sampler_options,
             )
-    return SamplingResult(samples, padding, attempted_total, batches_total, plan)
+    return SamplingResult(samples, padding, attempted_total, batches_total)
 
 
 def _sample_uniform(
@@ -718,7 +529,6 @@ def sample_set_hit_and_run(
     number_candidate_samples: int | None = None,
     steps_per_sample: int = 3,
     maximum_direction_attempts: int = 100,
-    resource_policy: ResourceBudgetPolicy | None = None,
     cancellation: Callable[[], bool] | None = None,
     boundary_refinement_steps: int = 8,
     sample_design_space: bool = False,
@@ -823,11 +633,6 @@ def sample_set_hit_and_run(
         Defaults use Euclidean distance after scaling pooled seeds and chain
         endpoints by each coordinate range. Equal fractions of nonzero ranges
         then have equal weight; changing this policy can change selected rows.
-
-    resource_policy : ResourceBudgetPolicy or None
-        Optional variable, output-byte and generated-proposal-row controls.
-        maximum_evaluations caps actual generated proposals across components;
-        caller-owned configured function allocations are excluded from the estimate.
     cancellation : callable or None
         Cooperative zero-argument predicate checked before owned sampling work.
 
@@ -945,38 +750,10 @@ def sample_set_hit_and_run(
     )
     if cancellation is not None and not callable(cancellation):
         raise TypeError("cancellation must be callable or None")
-    generated_limit = (
-        (
-            len(regions)
-            * (max(chain_count * 2, 16) + chain_count * steps_per_sample)
-            * maximum_direction_attempts
-        )
-        if number_samples
-        else 0
-    )
-    if resource_policy is not None and not isinstance(resource_policy, ResourceBudgetPolicy):
-        raise TypeError("resource_policy must be ResourceBudgetPolicy or None")
-    effective_generated_limit = (
-        min(generated_limit, resource_policy.maximum_evaluations)
-        if resource_policy is not None
-        else generated_limit
-    )
-    plan = _sampling_plan(
-        regions,
-        layout,
-        number_samples,
-        effective_generated_limit,
-        0,
-        resource_policy,
-        maximum_batch_rows=max(chain_count * 2, 16) if number_samples else 0,
-        maximum_classification_checks=(2 * boundary_refinement_steps + 3)
-        if boundary_locator is None
-        else 1,
-        additional_owned_bytes=chain_count * layout.dimension * 16 if number_samples else 0,
-    )
+    _validate_region_dimensions(regions, layout)
     if number_samples == 0:
         empty = np.empty((0, layout.dimension), dtype=float)
-        return SamplingResult(empty, empty.copy(), 0, 0, plan)
+        return SamplingResult(empty, empty.copy(), 0, 0)
     samples = np.empty((number_samples, layout.dimension), dtype=float)
     attempted = 0
     batches = 0
@@ -997,10 +774,6 @@ def sample_set_hit_and_run(
             for _ in range(maximum_direction_attempts):
                 _check_sampling_cancelled(cancellation)
                 count = max(chain_count * 2, 16)
-                if resource_policy is not None:
-                    count = min(count, resource_policy.maximum_evaluations - attempted)
-                if count <= 0:
-                    raise RuntimeError("hit-and-run evaluation budget exhausted")
                 candidates = box.interpolate(rng.random((count, indices.size)))
                 attempted += candidates.shape[0]
                 inside = candidates[region.classify(candidates).is_inside]
@@ -1018,11 +791,6 @@ def sample_set_hit_and_run(
                 moved = False
                 for _ in range(maximum_direction_attempts):
                     _check_sampling_cancelled(cancellation)
-                    if (
-                        resource_policy is not None
-                        and attempted >= resource_policy.maximum_evaluations
-                    ):
-                        raise RuntimeError("hit-and-run evaluation budget exhausted")
                     direction_sample = _sample_from_method(
                         sample_direction,
                         Box(-np.ones(indices.size), np.ones(indices.size)),
@@ -1103,7 +871,7 @@ def sample_set_hit_and_run(
         ):
             raise ValueError("selection_strategy returned invalid candidate indices")
         samples[:, indices] = chains[selected]
-    return SamplingResult(samples, np.empty((0, layout.dimension)), attempted, batches, plan)
+    return SamplingResult(samples, np.empty((0, layout.dimension)), attempted, batches)
 
 
 def _wide_chord_endpoints(

@@ -50,7 +50,6 @@ def test_planar_settings_reject_invalid_proposal_values(
         ({"corners_to_test": "unsupported"}, "corners_to_test"),
         ({"trimming_slack": np.inf}, "trimming_slack"),
         ({"maximum_candidates": 0}, "maximum_candidates"),
-        ({"maximum_work_bytes": True}, "maximum_work_bytes"),
     ],
 )
 def test_corner_settings_reject_invalid_proposal_values(

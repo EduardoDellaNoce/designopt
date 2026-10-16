@@ -26,7 +26,6 @@ from designopt.sso import (
     PlanarRegion,
     RegionDefinition,
     SamplingResult,
-    SsoResourcePolicy,
     TrimmingPasses,
     component_trimming_leanness,
     sample_all_feasible,
@@ -404,7 +403,7 @@ def test_leanness_proposal_unavailable_retains_geometry_and_explicit_evidence() 
         PlanarRegion(Box([-1e308, -1e-308], [1e308, 1e-308])),
         BoundingBoxRegion(Box([0.0], [1.0])),
     )
-    work = _TrimWork(SsoResourcePolicy(), GeometryWorkPolicy(), False)
+    work = _TrimWork(GeometryWorkPolicy(), False)
     with np.errstate(over="ignore"):
         result, _ = _component_leanness_pass(
             points, [True, False], [1], layout, regions, collect_diagnostics=False, work=work
@@ -444,7 +443,7 @@ def test_unavailable_individual_trials_do_not_certify_complete_trim_or_leanness(
     assert any(
         not item.complete and item.change is None for item in trimmed.trimming_geometry_evidence
     )
-    work = _TrimWork(SsoResourcePolicy(), GeometryWorkPolicy(), False)
+    work = _TrimWork(GeometryWorkPolicy(), False)
     lean, _ = _component_leanness_pass(
         points, [True, False], [1], layout, regions, collect_diagnostics=False, work=work
     )
@@ -504,7 +503,7 @@ def test_distinct_unavailable_causes_survive_trim_and_leanness_collection(
     assert all(
         item.change is None and not item.complete for item in trimmed.trimming_geometry_evidence
     )
-    work = _TrimWork(SsoResourcePolicy(), GeometryWorkPolicy(), False)
+    work = _TrimWork(GeometryWorkPolicy(), False)
     lean, _ = _component_leanness_pass(
         points, [True, False], [1], layout, regions, collect_diagnostics=False, work=work
     )
@@ -551,20 +550,19 @@ def test_corner_proof_controls_preserve_necessary_open_boundary_cut(
     )
 
 
-def test_fitted_hull_comparison_enforces_optional_solve_and_array_limits() -> None:
-    """Explicit limits return unavailable evidence without substituting a cheaper proof."""
+def test_fitted_hull_comparison_enforces_optional_solve_limit() -> None:
+    """An explicit solve limit returns unavailable evidence without substituting a cheaper proof."""
     domain = Box([0.0], [1.0])
     inner = ConvexHullRegion.fit(domain, [[0.4], [0.6]], [True, True])
     outer = ConvexHullRegion.fit(domain, [[0.3], [0.7]], [True, True])
     assert geometry_is_subset(inner, outer, policy=GeometryWorkPolicy(maximum_linear_programs=2))
-    for policy in (
-        GeometryWorkPolicy(maximum_linear_programs=3),
-        GeometryWorkPolicy(maximum_work_bytes=1),
-    ):
-        evidence = geometry_change_evidence(inner, outer, policy=policy)
-        assert not evidence.complete
-        assert evidence.change is None
-        assert evidence.status == "work-limit"
+    # The symmetric comparison of two two-vertex hulls needs four solves.
+    evidence = geometry_change_evidence(
+        inner, outer, policy=GeometryWorkPolicy(maximum_linear_programs=3)
+    )
+    assert not evidence.complete
+    assert evidence.change is None
+    assert evidence.status == "work-limit"
     assert geometry_change(inner, outer) == pytest.approx(0.1, abs=1e-9)
     with pytest.raises(GeometryUnavailableError, match="maximum_linear_programs"):
         geometry_is_subset(
@@ -572,9 +570,8 @@ def test_fitted_hull_comparison_enforces_optional_solve_and_array_limits() -> No
         )
 
 
-@pytest.mark.parametrize("name", ["maximum_linear_programs", "maximum_work_bytes"])
 @pytest.mark.parametrize("value", [0, -1, True])
-def test_geometry_work_limits_require_positive_nonboolean_values(name: str, value: object) -> None:
-    """Malformed optional limits fail at policy construction with their parameter name."""
-    with pytest.raises(ValueError, match=name):
-        GeometryWorkPolicy(**{name: value})
+def test_geometry_work_limits_require_positive_nonboolean_values(value: object) -> None:
+    """A malformed optional solve limit fails at policy construction with its parameter name."""
+    with pytest.raises(ValueError, match="maximum_linear_programs"):
+        GeometryWorkPolicy(**{"maximum_linear_programs": value})

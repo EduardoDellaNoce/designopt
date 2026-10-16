@@ -33,14 +33,12 @@ from designopt.sso import (
     RegionDefinition,
     SamplingResult,
     ShapeType,
-    SsoResourcePolicy,
     optimize_components,
     sample_individual_feasible,
     scipy_compensation_optimizer,
 )
-from designopt.sso._component_regions import sample_component_shapes
+from designopt.sso._component_regions import _SamplerCounts, sample_component_shapes
 from designopt.sso._geometry_policy import GeometryUnavailableError
-from designopt.sso._work import _SamplingWork
 from designopt.sso.batch import (
     batch_sso_stochastic_analysis,
     iter_batch,
@@ -65,63 +63,6 @@ class AcceptedEvaluator:
         return accepted(samples)
 
 
-@pytest.mark.parametrize("phase", ["exploration", "consolidation"])
-@pytest.mark.parametrize(
-    ("resources", "minimum", "token"),
-    [
-        (SsoResourcePolicy(maximum_proposal_rows=1), 5, "maximum_proposal_rows"),
-        (
-            SsoResourcePolicy(maximum_proposal_rows=100, maximum_memory_bytes=70),
-            10,
-            "maximum_memory_bytes",
-        ),
-        (
-            SsoResourcePolicy(maximum_proposal_rows=100, maximum_memory_bytes=70),
-            1,
-            "maximum_memory_bytes",
-        ),
-    ],
-)
-def test_padding_is_admitted_before_sampler_work_in_each_phase(
-    phase: str,
-    resources: SsoResourcePolicy,
-    minimum: int,
-    token: str,
-) -> None:
-    """Reject excessive padding before generation, including the purity shortcut."""
-    generated = []
-
-    def padding_sampler(box: Box, count: int, rng: np.random.Generator) -> FloatArray:
-        """Record generated rows independently of optimizer diagnostics."""
-        del rng
-        generated.append(count)
-        return np.full((count, box.dimension), 0.5)
-
-    domain = Box([0], [1])
-    options = ComponentSsoOptions(
-        maximum_exploration_iterations=int(phase == "exploration"),
-        maximum_consolidation_iterations=int(phase == "consolidation"),
-        number_samples=1,
-        minimum_padding=minimum,
-        maximum_padding=minimum,
-        padding_sampler=padding_sampler,
-        use_shape_samples_exploration=False,
-        use_shape_samples_consolidation=False,
-        apply_leanness=LeannessPolicy.NEVER,
-        resources=resources,
-    )
-    with pytest.raises(OverflowError, match=token):
-        optimize_components(
-            accepted,
-            domain,
-            domain,
-            ComponentLayout(([0],), 1),
-            options=options,
-            rng=np.random.default_rng(4),
-        )
-    assert not generated
-
-
 def test_component_report_includes_padding_proposals_on_purity_shortcut() -> None:
     """Count one primary local proposal and five supplemental full-design rows."""
     domain = Box([0], [1])
@@ -138,7 +79,6 @@ def test_component_report_includes_padding_proposals_on_purity_shortcut() -> Non
             maximum_padding=5,
             use_shape_samples_consolidation=False,
             apply_leanness=LeannessPolicy.NEVER,
-            resources=SsoResourcePolicy(maximum_proposal_rows=6),
         ),
         rng=np.random.default_rng(4),
     )
@@ -147,39 +87,6 @@ def test_component_report_includes_padding_proposals_on_purity_shortcut() -> Non
     assert record.number_padding_samples_generated == 5
     assert record.number_shape_samples_used == 0
     assert record.purity == pytest.approx(1.0)
-
-
-def test_padding_limit_is_shared_across_iterations() -> None:
-    """Reject the next supplement when prior completed sampling consumed its allowance."""
-    generated = []
-
-    def padding_sampler(box: Box, count: int, rng: np.random.Generator) -> FloatArray:
-        """Record full-design supplement rows when admitted."""
-        del rng
-        generated.append(count)
-        return np.full((count, box.dimension), 0.5)
-
-    domain = Box([0], [1])
-    with pytest.raises(OverflowError, match="maximum_proposal_rows"):
-        optimize_components(
-            accepted,
-            domain,
-            domain,
-            ComponentLayout(([0],), 1),
-            options=ComponentSsoOptions(
-                maximum_exploration_iterations=0,
-                maximum_consolidation_iterations=2,
-                number_samples=1,
-                minimum_padding=3,
-                maximum_padding=3,
-                padding_sampler=padding_sampler,
-                use_shape_samples_consolidation=False,
-                apply_leanness=LeannessPolicy.NEVER,
-                resources=SsoResourcePolicy(maximum_proposal_rows=7),
-            ),
-            rng=np.random.default_rng(4),
-        )
-    assert sum(generated) == 3
 
 
 def shape_regions(*, second_has_definition: bool = True) -> tuple[PlanarRegion, PlanarRegion]:
@@ -194,71 +101,47 @@ def shape_regions(*, second_has_definition: bool = True) -> tuple[PlanarRegion, 
     )
 
 
-def test_simple_shape_completion_admits_and_counts_local_rows() -> None:
+def test_simple_shape_completion_counts_local_rows() -> None:
     """Two missing component coordinates require two local completion proposals."""
     domain = Box([0, 0], [1, 1])
     layout = ComponentLayout(([0], [1]), 2)
-    generator = np.random.default_rng(9)
-    initial_state = generator.bit_generator.state
-    with pytest.raises(OverflowError, match="maximum_proposal_rows"):
-        sample_component_shapes(
-            shape_regions(second_has_definition=False),
-            layout,
-            domain,
-            ShapeType.SIMPLE,
-            generator,
-            work=_SamplingWork(SsoResourcePolicy(maximum_proposal_rows=1)),
-        )
-    assert generator.bit_generator.state == initial_state
-    work = _SamplingWork(SsoResourcePolicy(maximum_proposal_rows=2))
+    counts = _SamplerCounts()
     rows = sample_component_shapes(
         shape_regions(second_has_definition=False),
         layout,
         domain,
         ShapeType.SIMPLE,
-        generator,
-        work=work,
+        np.random.default_rng(9),
+        counts=counts,
     )
     assert rows.shape == (2, 2)
     assert np.all(domain.classify(rows)[0])
     assert np.min(rows[:, 0]) == pytest.approx(0.0)
     assert np.max(rows[:, 0]) == pytest.approx(1.0)
-    assert work.proposals == 2
+    assert counts.proposals == 2
 
 
-def test_advanced_shapes_bound_and_report_native_complement_work() -> None:
+def test_advanced_shapes_report_native_complement_work() -> None:
     """Two boundaries per component require eight local complement proposals."""
     domain = Box([0, 0], [1, 1])
     layout = ComponentLayout(([0], [1]), 2)
-    generator = np.random.default_rng(9)
-    initial_state = generator.bit_generator.state
-    with pytest.raises(OverflowError, match="maximum_proposal_rows"):
-        sample_component_shapes(
-            shape_regions(),
-            layout,
-            domain,
-            ShapeType.ADVANCED,
-            generator,
-            work=_SamplingWork(SsoResourcePolicy(maximum_proposal_rows=3)),
-        )
-    assert generator.bit_generator.state == initial_state
-    work = _SamplingWork(SsoResourcePolicy(maximum_proposal_rows=8))
+    counts = _SamplerCounts()
     rows = sample_component_shapes(
         shape_regions(),
         layout,
         domain,
         ShapeType.ADVANCED,
-        generator,
-        work=work,
+        np.random.default_rng(9),
+        counts=counts,
     )
     assert rows.shape == (4, 2)
     assert np.all(domain.classify(rows)[0])
-    assert work.proposals == 8
+    assert counts.proposals == 8
 
 
 @pytest.mark.parametrize("phase", ["exploration", "consolidation"])
-def test_advanced_shapes_share_primary_proposals_in_each_phase(phase: str) -> None:
-    """Charge primary and complement proposals to one iteration and operation budget."""
+def test_advanced_shapes_count_primary_and_complement_proposals_in_each_phase(phase: str) -> None:
+    """Count primary and complement proposals in the record of their iteration."""
     generated = []
 
     def sampler(
@@ -298,27 +181,12 @@ def test_advanced_shapes_share_primary_proposals_in_each_phase(phase: str) -> No
         adaptive_growth=False,
         apply_leanness=LeannessPolicy.NEVER,
     )
-    with pytest.raises(OverflowError, match="maximum_proposal_rows"):
-        optimize_components(
-            mixed,
-            shape_regions(),
-            domain,
-            layout,
-            options=ComponentSsoOptions(
-                **options, resources=SsoResourcePolicy(maximum_proposal_rows=4)
-            ),
-            rng=np.random.default_rng(2),
-        )
-    assert sum(generated) == 4
-    generated.clear()
     result = optimize_components(
         mixed,
         shape_regions(),
         domain,
         layout,
-        options=ComponentSsoOptions(
-            **options, resources=SsoResourcePolicy(maximum_proposal_rows=12)
-        ),
+        options=ComponentSsoOptions(**options),
         rng=np.random.default_rng(2),
     )
     assert sum(generated) == 12
@@ -326,32 +194,9 @@ def test_advanced_shapes_share_primary_proposals_in_each_phase(phase: str) -> No
     assert result.iterations[0].number_shape_samples_used == 4
 
 
-def test_shape_allocation_is_admitted_before_complement_generation() -> None:
-    """Include already retained sample rows when admitting shape assembly."""
-    generator = np.random.default_rng(9)
-    initial_state = generator.bit_generator.state
-    work = _SamplingWork(SsoResourcePolicy(maximum_trim_rows=4))
-    work.retained_rows = 1
-    with pytest.raises(OverflowError, match="maximum_trim_rows"):
-        sample_component_shapes(
-            shape_regions(),
-            ComponentLayout(([0], [1]), 2),
-            Box([0, 0], [1, 1]),
-            ShapeType.ADVANCED,
-            generator,
-            work=work,
-        )
-    assert generator.bit_generator.state == initial_state
-
-
 @pytest.mark.parametrize("mode", ["partial", "configured"])
-@pytest.mark.parametrize("operation_cap,bound_cap", [(3, 100), (100, 3), (3, None)])
-def test_native_sampling_wrappers_preserve_tighter_proposal_caps(
-    mode: str,
-    operation_cap: int,
-    bound_cap: int | None,
-) -> None:
-    """Native rejection work cannot exceed the smaller configured or operation allowance."""
+def test_native_sampling_wrappers_preserve_bound_proposal_caps(mode: str) -> None:
+    """Native rejection work cannot exceed the bound sampler proposal budget."""
     generated = []
 
     def rejected(box: Box, count: int, rng: np.random.Generator) -> FloatArray:
@@ -369,7 +214,6 @@ def test_native_sampling_wrappers_preserve_tighter_proposal_caps(
         number_samples=1,
         use_padding=False,
         apply_leanness=LeannessPolicy.NEVER,
-        resources=SsoResourcePolicy(maximum_proposal_rows=operation_cap),
     )
     if mode == "partial":
         config = ComponentSsoOptions(
@@ -377,7 +221,7 @@ def test_native_sampling_wrappers_preserve_tighter_proposal_caps(
             candidate_sampler=partial(
                 sample_individual_feasible,
                 sampler=rejected,
-                maximum_evaluations=bound_cap,
+                maximum_evaluations=3,
             ),
         )
     else:
@@ -386,7 +230,7 @@ def test_native_sampling_wrappers_preserve_tighter_proposal_caps(
             options,
             candidate_space_sampling_options={
                 "sampler": rejected,
-                "maximum_evaluations": bound_cap,
+                "maximum_evaluations": 3,
             },
         )
     with pytest.raises(RuntimeError, match="sampling limit"):
@@ -401,26 +245,14 @@ def test_native_sampling_wrappers_preserve_tighter_proposal_caps(
     assert sum(len(rows) for rows in generated) == 3
 
 
-@pytest.mark.parametrize("mode", ["partial", "configured"])
-def test_native_sampling_wrapper_preflight_preserves_rng_when_minimum_cannot_fit(mode: str) -> None:
-    """Two components need four local rows before any random sampling can start."""
-    options = dict(
+def test_native_sampling_wrapper_preflight_preserves_rng_when_minimum_cannot_fit() -> None:
+    """Two components need four local rows; a bound three-proposal budget cannot supply them."""
+    config = ComponentSsoOptions(
         maximum_exploration_iterations=0,
         maximum_consolidation_iterations=1,
         number_samples=2,
-        resources=SsoResourcePolicy(maximum_proposal_rows=3),
+        candidate_sampler=partial(sample_individual_feasible, maximum_evaluations=3),
     )
-    if mode == "partial":
-        config = ComponentSsoOptions(
-            **options,
-            candidate_sampler=partial(sample_individual_feasible, maximum_evaluations=100),
-        )
-    else:
-        config = sso_stochastic_options(
-            "component",
-            options,
-            candidate_space_sampling_options={"maximum_evaluations": 100},
-        )
     generator = np.random.default_rng(2)
     initial_state = generator.bit_generator.state
     result = optimize_components(

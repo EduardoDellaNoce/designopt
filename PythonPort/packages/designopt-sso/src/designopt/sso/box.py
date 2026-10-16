@@ -931,8 +931,6 @@ def optimize_box(
             else:
                 before = current
             requested = config.sample_count(phase, iteration)
-            config.resources.require_rows(requested, "maximum_sample_rows")
-            config.resources.require_allocation(requested, design_space.dimension)
             if phase_cap is not None and phase_evaluations + requested > phase_cap:
                 termination_reason = SsoTerminationReason.EVALUATION_LIMIT
                 break

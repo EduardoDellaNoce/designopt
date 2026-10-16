@@ -90,77 +90,8 @@ def _slice_coordinates(
     return free, fixed
 
 
-@dataclass(frozen=True, slots=True)
-class SlicePlotPolicy:
-    """Bound slice grids, full design embeddings, and rendering buffers.
-
-    Parameters
-    ----------
-    maximum_cells : int, default=1100000
-        Maximum classified grid positions and rendered edge-grid positions.
-    maximum_bytes : int, default=268435456
-        Conservative total allocation estimate, including full-dimensional
-        designs, mesh coordinates, classification masks and rendering buffers.
-        Configured function and Matplotlib internal allocations are outside this estimate.
-    classification_batch_size : int, default=10000
-        Maximum designs passed to one region classification call.
-    """
-
-    maximum_cells: int = 1_100_000
-    maximum_bytes: int = 256 * 1024**2
-    classification_batch_size: int = 10_000
-
-    def __post_init__(self) -> None:
-        """Reject nonintegral, Boolean and nonpositive resource limits."""
-        for name in ("maximum_cells", "maximum_bytes", "classification_batch_size"):
-            value = getattr(self, name)
-            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-                raise ValueError(f"{name} must be a positive integer")
-
-
-_DEFAULT_SLICE_PLOT_POLICY = SlicePlotPolicy()
-
-
-def _slice_grid_size(
-    dimension: int, plot_dimension: int, step_size: float, policy: SlicePlotPolicy
-) -> int:
-    """Check slice allocations before work starts. Use Python integer products to avoid fixed-width
-    overflow.
-
-    Parameters
-    ----------
-    dimension, plot_dimension : int
-        Full design width and displayed coordinate count, respectively.
-    step_size : float
-        Positive fractional grid spacing within the conservative axis limit.
-    policy : SlicePlotPolicy
-        Cell, byte and classifier-batch limits.
-
-    Returns
-    -------
-    int
-        Inclusive axis coordinate count needed by the validated grid.
-
-    Raises
-    ------
-    ValueError
-        If spacing or any estimated allocation exceeds its policy.
-    """
-    if not isinstance(policy, SlicePlotPolicy):
-        raise TypeError("allocation_policy must be SlicePlotPolicy")
-    if not np.isfinite(step_size) or step_size <= 0 or 1.0 / step_size > 1_000_000:
-        raise ValueError("step_size exceeds the plotting grid budget")
-    segments = max(1, int(np.ceil(1.0 / step_size)))
-    axis_size = segments + 1
-    cells = (segments if plot_dimension == 3 else axis_size) ** plot_dimension
-    edges = axis_size**plot_dimension
-    if max(cells, edges) > policy.maximum_cells:
-        raise ValueError("plotting grid exceeds maximum_cells")
-    estimated = cells * (8 * dimension + 8 * plot_dimension + 32)
-    estimated += edges * (8 * plot_dimension + 32) + axis_size * plot_dimension * 8
-    if estimated > policy.maximum_bytes:
-        raise ValueError("plotting grid exceeds maximum_bytes")
-    return axis_size
+_SLICE_CLASSIFICATION_BATCH_ROWS = 10_000
+"""Largest number of embedded designs passed to one region classification call."""
 
 
 def _classify_slice(
@@ -168,9 +99,12 @@ def _classify_slice(
     coordinates: Sequence[FloatArray],
     free: tuple[int, ...],
     fixed: FloatArray,
-    policy: SlicePlotPolicy,
 ) -> np.ndarray:
-    """Classify grid coordinates in bounded full-dimensional batches.
+    """Classify grid coordinates in full-dimensional batches.
+
+    Each batch embeds at most ``_SLICE_CLASSIFICATION_BATCH_ROWS`` grid positions
+    into complete designs. The batch size bounds the embedded design matrix.
+    It does not change the membership result.
 
     Parameters
     ----------
@@ -182,8 +116,6 @@ def _classify_slice(
         Full-design indices occupied by the displayed coordinates.
     fixed : numpy.ndarray
         Fixed full-dimensional coordinate template.
-    policy : SlicePlotPolicy
-        Maximum rows in each classifier call.
 
     Returns
     -------
@@ -191,8 +123,8 @@ def _classify_slice(
         Boolean membership aligned with the flattened grid.
     """
     inside = np.empty(coordinates[0].size, dtype=bool)
-    for start in range(0, inside.size, policy.classification_batch_size):
-        stop = min(inside.size, start + policy.classification_batch_size)
+    for start in range(0, inside.size, _SLICE_CLASSIFICATION_BATCH_ROWS):
+        stop = min(inside.size, start + _SLICE_CLASSIFICATION_BATCH_ROWS)
         points = _complete_slice(tuple(values[start:stop] for values in coordinates), free, fixed)
         inside[start:stop] = region.classify(points).is_inside
     return inside
@@ -202,8 +134,6 @@ def _grid_axis(lower: float, upper: float, step_size: float) -> FloatArray:
     """Return an inclusive regular grid over an interval."""
     if not np.isfinite(step_size) or step_size <= 0:
         raise ValueError("step_size must be finite and positive")
-    if 1.0 / step_size > 1_000_000:
-        raise ValueError("step_size exceeds the plotting grid budget")
     segments = max(1, int(np.ceil(1.0 / step_size)))
     return np.linspace(lower, upper, segments + 1)
 
@@ -227,7 +157,6 @@ def plot_candidate_space_1d(
     *,
     step_size: float = 0.001,
     fixed_variables: object | None = None,
-    allocation_policy: SlicePlotPolicy = _DEFAULT_SLICE_PLOT_POLICY,
     y_value: float = 0.0,
     **kwargs: object,
 ) -> tuple[object, ...]:
@@ -248,8 +177,6 @@ def plot_candidate_space_1d(
         ``None`` displays the entire region when its dimension is 1.
     y_value : float
         Vertical coordinate used to display the one-dimensional region.
-    allocation_policy : SlicePlotPolicy
-        Grid, embedded-design byte and classification batch limits.
     **kwargs : object
         Matplotlib line properties for every sampled inside interval; supplied
         values override the default black color and two-point line width.
@@ -269,13 +196,12 @@ def plot_candidate_space_1d(
     Finer spacing can resolve smaller features and requires more classification work.
     """
 
-    _slice_grid_size(region.bounds.dimension, 1, step_size, allocation_policy)
     free, fixed = _slice_coordinates(
         region, 1, fixed_variables, cast(tuple[int, ...] | None, kwargs.pop("_dimensions", None))
     )
     index = free[0]
     values = _grid_axis(region.bounds.lower[index], region.bounds.upper[index], step_size)
-    inside = _classify_slice(region, (values,), free, fixed, allocation_policy)
+    inside = _classify_slice(region, (values,), free, fixed)
     transitions = np.diff(np.pad(inside.astype(int), (1, 1)))
     starts = np.flatnonzero(transitions == 1)
     stops = np.flatnonzero(transitions == -1) - 1
@@ -296,7 +222,6 @@ def plot_candidate_space_2d(
     *,
     step_size: float = 0.001,
     fixed_variables: object | None = None,
-    allocation_policy: SlicePlotPolicy = _DEFAULT_SLICE_PLOT_POLICY,
     **kwargs: object,
 ) -> object:
     """Plot a grid approximation of a two-dimensional candidate-space boundary.
@@ -314,8 +239,6 @@ def plot_candidate_space_2d(
         One value per region coordinate. Use NaN for the two displayed
         coordinates and finite in-bounds values for all fixed coordinates.
         ``None`` displays the entire region when its dimension is 2.
-    allocation_policy : SlicePlotPolicy
-        Grid, embedded-design byte and classification batch limits.
     **kwargs : object
         Matplotlib contour properties, or box-artist properties when every
         grid position is classified inside the candidate region.
@@ -334,16 +257,15 @@ def plot_candidate_space_2d(
     Finer spacing increases resolution, classification work, and rendering allocations.
     """
 
-    _slice_grid_size(region.bounds.dimension, 2, step_size, allocation_policy)
     free, fixed = _slice_coordinates(
         region, 2, fixed_variables, cast(tuple[int, ...] | None, kwargs.pop("_dimensions", None))
     )
     x = _grid_axis(region.bounds.lower[free[0]], region.bounds.upper[free[0]], step_size)
     y = _grid_axis(region.bounds.lower[free[1]], region.bounds.upper[free[1]], step_size)
     x_grid, y_grid = np.meshgrid(x, y)
-    inside = _classify_slice(
-        region, (x_grid.ravel(), y_grid.ravel()), free, fixed, allocation_policy
-    ).reshape(x_grid.shape)
+    inside = _classify_slice(region, (x_grid.ravel(), y_grid.ravel()), free, fixed).reshape(
+        x_grid.shape
+    )
     style = cast(dict[str, Any], kwargs)
     if np.all(inside):
         return plot_box(
@@ -363,7 +285,6 @@ def plot_candidate_space_3d(
     *,
     step_size: float = 0.01,
     fixed_variables: object | None = None,
-    allocation_policy: SlicePlotPolicy = _DEFAULT_SLICE_PLOT_POLICY,
     **kwargs: object,
 ) -> tuple[object, ...]:
     """Plot a voxelized boundary of a three-dimensional candidate-space slice.
@@ -382,8 +303,6 @@ def plot_candidate_space_3d(
         One value per region coordinate. Use NaN for the three displayed
         coordinates and finite in-bounds values for all fixed coordinates.
         ``None`` displays the entire region when its dimension is 3.
-    allocation_policy : SlicePlotPolicy
-        Grid, embedded-design byte and classification batch limits.
     **kwargs : object
         Matplotlib voxel properties. Supplied face color, edge color, or alpha
         overrides the translucent candidate-region defaults.
@@ -401,7 +320,6 @@ def plot_candidate_space_3d(
     more classification work and rendering memory.
     """
 
-    _slice_grid_size(region.bounds.dimension, 3, step_size, allocation_policy)
     free, fixed = _slice_coordinates(
         region, 3, fixed_variables, cast(tuple[int, ...] | None, kwargs.pop("_dimensions", None))
     )
@@ -411,9 +329,9 @@ def plot_candidate_space_3d(
     )
     centers = tuple((values[:-1] + values[1:]) / 2 for values in axes_values)
     grids = np.meshgrid(*centers, indexing="ij")
-    inside = _classify_slice(
-        region, tuple(grid.ravel() for grid in grids), free, fixed, allocation_policy
-    ).reshape(grids[0].shape)
+    inside = _classify_slice(region, tuple(grid.ravel() for grid in grids), free, fixed).reshape(
+        grids[0].shape
+    )
 
     edge_grids = np.meshgrid(*axes_values, indexing="ij")
     style = cast(dict[str, Any], kwargs)
@@ -435,7 +353,6 @@ def plot_region(
     dimensions: tuple[int, ...] | None = None,
     fixed_variables: object | None = None,
     step_size: float | None = None,
-    allocation_policy: SlicePlotPolicy = _DEFAULT_SLICE_PLOT_POLICY,
     **kwargs: object,
 ) -> object:
     """Plot a one-, two-, or three-dimensional candidate-space slice.
@@ -458,8 +375,6 @@ def plot_region(
     step_size : float | None
         Positive fractional spacing limit within each coordinate span. The grid uses
         ``ceil(1 / step_size)`` equal segments, with at least one segment.
-    allocation_policy : SlicePlotPolicy
-        Grid, full-dimensional byte and classification batch policy shared by all slice paths.
     **kwargs : object
         Artist properties forwarded unchanged to the selected one-, two-, or
         three-dimensional candidate-space renderer.
@@ -478,7 +393,7 @@ def plot_region(
     Smaller ``step_size`` can reveal smaller features and increases work and memory.
     For small spacing and k displayed coordinates, grid work grows roughly as
     ``step_size ** (-k)``. ``None`` selects 0.001 in one or two dimensions and 0.01
-    in three dimensions. The allocation policy checks grid limits before classification.
+    in three dimensions.
     """
 
     if dimensions is not None:
@@ -525,7 +440,6 @@ def plot_region(
             region,
             step_size=0.001 if step_size is None else step_size,
             fixed_variables=fixed_variables,
-            allocation_policy=allocation_policy,
             **style,
         )
     if plot_dimension == 2:
@@ -535,7 +449,6 @@ def plot_region(
             region,
             step_size=0.001 if step_size is None else step_size,
             fixed_variables=fixed_variables,
-            allocation_policy=allocation_policy,
             **style,
         )
     if plot_dimension == 3:
@@ -545,7 +458,6 @@ def plot_region(
             region,
             step_size=0.01 if step_size is None else step_size,
             fixed_variables=fixed_variables,
-            allocation_policy=allocation_policy,
             **style,
         )
     raise ValueError("candidate-space plotting supports one to three free dimensions")
@@ -571,17 +483,15 @@ class SelectiveProjectionPlotResult(ImmutableArrayRecord):
     plot_options: Mapping[str, object]
 
 
-def _projection_work_plan(
+def _projection_pair_count(
     solution_box: Box,
     design_space: Box,
     desired_pairs: tuple[tuple[int, int], ...] | None,
     number_samples: int,
     maximum_evaluation_batch_size: int,
-    maximum_total_samples: int,
-    maximum_evidence_bytes: int,
     retain_full_evidence: bool,
-) -> tuple[int, int]:
-    """Validate projection work before constructing pairs, samples or figures.
+) -> int:
+    """Validate a projection request before constructing pairs, samples or figures.
 
     Parameters
     ----------
@@ -591,29 +501,27 @@ def _projection_work_plan(
         Explicit zero-based pairs, or all unique pairs without constructing them.
     number_samples : int
         Positive rows per pair.
-    maximum_evaluation_batch_size, maximum_total_samples, maximum_evidence_bytes : int
-        Positive hard evaluator batch, total row and retained allocation caps.
+    maximum_evaluation_batch_size : int
+        Positive number of rows passed to one evaluator call.
     retain_full_evidence : bool
         Whether each output retains full designs rather than projected coordinates.
 
     Returns
     -------
-    pair_count, base_bytes : tuple of int
-        Number of pairs and conservative known-width owned allocation estimate.
-        Output column counts from configured functions are bounded after their first evaluation.
+    int
+        Number of projection pairs.
 
     Raises
     ------
     ValueError
-        If bounds, indices, counts or resource controls are invalid or exceeded.
+        If bounds, indices, or counts are invalid.
     """
-    for name, value in (
-        ("maximum_evaluation_batch_size", maximum_evaluation_batch_size),
-        ("maximum_total_samples", maximum_total_samples),
-        ("maximum_evidence_bytes", maximum_evidence_bytes),
+    if (
+        isinstance(maximum_evaluation_batch_size, bool)
+        or not isinstance(maximum_evaluation_batch_size, int)
+        or maximum_evaluation_batch_size < 1
     ):
-        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-            raise ValueError(f"{name} must be a positive integer")
+        raise ValueError("maximum_evaluation_batch_size must be a positive integer")
     if not isinstance(retain_full_evidence, bool):
         raise TypeError("retain_full_evidence must be bool")
     if (
@@ -630,14 +538,6 @@ def _projection_work_plan(
         raise ValueError("number_samples must be a positive integer")
     automatic_count = design_space.dimension * (design_space.dimension - 1) // 2
     pair_count = automatic_count if desired_pairs is None else len(desired_pairs)
-    if number_samples * pair_count > maximum_total_samples:
-        raise ValueError("projection work exceeds maximum_total_samples")
-    retained_width = design_space.dimension if retain_full_evidence else 2
-    base_bytes = number_samples * (
-        8 * design_space.dimension + pair_count * (8 * retained_width + 32)
-    )
-    if base_bytes > maximum_evidence_bytes:
-        raise ValueError("projection allocation exceeds maximum_evidence_bytes")
     if desired_pairs is not None:
         for pair in desired_pairs:
             if (
@@ -649,7 +549,7 @@ def _projection_work_plan(
                 or max(pair) >= design_space.dimension
             ):
                 raise ValueError("desired_pairs must contain distinct valid zero-based indices")
-    return pair_count, base_bytes
+    return pair_count
 
 
 def evaluate_selective_projection(
@@ -661,8 +561,6 @@ def evaluate_selective_projection(
     number_samples: int = 3_000,
     requirement_space: RequirementSpace = RequirementSpace.OMEGA_2,
     maximum_evaluation_batch_size: int = 10_000,
-    maximum_total_samples: int = 2_000_000,
-    maximum_evidence_bytes: int = 512 * 1024 * 1024,
     retain_full_evidence: bool = True,
     rng: np.random.Generator | None = None,
     sampling_method: Callable[..., object] | None = None,
@@ -736,14 +634,11 @@ def evaluate_selective_projection(
 
     maximum_evaluation_batch_size : int
         Hard rows per evaluator call; configured functions must return one row per input design.
-    maximum_total_samples : int
-        Hard total across selected pairs, checked before sampling.
-    maximum_evidence_bytes : int
-        Conservative memory limit for samples and output arrays created by this operation, excluding
-        configured function internals.
     retain_full_evidence : bool
         False keeps only projected coordinates, labels and violation diagnostics;
         raw evaluation channels and unrelated coordinates are explicitly unavailable.
+        True retains complete designs and raw channels for every pair. Memory then
+        grows with ``number_samples`` times the number of pairs.
 
     Returns
     -------
@@ -761,14 +656,12 @@ def evaluate_selective_projection(
 
     from ._xray_evaluator import evaluate_projection_batches
 
-    pair_count, base_bytes = _projection_work_plan(
+    _projection_pair_count(
         solution_box,
         design_space,
         desired_pairs,
         number_samples,
         maximum_evaluation_batch_size,
-        maximum_total_samples,
-        maximum_evidence_bytes,
         retain_full_evidence,
     )
     for name, policy in (
@@ -840,24 +733,6 @@ def evaluate_selective_projection(
                 "physical_prediction_range_valid",
             )
         }
-        owned_bytes = (
-            evaluation.performance_deficit.nbytes + evaluation.physical_feasibility_deficit.nbytes
-        )
-        if isinstance(evaluation.metadata, Mapping):
-            owned_bytes += sum(
-                value.nbytes
-                for value in evaluation.metadata.values()
-                if isinstance(value, np.ndarray)
-            )
-        else:
-            owned_bytes += sum(
-                value.nbytes for value in raw_channels.values() if isinstance(value, np.ndarray)
-            )
-        if (
-            base_bytes + owned_bytes * (pair_count if retain_full_evidence else 1)
-            > maximum_evidence_bytes
-        ):
-            raise ValueError("projection evidence exceeds maximum_evidence_bytes")
         performance = np.asarray(evaluation.performance_deficit, dtype=np.float64)
         physical = np.asarray(evaluation.physical_feasibility_deficit, dtype=np.float64)
         projection_performance_active = performance_active
@@ -1118,9 +993,6 @@ def plot_selective_projection(
     desired_pairs: tuple[tuple[int, int], ...] | None = None,
     number_samples: int = 3_000,
     maximum_evaluation_batch_size: int = 10_000,
-    maximum_total_samples: int = 2_000_000,
-    maximum_evidence_bytes: int = 512 * 1024**2,
-    maximum_axes: int = 256,
     retain_full_evidence: bool = True,
     requirement_space: RequirementSpace = RequirementSpace.OMEGA_2,
     rng: np.random.Generator | None = None,
@@ -1174,15 +1046,11 @@ def plot_selective_projection(
         for each selected variable pair.
     maximum_evaluation_batch_size : int
         Maximum sample rows passed to an evaluator that processes one design per row per call.
-    maximum_total_samples : int
-        Total sample-work cap across all requested pairs.
-    maximum_axes : int
-        Hard limit on requested views and axes grid cells before figure creation.
-    maximum_evidence_bytes : int
-        Bound on owned numeric sample and evaluation evidence.
     retain_full_evidence : bool
         False retains only projected coordinates, labels and scores; raw
         arrays, deficits and configured function metadata are explicitly unavailable.
+        True retains them for every pair; memory then grows with ``number_samples``
+        times the number of pairs.
     requirement_space : RequirementSpace
         Rule used for intermediate acceptance and usefulness labels. Projection
         records retain separate performance/feasibility masks and performance scores.
@@ -1271,20 +1139,14 @@ def plot_selective_projection(
 
     generator = np.random.default_rng() if rng is None else rng
     initial_rng_state = copy.deepcopy(generator.bit_generator.state)
-    pair_count, _ = _projection_work_plan(
+    pair_count = _projection_pair_count(
         solution_box,
         design_space,
         desired_pairs,
         number_samples,
         maximum_evaluation_batch_size,
-        maximum_total_samples,
-        maximum_evidence_bytes,
         retain_full_evidence,
     )
-    if isinstance(maximum_axes, bool) or not isinstance(maximum_axes, int) or maximum_axes < 1:
-        raise ValueError("maximum_axes must be a positive integer")
-    if pair_count > maximum_axes:
-        raise ValueError("projection layout exceeds maximum_axes")
     if not pair_count:
         raise ValueError("at least one projection pair is required")
     if figure is not None and axes is not None:
@@ -1307,9 +1169,6 @@ def plot_selective_projection(
         rows, grid_columns = plot_grid
         if rows * grid_columns < pair_count:
             raise ValueError("plot_grid does not have room for every projection")
-
-    if rows * grid_columns > maximum_axes:
-        raise ValueError("projection layout exceeds maximum_axes")
 
     owns_figure = figure is None and axes is None
     target_figure = None
@@ -1353,8 +1212,6 @@ def plot_selective_projection(
             desired_pairs=desired_pairs,
             number_samples=number_samples,
             maximum_evaluation_batch_size=maximum_evaluation_batch_size,
-            maximum_total_samples=maximum_total_samples,
-            maximum_evidence_bytes=maximum_evidence_bytes,
             retain_full_evidence=retain_full_evidence,
             requirement_space=requirement_space,
             rng=generator,
@@ -1407,8 +1264,6 @@ def plot_selective_projection(
             "desired_pairs": desired_pairs,
             "number_samples": number_samples,
             "maximum_evaluation_batch_size": maximum_evaluation_batch_size,
-            "maximum_total_samples": maximum_total_samples,
-            "maximum_evidence_bytes": maximum_evidence_bytes,
             "retain_full_evidence": retain_full_evidence,
             "requirement_space": requirement_space,
             "sampling_method": sampling_method,
@@ -1425,7 +1280,6 @@ def plot_selective_projection(
         }
         plot_provenance: dict[str, object] = {
             "plot_grid": (rows, grid_columns),
-            "maximum_axes": maximum_axes,
             "axes_labels": axes_labels,
             "projection_options": {} if projection_options is None else dict(projection_options),
         }

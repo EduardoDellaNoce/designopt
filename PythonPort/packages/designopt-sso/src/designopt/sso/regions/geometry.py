@@ -424,7 +424,7 @@ def _directed_convex_distance(source: FloatArray, target: FloatArray) -> float:
     L-infinity distance is the largest absolute coordinate difference.
     Nonnegative vertex weights that sum to one describe the target's convex combinations.
     One linear program minimizes the coordinate residual for each source vertex.
-    The caller admits the total solver and array work before this helper starts.
+    The caller checks the optional solve budget before this helper starts.
     """
     if not source.size or not target.size:
         return 0.0 if source.shape == target.shape else 1.0
@@ -460,41 +460,31 @@ def _preflight_convex_distance(
     *,
     symmetric: bool,
 ) -> None:
-    """Require convex proof work to fit the caller's optional limits.
+    """Require the convex proof's solve count to fit the caller's optional budget.
 
     Parameters
     ----------
     source, target : FloatArray
         Normalized boundary matrices with one vertex per row.
     policy : GeometryWorkPolicy
-        Optional linear-program count and owned numeric-array limits.
+        Optional linear-program count budget.
     symmetric : bool
         Count both directions when calculating a symmetric set change.
 
     Raises
     ------
     GeometryUnavailableError
-        The planned solves or numeric arrays exceed an explicit work limit.
+        The planned solves exceed ``maximum_linear_programs``.
 
-    Each source vertex needs one linear program. Each target vertex adds one
-    convex weight. The array estimate includes stacked inequality construction,
-    objectives, equality rows, and query vectors. SciPy workspace is excluded.
+    Each source vertex needs one linear program. A symmetric comparison also
+    needs one linear program for each target vertex.
     """
     if not source.shape[0] or not target.shape[0]:
         return
     solves = source.shape[0] + (target.shape[0] if symmetric else 0)
-    target_count = max(source.shape[0], target.shape[0]) if symmetric else target.shape[0]
-    dimension = source.shape[1]
-    numeric_bytes = (
-        4 * dimension * (target_count + 1) + 3 * (target_count + 1) + 4 * dimension
-    ) * 8
     if policy.maximum_linear_programs is not None and solves > policy.maximum_linear_programs:
         raise GeometryUnavailableError(
             "convex comparison exceeds maximum_linear_programs", status="work-limit"
-        )
-    if policy.maximum_work_bytes is not None and numeric_bytes > policy.maximum_work_bytes:
-        raise GeometryUnavailableError(
-            "convex comparison exceeds maximum_work_bytes", status="work-limit"
         )
 
 
@@ -526,7 +516,7 @@ def geometry_change(
     and precision.
     Positive configured membership tolerance on cut or fitted-hull geometry is
     unavailable. The nominal boundary does not represent that accepted set.
-    Optional linear-program and numeric-array limits apply to the whole comparison.
+    The optional linear-program budget applies to the whole comparison.
 
     Parameters
     ----------
@@ -534,8 +524,8 @@ def geometry_change(
         Candidates with identical declared domains. Custom prior geometry can provide
         a ``geometry_change`` hook receiving the current region and policy.
     policy : GeometryWorkPolicy
-        Reconstruction, linear-program count, and owned-array limits.
-        Optional count and byte limits default to unrestricted.
+        Reconstruction-cell and linear-program count budgets.
+        The optional linear-program budget defaults to unrestricted.
     maximum_cells : int or None
         Optional positive override for the reconstruction cap.
 
@@ -647,7 +637,7 @@ def geometry_is_subset(
         Proposed geometry and its containing candidate. Different declared domains return false.
         A custom proposal can supply ``is_geometry_subset_of(container, policy=policy)``.
     policy : GeometryWorkPolicy
-        Reconstruction, linear-program count, and owned-array limits.
+        Reconstruction-cell and linear-program count budgets.
     maximum_cells : int or None
         Optional positive override for partition or reconstruction work.
 

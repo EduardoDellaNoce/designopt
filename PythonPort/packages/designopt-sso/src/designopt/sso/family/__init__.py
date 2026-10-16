@@ -125,7 +125,6 @@ from designopt.sso.family.search import (
     genetic_assignment_metaheuristic,
     scipy_bounded_optimizer,
 )
-from designopt.sso.family.work import GroupingWorkPlan
 
 __all__: list[str] = [
     "DEFAULT_MAXIMUM_PATTERNS",
@@ -156,7 +155,6 @@ __all__: list[str] = [
     "FamilyOptimizationCandidate",
     "FamilyRegionQuery",
     "GroupingSampler",
-    "GroupingWorkPlan",
     "IntervalGrouping",
     "MetaheuristicFamilyResult",
     "OptimizationResult",

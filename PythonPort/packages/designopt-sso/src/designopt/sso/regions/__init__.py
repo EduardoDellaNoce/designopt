@@ -56,12 +56,11 @@ from .planar import (
 )
 from .sampling import (
     SamplingResult,
-    SamplingWorkPlan,
     sample_all_feasible,
     sample_individual_feasible,
     sample_set_hit_and_run,
 )
-from .trimming import CornerTrimmingOptions, PlanarTrimmingOptions, TrimmingWorkPlan
+from .trimming import CornerTrimmingOptions, PlanarTrimmingOptions
 
 __all__ = [
     "MEASURE_ESTIMATION_SEED",
@@ -87,9 +86,7 @@ __all__ = [
     "RegionQuery",
     "SamplingMethod",
     "SamplingResult",
-    "SamplingWorkPlan",
     "TrimmableCandidateRegion",
-    "TrimmingWorkPlan",
     "all_corner_directions",
     "geometry_change",
     "geometry_change_evidence",

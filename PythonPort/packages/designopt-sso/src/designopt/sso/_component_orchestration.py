@@ -29,6 +29,7 @@ from ._component_regions import (
     _combined_sampling_box,
     _component_measures,
     _initial_component_regions,
+    _SamplerCounts,
     sample_component_shapes,
 )
 from ._component_trimming import (
@@ -43,7 +44,7 @@ from ._component_trimming import (
 from ._geometry_policy import GeometryEvidence, GeometryUnavailableError
 from ._iteration import _change_ratio, _common_metric_fields, _retained_fields, _stage_times
 from ._sample_contracts import _points, _trim_inputs
-from ._work import ModelWorkLimitError, _ModelWorkBudget, _SamplingWork
+from ._work import ModelWorkLimitError, _ModelWorkBudget
 from ._workflow_policy import (
     _adapt_growth,
     _reconcile_termination,
@@ -93,9 +94,9 @@ def _adjust_padding(
     maximum: int | None,
     sampler: Callable[[Box, int, np.random.Generator], FloatArray],
     rng: np.random.Generator,
-    work: _SamplingWork,
+    counts: _SamplerCounts,
 ) -> FloatArray:
-    """Trim or extend padding while admitting proposals and allocation first.
+    """Trim padding to its maximum or extend it to its minimum.
 
     Parameters
     ----------
@@ -109,9 +110,8 @@ def _adjust_padding(
         Generates the requested complete rows without model evaluation.
     rng : numpy.random.Generator
         Generator advanced by supplemental sampling.
-    work : _SamplingWork
-        Shared proposal counter and allocation policy for the complete operation.
-        Its retained rows include primary samples held during padding assembly.
+    counts : _SamplerCounts
+        Sampler-work totals of the complete operation. Supplements count complete rows.
 
     Returns
     -------
@@ -120,8 +120,6 @@ def _adjust_padding(
 
     Raises
     ------
-    OverflowError
-        If supplemental work or the owned matrix exceeds its resource limit.
     ValueError
         If padding limits conflict or the sampler returns invalid rows.
     """
@@ -129,11 +127,7 @@ def _adjust_padding(
         raise ValueError("minimum_padding must not exceed maximum_padding")
     adjusted = padding if maximum is None else padding[:maximum]
     missing = max(0, minimum - adjusted.shape[0])
-    work.policy.require_allocation(
-        work.retained_rows + adjusted.shape[0] + missing, sampling_box.dimension
-    )
     if missing:
-        work.require(missing)
         supplement = _points(
             sampler(sampling_box, missing, rng), sampling_box.dimension, "padding_sampler samples"
         )
@@ -143,7 +137,7 @@ def _adjust_padding(
             raise ValueError("padding_sampler returned invalid samples")
         if np.any(supplement < sampling_box.lower) or np.any(supplement > sampling_box.upper):
             raise ValueError("padding_sampler samples must lie inside sampling_box")
-        work.charge(missing, 1)
+        counts.charge(missing, 1)
         adjusted = np.vstack((adjusted, supplement))
     return adjusted
 
@@ -212,7 +206,6 @@ def _trim_with_options(
         name: value
         for name, value in {
             "geometry_work": options.geometry_work,
-            "resources": options.resources,
             "retain_diagnostics": options.save_trimming_diagnostics,
         }.items()
         if name in declared_controls
@@ -344,11 +337,7 @@ def _component_iteration_record(
             if options.save_candidate_regions_after_trim or options.save_spaces
             else None
         ),
-        trimming_diagnostics=(
-            trimming_diagnostics[: options.resources.maximum_diagnostics]
-            if options.save_trimming_diagnostics
-            else ()
-        ),
+        trimming_diagnostics=(trimming_diagnostics if options.save_trimming_diagnostics else ()),
         number_padding_samples_generated=padding.shape[0],
         number_padding_samples_used=padding_used.shape[0],
         number_shape_samples_used=shape_samples.shape[0],
@@ -406,7 +395,7 @@ def _prepare_component_trim(
     previous_samples: FloatArray,
     previous_labels: DesignLabels | None,
     shape_sampler: Callable[..., object],
-    sampling_work: _SamplingWork,
+    sampler_counts: _SamplerCounts,
 ) -> _PreparedComponentTrim:
     """Combine current, reused, shape, and padding samples for one trim pass."""
 
@@ -417,10 +406,6 @@ def _prepare_component_trim(
         and options.reuse_previous_samples
         and previous_labels is not None
     ):
-        options.resources.require_rows(previous_samples.shape[0], "maximum_reused_rows")
-        options.resources.require_allocation(
-            previous_samples.shape[0] + samples.shape[0], samples.shape[1]
-        )
         considered_samples = np.vstack((previous_samples, samples))
         considered_labels = _concatenate_labels(previous_labels, labels)
     shape_samples = np.empty((0, samples.shape[1]), dtype=float)
@@ -437,9 +422,6 @@ def _prepare_component_trim(
             if phase is OptimizationPhase.EXPLORATION
             else options.shape_type_consolidation
         )
-        sampling_work.retained_rows = considered_samples.shape[0] + (
-            padding.shape[0] if options.use_padding else 0
-        )
         native_shape_sampler = inspect.unwrap(shape_sampler)
         while isinstance(native_shape_sampler, partial):
             native_shape_sampler = inspect.unwrap(native_shape_sampler.func)
@@ -454,7 +436,7 @@ def _prepare_component_trim(
                     {
                         "maximum_shape_samples": options.maximum_shape_samples,
                         "candidate_sampler": options.candidate_sampler,
-                        "work": sampling_work,
+                        "counts": sampler_counts,
                     }
                     if native_shape_sampler is sample_component_shapes
                     else {}
@@ -478,13 +460,6 @@ def _prepare_component_trim(
             raise ValueError("shape_sampler samples must lie inside sampling_box")
         shape_seconds = perf_counter() - start
     start = perf_counter()
-    trim_rows = (
-        considered_samples.shape[0]
-        + shape_samples.shape[0]
-        + (padding.shape[0] if options.use_padding else 0)
-    )
-    options.resources.require_rows(trim_rows, "maximum_trim_rows")
-    options.resources.require_allocation(trim_rows, samples.shape[1])
     trimming_samples = considered_samples
     trimming_acceptable = considered_labels.is_acceptable.copy()
     trimming_useful = considered_labels.is_useful.copy()
@@ -614,7 +589,7 @@ def optimize_components(
     model_work_exhausted = False
     trimming_stopped = False
     incomplete_trim_reason: SsoTerminationReason | None = None
-    sampling_work = _SamplingWork(config.resources)
+    sampler_counts = _SamplerCounts()
     rate = config.growth_rate
     exploration_iterations, consolidation_iterations = config.phase_iterations()
     previous_samples = np.empty((0, design_space.dimension), dtype=float)
@@ -652,7 +627,7 @@ def optimize_components(
     while isinstance(native_candidate_sampler, partial):
         native_candidate_sampler = inspect.unwrap(native_candidate_sampler.func)
     owns_candidate_limits = native_candidate_sampler is sample_individual_feasible
-    candidate_proposal_limit = config.resources.maximum_proposal_rows
+    candidate_proposal_limit: int | None = None
     candidate_padding_limit = None
     if owns_candidate_limits:
         bound_sampler = inspect.unwrap(candidate_sampler)
@@ -661,7 +636,11 @@ def optimize_components(
             bound_padding = bound_sampler.keywords.get("maximum_padding")
             _validate_sampling_limits(0, bound_padding, 1, bound_proposals)
             if bound_proposals is not None:
-                candidate_proposal_limit = min(candidate_proposal_limit, bound_proposals)
+                candidate_proposal_limit = (
+                    bound_proposals
+                    if candidate_proposal_limit is None
+                    else min(candidate_proposal_limit, bound_proposals)
+                )
             if bound_padding is not None:
                 candidate_padding_limit = (
                     bound_padding
@@ -687,8 +666,8 @@ def optimize_components(
             else config.maximum_consolidation_evaluations
         )
         for iteration in range(maximum):
-            prior_proposals = sampling_work.proposals
-            prior_batches = sampling_work.batches
+            prior_proposals = sampler_counts.proposals
+            prior_batches = sampler_counts.batches
             start_total = perf_counter()
             adapt_time = 0.0
             grow_time = 0.0
@@ -710,8 +689,6 @@ def optimize_components(
             else:
                 before_regions = regions
             requested = config.sample_count(phase, iteration)
-            config.resources.require_rows(requested, "maximum_sample_rows")
-            config.resources.require_allocation(requested, design_space.dimension)
             if phase_cap is not None and phase_evaluations + requested > phase_cap:
                 termination_reason = SsoTerminationReason.EVALUATION_LIMIT
                 break
@@ -734,7 +711,6 @@ def optimize_components(
                 break
             start = perf_counter()
             minimum_padding, maximum_padding = config.padding_limits(iteration)
-            proposal_limit = min(sampling_work.remaining, candidate_proposal_limit)
             padding_limit = maximum_padding if config.use_padding else 0
             if candidate_padding_limit is not None:
                 padding_limit = (
@@ -742,8 +718,10 @@ def optimize_components(
                     if padding_limit is None
                     else min(padding_limit, candidate_padding_limit)
                 )
-            if owns_candidate_limits and (
-                requested * len(component_layout.indices) > proposal_limit
+            if (
+                owns_candidate_limits
+                and candidate_proposal_limit is not None
+                and requested * len(component_layout.indices) > candidate_proposal_limit
             ):
                 termination_reason = SsoTerminationReason.WORK_LIMIT
                 model_work_exhausted = True
@@ -751,7 +729,7 @@ def optimize_components(
             retention_options = (
                 {
                     "maximum_padding": padding_limit,
-                    "maximum_evaluations": proposal_limit,
+                    "maximum_evaluations": candidate_proposal_limit,
                 }
                 if owns_candidate_limits
                 else {}
@@ -763,7 +741,7 @@ def optimize_components(
                 generator,
                 **retention_options,
             )
-            sampling_work.charge(sampled.attempted_count, sampled.batches)
+            sampler_counts.charge(sampled.attempted_count, sampled.batches)
             samples = _points(sampled.samples, design_space.dimension, "candidate_sampler samples")
             raw_padding = _points(
                 sampled.padding_samples, design_space.dimension, "candidate_sampler padding_samples"
@@ -796,7 +774,6 @@ def optimize_components(
             ):
                 raise ValueError("candidate_sampler padding_samples must lie inside sampling_box")
             minimum_padding, maximum_padding = config.padding_limits(iteration)
-            sampling_work.retained_rows = samples.shape[0]
             padding = _adjust_padding(
                 raw_padding,
                 sampling_box_before,
@@ -804,7 +781,7 @@ def optimize_components(
                 maximum_padding,
                 padding_sampler,
                 generator,
-                sampling_work,
+                sampler_counts,
             )
             generate_time = perf_counter() - start
             start = perf_counter()
@@ -893,7 +870,7 @@ def optimize_components(
                     previous_samples,
                     previous_labels,
                     shape_sampler,
-                    sampling_work,
+                    sampler_counts,
                 )
                 trimming_samples = prepared.samples
                 trimming_acceptable = prepared.acceptable
@@ -943,7 +920,6 @@ def optimize_components(
                         rng=generator,
                     )
                     lean_work = _TrimWork(
-                        config.resources,
                         config.geometry_work,
                         config.save_trimming_diagnostics,
                         proposed=trim.candidates_proposed,
@@ -958,10 +934,6 @@ def optimize_components(
                             component_layout,
                             after_regions,
                             collect_diagnostics=config.save_trimming_diagnostics,
-                            maximum_diagnostics=max(
-                                0,
-                                config.resources.maximum_diagnostics - len(trimming_diagnostics),
-                            ),
                             work=lean_work,
                         )
                         leanness_time = perf_counter() - start
@@ -981,9 +953,7 @@ def optimize_components(
                     trim = replace(
                         trim,
                         search_complete=(
-                            False
-                            if lean_work.exhausted or lean_work.trimming_unavailable
-                            else trim.search_complete
+                            False if lean_work.trimming_unavailable else trim.search_complete
                         ),
                         candidates_proposed=lean_work.proposed,
                         candidates_completed=lean_work.completed,
@@ -1092,8 +1062,8 @@ def optimize_components(
                     options=config,
                     trimming_result=trim,
                     geometry_evidence=geometry_evidence,
-                    sampler_proposals=sampling_work.proposals - prior_proposals,
-                    sampler_batches=sampling_work.batches - prior_batches,
+                    sampler_proposals=sampler_counts.proposals - prior_proposals,
+                    sampler_batches=sampler_counts.batches - prior_batches,
                     reused_samples=(
                         prepared.considered_samples.shape[0] - samples.shape[0]
                         if performed_trim
@@ -1145,7 +1115,6 @@ def optimize_components(
         )
         last_record = records[-1]
         final_lean_work = _TrimWork(
-            config.resources,
             config.geometry_work,
             config.save_trimming_diagnostics,
             proposed=last_record.trimming_candidates_proposed,
@@ -1160,9 +1129,6 @@ def optimize_components(
                 component_layout,
                 regions,
                 collect_diagnostics=config.save_trimming_diagnostics,
-                maximum_diagnostics=max(
-                    0, config.resources.maximum_diagnostics - len(last_record.trimming_diagnostics)
-                ),
                 work=final_lean_work,
             )
             _component_measures(lean_regions)
@@ -1183,13 +1149,13 @@ def optimize_components(
             + tuple(final_lean_work.trimming_unavailable),
             trimming_search_complete=(
                 False
-                if final_lean_work.exhausted or final_lean_work.trimming_unavailable
+                if final_lean_work.trimming_unavailable
                 else last_record.trimming_search_complete
             ),
         )
         if any(item.status != "work-limit" for item in final_lean_work.trimming_unavailable):
             termination_reason = SsoTerminationReason.GEOMETRY_UNAVAILABLE
-        elif final_lean_work.exhausted or final_lean_work.trimming_unavailable:
+        elif final_lean_work.trimming_unavailable:
             termination_reason = SsoTerminationReason.WORK_LIMIT
     final_values: list[float | None] = []
     for final_region in regions:

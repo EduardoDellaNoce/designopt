@@ -23,8 +23,6 @@ from typing import ClassVar, cast
 
 import numpy as np
 
-from designopt.core.resources import ResourceBudgetPolicy
-
 from .evaluation import DesignEvaluator
 
 type Evaluator = DesignEvaluator | Callable[..., object]
@@ -915,58 +913,6 @@ class XRayResourceLimits:
         )
         if output_raised and self._trusted_destination is None:
             raise ValueError("raising X-Ray output limits requires an explicit destination")
-
-    @classmethod
-    def from_policy(cls, policy: ResourceBudgetPolicy) -> XRayResourceLimits:
-        """Apply a shared resource policy while retaining stricter X-Ray defaults.
-
-        Reject a non-ResourceBudgetPolicy input. Return a new X-Ray policy.
-
-        Parameters
-        ----------
-        policy : ResourceBudgetPolicy
-            Shared resource policy whose relevant fields tighten this policy.
-
-        Returns
-        -------
-        XRayResourceLimits
-            X-Ray-specific policy bounded by both sets of defaults.
-
-        Notes
-        -----
-        For each shared field, take the smaller of its value and the X-Ray default. Fields
-        without shared counterparts retain their defaults.
-        """
-        if not isinstance(policy, ResourceBudgetPolicy):
-            raise TypeError("policy must be ResourceBudgetPolicy")
-        values: dict[str, int | float] = {
-            "maximum_variables": policy.maximum_variables,
-            "maximum_pairs": policy.maximum_pairs,
-            "maximum_samples_per_plot": policy.maximum_samples,
-            "maximum_total_projection_samples": policy.maximum_samples,
-            "maximum_total_evaluations": policy.maximum_evaluations,
-            "maximum_figures": policy.maximum_figures,
-            "maximum_output_rows": policy.maximum_output_rows,
-            "maximum_output_bytes": policy.maximum_output_bytes,
-            "maximum_memory_estimate_bytes": policy.maximum_memory_estimate_bytes,
-            "maximum_wall_time_seconds": policy.maximum_wall_time_seconds,
-            "maximum_sheets": policy.maximum_sheets,
-            "maximum_workbook_bytes": policy.maximum_file_bytes,
-            "maximum_archive_members": policy.maximum_archive_members,
-            "maximum_archive_expanded_bytes": policy.maximum_archive_expanded_bytes,
-            "maximum_archive_compression_ratio": policy.maximum_archive_compression_ratio,
-            "maximum_worksheet_rows": policy.maximum_rows,
-            "maximum_worksheet_columns": policy.maximum_columns,
-            "maximum_worksheet_cells": policy.maximum_cells,
-            "maximum_string_length": policy.maximum_string_length,
-            "maximum_literal_depth": policy.maximum_literal_depth,
-            "maximum_literal_elements": policy.maximum_literal_elements,
-        }
-        defaults = {
-            item.name: cast(int | float, item.default) for item in fields(XRayResourceLimits)
-        }
-        conservative = {name: min(value, defaults[name]) for name, value in values.items()}
-        return cls(**conservative)  # type: ignore[arg-type]
 
     def with_trusted_advanced_override(
         self,

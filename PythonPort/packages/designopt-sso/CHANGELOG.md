@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- Behavior change: Remove resource governance from the SSO optimizers, samplers, trimming, family grouping, and plotting.
+  These functions do not read untrusted input. Batch file readers and X-Ray keep their limits.
+  Remove `SsoResourcePolicy` and the `resources` field of `BoxSsoOptions` and `ComponentSsoOptions`.
+  It capped sample, proposal, trimming, and reused rows, trimming candidates, and retained cut diagnostics.
+  It also capped a 512 MiB memory estimate. Its default row and candidate caps were 2,000,000.
+  Remove the `resources` parameter of `trim_components` and `component_trimming_leanness`.
+  Remove the `resource_policy` parameter of `sample_all_feasible`, `sample_individual_feasible`, and `sample_set_hit_and_run`.
+  Remove the 256 MiB padding retention limits, `SamplingWorkPlan`, and `SamplingResult.work_plan`.
+  Remove `maximum_work_bytes` from `PlanarTrimmingOptions`, `CornerTrimmingOptions`, `planar_trimming_candidates`,
+  `corner_removal_candidates`, `GeometryWorkPolicy`, `CliqueSearchOptions`, and `RandomGroupingOptions`.
+  The corner default was 256 MiB. Remove `TrimmingWorkPlan`, `GroupingWorkPlan`, and `CliqueGroupingResult.work_plan`.
+  Remove `SlicePlotPolicy`, the `allocation_policy` parameter of the slice plotters, and the step-size grid cap.
+  Slice plotters classify the grid in fixed batches of 10,000 rows. The batch size does not change membership.
+  Remove `maximum_total_samples`, `maximum_evidence_bytes`, and `maximum_axes` from `evaluate_selective_projection`
+  and `plot_selective_projection`. Remove the unused `XRayResourceLimits.from_policy` adapter.
+  These functions no longer raise `OverflowError`, `RuntimeError`, or `ValueError` for the removed caps.
+  The trimming-candidate cap no longer makes a trimming search incomplete. This cause of `work-limit` no longer occurs.
+  The operation-total proposal cap no longer stops a component run with `work-limit`.
+  A bound sampler `maximum_evaluations` still stops a component run with `work-limit` before sampling.
+  A region measure estimate that exceeds its sample budget still stops a component run with `work-limit`.
+  Scientific budgets stay: iteration and evaluation budgets, `model_work`, `maximum_trimming_passes`, region `maximum_candidates`,
+  sampler `maximum_evaluations` and `maximum_batches`, geometry `maximum_cells` and `maximum_linear_programs`, and family enumeration caps.
+  Results of runs that no removed limit stopped are unchanged.
 - Box and component runs that end with `invalid-consolidation-sample` without any acceptable sampled design now log
   a warning to check the initial design. An infeasible initial design typically causes this. The status is unchanged.
 - Behavior change (approved result change): corner and planar region updates, and corner growth, keep only the coordinate
@@ -41,8 +64,8 @@
   Reuse prepared assignment inputs independently of per-search geometry caches. Validate custom sampler rows before conversion.
 - Stabilize region measures, growth, sampling, and trimming on extreme finite coordinates.
   Distinguish empty regions and unavailable tolerance-expanded geometry. Admit configured exact geometry work before allocation.
-- Attribute shared physical model work once across composite evaluators. Pass remaining limits through native sampling routes.
-  Preserve partial-scoring policy and include retained primary rows in padding admission.
+- Attribute shared physical model work once across composite evaluators. Pass bound sampler limits through native sampling routes.
+  Preserve partial-scoring policy.
 - Add batch iterators with explicit metrics-only retention. Keep aggregate batches and complete traces as the defaults.
   Preserve matched random starts, complete option preflight, and live progress. Attach case identifiers to failures.
 - Load public SSO symbols when requested. Preserve the existing distribution and public entry points.
@@ -69,14 +92,14 @@
 - Preserve configured functions' parameter lists. Apply the smaller of configured function limits and caller limits.
   Retain diagnostic history only when requested. Copy generic batch records into read-only values.
 - Compute projection margins from active requirements and give inactive requirements neutral values.
-  Share scoring and work checks. Limit axes and embedded slice designs. Classify slice rows in bounded batches.
+  Share scoring checks. Classify slice rows in bounded batches.
   If figure processing fails, close the full metric figure set created by the operation.
 - Reject contradictory padding schedules before work starts. Enforce their maximum values.
   Use Python integer arithmetic for maximum evaluation counts for each phase and preserve consistent stopping reasons.
 - Share read-only deficit-scoring settings across solution space optimization (SSO) workflows and threshold decisions.
   Keep deficit-derived labels independent of ranking scores.
 - Preserve trimming limits for configured built-in Python functions. Rank component results by final population counts.
-  Limit candidate work and optional history. Keep compact work summaries when history is omitted.
+  Keep compact work summaries when history is omitted.
 - Limit actual model rows in composite evaluators independently of logical design-row limits.
   Copy FastForward numeric configuration. Preserve compensation domain and requirement column-layout rules.
   Reuse repeatable model evaluations within the operation that owns them.

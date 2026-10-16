@@ -12,13 +12,13 @@ from __future__ import annotations
 
 import inspect
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from functools import partial
 from typing import cast
 
 import numpy as np
 
 from ._sample_contracts import _points
-from ._work import _SamplingWork
 from .models import (
     Box,
     ComponentSamplingStrategy,
@@ -36,6 +36,47 @@ from .regions import (
 )
 from .regions.geometry import validate_geometry_comparable
 from .regions.sampling import _validate_sampling_limits
+
+
+@dataclass(slots=True)
+class _SamplerCounts:
+    """Accumulate the sampler work of one component optimization.
+
+    Attributes
+    ----------
+    proposals, batches : int
+        Completed sampler proposals and batches in each sampler's reported units.
+        Independent component sampling reports local component rows. Padding
+        supplements report complete design rows. Simple shape completion reports
+        generated local rows.
+
+    Notes
+    -----
+    Iteration records report the change of these totals during each iteration.
+    The counts describe observed work. They do not limit it.
+    """
+
+    proposals: int = 0
+    batches: int = 0
+
+    def charge(self, proposals: int, batches: int) -> None:
+        """Add completed sampler work after checking the reported counts.
+
+        Parameters
+        ----------
+        proposals, batches : int
+            Actual nonnegative proposal rows and completed batches.
+
+        Raises
+        ------
+        ValueError
+            If a count is not a nonnegative integer.
+        """
+        for name, value in (("proposals", proposals), ("batches", batches)):
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ValueError(f"{name} must be a nonnegative integer")
+        self.proposals += proposals
+        self.batches += batches
 
 
 def _combined_sampling_box(
@@ -103,7 +144,7 @@ def sample_component_shapes(
     *,
     maximum_shape_samples: int | None = 100_000,
     candidate_sampler: ComponentSamplingStrategy | None = None,
-    work: _SamplingWork | None = None,
+    counts: _SamplerCounts | None = None,
 ) -> FloatArray:
     """Assemble full-design points from component boundary definitions.
     Complement coordinates are the design variables outside the component whose boundary is being
@@ -135,10 +176,10 @@ def sample_component_shapes(
     candidate_sampler : callable, optional
         Feasible full-design sampler used for advanced complement rows, with
         the same region/layout/count/generator inputs as component sampling.
-    work : _SamplingWork or None
-        Shared operation budget used by component optimization. Advanced sampler
+    counts : _SamplerCounts or None
+        Sampler-work totals of the calling component optimization. Advanced sampler
         proposals retain their reported units. Simple completion counts generated
-        local rows. Owned full-design arrays are admitted before construction.
+        local rows.
 
     Returns
     -------
@@ -147,8 +188,8 @@ def sample_component_shapes(
 
     Raises
     ------
-    OverflowError
-        If known complementary proposals or owned arrays exceed the operation policy.
+    RuntimeError
+        If a bound ``maximum_evaluations`` of the complement sampler cannot supply the rows.
     ValueError
         If shape rows exceed their cap or complementary sampling returns invalid rows.
 
@@ -194,18 +235,7 @@ def sample_component_shapes(
     )
     if maximum_shape_samples is not None and required > maximum_shape_samples:
         raise ValueError("shape samples exceed maximum_shape_samples")
-    if work is not None:
-        allocation_rows = work.retained_rows + required
-        work.policy.require_rows(allocation_rows, "maximum_trim_rows")
-        work.policy.require_allocation(allocation_rows, layout.dimension)
     if shape_type is ShapeType.SIMPLE:
-        if work is not None:
-            completions = sum(
-                max(points.shape[0] for points in group) - points.shape[0]
-                for group in groups
-                for points in group
-            )
-            work.require(completions)
         rows = []
         for group in groups:
             count = max(points.shape[0] for points in group)
@@ -219,8 +249,8 @@ def sample_component_shapes(
                         sampling_box.upper[indices],
                         (count - available, indices.size),
                     )
-                    if work is not None:
-                        work.charge(count - available, 1)
+                    if counts is not None:
+                        counts.charge(count - available, 1)
             rows.append(result)
         return np.vstack(rows)
     complement_sampler = (
@@ -252,19 +282,10 @@ def sample_component_shapes(
     for points, indices in zip(definitions, layout.indices, strict=True):
         if points.shape[0] == 0:
             continue
-        if work is not None:
-            work.require(
-                points.shape[0] * len(layout.indices) if owns_complement_limits else points.shape[0]
-            )
-        proposal_limit = complement_proposal_limit
-        if work is not None:
-            proposal_limit = (
-                work.remaining if proposal_limit is None else min(proposal_limit, work.remaining)
-            )
         if (
             owns_complement_limits
-            and proposal_limit is not None
-            and points.shape[0] * len(layout.indices) > proposal_limit
+            and complement_proposal_limit is not None
+            and points.shape[0] * len(layout.indices) > complement_proposal_limit
         ):
             raise RuntimeError("shape complements exceed maximum_evaluations")
         sampled = (
@@ -274,13 +295,13 @@ def sample_component_shapes(
                 points.shape[0],
                 rng,
                 maximum_padding=0,
-                maximum_evaluations=proposal_limit,
+                maximum_evaluations=complement_proposal_limit,
             )
             if owns_complement_limits
             else complement_sampler(regions, layout, points.shape[0], rng)
         )
-        if work is not None:
-            work.charge(sampled.attempted_count, sampled.batches)
+        if counts is not None:
+            counts.charge(sampled.attempted_count, sampled.batches)
         complements = _points(
             sampled.samples, layout.dimension, "candidate_sampler shape complements"
         ).copy()

@@ -210,9 +210,8 @@ Coordinates in the comparison representation are rounded to twelve decimals.
 See the [geometry_change source documentation](src/designopt/sso/regions/geometry.py) for the full comparison contract.
 Geometry reconstruction defaults to a limit of 100000 partition points, box vertices, or planar intersection candidates.
 Stored fitted-hull vertices require no enumeration under that cap.
-`GeometryWorkPolicy` also accepts optional `maximum_linear_programs` and `maximum_work_bytes` limits for convex comparisons.
-Both default to `None`, which preserves the full comparison.
-The byte estimate covers owned numeric arrays and excludes SciPy solver workspace.
+`GeometryWorkPolicy` also accepts an optional `maximum_linear_programs` limit for convex comparisons.
+It defaults to `None`, which preserves the full comparison.
 Explicit positive configured membership tolerance on fitted hulls or cut planar regions makes nominal-boundary comparison unavailable.
 Its status is `membership-tolerance`; default and explicit zero tolerance retain nominal geometry comparisons.
 The nominal boundary cannot certify the larger set accepted by a positive tolerance.
@@ -228,6 +227,10 @@ A complete iteration must fit its remaining allowance. Padding and shape rows ar
 `maximum_trimming_passes` limits each trimming search.
 `maximum_shape_samples` checks constructed shape rows before sampling and defaults to 100000.
 These controls do not limit every solver operation or total elapsed time.
+The optimizers have no memory or row caps beyond these budgets.
+Memory and run time follow the sample counts, iteration counts, and retention flags that you choose.
+Retention flags such as `save_samples`, `save_spaces`, and `save_trimming_diagnostics` keep one entry per iteration or applied cut.
+Their memory grows with the iteration count and the sample size. They default to `False`.
 
 Zero growth and zero geometry tolerance are supported.
 If purity endpoints would cause division by zero during growth adaptation, set `adaptive_growth=False`.
@@ -257,7 +260,7 @@ A custom `growth_adaptation` receives clipped purity, target purity, dimension, 
 Unpacking it yields the box and measure.
 `ComponentTrimResult` reports the corresponding component search data.
 `trimming_geometry_evidence` retains proposal or application failures that prevent a complete trimming search.
-Arithmetic or uncertifiable membership yields `GEOMETRY_UNAVAILABLE`; exclusively resource-limited evidence yields `WORK_LIMIT`.
+Arithmetic or uncertifiable membership yields `GEOMETRY_UNAVAILABLE`; exclusively budget-limited evidence yields `WORK_LIMIT`.
 The optimizer retains its safe current regions and does not label an incomplete trimming search converged.
 Iteration records retain these values when available.
 Caller-supplied functions may omit search-work data as `None`.

@@ -1,8 +1,8 @@
 """Limit geometry enumeration and optional convex comparison solve work.
 
 Read-only policies carry a positive integer limit for each comparison.
-Comparisons check cell limits before enumeration. Optional solve and numeric-array
-limits apply before linear-program construction. None leaves those limits disabled.
+Comparisons check cell limits before enumeration. The optional solve limit
+applies before linear-program construction. None leaves that limit disabled.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -12,7 +12,7 @@ from dataclasses import dataclass
 
 
 class GeometryUnavailableError(ValueError):
-    """Report geometry that cannot be certified within the configured resources.
+    """Report geometry that cannot be certified within the configured work budgets.
 
     Parameters
     ----------
@@ -60,9 +60,6 @@ class GeometryWorkPolicy:
     maximum_linear_programs : int | None, default=None
         Optional cap on the total convex-distance solves for one comparison.
         A symmetric comparison counts both directed solves.
-    maximum_work_bytes : int | None, default=None
-        Optional cap on estimated owned numeric arrays for convex-distance
-        linear programs. Input geometry and SciPy solver workspace are excluded.
         Limits produce unavailable proof; they do not select a cheaper proof.
 
     Raises
@@ -74,7 +71,6 @@ class GeometryWorkPolicy:
 
     maximum_cells: int = 100_000
     maximum_linear_programs: int | None = None
-    maximum_work_bytes: int | None = None
 
     def __post_init__(self) -> None:
         """Require positive non-Boolean limits, or None for optional controls."""
@@ -84,9 +80,8 @@ class GeometryWorkPolicy:
             or self.maximum_cells < 1
         ):
             raise ValueError("maximum_cells must be a positive integer")
-        for name in ("maximum_linear_programs", "maximum_work_bytes"):
-            value = getattr(self, name)
-            if value is not None and (
-                isinstance(value, bool) or not isinstance(value, int) or value < 1
-            ):
-                raise ValueError(f"{name} must be a positive integer or None")
+        value = self.maximum_linear_programs
+        if value is not None and (
+            isinstance(value, bool) or not isinstance(value, int) or value < 1
+        ):
+            raise ValueError("maximum_linear_programs must be a positive integer or None")

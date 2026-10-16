@@ -513,7 +513,7 @@ def find_common_design(
         """Return the best evaluated candidate without claiming infeasibility.
 
         Recheck the retained candidate and return FEASIBLE only if its membership, score, and user
-        constraints still pass. Otherwise return SEARCH_MISS. A resource stop supplies no
+        constraints still pass. Otherwise return SEARCH_MISS. A budget stop supplies no
         empty-intersection proof.
 
 

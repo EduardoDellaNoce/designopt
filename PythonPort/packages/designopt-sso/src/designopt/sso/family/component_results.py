@@ -21,7 +21,6 @@ from designopt.core.arrays import FloatArray, ImmutableArrayRecord
 from designopt.sso.family.assignment_enumeration import canonicalize_assignment
 from designopt.sso.family.assignment_models import AssignmentScheme
 from designopt.sso.family.search_state import SearchCache, SearchDiagnostics
-from designopt.sso.family.work import GroupingWorkPlan
 
 
 def _canonical_group_evidence(
@@ -94,8 +93,6 @@ class CliqueGroupingResult(ImmutableArrayRecord):
         Supplied variants without a proved feasible group witness.
     termination_reason : str
         Complete, cancelled, or an owned operation-budget reason.
-    work_plan : GroupingWorkPlan or None
-        Configured repeatable work estimates, excluding configured function allocations.
     pattern_checks, common_design_searches : int
         Actual clique cache queries and finder invocations in this execution.
 
@@ -113,7 +110,6 @@ class CliqueGroupingResult(ImmutableArrayRecord):
     variant_indices: tuple[int, ...] | None = None
     unresolved_variants: tuple[int, ...] = ()
     termination_reason: str = "complete"
-    work_plan: GroupingWorkPlan | None = None
     pattern_checks: int = 0
     common_design_searches: int = 0
 

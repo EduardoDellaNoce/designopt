@@ -30,106 +30,10 @@ if TYPE_CHECKING:
 
 
 @dataclass(frozen=True, slots=True)
-class TrimmingWorkPlan:
-    """Check proposal dimensions and peak array allocation estimates before constructing proposals.
-
-    Attributes
-    ----------
-    sample_rows, dimension, proposal_columns : int
-        Controlled input rows, variables and proposal count.
-    peak_work_bytes : int
-        Conservative owned peak bytes for directions, masks, distances and
-        intermediate arrays. Input storage and caller configured function allocations are
-        excluded. Scalar and vectorized corner engines have different peaks.
-    """
-
-    sample_rows: int
-    dimension: int
-    proposal_columns: int
-    peak_work_bytes: int
-
-    def __post_init__(self) -> None:
-        """Require nonnegative integer dimensions and owned allocation estimates."""
-        for name in ("sample_rows", "dimension", "proposal_columns", "peak_work_bytes"):
-            value = getattr(self, name)
-            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-                raise ValueError(f"{name} must be a nonnegative integer")
-
-    @classmethod
-    def for_corner(
-        cls, rows: int, dimension: int, columns: int, vectorized: bool
-    ) -> TrimmingWorkPlan:
-        """Estimate corner arrays before constructing any combinations of corner directions.
-
-        Parameters
-        ----------
-        rows, dimension, columns : int
-            Nonnegative sample, variable and direction counts resolved by the executor.
-        vectorized : bool
-            Whether the owned distance tensor spans every proposal simultaneously.
-
-        Returns
-        -------
-        TrimmingWorkPlan
-            Conservative peak estimate using overflow-safe Python arithmetic.
-        """
-        for name, value in (("rows", rows), ("dimension", dimension), ("columns", columns)):
-            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-                raise ValueError(f"{name} must be a nonnegative integer")
-        if not isinstance(vectorized, bool):
-            raise TypeError("vectorized must be bool")
-        retained = rows * columns * 32 + columns * dimension * 65
-        transient = rows * (columns if vectorized else 1) * dimension * 32
-        return cls(rows, dimension, columns, retained + transient)
-
-    @classmethod
-    def for_planar(cls, rows: int, dimension: int, columns: int) -> TrimmingWorkPlan:
-        """Estimate planar references, dense score columns and owned temporaries.
-
-        Parameters
-        ----------
-        rows, dimension, columns : int
-            Nonnegative validated sample, variable and reference counts.
-
-        Returns
-        -------
-        TrimmingWorkPlan
-            Conservative owned peak-array estimate; external allocations excluded.
-        """
-        for name, value in (("rows", rows), ("dimension", dimension), ("columns", columns)):
-            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-                raise ValueError(f"{name} must be a nonnegative integer")
-        return cls(
-            rows,
-            dimension,
-            columns,
-            rows * columns * 40 + (12 * rows + 16 * columns) * dimension * 8,
-        )
-
-    def enforce(self, maximum_candidates: int | None, maximum_work_bytes: int | None) -> None:
-        """Enforce the configured proposal-count and owned-byte caps.
-
-        Parameters
-        ----------
-        maximum_candidates, maximum_work_bytes : int or None
-            Optional positive caps in proposals and bytes, respectively.
-
-        Raises
-        ------
-        ValueError
-            Planned proposals or owned peak bytes exceed a configured cap.
-        """
-        if maximum_candidates is not None and self.proposal_columns > maximum_candidates:
-            raise ValueError("trimming proposals exceed maximum_candidates")
-        if maximum_work_bytes is not None and self.peak_work_bytes > maximum_work_bytes:
-            raise ValueError("trimming proposals exceed maximum_work_bytes")
-
-
-@dataclass(frozen=True, slots=True)
 class PlanarTrimmingOptions:
     """Validated settings used by planar, box, and hull removal proposals.
 
-    These settings choose reference rows, displacement limits, and work admission.
+    These settings choose reference rows, displacement limits, and the proposal-count budget.
     Each reference direction can define a different retained half-space.
     Keep labels supply preferred evidence, not a guarantee that every row survives.
     Inspect the returned removal masks before selecting a proposal.
@@ -156,9 +60,9 @@ class PlanarTrimmingOptions:
         physical scale one. This can change normals and selected geometry.
     tolerance : float | None
         Nonnegative distance offset; None selects a scale-aware offset.
-    maximum_candidates, maximum_work_bytes : int | None
-        Proposal-count and conservative owned-array byte caps. None retains
-        unrestricted planar proposal generation.
+    maximum_candidates : int | None
+        Proposal-count budget, checked before reference arrays are built. None
+        permits any proposal count.
     """
 
     reference_designs: str = "keep"
@@ -167,7 +71,6 @@ class PlanarTrimmingOptions:
     normalize_variables: bool = True
     tolerance: float | None = None
     maximum_candidates: int | None = None
-    maximum_work_bytes: int | None = None
 
     def __post_init__(self) -> None:
         """Normalize the reference selector and reject invalid proposal settings."""
@@ -178,12 +81,7 @@ class PlanarTrimmingOptions:
             raise ValueError("reference_designs has an unsupported value")
         object.__setattr__(self, "reference_designs", mode)
         _validate_slack(self.trimming_slack)
-        for name in ("maximum_candidates", "maximum_work_bytes"):
-            value = getattr(self, name)
-            if value is not None and (
-                isinstance(value, bool) or not isinstance(value, int) or value < 1
-            ):
-                raise ValueError(f"{name} must be a positive integer or None")
+        _validate_candidate_budget(self.maximum_candidates)
         for name in ("consider_only_keep_in_slack", "normalize_variables"):
             if not isinstance(getattr(self, name), bool):
                 raise TypeError(f"{name} must be bool")
@@ -199,10 +97,10 @@ class PlanarTrimmingOptions:
 class CornerTrimmingOptions:
     """Validated settings used by corner-removal proposals.
 
-    These settings choose corner directions, displacement limits, and array admission.
+    These settings choose corner directions, displacement limits, and the orthant enumeration
+    budget.
     An orthant extends from an anchor in one selected direction on every coordinate axis.
-    The centroid is the coordinate-wise mean of the kept samples. A mebibyte (MiB) is 1,048,576
-    bytes.
+    The centroid is the coordinate-wise mean of the kept samples.
 
     Parameters
     ----------
@@ -228,8 +126,6 @@ class CornerTrimmingOptions:
         The direct :func:`corner_removal_candidates` helper separately defaults to True.
     maximum_candidates : int | None
         Optional orthant enumeration cap; None permits any candidate count.
-    maximum_work_bytes : int | None
-        Estimated work-array allocation cap; default 256 MiB, None removes it.
     """
 
     corners_to_test: str = "all"
@@ -238,7 +134,6 @@ class CornerTrimmingOptions:
     normalize_variables: bool = True
     use_vectorized_operations: bool = False
     maximum_candidates: int | None = None
-    maximum_work_bytes: int | None = 256 * 1024**2
 
     def __post_init__(self) -> None:
         """Normalize the corner selector and reject invalid proposal settings."""
@@ -249,12 +144,7 @@ class CornerTrimmingOptions:
             raise ValueError("corners_to_test must be all or away")
         object.__setattr__(self, "corners_to_test", mode)
         _validate_slack(self.trimming_slack)
-        for name in ("maximum_candidates", "maximum_work_bytes"):
-            value = getattr(self, name)
-            if value is not None and (
-                isinstance(value, bool) or not isinstance(value, int) or value < 1
-            ):
-                raise ValueError(f"{name} must be a positive integer or None")
+        _validate_candidate_budget(self.maximum_candidates)
         for name in (
             "consider_only_keep_in_slack",
             "normalize_variables",
@@ -268,6 +158,12 @@ def _validate_slack(value: float) -> None:
     """Require a finite real interpolation fraction in the closed unit interval."""
     if isinstance(value, bool) or not np.isfinite(value) or not 0 <= value <= 1:
         raise ValueError("trimming_slack must lie in [0, 1]")
+
+
+def _validate_candidate_budget(value: int | None) -> None:
+    """Require a positive non-Boolean proposal-count budget, or None for no budget."""
+    if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 1):
+        raise ValueError("maximum_candidates must be a positive integer or None")
 
 
 def _trimming_frame(points: FloatArray) -> tuple[FloatArray, int]:
@@ -442,7 +338,6 @@ def planar_trimming_candidates(
     normalize_variables: bool = True,
     tolerance: float | None = None,
     maximum_candidates: int | None = None,
-    maximum_work_bytes: int | None = None,
 ) -> tuple[BoolArray, tuple[PlanarCut, ...]]:
     """Construct planar removal masks and cuts from labeled samples.
 
@@ -478,10 +373,9 @@ def planar_trimming_candidates(
         one; normalization is a scientific weighting choice as well as scaling.
     tolerance : float | None
         Nonnegative numerical tolerance. If ``None``, use a default based on the numeric scale.
-
-    maximum_candidates, maximum_work_bytes : int | None
-        Optional proposal-count and owned peak-array byte caps, checked before
-        generating reference arrays. None retains the current unrestricted default.
+    maximum_candidates : int | None
+        Optional proposal-count budget, checked before generating reference arrays.
+        None permits any proposal count.
 
     Returns
     -------
@@ -496,7 +390,7 @@ def planar_trimming_candidates(
     TrimmingGeometryUnavailableError
         Finite arithmetic cannot preserve proposal coordinates or directions.
     ValueError
-        Samples, settings, or planned work exceed their input requirements.
+        Samples or settings are invalid, or the proposal count exceeds ``maximum_candidates``.
 
     Notes
     -----
@@ -563,7 +457,6 @@ def planar_trimming_candidates(
         normalize_variables,
         tolerance,
         maximum_candidates,
-        maximum_work_bytes,
     )
     mode = settings.reference_designs
     reference_count = (
@@ -575,8 +468,8 @@ def planar_trimming_candidates(
         if mode in {"boundary", "boundary-center"}
         else 0
     ) + 1
-    plan = TrimmingWorkPlan.for_planar(points.shape[0], points.shape[1], reference_count)
-    plan.enforce(maximum_candidates, maximum_work_bytes)
+    if maximum_candidates is not None and reference_count > maximum_candidates:
+        raise ValueError("trimming proposals exceed maximum_candidates")
     points, coordinate_exponent = _trimming_frame(points)
     retained = points[keep]
     scale = np.ptp(retained, axis=0) if normalize_variables else np.ones(points.shape[1])
@@ -675,13 +568,11 @@ def corner_removal_candidates(
     normalize_variables: bool = True,
     use_vectorized_operations: bool = True,
     maximum_candidates: int | None = None,
-    maximum_work_bytes: int | None = 256 * 1024**2,
 ) -> tuple[BoolArray, tuple[CornerCut, ...]]:
     """Construct corner-removal masks and cuts from labeled samples.
 
     An orthant extends from its anchor in one selected direction on every coordinate axis.
-    Vectorized operations calculate many candidate distances together as arrays. A mebibyte (MiB) is
-    1,048,576 bytes.
+    Vectorized operations calculate many candidate distances together as arrays.
 
     Parameters
     ----------
@@ -717,8 +608,6 @@ def corner_removal_candidates(
         to True; :class:`CornerTrimmingOptions` and corner regions default to False.
     maximum_candidates : int | None
         Optional orthant enumeration cap; None permits any candidate count.
-    maximum_work_bytes : int | None
-        Estimated work-array cap in bytes; default 256 MiB, None removes it.
 
     Returns
     -------
@@ -732,7 +621,7 @@ def corner_removal_candidates(
     TrimmingGeometryUnavailableError
         Finite arithmetic cannot preserve proposal coordinates or anchors.
     ValueError
-        Samples, settings, or planned work exceed their input requirements.
+        Samples or settings are invalid, or the orthant count exceeds ``maximum_candidates``.
 
     Notes
     -----
@@ -759,7 +648,7 @@ def corner_removal_candidates(
     All exhausts orientations for this anchor construction, not every possible
     corner placement. Its count grows exponentially with dimension. Away saves
     distance work and memory but can miss an orientation with a better retained
-    region or less preferred-row loss. Resource caps apply before enumeration.
+    region or less preferred-row loss. The candidate budget applies before enumeration.
     """
 
     from .corner import CornerCut
@@ -789,22 +678,13 @@ def corner_removal_candidates(
     ):
         raise TypeError("corner trimming switches must be bool")
 
-    for name, value in (
-        ("maximum_candidates", maximum_candidates),
-        ("maximum_work_bytes", maximum_work_bytes),
-    ):
-        if value is not None and (
-            isinstance(value, bool) or not isinstance(value, int) or value < 1
-        ):
-            raise ValueError(f"{name} must be a positive integer or None")
+    _validate_candidate_budget(maximum_candidates)
     mode = corners_to_test.casefold().replace("_", "-")
     if mode not in {"all", "away"}:
         raise ValueError("corners_to_test must be all or away")
     candidate_count = 2 ** points.shape[1] if mode == "all" else 1
-    plan = TrimmingWorkPlan.for_corner(
-        points.shape[0], points.shape[1], candidate_count, use_vectorized_operations
-    )
-    plan.enforce(maximum_candidates, maximum_work_bytes)
+    if maximum_candidates is not None and candidate_count > maximum_candidates:
+        raise ValueError("trimming proposals exceed maximum_candidates")
     points, coordinate_exponent = _trimming_frame(points)
     remove = points[remove_index]
     if mode == "all":

@@ -16,7 +16,6 @@ import numpy as np
 import pytest
 from openpyxl import Workbook
 
-from designopt.core.resources import ResourceBudgetPolicy
 from designopt.sso import (
     Box,
     BoxSsoOptions,
@@ -50,11 +49,6 @@ def test_subclass_defaults_cannot_raise_resource_limits_without_confirmation() -
 
     with pytest.raises(ValueError, match="override"):
         RaisedOutputDefaults()
-
-    adapted = RaisedOutputDefaults.from_policy(
-        ResourceBudgetPolicy(maximum_output_rows=base_limit + 100)
-    )
-    assert adapted.maximum_output_rows == base_limit
 
 
 class _BoundaryPredictor:

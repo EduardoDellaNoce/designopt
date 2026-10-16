@@ -30,13 +30,11 @@ from designopt.sso import (
     DesignEvaluation,
     GeometryWorkPolicy,
     OptimizationPhase,
-    SsoResourcePolicy,
     evaluate_selective_projection,
     plot_batch_box_metrics,
     plot_batch_component_metrics,
     plot_box_metrics,
     plot_component_metrics,
-    plot_selective_projection,
     read_batch_cases,
 )
 from designopt.sso.batch import (
@@ -47,7 +45,6 @@ from designopt.sso.batch import (
     run_batch,
 )
 from designopt.sso.plotting import (
-    SlicePlotPolicy,
     plot_candidate_space_1d,
     plot_candidate_space_2d,
     plot_candidate_space_3d,
@@ -290,44 +287,6 @@ def test_projection_scoring_policy_changes_score_and_preserves_violation_identit
 
 
 @pytest.mark.parametrize(
-    "dimension,plotter,subplot",
-    [
-        (1, plot_candidate_space_1d, None),
-        (2, plot_candidate_space_2d, None),
-        (3, plot_candidate_space_3d, "3d"),
-    ],
-)
-def test_slice_full_dimension_budget_rejects_before_classification(
-    dimension: int, plotter: Callable[..., object], subplot: str | None
-) -> None:
-    """Every slice path budgets embedded design width before classifier work."""
-
-    class Region:
-        """Expose a wide domain but reject any classification call."""
-
-        bounds = Box(np.zeros(100), np.ones(100))
-
-        def classify(self, samples: np.ndarray) -> object:
-            """Fail if allocation validation accepts the controlled oversized embedding."""
-            raise AssertionError("unexpected classification")
-
-    figure = plt.figure()
-    axis = figure.add_subplot(projection=subplot)
-    fixed = np.zeros(100)
-    fixed[:dimension] = np.nan
-    with pytest.raises(ValueError, match="maximum_bytes"):
-        plotter(
-            axis,
-            Region(),
-            fixed_variables=fixed,
-            step_size=0.5,
-            allocation_policy=SlicePlotPolicy(maximum_bytes=100),
-        )
-    axis.plot([0, 1], [0, 1])
-    assert plt.fignum_exists(figure.number)
-
-
-@pytest.mark.parametrize(
     "dimension,plotter,projection",
     [
         (1, plot_candidate_space_1d, None),
@@ -369,35 +328,6 @@ def test_membership_selection_cannot_redirect_candidate_graphics(
     np.testing.assert_allclose(borrowed_axes.get_ylim(), [-4, 4], atol=1e-12)
     np.testing.assert_allclose(borrowed_line.get_ydata(), [2, 3], atol=1e-12)
     assert plt.fignum_exists(borrowed.number)
-
-
-@pytest.mark.parametrize(
-    "kwargs", [{"number_samples": 2, "maximum_total_samples": 1}, {"plot_grid": (1000, 1000)}, {}]
-)
-def test_projection_plot_resource_preflight_preserves_borrowed_figure(
-    kwargs: dict[str, object],
-) -> None:
-    """High-dimensional pairs and oversized layouts reject before sampling or owned figures."""
-
-    class Evaluator:
-        """Reject evaluator work when the projection plan is invalid."""
-
-        def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
-            """Fail if oversized work reaches evaluation."""
-            raise AssertionError("unexpected evaluation")
-
-    dimension = 100 if not kwargs else 2
-    _figure, axis = plt.subplots()
-    before = set(plt.get_fignums())
-    with pytest.raises(ValueError, match=r"maximum_(total_samples|axes)"):
-        plot_selective_projection(
-            Evaluator(),
-            Box(np.zeros(dimension), np.ones(dimension)),
-            Box(np.zeros(dimension), np.ones(dimension)),
-            **kwargs,
-        )
-    assert set(plt.get_fignums()) == before
-    axis.plot([0, 1], [1, 0])
 
 
 def _metrics(record: type[BoxRunMetrics] | type[ComponentRunMetrics]) -> BoxRunMetrics:
@@ -497,39 +427,32 @@ def test_empty_batch_runs_return_empty_results_without_work() -> None:
     assert run_batch((), runner).runs == ()
 
 
-def test_bound_resource_policies_intersect_and_keep_diagnostics_opt_in() -> None:
+def test_bound_geometry_policies_intersect_and_keep_diagnostics_opt_in() -> None:
     """Bound trimming policies cannot relax caller caps or re-enable disabled diagnostics."""
 
     def callback(
-        *, resources: SsoResourcePolicy, geometry_work: GeometryWorkPolicy, retain_diagnostics: bool
-    ) -> tuple[int, int, bool]:
-        """Return the effective work limits and retention choice observed by the supplied function
+        *, geometry_work: GeometryWorkPolicy, retain_diagnostics: bool
+    ) -> tuple[int, bool]:
+        """Return the effective work limit and retention choice observed by the supplied function
         or object.
         """
-        return (
-            resources.maximum_trimming_candidates,
-            geometry_work.maximum_cells,
-            retain_diagnostics,
-        )
+        return geometry_work.maximum_cells, retain_diagnostics
 
     bound = _configure_callback(
         callback,
         {
-            "resources": SsoResourcePolicy(maximum_trimming_candidates=20),
             "geometry_work": GeometryWorkPolicy(maximum_cells=30),
             "retain_diagnostics": True,
         },
     )
     assert bound(
-        resources=SsoResourcePolicy(maximum_trimming_candidates=7),
         geometry_work=GeometryWorkPolicy(maximum_cells=11),
         retain_diagnostics=False,
-    ) == (7, 11, False)
+    ) == (11, False)
     assert bound(
-        resources=SsoResourcePolicy(maximum_trimming_candidates=50),
         geometry_work=GeometryWorkPolicy(maximum_cells=60),
         retain_diagnostics=True,
-    ) == (20, 30, True)
+    ) == (30, True)
 
 
 def test_bound_callback_preserves_positional_outer_pass_cap() -> None:
@@ -573,13 +496,10 @@ def test_projection_empty_and_fully_disabled_channels_keep_neutral_score(size: i
         (3, plot_candidate_space_3d, "3d"),
     ],
 )
-def test_slice_classification_batches_preserve_all_inside_geometry(
+def test_all_inside_slice_renders_the_full_interval_square_or_cube(
     plot_dimension: int, plotter: Callable[..., object], projection: str | None
 ) -> None:
-    """Classify bounded batches and render the full all-inside interval, square, or cube.
-
-    The batch cap limits each classifier request. It must not suppress classification
-    or truncate the accepted region.
+    """Classify the slice grid and render the full all-inside interval, square, or cube.
 
     Parameters
     ----------
@@ -598,8 +518,8 @@ def test_slice_classification_batches_preserve_all_inside_geometry(
         bounds = Box(np.zeros(plot_dimension), np.ones(plot_dimension))
 
         def classify(self, samples: np.ndarray) -> object:
-            """Check the request cap and return membership for every supplied row."""
-            assert 0 < len(samples) <= 2
+            """Check the requested rows and return membership for every supplied row."""
+            assert len(samples) > 0
             assert samples.shape[1] == plot_dimension
             assert np.all(np.isfinite(samples))
             assert np.all(self.bounds.classify(samples)[0])
@@ -612,7 +532,6 @@ def test_slice_classification_batches_preserve_all_inside_geometry(
         axis,
         Region(),
         step_size=0.5,
-        allocation_policy=SlicePlotPolicy(classification_batch_size=2),
     )
     assert classified_batches
     assert artists

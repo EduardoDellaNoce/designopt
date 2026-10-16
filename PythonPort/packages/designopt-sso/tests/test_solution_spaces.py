@@ -18,7 +18,6 @@ import numpy as np
 from numpy.typing import NDArray
 
 from designopt.core.io import WorkbookReadLimits
-from designopt.core.resources import ResourceBudgetPolicy
 from designopt.sso import (
     BatchCase,
     BoundingBoxRegion,
@@ -1227,25 +1226,9 @@ class UtilityTests(unittest.TestCase):
                 )
             )
 
-    def test_xray_limits_adapt_shared_policy_and_require_reviewed_overrides(self) -> None:
-        """Shared limits only tighten defaults and advanced increases remain capped."""
+    def test_xray_limit_increases_require_reviewed_overrides(self) -> None:
+        """Advanced increases need the exact confirmation and remain capped."""
 
-        shared = ResourceBudgetPolicy(
-            maximum_variables=3,
-            maximum_pairs=2,
-            maximum_samples=20,
-            maximum_evaluations=18,
-            maximum_figures=2,
-            maximum_output_rows=16,
-            maximum_output_bytes=10_000,
-            maximum_memory_estimate_bytes=20_000,
-            maximum_wall_time_seconds=5.0,
-        )
-        limits = XRayResourceLimits.from_policy(shared)
-        self.assertEqual(limits.maximum_variables, 3)
-        self.assertEqual(limits.maximum_sheets, shared.maximum_sheets)
-        self.assertEqual(limits.maximum_total_evaluations, 18)
-        self.assertAlmostEqual(limits.maximum_wall_time_seconds, 5.0, delta=1e-12)
         with self.assertRaisesRegex(ValueError, "trusted advanced override"):
             XRayResourceLimits(maximum_pairs=513)
         with self.assertRaisesRegex(ValueError, "confirmation text"):

@@ -75,24 +75,6 @@ def test_canceling_raw_channel_rows_fail_before_aggregation() -> None:
         )
 
 
-def test_total_work_cap_precedes_sampling() -> None:
-    """Bounded chunks do not permit unbounded total projection work."""
-
-    def forbidden(*args: object, **kwargs: object) -> np.ndarray:
-        """Fail if initial validation calls the sampler."""
-        raise AssertionError("sampler ran before work validation")
-
-    with pytest.raises(ValueError, match="maximum_total_samples"):
-        evaluate_selective_projection(
-            _analytic,
-            Box([0, 0, 0], [1, 1, 1]),
-            Box([0, 0, 0], [1, 1, 1]),
-            number_samples=2,
-            maximum_total_samples=5,
-            sampling_method=forbidden,
-        )
-
-
 def test_reduced_evidence_is_honest_and_renders_nonfirst_pair() -> None:
     """Reduced samples carry only plotted coordinates and mark raw arrays unavailable."""
     figure, projections = plot_selective_projection(

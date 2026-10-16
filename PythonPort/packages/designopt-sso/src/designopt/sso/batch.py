@@ -42,7 +42,6 @@ from designopt.core.io import (
 from designopt.core.resources import ResourceBudgetPolicy
 
 from ._geometry_policy import GeometryWorkPolicy
-from ._work import SsoResourcePolicy
 from .box import (
     box_measure_volume,
     growth_rate_adaptation_volume,
@@ -1098,7 +1097,7 @@ def _configure_callback(
             Positional arguments forwarded to the configured function.
         kwargs : dict[str, object]
             Call-site keyword arguments. Configured options override duplicate
-            ordinary names; hard pass/resource limits use the tighter bound and
+            ordinary names; hard pass and work budgets use the tighter bound and
             diagnostic retention requires both caller and configured opt-in.
         configured : Mapping[str, object]
             Normalized bound configured function options; entries matching supplied
@@ -1137,28 +1136,24 @@ def _configure_callback(
                 if bound_cap is None
                 else min(cast(int, caller_cap), cast(int, bound_cap))
             )
-        for policy_name, policy_type in (
-            ("resources", SsoResourcePolicy),
-            ("geometry_work", GeometryWorkPolicy),
+        outer_policy = caller.get("geometry_work")
+        bound_policy = configured.get("geometry_work")
+        if isinstance(outer_policy, GeometryWorkPolicy) and isinstance(
+            bound_policy, GeometryWorkPolicy
         ):
-            outer_policy = caller.get(policy_name)
-            bound_policy = configured.get(policy_name)
-            if isinstance(outer_policy, policy_type) and isinstance(bound_policy, policy_type):
-                merged[policy_name] = replace(
-                    bound_policy,
-                    **{
-                        item.name: (
-                            getattr(bound_policy, item.name)
-                            if getattr(outer_policy, item.name) is None
-                            else getattr(outer_policy, item.name)
-                            if getattr(bound_policy, item.name) is None
-                            else min(
-                                getattr(outer_policy, item.name), getattr(bound_policy, item.name)
-                            )
-                        )
-                        for item in fields(bound_policy)
-                    },
-                )
+            merged["geometry_work"] = replace(
+                bound_policy,
+                **{
+                    item.name: (
+                        getattr(bound_policy, item.name)
+                        if getattr(outer_policy, item.name) is None
+                        else getattr(outer_policy, item.name)
+                        if getattr(bound_policy, item.name) is None
+                        else min(getattr(outer_policy, item.name), getattr(bound_policy, item.name))
+                    )
+                    for item in fields(bound_policy)
+                },
+            )
         if "retain_diagnostics" in caller and "retain_diagnostics" in configured:
             merged["retain_diagnostics"] = bool(caller["retain_diagnostics"]) and bool(
                 configured["retain_diagnostics"]

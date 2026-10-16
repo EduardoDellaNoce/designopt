@@ -39,7 +39,7 @@ from designopt.core.arrays import IntArray as IntArray
 from designopt.core.geometry import Box as Box
 
 from ._geometry_policy import GeometryEvidence, GeometryWorkPolicy
-from ._work import ModelWorkPolicy, ModelWorkSummary, SsoResourcePolicy
+from ._work import ModelWorkPolicy, ModelWorkSummary
 
 if TYPE_CHECKING:
     from .box import BoxTrimResult
@@ -608,7 +608,7 @@ class ComponentIterationRecord(SsoIterationRecord):
     trimming_candidates_proposed, trimming_candidates_completed : int
         Proposed cut descriptions and completed candidate-cut work.
     trimming_diagnostics_generated : int
-        Main trimming diagnostic count before optional history truncation.
+        Applied-cut diagnostic count, also when the history is not retained.
     geometry_evidence : tuple[GeometryEvidence, ...]
         Boundary comparisons in component order. Empty means not processed.
         Unavailable changes are ``None`` and cannot certify convergence.
@@ -682,7 +682,7 @@ class SsoTerminationReason(StrEnum):
 
     ``geometry-unavailable`` means requested trimming or leanness arithmetic
     could not preserve representable geometry. Safe available work is retained.
-    This reason differs from ``work-limit``, which reports resource exhaustion.
+    This reason differs from ``work-limit``, which reports an exhausted work budget.
     An unavailable trimming search cannot certify convergence.
     An incomplete trim does not stop a run. A run that then reaches its iteration limit
     reports ``work-limit`` or ``geometry-unavailable`` instead of ``iteration-limit``.
@@ -739,7 +739,7 @@ class ComponentOptimizationResult(SsoOptimizationResult):
     termination_reason : SsoTerminationReason
         Observed stopping condition, separate from sampled feasibility.
         ``GEOMETRY_UNAVAILABLE`` retains safe regions when proposal arithmetic
-        is unavailable. It cannot certify convergence or imply resource exhaustion.
+        is unavailable. It cannot certify convergence or imply an exhausted work budget.
     final_measure : float | None
         Product measure of returned regions after final leanness, when known.
     final_component_measure : FloatArray | None
@@ -824,7 +824,7 @@ class CommonSsoOptions:
         or evaluation allowance determines the phase allocation.
     fixed_exploration_iterations : bool, default=True
         Disable exploration convergence stopping. Other stopping reasons and
-        resource limits still apply. False enables the criterion below.
+        budgets still apply. False enables the criterion below.
     fixed_consolidation_iterations : bool, default=True
         Disable consolidation convergence stopping. False permits a suitable
         consolidation sample to stop at ``consolidation_purity``.
@@ -856,8 +856,6 @@ class CommonSsoOptions:
     model_work : ModelWorkPolicy
         Hard operation-total actual underlying-model row policy. Logical design
         budgets remain separate; the unrestricted default is preserved.
-    resources : SsoResourcePolicy
-        Scoped dense allocation, proposal, trimming, reuse, and history bounds.
     trimming_order : TrimmingOrderMode
         Ordering used to propose exclusions. The default, ``BOTH``, evaluates
         independently stable ascending and descending score orders. Equal scores
@@ -918,7 +916,6 @@ class CommonSsoOptions:
     performance_scoring: DeficitScoringPolicy = field(default_factory=DeficitScoringPolicy)
     physical_scoring: DeficitScoringPolicy = field(default_factory=DeficitScoringPolicy)
     model_work: ModelWorkPolicy = field(default_factory=ModelWorkPolicy)
-    resources: SsoResourcePolicy = field(default_factory=SsoResourcePolicy)
     maximum_exploration_iterations: int | None = None
     maximum_consolidation_iterations: int | None = None
     fixed_exploration_iterations: bool = True
@@ -950,8 +947,6 @@ class CommonSsoOptions:
                 raise TypeError(f"{name} must be DeficitScoringPolicy")
         if not isinstance(self.model_work, ModelWorkPolicy):
             raise TypeError("model_work must be ModelWorkPolicy")
-        if not isinstance(self.resources, SsoResourcePolicy):
-            raise TypeError("resources must be SsoResourcePolicy")
         object.__setattr__(
             self,
             "requirement_space",
@@ -1364,8 +1359,10 @@ class ComponentSsoOptions(CommonSsoOptions):
         Scoped geometric comparison cell limit used for convergence,
         repeatable trimming ties, and custom-result containment.
     save_trimming_diagnostics : bool, default=False
-        Retain cut history up to ``resources.maximum_diagnostics``. Small
-        work/completion counters remain available when history is omitted.
+        Retain one cut description per applied trimming and leanness cut in each
+        iteration record. Memory grows with the number of applied cuts and the
+        size of their geometry. Small work/completion counters remain available
+        when history is omitted.
     """
 
     minimum_padding: Schedule | None = None

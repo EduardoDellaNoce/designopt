@@ -40,8 +40,7 @@ from designopt.sso.family.component_search import (
     _result_bounds,
 )
 from designopt.sso.family.search_state import CommonDesignResult, SearchCache
-from designopt.sso.family.work import GroupingLimitReachedError, GroupingWorkPlan, GroupingWorkState
-from designopt.sso.regions.base import RegionQuery
+from designopt.sso.family.work import GroupingLimitReachedError, GroupingWorkState
 
 GroupingSampler = Callable[..., FloatArray]
 
@@ -123,8 +122,6 @@ class CliqueSearchOptions:
         Hard cap on actual finder invocations, excluding cached results.
     cancellation : callable or None
         Cooperative zero-argument predicate checked before owned work.
-    maximum_work_bytes : int | None
-        Optional cap on the retained byte-valued compatibility matrix.
 
     Raises
     ------
@@ -140,14 +137,12 @@ class CliqueSearchOptions:
     maximum_pattern_checks: int | None = None
     maximum_common_design_evaluations: int | None = None
     cancellation: Callable[[], bool] | None = None
-    maximum_work_bytes: int | None = None
 
     def __post_init__(self) -> None:
         """Validate constructor fields, normalize their values, and copy changeable data."""
         for name in (
             "maximum_pattern_checks",
             "maximum_common_design_evaluations",
-            "maximum_work_bytes",
         ):
             value = getattr(self, name)
             if value is not None and (
@@ -196,8 +191,8 @@ class CliqueSearchOptions:
 class RandomGroupingOptions:
     """Options for random maximum-coverage component grouping.
 
-    Sampling searches for designs inside many remaining regions at once. Row-region classification
-    limits bound membership work, while byte estimates bound owned temporary arrays.
+    Sampling searches for designs inside many remaining regions at once. The optional row-region
+    classification budget bounds membership work.
 
     Attributes
     ----------
@@ -207,8 +202,6 @@ class RandomGroupingOptions:
         Maximum resampling attempts before grouping terminates.
     maximum_classification_cells : int | None
         Hard cap on sampled row-region membership evaluations.
-    maximum_work_bytes : int | None
-        Conservative peak estimate cap for owned samples and score arrays.
     cancellation : callable or None
         Cooperative zero-argument predicate; cancelled work returns a partial cover.
 
@@ -223,17 +216,15 @@ class RandomGroupingOptions:
     number_samples: int = 10_000
     maximum_sampling_attempts: int = 5
     maximum_classification_cells: int | None = None
-    maximum_work_bytes: int | None = None
     cancellation: Callable[[], bool] | None = None
 
     def __post_init__(self) -> None:
         """Validate constructor fields, normalize their values, and copy changeable data."""
-        for name in ("maximum_classification_cells", "maximum_work_bytes"):
-            value = getattr(self, name)
-            if value is not None and (
-                isinstance(value, bool) or not isinstance(value, int) or value < 0
-            ):
-                raise ValueError(f"{name} must be a nonnegative integer or None")
+        value = self.maximum_classification_cells
+        if value is not None and (
+            isinstance(value, bool) or not isinstance(value, int) or value < 0
+        ):
+            raise ValueError("maximum_classification_cells must be a nonnegative integer or None")
         if self.cancellation is not None and not callable(self.cancellation):
             raise TypeError("cancellation must be callable or None")
         for name, value in (
@@ -359,7 +350,7 @@ def clique_compatible_groups(
         A region lacks the required bounds or membership capabilities.
     ValueError
         Region data, conflicting search inputs, or a claimed witness is invalid.
-        The search cannot establish a feasible singleton, or planned bytes exceed their cap.
+        The search cannot establish a feasible singleton.
     """
 
     if common_design_finder is not None and common_design_options is not None:
@@ -390,12 +381,6 @@ def clique_compatible_groups(
     _bind_common_cache(working_cache, regions, configured_finder, score_function_factory)
     generator = np.random.default_rng() if rng is None else rng
     method = settings.resolve(len(regions))
-    plan = GroupingWorkPlan.for_variants(len(regions))
-    if (
-        settings.maximum_work_bytes is not None
-        and plan.retained_geometry_bytes > settings.maximum_work_bytes
-    ):
-        raise ValueError("grouping exceeds maximum_work_bytes")
     work = GroupingWorkState(
         settings.maximum_pattern_checks,
         settings.maximum_common_design_evaluations,
@@ -469,7 +454,6 @@ def clique_compatible_groups(
         variant_indices=covered,
         unresolved_variants=unresolved,
         termination_reason=termination,
-        work_plan=plan,
         pattern_checks=work.pattern_checks,
         common_design_searches=work.common_design_evaluations,
     )
@@ -521,7 +505,7 @@ def random_compatible_groups(
     TypeError
         A region lacks the required bounds or membership capabilities.
     ValueError
-        Region data or the sampler batch is invalid, or planned bytes exceed maximum_work_bytes.
+        Region data or the sampler batch is invalid.
     RuntimeError
         Sampling finds no witness after all attempts, or the selected group has no common bounds.
     """
@@ -539,19 +523,6 @@ def random_compatible_groups(
     designs: list[FloatArray] = []
     bounds: list[tuple[FloatArray, FloatArray]] = []
     cache = SearchCache()
-    plan = GroupingWorkPlan.for_random(
-        len(regions),
-        regions[0].bounds.dimension
-        if isinstance(regions[0], RegionQuery)
-        else regions[0].lower_bounds.size,
-        settings.number_samples,
-        settings.maximum_sampling_attempts,
-    )
-    if (
-        settings.maximum_work_bytes is not None
-        and plan.peak_work_bytes > settings.maximum_work_bytes
-    ):
-        raise ValueError("random grouping exceeds maximum_work_bytes")
     termination = "complete"
     while remaining:
         selected_members: tuple[int, ...] | None = None
@@ -667,7 +638,6 @@ def random_compatible_groups(
         variant_indices=covered,
         unresolved_variants=tuple(np.flatnonzero(groups < 0).tolist()),
         termination_reason=termination,
-        work_plan=plan,
     )
 
 
