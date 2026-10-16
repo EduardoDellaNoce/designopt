@@ -639,19 +639,6 @@ def test_compensation_midpoint_remains_finite_at_extreme_bounds(
     assert result.metadata.b_space_optimal[0, 0] == pytest.approx(center, rel=1e-14, abs=1e-12)
 
 
-def test_compensation_path_has_unit_separation_for_finite_extreme_a_coordinates() -> None:
-    """Two domain endpoints remain one unit apart after stable normalization."""
-    result = CompensationEvaluator(
-        accepted,
-        [True, False],
-        [-1e308, 0],
-        [1e308, 1],
-        use_closest_evaluated=False,
-        save_a_space_path_distance=True,
-    ).evaluate(np.array([[-1e308], [1e308]]))
-    np.testing.assert_allclose(result.metadata.a_space_path_distance, [0.0, 1.0], atol=1e-12)
-
-
 def test_generic_stream_delivers_completed_cases_with_matched_random_starts() -> None:
     """Advancement executes one case with matched random number generator (RNG) starts.
 

@@ -150,7 +150,8 @@ Keep coordinates, bounds, and cut anchors at comparable, ordinary magnitudes.
 Growth, trimming, and walk directions divide each vector by its largest magnitude before its Euclidean norm.
 This step keeps tiny and large finite directions from becoming zero or infinite.
 It stays because it also sets the rounding of every in-domain direction; removing it changes in-domain results.
-`Box` belongs to `designopt-core` and keeps its own interpolation, measure, and unit-coordinate contract.
+`Box` belongs to `designopt-core`. Its README section "Supported numeric domain" states its signals.
+Region operations that use `Box` measures or unit coordinates raise its `ValueError` when a domain side length is not finite.
 
 Corner redundancy proofs check cell interiors and boundary faces in an anchor partition.
 Membership is constant within each partition piece, so one representative suffices for each piece.

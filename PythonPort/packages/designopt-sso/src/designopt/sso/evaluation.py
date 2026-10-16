@@ -1636,7 +1636,7 @@ def _minimum_distance_path(
         )
     points = np.asarray(samples, dtype=np.float64)
     if normalize_dimensions and points.shape[1]:
-        # Scale wide intervals before subtraction. Constant coordinates stay zero.
+        # Divide by the observed interval widths. Constant coordinates stay zero.
         points = Box(np.min(points, axis=0), np.max(points, axis=0)).unit_coordinates(points)
     metric_options = dict(distance_options or {})
     if isinstance(metric, str) and number_samples > 1:

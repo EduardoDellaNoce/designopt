@@ -1,8 +1,16 @@
 """Construct finite, axis-aligned boxes and classify design points.
 
 Each dimension has an inclusive lower and upper bound. Equal bounds fix that dimension.
-Normalized violations compare distances with side lengths. Scaled arithmetic supports finite
-bounds whose full difference overflows.
+Normalized violations compare distances with side lengths.
+
+Supported numeric domain: ordinary engineering magnitudes in double precision.
+The measure, unit coordinates, and growth use the plain side length upper - lower.
+They do not rescale differences or products that leave the float64 range.
+Outside the domain, a local check raises ValueError that names the quantity:
+a side length, a measure, or a unit coordinate that is not finite.
+Box.lengths itself returns an infinite side length when upper - lower overflows.
+Box.interpolate forms a convex combination of the bounds, so it stays finite for any
+finite bounds.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -78,8 +86,7 @@ class Box(ImmutableArrayRecord):
         numpy.ndarray
             One side length per dimension. The returned array is newly allocated and
             writable. An opposite-sign finite interval wider than float64 can represent has
-            an infinite side length; use :meth:`interpolate` and :meth:`unit_coordinates`
-            for scaled work.
+            an infinite side length. The module docstring states the supported numeric domain.
         """
 
         with np.errstate(over="ignore"):
@@ -87,34 +94,29 @@ class Box(ImmutableArrayRecord):
 
     @property
     def measure(self) -> float:
-        """Return the box hypervolume (the product of side lengths in any dimension), or zero if
-        any dimension is fixed.
+        """Return the box hypervolume, the product of its side lengths in any dimension.
 
-        Sum logarithms of side lengths to avoid overflow or underflow during intermediate
-        products.
+        A fixed dimension has zero side length, so its box has zero measure.
 
         Returns
         -------
         float
-            Product of all side lengths, zero when any dimension is fixed, or infinity when
-            the nondegenerate volume exceeds float64 range.
+            Product of all side lengths.
+
+        Raises
+        ------
+        ValueError
+            If a side length or the product is not finite. The module docstring states the
+            supported numeric domain.
         """
 
-        if np.any(self.lower == self.upper):
-            return 0.0
-        # Logarithmic lengths remain representable when an opposite-sign width
-        # overflows.
-        with np.errstate(over="ignore", under="ignore", divide="ignore"):
-            lengths = self.lengths
-            product = float(np.prod(lengths))
-            if np.isfinite(product) and product > 0.0:
-                return product
-            log_lengths = np.log(lengths)
-            extreme = ~np.isfinite(lengths)
-            log_lengths[extreme] = np.log(
-                self.upper[extreme] / 2.0 - self.lower[extreme] / 2.0
-            ) + np.log(2.0)
-            return float(np.exp(np.sum(log_lengths)))
+        lengths = _finite_lengths(self, "box")
+        # An overflowing product gives infinity; the check reports it.
+        with np.errstate(over="ignore"):
+            measure = float(np.prod(lengths))
+        if not np.isfinite(measure):
+            raise ValueError("box measure is not finite, outside the supported domain")
+        return measure
 
     def classify(self, samples: object) -> tuple[BoolArray, FloatArray]:
         """Return inclusive membership and each point's largest normalized coordinate violation.
@@ -178,8 +180,8 @@ class Box(ImmutableArrayRecord):
     def unit_coordinates(self, samples: object) -> FloatArray:
         """Map physical coordinates to normalized box coordinates.
 
-        Scaled differences avoid overflowing wide intervals. A matching fixed coordinate maps to
-        zero; a mismatching coordinate maps to infinity.
+        A nonfixed coordinate maps to ``(x - lower) / (upper - lower)``. A matching fixed
+        coordinate maps to zero; a mismatching coordinate maps to infinity.
 
         For nonfixed dimensions, subtracting the lower bound and dividing by the width reverses
         the scale-and-translation map, an inverse affine transformation. Fixed dimensions have
@@ -197,21 +199,31 @@ class Box(ImmutableArrayRecord):
             Dimensionless coordinates. Fixed dimensions are zero only when the sample equals
             the fixed bound, and infinite otherwise.
 
-        Half-scaled differences avoid overflow for opposite-sign finite bounds.
+        Raises
+        ------
+        ValueError
+            If the sample width does not match, or if a side length or a coordinate of a
+            nonfixed dimension is not finite. The module docstring states the supported
+            numeric domain.
         """
 
         points = as_samples(samples)
         if points.shape[1] != self.dimension:
             raise ValueError("sample width must match box dimension")
-        with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
-            width = self.upper - self.lower
-            result = (points - self.lower) / width
-            extreme = ~np.isfinite(width)
-            result[:, extreme] = (points[:, extreme] / 2.0 - self.lower[extreme] / 2.0) / (
-                self.upper[extreme] / 2.0 - self.lower[extreme] / 2.0
-            )
+        lengths = _finite_lengths(self, "box")
         fixed = self.upper == self.lower
+        # Fixed dimensions divide by zero and are replaced below. In nonfixed dimensions, an
+        # overflowing difference or quotient gives infinity; the check reports it.
+        with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
+            result = (points - self.lower) / lengths
         result[:, fixed] = np.where(points[:, fixed] == self.lower[fixed], 0.0, np.inf)
+        nonfinite = np.argwhere(~np.isfinite(result) & ~fixed)
+        if nonfinite.size:
+            sample, dimension = (int(index) for index in nonfinite[0])
+            raise ValueError(
+                f"unit coordinate {dimension} of sample {sample} is not finite, outside the "
+                "supported domain"
+            )
         return np.asarray(result, dtype=np.float64)
 
     def grown(self, design_space: Box, growth_rate: float) -> Box:
@@ -266,6 +278,12 @@ def points_in_box(samples: object, box: Box) -> tuple[BoolArray, FloatArray]:
         non-positive inside and positive outside. Fixed dimensions with zero side length use
         a scale of one. A box with no dimensions accepts every empty-coordinate row and
         returns negative infinity because no bound contributes a violation.
+
+    Raises
+    ------
+    ValueError
+        If the sample width does not match, or if :meth:`Box.unit_coordinates` raises outside
+        the supported numeric domain.
     """
 
     points = as_samples(samples)
@@ -370,6 +388,14 @@ def grow_box(box: Box, design_space: Box, growth_rate: float) -> Box:
     Box
         Grown bounds clipped to ``design_space``.
 
+    Raises
+    ------
+    ValueError
+        If the dimensions differ, ``growth_rate`` is invalid, ``box`` leaves
+        ``design_space``, or a growth rate strictly between zero and one meets a
+        ``design_space`` side length that is not finite. The module docstring states the
+        supported numeric domain.
+
     ``growth_rate`` is a nonnegative fraction of the design-space side length applied
     independently to both faces in every dimension.
     """
@@ -384,12 +410,41 @@ def grow_box(box: Box, design_space: Box, growth_rate: float) -> Box:
         return Box(box.lower, box.upper)
     if growth_rate >= 1.0:
         return Box(design_space.lower, design_space.upper)
-    with np.errstate(over="ignore", invalid="ignore"):
-        growth = growth_rate * design_space.lengths
-        extreme = ~np.isfinite(design_space.lengths)
-        growth[extreme] = (
-            growth_rate * design_space.upper[extreme] - growth_rate * design_space.lower[extreme]
-        )
-        lower = np.maximum(box.lower - growth, design_space.lower)
-        upper = np.minimum(box.upper + growth, design_space.upper)
+    growth = growth_rate * _finite_lengths(design_space, "design_space")
+    lower = np.maximum(box.lower - growth, design_space.lower)
+    upper = np.minimum(box.upper + growth, design_space.upper)
     return Box(lower, upper)
+
+
+def _finite_lengths(box: Box, name: str) -> FloatArray:
+    """Return the side lengths ``upper - lower`` of a box, or raise if one is not finite.
+
+    Finite opposite-sign bounds farther apart than the float64 maximum, about 1.8e308, give an
+    infinite side length. The plain formulas that divide by or multiply side lengths then
+    return wrong finite values, such as a unit coordinate of zero, or NaN.
+
+    Parameters
+    ----------
+    box : Box
+        Box whose side lengths the caller uses.
+    name : str
+        Argument name for the error message, such as ``"box"`` or ``"design_space"``.
+
+    Returns
+    -------
+    numpy.ndarray
+        Finite, nonnegative side lengths, one per dimension.
+
+    Raises
+    ------
+    ValueError
+        If a side length is not finite. The message names the first such dimension.
+    """
+
+    lengths = box.lengths
+    overflowing = np.flatnonzero(~np.isfinite(lengths))
+    if overflowing.size:
+        raise ValueError(
+            f"{name} side length {int(overflowing[0])} is not finite, outside the supported domain"
+        )
+    return lengths

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Behavior change: SSO operations that use core `Box` measures or unit coordinates raise the `ValueError` of `Box`
+  when a domain side length is not finite. Examples are region generation and box membership with such bounds,
+  `geometry_change`, the box convergence test, and the normalized A-space path distance of `CompensationEvaluator`.
+  Before, halved unit coordinates kept these results finite. The designopt-core CHANGELOG describes the `Box`
+  change. A normalized `ConvexHullRegion.fit` still reports a volume that is not finite with
+  `GeometryUnavailableError`, because it multiplies the plain side lengths itself.
 - Behavior change: Region, trimming, and set-walk arithmetic has one stated numeric domain: ordinary engineering
   magnitudes in double precision. The README section "Supported numeric domain" states it. The rescue arithmetic for
   values outside it is removed: the binary-exponent planar projections and unit-box half-spaces, the logarithmic

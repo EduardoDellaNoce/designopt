@@ -258,7 +258,9 @@ class ConvexHullRegion(ImmutableArrayRecord):
                 physical_equations = np.column_stack(
                     (normal, equations[:, -1] - normal @ bounds.lower)
                 )
-                volume = hull.measure * bounds.measure
+                # Multiply the plain side lengths so the check below reports an overflowing
+                # volume as unavailable. Box.measure would raise ValueError instead.
+                volume = hull.measure * float(np.prod(bounds.lengths))
             # A facet coefficient that underflows to zero would change membership.
             if (
                 not np.all(np.isfinite(physical_equations))

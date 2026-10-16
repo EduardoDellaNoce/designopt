@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import logging
 import pickle
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -253,17 +253,37 @@ def test_difference_outside_float64_range_raises_value_error() -> None:
         measure_to_deficit([[1e308]], upper_limit=-1e308, normalization_factor=1e308)
 
 
-def test_extreme_box_fixed_volume_zero_growth_and_clipped_growth() -> None:
-    """Fixed dimensions force zero volume and finite bounds support clipped growth."""
-    assert_allclose(Box([-1e308, 0.0], [1e308, 0.0]).measure, 0.0, rtol=0.0, atol=1e-14)
-    containing = Box([-1e308], [1e308])
+def test_box_fixed_volume_zero_growth_and_clipped_growth() -> None:
+    """Side lengths 4 and 0.5 give volume 2; a fixed side gives zero.
+
+    Growth 0.1 of the width 20 moves each face of [-1, 1] by 2. Growth 0.6 moves each face by
+    12, so clipping returns the containing interval [-10, 10].
+    """
+    assert_allclose(Box([-2.0, 0.0], [2.0, 0.5]).measure, 2.0, rtol=1e-14)
+    assert_allclose(Box([-2.0, 0.0], [2.0, 0.0]).measure, 0.0, rtol=0.0, atol=1e-14)
+    containing = Box([-10.0], [10.0])
     current = Box([-1.0], [1.0])
-    assert grow_box(containing, containing, 0.0) == containing
-    grown = grow_box(current, containing, 0.1)
-    assert_allclose(grown.lower, [-2e307], rtol=1e-12)
-    assert_allclose(grown.upper, [2e307], rtol=1e-12)
+    assert grow_box(current, containing, 0.0) == current
+    assert_allclose(grow_box(current, containing, 0.1).as_array(), [[-3.0], [3.0]], rtol=1e-14)
+    assert grow_box(current, containing, 0.6) == containing
     assert grow_box(current, containing, 1.0) == containing
-    assert_allclose(Box([-1e308, 0.0], [1e308, 1e-308]).measure, 2.0, rtol=1e-12)
+
+
+@pytest.mark.parametrize(
+    "box_quantity",
+    [
+        lambda wide: wide.measure,
+        lambda wide: wide.unit_coordinates([[0.0]]),
+        lambda wide: grow_box(Box([-1.0], [1.0]), wide, 0.1),
+    ],
+    ids=["measure", "unit-coordinates", "growth"],
+)
+def test_box_side_length_outside_float64_range_raises_value_error(
+    box_quantity: Callable[[Box], object],
+) -> None:
+    """The side length 1e308 - (-1e308) = 2e308 exceeds the float64 maximum of 1.8e308."""
+    with pytest.raises(ValueError, match="not finite"):
+        box_quantity(Box([-1e308], [1e308]))
 
 
 def test_empty_per_row_evaluation_requires_schema_and_never_calls_function() -> None:

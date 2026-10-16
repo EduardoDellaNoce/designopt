@@ -26,7 +26,6 @@ from designopt.sso import (
     PlanarRegion,
     RegionDefinition,
     TrimmingPasses,
-    component_trimming_leanness,
     sample_set_hit_and_run,
     trim_components,
 )
@@ -184,57 +183,6 @@ def test_trimming_span_outside_the_float_range_reports_unavailable_geometry() ->
         planar_trimming_candidates(points, 1, [True, False])
     with pytest.raises(TrimmingGeometryUnavailableError, match="floating-point range"):
         corner_removal_candidates(points, 1, [True, False])
-
-
-@pytest.mark.parametrize("kind", [PlanarRegion, CornerRemovalRegion, BoundingBoxRegion])
-def test_component_proposal_unavailable_keeps_geometry_and_processes_available_peer(
-    kind: type[PlanarRegion] | type[CornerRemovalRegion] | type[BoundingBoxRegion],
-) -> None:
-    """Failed arithmetic in one component cannot hide a useful cut from its peer."""
-    points = np.array([[-1e308, 1e-308, 0.2], [1e308, -1e-308, 0.8]])
-    with np.errstate(over="ignore"):
-        affected = kind(Box([-1e308, -1e-308], [1e308, 1e-308])).generated(points[:, :2])
-        result = trim_components(
-            points,
-            [True, False],
-            [1],
-            (affected, BoundingBoxRegion(Box([0.0], [1.0]))),
-            ComponentLayout(([0, 1], [2]), 3),
-            passes=TrimmingPasses.SINGLE,
-        )
-    np.testing.assert_array_equal(result.regions[0].classify(points[:, :2]).is_inside, [True, True])
-    np.testing.assert_array_equal(
-        result.regions[1].classify(points[:, 2:]).is_inside, [True, False]
-    )
-    assert result.residual_exclusions == 0
-    assert result.search_complete is False
-    assert any(
-        not item.complete and item.change is None and item.status == "arithmetic-unavailable"
-        for item in result.trimming_geometry_evidence
-    )
-
-
-def test_leanness_proposal_unavailable_retains_geometry_and_explicit_evidence() -> None:
-    """The internal evidence route keeps safe peer work; the tuple-only route raises."""
-    points = np.array([[-1e308, 1e-308, 0.2], [1e308, -1e-308, 0.8]])
-    layout = ComponentLayout(([0, 1], [2]), 3)
-    regions = (
-        PlanarRegion(Box([-1e308, -1e-308], [1e308, 1e-308])),
-        BoundingBoxRegion(Box([0.0], [1.0])),
-    )
-    work = _TrimWork(GeometryWorkPolicy(), False)
-    with np.errstate(over="ignore"):
-        result, _ = _component_leanness_pass(
-            points, [True, False], [1], layout, regions, collect_diagnostics=False, work=work
-        )
-        with pytest.raises(TrimmingGeometryUnavailableError, match="leanness proposal"):
-            component_trimming_leanness(points, [True, False], [1], layout, regions)
-    np.testing.assert_array_equal(result[0].classify(points[:, :2]).is_inside, [True, True])
-    np.testing.assert_array_equal(result[1].classify(points[:, 2:]).is_inside, [True, False])
-    assert any(
-        not item.complete and item.change is None and item.status == "arithmetic-unavailable"
-        for item in work.trimming_unavailable
-    )
 
 
 class _UnavailableTrialRegion(PlanarRegion):

@@ -44,10 +44,7 @@ from designopt.core.regions import (
 from designopt.core.sampling import (
     HitAndRunOptions,
     LatinHypercubeBackendOptions,
-    full_factorial_sample,
     latin_hypercube_sample,
-    point_hit_and_run_sample,
-    random_sample,
 )
 from designopt.core.signal import low_pass_filter_first_order, spencer_smoothing
 from designopt.core.validation import is_valid_component_index
@@ -455,24 +452,6 @@ def test_region_growth_is_invariant_to_coordinate_units() -> None:
     )
     assert_allclose(transformed / scale, base, atol=1e-14)
     assert_array_equal(transformed_labels, base_labels)
-
-
-@pytest.mark.parametrize(
-    "sampler",
-    [random_sample, latin_hypercube_sample, full_factorial_sample, point_hit_and_run_sample],
-)
-def test_samplers_contain_opposite_sign_extreme_bounds(sampler: object) -> None:
-    """Finite box coordinates remain finite when a full side length overflows."""
-
-    box = Box([-1e308, 3], [1e308, 3])
-    kwargs = {} if sampler is full_factorial_sample else {"rng": np.random.default_rng(24)}
-    if sampler is point_hit_and_run_sample:
-        kwargs["options"] = HitAndRunOptions(burn_in_steps=2, thinning_steps=2)
-    samples = sampler(box, 4, **kwargs)
-    assert np.all(np.isfinite(samples))
-    assert np.all(samples >= box.lower) and np.all(samples <= box.upper)
-    assert_allclose(samples[:, 1], 3, atol=1e-14)
-    assert np.ptp(samples[:, 0] / 1e308) > 0.01
 
 
 def test_native_random_cd_latin_backend_preserves_strata() -> None:

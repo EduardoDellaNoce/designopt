@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- Behavior change: `Box.measure`, `Box.unit_coordinates`, and `grow_box` use their plain formulas with the side
+  length `upper - lower`. The README section "Supported numeric domain" states them. The rescue arithmetic for a side
+  length that overflows is removed: the logarithmic measure, the halved unit coordinates, and the split growth
+  difference. Outside the domain, a local check now raises `ValueError` that names the quantity: a side length, a
+  measure, or a unit coordinate of a nonfixed dimension that is not finite. `points_in_box`, `Box.classify`, and the
+  samplers that check box membership raise for such a box too. Before, `Box([-1e308], [1e308])` gave the unit
+  coordinate 0.5 for the point 0 and finite growth, and an overflowing measure returned infinity. `Box.lengths`
+  still returns an infinite side length, and `Box.interpolate` keeps its convex combination. In-domain results are
+  unchanged: on 1,000 random boxes of one to six dimensions, with widths from 1e-6 to 1e6, centers up to 1e6, and
+  some fixed dimensions, measures, unit coordinates of inside and outside points, and grown boxes are bit-identical.
+  Default box runs and default component runs (`x0**2 <= 1` and `x1**2 <= 0.25` on [-2, 2] x [-1, 1], seeds 19 and
+  7, with one component per variable and with one two-variable component) give identical termination, iterations,
+  measures, and final geometry. Two-variable component runs with 100 samples and 8 iterations are also identical with
+  bounding-box and corner regions for both seeds, and with convex-hull regions for seed 19.
+- `convex_hull` no longer rejects a valid hull with a facet vertex at or near the coordinate origin. The check
+  that each equation passes through its facet vertices gave each vertex an allowance of 64 machine epsilons times
+  that vertex's own magnitude. Qhull computes the facet offset from coordinate differences across the hull, so its
+  rounding error grows with the hull extent instead. For example, `convex_hull([[0, 0], [0.1, 0.1], [0.2, 1]])`
+  raised `ValueError: equations must agree with their facet vertices`, because the offset of the facet through
+  (0, 0) and (0.2, 1) rounds to 2.8e-17 instead of zero. The allowance now also includes the facet magnitude over
+  the hull extent, `|normal| @ ptp(points)`. This error ended the two-variable `optimize_components` run with
+  `ConvexHullRegion` candidates, 100 samples, 8 iterations, and seed 7; that run now completes with its iteration
+  limit. The check only decides whether construction succeeds; every hull it accepted before is unchanged. In
+  18,902 random hulls of two to five dimensions, the check rejected 153 before and none now.
 - Behavior change: Core numerics have one stated numeric domain: ordinary engineering magnitudes in double precision.
   The README section "Supported numeric domain" states it. The rescue arithmetic for values outside it is removed:
   binary-exponent and exact-fraction sums in `numdiff`, the exponent-scaled ellipsoid radius, the halved deficit
@@ -127,7 +151,7 @@
 - Require one mapping response row per design and preserve the declared shapes of empty channels.
   Add an interface for consumers of functional designs.
   Require declared output dimensions when an empty batch uses per-row callback evaluation.
-  Stabilize box and deficit arithmetic for extreme finite bounds.
+  Keep box interpolation finite for extreme finite bounds.
   Reject entry into an already active `RunArchive` and release its logging resources after exit.
 - Expose optional derivative evaluation records and `DerivativePolicy`.
   Preserve declared shapes for empty batches and designs with zero dimensions.

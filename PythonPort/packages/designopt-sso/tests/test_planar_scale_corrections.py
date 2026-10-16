@@ -14,9 +14,7 @@ import numpy as np
 import pytest
 
 from designopt.sso import (
-    BoundingBoxRegion,
     Box,
-    BoxSsoOptions,
     ComponentLayout,
     ComponentSsoOptions,
     ComponentTrimmingControls,
@@ -31,7 +29,6 @@ from designopt.sso import (
 )
 from designopt.sso._component_convergence import _component_converged
 from designopt.sso._geometry_policy import GeometryUnavailableError, GeometryWorkPolicy
-from designopt.sso.box import _box_geometry_key, _box_iteration_converged
 from designopt.sso.models import OptimizationPhase, SsoTerminationReason
 from designopt.sso.regions._planar_geometry import (
     cut_restricts_box,
@@ -40,7 +37,6 @@ from designopt.sso.regions._planar_geometry import (
     unit_directions,
 )
 from designopt.sso.regions.geometry import (
-    geometry_change,
     geometry_change_evidence,
     geometry_is_subset,
     geometry_key,
@@ -242,31 +238,6 @@ def test_unit_directions_keep_small_and_large_finite_vectors() -> None:
         [[1, 0], [2**-0.5, 2**-0.5], [0, 0]],
         atol=1e-12,
     )
-
-
-def test_box_comparison_remains_analytic_at_extreme_widths() -> None:
-    """Moving one endpoint by half a domain gives change .5 without vertex enumeration."""
-    domain = Box([-1e308], [1e308])
-    full = BoundingBoxRegion(domain, domain)
-    half = BoundingBoxRegion(domain, Box([0], [1e308]))
-    assert geometry_change(full, half, policy=GeometryWorkPolicy(1)) == pytest.approx(
-        0.5, abs=1e-12
-    )
-
-
-def test_box_optimizer_does_not_converge_after_large_extreme_domain_change() -> None:
-    """Finite endpoint movement cannot vanish after division by an overflowing width."""
-    domain = Box([-1e308], [1e308])
-    half = Box([0], [1e308])
-    options = BoxSsoOptions(fixed_exploration_iterations=False)
-    assert not _box_iteration_converged(
-        OptimizationPhase.EXPLORATION, domain, half, domain, True, 1.0, options
-    )
-    assert _box_iteration_converged(
-        OptimizationPhase.EXPLORATION, domain, domain, domain, True, 1.0, options
-    )
-    np.testing.assert_allclose(_box_geometry_key(domain, domain), [0, 1], atol=1e-12)
-    np.testing.assert_allclose(_box_geometry_key(half, domain), [0.5, 1], atol=1e-12)
 
 
 def test_canonical_key_ignores_reordered_redundant_cuts() -> None:

@@ -20,8 +20,9 @@ Real-valued validators reject complex data before coercion can discard imaginary
 A supplied function invoked by another function is a callback.
 An adapter changes a callback's calling or result convention to match an interface.
 
-`Box.interpolate` and `Box.unit_coordinates` support finite opposite-sign bounds whose full width exceeds floating-point range.
-They use scaled differences and convex interpolation to avoid an overflowing intermediate width.
+`Box.interpolate` maps unit coordinates to points between the bounds.
+For opposite-sign bounds, it uses the convex combination `(1 - u) * lower + u * upper`.
+This combination stays finite for any finite bounds, even when the full width `upper - lower` overflows.
 Scaling each unit coordinate and adding its lower bound forms an affine transformation.
 Per-coordinate bounds apply across sample rows through NumPy broadcasting, which expands compatible shapes during arithmetic.
 An axis with one entry is a singleton dimension; NumPy can expand it to match a longer compatible axis.
@@ -141,8 +142,14 @@ A subnormal number is smaller and has fewer significant bits.
 - `convert_base10hexcode_to_rgb` divides each channel by `16**number_digits - 1`.
   A channel width above 255 hexadecimal digits makes this scale infinite and raises.
 - Classification ratios divide plain count sums, as stated above.
+- `Box` in [`box.py`](src/designopt/core/geometry/box.py) uses the side length `upper - lower`.
+  `Box.measure` multiplies the side lengths. `Box.unit_coordinates` uses `(x - lower) / (upper - lower)`.
+  `grow_box` moves each face by `growth_rate` times the design-space side length.
+  A side length, a measure, or a unit coordinate of a nonfixed dimension that is not finite raises.
+  `points_in_box` and `Box.classify` use unit coordinates, so they raise for such a box too.
+  `Box.lengths` returns an infinite side length when `upper - lower` overflows.
 
-`Box` interval arithmetic and the default violation norm keep the scale-aware forms described above.
+`Box.interpolate` and the default violation norm keep the scale-aware forms described above.
 
 ## Evaluator and mapping results
 
