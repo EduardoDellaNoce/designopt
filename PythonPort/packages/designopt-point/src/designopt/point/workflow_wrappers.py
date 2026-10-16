@@ -1,9 +1,14 @@
-"""Provide solver workflows with optional preparation and selection policies.
+"""Apply the workflow options of ``solve`` around one selected solver.
 
-Apply optional evaluation logging, initial feasibility recovery, and selection of retained feasible
-candidates.
-Separate preparation and main solver policies while preserving problem constraints and design
-metadata.
+``solve`` calls these workflows when a caller requests evaluation logging, feasible-start recovery,
+best-feasible selection, or a refinement phase. Each workflow runs the selected solver unchanged
+and adds one policy before or after it:
+
+- Evaluation logging wraps the objective and constraint callbacks with call recorders.
+- Feasible-start recovery minimizes the constraint violation before the main solver starts.
+- Best-feasible selection compares the start, the retained history, and the final design.
+- Refinement starts a second scalar solver from the design that the first solver returns.
+
 Evaluation logs only record callback calls. They do not change the returned design or the counts.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
@@ -12,28 +17,18 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from dataclasses import replace
 
 import numpy as np
 
 from designopt.point._accounting import account_evaluations
 from designopt.point.adapters import scipy_differential_evolution, scipy_minimize
-from designopt.point.methods.genetic_algorithm import GeneticAlgorithmOptions, genetic_algorithm
-from designopt.point.methods.pareto_search import (
-    ParetoSearchOptions,
-    pareto_search,
-)
-from designopt.point.methods.pattern_search import (
-    PatternSearchOptions,
-    PatternSearchResult,
-    pattern_search,
-)
+from designopt.point.methods.pattern_search import PatternSearchResult
 from designopt.point.options import FeasibleStartOptions
 from designopt.point.problem import (
     ConstraintValues,
     FloatArray,
-    LinearConstraints,
     NonlinearConstraints,
     OptimizationProblem,
     _as_real_array,
@@ -53,469 +48,6 @@ from designopt.point.workflow_logging import (
     _merge_constraint_logs,
     _merge_objective_logs,
 )
-
-
-def optimization_constrained_local_wrapper(
-    problem: OptimizationProblem,
-    *,
-    options: Mapping[str, object] | None = None,
-    log_evaluations: bool = False,
-    log_history_limit: int | None = None,
-    find_feasible_initial_point: bool = True,
-    feasible_start: FeasibleStartOptions | None = None,
-    return_best_feasible: bool = True,
-    inequality_matrix: object | None = None,
-    inequality_rhs: object | None = None,
-    equality_matrix: object | None = None,
-    equality_rhs: object | None = None,
-) -> OptimizationResult:
-    """Run SciPy constrained local optimization with the toolbox workflow rules.
-
-    Run SciPy Sequential Least Squares Programming (SLSQP) with optional logging and initial
-    feasibility recovery.
-    Return a common scalar result with optional retained feasible candidate selection.
-    The wrapper provides the toolbox workflow rules while the numerical solver remains SciPy
-    SLSQP.
-
-    Linear constraints may be supplied either on ``problem`` or through these
-    convenience keywords. Evaluation logs, feasible-start recovery, and
-    best-feasible return behavior use no persistent
-    global state.
-
-    Parameters
-    ----------
-    problem : OptimizationProblem
-        Optimization problem defining the objective, constraints, and bounds.
-    options : Mapping[str, object] | None
-        Dictionary-like option names and values forwarded to SciPy SLSQP; ``None`` uses SciPy
-        defaults.
-    log_evaluations : bool
-        Whether to retain evaluated samples and responses in the result history.
-    log_history_limit : int | None
-        Maximum retained callback calls in each result log; None retains all calls.
-        Evaluation counters include discarded records.
-    find_feasible_initial_point : bool
-        Whether to attempt violation reduction before the main solve.
-        The main solver uses the returned candidate even if recovery does not satisfy the original
-        constraints.
-    feasible_start : FeasibleStartOptions | None
-        Scoped recovery settings and independent budget; omitted uses defaults.
-        The main population generator is reused when recovery has no generator.
-    return_best_feasible : bool
-            Select the best retained feasible candidate when it improves the result or replaces an
-        infeasible final candidate.
-    inequality_matrix : object | None
-        Inequality coefficient matrix with one constraint per row.
-    inequality_rhs : object | None
-        Right-hand side corresponding to inequality rows.
-    equality_matrix : object | None
-        Equality coefficient matrix with one constraint per row.
-    equality_rhs : object | None
-        Right-hand side corresponding to equality rows.
-
-    Returns
-    -------
-    OptimizationResult
-        SLSQP result with feasible-start result and optional objective/constraint
-        call logs attached; may be replaced by the best retained feasible point.
-    """
-
-    augmented = _with_wrapper_metadata(
-        problem,
-        inequality_matrix=inequality_matrix,
-        inequality_rhs=inequality_rhs,
-        equality_matrix=equality_matrix,
-        equality_rhs=equality_rhs,
-    )
-    return _run_scalar_wrapper(
-        augmented,
-        lambda current: scipy_minimize(
-            current,
-            method="SLSQP",
-            options=None if options is None else dict(options),
-        ),
-        log_evaluations=log_evaluations,
-        log_history_limit=log_history_limit,
-        find_feasible_initial_point=find_feasible_initial_point,
-        feasible_start=feasible_start,
-        return_best_feasible=return_best_feasible,
-    )
-
-
-def optimization_genetic_algorithm_wrapper(
-    problem: OptimizationProblem,
-    *,
-    options: GeneticAlgorithmOptions | None = None,
-    log_evaluations: bool = False,
-    log_history_limit: int | None = None,
-    find_feasible_initial_point: bool = True,
-    feasible_start: FeasibleStartOptions | None = None,
-    inequality_matrix: object | None = None,
-    inequality_rhs: object | None = None,
-    equality_matrix: object | None = None,
-    equality_rhs: object | None = None,
-    integer_variables: object | None = None,
-) -> OptimizationResult:
-    """Run the genetic-algorithm workflow.
-
-    Run the Python genetic algorithm with optional logging, recovery, and integer coordinate
-    metadata.
-    Retain recovery evidence separately from the main population result.
-    An initial matrix with shape ``(0, n_variables)`` requests a generated population.
-    Such a request skips initial feasibility preparation and retains unavailable recovery evidence.
-    Independently qualify the returned design against the original problem restrictions.
-    Population operators explore several candidates while the shared wrapper controls prepare and
-    record the solve.
-
-    Parameters
-    ----------
-    problem : OptimizationProblem
-        Optimization problem defining the objective, constraints, and bounds.
-    options : GeneticAlgorithmOptions | None
-        Population size, convergence, crossover, mutation, random number generator, and stopping
-        settings; Python defaults are constructed when omitted.
-    log_evaluations : bool
-        Whether to retain evaluated samples and responses in the result history.
-    log_history_limit : int | None
-        Maximum retained callback calls in each result log; None retains all calls.
-        Evaluation counters include discarded records.
-    find_feasible_initial_point : bool
-        Whether to attempt violation reduction before the main solve.
-        The main solver uses the returned candidate even if recovery does not satisfy the original
-        constraints.
-    feasible_start : FeasibleStartOptions | None
-        Scoped recovery settings and independent budget; omitted uses defaults.
-        The main population generator is reused when recovery has no generator.
-    inequality_matrix : object | None
-        Inequality coefficient matrix with one constraint per row.
-    inequality_rhs : object | None
-        Right-hand side corresponding to inequality rows.
-    equality_matrix : object | None
-        Equality coefficient matrix with one constraint per row.
-    equality_rhs : object | None
-        Right-hand side corresponding to equality rows.
-    integer_variables : object | None
-        Unique zero-based (first index is 0) columns projected to integer values by the augmented
-        problem.
-
-    Returns
-    -------
-    OptimizationResult
-        Genetic-algorithm population result with optional evaluation logs and
-        a retained feasible-start recovery result.
-    """
-
-    augmented = _with_wrapper_metadata(
-        problem,
-        inequality_matrix=inequality_matrix,
-        inequality_rhs=inequality_rhs,
-        equality_matrix=equality_matrix,
-        equality_rhs=equality_rhs,
-        integer_variables=integer_variables,
-    )
-    return _run_scalar_wrapper(
-        augmented,
-        lambda current: genetic_algorithm(current, options=options),
-        log_evaluations=log_evaluations,
-        log_history_limit=log_history_limit,
-        find_feasible_initial_point=find_feasible_initial_point,
-        feasible_start=feasible_start,
-        return_best_feasible=False,
-        recovery_generator=None if options is None else options.generator,
-    )
-
-
-def optimization_pattern_search_wrapper(
-    problem: OptimizationProblem,
-    *,
-    options: PatternSearchOptions | None = None,
-    log_evaluations: bool = False,
-    log_history_limit: int | None = None,
-    find_feasible_initial_point: bool = True,
-    feasible_start: FeasibleStartOptions | None = None,
-    return_best_feasible: bool = True,
-    inequality_matrix: object | None = None,
-    inequality_rhs: object | None = None,
-    equality_matrix: object | None = None,
-    equality_rhs: object | None = None,
-) -> OptimizationResult:
-    """Run the bounded pattern-search workflow.
-
-    Run Python bounded pattern search with optional logging, recovery, and retained feasible
-    candidate selection.
-    Forward linear metadata through the common problem representation.
-    The polling algorithm remains independent of these workflow preparation policies.
-
-    Linear constraints may be supplied either on ``problem`` or through these
-    convenience keywords, as in the sibling
-    ``optimization_constrained_local_wrapper``/``optimization_genetic_algorithm_wrapper`` convenience
-    surface.
-
-    Parameters
-    ----------
-    problem : OptimizationProblem
-        Optimization problem defining the objective, constraints, and bounds.
-    options : PatternSearchOptions | None
-        Mesh expansion/contraction, polling, convergence, random number generator, and stopping
-        settings; Python defaults are used when omitted.
-    log_evaluations : bool
-        Whether to retain evaluated samples and responses in the result history.
-    log_history_limit : int | None
-        Maximum retained callback calls in each result log; None retains all calls.
-        Evaluation counters include discarded records.
-    find_feasible_initial_point : bool
-        Whether to attempt violation reduction before the main solve.
-        The main solver uses the returned candidate even if recovery does not satisfy the original
-        constraints.
-    feasible_start : FeasibleStartOptions | None
-        Scoped recovery settings and independent budget; omitted uses defaults.
-        The main population generator is reused when recovery has no generator.
-    return_best_feasible : bool
-            Select the best retained feasible candidate when it improves the result or replaces an
-        infeasible final candidate.
-    inequality_matrix : object | None
-        Inequality coefficient matrix with one constraint per row.
-    inequality_rhs : object | None
-        Right-hand side corresponding to inequality rows.
-    equality_matrix : object | None
-        Equality coefficient matrix with one constraint per row.
-    equality_rhs : object | None
-        Right-hand side corresponding to equality rows.
-
-    Returns
-    -------
-    OptimizationResult
-        Pattern-search result with optional evaluation logs and feasible-start
-        recovery; may report the best retained feasible design when requested.
-    """
-
-    augmented = _with_wrapper_metadata(
-        problem,
-        inequality_matrix=inequality_matrix,
-        inequality_rhs=inequality_rhs,
-        equality_matrix=equality_matrix,
-        equality_rhs=equality_rhs,
-    )
-    return _run_scalar_wrapper(
-        augmented,
-        lambda current: pattern_search(current, options=options),
-        log_evaluations=log_evaluations,
-        log_history_limit=log_history_limit,
-        find_feasible_initial_point=find_feasible_initial_point,
-        feasible_start=feasible_start,
-        return_best_feasible=return_best_feasible,
-    )
-
-
-@account_evaluations
-def optimization_pattern_search_local_wrapper(
-    problem: OptimizationProblem,
-    *,
-    pattern_search_options: PatternSearchOptions | None = None,
-    local_solver_options: Mapping[str, object] | None = None,
-    log_evaluations: bool = False,
-    log_history_limit: int | None = None,
-    find_feasible_initial_point: bool = True,
-    feasible_start: FeasibleStartOptions | None = None,
-    return_best_feasible: bool = True,
-) -> SequentialOptimizationResult:
-    """Run pattern search and refine its result with Sequential Least Squares Programming (SLSQP).
-
-    Run Python pattern search first, then use its returned design as the SLSQP refinement start.
-    Retain both phase results and merge available counts and callback logs.
-    The top-level candidate and status describe the final refinement phase.
-    Offset refinement history identifiers by completed search iterations in the combined result.
-    Each phase result keeps its original history identifiers, including sparse retained records.
-
-    Both phase results are retained. The normalized top-level fields describe
-    the local-refinement result.
-
-    Parameters
-    ----------
-    problem : OptimizationProblem
-        Optimization problem defining the objective, constraints, and bounds.
-    pattern_search_options : PatternSearchOptions | None
-        Global mesh-search settings; Python defaults are used when omitted.
-    local_solver_options : Mapping[str, object] | None
-        Dictionary-like setting names and values. SciPy SLSQP settings for the local refinement
-        phase.
-    log_evaluations : bool
-        Whether to retain evaluated samples and responses in the result history.
-    log_history_limit : int | None
-        Maximum retained callback calls in each result log; None retains all calls.
-        Evaluation counters include discarded records.
-    find_feasible_initial_point : bool
-        Whether to attempt violation reduction before the main solve.
-        The main solver uses the returned candidate even if recovery does not satisfy the original
-        constraints.
-    feasible_start : FeasibleStartOptions | None
-        Scoped recovery settings and independent budget; omitted uses defaults.
-        The main population generator is reused when recovery has no generator.
-    return_best_feasible : bool
-            Select the best retained feasible candidate when it improves the result or replaces an
-        infeasible final candidate.
-
-    Returns
-    -------
-    SequentialOptimizationResult
-        Combined result normalized to the refinement optimum/status, with
-        summed counts, merged histories/logs, and both phase results retained.
-    """
-
-    search = optimization_pattern_search_wrapper(
-        problem,
-        options=pattern_search_options,
-        log_evaluations=log_evaluations,
-        log_history_limit=log_history_limit,
-        find_feasible_initial_point=find_feasible_initial_point,
-        feasible_start=feasible_start,
-        return_best_feasible=return_best_feasible,
-    )
-    refinement_problem = _problem_with_initial(problem, search.point)
-    refinement = optimization_constrained_local_wrapper(
-        refinement_problem,
-        options=local_solver_options,
-        log_evaluations=log_evaluations,
-        log_history_limit=log_history_limit,
-        find_feasible_initial_point=find_feasible_initial_point,
-        feasible_start=feasible_start,
-        return_best_feasible=return_best_feasible,
-    )
-    return SequentialOptimizationResult(
-        problem=problem,
-        point=refinement.point.copy(),
-        objective_value=refinement.objective_value,
-        status=refinement.status,
-        success=refinement.success,
-        message=refinement.message,
-        n_iterations=search.n_iterations + refinement.n_iterations,
-        counts=EvaluationCounts(
-            objective=search.counts.objective + refinement.counts.objective,
-            constraints=search.counts.constraints + refinement.counts.constraints,
-            gradient=_sum_available_counts(search.counts.gradient, refinement.counts.gradient),
-            hessian=_sum_available_counts(search.counts.hessian, refinement.counts.hessian),
-            subproblems=search.counts.subproblems + refinement.counts.subproblems,
-        ),
-        initial_point=search.initial_point.copy(),
-        initial_objective_value=search.initial_objective_value,
-        history=(
-            *search.history,
-            *(
-                replace(item, iteration=search.n_iterations + item.iteration)
-                for item in refinement.history
-            ),
-        ),
-        objective_log=_merge_objective_logs(
-            search.objective_log, refinement.objective_log, history_limit=log_history_limit
-        ),
-        constraint_log=_merge_constraint_logs(
-            search.constraint_log, refinement.constraint_log, history_limit=log_history_limit
-        ),
-        search_result=search,
-        refinement_result=refinement,
-    )
-
-
-@account_evaluations
-def optimization_pareto_search_wrapper(
-    problem: OptimizationProblem,
-    *,
-    options: ParetoSearchOptions | None = None,
-    log_evaluations: bool = False,
-    log_history_limit: int | None = None,
-    find_feasible_initial_point: bool = True,
-    feasible_start: FeasibleStartOptions | None = None,
-    inequality_matrix: object | None = None,
-    inequality_rhs: object | None = None,
-    equality_matrix: object | None = None,
-    equality_rhs: object | None = None,
-) -> MultiobjectiveOptimizationResult:
-    """Run Pareto search over a bounded design space.
-
-    Run Python Pareto search with optional callback logs and initial feasibility recovery.
-    When requested, check every initial point and recover a start if any point is infeasible.
-    An initial matrix with shape ``(0, n_variables)`` requests a generated population and skips
-    initial feasibility preparation. The generated archive is qualified before return.
-    Preserve the returned nondominated archive because multiple objectives do not define one
-    selected optimum.
-
-    Linear constraints may be carried by ``problem`` or supplied through the
-    convenience keywords.  When requested, every initial point is checked and
-    an aggregate-violation problem is solved before the Pareto phase if any
-    initial point is infeasible.  The recovered point and complete feasibility
-    result remain available on the returned typed result.
-    Recovery is an attempt, not a feasibility certificate. The Pareto phase still uses its returned
-    candidate.
-    Check original residuals separately from the auxiliary recovery result feasibility flag.
-
-    Parameters
-    ----------
-    problem : OptimizationProblem
-        Optimization problem defining the objective, constraints, and bounds.
-    options : ParetoSearchOptions | None
-        Population, offspring, crossover/mutation, archive convergence, random number generator,
-        and stopping settings; Python defaults are used when omitted.
-    log_evaluations : bool
-        Whether to retain evaluated samples and responses in the result history.
-    log_history_limit : int | None
-        Maximum retained callback calls in each result log; None retains all calls.
-        Evaluation counters include discarded records.
-    find_feasible_initial_point : bool
-        Whether to attempt violation reduction before the main solve.
-        The main solver uses the returned candidate even if recovery does not satisfy the original
-        constraints.
-    feasible_start : FeasibleStartOptions | None
-        Scoped recovery settings and independent budget; omitted uses defaults.
-        The main population generator is reused when recovery has no generator.
-    inequality_matrix : object | None
-        Inequality coefficient matrix with one constraint per row.
-    inequality_rhs : object | None
-        Right-hand side corresponding to inequality rows.
-    equality_matrix : object | None
-        Equality coefficient matrix with one constraint per row.
-    equality_rhs : object | None
-        Right-hand side corresponding to equality rows.
-
-    Returns
-    -------
-    MultiobjectiveOptimizationResult
-        Pareto archive, objective vectors, final population/constraints,
-        iteration trace, optional call logs, and feasible-start recovery result.
-    """
-
-    if not isinstance(log_evaluations, bool) or not isinstance(find_feasible_initial_point, bool):
-        raise TypeError("wrapper policy options must be booleans.")
-    augmented = _with_wrapper_metadata(
-        problem,
-        inequality_matrix=inequality_matrix,
-        inequality_rhs=inequality_rhs,
-        equality_matrix=equality_matrix,
-        equality_rhs=equality_rhs,
-    )
-
-    prepared, objective_logger, constraint_logger = _logged_problem(
-        augmented, enabled=log_evaluations, history_limit=log_history_limit
-    )
-    feasibility: OptimizationResult | None = None
-    if find_feasible_initial_point:
-        prepared, feasibility = _find_feasible_initial(
-            prepared,
-            all_initial_points_must_be_feasible=True,
-            options=feasible_start,
-            generator=None if options is None else options.generator,
-        )
-    result = pareto_search(prepared, options=options)
-    return replace(
-        result,
-        problem=augmented,
-        initial_feasible_design=prepared.initial_design.copy(),
-        objective_log=None if objective_logger is None else objective_logger.history,
-        constraint_log=None if constraint_logger is None else constraint_logger.history,
-        constraint_violation_feasible=(
-            None if feasibility is None else feasibility.objective_value
-        ),
-        feasibility_result=feasibility,
-    )
 
 
 def nonlinear_constraint_violation(
@@ -556,66 +88,196 @@ def nonlinear_constraint_violation(
     return np.asarray(inequality + equality, dtype=np.float64)
 
 
-def _with_wrapper_metadata(
+def _run_scalar_workflow(
     problem: OptimizationProblem,
+    run: Callable[[OptimizationProblem], OptimizationResult],
     *,
-    inequality_matrix: object | None,
-    inequality_rhs: object | None,
-    equality_matrix: object | None,
-    equality_rhs: object | None,
-    integer_variables: object | None = None,
-) -> OptimizationProblem:
-    """Add wrapper-style linear and integer metadata to a typed problem.
+    log_evaluations: bool,
+    log_history_limit: int | None,
+    feasible_start: FeasibleStartOptions | None,
+    return_best_feasible: bool,
+    recovery_generator: np.random.Generator | None,
+) -> OptimizationResult:
+    """Run one scalar solver with the requested logging, recovery, and selection policies.
 
-    Return the problem unchanged when no override is supplied; otherwise rebuild it with linear or
-    integer metadata.
-    Reject linear constraints supplied both in the problem and through named arguments to avoid
-    duplicate
-    residual sources.
+    Without recovery and selection, wrap only the callbacks with loggers and call the solver.
+    The solver counts its own callback work, so a logged run reports the same design and counts as
+    a plain solver call.
+    With recovery or selection, count recovery, the main solve, and selection as one solver call.
     """
+    if feasible_start is None and not return_best_feasible:
+        logged, objective_logger, constraint_logger = _logged_problem(
+            problem, enabled=log_evaluations, history_limit=log_history_limit
+        )
+        return replace(
+            run(logged),
+            problem=problem,
+            objective_log=None if objective_logger is None else objective_logger.history,
+            constraint_log=None if constraint_logger is None else constraint_logger.history,
+        )
+    return _run_scalar_policies(
+        problem,
+        run,
+        log_evaluations=log_evaluations,
+        log_history_limit=log_history_limit,
+        feasible_start=feasible_start,
+        return_best_feasible=return_best_feasible,
+        recovery_generator=recovery_generator,
+    )
 
-    has_linear_override = any(
-        value is not None
-        for value in (inequality_matrix, inequality_rhs, equality_matrix, equality_rhs)
+
+@account_evaluations
+def _run_scalar_policies(
+    problem: OptimizationProblem,
+    run: Callable[[OptimizationProblem], OptimizationResult],
+    *,
+    log_evaluations: bool,
+    log_history_limit: int | None,
+    feasible_start: FeasibleStartOptions | None,
+    return_best_feasible: bool,
+    recovery_generator: np.random.Generator | None,
+) -> OptimizationResult:
+    """Recover a feasible start, run the solver, and select the best retained feasible design.
+
+    The accounting decorator counts every callback row of these steps and qualifies the returned
+    design. The loggers wrap the counted callbacks inside this call. Thus the logs record the
+    recovery and main-solver calls but not the selection and final-check calls.
+    Recovery evidence stays on the result. ``feasible_start=None`` skips recovery.
+    """
+    prepared, objective_logger, constraint_logger = _logged_problem(
+        problem, enabled=log_evaluations, history_limit=log_history_limit
     )
-    if not has_linear_override and integer_variables is None:
-        return problem
-    if has_linear_override and problem.linear_constraints is not None:
-        raise ValueError(
-            "linear constraints must be supplied either on problem or through wrapper keywords."
+    feasibility: OptimizationResult | None = None
+    if feasible_start is not None:
+        prepared, feasibility = _find_feasible_initial(
+            prepared, options=feasible_start, generator=recovery_generator
         )
-    linear = (
-        problem.linear_constraints
-        if not has_linear_override
-        else LinearConstraints(
-            dimension=problem.bounds.dimension,
-            inequality_matrix=None
-            if inequality_matrix is None
-            else _as_real_array(inequality_matrix, name="inequality_matrix"),
-            inequality_rhs=None
-            if inequality_rhs is None
-            else _as_real_array(inequality_rhs, name="inequality_rhs"),
-            equality_matrix=None
-            if equality_matrix is None
-            else _as_real_array(equality_matrix, name="equality_matrix"),
-            equality_rhs=None
-            if equality_rhs is None
-            else _as_real_array(equality_rhs, name="equality_rhs"),
-        )
+    result = replace(
+        run(prepared),
+        problem=problem,
+        objective_log=None if objective_logger is None else objective_logger.history,
+        constraint_log=None if constraint_logger is None else constraint_logger.history,
+        feasibility_result=feasibility,
+        feasibility_options=None if feasibility is None else feasibility.feasibility_options,
     )
-    return OptimizationProblem(
-        objective=problem.objective,
-        initial_design=problem.initial_design,
-        bounds=problem.bounds,
-        constraints=problem.constraints,
-        linear_constraints=linear,
-        integer_variables=(
-            problem.integer_variables
-            if integer_variables is None
-            else np.asarray(integer_variables)
+    return _return_best_feasible(problem, result) if return_best_feasible else result
+
+
+@account_evaluations
+def _run_sequential_workflow(
+    problem: OptimizationProblem,
+    search_run: Callable[[OptimizationProblem], OptimizationResult],
+    refinement_run: Callable[[OptimizationProblem], OptimizationResult],
+    *,
+    log_evaluations: bool,
+    log_history_limit: int | None,
+    feasible_start: FeasibleStartOptions | None,
+    return_best_feasible: bool,
+    search_generator: np.random.Generator | None,
+    refinement_generator: np.random.Generator | None,
+) -> SequentialOptimizationResult:
+    """Run a search solver, then refine its returned design with a second scalar solver.
+
+    Apply the same workflow policies to both phases. The refinement phase starts from the design
+    that the search phase returns. Retain both phase results and merge available counts and
+    callback logs. The top-level design and status describe the final refinement phase.
+    Offset refinement history identifiers by completed search iterations in the combined result.
+    Each phase result keeps its original history identifiers, including sparse retained records.
+    """
+    search = _run_scalar_workflow(
+        problem,
+        search_run,
+        log_evaluations=log_evaluations,
+        log_history_limit=log_history_limit,
+        feasible_start=feasible_start,
+        return_best_feasible=return_best_feasible,
+        recovery_generator=search_generator,
+    )
+    refinement = _run_scalar_workflow(
+        _problem_with_initial(problem, search.point),
+        refinement_run,
+        log_evaluations=log_evaluations,
+        log_history_limit=log_history_limit,
+        feasible_start=feasible_start,
+        return_best_feasible=return_best_feasible,
+        recovery_generator=refinement_generator,
+    )
+    return SequentialOptimizationResult(
+        problem=problem,
+        point=refinement.point.copy(),
+        objective_value=refinement.objective_value,
+        status=refinement.status,
+        success=refinement.success,
+        message=refinement.message,
+        n_iterations=search.n_iterations + refinement.n_iterations,
+        counts=EvaluationCounts(
+            objective=search.counts.objective + refinement.counts.objective,
+            constraints=search.counts.constraints + refinement.counts.constraints,
+            gradient=_sum_available_counts(search.counts.gradient, refinement.counts.gradient),
+            hessian=_sum_available_counts(search.counts.hessian, refinement.counts.hessian),
+            subproblems=search.counts.subproblems + refinement.counts.subproblems,
         ),
-        name=problem.name,
-        evaluation_budget=problem.evaluation_budget,
+        initial_point=search.initial_point.copy(),
+        initial_objective_value=search.initial_objective_value,
+        history=(
+            *search.history,
+            *(
+                replace(item, iteration=search.n_iterations + item.iteration)
+                for item in refinement.history
+            ),
+        ),
+        objective_log=_merge_objective_logs(
+            search.objective_log, refinement.objective_log, history_limit=log_history_limit
+        ),
+        constraint_log=_merge_constraint_logs(
+            search.constraint_log, refinement.constraint_log, history_limit=log_history_limit
+        ),
+        search_result=search,
+        refinement_result=refinement,
+    )
+
+
+@account_evaluations
+def _run_pareto_workflow(
+    problem: OptimizationProblem,
+    run: Callable[[OptimizationProblem], MultiobjectiveOptimizationResult],
+    *,
+    log_evaluations: bool,
+    log_history_limit: int | None,
+    feasible_start: FeasibleStartOptions | None,
+    recovery_generator: np.random.Generator | None,
+) -> MultiobjectiveOptimizationResult:
+    """Run a Pareto solver with optional callback logs and initial feasibility recovery.
+
+    Recovery checks every initial point and recovers one start if any point is infeasible.
+    An initial matrix with shape ``(0, n_variables)`` requests a generated population and skips
+    recovery. The solver qualifies the generated archive before return.
+    Keep the complete nondominated archive because multiple objectives do not define one selected
+    optimum. The accounting decorator adds no final check for an archive, so logging changes no
+    count. Recovery is an attempt, not a feasibility certificate: the Pareto phase starts from its
+    returned candidate. Check original residuals separately from the auxiliary recovery result.
+    """
+    prepared, objective_logger, constraint_logger = _logged_problem(
+        problem, enabled=log_evaluations, history_limit=log_history_limit
+    )
+    feasibility: OptimizationResult | None = None
+    if feasible_start is not None:
+        prepared, feasibility = _find_feasible_initial(
+            prepared,
+            all_initial_points_must_be_feasible=True,
+            options=feasible_start,
+            generator=recovery_generator,
+        )
+    return replace(
+        run(prepared),
+        problem=problem,
+        initial_feasible_design=prepared.initial_design.copy(),
+        objective_log=None if objective_logger is None else objective_logger.history,
+        constraint_log=None if constraint_logger is None else constraint_logger.history,
+        constraint_violation_feasible=(
+            None if feasibility is None else feasibility.objective_value
+        ),
+        feasibility_result=feasibility,
     )
 
 
@@ -687,7 +349,7 @@ def _find_feasible_initial(
     problem: OptimizationProblem,
     *,
     all_initial_points_must_be_feasible: bool = False,
-    options: FeasibleStartOptions | None = None,
+    options: FeasibleStartOptions,
     generator: np.random.Generator | None = None,
 ) -> tuple[OptimizationProblem, OptimizationResult | None]:
     """Minimize aggregate violation when a start exceeds the configured tolerance.
@@ -706,11 +368,8 @@ def _find_feasible_initial(
     feasibility.
     """
 
-    controls = FeasibleStartOptions() if options is None else options
-    if not isinstance(controls, FeasibleStartOptions):
-        raise TypeError("feasible_start must be FeasibleStartOptions or None.")
-    effective_generator = controls.generator if controls.generator is not None else generator
-    controls = replace(controls, generator=effective_generator)
+    effective_generator = options.generator if options.generator is not None else generator
+    controls = replace(options, generator=effective_generator)
     if problem.initial_design.shape[0] == 0:
         return problem, None
     if problem.constraints is None:
@@ -786,54 +445,6 @@ def _find_feasible_initial(
         )
     feasibility = replace(feasibility, feasibility_options=controls)
     return _problem_with_initial(problem, feasibility.point), feasibility
-
-
-@account_evaluations
-def _run_scalar_wrapper(
-    problem: OptimizationProblem,
-    solver: Callable[[OptimizationProblem], OptimizationResult],
-    *,
-    log_evaluations: bool,
-    log_history_limit: int | None,
-    find_feasible_initial_point: bool,
-    return_best_feasible: bool,
-    feasible_start: FeasibleStartOptions | None = None,
-    recovery_generator: np.random.Generator | None = None,
-) -> OptimizationResult:
-    """Apply common logging, feasible-start, and best-feasible wrapper behavior.
-
-    Validate policy controls, prepare logging and optional recovery, then invoke the scalar solver.
-    Attach logs and recovery evidence and optionally select a retained feasible candidate.
-    A shared workflow keeps scalar wrappers consistent while their solver algorithms remain
-    separate.
-    """
-
-    if (
-        not isinstance(log_evaluations, bool)
-        or not isinstance(find_feasible_initial_point, bool)
-        or not isinstance(return_best_feasible, bool)
-    ):
-        raise TypeError("wrapper policy options must be booleans.")
-    if feasible_start is not None and not isinstance(feasible_start, FeasibleStartOptions):
-        raise TypeError("feasible_start must be FeasibleStartOptions or None.")
-    prepared, objective_logger, constraint_logger = _logged_problem(
-        problem, enabled=log_evaluations, history_limit=log_history_limit
-    )
-    feasibility: OptimizationResult | None = None
-    if find_feasible_initial_point:
-        prepared, feasibility = _find_feasible_initial(
-            prepared, options=feasible_start, generator=recovery_generator
-        )
-    result = solver(prepared)
-    result = replace(
-        result,
-        problem=problem,
-        objective_log=None if objective_logger is None else objective_logger.history,
-        constraint_log=None if constraint_logger is None else constraint_logger.history,
-        feasibility_result=feasibility,
-        feasibility_options=None if feasibility is None else feasibility.feasibility_options,
-    )
-    return _return_best_feasible(problem, result) if return_best_feasible else result
 
 
 def _return_best_feasible(

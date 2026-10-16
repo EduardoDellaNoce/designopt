@@ -22,13 +22,10 @@ from designopt.point.benchmarks import rosenbrock
 from designopt.point.methods.genetic_algorithm import GeneticAlgorithmOptions
 from designopt.point.methods.pattern_search import PatternSearchOptions
 from designopt.point.methods.quasi_newton import quasi_newton
-from designopt.point.options import LocalOptions
+from designopt.point.options import FeasibleStartOptions, LocalOptions
 from designopt.point.problem import Bounds, NonlinearConstraints, OptimizationProblem
 from designopt.point.results import OptimizationResult, SequentialOptimizationResult
-from designopt.point.workflow_wrappers import (
-    optimization_genetic_algorithm_wrapper,
-    optimization_pattern_search_local_wrapper,
-)
+from designopt.point.workflow_dispatch import solve
 
 type ProblemFamily = Literal[
     "rosenbrock",
@@ -221,9 +218,9 @@ def run() -> OptimizationResult:
 def run_constrained_workflows() -> tuple[SequentialOptimizationResult, OptimizationResult]:
     """Return a sequential constrained search and a mixed-integer genetic-algorithm result.
 
-    Search a quadratic objective with pattern search, then refine it with the
-    SciPy constrained local
-    wrapper.
+    Search a quadratic objective with pattern search, then refine the search result with SciPy
+    Sequential Least Squares Programming (SLSQP) through the ``refinement`` option of ``solve``.
+    Both phases recover a feasible start and return the best retained feasible design.
     Solve a second quadratic objective with a seeded (using a specified random-generator
     initial value) genetic algorithm whose first variable is
     integral.
@@ -252,12 +249,18 @@ def run_constrained_workflows() -> tuple[SequentialOptimizationResult, Optimizat
         ),
         name="constrained_bowl",
     )
-    hybrid = optimization_pattern_search_local_wrapper(
+    hybrid = solve(
         constrained,
-        pattern_search_options=PatternSearchOptions(max_iterations=5),
-        local_solver_options={"maxiter": 30},
+        "pattern-search",
+        options=PatternSearchOptions(max_iterations=5),
+        refinement="scipy-minimize",
+        refinement_options={"maxiter": 30},
         log_evaluations=True,
+        feasible_start=FeasibleStartOptions(),
+        return_best_feasible=True,
     )
+    if not isinstance(hybrid, SequentialOptimizationResult):
+        raise TypeError("a refinement phase must return SequentialOptimizationResult")
 
     mixed_integer = OptimizationProblem.from_bounds(
         objective=lambda points: (points[:, 0] - 2.0) ** 2 + (points[:, 1] - 0.2) ** 2,
@@ -267,14 +270,18 @@ def run_constrained_workflows() -> tuple[SequentialOptimizationResult, Optimizat
         integer_variables=np.array([0]),
         name="mixed_integer_bowl",
     )
-    population = optimization_genetic_algorithm_wrapper(
+    population = solve(
         mixed_integer,
+        "genetic-algorithm",
         options=GeneticAlgorithmOptions(
             max_iterations=5,
             population_size=8,
             generator=default_rng(42),
         ),
+        feasible_start=FeasibleStartOptions(),
     )
+    if not isinstance(population, OptimizationResult):
+        raise TypeError("a scalar solver must return OptimizationResult")
     print(
         "hybrid",
         hybrid.point,

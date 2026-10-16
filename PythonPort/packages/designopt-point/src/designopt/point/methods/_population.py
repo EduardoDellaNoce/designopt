@@ -89,16 +89,16 @@ class PopulationState(ImmutableArrayRecord):
 PopulationConvergence = Callable[..., bool]
 
 
-def convergence_criterion_max_population_variance(
+def population_objective_range(
     state: PopulationState,
     *,
     tolerance: float = 1e-5,
 ) -> bool:
     """Return whether the current population objective range is within tolerance.
 
-    Compare the largest and smallest current scalar objectives. Despite the function name, this
-    criterion uses range rather than statistical variance. It reads only
-    ``state.objective_value_population``.
+    Compare the largest and smallest current scalar objectives. The difference is the objective
+    range of the population. It reads only ``state.objective_value_population``.
+    A small range shows agreement between the current candidates, not global optimality.
 
     Parameters
     ----------
@@ -132,7 +132,7 @@ def convergence_criterion_max_population_variance(
     return bool(np.all(np.isfinite(values))) and float(np.max(values) - np.min(values)) <= tolerance
 
 
-def convergence_criterion_optimum_candidate_variance(
+def best_objective_change(
     state: PopulationState,
     *,
     tolerance: float = 1e-6,
@@ -140,8 +140,7 @@ def convergence_criterion_optimum_candidate_variance(
     """Return whether successive best objective values differ by at most tolerance.
 
     If either preceding best design or preceding best objective is unavailable, return False.
-    Otherwise compare successive best scalar objective values. Despite the function name, this
-    criterion measures objective change rather than design variance. It reads
+    Otherwise compare successive best scalar objective values. It reads
     ``state.optimum_objective_value``, ``state.optimum_objective_value_previous``, and the
     presence of ``state.optimum_candidate_previous``.
 

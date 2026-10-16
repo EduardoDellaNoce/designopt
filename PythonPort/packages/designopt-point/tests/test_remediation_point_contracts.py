@@ -41,7 +41,11 @@ from designopt.point.methods.method_of_moving_asymptotes import (
 from designopt.point.methods.modified_newton import ModifiedNewtonOptions, modified_newton
 from designopt.point.methods.pareto_search import ParetoSearchOptions, pareto_search
 from designopt.point.methods.particle_swarm import ParticleSwarmOptions, particle_swarm
-from designopt.point.methods.pattern_search import PatternSearchOptions, pattern_search
+from designopt.point.methods.pattern_search import (
+    PatternSearchOptions,
+    PatternSearchResult,
+    pattern_search,
+)
 from designopt.point.methods.quasi_newton import quasi_newton
 from designopt.point.methods.sampling_optimization import SamplingOptions, sampling_optimization
 from designopt.point.methods.sequential_quadratic_programming import (
@@ -50,7 +54,7 @@ from designopt.point.methods.sequential_quadratic_programming import (
 )
 from designopt.point.methods.simplex import SimplexOptions, simplex
 from designopt.point.methods.steepest_descent import steepest_descent
-from designopt.point.options import LocalOptions, PopulationOptions
+from designopt.point.options import FeasibleStartOptions, LocalOptions, PopulationOptions
 from designopt.point.problem import (
     Bounds,
     FloatArray,
@@ -68,12 +72,10 @@ from designopt.point.results import (
     LineSearchResult,
     OptimizationResult,
     OptimizationStatus,
+    SequentialOptimizationResult,
 )
-from designopt.point.workflow_wrappers import (
-    nonlinear_constraint_violation,
-    optimization_genetic_algorithm_wrapper,
-    optimization_pattern_search_local_wrapper,
-)
+from designopt.point.workflow_dispatch import solve
+from designopt.point.workflow_wrappers import nonlinear_constraint_violation
 
 
 @pytest.mark.parametrize("coefficient,rhs", [(1e-12, 1.0), (1.0, 1e12)])
@@ -346,34 +348,39 @@ def test_repaired_sequential_initial_point_and_value_form_one_coherent_record() 
         Bounds([0.0], [2.0]),
         NonlinearConstraints(equality=lambda x: x[:, 0] - 1.0),
     )
-    result = optimization_pattern_search_local_wrapper(problem)
+    result = solve(
+        problem,
+        "pattern-search",
+        refinement="scipy-minimize",
+        feasible_start=FeasibleStartOptions(),
+        return_best_feasible=True,
+    )
+    assert isinstance(result, SequentialOptimizationResult)
     assert result.initial_objective_value == pytest.approx(
         float(result.initial_point[0] ** 2), abs=1e-6
     )
     np.testing.assert_allclose(result.initial_point, result.search_result.initial_point, atol=1e-6)
 
 
-def test_logged_wrapper_preserves_linear_and_integer_metadata_and_residuals_once() -> None:
-    """Phase/log copies retain structured metadata and avoid double affine (linear terms plus a
-    constant) residuals.
-    """
+def test_logged_problem_keeps_one_residual_per_linear_constraint() -> None:
+    """The logged copy keeps x <= 1.5 once, so the bounded minimum of (x - 2)**2 is x = 1.5."""
     problem = OptimizationProblem(
-        lambda x: x[:, 0] ** 2,
+        lambda x: (x[:, 0] - 2.0) ** 2,
         [[1.0]],
         Bounds([0.0], [2.0]),
         linear_constraints=LinearConstraints(1, [[1.0]], [1.5]),
     )
-    result = optimization_genetic_algorithm_wrapper(
+    result = solve(
         problem,
-        integer_variables=[0],
+        "pattern-search",
         log_evaluations=True,
-        find_feasible_initial_point=False,
-        options=GeneticAlgorithmOptions(max_iterations=0, population_size=2),
+        options=PatternSearchOptions(max_iterations=40, initial_mesh_size=0.25),
     )
-    assert result.problem.linear_constraints is not None
-    np.testing.assert_array_equal(result.problem.integer_variables, [0])
-    residuals = result.problem.constraints.evaluate([[2.0]])
-    np.testing.assert_allclose(residuals.inequality, [[0.5]], atol=1e-9)
+    assert isinstance(result, PatternSearchResult)
+    assert result.objective_log is not None
+    np.testing.assert_allclose(result.point, [1.5], atol=1e-9)
+    assert result.final_constraints.inequality.shape == (1, 1)
+    np.testing.assert_allclose(result.final_constraints.inequality, [[0.0]], atol=1e-9)
 
 
 @pytest.mark.parametrize("name", ["inequality_penalty", "equality_penalty", "inequality_barrier"])
@@ -694,7 +701,7 @@ def test_numeric_affine_validation_rejects_a_deliberate_nonpolynomial_callback()
         optimization_linear_programming(lambda x: np.sin(x[:, 0]), [0.5], [0.0], [2.0])
 
 
-def test_sequential_wrapper_caps_combined_logs_without_losing_evaluated_rows() -> None:
+def test_refinement_caps_combined_logs_without_losing_evaluated_rows() -> None:
     """A final call-record cap includes both phases while work counts remain complete."""
     objective_rows = 0
     constraint_rows = 0
@@ -714,14 +721,15 @@ def test_sequential_wrapper_caps_combined_logs_without_losing_evaluated_rows() -
     problem = OptimizationProblem(
         objective, [[0.8]], Bounds([0.0], [1.0]), NonlinearConstraints(inequality=constraint)
     )
-    result = optimization_pattern_search_local_wrapper(
+    result = solve(
         problem,
-        pattern_search_options=PatternSearchOptions(max_iterations=2),
+        "pattern-search",
+        options=PatternSearchOptions(max_iterations=2),
+        refinement="scipy-minimize",
         log_evaluations=True,
         log_history_limit=1,
-        find_feasible_initial_point=False,
-        return_best_feasible=False,
     )
+    assert isinstance(result, SequentialOptimizationResult)
     assert result.success
     np.testing.assert_allclose(result.point, [0.4], atol=1e-5)
     assert result.objective_log is not None and result.constraint_log is not None

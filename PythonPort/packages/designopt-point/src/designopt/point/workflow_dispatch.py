@@ -4,6 +4,8 @@ Resolve bundled implementations only when used. Selecting an implementation from
 supplied function is dispatch.
 Explicit problem families and call styles prevent passing scalar objectives to residual or Pareto
 solver rules.
+Optional workflow policies add evaluation logging, feasible-start recovery, best-feasible
+selection, or a refinement phase around a named solver.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -13,11 +15,13 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from functools import partial
 from importlib import import_module
 from typing import Literal, cast
 
 from designopt.point._accounting import account_evaluations
 from designopt.point.least_squares import LeastSquaresProblem
+from designopt.point.options import FeasibleStartOptions
 from designopt.point.problem import OptimizationProblem
 from designopt.point.results import MultiobjectiveOptimizationResult, OptimizationResult
 from designopt.point.workflow_contracts import (
@@ -50,8 +54,6 @@ class SolverSpec:
         Dotted data record class path. None selects a mapping of solver options.
     integers : bool
         Whether the solver accepts declared integer variables.
-    aliases : tuple[str, ...]
-        Additional bundled lookup names.
     problem_family : {"scalar", "multiobjective", "residual"}
         Input/output family. Residual solvers require LeastSquaresProblem.
 
@@ -65,7 +67,6 @@ class SolverSpec:
     function: str
     options_type: str | None
     integers: bool = False
-    aliases: tuple[str, ...] = ()
     problem_family: Literal["scalar", "multiobjective", "residual"] = "scalar"
 
     def __post_init__(self) -> None:
@@ -140,8 +141,6 @@ _SOLVERS = (
         "covariance-matrix-adaptation",
         "designopt.point.methods.covariance_matrix_adaptation.covariance_matrix_adaptation",
         "designopt.point.methods.covariance_matrix_adaptation.CovarianceMatrixAdaptationOptions",
-        False,
-        ("cma-es",),
     ),
     SolverSpec(
         "steepest-descent",
@@ -168,28 +167,24 @@ _SOLVERS = (
         "designopt.point.methods.genetic_algorithm.genetic_algorithm",
         "designopt.point.methods.genetic_algorithm.GeneticAlgorithmOptions",
         True,
-        ("optimization-genetic-algorithm-wrapper",),
     ),
     SolverSpec(
         "differential-evolution",
         "designopt.point.methods.differential_evolution.differential_evolution",
         "designopt.point.methods.differential_evolution.DifferentialEvolutionOptions",
         True,
-        (),
     ),
     SolverSpec(
         "particle-swarm",
         "designopt.point.methods.particle_swarm.particle_swarm",
         "designopt.point.methods.particle_swarm.ParticleSwarmOptions",
         True,
-        (),
     ),
     SolverSpec(
         "sampling",
         "designopt.point.methods.sampling_optimization.sampling_optimization",
         "designopt.point.methods.sampling_optimization.SamplingOptions",
         True,
-        (),
     ),
     SolverSpec(
         "bayesian",
@@ -215,33 +210,27 @@ _SOLVERS = (
         "pattern-search",
         "designopt.point.methods.pattern_search.pattern_search",
         "designopt.point.methods.pattern_search.PatternSearchOptions",
-        False,
-        ("optimization-pattern-search-wrapper",),
     ),
     SolverSpec(
         "pareto-search",
         "designopt.point.methods.pareto_search.pareto_search",
         "designopt.point.methods.pareto_search.ParetoSearchOptions",
         True,
-        ("optimization-pareto-search-wrapper",),
         problem_family="multiobjective",
     ),
     SolverSpec(
         "scipy-minimize",
         "designopt.point.adapters.scipy_minimize",
         None,
-        False,
-        ("optimization-constrained-local-wrapper",),
     ),
     SolverSpec(
         "scipy-differential-evolution",
         "designopt.point.adapters.scipy_differential_evolution",
         None,
         True,
-        (),
     ),
 )
-_SOLVER_NAMES = {name: entry for entry in _SOLVERS for name in (entry.name, *entry.aliases)}
+_SOLVER_NAMES = {entry.name: entry for entry in _SOLVERS}
 _LEAST_SQUARES_SOLVERS = {
     "gauss-newton": SolverSpec(
         "gauss-newton",
@@ -271,7 +260,7 @@ def list_solvers(
     Returns
     -------
     tuple[SolverSpec, ...]
-        Canonical names, aliases, import references, integer support, and problem families.
+        Names, import references, integer support, and problem families.
         The tuple and each specification are immutable. Constraint support remains method-specific.
 
     Raises
@@ -295,12 +284,12 @@ def list_solvers(
 
 
 def describe_solver(name: str) -> SolverSpec:
-    """Return one bundled solver description from its canonical name or alias.
+    """Return one bundled solver description from its name.
 
     Parameters
     ----------
     name : str
-        Bundled solver name or alias. Case and underscore/hyphen forms follow solve.
+        Bundled solver name. Case and underscore/hyphen forms follow solve.
 
     Returns
     -------
@@ -333,6 +322,12 @@ def solve(
     solver: str | SolverFunction | SolverSpec = "scipy-minimize",
     *,
     options: SolverOptions | None = None,
+    log_evaluations: bool = False,
+    log_history_limit: int | None = None,
+    feasible_start: FeasibleStartOptions | None = None,
+    return_best_feasible: bool = False,
+    refinement: str | SolverSpec | None = None,
+    refinement_options: SolverOptions | None = None,
     call_style: SolverCallStyle = "problem",
     solver_arguments: tuple[object, ...] = (),
     solver_keyword_arguments: Mapping[str, object] | None = None,
@@ -350,6 +345,15 @@ def solve(
     function-based constrained/unconstrained arguments or fully custom argument
     lists without sacrificing the typed problem model.
 
+    Four workflow options add a policy around a named scalar or Pareto solver. The solver itself
+    runs unchanged:
+
+    - ``log_evaluations`` records every objective and constraint callback call.
+    - ``feasible_start`` minimizes the constraint violation before the solver starts.
+    - ``return_best_feasible`` selects the best feasible design among the start, the retained
+      history, and the final design. It applies to scalar solvers only.
+    - ``refinement`` starts a second scalar solver from the design that the first solver returns.
+
     A callable is a function or object that supports a function call.
     Positional arguments are matched by order.
     Keyword arguments are matched by name, using a dictionary-like mapping.
@@ -360,11 +364,33 @@ def solve(
         Objective/constraint problem, or an explicit residual problem for
         ``gauss-newton`` and ``levenberg-marquardt``. Residual solvers require
         LeastSquaresProblem; they never infer residuals from scalar objectives.
+        Linear constraints and integer variables belong to the problem.
     solver : str | SolverFunction | SolverSpec
         Optimization solver invoked by the workflow.
     options : SolverOptions | None
         Options data record required by the selected bundled solver, or a mapping
         for SciPy/custom solvers; ``None`` selects that solver's defaults.
+    log_evaluations : bool
+        Retain every objective and nonlinear constraint callback call in ``objective_log`` and
+        ``constraint_log``. Default False. Logs observe calls only; they change no design and
+        no count.
+    log_history_limit : int | None
+        Maximum retained calls in each log when ``log_evaluations`` is True; None retains all
+        calls. The logs keep complete row counters after they discard old calls.
+    feasible_start : FeasibleStartOptions | None
+        Recovery settings. Default None skips recovery. When supplied, a scalar solver starts
+        from the first feasible initial row. A Pareto solver keeps its initial rows only when
+        all of them are feasible. Otherwise recovery minimizes positive inequalities plus squared
+        equalities from the least violated initial row, and the solver starts from the
+        recovered design.
+    return_best_feasible : bool
+        Return the best feasible design among the start, the retained history, and the final
+        design when it improves the result or replaces an infeasible final design. Default False.
+    refinement : str | SolverSpec | None
+        Bundled scalar solver that starts from the returned design of ``solver``. The result is
+        a :class:`~designopt.point.results.SequentialOptimizationResult`. Default None.
+    refinement_options : SolverOptions | None
+        Options of the refinement solver, with the same rules as ``options``.
     call_style : SolverCallStyle
         Custom-solver parameter-list choice: problem object, unconstrained arrays,
         constrained arrays, or fully custom.
@@ -378,6 +404,14 @@ def solve(
     SolverResult
         Scalar :class:`OptimizationResult` or Pareto result returned by the
         selected solver, including its original termination status and histories.
+        Recovery evidence is in ``feasibility_result``.
+
+    Raises
+    ------
+    ValueError
+        The solver name is unknown, or a workflow option does not apply to the selected solver.
+    TypeError
+        The options or a workflow option has the wrong type.
 
     Notes
     -----
@@ -396,18 +430,43 @@ def solve(
     The caller states the call style. Dispatch never inspects the solver's parameter list, so a
     wrapped solver, such as a functools.partial object, receives the same arguments as the
     original function.
+
+    With recovery or best-feasible selection, the counts include the recovery work, the selection
+    constraint checks, and one final constraint check of the returned design.
+    Recovery is an attempt, not a feasibility certificate: the solver starts from the recovered
+    design even when the recovery stops without feasibility. Integer problems use SciPy
+    differential evolution for recovery, with the population generator of ``options`` when
+    ``feasible_start`` supplies no generator. Continuous problems use SciPy SLSQP.
+    With ``refinement``, the policies apply to both phases. The top-level design and status
+    describe the refinement phase, and the history identifiers of the refinement phase continue
+    after the completed search iterations.
     """
 
+    if not isinstance(log_evaluations, bool) or not isinstance(return_best_feasible, bool):
+        raise TypeError("log_evaluations and return_best_feasible must be booleans.")
+    if feasible_start is not None and not isinstance(feasible_start, FeasibleStartOptions):
+        raise TypeError("feasible_start must be FeasibleStartOptions or None.")
+    if refinement is not None and not isinstance(refinement, (str, SolverSpec)):
+        raise TypeError("refinement must be a bundled solver name or SolverSpec.")
+    if refinement is None and refinement_options is not None:
+        raise ValueError("refinement_options requires refinement.")
+    workflow_requested = (
+        log_evaluations
+        or feasible_start is not None
+        or return_best_feasible
+        or refinement is not None
+    )
     if isinstance(problem, LeastSquaresProblem):
         if (
             callable(solver)
             or call_style != "problem"
             or solver_arguments
             or solver_keyword_arguments
+            or workflow_requested
         ):
             raise ValueError(
-                "LeastSquaresProblem dispatch requires a named residual solver; "
-                "call custom residual solvers directly."
+                "LeastSquaresProblem dispatch requires a named residual solver without workflow "
+                "options; call custom residual solvers directly."
             )
         residual_name = (
             solver.name if isinstance(solver, SolverSpec) else solver.casefold().replace("_", "-")
@@ -426,6 +485,8 @@ def solve(
             raise TypeError(f"solver options must be {options_type.__name__}.")
         return function(problem, options=options)
     if callable(solver):
+        if workflow_requested:
+            raise ValueError("workflow options apply only to named solvers.")
         return _call_custom_solver(
             problem,
             solver,
@@ -436,6 +497,72 @@ def solve(
         )
     if call_style != "problem" or solver_arguments or solver_keyword_arguments:
         raise ValueError("call_style and solver argument forwarding apply only to custom solvers.")
+    entry = _named_entry(solver, problem)
+    function, options_type = entry.load()
+    effective_options = _checked_options(options, options_type)
+    if not workflow_requested:
+        return function(problem, options=effective_options)
+
+    # Load the workflow policies, like the solvers, only when a caller selects them.
+    from designopt.point.workflow_wrappers import (
+        _run_pareto_workflow,
+        _run_scalar_workflow,
+        _run_sequential_workflow,
+    )
+
+    # A population solver's generator also seeds integer recovery when feasible_start has none.
+    run = partial(function, options=effective_options)
+    recovery_generator = getattr(effective_options, "generator", None)
+    if entry.problem_family == "multiobjective":
+        if return_best_feasible or refinement is not None:
+            raise ValueError("return_best_feasible and refinement apply only to scalar solvers.")
+        return _run_pareto_workflow(
+            problem,
+            cast(Callable[[OptimizationProblem], MultiobjectiveOptimizationResult], run),
+            log_evaluations=log_evaluations,
+            log_history_limit=log_history_limit,
+            feasible_start=feasible_start,
+            recovery_generator=recovery_generator,
+        )
+    scalar_run = cast(Callable[[OptimizationProblem], OptimizationResult], run)
+    if refinement is None:
+        return _run_scalar_workflow(
+            problem,
+            scalar_run,
+            log_evaluations=log_evaluations,
+            log_history_limit=log_history_limit,
+            feasible_start=feasible_start,
+            return_best_feasible=return_best_feasible,
+            recovery_generator=recovery_generator,
+        )
+    refinement_entry = _named_entry(refinement, problem)
+    if refinement_entry.problem_family != "scalar":
+        raise ValueError("refinement must name a scalar solver.")
+    refinement_function, refinement_options_type = refinement_entry.load()
+    refinement_effective_options = _checked_options(refinement_options, refinement_options_type)
+    return _run_sequential_workflow(
+        problem,
+        scalar_run,
+        cast(
+            Callable[[OptimizationProblem], OptimizationResult],
+            partial(refinement_function, options=refinement_effective_options),
+        ),
+        log_evaluations=log_evaluations,
+        log_history_limit=log_history_limit,
+        feasible_start=feasible_start,
+        return_best_feasible=return_best_feasible,
+        search_generator=recovery_generator,
+        refinement_generator=getattr(refinement_effective_options, "generator", None),
+    )
+
+
+def _named_entry(solver: str | SolverSpec, problem: OptimizationProblem) -> SolverSpec:
+    """Resolve a bundled scalar or Pareto solver and check its integer support.
+
+    Normalize a name by case and by underscore/hyphen form. A passed specification is used
+    directly. Residual solvers and unknown names raise before a solver is loaded.
+    A continuous-only solver rejects a problem with integer variables.
+    """
     name = solver.name if isinstance(solver, SolverSpec) else solver.casefold().replace("_", "-")
     if name in _LEAST_SQUARES_SOLVERS:
         raise TypeError(f"{name} requires LeastSquaresProblem.")
@@ -447,14 +574,20 @@ def solve(
         problem.require_continuous(entry.name)
     if entry.problem_family == "residual":
         raise TypeError(f"{entry.name} requires LeastSquaresProblem.")
-    function, options_type = entry.load()
+    return entry
+
+
+def _checked_options(options: SolverOptions | None, options_type: type[object] | None) -> object:
+    """Return solver options after checking them against the declared options type.
+
+    A solver without a declared type receives a new dictionary copy of a mapping.
+    A typed solver receives the supplied record unchanged, or None for its defaults.
+    """
     if options_type is None:
-        effective_options: object = _mapping_options(options)
-    else:
-        if options is not None and not isinstance(options, options_type):
-            raise TypeError(f"solver options must be {options_type.__name__}.")
-        effective_options = options
-    return function(problem, options=effective_options)
+        return _mapping_options(options)
+    if options is not None and not isinstance(options, options_type):
+        raise TypeError(f"solver options must be {options_type.__name__}.")
+    return options
 
 
 @account_evaluations

@@ -46,7 +46,6 @@ from designopt.point.results import EvaluationCounts, OptimizationResult, Optimi
 from designopt.point.workflow_dispatch import SolverSpec, solve
 from designopt.point.workflow_logging import ObjectiveLogger
 from designopt.point.workflow_mapping import optimize_performance_score
-from designopt.point.workflow_wrappers import optimization_constrained_local_wrapper, optimization_genetic_algorithm_wrapper
 
 
 @pytest.mark.parametrize("channel", ["inequality", "equality", "combined"])
@@ -115,10 +114,16 @@ def test_composed_sources_keep_their_feasibility_tolerance(
 @pytest.mark.parametrize("logging", [False, True])
 @pytest.mark.parametrize("raw", [np.array([1.0 + 0j]), np.array([1.0j], dtype=object)])
 def test_logging_preserves_raw_real_objective_rejection(logging: bool, raw: np.ndarray) -> None:
-    """Logging and direct wrapper routes reject identical complex outputs."""
+    """Logged and unlogged workflow routes reject identical complex outputs."""
     problem = OptimizationProblem(lambda points: raw, [[0.0]], Bounds([-1.0], [1.0]))
     with pytest.raises(ValueError, match="objective"):
-        optimization_constrained_local_wrapper(problem, log_evaluations=logging)
+        solve(
+            problem,
+            "scipy-minimize",
+            log_evaluations=logging,
+            feasible_start=FeasibleStartOptions(),
+            return_best_feasible=True,
+        )
 
 
 def test_standalone_logger_preserves_scalar_and_sample_major_values() -> None:
@@ -371,7 +376,7 @@ def test_native_budget_includes_derivative_and_line_search_rows() -> None:
     assert len(rows) == caught.value.rows["objective"] <= 3
 
 
-def test_seeded_integer_wrapper_recovery_reuses_generator_and_retains_controls() -> None:
+def test_seeded_integer_recovery_reuses_generator_and_retains_controls() -> None:
     """Equal fresh seeds reproduce the full recovery/main workflow's observable result."""
     problem = OptimizationProblem(
         lambda points: (points[:, 0] - 3.0) ** 2,
@@ -381,8 +386,9 @@ def test_seeded_integer_wrapper_recovery_reuses_generator_and_retains_controls()
         integer_variables=np.array([0]),
     )
     results = [
-        optimization_genetic_algorithm_wrapper(
+        solve(
             problem,
+            "genetic-algorithm",
             options=GeneticAlgorithmOptions(
                 generator=np.random.default_rng(12), population_size=8, max_iterations=2
             ),
@@ -392,6 +398,7 @@ def test_seeded_integer_wrapper_recovery_reuses_generator_and_retains_controls()
         )
         for _ in range(2)
     ]
+    assert all(isinstance(result, OptimizationResult) for result in results)
     np.testing.assert_allclose(results[0].point, results[1].point, atol=1e-12)
     assert results[0].counts == results[1].counts
     assert results[0].feasibility_result is not None
@@ -409,8 +416,9 @@ def test_recovery_has_an_independent_hard_callback_budget() -> None:
         NonlinearConstraints(inequality=lambda points: 1.0 - points[:, 0]),
     )
     with pytest.raises(EvaluationBudgetExceededError) as caught:
-        optimization_constrained_local_wrapper(
+        solve(
             problem,
+            "scipy-minimize",
             feasible_start=FeasibleStartOptions(evaluation_budget=EvaluationBudget(objective=1)),
         )
     assert caught.value.rows["objective"] == 1

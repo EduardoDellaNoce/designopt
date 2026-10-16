@@ -29,10 +29,6 @@ from designopt.point.results import LineSearchIteration, LineSearchResult
 class GoldenSectionOptions:
     """Bracketing, golden-section, and final interpolation controls.
 
-    ``tolerance`` retains the original Python keyword.  The explicit
-    ``sectioning_relative_tolerance`` takes precedence when supplied.  New
-    code should use the more descriptive field.
-
     A sampled bracket has a middle value no higher than its endpoint values.
     Expansion can also reach the admissible upper endpoint while values still decrease.
     Sectioning refines either interval by comparing interior objective samples.
@@ -44,9 +40,9 @@ class GoldenSectionOptions:
         The two phases can each use this many iterations. This is not an
         objective-evaluation cap: initial and sectioning setup probes also evaluate
         the objective, as does the optional final interpolated step.
-    tolerance : float
-        Relative sectioning tolerance, as a fraction of the bracket width,
-        used when ``sectioning_relative_tolerance`` is not supplied.
+    sectioning_relative_tolerance : float
+        Sectioning stops when the interval width is at most this fraction of the interval width
+        at the start of sectioning. Default 0.1.
     evaluate_final_step : bool
         Whether the objective is evaluated once more at the accepted
         interpolated step before returning.
@@ -56,17 +52,13 @@ class GoldenSectionOptions:
     bracketing_update_factor : float
         Factor by which the trial step is expanded or contracted while
         searching for a bracket.
-    sectioning_relative_tolerance : float | None
-        Explicit relative sectioning tolerance overriding ``tolerance`` when
-        supplied.
     """
 
     max_iterations: int = 20
-    tolerance: float = 1e-1
+    sectioning_relative_tolerance: float = 1e-1
     evaluate_final_step: bool = True
     initial_step_relative_factor: float = 1e-2
     bracketing_update_factor: float = 2.0
-    sectioning_relative_tolerance: float | None = None
 
     def __post_init__(self) -> None:
         """Validate bracketing, sectioning, final-evaluation, and iteration controls.
@@ -81,8 +73,10 @@ class GoldenSectionOptions:
             raise TypeError("max_iterations must be an integer.")
         if self.max_iterations < 1:
             raise ValueError("max_iterations must be positive.")
-        if self.tolerance <= 0.0 or not np.isfinite(self.tolerance):
-            raise ValueError("tolerance must be finite and positive.")
+        if self.sectioning_relative_tolerance <= 0.0 or not np.isfinite(
+            self.sectioning_relative_tolerance
+        ):
+            raise ValueError("sectioning_relative_tolerance must be finite and positive.")
         if not isinstance(self.evaluate_final_step, bool):
             raise TypeError("evaluate_final_step must be a boolean.")
         if (
@@ -93,30 +87,6 @@ class GoldenSectionOptions:
             raise ValueError("initial_step_relative_factor must lie in (0, 1].")
         if self.bracketing_update_factor <= 1.0 or not np.isfinite(self.bracketing_update_factor):
             raise ValueError("bracketing_update_factor must be finite and greater than one.")
-        if self.sectioning_relative_tolerance is not None and (
-            self.sectioning_relative_tolerance <= 0.0
-            or not np.isfinite(self.sectioning_relative_tolerance)
-        ):
-            raise ValueError(
-                "sectioning_relative_tolerance must be finite and positive when supplied."
-            )
-
-    @property
-    def effective_sectioning_tolerance(self) -> float:
-        """Return the configured relative sectioning tolerance.
-
-        Returns
-        -------
-        float
-            Positive relative sectioning tolerance. When set, the descriptive
-            ``sectioning_relative_tolerance`` field overrides ``tolerance``.
-        """
-
-        return (
-            self.tolerance
-            if self.sectioning_relative_tolerance is None
-            else self.sectioning_relative_tolerance
-        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -333,7 +303,7 @@ def golden_section_search(
     )
 
     initial_width = right - left
-    sectioning_tolerance = options.effective_sectioning_tolerance * initial_width
+    sectioning_tolerance = options.sectioning_relative_tolerance * initial_width
 
     for iteration in range(1, options.max_iterations + 1):
         if right - left <= sectioning_tolerance:

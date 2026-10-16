@@ -2,6 +2,44 @@
 
 ## Unreleased
 
+- Behavior change: Remove the wrappers `optimization_constrained_local_wrapper`, `optimization_genetic_algorithm_wrapper`,
+  `optimization_pattern_search_wrapper`, `optimization_pattern_search_local_wrapper` and
+  `optimization_pareto_search_wrapper` from `designopt.point.workflow_wrappers` and from the `designopt.point` exports.
+  Their behavior is now in workflow options of `solve`: `log_evaluations` and `log_history_limit` record the callback
+  calls, `feasible_start` recovers a feasible start, `return_best_feasible` selects the best retained feasible design,
+  and `refinement` with `refinement_options` runs a second scalar solver from the returned design.
+  Each option is off by default, so a `solve` call without them is unchanged.
+  For example, `optimization_constrained_local_wrapper(problem, options=o)` is now
+  `solve(problem, "scipy-minimize", options=o, feasible_start=FeasibleStartOptions(), return_best_feasible=True)`.
+  `find_feasible_initial_point` is gone: `feasible_start=None` skips recovery.
+  The wrapper keywords `inequality_matrix`, `inequality_rhs`, `equality_matrix`, `equality_rhs` and `integer_variables`
+  are gone: put linear constraints and integer variables on `OptimizationProblem`.
+  The workflow options apply to named scalar and Pareto solvers. Custom and residual solvers raise `ValueError`.
+  With the former wrapper defaults passed explicitly, 14 recorded wrapper routes return bit-identical designs,
+  objectives, statuses, counts, histories, logs and recovery results.
+  With both recovery and best-feasible selection off, a run is now the plain solver call. It no longer spends one
+  redundant final constraint row for each phase. Thus logging alone gives the same counts as a plain run.
+  The design, objective and status are unchanged. On the constrained Rosenbrock example problem with `maxiter` 30,
+  the constraint rows drop from 66 to 65. On a two-phase pattern-search and SLSQP run of a one-variable quadratic,
+  they drop from 19 to 17.
+- Behavior change: `solve` and `describe_solver` accept one name for each solver. The names
+  `optimization-constrained-local-wrapper`, `optimization-genetic-algorithm-wrapper`, `optimization-pattern-search-wrapper` and
+  `optimization-pareto-search-wrapper`, and the alias `cma-es` raise `ValueError` ("unknown solver"). Use
+  `scipy-minimize`, `genetic-algorithm`, `pattern-search`, `pareto-search` and `covariance-matrix-adaptation`.
+  `SolverSpec` no longer has the `aliases` field.
+- Behavior change: Rename the population convergence criteria to what they compute.
+  `convergence_criterion_max_population_variance` is now `population_objective_range`: it compares the largest and
+  smallest current population objectives, not a variance. `convergence_criterion_optimum_candidate_variance` is now
+  `best_objective_change`: it compares the best objectives of successive generations, not a design variance.
+  Seeded differential evolution, genetic algorithm and particle swarm runs with either criterion are bit-identical.
+- Behavior change: `GoldenSectionOptions` has one sectioning tolerance, `sectioning_relative_tolerance`, with the
+  former effective default 0.1. The duplicate field `tolerance` and the property `effective_sectioning_tolerance`
+  are gone. `sectioning_relative_tolerance` is now the second field, where `tolerance` was.
+  Golden-section, SLP, SQP and steepest-descent results are bit-identical for the same tolerance.
+- Behavior change: Point plot options have one spelling for each value. `line_type="plot"` (use `"line"`),
+  `subplot_structure="separate"` (use `"grid"`) and `show_grid="on"` or `"off"` (use `True` or `False`) raise
+  `ValueError`. `SliderOptions(initial_frame="first")` or `"last"` raises `TypeError`; use `0` or `-1`.
+  The `initial_frame` default is now `-1`, the same last frame as the former `"last"`.
 - Differential evolution, particle swarm, CMA-ES and Nelder-Mead evaluate merits without building per-row
   decomposition records that they discard. Results and counts are identical; differential evolution on a 10-D sphere
   spends about 60% less time.
@@ -35,8 +73,8 @@
   Rewrite a compact criterion to read `state.objective_value_population` and `state.iteration`.
   It no longer receives `population_tolerance`, which only the default criterion uses; bind a tolerance with
   `functools.partial` or pass it in `convergence_options`.
-  `convergence_criterion_max_population_variance` and `convergence_criterion_optimum_candidate_variance`
-  now take `state` and the keyword `tolerance`. Results of the default and built-in criteria are unchanged.
+  The built-in criteria, now named `population_objective_range` and `best_objective_change`,
+  take `state` and the keyword `tolerance`. Results of the default and built-in criteria are unchanged.
 - Behavior change: `genetic_algorithm` always calls the crossover callback as
   `crossover_function(parent_one, parent_two, generator, fitness_one=..., fitness_two=..., **crossover_options)`.
   Before, it passed the fitness keywords only when parameter inspection found them.
@@ -105,7 +143,8 @@
   SQP 172 and 83, MMA 210 and 144, SLP 145 and 58.
   The reported constraint counts, with two callbacks per design, are 344 and 166, 420 and 288, 290 and 116.
   On the module docstring examples, the counts are SQP 77 and 39, MMA 51 and 31, SLP 49 and 20.
-- Behavior change: `log_evaluations=True` no longer changes the result of the SciPy constrained local and pattern-search wrappers.
+- Behavior change: `log_evaluations=True` no longer changes the result of best-feasible selection, now
+  `solve(..., return_best_feasible=True)` and formerly part of the SciPy constrained local and pattern-search wrappers.
   Best-feasible selection compares the start, the retained history and the final design, with or without logs.
   Before, every logged objective sample was also a candidate, and its constraints were evaluated again.
   A finite-difference probe could then replace the result. On the constrained Rosenbrock example problem

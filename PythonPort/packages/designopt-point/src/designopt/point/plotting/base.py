@@ -45,7 +45,6 @@ from designopt.point.results import (
 
 type HistoryRenderer = Literal[
     "line",
-    "plot",
     "stairs",
     "stem",
     "semilogx",
@@ -81,9 +80,9 @@ class SliderOptions:
         Slider height, in figure-relative coordinates (0 to 1).
     label : str
         Text label displayed next to the slider.
-    initial_frame : Literal['first', 'last'] | int
-        Frame shown when the animation is created: the first frame, the
-        last frame, or an explicit zero-based (first index is 0) frame index.
+    initial_frame : int
+        Zero-based (first index is 0) index of the frame shown when the animation is created.
+        Negative indices count from the end. Default -1 shows the last frame.
 
     Notes
     -----
@@ -98,12 +97,12 @@ class SliderOptions:
     width: float = 0.8
     height: float = 0.04
     label: str = "Iteration"
-    initial_frame: Literal["first", "last"] | int = "last"
+    initial_frame: int = -1
 
     def __post_init__(self) -> None:
         """Validate the slider rectangle, label, and initial-frame representation.
 
-        Require a positive rectangle inside the figure and an integer or named frame selector.
+        Require a positive rectangle inside the figure and an integer frame index.
         Figure-relative coordinates keep slider placement independent of image resolution.
         """
         if not isinstance(self.enabled, bool):
@@ -118,12 +117,10 @@ class SliderOptions:
             raise ValueError("slider geometry must fit inside the figure.")
         if not isinstance(self.label, str):
             raise TypeError("slider label must be text.")
-        if not isinstance(self.initial_frame, (str, int, np.integer)) or isinstance(
+        if not isinstance(self.initial_frame, (int, np.integer)) or isinstance(
             self.initial_frame, (bool, np.bool_)
         ):
-            raise TypeError("initial_frame must be 'first', 'last', or an integer.")
-        if isinstance(self.initial_frame, str) and self.initial_frame not in {"first", "last"}:
-            raise ValueError("string initial_frame must be 'first' or 'last'.")
+            raise TypeError("initial_frame must be an integer.")
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -460,8 +457,7 @@ class PlotOptions(ImmutableArrayRecord):
     zlabel_options : Mapping[str, Any] | None
         Dictionary-like named options applied to each three-dimensional axes' z-axis label text.
     show_grid : bool | str
-        Whether the axes grid is shown; ``"minor"`` additionally enables
-        minor gridlines.
+        True shows the axes grid and False hides it. ``"minor"`` also enables minor gridlines.
     axis_font_size : float
         Font size, in points, applied to axis tick labels and axis labels.
     title_font_size : float
@@ -498,12 +494,8 @@ class PlotOptions(ImmutableArrayRecord):
             raise TypeError("close_after_saving must be a boolean.")
         if not isinstance(self.show_grid, (bool, str)):
             raise TypeError("show_grid must be a boolean or 'minor'.")
-        if isinstance(self.show_grid, str) and self.show_grid.casefold() not in {
-            "on",
-            "off",
-            "minor",
-        }:
-            raise ValueError("string show_grid must be 'on', 'off', or 'minor'.")
+        if isinstance(self.show_grid, str) and self.show_grid.casefold() != "minor":
+            raise ValueError("string show_grid must be 'minor'.")
         for name in (
             "figure_options",
             "save_options",
@@ -845,7 +837,7 @@ def _history_renderer(renderer: str) -> HistoryRenderer:
     change axis scales.
     """
     normalized = renderer.casefold()
-    supported = {"line", "plot", "stairs", "stem", "semilogx", "semilogy", "loglog"}
+    supported = {"line", "stairs", "stem", "semilogx", "semilogy", "loglog"}
     if normalized not in supported:
         raise ValueError(f"line_type must be one of {sorted(supported)}.")
     return cast(HistoryRenderer, normalized)
@@ -874,7 +866,7 @@ def _plot_history(
     artists: list[Artist] = []
     for column in range(y.shape[1]):
         values = y[:, column]
-        if line_type in {"line", "plot"}:
+        if line_type == "line":
             created = axis.plot(x, values, **keyword_options)
         elif line_type == "stairs":
             created = axis.step(x, values, where="post", **keyword_options)
@@ -1025,20 +1017,15 @@ def _set_grid(axis: Axes, show_grid: bool | str) -> None:
     """Toggle and style an axes grid from the supplied plotting options.
 
     Boolean values directly enable or disable the grid.
-    Text values support ``on``, ``off``, and ``minor``. The last also enables minor ticks and both
-    grid scales.
+    The text value ``minor`` enables minor ticks and the grid at both tick scales.
     """
     if isinstance(show_grid, bool):
         axis.grid(show_grid)
         return
-    normalized = show_grid.casefold()
-    if normalized not in {"on", "off", "minor"}:
-        raise ValueError("show_grid must be a boolean, 'on', 'off', or 'minor'.")
-    if normalized == "minor":
-        axis.minorticks_on()
-        axis.grid(True, which="both")
-    else:
-        axis.grid(normalized == "on")
+    if show_grid.casefold() != "minor":
+        raise ValueError("show_grid must be a boolean or 'minor'.")
+    axis.minorticks_on()
+    axis.grid(True, which="both")
 
 
 def _gradient_iterations(result: OptimizationResult) -> tuple[GradientIteration, ...]:
@@ -1251,7 +1238,6 @@ def _finalize_plot(
         dpi = _as_real_scalar(requested_dpi, name="dpi")
         if not np.isfinite(dpi) or dpi <= 0.0:
             raise ValueError("dpi must be finite and positive")
-    grid_mode = options.show_grid.casefold() if isinstance(options.show_grid, str) else None
     for axis in result.axes:
         if options.axes_options is not None:
             axis.set(**dict(options.axes_options))
@@ -1270,13 +1256,7 @@ def _finalize_plot(
             axis.yaxis.label.set(**dict(options.ylabel_options))
         if isinstance(axis, Axes3D) and options.zlabel_options is not None:
             axis.zaxis.label.set(**dict(options.zlabel_options))
-        if grid_mode == "minor":
-            axis.minorticks_on()
-            axis.grid(True, which="both")
-        else:
-            axis.grid(
-                options.show_grid if isinstance(options.show_grid, bool) else grid_mode == "on"
-            )
+        _set_grid(axis, options.show_grid)
         legend = axis.get_legend()
         if legend is not None and options.legend_options is not None:
             legend.remove()

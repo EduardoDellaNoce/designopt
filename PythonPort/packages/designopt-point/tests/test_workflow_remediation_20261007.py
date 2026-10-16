@@ -36,9 +36,9 @@ from designopt.point.results import (
     MultiobjectiveOptimizationResult,
     OptimizationResult,
     OptimizationStatus,
+    SequentialOptimizationResult,
 )
 from designopt.point.workflow_mapping import _ResponseCache
-from designopt.point.workflow_wrappers import optimization_pattern_search_local_wrapper
 
 
 @pytest.fixture(autouse=True)
@@ -141,12 +141,13 @@ def test_sequential_history_uses_completed_search_work_after_retention_cap() -> 
     problem = OptimizationProblem.from_bounds(
         lambda points: (points[:, 0] - 0.37) ** 2, [0.9], [0.0], [1.0]
     )
-    result = optimization_pattern_search_local_wrapper(
+    result = solve(
         problem,
-        pattern_search_options=PatternSearchOptions(max_iterations=4, history_limit=1),
-        find_feasible_initial_point=False,
-        return_best_feasible=False,
+        "pattern-search",
+        options=PatternSearchOptions(max_iterations=4, history_limit=1),
+        refinement="scipy-minimize",
     )
+    assert isinstance(result, SequentialOptimizationResult)
     assert result.search_result.n_iterations > len(result.search_result.history)
     assert result.refinement_result.history
     combined = result.history[len(result.search_result.history) :]
@@ -253,11 +254,10 @@ def test_contour_boundaries_reject_original_complex_values(
             )
 
 
-def test_solver_descriptions_resolve_aliases_and_drive_a_bounded_solve() -> None:
+def test_solver_descriptions_drive_a_bounded_solve() -> None:
     """Read-only discovery exposes usable option references without an attempted solve."""
-    description = describe_solver("OPTIMIZATION_PATTERN_SEARCH_WRAPPER")
+    description = describe_solver("Pattern_Search")
     assert description.name == "pattern-search"
-    assert "optimization-pattern-search-wrapper" in description.aliases
     assert description.problem_family == "scalar"
     assert description.options_type is not None
     function, options_type = description.load()

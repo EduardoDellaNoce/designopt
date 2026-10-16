@@ -34,7 +34,10 @@ from designopt.point.results import OptimizationResult
         ("trust-region", TrustRegionOptions()),
         ("limited-memory-bfgs", LimitedMemoryBFGSOptions()),
         ("nelder-mead", NelderMeadOptions()),
-        ("cma-es", CovarianceMatrixAdaptationOptions(generator=np.random.default_rng(35))),
+        (
+            "covariance-matrix-adaptation",
+            CovarianceMatrixAdaptationOptions(generator=np.random.default_rng(35)),
+        ),
     ],
 )
 def test_named_box_methods_find_known_minimum(solver: str, options: object) -> None:

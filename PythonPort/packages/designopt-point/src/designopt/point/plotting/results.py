@@ -235,7 +235,7 @@ def plot_point_optimization_results(
     contour_use_design_space_limits: bool = True,
     use_design_space_as_axis_limits: bool = True,
     line_type: HistoryRenderer = "line",
-    subplot_structure: Literal["horizontal", "vertical", "grid", "separate"] = "horizontal",
+    subplot_structure: Literal["horizontal", "vertical", "grid"] = "horizontal",
     gradient_arrow_scale: float = 0.25,
     make_individual_design_variable_plots: bool = False,
     make_normalized_design_variable_plots: bool = False,
@@ -275,9 +275,8 @@ def plot_point_optimization_results(
         trajectory extents for missing bounds without changing the problem.
     line_type : HistoryRenderer
         Requested Matplotlib line or trajectory representation.
-    subplot_structure : Literal['horizontal', 'vertical', 'grid', 'separate']
-        Arrange panels in a row, column, or two-column grid. The
-        "separate" value is an alias for "grid"; all panels share one figure.
+    subplot_structure : Literal['horizontal', 'vertical', 'grid']
+        Arrange panels in a row, column, or two-column grid. All panels share one figure.
     gradient_arrow_scale : float
         Nonnegative scale for the schematic finite-difference gradient arrow on the contour.
         Normalize the gradient, then stretch each component by its coordinate grid span and this
@@ -354,8 +353,8 @@ def plot_point_optimization_results(
     names = _variable_names(dimension, design_variable_names)
     renderer = _history_renderer(line_type)
     normalized_structure = subplot_structure.casefold()
-    if normalized_structure not in {"horizontal", "vertical", "grid", "separate"}:
-        raise ValueError("subplot_structure must be 'horizontal', 'vertical', or 'separate'.")
+    if normalized_structure not in {"horizontal", "vertical", "grid"}:
+        raise ValueError("subplot_structure must be 'horizontal', 'vertical', or 'grid'.")
     styles = style_options or ProgressStyleOptions()
     panels: list[tuple[str, int | None]] = [("design_history", None), ("objective_history", None)]
     if make_normalized_design_variable_plots:
@@ -371,7 +370,7 @@ def plot_point_optimization_results(
     panel_count = len(panels)
     if normalized_structure == "vertical":
         rows, columns = panel_count, 1
-    elif normalized_structure in {"grid", "separate"}:
+    elif normalized_structure == "grid":
         columns = min(2, panel_count)
         rows = int(np.ceil(panel_count / columns))
     else:

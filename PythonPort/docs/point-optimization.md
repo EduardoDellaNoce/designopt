@@ -71,12 +71,12 @@ linear programming (LP) and quadratic programming (QP) models remain the precise
 
 Use `solve(problem, solver, options=...)`.
 Dispatch selects the implementation identified by the solver name and calls its accepted interface.
-Supported names are:
+Each solver has one name:
 
 - `steepest-descent`, `conjugate-gradient`, `quasi-newton`, and
   `modified-newton`;
 - `trust-region` and `limited-memory-bfgs`;
-- `nelder-mead` and `covariance-matrix-adaptation` (alias `cma-es`);
+- `nelder-mead` and `covariance-matrix-adaptation`;
 - `augmented-lagrangian`;
 - `gauss-newton` and `levenberg-marquardt`, for `LeastSquaresProblem`;
 - `genetic-algorithm`, `differential-evolution`, and `particle-swarm`;
@@ -86,9 +86,7 @@ Supported names are:
 - `pareto-search`, an elitist nondominated population method;
 - `scipy-minimize` and `scipy-differential-evolution`.
 
-The `optimization_*_wrapper` dispatch names resolve to the corresponding SciPy
-or native Python implementation. The transparent local
-and SLP/SQP/MMA methods require finite box bounds. Choose a compatible SciPy
+The transparent local and SLP/SQP/MMA methods require finite box bounds. Choose a compatible SciPy
 local backend for a problem with infinite bounds; unsupported backend bound or
 constraint capabilities are rejected before objective evaluation.
 
@@ -145,8 +143,9 @@ The record holds the one-based `iteration` and these current and previous states
 `optimum_objective_value_previous`, `population`, `population_previous`,
 `objective_value_population`, and `objective_value_population_previous`.
 Array fields are read-only copies. A previous state can be `None` when it is unavailable.
-The built-in criteria `convergence_criterion_max_population_variance` and
-`convergence_criterion_optimum_candidate_variance` follow the same call.
+The built-in criteria follow the same call. `population_objective_range` compares the largest and
+smallest current objective values. `best_objective_change` compares the best objective values of
+successive generations.
 The method never inspects the criterion's parameter list, so a wrapped criterion receives the same call.
 A supplied criterion replaces the default objective-range test, so `population_tolerance` is not used.
 Read the [differential-evolution reference](api/modules/designopt/point/methods/differential_evolution.md) for population callback details.
@@ -186,22 +185,38 @@ Their method modules explain rank handling and step acceptance.
 Least-squares success means a stopping criterion was met; noisy or
 inconsistent data can leave a nonzero residual at a valid optimum.
 
-## Workflow wrappers
+## Workflow options
 
-- `ObjectiveLogger` and `ConstraintLogger` replace persistent global logger
-  functions with independent, resettable instances and exact call history.
-  Optional `history_limit` caps retained calls; full evaluation counters remain
-  available after old records are discarded. Wrapper `log_history_limit` forwards
-  that cap to both callback loggers.
-- All scalar wrappers expose evaluation logging and feasible-start recovery.
-  The local and pattern wrappers can return the best feasible design among the start,
-  the retained history, and the final design. Evaluation logs do not add candidates,
+The workflow options of `solve` apply to each named scalar or Pareto solver.
+The options are independent, and every default is off.
+
+- `log_evaluations=True` records every objective and nonlinear constraint call in
+  `objective_log` and `constraint_log`. `ObjectiveLogger` and `ConstraintLogger` replace
+  persistent global logger functions with independent instances and exact call history.
+  `log_history_limit` caps the retained calls of both loggers; full evaluation counters
+  remain available after old records are discarded. Logs do not add candidates,
   so logging does not change the returned design or the counts.
-  Linear-constraint matrices and integer-variable metadata are accepted by the
-  wrappers that support them.
-- `optimization_pattern_search_local_wrapper` runs two phases.
-  The native pattern-search result seeds Sequential Least Squares Programming (SLSQP).
+- `feasible_start=FeasibleStartOptions()` replaces an infeasible start before the solver runs.
+  A scalar solver starts from the first feasible initial row. Otherwise recovery minimizes
+  positive inequalities plus squared equalities from the least violated row.
+  Continuous problems use SLSQP. Integer problems use SciPy differential evolution with the
+  population generator of the solver options when `FeasibleStartOptions` has no generator.
+  A Pareto solver keeps its initial population only when every row is feasible.
+- `return_best_feasible=True` returns the best feasible design among the start,
+  the retained history, and the final design when it improves the result or replaces an
+  infeasible final design. It applies to scalar solvers.
+- `refinement="scipy-minimize"` runs a second scalar solver from the design that the first solver returns.
+  For example, `solve(problem, "pattern-search", refinement="scipy-minimize")` seeds
+  Sequential Least Squares Programming (SLSQP) with the native pattern-search result.
+  `refinement_options` sets the options of the second solver, and the other workflow options apply to both phases.
   The returned `SequentialOptimizationResult` retains both phase results, their histories, and merged evaluation logs.
+
+Linear constraints and integer variables belong to `OptimizationProblem`; `solve` has no separate keywords for them.
+With recovery or best-feasible selection, the counts include the recovery work, the selection checks,
+and one final constraint check of the returned design.
+
+The package also provides these workflow helper functions:
+
 - `nonlinear_constraint_violation` implements the positive
   inequality plus weighted squared-equality convention, with default equality
   weight 1 after the caller normalizes each constraint channel. Explicit
@@ -340,8 +355,7 @@ For exploratory plots, reduce contour resolution. For dimensions above
 two, unplotted coordinates are held at `initial_point`. A two-coordinate view of a
 higher-dimensional Pareto archive need not be a two-objective Pareto front.
 
-`subplot_structure="grid"` means a two-column dashboard; historical `"separate"`
-is its compatibility alias. It does not allocate independent figures.
+`subplot_structure="grid"` means a two-column dashboard. It does not allocate independent figures.
 Constraint boundary styles accept native contour keywords; violation-history
 styles use `ProgressStyleOptions.violation_history` and native line keywords.
 The constrained reference arrow is a geometric displacement, not a derivative.
@@ -411,7 +425,7 @@ Callback-accounted routes count actual objective and independent constraint rows
 Counts include derivatives, start recovery, nested solves, and final validation.
 Separate inequality and equality callbacks are counted separately.
 Affine matrix arithmetic adds no user callback work. Integer starts are projected before any
-model callback, and wrapper copies preserve linear and integer metadata. Sequential
+model callback, and logged problem copies preserve linear and integer metadata. Sequential
 results pair the recovered search initial point with its own objective value.
 
 `feasible` reports verified final domain/residual feasibility, `converged` identifies
@@ -460,7 +474,7 @@ policies support trusted larger renders.
 
 Pattern, sampling and Pareto options also accept `history_stride` and `history_limit`.
 SamplingResult retains its complete evaluated sweep independently of this iteration
-history cap. Sequential wrapper `log_history_limit` caps the final merged logs as
+history cap. With `refinement`, `log_history_limit` caps the final merged logs as
 well as each phase log, preserving their complete logged-row counters.
 
 The transparent simplex scales each design coordinate by a finite movement range,

@@ -20,7 +20,7 @@ from functools import partial
 import numpy as np
 import pytest
 
-from designopt.point import Bounds, NonlinearConstraints, OptimizationProblem
+from designopt.point import Bounds, NonlinearConstraints, OptimizationProblem, solve
 from designopt.point.adapters import scipy_minimize
 from designopt.point.evaluation import ScalarizationOptions, scalarize_linear
 from designopt.point.methods.differential_evolution import differential_evolution
@@ -35,10 +35,6 @@ from designopt.point.methods.sequential_quadratic_programming import (
 )
 from designopt.point.methods.steepest_descent import steepest_descent
 from designopt.point.results import OptimizationResult, OptimizationStatus
-from designopt.point.workflow_wrappers import (
-    optimization_constrained_local_wrapper,
-    optimization_pattern_search_wrapper,
-)
 
 
 @pytest.mark.parametrize("solver", [scipy_minimize, sequential_linear_programming])
@@ -103,11 +99,10 @@ def test_constrained_local_objective_probes_call_no_constraint_callback(
     assert result.counts.constraints < result.counts.objective
 
 
-@pytest.mark.parametrize(
-    "wrapper", [optimization_constrained_local_wrapper, optimization_pattern_search_wrapper]
-)
+@pytest.mark.parametrize("solver", ["scipy-minimize", "pattern-search"])
+@pytest.mark.parametrize("return_best_feasible", [False, True])
 def test_evaluation_logging_leaves_returned_design_and_counts_unchanged(
-    wrapper: Callable[..., OptimizationResult],
+    solver: str, return_best_feasible: bool
 ) -> None:
     """A logged run repeats the unlogged arithmetic, so 1e-15 relative covers its results."""
     problem = OptimizationProblem(
@@ -116,8 +111,9 @@ def test_evaluation_logging_leaves_returned_design_and_counts_unchanged(
         Bounds([-1.0], [1.0]),
         NonlinearConstraints(inequality=lambda points: points[:, :1] ** 2 - 0.25),
     )
-    plain = wrapper(problem, find_feasible_initial_point=False)
-    logged = wrapper(problem, find_feasible_initial_point=False, log_evaluations=True)
+    plain = solve(problem, solver, return_best_feasible=return_best_feasible)
+    logged = solve(problem, solver, return_best_feasible=return_best_feasible, log_evaluations=True)
+    assert isinstance(plain, OptimizationResult) and isinstance(logged, OptimizationResult)
     assert logged.objective_log is not None and logged.constraint_log is not None
     np.testing.assert_allclose(logged.point, plain.point, rtol=1e-15, atol=0.0)
     assert logged.objective_value == pytest.approx(plain.objective_value, rel=1e-15, abs=0.0)

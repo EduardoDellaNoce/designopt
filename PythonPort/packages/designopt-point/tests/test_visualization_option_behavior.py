@@ -30,6 +30,7 @@ from point_plot_assertions import assert_projected_vector, assert_xy_data, conto
 from designopt.point.plotting import (
     AnimationController,
     AnimationOptions,
+    PlotOptions,
     ProgressStyleOptions,
     SliderOptions,
     plot_constraint_optimization_progress,
@@ -514,7 +515,7 @@ class VisualizationOptionBehaviorTests(unittest.TestCase):
                 path={"gid": "trajectory"}, direction_arrow={"gid": "step"}
             ),
             animation_options=AnimationOptions(
-                slider=SliderOptions(initial_frame="first"), selected_frames=(0, 2)
+                slider=SliderOptions(initial_frame=0), selected_frames=(0, 2)
             ),
         )
         self.assertIsInstance(animated, AnimationController)
@@ -580,7 +581,7 @@ class VisualizationOptionBehaviorTests(unittest.TestCase):
                 gradient_arrow={"gid": "gradient"},
                 search_direction_arrow={"gid": "search"},
             ),
-            animation_options=AnimationOptions(slider=SliderOptions(initial_frame="first")),
+            animation_options=AnimationOptions(slider=SliderOptions(initial_frame=0)),
         )
         self.assertIsInstance(animated, AnimationController)
         assert isinstance(animated, AnimationController)
@@ -661,7 +662,7 @@ class VisualizationOptionBehaviorTests(unittest.TestCase):
             show_contour=False,
             animate=True,
             style_options=styles,
-            animation_options=AnimationOptions(slider=SliderOptions(initial_frame="first")),
+            animation_options=AnimationOptions(slider=SliderOptions(initial_frame=0)),
         )
         self.assertIsInstance(animated, AnimationController)
         assert isinstance(animated, AnimationController)
@@ -749,6 +750,33 @@ class VisualizationOptionBehaviorTests(unittest.TestCase):
             plot_point_line_search_progress(
                 _gradient_result(), objective_value_along_line_discretization=1
             )
+
+    def test_each_option_value_has_one_spelling(self) -> None:
+        """Former duplicate spellings fail: use "line", "grid", True or False, and -1."""
+
+        with self.assertRaisesRegex(ValueError, "line_type"):
+            plot_point_optimization_results(
+                _gradient_result(),
+                show_contour=False,
+                show_surface=False,
+                line_type="plot",  # type: ignore[arg-type]
+            )
+        with self.assertRaisesRegex(ValueError, "subplot_structure"):
+            plot_point_optimization_results(
+                _gradient_result(),
+                show_contour=False,
+                show_surface=False,
+                subplot_structure="separate",  # type: ignore[arg-type]
+            )
+        for spelling in ("on", "off"):
+            with self.subTest(show_grid=spelling), self.assertRaisesRegex(ValueError, "show_grid"):
+                PlotOptions(show_grid=spelling)
+        for spelling in ("first", "last"):
+            with (
+                self.subTest(initial_frame=spelling),
+                self.assertRaisesRegex(TypeError, "initial_frame"),
+            ):
+                SliderOptions(initial_frame=spelling)  # type: ignore[arg-type]
 
 
 if __name__ == "__main__":

@@ -14,13 +14,15 @@ import numpy as np
 import pytest
 
 from designopt.point import (
+    FeasibleStartOptions,
     GeneticAlgorithmOptions,
+    LinearConstraints,
+    MultiobjectiveOptimizationResult,
     NonlinearConstraints,
     OptimizationProblem,
     ParetoSearchOptions,
-    optimization_genetic_algorithm_wrapper,
-    optimization_pareto_search_wrapper,
     pareto_search,
+    solve,
 )
 from designopt.point._accounting import account_evaluations
 from designopt.point.results import EvaluationCounts, OptimizationResult, OptimizationStatus
@@ -50,29 +52,32 @@ def test_generated_population_skips_absent_start_and_checks_restrictions(
         [0.0, 0.0],
         [1.0, 1.0],
         constraints=NonlinearConstraints(inequality=inequality),
+        linear_constraints=LinearConstraints(2, [[1.0, 1.0]], [2.0]),
         integer_variables=[1],
     )
     generator = np.random.default_rng(21)
     if multiobjective:
-        result = optimization_pareto_search_wrapper(
+        result = solve(
             problem,
+            "pareto-search",
             options=ParetoSearchOptions(population_size=4, max_iterations=0, generator=generator),
-            inequality_matrix=[[1.0, 1.0]],
-            inequality_rhs=[2.0],
+            feasible_start=FeasibleStartOptions(),
         )
+        assert isinstance(result, MultiobjectiveOptimizationResult)
         selected = result.pareto_designs
         assert selected.shape[0] > 0
         assert result.initial_feasible_design.shape == (0, 2)
         assert result.constraint_violation_feasible is None
     else:
-        result = optimization_genetic_algorithm_wrapper(
+        result = solve(
             problem,
+            "genetic-algorithm",
             options=GeneticAlgorithmOptions(
                 population_size=4, max_iterations=0, generator=generator
             ),
-            inequality_matrix=[[1.0, 1.0]],
-            inequality_rhs=[2.0],
+            feasible_start=FeasibleStartOptions(),
         )
+        assert isinstance(result, OptimizationResult)
         selected = result.point.reshape(1, -1)
         assert np.isfinite(result.objective_value)
     assert result.feasibility_result is None
@@ -100,17 +105,22 @@ def test_generated_population_does_not_invent_feasibility(multiobjective: bool) 
     )
     generator = np.random.default_rng(22)
     if multiobjective:
-        result = optimization_pareto_search_wrapper(
+        result = solve(
             problem,
+            "pareto-search",
             options=ParetoSearchOptions(population_size=4, max_iterations=0, generator=generator),
+            feasible_start=FeasibleStartOptions(),
         )
+        assert isinstance(result, MultiobjectiveOptimizationResult)
         assert result.pareto_designs.shape == (0, 1)
     else:
-        result = optimization_genetic_algorithm_wrapper(
+        result = solve(
             problem,
+            "genetic-algorithm",
             options=GeneticAlgorithmOptions(
                 population_size=4, max_iterations=0, generator=generator
             ),
+            feasible_start=FeasibleStartOptions(),
         )
     assert not result.feasible
     assert not result.success

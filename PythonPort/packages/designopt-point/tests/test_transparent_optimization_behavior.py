@@ -1,4 +1,4 @@
-"""Check high-level point workflows, wrapper options, and result visualization.
+"""Check high-level point workflows, workflow options, and result visualization.
 
 Controlled problems test constraint composition, integer projection, and mapped design
 reconstruction.
@@ -31,14 +31,17 @@ from designopt.point import (
     BayesianOptions,
     ConstraintLogger,
     DifferentialEvolutionOptions,
+    FeasibleStartOptions,
     GeneticAlgorithmOptions,
     LinearConstraints,
     LocalOptions,
     MmaOptions,
+    MultiobjectiveOptimizationResult,
     NonlinearConstraints,
     ObjectiveEvaluator,
     ObjectiveLogger,
     OptimizationProblem,
+    OptimizationResult,
     ParetoSearchOptions,
     ParticleSwarmOptions,
     PatternSearchOptions,
@@ -49,20 +52,14 @@ from designopt.point import (
     SequentialOptimizationResult,
     SlpOptions,
     SqpOptions,
-    convergence_criterion_max_population_variance,
-    convergence_criterion_optimum_candidate_variance,
+    best_objective_change,
     differential_evolution,
     evaluate_optimization_constraint,
     genetic_algorithm,
     mma_subproblem,
     nondominated_mask,
     nonlinear_constraint_violation,
-    optimization_constrained_local_wrapper,
-    optimization_genetic_algorithm_wrapper,
     optimization_linear_programming,
-    optimization_pareto_search_wrapper,
-    optimization_pattern_search_local_wrapper,
-    optimization_pattern_search_wrapper,
     optimization_quadratic_programming,
     optimize_performance_score,
     optimize_quantities_of_interest,
@@ -79,11 +76,13 @@ from designopt.point import (
     plot_point_optimization_contour_2d,
     plot_point_optimization_results,
     plot_population_progress,
+    population_objective_range,
     sampling_optimization,
     sequential_linear_programming,
     solve,
     steepest_descent,
 )
+from designopt.point.workflow_logging import ObjectiveLog
 
 
 class OptionValidationTests(unittest.TestCase):
@@ -477,8 +476,8 @@ class PatternAndParetoSearchTests(unittest.TestCase):
         self.assertEqual(dispatched.pareto_objectives.shape[1], 2)
 
 
-class VisualizationAndWrapperSurfaceTests(unittest.TestCase):
-    """Check plot functions and named optimization wrappers through observed results."""
+class VisualizationAndWorkflowSurfaceTests(unittest.TestCase):
+    """Check plot functions and solver workflow options through observed results."""
 
     def setUp(self) -> None:
         """Register cleanup for new test figures. Preserve existing figures."""
@@ -683,8 +682,8 @@ class VisualizationAndWrapperSurfaceTests(unittest.TestCase):
             self.assertFalse(np.array_equal(pixels[0], pixels[-1]))
             controller.figure.canvas.draw()
 
-    def test_public_wrapper_aliases_are_callable_end_to_end(self) -> None:
-        """Named wrappers execute their requested optimization methods through public functions."""
+    def test_workflow_options_reach_each_named_solver(self) -> None:
+        """Feasible-start and best-feasible options run the requested methods to the minimum."""
 
         scalar = OptimizationProblem.from_bounds(
             lambda points: (points[:, 0] - 0.2) ** 2,
@@ -692,17 +691,29 @@ class VisualizationAndWrapperSurfaceTests(unittest.TestCase):
             np.array([0.0]),
             np.array([1.0]),
         )
-        local = optimization_constrained_local_wrapper(scalar, options={"maxiter": 50})
-        genetic = optimization_genetic_algorithm_wrapper(
+        local = solve(
+            scalar,
+            "scipy-minimize",
+            options={"maxiter": 50},
+            feasible_start=FeasibleStartOptions(),
+            return_best_feasible=True,
+        )
+        genetic = solve(
             replace(scalar, initial_design=np.array([[0.8], [0.2], [0.4], [0.6]])),
+            "genetic-algorithm",
             options=GeneticAlgorithmOptions(
                 max_iterations=0,
                 population_size=4,
                 generator=default_rng(70),
             ),
+            feasible_start=FeasibleStartOptions(),
         )
-        pattern = optimization_pattern_search_wrapper(
-            scalar, options=PatternSearchOptions(max_iterations=50, mesh_tolerance=1e-5)
+        pattern = solve(
+            scalar,
+            "pattern-search",
+            options=PatternSearchOptions(max_iterations=50, mesh_tolerance=1e-5),
+            feasible_start=FeasibleStartOptions(),
+            return_best_feasible=True,
         )
         multi = OptimizationProblem.from_bounds(
             lambda points: np.column_stack((points[:, 0] ** 2, (1.0 - points[:, 0]) ** 2)),
@@ -710,15 +721,19 @@ class VisualizationAndWrapperSurfaceTests(unittest.TestCase):
             np.array([0.0]),
             np.array([1.0]),
         )
-        pareto = optimization_pareto_search_wrapper(
+        pareto = solve(
             multi,
+            "pareto-search",
             options=ParetoSearchOptions(
                 max_iterations=1,
                 population_size=4,
                 generator=default_rng(71),
             ),
+            feasible_start=FeasibleStartOptions(),
         )
+        assert isinstance(pareto, MultiobjectiveOptimizationResult)
         for result in (local, genetic, pattern):
+            assert isinstance(result, OptimizationResult)
             assert_allclose(result.point, [0.2], atol=2e-3, rtol=0.0)
             self.assertLess(result.objective_value, 4e-6)
         self.assertGreater(len(pareto.pareto_designs), 0)
@@ -836,9 +851,9 @@ class CompletionRegressionTests(unittest.TestCase):
         self.assertTrue(result.success)
         assert_allclose(result.evaluated_constraints.inequality, [[-0.8], [0.2]], atol=1e-12)
 
-    def test_wrappers_restore_feasible_start_logging_and_two_phase_result(self) -> None:
-        """sequential least squares programming (SLSQP) receives a feasible start and the combined
-        workflow retains both phases.
+    def test_feasible_start_logging_and_refinement_retain_each_phase(self) -> None:
+        """Sequential least squares programming (SLSQP) receives a feasible start, and the
+        refinement workflow retains both phases.
         """
 
         problem = OptimizationProblem.from_bounds(
@@ -846,15 +861,19 @@ class CompletionRegressionTests(unittest.TestCase):
             np.array([0.9]),
             np.array([0.0]),
             np.array([1.0]),
+            linear_constraints=LinearConstraints(1, [[1.0]], [0.8]),
         )
-        local = optimization_constrained_local_wrapper(
+        local = solve(
             problem,
-            log_evaluations=True,
-            inequality_matrix=np.array([[1.0]]),
-            inequality_rhs=np.array([0.8]),
+            "scipy-minimize",
             options={"maxiter": 50},
+            log_evaluations=True,
+            feasible_start=FeasibleStartOptions(),
+            return_best_feasible=True,
         )
-        self.assertIsNotNone(local.objective_log)
+        assert isinstance(local, OptimizationResult)
+        assert isinstance(local.objective_log, ObjectiveLog)
+        self.assertIsNotNone(local.feasibility_result)
         self.assertLessEqual(local.point[0], 0.8 + 1e-6)
         self.assertLessEqual(local.initial_point[0], 0.8 + 1e-6)
         self.assertTrue(local.problem.bounds.contains(local.initial_point)[0])
@@ -867,13 +886,17 @@ class CompletionRegressionTests(unittest.TestCase):
             np.array([1.0]),
             constraints=NonlinearConstraints(inequality=lambda points: points[:, [0]] - 0.8),
         )
-        combined = optimization_pattern_search_local_wrapper(
+        combined = solve(
             constrained,
-            pattern_search_options=PatternSearchOptions(max_iterations=4),
-            local_solver_options={"maxiter": 50},
+            "pattern-search",
+            options=PatternSearchOptions(max_iterations=4),
+            refinement="scipy-minimize",
+            refinement_options={"maxiter": 50},
             log_evaluations=True,
+            feasible_start=FeasibleStartOptions(),
+            return_best_feasible=True,
         )
-        self.assertIsInstance(combined, SequentialOptimizationResult)
+        assert isinstance(combined, SequentialOptimizationResult)
         self.assertIsNotNone(combined.objective_log)
         self.assertTrue(np.isfinite(combined.search_result.objective_value))
         self.assertTrue(np.isfinite(combined.refinement_result.objective_value))
@@ -886,23 +909,24 @@ class CompletionRegressionTests(unittest.TestCase):
             combined.search_result.objective_value + 1e-6,
         )
 
-    def test_pattern_search_wrapper_accepts_linear_constraint_kwargs(self) -> None:
-        """The pattern-search wrapper accepts the same linear-constraint keywords as the SciPy
-        local and genetic-algorithm wrappers.
-        """
+    def test_pattern_search_workflow_stops_at_the_linear_constraint(self) -> None:
+        """The minimum of (x - 0.9)**2 subject to x <= 0.5 is x = 0.5 with objective 0.16."""
 
         problem = OptimizationProblem.from_bounds(
             lambda points: (points[:, 0] - 0.9) ** 2,
             np.array([0.1]),
             np.array([0.0]),
             np.array([1.0]),
+            linear_constraints=LinearConstraints(1, [[1.0]], [0.5]),
         )
-        constrained = optimization_pattern_search_wrapper(
+        constrained = solve(
             problem,
+            "pattern-search",
             options=PatternSearchOptions(max_iterations=40, initial_mesh_size=0.25),
-            inequality_matrix=np.array([[1.0]]),
-            inequality_rhs=np.array([0.5]),
+            feasible_start=FeasibleStartOptions(),
+            return_best_feasible=True,
         )
+        assert isinstance(constrained, OptimizationResult)
         self.assertLessEqual(constrained.point[0], 0.5 + 1e-6)
         self.assertAlmostEqual(constrained.point[0], 0.5, delta=2e-3)
         self.assertAlmostEqual(constrained.objective_value, 0.16, delta=2e-3)
@@ -966,15 +990,15 @@ class CompletionRegressionTests(unittest.TestCase):
             objective_value_population=np.array([1.0, 1.0 + 1e-7]),
             objective_value_population_previous=np.array([1.2, 1.3]),
         )
-        self.assertTrue(convergence_criterion_max_population_variance(state))
-        self.assertTrue(convergence_criterion_optimum_candidate_variance(state))
+        self.assertTrue(population_objective_range(state))
+        self.assertTrue(best_objective_change(state))
         varying = replace(
             state,
             optimum_objective_value_previous=2.0,
             objective_value_population=np.array([1.0, 2.0]),
         )
-        self.assertFalse(convergence_criterion_max_population_variance(varying))
-        self.assertFalse(convergence_criterion_optimum_candidate_variance(varying))
+        self.assertFalse(population_objective_range(varying))
+        self.assertFalse(best_objective_change(varying))
 
     def test_mma_subproblem_reaches_the_analytic_constrained_minimum(self) -> None:
         """A reciprocal inequality moves the separable subproblem minimizer to its boundary."""

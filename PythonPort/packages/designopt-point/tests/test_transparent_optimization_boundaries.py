@@ -3,7 +3,8 @@
 Controlled sampling and Bayesian callbacks expose threshold, exploration, and infeasibility
 outcomes.
 Analytic local problems expose curvature guards, fallback directions, and line-search limits.
-Population and wrapper checks preserve integer designs, callback inputs, and plotted history data.
+Population and workflow checks preserve integer designs, callback inputs, and plotted history
+data.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -42,7 +43,6 @@ from designopt.point import (
     fletcher_reeves_coefficient,
     golden_section_search,
     modified_newton,
-    optimization_genetic_algorithm_wrapper,
     particle_swarm,
     plot_objective_value_progress_2d,
     plot_objective_value_progress_nd,
@@ -51,6 +51,8 @@ from designopt.point import (
     solve,
     steepest_descent,
 )
+from designopt.point.results import PopulationOptimizationResult
+from designopt.point.workflow_logging import ObjectiveLog
 
 
 class SamplingAndBayesianBehaviorTests(unittest.TestCase):
@@ -331,7 +333,7 @@ class LocalAndPopulationBehaviorTests(unittest.TestCase):
 
         for invalid in (
             lambda: GoldenSectionOptions(max_iterations=0),
-            lambda: GoldenSectionOptions(tolerance=0.0),
+            lambda: GoldenSectionOptions(sectioning_relative_tolerance=0.0),
             lambda: BacktrackingOptions(sufficient_decrease_fraction=1.0),
             lambda: BacktrackingOptions(step_contraction_factor=0.0),
         ):
@@ -406,10 +408,8 @@ class LocalAndPopulationBehaviorTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             ParticleSwarmOptions(velocity_bounds=np.array([[1.0, 0.0], [0.0, -1.0]]))
 
-    def test_genetic_algorithm_wrapper_integer_keyword_projects_every_population(self) -> None:
-        """The wrapper's integer-variable option reaches the Python genetic algorithm (GA) problem
-        model.
-        """
+    def test_logged_ga_keeps_integer_projection_for_every_population(self) -> None:
+        """The logged problem copy keeps the integer variable of the genetic algorithm (GA)."""
 
         observed = []
 
@@ -423,16 +423,25 @@ class LocalAndPopulationBehaviorTests(unittest.TestCase):
             np.array([0.2, 0.1]),
             np.array([0.0, -1.0]),
             np.array([4.0, 1.0]),
-        )
-        result = optimization_genetic_algorithm_wrapper(
-            problem,
             integer_variables=np.array([0]),
-            find_feasible_initial_point=False,
+        )
+        result = solve(
+            problem,
+            "genetic-algorithm",
+            log_evaluations=True,
             options=GeneticAlgorithmOptions(
                 max_iterations=1,
                 population_size=4,
                 generator=default_rng(45),
             ),
+        )
+        assert isinstance(result, PopulationOptimizationResult)
+        assert isinstance(result.objective_log, ObjectiveLog)
+        assert_allclose(
+            result.objective_log.samples[:, 0],
+            np.rint(result.objective_log.samples[:, 0]),
+            rtol=0.0,
+            atol=1e-12,
         )
         assert_allclose(
             result.final_population[:, 0],

@@ -95,8 +95,9 @@ Method-specific options and records stay beside their solver. `options` and `res
 The `solve` workflow selects and invokes a solver from its name or a supplied function. This selection is dispatch.
 
 Use `list_solvers(problem_family="scalar")` to discover bundled methods without running a solver.
-Use `describe_solver("optimization-genetic-algorithm-wrapper")` to resolve an alias to its canonical description.
-Each immutable `SolverSpec` contains the canonical name, aliases, options import reference, integer support, and problem family.
+Use `describe_solver("genetic-algorithm")` to read the description of one solver.
+Each immutable `SolverSpec` contains the solver name, options import reference, integer support, and problem family.
+Each solver has one name. Case and underscore/hyphen forms of that name are equal.
 Implementations remain unloaded until selection. Constraint support remains specific to each method.
 See [`workflow_dispatch.py`](src/designopt/point/workflow_dispatch.py) for these discovery operations.
 
@@ -122,6 +123,14 @@ Animated captions also use those recorded identifiers. Slider frame indices stil
 The violation curve sums positive inequalities and absolute equalities without a tolerance allowance.
 Small positive values can therefore coexist with accepted feasibility under source tolerances.
 Residual scaling affects this raw sum; it is not necessarily the solver merit or recovery objective.
+
+## Workflow options of solve
+
+`solve` has workflow options. Each option is off by default.
+`log_evaluations=True` records the callback calls. `feasible_start=FeasibleStartOptions()` recovers a feasible start.
+`return_best_feasible=True` returns the best retained feasible design.
+`refinement` runs a second scalar solver from the returned design.
+See [`solve`](src/designopt/point/workflow_dispatch.py) for the option contract.
 
 ## Read iteration records
 
@@ -214,7 +223,7 @@ It does not perform a constraint-only fresh measurement.
 The retained `objective_threshold` records the target used for success.
 
 Population methods preserve supplied initial designs, including when callers supply a sampler or request zero generations.
-Integer starts are projected before callbacks. Wrapper phase and log copies retain structured metadata.
+Integer starts are projected before callbacks. Refinement phase and log copies retain structured metadata.
 
 Set `history_limit` to cap selected iteration records after stride thinning.
 This applies to Python local, population, constrained, Bayesian, pattern, sampling, and Pareto methods.
@@ -223,7 +232,7 @@ Bayesian options separately control per-iteration surrogate and candidate record
 With Bayesian `history_limit=0`, retain no acquisition records while preserving completed iteration counts.
 Stop callbacks still receive each current record.
 
-Wrapper `log_history_limit` caps retained callback calls while complete counters remain available.
+The `log_history_limit` option of `solve` caps retained callback calls while complete counters remain available.
 Saved merit policies and pre-step states explain retained plots.
 `SamplingResult` retains the complete evaluated sweep separately from iteration history.
 
@@ -237,7 +246,7 @@ Armijo search accepts equality at the sufficient decrease threshold.
 If backtracking fails, the accepted step is zero and the last rejected trial remains separately available.
 The unchanged design is the no-motion fallback; it does not satisfy the failed search criterion.
 
-Wrapper feasible-start recovery attempts to minimize positive inequalities plus squared equalities.
+Feasible-start recovery, `solve(..., feasible_start=FeasibleStartOptions())`, attempts to minimize positive inequalities plus squared equalities.
 The main solver continues from the returned candidate even if recovery does not reach original constraint feasibility.
 The retained auxiliary result evaluates violation as its objective. Its domain feasibility does not certify original residual constraints.
 See [`workflow_wrappers.py`](src/designopt/point/workflow_wrappers.py) and [`options.py`](src/designopt/point/options.py) for recovery budgets and evidence.

@@ -16,7 +16,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Any, cast
 
 import numpy as np
 from matplotlib.animation import AbstractMovieWriter, FuncAnimation
@@ -245,20 +245,12 @@ def plot_create_gif_video_slider(
     return controller
 
 
-def _initial_animation_frame(
-    initial_frame: Literal["first", "last"] | int,
-    frame_count: int,
-) -> int:
+def _initial_animation_frame(initial_frame: int, frame_count: int) -> int:
     """Resolve and validate the first frame shown by an animation.
 
-    The strings select the first or last index. Negative integer indices count backward from the
-    frame count.
+    Negative integer indices count backward from the frame count.
     An index outside the available frame range raises ``IndexError``.
     """
-    if initial_frame == "first":
-        return 0
-    if initial_frame == "last":
-        return frame_count - 1
     resolved = int(initial_frame)
     if resolved < 0:
         resolved += frame_count

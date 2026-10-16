@@ -53,8 +53,8 @@ if TYPE_CHECKING:
     from designopt.point.methods._constrained import StationarityOptions
     from designopt.point.methods._population import (
         PopulationState,
-        convergence_criterion_max_population_variance,
-        convergence_criterion_optimum_candidate_variance,
+        best_objective_change,
+        population_objective_range,
     )
     from designopt.point.methods.active_set import (
         ActiveSetOptions,
@@ -234,14 +234,7 @@ if TYPE_CHECKING:
         optimize_performance_score,
         optimize_quantities_of_interest,
     )
-    from designopt.point.workflow_wrappers import (
-        nonlinear_constraint_violation,
-        optimization_constrained_local_wrapper,
-        optimization_genetic_algorithm_wrapper,
-        optimization_pareto_search_wrapper,
-        optimization_pattern_search_local_wrapper,
-        optimization_pattern_search_wrapper,
-    )
+    from designopt.point.workflow_wrappers import nonlinear_constraint_violation
 
 _EXPORT_MODULES = {
     "PenaltyIteration": "designopt.point.methods.penalty_barrier",
@@ -369,8 +362,8 @@ _EXPORT_MODULES = {
     "arithmetic_crossover": "designopt.point.methods.genetic_algorithm",
     "boundary_mutation": "designopt.point.methods.genetic_algorithm",
     "PopulationState": "designopt.point.methods._population",
-    "convergence_criterion_max_population_variance": "designopt.point.methods._population",
-    "convergence_criterion_optimum_candidate_variance": "designopt.point.methods._population",
+    "best_objective_change": "designopt.point.methods._population",
+    "population_objective_range": "designopt.point.methods._population",
     "differential_evolution": "designopt.point.methods.differential_evolution",
     "genetic_algorithm": "designopt.point.methods.genetic_algorithm",
     "heuristic_crossover": "designopt.point.methods.genetic_algorithm",
@@ -411,11 +404,6 @@ _EXPORT_MODULES = {
     "MappedOptimizationResult": "designopt.point.workflow_contracts",
     "ObjectiveLogger": "designopt.point.workflow_logging",
     "nonlinear_constraint_violation": "designopt.point.workflow_wrappers",
-    "optimization_constrained_local_wrapper": "designopt.point.workflow_wrappers",
-    "optimization_genetic_algorithm_wrapper": "designopt.point.workflow_wrappers",
-    "optimization_pareto_search_wrapper": "designopt.point.workflow_wrappers",
-    "optimization_pattern_search_local_wrapper": "designopt.point.workflow_wrappers",
-    "optimization_pattern_search_wrapper": "designopt.point.workflow_wrappers",
     "optimize_performance_score": "designopt.point.workflow_mapping",
     "optimize_quantities_of_interest": "designopt.point.workflow_mapping",
     "solve": "designopt.point.workflow_dispatch",
@@ -541,12 +529,11 @@ __all__: list[str] = [
     "augmented_lagrangian",
     "backtracking_search",
     "bayesian_optimization",
+    "best_objective_change",
     "bfgs_hessian_update",
     "bfgs_inverse_update",
     "boundary_mutation",
     "conjugate_gradient",
-    "convergence_criterion_max_population_variance",
-    "convergence_criterion_optimum_candidate_variance",
     "covariance_matrix_adaptation",
     "describe_solver",
     "differential_evolution",
@@ -576,12 +563,7 @@ __all__: list[str] = [
     "normalize_constraint_matrix",
     "normalized_fitness",
     "objective_base_terms",
-    "optimization_constrained_local_wrapper",
-    "optimization_genetic_algorithm_wrapper",
     "optimization_linear_programming",
-    "optimization_pareto_search_wrapper",
-    "optimization_pattern_search_local_wrapper",
-    "optimization_pattern_search_wrapper",
     "optimization_quadratic_programming",
     "optimize_performance_score",
     "optimize_quantities_of_interest",
@@ -609,6 +591,7 @@ __all__: list[str] = [
     "plot_population",
     "plot_population_progress",
     "plot_results",
+    "population_objective_range",
     "probability_of_improvement",
     "quasi_newton",
     "relative_move_limits",

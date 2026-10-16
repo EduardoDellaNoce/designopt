@@ -1,7 +1,8 @@
-"""Check golden-section line searches and Pareto wrapper feasibility policies.
+"""Check golden-section line searches and Pareto-search feasibility policies.
 
 Controlled quadratics provide known line minima and curvature at different objective scales.
-Wrapper tests distinguish feasible-start recovery from preservation of the supplied population.
+Pareto policy tests distinguish feasible-start recovery from preservation of the supplied
+population.
 Linear constraints and option values must reach the same problem used by the Python search.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
@@ -18,12 +19,15 @@ from numpy.random import default_rng
 from numpy.testing import assert_allclose
 
 from designopt.point import (
+    FeasibleStartOptions,
     GoldenSectionOptions,
+    LinearConstraints,
+    MultiobjectiveOptimizationResult,
     NonlinearConstraints,
     OptimizationProblem,
     ParetoSearchOptions,
     golden_section_search,
-    optimization_pareto_search_wrapper,
+    solve,
 )
 
 
@@ -129,14 +133,15 @@ class GoldenSectionBehaviorTests(unittest.TestCase):
             lambda: GoldenSectionOptions(initial_step_relative_factor=1.1),
             lambda: GoldenSectionOptions(bracketing_update_factor=1.0),
             lambda: GoldenSectionOptions(sectioning_relative_tolerance=0.0),
-            lambda: GoldenSectionOptions(tolerance=np.inf),
+            lambda: GoldenSectionOptions(sectioning_relative_tolerance=np.inf),
+            lambda: GoldenSectionOptions(tolerance=0.1),  # type: ignore[call-arg]
         )
         for constructor in invalid:
             with self.subTest(constructor=constructor), self.assertRaises((TypeError, ValueError)):
                 constructor()
 
 
-class ParetoWrapperBehaviorTests(unittest.TestCase):
+class ParetoPolicyBehaviorTests(unittest.TestCase):
     """Exercise feasible-start policy and typed phase output."""
 
     @staticmethod
@@ -155,8 +160,18 @@ class ParetoWrapperBehaviorTests(unittest.TestCase):
 
         return np.column_stack((points[:, 0] ** 2, (1.0 - points[:, 0]) ** 2))
 
+    @staticmethod
+    def _solve(
+        problem: OptimizationProblem, **policies: object
+    ) -> MultiobjectiveOptimizationResult:
+        """Run seeded Pareto search through solve with the requested workflow options."""
+
+        result = solve(problem, "pareto-search", **policies)  # type: ignore[arg-type]
+        assert isinstance(result, MultiobjectiveOptimizationResult)
+        return result
+
     def test_infeasible_initial_point_runs_and_retains_feasibility_phase(self) -> None:
-        """The default policy replaces an infeasible point before Pareto search."""
+        """Feasible-start recovery replaces an infeasible point before Pareto search."""
 
         problem = OptimizationProblem.from_bounds(
             self._objective,
@@ -167,10 +182,11 @@ class ParetoWrapperBehaviorTests(unittest.TestCase):
                 inequality=lambda points: 0.75 - points[:, [0]],
             ),
         )
-        result = optimization_pareto_search_wrapper(
+        result = self._solve(
             problem,
             options=self._options(11),
             log_evaluations=True,
+            feasible_start=FeasibleStartOptions(),
         )
 
         self.assertIsNotNone(result.feasibility_result)
@@ -180,7 +196,7 @@ class ParetoWrapperBehaviorTests(unittest.TestCase):
         self.assertIsNotNone(result.constraint_log)
 
     def test_disabled_feasibility_policy_preserves_all_initial_points(self) -> None:
-        """The explicit false policy bypasses feasible-start recovery."""
+        """Without feasible_start, Pareto search keeps every supplied initial point."""
 
         initial = np.array([[0.1], [0.8]])
         problem = OptimizationProblem.from_bounds(
@@ -192,11 +208,7 @@ class ParetoWrapperBehaviorTests(unittest.TestCase):
                 inequality=lambda points: 0.75 - points[:, [0]],
             ),
         )
-        result = optimization_pareto_search_wrapper(
-            problem,
-            options=self._options(12),
-            find_feasible_initial_point=False,
-        )
+        result = self._solve(problem, options=self._options(12))
 
         assert_allclose(result.initial_feasible_design, initial)
         self.assertIsNone(result.feasibility_result)
@@ -214,35 +226,32 @@ class ParetoWrapperBehaviorTests(unittest.TestCase):
                 inequality=lambda points: 0.75 - points[:, [0]],
             ),
         )
-        result = optimization_pareto_search_wrapper(
-            problem,
-            options=self._options(13),
+        result = self._solve(
+            problem, options=self._options(13), feasible_start=FeasibleStartOptions()
         )
 
         self.assertIsNotNone(result.feasibility_result)
         self.assertEqual(result.initial_feasible_design.shape, (1, 1))
         self.assertGreaterEqual(result.initial_feasible_design[0, 0], 0.75 - 1e-6)
 
-    def test_linear_constraint_keywords_participate_in_recovery(self) -> None:
-        """Convenience matrices augment the Python problem without changing its API."""
+    def test_linear_constraints_participate_in_recovery(self) -> None:
+        """Recovery moves the start into the linear inequality -x <= -0.7."""
 
         problem = OptimizationProblem.from_bounds(
             self._objective,
             np.array([0.2]),
             np.array([0.0]),
             np.array([1.0]),
+            linear_constraints=LinearConstraints(1, [[-1.0]], [-0.7]),
         )
-        result = optimization_pareto_search_wrapper(
-            problem,
-            options=self._options(14),
-            inequality_matrix=np.array([[-1.0]]),
-            inequality_rhs=np.array([-0.7]),
+        result = self._solve(
+            problem, options=self._options(14), feasible_start=FeasibleStartOptions()
         )
 
         self.assertIsNotNone(result.feasibility_result)
         self.assertGreaterEqual(result.initial_feasible_design[0, 0], 0.7 - 1e-6)
 
-    def test_wrapper_policy_options_are_boolean(self) -> None:
+    def test_policy_options_are_boolean(self) -> None:
         """Reject non-boolean policy values, including values that evaluate as true."""
 
         problem = OptimizationProblem.from_bounds(
@@ -251,12 +260,24 @@ class ParetoWrapperBehaviorTests(unittest.TestCase):
             np.array([0.0]),
             np.array([1.0]),
         )
-        with self.assertRaises(TypeError):
-            optimization_pareto_search_wrapper(  # type: ignore[arg-type]
-                problem,
-                options=self._options(15),
-                find_feasible_initial_point=1,
-            )
+        with self.assertRaisesRegex(TypeError, "log_evaluations"):
+            self._solve(problem, options=self._options(15), log_evaluations=1)
+        with self.assertRaisesRegex(TypeError, "feasible_start"):
+            self._solve(problem, options=self._options(15), feasible_start=True)
+
+    def test_scalar_only_policies_reject_a_pareto_solver(self) -> None:
+        """A Pareto archive has no single design to select or to refine."""
+
+        problem = OptimizationProblem.from_bounds(
+            self._objective,
+            np.array([0.5]),
+            np.array([0.0]),
+            np.array([1.0]),
+        )
+        with self.assertRaisesRegex(ValueError, "return_best_feasible"):
+            self._solve(problem, options=self._options(16), return_best_feasible=True)
+        with self.assertRaisesRegex(ValueError, "refinement"):
+            self._solve(problem, options=self._options(16), refinement="scipy-minimize")
 
 
 if __name__ == "__main__":

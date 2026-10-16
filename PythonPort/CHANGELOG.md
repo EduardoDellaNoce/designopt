@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The point example `examples/simple_examples/point_optimization.py` calls `solve` with solver names and workflow
+  options instead of the removed `optimization_*_wrapper` functions. Its results are bit-identical.
 - Example crash models use plain formulas in ordinary engineering magnitudes; the exact-rational and exponent-scaled
   rescue arithmetic is removed. A crash response that is not finite raises ValueError that names the response.
   An acceleration that underflows to zero is no longer an error. In-domain results are bit-identical.
