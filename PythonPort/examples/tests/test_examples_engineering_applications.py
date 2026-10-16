@@ -32,7 +32,9 @@ def test_crash_energy_balance_sign_and_force_order_match_hand_calculation(
 
     With 0.3 m strokes, absorption work is 0.3 * (F1 + F2): 240000, 330000, and 300000 J.
     The balances are 3360 J (deficit), -86640 J (margin), and -56640 J (margin).
-    Acceleration is F2 / 2000 kg, and the order signal F1 - F2 is positive only in row three.
+    The peak acceleration is max(F1, F2) / 2000 kg. Rows one and two have F1 <= F2, so it is
+    F2 / 2000 kg: 250 and 300 m/s**2. Row three has F1 > F2, so it is 600000 N / 2000 kg =
+    300 m/s**2. The order signal F1 - F2 is positive only in row three.
     """
     forces = np.array([[300e3, 500e3], [500e3, 600e3], [600e3, 400e3]])
     if five_variables:
@@ -43,7 +45,7 @@ def test_crash_energy_balance_sign_and_force_order_match_hand_calculation(
     # Each balance carries a rounding error near 1e-16 times 243360 J.
     assert_allclose(
         response,
-        [[3360.0, 250.0, -200e3], [-86640.0, 300.0, -100e3], [-56640.0, 200.0, 200e3]],
+        [[3360.0, 250.0, -200e3], [-86640.0, 300.0, -100e3], [-56640.0, 300.0, 200e3]],
         rtol=1e-12,
         atol=0.0,
     )
@@ -53,10 +55,21 @@ def test_five_variable_crash_uses_its_own_mass_and_strokes() -> None:
     """Kinetic energy is 0.5 * 1500 kg * (15.6 m/s)**2 = 182520 J.
 
     Absorption work is 300000 N * 0.2 m + 400000 N * 0.4 m = 220000 J, so the balance is
-    -37480 J. Acceleration is 400000 N / 1500 kg, and the order signal F1 - F2 is -100000 N.
+    -37480 J. The peak acceleration is 400000 N / 1500 kg, and the order signal F1 - F2 is
+    -100000 N.
     """
     response = car_crash_5d([[300e3, 400e3, 1500.0, 0.2, 0.4]], 15.6)
     assert_allclose(response, [[-37_480.0, 400e3 / 1500.0, -100e3]], rtol=1e-12)
+
+
+def test_five_variable_crash_with_zero_stroke_keeps_its_force_in_the_peak_acceleration() -> None:
+    """A zero first stroke absorbs no work: 0.5 * 2000 * 10**2 - 400000 * 0.5 = -100000 J.
+
+    The first force is still the larger one, so the peak acceleration is 500000 N / 2000 kg =
+    250 m/s**2, and the order signal is 100000 N.
+    """
+    response = car_crash_5d([[500e3, 400e3, 2000.0, 0.0, 0.5]], 10.0)
+    assert_allclose(response, [[-100e3, 250.0, 100e3]], rtol=1e-12, atol=0.0)
 
 
 @pytest.mark.parametrize("five_variables", [False, True])
@@ -69,14 +82,54 @@ def test_empty_crash_batch_returns_three_response_columns(five_variables: bool) 
 
 
 @pytest.mark.parametrize(
+    "forces,parameters,token",
+    [
+        ([[-1.0, 2.0]], [2000.0, 0.3, 0.3, 15.6], "forces"),
+        ([[1.0, -2.0]], [2000.0, 0.3, 0.3, 15.6], "forces"),
+        ([[1.0, 2.0]], [0.0, 0.3, 0.3, 15.6], "vehicle mass"),
+        ([[1.0, 2.0]], [2000.0, 0.0, 0.3, 15.6], "critical displacements"),
+        ([[1.0, 2.0]], [2000.0, 0.3, -0.3, 15.6], "critical displacements"),
+        ([[1.0, 2.0]], [2000.0, 0.3, 0.3, -15.6], "initial speed"),
+    ],
+)
+def test_two_variable_crash_rejects_inputs_outside_the_physical_ranges(
+    forces: list[list[float]],
+    parameters: list[float],
+    token: str,
+) -> None:
+    """Forces and speed must be nonnegative; mass and both critical displacements positive."""
+    with pytest.raises(ValueError, match=token):
+        car_crash_2d(forces, parameters)
+
+
+@pytest.mark.parametrize(
+    "design,speed,token",
+    [
+        ([-1.0, 2.0, 2000.0, 0.3, 0.3], 15.6, "forces"),
+        ([1.0, -2.0, 2000.0, 0.3, 0.3], 15.6, "forces"),
+        ([1.0, 2.0, 0.0, 0.3, 0.3], 15.6, "vehicle masses"),
+        ([1.0, 2.0, 2000.0, -0.3, 0.3], 15.6, "critical displacements"),
+        ([1.0, 2.0, 2000.0, 0.3, -0.3], 15.6, "critical displacements"),
+        ([1.0, 2.0, 2000.0, 0.3, 0.3], -15.6, "initial_vehicle_speed"),
+    ],
+)
+def test_five_variable_crash_rejects_inputs_outside_the_physical_ranges(
+    design: list[float],
+    speed: float,
+    token: str,
+) -> None:
+    """Forces, critical displacements, and speed must be nonnegative; mass must be positive."""
+    with pytest.raises(ValueError, match=token):
+        car_crash_5d([design], speed)
+
+
+@pytest.mark.parametrize(
     "design,speed,quantity",
     [
         # 0.5 * 2000 kg * (1e160 m/s)**2 = 1e323 J exceeds the largest double, about 1.8e308.
         ([1e5, 1e5, 2000.0, 0.3, 0.3], 1e160, "energy balance"),
-        # 1e10 N / 1e-300 kg = 1e310 m/s**2.
-        ([1e5, 1e10, 1e-300, 0.3, 0.3], 15.6, "acceleration"),
-        # 1e308 N - (-1e308 N) = 2e308 N; zero strokes keep the energy balance finite.
-        ([1e308, -1e308, 2000.0, 0.0, 0.0], 15.6, "deformation order"),
+        # max(1e5 N, 1e10 N) / 1e-300 kg = 1e310 m/s**2.
+        ([1e5, 1e10, 1e-300, 0.3, 0.3], 15.6, "peak acceleration"),
     ],
 )
 def test_crash_response_that_is_not_finite_raises_error_naming_it(

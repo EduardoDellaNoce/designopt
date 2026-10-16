@@ -371,40 +371,40 @@ def bead_slide_time(
 
 
 def car_crash_2d(designs: object, system_parameters: object) -> FloatArray:
-    """Return signed energy balance, second-stage acceleration, and deformation order.
+    """Return signed energy balance, peak acceleration, and deformation order.
 
-    Two structures absorb energy with constant collapse forces ``F1`` and ``F2`` over displacements
-    ``d1`` and ``d2``.
-    Subtract their available absorption work from initial kinetic energy. Divide the second force by
-    mass for
-    acceleration.
-    The force difference indicates whether the first structure collapses before the
-    second.
-    This simplified model uses constant forces and does not represent a time-resolved
-    crash
+    Two structures absorb energy with constant collapse forces ``F1`` and ``F2`` over critical
+    displacements ``d1`` and ``d2``.
+    Subtract their available absorption work from initial kinetic energy.
+    Divide the larger collapse force by vehicle mass for the peak acceleration.
+    The force difference indicates whether the first structure collapses before the second.
+    This simplified model uses constant forces and does not represent a time-resolved crash
     simulation.
 
     Parameters
     ----------
     designs : array_like of shape (n_samples, 2)
-        Compression forces ``[F1, F2]`` for each design, normally in newtons.
+        Finite, nonnegative compression forces ``[F1, F2]`` for each design, normally in
+        newtons.
     system_parameters : array_like of shape (4,)
         Shared ``[mass, d1, d2, initial_speed]``, normally in kilograms,
-        metres, metres, and metres per second.
+        metres, metres, and metres per second. Mass and both critical displacements must be
+        positive. Speed must be nonnegative. Every value must be finite.
 
     Returns
     -------
     ndarray of shape (n_samples, 3)
         Columns are signed energy balance ``0.5*mass*v0**2 - F1*d1 - F2*d2`` ``[J]``,
-        second-stage acceleration ``F2 / mass`` ``[m/s²]``, and deformation-order
+        peak acceleration ``max(F1, F2) / mass`` ``[m/s²]``, and deformation-order
         signal ``F1 - F2`` ``[N]``.
 
     Raises
     ------
     ValueError
-        If the designs/configuration have invalid shapes or NaN (not a number) or
-        infinite values, if vehicle mass is nonpositive, or if a computed response
-        is not finite. The message names the response.
+        If the designs or parameters have invalid shapes or NaN (not a number) or infinite
+        values, if a force is negative, if the mass or a critical displacement is not
+        positive, if the speed is negative, or if a computed response is not finite.
+        The message names the parameter or the response.
 
     Notes
     -----
@@ -412,9 +412,10 @@ def car_crash_2d(designs: object, system_parameters: object) -> FloatArray:
     work. A nonpositive value means sufficient absorption capacity in this model.
     A negative balance is an absorption margin, not negative physical kinetic energy.
     The model does not simulate the stopping event or limit work to the initial energy.
-    When ``F1 <= F2``, the second-stage acceleration is also the peak acceleration
-    for the intended collapse order. The signed order signal remains available
-    when this condition does not hold.
+    Each structure presses on the vehicle with its collapse force while it deforms.
+    Newton's second law, ``F = m*a``, turns the larger force into the peak acceleration.
+    Under the intended collapse order ``F1 <= F2``, the peak acceleration is ``F2 / mass``.
+    The signed order signal records whether this order holds.
 
     Supported input domain: ordinary engineering magnitudes in double precision.
     A typical domain has ``F1`` and ``F2`` in ``[1e5, 1e6] N`` with
@@ -439,8 +440,14 @@ def car_crash_2d(designs: object, system_parameters: object) -> FloatArray:
         size=4,
         name="system_parameters",
     )
+    if np.any(samples < 0.0):
+        raise ValueError("designs must contain nonnegative forces F1 and F2")
     if mass <= 0.0:
-        raise ValueError("vehicle mass must be positive")
+        raise ValueError("vehicle mass in system_parameters must be positive")
+    if displacement_1 <= 0.0 or displacement_2 <= 0.0:
+        raise ValueError("critical displacements d1 and d2 in system_parameters must be positive")
+    if speed < 0.0:
+        raise ValueError("initial speed in system_parameters must be nonnegative")
     force_1, force_2 = samples.T
     return _car_crash_outputs(force_1, force_2, mass, displacement_1, displacement_2, speed)
 
@@ -448,37 +455,37 @@ def car_crash_2d(designs: object, system_parameters: object) -> FloatArray:
 def car_crash_5d(designs: object, initial_vehicle_speed: float) -> FloatArray:
     """Return crash measures for variable forces, vehicle mass, and deformation distances.
 
-    Use the same constant-force energy, acceleration, and deformation-order equations as
-    car_crash_2d.
-    All rows share the specified impact speed. The five design columns provide the
-    remaining model
-    inputs.
+    Use the same constant-force energy, peak-acceleration, and deformation-order equations as
+    car_crash_2d. All rows share the specified impact speed. The five design columns provide
+    the remaining model inputs.
 
     Parameters
     ----------
     designs : array_like of shape (n_samples, 5)
         Rows contain ``[F1, F2, mass, d1, d2]``. The usual consistent units are
-        newtons, newtons, kilograms, metres, and metres.
+        newtons, newtons, kilograms, metres, and metres. Forces and critical displacements
+        must be nonnegative, and mass must be positive. Every value must be finite.
     initial_vehicle_speed : float
-        Shared impact speed, normally in metres per second.
+        Shared finite, nonnegative impact speed, normally in metres per second.
 
     Returns
     -------
     ndarray of shape (n_samples, 3)
-        Signed energy balance, second-stage acceleration, and deformation-order signal,
-        with the same column definitions as :func:`car_crash_2d`.
+        Signed energy balance, peak acceleration ``max(F1, F2) / mass``, and deformation-order
+        signal, with the same column definitions as :func:`car_crash_2d`.
 
     Raises
     ------
     ValueError
-        If the design matrix is invalid, if speed is not a finite real scalar,
-        if any mass is nonpositive, or if a computed response is not finite.
-        The message names the response.
+        If the design matrix is invalid, if speed is not a finite, nonnegative real scalar,
+        if a force or critical displacement is negative, if a mass is not positive, or if a
+        computed response is not finite. The message names the parameter or the response.
 
     Notes
     -----
-    When ``F1 <= F2``, ``F2 / mass`` is the peak acceleration for the intended
-    collapse order. A negative energy balance denotes available absorption margin.
+    A zero critical displacement is allowed. That
+    structure then absorbs no energy, but its force still enters the peak acceleration.
+    A negative energy balance denotes available absorption margin.
     See :func:`car_crash_2d` for the signed energy and order interpretations
     and for the supported input domain and rounding near a zero balance.
     The X-Ray workbook example uses ``F1`` and ``F2`` in ``[0, 1e6] N``, mass in
@@ -489,10 +496,16 @@ def car_crash_5d(designs: object, initial_vehicle_speed: float) -> FloatArray:
     speed_value = as_float_array(initial_vehicle_speed, name="initial_vehicle_speed")
     if speed_value.ndim != 0 or not np.isfinite(speed_value):
         raise ValueError("initial_vehicle_speed must be a finite scalar")
+    if speed_value < 0.0:
+        raise ValueError("initial_vehicle_speed must be nonnegative")
     speed = float(speed_value)
     force_1, force_2, mass, displacement_1, displacement_2 = samples.T
+    if np.any(samples[:, :2] < 0.0):
+        raise ValueError("designs must contain nonnegative forces F1 and F2")
     if np.any(mass <= 0.0):
-        raise ValueError("vehicle masses must be positive")
+        raise ValueError("vehicle masses in designs must be positive")
+    if np.any(samples[:, 3:] < 0.0):
+        raise ValueError("critical displacements d1 and d2 in designs must be nonnegative")
     return _car_crash_outputs(
         force_1,
         force_2,
@@ -516,21 +529,24 @@ def _car_crash_outputs(
     Parameters
     ----------
     force_1, force_2 : ndarray of shape (n_samples,)
-        Finite real collapse forces for each row.
+        Finite, nonnegative collapse forces for each row.
     mass, displacement_1, displacement_2 : ndarray of shape (n_samples,) or float
-        Positive masses and finite deformation distances, per row or shared by all rows.
+        Positive masses and finite, nonnegative critical displacements, per row or shared by
+        all rows.
     speed : float
-        Finite shared impact speed. Use one consistent force, mass, length, and time system.
+        Finite, nonnegative shared impact speed. Use one consistent force, mass, length, and
+        time system.
 
     Returns
     -------
     ndarray of shape (n_samples, 3)
-        Signed energy balance, second-stage acceleration, and first-minus-second force residual.
+        Signed energy balance, peak acceleration, and first-minus-second force residual.
 
     Raises
     ------
     ValueError
-        If a response is not finite. The message names the response.
+        If the energy balance or the peak acceleration is not finite. The message names the
+        response.
 
     Notes
     -----
@@ -542,6 +558,8 @@ def _car_crash_outputs(
     ``speed**2`` raises OverflowError.
     Overflow and invalid-operation warnings are suppressed during the formulas.
     The finiteness check after the formulas is the single range signal.
+    The deformation order needs no check: for finite, nonnegative forces,
+    ``|F1 - F2| <= max(F1, F2)``, so the difference cannot overflow.
     """
 
     with np.errstate(over="ignore", invalid="ignore"):
@@ -549,18 +567,17 @@ def _car_crash_outputs(
         energy_balance = (
             0.5 * mass * speed * speed - force_1 * displacement_1 - force_2 * displacement_2
         )
-        # a2 = F2/m
-        acceleration = force_2 / mass
+        # amax = max(F1, F2)/m
+        peak_acceleration = np.maximum(force_1, force_2) / mass
         # order = F1 - F2
         deformation_order = force_1 - force_2
     for name, values in (
         ("energy balance", energy_balance),
-        ("second-stage acceleration", acceleration),
-        ("deformation order", deformation_order),
+        ("peak acceleration", peak_acceleration),
     ):
         if not np.all(np.isfinite(values)):
             raise ValueError(f"crash {name} is not finite")
-    return np.column_stack((energy_balance, acceleration, deformation_order))
+    return np.column_stack((energy_balance, peak_acceleration, deformation_order))
 
 
 def _samples(

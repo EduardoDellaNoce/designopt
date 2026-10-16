@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Behavior change: The example crash models `car_crash_2d` and `car_crash_5d` in
+  `examples/application_examples/engineering_applications.py` return the peak acceleration `max(F1, F2) / m`, the largest
+  acceleration of the two crash stages, instead of the second-stage acceleration `F2 / m`. Rows with
+  `F1 <= F2` are unchanged. A row with `F1 > F2` now reports `F1 / m`; for example, `F1 = 600 kN`, `F2 = 400 kN`, and
+  `m = 2000 kg` give 300 m/s² instead of 200 m/s². Both models now reject negative forces, a nonpositive mass, and a
+  negative speed with `ValueError` that names the parameter. `car_crash_2d` also rejects a nonpositive critical
+  displacement and `car_crash_5d` a negative one. Before, signed values were accepted.
+  The deformation-order finiteness error is removed, because finite nonnegative forces cannot overflow `F1 - F2`.
+  The X-Ray session example `xray_session.py` evaluates the peak acceleration through `car_crash_5d`. Its workbook
+  `data/XRayInputCarCrash.xlsx` describes the acceleration channel as "Maximum acceleration during the crash,
+  max(F_1, F_2)/m" and its violation as "Acceleration exceeds the allowed maximum". Before, both texts named the
+  second-stage acceleration `F_2/m`. The limits are
+  unchanged.
+- The workspace README states the supported Matplotlib range, `matplotlib>=3.11,<4`, and CONTRIBUTING states that the
+  `dependencies-minimum` session tests its lower edge. `uv.lock` records the new ranges.
 - Security checks: `run_security_checks.py` is now the one security entry point, and the Nox `security` session calls it.
   It runs Bandit, a credential-name check, and pip-audit, and it fails when any of them fails.
   The credential-name check rejects a nonempty string literal assigned to `api_key`, `apikey`, or `private_key`.
@@ -78,7 +93,8 @@
   The workspace README no longer states that `solve` accepts the wrapper names.
 - Example crash models use plain formulas in ordinary engineering magnitudes; the exact-rational and exponent-scaled
   rescue arithmetic is removed. A crash response that is not finite raises ValueError that names the response.
-  An acceleration that underflows to zero is no longer an error. In-domain results are bit-identical.
+  An acceleration that underflows to zero is no longer an error. Removing the rescue arithmetic left in-domain results
+  bit-identical.
 - The point, sso, and surrogate READMEs refer to the core README section
   "Evaluator and mapping results" for evaluator and mapping result forms instead of restating them.
 

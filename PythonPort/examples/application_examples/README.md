@@ -12,7 +12,7 @@ Read each model's assumptions and units before applying it to another physical s
 | Example | Physical problem | What to expect |
 | --- | --- | --- |
 | [truss_analysis.py](truss_analysis.py) | Calculate displacement and stress in a triangular three-bar structure under a downward load. | Prints nodal displacements and bar stresses. `run()` also returns reactions, strains, and bar forces. Start with this application. |
-| [engineering_applications.py](engineering_applications.py) | Calculate gravity-driven bead motion and crash-energy absorption by two deforming structures. | Solves the bead's fastest-descent curve and prints analytical and numerical travel times. Import `car_crash_2d` or `car_crash_5d` to evaluate crash energy, acceleration, and deformation order. |
+| [engineering_applications.py](engineering_applications.py) | Calculate gravity-driven bead motion and crash-energy absorption by two deforming structures. | Solves the bead's fastest-descent curve and prints analytical and numerical travel times. Import `car_crash_2d` or `car_crash_5d` to evaluate crash energy, peak acceleration, and deformation order. |
 | [xray_session.py](xray_session.py) | Classify crash designs by forces, vehicle mass, and deformation distances. | Evaluates two-variable projections of the five-variable design space. Direct execution saves images and data using the adjacent workbook. |
 | [quadrotor_uav.py](quadrotor_uav.py) | Calculate payload-carrying drone performance and catalogue compatibility. | Prints performance and physical-feasibility responses for a reference design using adjacent catalogue snapshots. |
 
@@ -64,13 +64,16 @@ The [X-Ray application README](../../apps/designopt-xray/README.md) explains the
 Blank initial solution bounds select the central half of each design range.
 Unavailable lower limits for energy and deformation order remove only those lower bounds.
 Both requirements remain active with upper limits of zero.
-The workbook's acceleration channel requires second-stage acceleration `F2 / mass` in `[0, 320] m/s²`.
-When `F1 <= F2`, this value is also the peak acceleration for the intended collapse order.
+The workbook's acceleration channel requires the peak acceleration `max(F1, F2) / mass` in `[0, 320] m/s²`.
+Under the intended collapse order `F1 <= F2`, the peak acceleration is `F2 / mass`.
 The energy channel is signed kinetic energy minus available absorption work.
 A negative value means absorption margin, while the order channel retains `F1 - F2`.
 
 The crash models support ordinary engineering magnitudes in double precision, such as the workbook ranges.
-They use the plain formulas `0.5*m*v0**2 - F1*d1 - F2*d2`, `F2 / m`, and `F1 - F2`.
+They use the plain formulas `0.5*m*v0**2 - F1*d1 - F2*d2`, `max(F1, F2) / m`, and `F1 - F2`.
+Forces, critical displacements, and speed must be nonnegative, and mass must be positive.
+`car_crash_2d` requires positive critical displacements.
+An input outside these ranges raises `ValueError` that names the parameter.
 A response that is not finite, for example after a product overflows, raises `ValueError` that names the response.
 
 ## Drone catalogues

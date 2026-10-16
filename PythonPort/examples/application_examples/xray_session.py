@@ -57,12 +57,12 @@ def _car_crash_5d_evaluator(samples: np.ndarray, parameters: np.ndarray) -> np.n
     Returns
     -------
     ndarray of shape (n_samples, 3)
-        Signed energy balance, second-stage acceleration, and first-minus-second force signal.
+        Signed energy balance, peak acceleration, and first-minus-second force signal.
 
     Raises
     ------
     ValueError
-        If crash inputs fail the shape, real-value, mass, or numerical-range rules.
+        If crash inputs fail the shape, real-value, sign, or numerical-range rules.
     IndexError
         If the parameter vector has no impact-speed entry.
 
@@ -124,10 +124,10 @@ def run(
         interest before
         export.
         Remaining energy and deformation order have upper bounds of zero;
-        their unavailable lower limits remove only those bounds. Second-stage acceleration
-        ``F2 / mass`` is constrained to ``[0, 320]``. This equals the model's peak acceleration
-        only when ``F1 <= F2`` gives the intended collapse order. The separate order requirement
-        enforces that assumption.
+        their unavailable lower limits remove only those bounds. Peak acceleration
+        ``max(F1, F2) / mass`` is constrained to ``[0, 320]``. Under the intended collapse
+        order ``F1 <= F2``, which the separate order requirement enforces, it is
+        ``F2 / mass``.
     save_directory : str | Path | None
         When given, writes a timestamped export folder below this directory.
     show : bool, default=False

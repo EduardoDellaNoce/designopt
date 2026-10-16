@@ -24,8 +24,8 @@ import examples.application_examples.xray_session as example
 def test_headless_run_parses_workbook_and_evaluates_all_projections() -> None:
     """The default call needs no display and evaluates every desired pair.
 
-    The deficits are kinetic energy minus absorbed work, the acceleration excess over 320
-    divided by 320, and the force order F1 - F2.
+    The deficits are kinetic energy minus absorbed work, the excess of the peak acceleration
+    max(F1, F2) / m over 320 divided by 320, and the force order F1 - F2.
     """
     result = example.run(rng=np.random.default_rng(1))
     assert result.saved_directory is None
@@ -57,7 +57,7 @@ def test_headless_run_parses_workbook_and_evaluates_all_projections() -> None:
         assert len(projection.samples) > 0
         force_1, force_2, mass, stroke_1, stroke_2 = projection.samples[:3].T
         energy = 0.5 * mass * 15.4**2 - force_1 * stroke_1 - force_2 * stroke_2
-        acceleration = force_2 / mass
+        acceleration = np.maximum(force_1, force_2) / mass
         expected = np.column_stack(
             (energy, np.maximum(-acceleration, acceleration - 320) / 320, force_1 - force_2)
         )
@@ -84,7 +84,7 @@ def test_optimize_updates_the_retained_solution_box() -> None:
     assert np.all(result.domain.design_space.classify(box.as_array())[0])
     force_1, force_2, mass, stroke_1, stroke_2 = (box.lower + box.upper) / 2
     assert 0.5 * mass * 15.4**2 - force_1 * stroke_1 - force_2 * stroke_2 <= 0
-    assert force_2 / mass <= 320
+    assert max(force_1, force_2) / mass <= 320
     assert force_1 - force_2 <= 0
     unit_samples = np.random.default_rng(19).uniform(size=(512, 5))
 
@@ -94,7 +94,7 @@ def test_optimize_updates_the_retained_solution_box() -> None:
         force_1, force_2, mass, stroke_1, stroke_2 = samples.T
         accepted = (
             (0.5 * mass * 15.4**2 <= force_1 * stroke_1 + force_2 * stroke_2)
-            & (force_2 <= 320 * mass)
+            & (np.maximum(force_1, force_2) <= 320 * mass)
             & (force_1 <= force_2)
         )
         return float(np.mean(accepted))
