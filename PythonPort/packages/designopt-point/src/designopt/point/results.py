@@ -75,10 +75,13 @@ def _retain_history[T: _NumberedIteration](
 
 
 class OptimizationStatus(StrEnum):
-    """Normalized solver termination states.
+    """Normalized solver termination states and the returned-design selection state.
 
     Name convergence, budget, infeasibility, unboundedness, numerical, and requested-stop outcomes.
     A stopping condition and a convergence certificate are distinct result states.
+    BEST_FEASIBLE_SELECTED states that best-feasible selection returned an earlier design instead
+    of the final solver design. That earlier design is not a convergence certificate.
+    The result field ``solver_status`` then keeps the termination of the solver run.
     """
 
     CONVERGED = "converged"
@@ -92,6 +95,7 @@ class OptimizationStatus(StrEnum):
     NO_FEASIBLE_STEP = "no_feasible_step"
     NO_REPRESENTABLE_PROGRESS = "no_representable_progress"
     STOPPED = "stopped"
+    BEST_FEASIBLE_SELECTED = "best_feasible_selected"
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -374,9 +378,15 @@ class OptimizationResult(ImmutableArrayRecord):
         Scalar value at ``point``. Methods using ObjectiveEvaluator may include
         scalarization and constraint terms; consult the method's evaluation policy.
     status : OptimizationStatus
-        Termination status reported by the algorithm.
+        State of the returned design: the termination status of the algorithm, or
+        BEST_FEASIBLE_SELECTED when best-feasible selection returned an earlier design.
+    solver_status : OptimizationStatus | None
+        Termination status of the solver run, after the final feasibility check. It equals
+        ``status`` unless best-feasible selection returned an earlier design. Construction fills
+        an omitted value with ``status``, so a constructed result never holds None.
     success : bool
-        Whether the algorithm satisfied its success criterion.
+        Whether the algorithm satisfied its success criterion. A selected earlier design has
+        success False.
     message : str
         Human-readable termination explanation.
     n_iterations : int
@@ -416,6 +426,7 @@ class OptimizationResult(ImmutableArrayRecord):
     point: FloatArray
     objective_value: float
     status: OptimizationStatus
+    solver_status: OptimizationStatus | None = None
     success: bool
     message: str
     n_iterations: int
@@ -431,6 +442,16 @@ class OptimizationResult(ImmutableArrayRecord):
     merit_function: Callable[[object], FloatArray] | None = None
     evaluation_options: object | None = None
     backend_result: object | None = field(default=None, metadata={"immutable": "opaque"})
+
+    def __post_init__(self) -> None:
+        """Fill an omitted solver status with status, then freeze the record fields.
+
+        Without best-feasible selection the returned design is the solver design, so the two
+        statuses agree. A policy that replaces the design passes both statuses explicitly.
+        """
+        if self.solver_status is None:
+            object.__setattr__(self, "solver_status", self.status)
+        ImmutableArrayRecord.__post_init__(self)
 
     @property
     def converged(self) -> bool:

@@ -386,6 +386,8 @@ def solve(
     return_best_feasible : bool
         Return the best feasible design among the start, the retained history, and the final
         design when it improves the result or replaces an infeasible final design. Default False.
+        A returned earlier design has status ``BEST_FEASIBLE_SELECTED`` and success False;
+        ``solver_status`` keeps the termination of the solver run.
     refinement : str | SolverSpec | None
         Bundled scalar solver that starts from the returned design of ``solver``. The result is
         a :class:`~designopt.point.results.SequentialOptimizationResult`. Default None.

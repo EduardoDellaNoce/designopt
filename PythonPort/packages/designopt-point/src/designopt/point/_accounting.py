@@ -99,7 +99,8 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
     Reuse retained observation evidence when available, especially for noisy Bayesian observations.
     Otherwise, final residual qualification can make another counted constraint call.
     Qualification updates feasible and success together; converged infeasible results receive
-    INFEASIBLE status.
+    INFEASIBLE status. This verdict also sets ``solver_status``, because it describes the solver
+    run. A converged status never comes from best-feasible selection, so the two statuses agree.
     Result subclasses also keep useful_completion consistent with verified feasibility.
 
     Save the effective scalarization and constraint merit for later landscape plots.
@@ -300,6 +301,9 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
                 feasible=feasible,
                 success=result.success and feasible,
                 status=OptimizationStatus.INFEASIBLE if becomes_infeasible else result.status,
+                solver_status=OptimizationStatus.INFEASIBLE
+                if becomes_infeasible
+                else result.solver_status,
                 message="The final design violates constraints."
                 if becomes_infeasible
                 else result.message,

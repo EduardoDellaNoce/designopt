@@ -2,6 +2,38 @@
 
 ## Unreleased
 
+- Behavior change: `solve(..., return_best_feasible=True)` now gives the returned design a status that describes it.
+  When selection returns an earlier design, `status` is the new `OptimizationStatus.BEST_FEASIBLE_SELECTED` and
+  `success` is `False`. The solver did not stop at that design, so its termination is not a convergence
+  certificate for it. The new result field `solver_status` keeps the termination of the solver run, after the final
+  feasibility check. It equals `status` on every result without selection, including the phases of a refinement
+  workflow. Before, a solver that converged to an infeasible design returned the selected feasible start with
+  status `INFEASIBLE` and `feasible=True`, so the status and the design disagreed. A run whose converged feasible
+  design had a better feasible earlier design returned that earlier design with `CONVERGED` and `success=True`.
+- Behavior change: Numerical derivatives make fewer callback evaluations. Returned designs do not change.
+  - SQP, MMA, SLP and the final stationarity check, which penalty also uses, estimate the inequality and equality
+    Jacobians in one finite-difference sweep. Each probe design evaluates the constraints once, and the rows split
+    into the two families. Before, each Jacobian evaluated the current design up to four times and ran one sweep for
+    each family. Each sweep called both constraint callbacks at every probe.
+  - `finite_difference_jacobian` and `finite_difference_gradient` no longer evaluate the callback a second time at
+    the point. A one-sided stencil near a bound has a probe at the point, and it now reuses the value there.
+    A central stencil whose solved center weight is a rounding residue instead of exactly zero also did this.
+    That term multiplies a zero difference, so the derivatives do not change. The Hessian already skipped it.
+  - `finite_difference_jacobian` takes `value_at_point`, a known callback value at the point. It then makes no
+    callback at the point.
+  With deterministic callbacks, 45 runs of SQP, MMA, SLP, augmented Lagrangian, penalty with differential evolution
+  (seeded), quasi-Newton and steepest-descent bases, quasi-Newton, steepest descent, Gauss-Newton and
+  Levenberg-Marquardt return bit-identical points, objectives, statuses, iteration counts and histories.
+  Gradient, Hessian and subproblem counts are unchanged. Reported objective and constraint counts drop, so an
+  `EvaluationBudget` runs out later, and a budget-limited run can stop at a later design.
+  Reported constraint rows before and after with default options:
+  module docstring examples SQP 39 and 33, MMA 31 and 21, SLP 20 and 14;
+  `(x0 - 0.3)**2 + (x1 - 0.7)**2` with `x0 <= 0.8`, `x1 <= 0.9` and `x0 + x1 = 0.8` from `(0.5, 0.5)`
+  SQP 166 and 124, MMA 288 and 134, SLP 116 and 56, penalty with quasi-Newton 1,902 and 1,888;
+  constrained Rosenbrock (`make_problem("rosenbrock_constrained")` in
+  `examples/simple_examples/point_optimization.py`) SQP 127 and 115, MMA 1,025 and 763, SLP 902 and 702.
+  Objective rows on constrained Rosenbrock are SQP 127 and 125, MMA 770 and 762; quasi-Newton from a start at a
+  bound uses 55 and 52, and the Gauss-Newton docstring example 13 and 12 residual evaluations.
 - Point plotting has one module for each kind of view. `gradient` holds every derivative and line-search view,
   including `plot_gradients` and `plot_line_search`, which moved from `results`. `animation` holds `AnimationOptions`,
   `SliderOptions`, `AnimationController`, and `plot_create_gif_video_slider`, which moved from `base`.
@@ -198,6 +230,7 @@
   SQP 172 and 83, MMA 210 and 144, SLP 145 and 58.
   The reported constraint counts, with two callbacks per design, are 344 and 166, 420 and 288, 290 and 116.
   On the module docstring examples, the counts are SQP 77 and 39, MMA 51 and 31, SLP 49 and 20.
+  The one-sweep constraint Jacobian at the top of this section lowers these counts further.
 - Behavior change: `log_evaluations=True` no longer changes the result of best-feasible selection, now
   `solve(..., return_best_feasible=True)` and formerly part of the SciPy constrained local and pattern-search wrappers.
   Best-feasible selection compares the start, the retained history and the final design, with or without logs.

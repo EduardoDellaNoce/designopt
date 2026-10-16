@@ -265,6 +265,8 @@ The solver itself runs unchanged. Custom and residual solvers reject these optio
   A Pareto solver keeps its initial population only when every row is feasible.
 - `return_best_feasible=True` returns the best feasible design among the start, the retained history, and the final design.
   It applies when that design improves the result or replaces an infeasible final design. It applies to scalar solvers.
+  A returned earlier design has status `BEST_FEASIBLE_SELECTED`; `solver_status` keeps the solver termination.
+  See [Result signals](#result-signals).
 - `refinement="scipy-minimize"` runs a second scalar solver from the design that the first solver returns.
   For example, `solve(problem, "pattern-search", refinement="scipy-minimize")` seeds SLSQP with the pattern-search result.
   `refinement_options` sets the options of the second solver. The other workflow options apply to both phases.
@@ -438,6 +440,11 @@ f''(x) ~ (f(x + h) - 2 f(x) + f(x - h)) / h**2
 Near a bound, the probes `(x, x + h, x + 2 h)` or `(x - 2 h, x - h, x)` stay inside the box, and `h` shrinks to half the available span.
 A fixed variable has zero derivatives. Mixed Hessian entries multiply the first-derivative weights of two variables.
 The weights use the offsets of the rounded probe coordinates, so they match the points that the callback evaluates.
+A gradient or Jacobian evaluates the callback once at `x` and twice for each variable that is not fixed.
+A one-sided stencil reuses the value at `x` for its probe at `x`.
+`finite_difference_jacobian(..., value_at_point=...)` takes a known value at `x` and then makes no callback there.
+SLP, SQP, MMA, and the final stationarity check estimate the inequality and equality Jacobians in one sweep.
+Each probe design calls each constraint callback once.
 A smaller step reduces the truncation error but increases the rounding error from the callback values.
 
 Method options set other steps. SLP, SQP, MMA, and penalty options take one `DerivativePolicy` for gradient, Jacobian, and Hessian relative steps.
@@ -520,6 +527,12 @@ These protected values are immutable snapshots. Unsupported supplied objects can
 | `NO_REPRESENTABLE_PROGRESS` | An accepted step could not change the represented coordinates. |
 | `NUMERICAL_ERROR` | A numerical operation failed. |
 | `STOPPED` | A stop callback requested termination. |
+| `BEST_FEASIBLE_SELECTED` | `return_best_feasible=True` returned an earlier feasible design instead of the final solver design. `success` is `False`, because the solver did not stop at that design. |
+
+`solver_status` keeps the termination of the solver run after the final feasibility check.
+It equals `status` unless best-feasible selection returned an earlier design.
+For example, a solver that converges to a design that violates the constraints has `solver_status` `INFEASIBLE`.
+If selection then returns a feasible start, `status` is `BEST_FEASIBLE_SELECTED` and `feasible` is `True`.
 
 `success` uses each method's documented criterion. `feasible` reports verified final bound and residual feasibility.
 `None` means that the route did not verify feasibility.

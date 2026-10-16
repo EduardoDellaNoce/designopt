@@ -7,6 +7,8 @@ and adds one policy before or after it:
 - Evaluation logging wraps the objective and constraint callbacks with call recorders.
 - Feasible-start recovery minimizes the constraint violation before the main solver starts.
 - Best-feasible selection compares the start, the retained history, and the final design.
+  When it returns an earlier design, the status describes that design and ``solver_status`` keeps
+  the termination of the solver run.
 - Refinement starts a second scalar solver from the design that the first solver returns.
 
 Evaluation logs only record callback calls. They do not change the returned design or the counts.
@@ -40,6 +42,7 @@ from designopt.point.results import (
     EvaluationCounts,
     MultiobjectiveOptimizationResult,
     OptimizationResult,
+    OptimizationStatus,
     SequentialOptimizationResult,
 )
 from designopt.point.workflow_logging import (
@@ -207,6 +210,7 @@ def _run_sequential_workflow(
         point=refinement.point.copy(),
         objective_value=refinement.objective_value,
         status=refinement.status,
+        solver_status=refinement.solver_status,
         success=refinement.success,
         message=refinement.message,
         n_iterations=search.n_iterations + refinement.n_iterations,
@@ -457,6 +461,13 @@ def _return_best_feasible(
     Evaluate the candidate constraints in one batch. Reuse those residuals for the final-design
     check and for the residual record of a selected design.
 
+    A selected design gets status BEST_FEASIBLE_SELECTED and success False. The solver did not
+    stop at that design, so its termination is not a convergence certificate for it.
+    ``solver_status`` keeps the termination of the solver run, for example INFEASIBLE when the
+    solver converged to a design that violates the constraints. This separation keeps the
+    backend output apart from the returned-design status.
+    A result without selection keeps its status, success, and solver status.
+
     Evaluation logs are observations and add no candidates.
     Thus a logged run returns the same design, objective, and counts as an unlogged run.
     Retained history limits which earlier candidates remain available for selection.
@@ -490,6 +501,9 @@ def _return_best_feasible(
         result,
         point=samples[best].copy(),
         objective_value=float(objectives[best]),
+        status=OptimizationStatus.BEST_FEASIBLE_SELECTED,
+        solver_status=result.solver_status,
+        success=False,
         message=result.message + " Selected the best retained feasible design.",
     )
     if isinstance(selected, (PatternSearchResult, ConstrainedOptimizationResult)):

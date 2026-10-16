@@ -229,6 +229,26 @@ def test_scalar_derivatives_reject_vector_callback_outputs(
         method(lambda point: np.array([point[0], point[0] ** 2]), [1.0])
 
 
+def test_jacobian_with_supplied_value_never_calls_the_callback_at_the_point() -> None:
+    """The Jacobian of (x0**2, x0 + 3 x1) at (0, 0.5) is [[0, 0], [1, 3]].
+
+    At the lower bound x0 = 0 the one-sided stencil has a probe at the point itself.
+    The three-point formulas are exact for these polynomials, up to rounding near 1e-8.
+    """
+    point = np.array([0.0, 0.5])
+
+    def residuals(x: FloatArray) -> FloatArray:
+        """Return the polynomials away from the point and fail at the point."""
+        if np.array_equal(x, point):
+            raise RuntimeError("callback reached the point")
+        return np.array([x[0] ** 2, x[0] + 3.0 * x[1]])
+
+    jacobian = finite_difference_jacobian(
+        residuals, point, bounds=Bounds([0.0, 0.0], [1.0, 1.0]), value_at_point=[0.0, 1.5]
+    )
+    assert_allclose(jacobian, [[0.0, 0.0], [1.0, 3.0]], atol=1e-6)
+
+
 def test_jacobian_rejects_changed_width_and_nonfinite_outputs() -> None:
     """Numerical probes require the same output width and finite values."""
     with pytest.raises(ValueError, match="stable width"):

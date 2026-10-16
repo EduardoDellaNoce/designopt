@@ -691,6 +691,37 @@ def test_constrained_local_objective_probes_call_no_constraint_callback(
     assert result.counts.constraints < result.counts.objective
 
 
+def test_numerical_constraint_jacobian_evaluates_each_probe_design_once() -> None:
+    """A numerical Jacobian adds 2 probe designs per variable, each calling both callbacks once.
+
+    The minimum of (x0 - 1)**2 + (x1 - 2)**2 subject to x0 + x1 <= 2 and x0 = x1 is (1, 1).
+    The constraints are linear, so one SLP step without line search reaches it with either
+    Jacobian. Both runs then evaluate the same designs, apart from the stencil probes.
+    The interior start (0.5, 0.5) gives central stencils with 2 probes per variable.
+    With 2 variables and 2 callbacks, the numerical route adds 2 * 2 * 2 = 8 constraint rows.
+    """
+    problem = OptimizationProblem(
+        lambda x: (x[:, 0] - 1.0) ** 2 + (x[:, 1] - 2.0) ** 2,
+        [[0.5, 0.5]],
+        Bounds([0.0, 0.0], [2.0, 2.0]),
+        NonlinearConstraints(
+            inequality=lambda x: x[:, :1] + x[:, 1:] - 2.0,
+            equality=lambda x: x[:, :1] - x[:, 1:],
+        ),
+    )
+    one_step = SlpOptions(max_iterations=1, line_search=False)
+    numerical = sequential_linear_programming(problem, options=one_step)
+    analytic = sequential_linear_programming(
+        problem,
+        options=one_step,
+        jacobian_function=lambda _, point: (np.array([[1.0, 1.0]]), np.array([[1.0, -1.0]])),
+    )
+    for result in (numerical, analytic):
+        np.testing.assert_allclose(result.point, [1.0, 1.0], atol=1e-6)
+        assert result.feasible
+    assert numerical.counts.constraints - analytic.counts.constraints == 2 * 2 * 2
+
+
 def test_constrained_stationarity_uses_scalarized_vector_objective() -> None:
     """Opposing objective columns are checked using the same sum as the solve."""
     problem = OptimizationProblem(

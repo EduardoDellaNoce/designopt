@@ -459,6 +459,50 @@ def test_best_feasible_selection_replaces_an_infeasible_final_design() -> None:
     assert selected.feasible
 
 
+@pytest.mark.parametrize(
+    ("options", "solver_status"),
+    [
+        (LocalOptions(max_iterations=1), OptimizationStatus.MAX_ITERATIONS),
+        (LocalOptions(), OptimizationStatus.INFEASIBLE),
+    ],
+)
+def test_best_feasible_selection_status_describes_the_returned_design(
+    options: LocalOptions, solver_status: OptimizationStatus
+) -> None:
+    """The merit -x drives steepest descent to the bound x = 1, which violates x**2 <= 0.25.
+
+    One step stops at the iteration budget. With the default budget the projected gradient is
+    zero at the bound, so the solver converges to an infeasible design. Only the start x = 0
+    is feasible, and the solver did not stop there.
+    """
+    problem = OptimizationProblem(
+        lambda x: -x[:, 0],
+        [[0.0]],
+        Bounds([-1.0], [1.0]),
+        NonlinearConstraints(inequality=lambda x: x[:, :1] ** 2 - 0.25),
+    )
+    selected = solve(problem, "steepest-descent", options=options, return_best_feasible=True)
+    assert isinstance(selected, OptimizationResult)
+    assert selected.status is OptimizationStatus.BEST_FEASIBLE_SELECTED
+    assert selected.solver_status is solver_status
+    assert not selected.success
+    assert selected.feasible
+    np.testing.assert_allclose(selected.point, [0.0], atol=1e-12)
+
+
+def test_best_feasible_selection_keeps_a_feasible_converged_result() -> None:
+    """The minimum of (x - 0.2)**2 on [0, 1] is x = 0.2; no earlier design is better."""
+    problem = OptimizationProblem.from_bounds(
+        lambda points: (points[:, 0] - 0.2) ** 2, [0.8], [0.0], [1.0]
+    )
+    result = solve(problem, "quasi-newton", return_best_feasible=True)
+    assert isinstance(result, OptimizationResult)
+    assert result.status is OptimizationStatus.CONVERGED
+    assert result.solver_status is OptimizationStatus.CONVERGED
+    assert result.success
+    np.testing.assert_allclose(result.point, [0.2], atol=1e-6)
+
+
 def test_pattern_search_workflow_stops_at_the_linear_constraint() -> None:
     """The minimum of (x - 0.9)**2 subject to x <= 0.5 is x = 0.5 with objective 0.16."""
 

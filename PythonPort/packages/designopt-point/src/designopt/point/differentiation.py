@@ -100,6 +100,7 @@ def finite_difference_gradient(
     Return one derivative per design coordinate for a finite scalar objective.
     Use central three-point weights inside bounds and one-sided weights near an endpoint.
     A fixed coordinate contributes zero because no independent movement is allowed.
+    Evaluate the function once at ``point`` and twice for each coordinate that is not fixed.
 
     A stencil is a set of probe positions and derivative weights.
     Central probes use both sides of the point.
@@ -155,11 +156,15 @@ def finite_difference_jacobian(
     *,
     relative_step: float = np.sqrt(np.finfo(np.float64).eps),
     bounds: Bounds | None = None,
+    value_at_point: object | None = None,
 ) -> FloatArray:
     """Approximate a Jacobian within the design domain, with outputs in rows.
 
     Return output derivatives in rows and design coordinate derivatives in columns.
     Approximate each derivative with polynomial weights from bounded three-point probes.
+    Evaluate the callback once at ``point``, or not at all when ``value_at_point`` is supplied.
+    Then evaluate it twice for each design coordinate that is not fixed. A one-sided stencil
+    also has a probe at ``point``; it reuses that value instead of a second callback.
 
     A stencil is a set of probe positions and derivative weights.
     Central probes use both sides of the point.
@@ -183,6 +188,10 @@ def finite_difference_jacobian(
     bounds : Bounds | None
         Optional callback domain. Endpoints use one-sided stencils and fixed
         coordinates have zero derivatives.
+    value_at_point : object | None
+        Callback output at ``point`` when the caller already has it. The function then makes
+        no callback at ``point``. The value must equal ``function(point)``; a different value
+        gives a wrong derivative. None evaluates the callback at ``point``.
 
     Returns
     -------
@@ -207,13 +216,16 @@ def finite_difference_jacobian(
         _stencil(evaluation_point, index, relative_step, bounds)
         for index in range(evaluation_point.size)
     ]
-    initial = _finite_vector(function(evaluation_point))
+    initial = _finite_vector(
+        function(evaluation_point) if value_at_point is None else value_at_point
+    )
     jacobian = np.empty((initial.size, evaluation_point.size), dtype=np.float64)
     for index in range(evaluation_point.size):
         offsets, weights, _ = stencils[index]
         jacobian[:, index] = 0.0
         for offset, weight in zip(offsets, weights, strict=True):
-            if weight != 0.0:
+            # The probe at offset 0 is the point itself; its difference from initial is zero.
+            if weight != 0.0 and offset != 0.0:
                 trial = evaluation_point.copy()
                 trial[index] += offset
                 if bounds is not None:

@@ -751,11 +751,16 @@ def _qualify_rejection_evidence(
         rejected = bool(_rejected_rows(cache.last_served_record)[0])
     if not rejected:
         return result
+    # Rejection of the solver design also qualifies the solver run as INFEASIBLE.
+    # A design from best-feasible selection would keep the termination of the solver run.
     qualified = replace(
         result,
         feasible=False,
         success=False,
         status=OptimizationStatus.INFEASIBLE,
+        solver_status=OptimizationStatus.INFEASIBLE
+        if result.solver_status is result.status
+        else result.solver_status,
         message="The selected model observation explicitly rejects the design.",
     )
     if isinstance(qualified, BayesianOptimizationResult):

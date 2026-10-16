@@ -128,44 +128,38 @@ class StationarityOptions(ImmutableArrayRecord):
 
 
 def _constraint_jacobians(
-    problem: OptimizationProblem, point: FloatArray, policy: DerivativePolicy | None = None
+    problem: OptimizationProblem,
+    point: FloatArray,
+    values: ConstraintValues,
+    policy: DerivativePolicy | None = None,
 ) -> tuple[FloatArray, FloatArray]:
-    """Estimate inequality and equality Jacobians at one bounded point.
+    """Estimate inequality and equality Jacobians at one bounded point in one stencil sweep.
 
-    Use problem.constraints to determine each residual count and the derivative
-    policy to set the relative step.
+    ``values`` holds the residuals at ``point``. The sweep reuses them as its base value.
+    Each probe design evaluates the constraints once and stacks the inequality residuals above
+    the equality residuals. The rows of the stacked Jacobian then split into the two families.
     Return matrices with one row per residual and one column per design variable.
-    For an absent residual family, return a zero-row matrix with the correct
-    variable width.
+    An absent family gives a zero-row matrix. Without residuals, no probe is evaluated.
     Bound-aware finite differences estimate first derivatives without querying
-    outside the design box.
+    outside the design box. The derivative policy sets the relative step.
     """
     constraints = _required_constraints(problem)
-    policy = policy or DerivativePolicy()
-    values = constraints.evaluate(point)
     inequality_count = values.inequality.shape[1]
-    equality_count = values.equality.shape[1]
-    inequality = (
-        finite_difference_jacobian(
-            lambda candidate_point: constraints.evaluate(candidate_point).inequality.reshape(-1),
-            point,
-            bounds=problem.bounds,
-            relative_step=policy.jacobian_relative_step,
-        )
-        if inequality_count
-        else np.empty((0, point.size))
+    if inequality_count + values.equality.shape[1] == 0:
+        return np.empty((0, point.size)), np.empty((0, point.size))
+
+    def stacked(residuals: ConstraintValues) -> FloatArray:
+        """Return the inequality residuals followed by the equality residuals of one design."""
+        return np.concatenate((residuals.inequality.reshape(-1), residuals.equality.reshape(-1)))
+
+    jacobian = finite_difference_jacobian(
+        lambda candidate_point: stacked(constraints.evaluate(candidate_point)),
+        point,
+        bounds=problem.bounds,
+        relative_step=(policy or DerivativePolicy()).jacobian_relative_step,
+        value_at_point=stacked(values),
     )
-    equality = (
-        finite_difference_jacobian(
-            lambda candidate_point: constraints.evaluate(candidate_point).equality.reshape(-1),
-            point,
-            bounds=problem.bounds,
-            relative_step=policy.jacobian_relative_step,
-        )
-        if equality_count
-        else np.empty((0, point.size))
-    )
-    return inequality, equality
+    return jacobian[:inequality_count], jacobian[inequality_count:]
 
 
 def _objective_gradient(
@@ -208,22 +202,24 @@ def _jacobians(
 ) -> tuple[FloatArray, FloatArray]:
     """Return validated inequality and equality Jacobians for one design.
 
+    Evaluate the residuals at point once. They set the expected row counts, and the
+    numerical route reuses them as its stencil base value.
     Use a caller-supplied jacobian_function or bound-aware numerical constraint
     derivatives.
     Check matrix shapes against the current residual counts and require finite
     entries.
     Each row describes one residual's local change with the design coordinates.
     """
-    values = (
-        _constraint_jacobians(problem, point, policy)
+    values = _required_constraints(problem).evaluate(point)
+    matrices = (
+        _constraint_jacobians(problem, point, values, policy)
         if jacobian_function is None
         else jacobian_function(problem, point.copy())
     )
-    constraints = _required_constraints(problem).evaluate(point)
-    expected_inequality = (constraints.inequality.shape[1], point.size)
-    expected_equality = (constraints.equality.shape[1], point.size)
-    inequality = _as_real_array(values[0], name="jacobian_function")
-    equality = _as_real_array(values[1], name="jacobian_function")
+    expected_inequality = (values.inequality.shape[1], point.size)
+    expected_equality = (values.equality.shape[1], point.size)
+    inequality = _as_real_array(matrices[0], name="jacobian_function")
+    equality = _as_real_array(matrices[1], name="jacobian_function")
     if inequality.shape != expected_inequality or equality.shape != expected_equality:
         raise ValueError("jacobian_function returned matrices with incompatible shapes.")
     if not np.all(np.isfinite(inequality)) or not np.all(np.isfinite(equality)):
