@@ -6,6 +6,8 @@ design domain.
 Redundancy checks remove cuts only under the configured proof procedure.
 Trimming proposals construct candidate planes and their removal masks from labeled samples.
 Planar, bounding-box, and convex-hull regions use these proposals.
+Supported numeric domain: ordinary engineering magnitudes in double precision, with plain
+formulas. The package README section "Supported numeric domain" lists the errors outside it.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -34,9 +36,7 @@ from designopt.core.geometry import Box, grow_box
 
 from .._geometry_policy import GeometryUnavailableError
 from ._planar_geometry import (
-    _weighted_terms,
     cut_restricts_box,
-    displacement_directions,
     normalized_halfspaces,
     planar_deficits,
     unit_directions,
@@ -60,7 +60,7 @@ from .base import (
     _validate_design_bounds,
     _validate_initial_box,
 )
-from .trimming import PlanarTrimmingOptions, _trimming_frame
+from .trimming import PlanarTrimmingOptions
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -96,8 +96,7 @@ class PlanarCut(ImmutableArrayRecord):
 
     A point is inside when ``point @ direction >= threshold``, where
     ``direction = inward_normal / normalization``.  All vectors have shape
-    ``(dimension,)``; zero normalization entries are replaced by one. Ratios
-    outside floating-point range use a positive rescaling of the same direction.
+    ``(dimension,)``; zero normalization entries are replaced by one.
     A half-space includes a plane and all points on one side. Its normal is perpendicular to that
     plane.
 
@@ -111,6 +110,13 @@ class PlanarCut(ImmutableArrayRecord):
     normalization : FloatArray
         Finite per-dimension scale factors used when evaluating signed distances.
         Negative entries are accepted. Zero entries use the value one.
+
+    Raises
+    ------
+    ValueError
+        The arrays differ in shape, ``inward_normal`` is zero, or the ratio
+        ``inward_normal / normalization`` is not finite or is zero in every entry.
+        The supported domain is ordinary engineering magnitudes in double precision.
     """
 
     anchor: FloatArray
@@ -127,6 +133,13 @@ class PlanarCut(ImmutableArrayRecord):
         if not np.any(normal != 0.0):
             raise ValueError("inward_normal must be nonzero")
         safe = np.where(normalization != 0, normalization, 1.0)
+        with np.errstate(over="ignore", under="ignore"):
+            direction = normal / safe
+        if not np.all(np.isfinite(direction)) or not np.any(direction != 0.0):
+            raise ValueError(
+                "planar cut direction inward_normal / normalization is outside the "
+                "floating-point range"
+            )
         object.__setattr__(self, "anchor", anchor)
         object.__setattr__(self, "inward_normal", normal)
         object.__setattr__(self, "normalization", safe)
@@ -139,15 +152,11 @@ class PlanarCut(ImmutableArrayRecord):
         Returns
         -------
         FloatArray
-            Scaled cut direction pointing toward the retained half-space. If the
-            direct ratio is unrepresentable, an equivalent unit direction is used.
+            Finite, nonzero ``inward_normal / normalization`` pointing toward the
+            retained half-space. Construction checks this ratio.
         """
 
-        with np.errstate(over="ignore", under="ignore", invalid="ignore"):
-            direction = self.inward_normal / self.normalization
-        if np.all(np.isfinite(direction)) and np.any(direction != 0):
-            return direction
-        return _unit_cut_direction(self)
+        return self.inward_normal / self.normalization
 
     @property
     def threshold(self) -> float:
@@ -160,33 +169,6 @@ class PlanarCut(ImmutableArrayRecord):
         """
 
         return float(self.anchor @ self.direction)
-
-
-def _unit_cut_direction(cut: PlanarCut) -> FloatArray:
-    """Normalize a nonzero cut direction without multiplying extreme scales.
-
-    Parameters
-    ----------
-    cut : PlanarCut
-        Valid finite nonzero normal and finite nonzero normalization entries.
-
-    Returns
-    -------
-    FloatArray
-        Unit direction for the same retained half-space. Logarithmic ratios
-        avoid overflow and complete underflow before unit normalization.
-    """
-    nonzero = cut.inward_normal != 0
-    magnitude = np.log(np.abs(cut.inward_normal[nonzero])) - np.log(
-        np.abs(cut.normalization[nonzero])
-    )
-    scaled = np.zeros(cut.anchor.size)
-    scaled[nonzero] = (
-        np.sign(cut.inward_normal[nonzero])
-        * np.sign(cut.normalization[nonzero])
-        * np.exp(magnitude - np.max(magnitude))
-    )
-    return scaled / np.linalg.norm(scaled)
 
 
 def prune_planar_cuts(
@@ -1014,7 +996,7 @@ class PlanarRegion(ImmutableArrayRecord):
         elif self.normalize_growth_direction:
             anchor_direction = unit_directions(anchor_unit - center_unit)
         else:
-            anchor_direction = displacement_directions(anchor_points, center)
+            anchor_direction = unit_directions(anchor_points - center)
         moved_anchors = self.bounds.interpolate(
             np.clip(anchor_unit + growth_rate * anchor_direction, 0.0, 1.0)
         )
@@ -1040,7 +1022,7 @@ class PlanarRegion(ImmutableArrayRecord):
         unit = (
             unit_directions(sample_unit - center_unit)
             if self.normalize_growth_direction
-            else displacement_directions(self.definition.samples, center)
+            else unit_directions(self.definition.samples - center)
         )
         moved = self.bounds.interpolate(np.clip(sample_unit + growth_rate * unit, 0.0, 1.0))
         evidence = np.vstack(
@@ -1173,6 +1155,7 @@ class PlanarRegion(ImmutableArrayRecord):
             raise GeometryUnavailableError(
                 "convex hull exceeds maximum_candidates", status="work-limit"
             )
+        # A vertex on a box face can round just outside [0, 1]; this allowance keeps it.
         bound_tolerance = 10.0 * np.finfo(float).eps
         for selected in combinations(range(matrix.shape[0]), active.size):
             equality = matrix[np.asarray(selected)]
@@ -1289,13 +1272,14 @@ def planar_cut_candidates(
 
     Raises
     ------
-    TrimmingGeometryUnavailableError
-        A common coordinate scale cannot preserve nonzero finite input values.
+    ValueError
+        A retained span, coordinate difference, or direction ratio is outside the
+        floating-point range (see :class:`PlanarCut`).
 
     Notes
     -----
-    Wide coordinates use a common power-of-two scale before differences and
-    means. The normal-to-scale ratio preserves the physical half-space.
+    Each cut stores the retained-row spans as its normalization. Its direction is the
+    normal divided by those spans. A zero span uses the value one.
     Each retained row and the retained centroid define a direction from the rejected point.
     The anchor interpolates along that direction. A proposal can exclude other retained rows;
     selection must examine the resulting geometry.
@@ -1309,19 +1293,16 @@ def planar_cut_candidates(
         raise ValueError("slack must lie in [0, 1]")
     if retained.shape[0] == 0:
         return ()
-    frame, coordinate_exponent = _trimming_frame(np.vstack((rejected[None, :], retained)))
-    rejected, retained = frame[0], frame[1:]
     center = np.mean(retained, axis=0)
     references = np.vstack((retained, center[None, :]))
     scale = np.ptp(retained, axis=0)
-    scale = np.where(scale != 0, scale, np.ldexp(1.0, -coordinate_exponent))
+    scale = np.where(scale != 0, scale, 1.0)
     cuts: list[PlanarCut] = []
     for reference in references:
         normal = reference - rejected
         if not np.any(normal != 0):
             continue
-        anchor = np.ldexp(rejected * slack + reference * (1 - slack), coordinate_exponent)
-        cuts.append(PlanarCut(anchor, normal, scale))
+        cuts.append(PlanarCut(rejected * slack + reference * (1 - slack), normal, scale))
     return tuple(cuts)
 
 
@@ -1386,16 +1367,14 @@ def planar_trimming_candidates(
     Raises
     ------
     TrimmingGeometryUnavailableError
-        Finite arithmetic cannot preserve proposal coordinates or directions.
+        A span, distance, projection, anchor, or cut direction is outside the
+        floating-point range. Unavailable arithmetic never means an empty proposal.
     ValueError
         Samples or settings are invalid, or the proposal count exceeds ``maximum_candidates``.
 
     Notes
     -----
-    A common binary scale prevents overflow in wide coordinate differences and
-    means. Binary factors then form normalized directions and slack distances.
-    This representation preserves the selected variable normalization and
-    reference policy. Unavailable arithmetic cannot mean an empty proposal.
+    Distances are ``(target - row) / scale`` in the selected variable normalization.
     Normals point from the target toward reference rows. For each normal,
     limiting evidence supplies the nearest allowed retained-side projection,
     with the configured distance offset. Anchor displacement is that allowed
@@ -1466,11 +1445,13 @@ def planar_trimming_candidates(
     ) + 1
     if maximum_candidates is not None and reference_count > maximum_candidates:
         raise ValueError("trimming proposals exceed maximum_candidates")
-    points, coordinate_exponent = _trimming_frame(points)
     retained = points[keep]
     scale = np.ptp(retained, axis=0) if normalize_variables else np.ones(points.shape[1])
-    zero_scale = np.ldexp(1.0, -coordinate_exponent) if normalize_variables else 1.0
-    scale = np.where(scale != 0, scale, zero_scale)
+    if not np.all(np.isfinite(scale)):
+        raise TrimmingGeometryUnavailableError(
+            "planar trimming span is outside the floating-point range"
+        )
+    scale = np.where(scale != 0, scale, 1.0)
     mode = reference_designs.casefold().replace("_", "-")
     if mode == "all":
         references = np.delete(points, remove_index, axis=0)
@@ -1489,36 +1470,23 @@ def planar_trimming_candidates(
         )
     references = np.vstack((references, np.mean(retained, axis=0)))
     remove = points[remove_index]
-    terms, _ = _weighted_terms(
-        references, np.broadcast_to(remove, references.shape), np.ones(remove.size), scale
-    )
-    normals = unit_directions(terms[np.any(terms != 0.0, axis=1)])
+    directions = (references - remove) / scale
+    normals = unit_directions(directions[np.any(directions != 0.0, axis=1)])
     if points.shape[1] == 1:
         normals = np.unique(np.sign(normals), axis=0)
     if normals.shape[0] == 0:
         return np.empty((points.shape[0], 0), dtype=bool), ()
 
-    terms, exponents = _weighted_terms(
-        np.broadcast_to(remove, points.shape), points, np.ones(remove.size), scale
-    )
-    projection_exponent = int(np.max(exponents))
-    distance = np.ldexp(terms, exponents[:, None] - projection_exponent)
+    distance = (remove - points) / scale
     dot_product = distance @ normals.T
     if tolerance is None:
+        # Ten units in the last place of the largest distance keep on-plane rows retained.
         maximum = float(np.max(np.abs(distance))) if distance.size else 0.0
         offset = 10 * abs(float(np.spacing(maximum)))
     else:
         offset = float(tolerance)
         if not np.isfinite(offset):
             raise ValueError("tolerance must be finite or None")
-        # Unnormalized working distances carry the common coordinate scale.
-        with np.errstate(over="ignore", under="ignore"):
-            offset = float(
-                np.ldexp(
-                    offset,
-                    -projection_exponent - (coordinate_exponent if not normalize_variables else 0),
-                )
-            )
     dot_product -= offset
     anchors = np.broadcast_to(remove, (normals.shape[0], remove.size)).copy()
     if trimming_slack < 1:
@@ -1530,24 +1498,17 @@ def planar_trimming_candidates(
         slack_per_plane = np.where(np.isfinite(slack_per_plane), slack_per_plane, 0.0)
         displacement = (1 - trimming_slack) * slack_per_plane
         dot_product += displacement
-        # Form the displacement through binary factors before applying its
-        # exponent. A large projection can multiply a small coordinate scale.
-        a, a_exp = np.frexp(normals)
-        b, b_exp = np.frexp(scale)
-        c, c_exp = np.frexp(displacement[:, None])
-        with np.errstate(over="ignore", under="ignore"):
-            shift = np.ldexp(a * b * c, a_exp + b_exp + c_exp + projection_exponent)
-            anchors += shift
-    with np.errstate(over="ignore", under="ignore"):
-        anchors = np.ldexp(anchors, coordinate_exponent)
-        physical_normals = (
-            np.ldexp(normals, -coordinate_exponent) if normalize_variables else normals
+        # A normalized displacement moves each physical coordinate by its span.
+        anchors += normals * scale * displacement[:, None]
+    if not (
+        np.all(np.isfinite(dot_product))
+        and np.all(np.isfinite(anchors))
+        and np.all(np.isfinite(normals / scale))
+    ):
+        raise TrimmingGeometryUnavailableError(
+            "planar trimming arithmetic is outside the floating-point range"
         )
-    if np.any(~np.isfinite(anchors)) or np.any((normals != 0.0) & (physical_normals == 0.0)):
-        raise TrimmingGeometryUnavailableError("planar trimming arithmetic is unavailable")
     cuts = tuple(
-        PlanarCut(anchor, normal, scale)
-        for anchor, normal in zip(anchors, physical_normals, strict=True)
+        PlanarCut(anchor, normal, scale) for anchor, normal in zip(anchors, normals, strict=True)
     )
-    # Physical normals and working scales encode the original physical plane.
     return np.asarray(dot_product > 0, dtype=bool), cuts

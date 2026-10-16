@@ -1,9 +1,12 @@
 """Evaluate planar projections and normalize bounded half-space geometry.
 
 Membership tolerances use the products for each point and each plane. Reconstruction
-uses unit-box coordinates and removes cuts satisfied throughout the box. Positive powers of
-two preserve inequality signs while avoiding intermediate overflow. Unreliable projections remain
-explicitly unavailable.
+uses unit-box coordinates and removes cuts satisfied throughout the box.
+
+Supported numeric domain: ordinary engineering magnitudes in double precision. The formulas use
+their plain form. A projection or normalized coefficient that is not finite raises
+:class:`GeometryUnavailableError` with status ``arithmetic-unavailable`` instead of a label.
+This finite check cannot detect precision loss in a finite result.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -25,106 +28,15 @@ if TYPE_CHECKING:
     from .planar import PlanarCut
 
 
-def _weighted_terms(
-    left: FloatArray,
-    right: FloatArray,
-    direction: FloatArray,
-    divisors: FloatArray | None = None,
-) -> tuple[FloatArray, np.ndarray]:
-    """Return scaled weighted differences and one binary exponent per row.
-
-    Inputs are finite coordinates and a finite direction. The returned products
-    equal ``(left - right) * direction / divisors / 2**exponent`` when divisors are supplied.
-    Without divisors, omit that division. Splitting operands into
-    binary mantissas avoids overflowing a difference or an intermediate product.
-    A mantissa is the fractional factor in a number's power-of-two representation.
-    Optional positive divisors scale each coordinate without first forming an
-    overflowing reciprocal. Trimming uses these ratios before normalizing directions.
-
-    Parameters
-    ----------
-    left, right : FloatArray
-        Equal-shaped finite matrices with one vector per row.
-    direction : FloatArray
-        Finite weight vector with one entry per coordinate.
-    divisors : FloatArray or None
-        Optional positive coordinate scales.
-
-    Returns
-    -------
-    tuple of numpy.ndarray and numpy.ndarray
-        Scaled terms and aligned integer row exponents. Multiply each row by ``2**exponent``
-        to recover its weighted differences within floating-point range.
-
-    Raises
-    ------
-    GeometryUnavailableError
-        Scaled products cannot be represented as finite values.
-    """
-    with np.errstate(over="ignore", invalid="ignore"):
-        difference = left - right
-    extreme = ~np.isfinite(difference)
-    difference = np.where(extreme, left / 2.0 - right / 2.0, difference)
-    mantissa, exponent = np.frexp(difference)
-    coefficient, coefficient_exponent = np.frexp(direction)
-    exponent = exponent + coefficient_exponent + extreme.astype(int)
-    products = mantissa * coefficient
-    if divisors is not None:
-        divisor_mantissa, divisor_exponent = np.frexp(divisors)
-        products = products / divisor_mantissa
-        exponent = exponent - divisor_exponent
-    exponent = np.where(products != 0.0, exponent, -10_000)
-    row_exponent = np.max(exponent, axis=1)
-    row_exponent = np.where(row_exponent == -10_000, 0, row_exponent)
-    with np.errstate(under="ignore"):
-        scaled = np.ldexp(products, exponent - row_exponent[:, None])
-    if np.any(~np.isfinite(scaled)):
-        raise GeometryUnavailableError(
-            "planar projection arithmetic is unavailable", status="arithmetic-unavailable"
-        )
-    return scaled, row_exponent
-
-
-def _require_reliable_projection(left: FloatArray, right: FloatArray, terms: FloatArray) -> None:
-    """Reject cancellation when a coordinate subtraction lost a nonzero operand.
-
-    Large, unbalanced differences can round away an operand. If their weighted
-    sum also cancels, its sign cannot certify membership or reconstructed geometry.
-    Decisive projections remain valid. Ordinary on-plane cancellation with exact
-    coordinate differences remains valid too.
-
-    Parameters
-    ----------
-    left, right : FloatArray
-        Equal-shaped coordinate matrices used in the subtraction.
-    terms : FloatArray
-        Aligned scaled weighted differences returned by :func:`_weighted_terms`.
-
-    Raises
-    ------
-    GeometryUnavailableError
-        A lost nonzero operand and cancellation prevent a reliable projection sign.
-    """
-    with np.errstate(over="ignore", invalid="ignore"):
-        difference = left - right
-    lost = ((difference == left) & (right != 0.0)) | ((difference == -right) & (left != 0.0))
-    cancellation = np.abs(np.sum(terms, axis=1)) <= (
-        10.0 * np.finfo(float).eps * np.sum(np.abs(terms), axis=1)
-    )
-    if np.any(np.any(lost & (terms != 0.0), axis=1) & cancellation):
-        raise GeometryUnavailableError(
-            "planar projection loses coordinate information", status="arithmetic-unavailable"
-        )
-
-
 def planar_deficits(
     cuts: Sequence[PlanarCut], points: FloatArray, tolerance: float | None
 ) -> FloatArray:
     """Return signed, tolerance-adjusted deficits for all point-plane pairs.
 
-    Positive deficits identify excluded rows. An explicit tolerance uses projected
-    plane coordinates. Otherwise each pair uses ten machine epsilons times its
-    product magnitudes. Other rows and domain widths cannot change this tolerance.
+    For a cut with anchor ``a`` and direction ``w``, the projection of a point ``x`` is
+    ``(a - x) @ w``. It is positive on the excluded side of the plane. An explicit tolerance
+    is subtracted from every projection. ``None`` subtracts the pair's own rounding allowance
+    ``10 * eps * (|a - x| @ |w|)``, where ``eps`` is the float64 machine epsilon.
 
     Parameters
     ----------
@@ -138,32 +50,39 @@ def planar_deficits(
     Returns
     -------
     FloatArray
-        Matrix with shape ``(n_samples, n_cuts)``. Positive entries indicate exclusion.
-        Infinite entries can retain a decisive sign; undefined projections raise an error.
+        Finite matrix with shape ``(n_samples, n_cuts)``. Positive entries indicate exclusion.
 
     Raises
     ------
     GeometryUnavailableError
-        Arithmetic cannot establish a reliable point-plane projection.
+        A projection or allowance is not finite. Its status is ``arithmetic-unavailable``.
+
+    Notes
+    -----
+    The allowance covers the rounding error of the pair's differences, products, and sum.
+    For ``d`` coordinates, that error is at most about ``(d + 1) * eps / 2`` times
+    ``|a - x| @ |w|``, so ten epsilons cover up to 19 coordinates.
+    An on-plane point, such as the cut anchor itself, therefore stays inside.
+    The equivalent threshold form ``a @ w - x @ w`` rounds two dot products separately.
+    Its error follows ``|a|`` and ``|x|`` instead of their difference, so it can exclude
+    the anchor. Other query rows and domain widths cannot change a pair's allowance.
     """
+    epsilon = np.finfo(float).eps
     result = np.empty((points.shape[0], len(cuts)), dtype=float)
-    for column, cut in enumerate(cuts):
-        if points.shape[0] == 0:
-            continue
-        terms, exponent = _weighted_terms(
-            np.broadcast_to(cut.anchor, points.shape), points, cut.direction
-        )
-        _require_reliable_projection(np.broadcast_to(cut.anchor, points.shape), points, terms)
-        with np.errstate(over="ignore", under="ignore"):
+    with np.errstate(over="ignore", invalid="ignore"):
+        for column, cut in enumerate(cuts):
+            direction = cut.direction
+            difference = cut.anchor - points
             allowance = (
-                10.0 * np.finfo(float).eps * np.sum(np.abs(terms), axis=1)
+                10.0 * epsilon * (np.abs(difference) @ np.abs(direction))
                 if tolerance is None
-                else np.ldexp(np.full(points.shape[0], tolerance), -exponent)
+                else tolerance
             )
-            result[:, column] = np.ldexp(np.sum(terms, axis=1) - allowance, exponent)
-    if np.any(np.isnan(result)):
+            result[:, column] = difference @ direction - allowance
+    if not np.all(np.isfinite(result)):
         raise GeometryUnavailableError(
-            "planar projection arithmetic is unavailable", status="arithmetic-unavailable"
+            "planar projection is outside the floating-point range",
+            status="arithmetic-unavailable",
         )
     return result
 
@@ -171,8 +90,10 @@ def planar_deficits(
 def unit_directions(vectors: FloatArray) -> FloatArray:
     """Normalize finite row vectors without an absolute small-vector cutoff.
 
-    Zero rows remain zero. Scaling by each row's largest magnitude prevents
-    norm overflow and prevents a change of physical units from stopping growth.
+    Zero rows remain zero. Each row is divided by its largest magnitude before its
+    Euclidean norm. This step keeps tiny and large finite rows from losing their
+    direction. It also fixes the rounding of every growth and trimming direction,
+    so removing it would change in-domain results.
 
     Parameters
     ----------
@@ -188,32 +109,6 @@ def unit_directions(vectors: FloatArray) -> FloatArray:
     scaled = np.divide(vectors, maximum, out=np.zeros_like(vectors), where=maximum > 0.0)
     norm = np.linalg.norm(scaled, axis=1, keepdims=True)
     return np.divide(scaled, norm, out=np.zeros_like(scaled), where=norm > 0.0)
-
-
-def displacement_directions(points: FloatArray, center: FloatArray) -> FloatArray:
-    """Return unit physical directions from a center toward sample rows.
-
-    Parameters
-    ----------
-    points : FloatArray
-        Finite matrix with shape ``(n_samples, dimension)``.
-    center : FloatArray
-        Finite center vector with shape ``(dimension,)``.
-
-    Returns
-    -------
-    FloatArray
-        Equal-shaped unit directions. Rows at the center remain zero.
-
-    Notes
-    -----
-    Binary scaling forms differences before Euclidean normalization.
-    This avoids an overflowing physical displacement from stopping growth.
-    """
-    if not points.shape[0]:
-        return points.copy()
-    terms, _ = _weighted_terms(points, np.broadcast_to(center, points.shape), np.ones(center.size))
-    return unit_directions(terms)
 
 
 def normalized_halfspaces(
@@ -257,31 +152,33 @@ def normalized_halfspaces(
     Raises
     ------
     GeometryUnavailableError
-        Projection or exponent alignment loses information needed by the proof.
+        A unit-box coefficient, threshold, or reference projection is not finite.
+        Its status is ``arithmetic-unavailable``.
 
     Notes
     -----
+    Substitute ``x = origin + width * u`` into ``x @ w >= anchor @ w``. The unit point
+    ``u`` then satisfies ``(width * w) @ u >= (anchor - origin) @ w``.
     A cut is redundant only if its smallest box projection satisfies its threshold.
     This removal proof uses no tolerance. Remaining inequalities use a positive common scale.
     """
+    widths = box.upper - box.lower
+    reference_widths = reference_box.upper - reference_box.lower
     rows: list[FloatArray] = []
     thresholds: list[float] = []
     for cut in cuts:
-        left = np.vstack((box.upper, cut.anchor, reference_box.upper))
-        right = np.vstack((box.lower, origin, reference_box.lower))
-        terms, exponents = _weighted_terms(left, right, cut.direction)
-        _require_reliable_projection(left[1:2], right[1:2], terms[1:2])
-        common = int(np.max(exponents))
-        with np.errstate(under="ignore"):
-            aligned = np.ldexp(terms, exponents[:, None] - common)
-        if np.any((terms != 0.0) & (aligned == 0.0)):
+        direction = cut.direction
+        with np.errstate(over="ignore", invalid="ignore"):
+            coefficients = (widths * direction)[active]
+            threshold = float(np.sum((cut.anchor - origin) * direction))
+            reference = float(np.sum(np.abs(reference_widths * direction)))
+        if not (
+            np.all(np.isfinite(coefficients)) and np.isfinite(threshold) and np.isfinite(reference)
+        ):
             raise GeometryUnavailableError(
-                "planar normalization loses coordinate information", status="arithmetic-unavailable"
+                "planar normalization is outside the floating-point range",
+                status="arithmetic-unavailable",
             )
-        terms = aligned
-        coefficients = terms[0, active]
-        threshold = float(np.sum(terms[1]))
-        reference = float(np.sum(np.abs(terms[2])))
         if not np.any(coefficients):
             if threshold > tolerance * reference:
                 return np.empty((0, active.size)), np.empty(0), True
@@ -321,7 +218,7 @@ def cut_restricts_box(cut: PlanarCut, box: Box) -> bool:
     Raises
     ------
     GeometryUnavailableError
-        Bounded half-space arithmetic cannot certify the result.
+        Bounded half-space arithmetic is outside the floating-point range.
     """
     matrix, _, empty = normalized_halfspaces(
         (cut,), box, box.lower, np.flatnonzero(box.lower < box.upper), 0.0, box

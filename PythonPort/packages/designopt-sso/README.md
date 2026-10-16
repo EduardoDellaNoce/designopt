@@ -98,9 +98,14 @@ A read-only outer domain bounds all supported candidate growth.
 Retained labels and geometry determine membership within that domain.
 
 Planar membership uses one rounding tolerance for each query row and each plane.
-It derives this tolerance from that projection's products.
+A cut has an anchor `a` on its plane and a direction `w = inward_normal / normalization`.
+The deficit of a point `x` is `(a - x) @ w - 10*eps*(|a - x| @ |w|)`, where `eps` is the float64 machine epsilon.
+A point is inside the cut when the deficit is zero or negative.
+The second term covers the rounding error of that pair's differences, products, and sum for up to 19 coordinates.
 Changing physical units or adding a distant query row cannot relax another row's plane test.
-An explicit `distance_to_plane_tolerance` still uses projected plane coordinates.
+The anchor itself has deficit zero, so it stays inside its own cut.
+The threshold form `a @ w - x @ w` rounds two separate dot products and can exclude the anchor.
+An explicit `distance_to_plane_tolerance` replaces the second term and uses projected plane coordinates.
 
 `PlanarRegion.convex_hull` reconstructs vertices in unit-box coordinates.
 Its `tolerance` applies to normalized planes. Box boundaries use a separate machine-precision tolerance.
@@ -108,8 +113,6 @@ Its `tolerance` applies to normalized planes. Box boundaries use a separate mach
 Returned vertices contain only those free coordinates.
 Before enumerating intersections, reconstruction removes cuts satisfied throughout the proposal box.
 This proof prevents irrelevant cuts from exhausting the intersection allowance.
-Scaled arithmetic supports finite bounds whose physical width overflows.
-If arithmetic cannot preserve a projection, reconstruction reports that limitation.
 
 Use `convex_hull_evidence` to obtain vertices, facets, measure, `complete`, and `status` together.
 A completed empty region has empty arrays and zero measure.
@@ -118,9 +121,36 @@ Direct `convex_hull` queries raise `GeometryUnavailableError` for these limits.
 Argument validation errors remain errors in both methods.
 
 Fitted hulls store physical facet equations, even when `normalize_variables=True` fits in unit-domain coordinates.
-Subnormal widths can require unrepresentable physical coefficients.
-Such fits raise `GeometryUnavailableError` with `arithmetic-unavailable` status.
-Changing the coefficient scale would also change an explicit absolute facet tolerance.
+The fit divides each unit-domain coefficient by its domain width and multiplies the unit volume by the domain measure.
+It does not rescale the result, because a rescaled equation would change an explicit absolute facet tolerance.
+
+### Supported numeric domain
+
+The region, trimming, and sampling formulas support ordinary engineering magnitudes in double precision.
+They use their plain form, such as the planar deficit above.
+They do not rescale differences, products, ratios, or volumes that leave the float64 range.
+Outside the domain, a local check raises an error and never changes a membership label:
+
+- Planar membership, reconstruction, and redundancy checks raise `GeometryUnavailableError` with
+  `arithmetic-unavailable` status when a projection or a unit-box coefficient is not finite.
+  `convex_hull_evidence` and geometry comparisons report this status instead of a result.
+- `PlanarCut` raises `ValueError` when `inward_normal / normalization` is not finite or is zero in every entry.
+- `planar_trimming_candidates` and `corner_removal_candidates` raise `TrimmingGeometryUnavailableError`
+  when a span, distance, projection, anchor, or cut direction is not finite.
+  Component trimming records the proposal as unavailable; it never treats it as a proposal that removes no rows.
+- A normalized `ConvexHullRegion.fit` raises `GeometryUnavailableError` with `arithmetic-unavailable` status
+  when a physical facet coefficient or the volume is not finite, or when either underflows to zero.
+- `sample_set_hit_and_run` with the default chord locator raises `ValueError` when a proposal box side length
+  is not finite.
+
+The finite checks cannot detect precision loss in finite results.
+For example, `(1e308 - 1) - 1e308` rounds to zero instead of minus one.
+Keep coordinates, bounds, and cut anchors at comparable, ordinary magnitudes.
+
+Growth, trimming, and walk directions divide each vector by its largest magnitude before its Euclidean norm.
+This step keeps tiny and large finite directions from becoming zero or infinite.
+It stays because it also sets the rounding of every in-domain direction; removing it changes in-domain results.
+`Box` belongs to `designopt-core` and keeps its own interpolation, measure, and unit-coordinate contract.
 
 Corner redundancy proofs check cell interiors and boundary faces in an anchor partition.
 Membership is constant within each partition piece, so one representative suffices for each piece.

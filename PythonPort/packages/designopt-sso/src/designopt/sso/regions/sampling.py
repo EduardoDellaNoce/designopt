@@ -4,6 +4,8 @@ Uniform rejection sampling retains inside proposals and can preserve rejected ro
 Individual sampling assembles accepted local rows into complete designs. Hit-and-run sampling
 proposes points along approximate retained chords inside proposal boxes.
 Rejection samplers stop at their proposal-batch and proposal-count budgets.
+Supported numeric domain: ordinary engineering magnitudes in double precision, with plain
+formulas. The package README section "Supported numeric domain" lists the errors outside it.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -621,11 +623,10 @@ def sample_set_hit_and_run(
     to find a valid proposal, end that chain early and return its current point.
     The result can repeat points or return an unchanged seed. Feasibility does
     not establish that every requested transition occurred.
-    Default box draws and chord draws use stable endpoint interpolation. If a
-    finite box has an unrepresentable width, the default chord calculation keeps
-    finite physical ray steps before using unit coordinates. This preserves
-    small physical movement in narrow coordinates. Custom boundary locators
-    keep their physical signed-distance contract.
+    Default box draws and chord draws use endpoint interpolation. The default
+    chord locator requires finite box side lengths, the supported domain of
+    ordinary engineering magnitudes. Custom boundary locators keep their
+    physical signed-distance contract.
 
     Under the default rules, the next accepted point depends on the current point and newly sampled
     randomness. This is a Markov-chain walk. Finite walks and candidate selection can produce
@@ -701,7 +702,8 @@ def sample_set_hit_and_run(
         If no feasible seed can be found.
     ValueError
         If limits, layout, strategy options, or caller-supplied configured function outputs are
-        invalid, or if ``controls.maximum_evaluations`` is set.
+        invalid, or if ``controls.maximum_evaluations`` is set. The default chord locator also
+        raises it when a proposal box side length is outside the floating-point range.
 
     Notes
     -----
@@ -780,6 +782,8 @@ def sample_set_hit_and_run(
     batches = 0
     for region, indices in zip(regions, layout.indices, strict=True):
         box = region.bounds if sample_design_space else region.sampling_box
+        if boundary_locator is None and not np.all(np.isfinite(box.lengths)):
+            raise ValueError("hit-and-run box side length is outside the floating-point range")
         definition = region.definition
         active = (
             definition.samples[definition.is_inside]
@@ -832,31 +836,27 @@ def sample_set_hit_and_run(
                             moved = True
                             break
                         continue
+                    # Division by the largest component keeps tiny and large directions finite.
+                    # It also sets the rounding of every walk direction, so it stays.
                     direction /= largest
                     norm = np.linalg.norm(direction)
                     direction /= norm
-                    if boundary_locator is None and np.any(~np.isfinite(box.lengths)):
-                        left, right = _wide_chord_endpoints(
-                            region, current, direction, box, boundary_refinement_steps
-                        )
-                    else:
-                        chord_lower, chord_upper = locate_boundary(
-                            region,
-                            current,
-                            direction,
-                            box,
-                            boundary_refinement_steps,
-                        )
-                        if (
-                            not np.isfinite(chord_lower)
-                            or not np.isfinite(chord_upper)
-                            or chord_lower > chord_upper
-                        ):
-                            continue
-                        left = np.clip(current + chord_lower * direction, box.lower, box.upper)
-                        right = np.clip(current + chord_upper * direction, box.lower, box.upper)
-                    # One common fraction keeps the proposal on the chord. Stable
-                    # convex interpolation avoids forming a wide endpoint difference.
+                    chord_lower, chord_upper = locate_boundary(
+                        region,
+                        current,
+                        direction,
+                        box,
+                        boundary_refinement_steps,
+                    )
+                    if (
+                        not np.isfinite(chord_lower)
+                        or not np.isfinite(chord_upper)
+                        or chord_lower > chord_upper
+                    ):
+                        continue
+                    left = np.clip(current + chord_lower * direction, box.lower, box.upper)
+                    right = np.clip(current + chord_upper * direction, box.lower, box.upper)
+                    # One common fraction keeps the proposal on the chord.
                     fraction = rng.random()
                     chord_box = Box(np.minimum(left, right), np.maximum(left, right))
                     fractions = np.where(left <= right, fraction, 1.0 - fraction)[None, :]
@@ -895,86 +895,6 @@ def sample_set_hit_and_run(
     return SamplingResult(samples, np.empty((0, layout.dimension)), attempted, batches)
 
 
-def _wide_chord_endpoints(
-    region: CandidateRegion,
-    current: FloatArray,
-    direction: FloatArray,
-    box: Box,
-    refinement_steps: int,
-) -> tuple[FloatArray, FloatArray]:
-    """Find finite physical chord endpoints through bounded unit coordinates.
-
-    Parameters
-    ----------
-    region : CandidateRegion
-        Candidate whose membership bounds each endpoint.
-    current, direction : FloatArray
-        In-box physical chain point and a finite nonzero physical direction.
-    box : Box
-        Finite proposal bounds, possibly with an unrepresentable side length.
-    refinement_steps : int
-        Existing fixed bisection depth for excluded endpoints.
-
-    Returns
-    -------
-    tuple of numpy.ndarray and numpy.ndarray
-        Lower and upper physical endpoints on the same directed line.
-
-    First use physical ray distances when they are finite. A narrow coordinate
-    can bound the physical step even when another coordinate has a wide range.
-    Otherwise convert the direction with logarithmic width ratios, then clip
-    and refine inside [0,1]. Injected locators retain their physical contract.
-    """
-    with np.errstate(over="ignore"):
-        limits, _ = region_limit_line_search(
-            None,
-            np.vstack((current, current)),
-            np.vstack((-direction, direction)),
-            box,
-        )
-    if np.all(np.isfinite(limits)):
-        # Preserve small physical movement that unit-box coordinates can lose
-        # beside a much wider coordinate. The ray parameter remains finite.
-        with np.errstate(over="ignore"):
-            lower, upper = _region_chord(region, current, direction, box, refinement_steps)
-        return (
-            np.clip(current + lower * direction, box.lower, box.upper),
-            np.clip(current + upper * direction, box.lower, box.upper),
-        )
-    free = box.lower < box.upper
-    nonzero = free & (direction != 0.0)
-    widths = box.lengths
-    with np.errstate(divide="ignore"):
-        log_widths = np.log(widths)
-    wide = ~np.isfinite(widths)
-    log_widths[wide] = np.log(box.upper[wide] / 2.0 - box.lower[wide] / 2.0) + np.log(2.0)
-    magnitude = np.log(np.abs(direction[nonzero])) - log_widths[nonzero]
-    ray = np.zeros(box.dimension)
-    ray[nonzero] = np.sign(direction[nonzero]) * np.exp(magnitude - np.max(magnitude))
-    origin = box.unit_coordinates(current[None, :])[0]
-    limits, _ = region_limit_line_search(
-        None,
-        np.vstack((origin, origin)),
-        np.vstack((-ray, ray)),
-        Box(np.zeros(box.dimension), np.ones(box.dimension)),
-    )
-    endpoints = []
-    for signed_limit in (-float(limits[0]), float(limits[1])):
-        endpoint = np.clip(origin + signed_limit * ray, 0.0, 1.0)
-        if not region.classify(box.interpolate(endpoint[None, :])).is_inside[0]:
-            inside, outside = 0.0, 1.0
-            for _ in range(refinement_steps):
-                midpoint = (inside + outside) / 2.0
-                unit = origin + midpoint * (endpoint - origin)
-                if region.classify(box.interpolate(unit[None, :])).is_inside[0]:
-                    inside = midpoint
-                else:
-                    outside = midpoint
-            endpoint = origin + inside * (endpoint - origin)
-        endpoints.append(box.interpolate(endpoint[None, :])[0])
-    return endpoints[0], endpoints[1]
-
-
 def _region_chord(
     region: CandidateRegion,
     current: FloatArray,
@@ -1001,7 +921,7 @@ def _region_chord(
     -------
     tuple of float and float
         Nonpositive lower and nonnegative upper ray parameters. Finite-width box rays give
-        finite limits. Unrepresentable widths use :func:`_wide_chord_endpoints`.
+        finite limits.
 
     Notes
     -----

@@ -105,18 +105,6 @@ def test_planar_pruning_preserves_rescaled_half_space(factor: float) -> None:
     np.testing.assert_array_equal(labels, [False, True, True])
 
 
-@pytest.mark.parametrize("normal, scale", [(1e-200, 1e200), (1e200, 1e-200)])
-def test_extreme_cut_ratios_keep_a_finite_geometric_direction(normal: float, scale: float) -> None:
-    """An unrepresentable absolute ratio still retains its analytic half-space."""
-    bounds = Box([0], [1])
-    cut = PlanarCut([0.5], [normal], [scale])
-    reduced = prune_planar_cuts([cut], bounds)
-    region = PlanarRegion(bounds, reduced)
-    np.testing.assert_array_equal(
-        region.classify([[0.25], [0.5], [0.75]]).is_inside, [False, True, True]
-    )
-
-
 @pytest.mark.parametrize("kind", ["planar", "corner"])
 def test_cut_collections_are_independent_geometry_snapshots(kind: str) -> None:
     """Changing the caller list cannot alter membership or a cached envelope."""

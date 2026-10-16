@@ -3,6 +3,8 @@
 The hull fits retained inside samples. Classification checks each facet and the outer design bounds.
 Each facet equation defines a half-space. Their intersection contains the hull.
 Optional unit-domain fitting improves scaling before equations return to physical coordinates.
+Supported numeric domain: ordinary engineering magnitudes in double precision, with plain
+formulas. The package README section "Supported numeric domain" lists the errors outside it.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -20,7 +22,7 @@ from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, a
 from designopt.core.geometry import Box, ConvexPolytope, convex_hull
 
 from .._geometry_policy import GeometryUnavailableError
-from ._planar_geometry import displacement_directions, unit_directions
+from ._planar_geometry import unit_directions
 from .base import (
     RegionClassification,
     RegionDefinition,
@@ -218,24 +220,23 @@ class ConvexHullRegion(ImmutableArrayRecord):
         Raises
         ------
         GeometryUnavailableError
-            Physical facet coefficients cannot be represented without losing
-            a nonzero direction or changing the absolute tolerance convention.
+            With ``normalize_variables=True``, a physical facet coefficient or the
+            physical volume is outside the floating-point range. Its status is
+            ``arithmetic-unavailable``.
 
         Notes
         -----
         Normalized fitting transforms facet coefficients back to physical
-        coordinates without making their normals unit length. A signed facet
+        coordinates without making their normals unit length. A unit-domain facet
+        ``n @ u + c <= 0`` with ``u = (x - lower) / width`` becomes
+        ``(n / width) @ x + (c - (n / width) @ lower) <= 0``. A signed facet
         projection therefore scales with its stored normal. Only unit normals
         make that projection a signed physical distance.
-        Normalized fitting scales hull volume with the domain measure. If the
-        intermediate product is unrepresentable, logarithms combine the hull
-        fraction and widths before exponentiation. Balanced widths can then
-        give a finite physical volume without an overflowing partial product.
-        Unit-domain coordinates also avoid forming overflowing physical widths
-        during fitting. Physical facet equations remain the stored membership
-        representation. Subnormal widths can require unrepresentable inverse
-        widths; these fits report arithmetic-unavailable instead of infinite
-        or arbitrarily rescaled planes.
+        Normalized fitting multiplies the unit-domain hull volume by the domain measure.
+        The supported domain is ordinary engineering magnitudes in double precision.
+        A coefficient that loses its nonzero direction or a volume that is not finite
+        or underflows to zero raises the error above. The fit never rescales the
+        planes, so an explicit absolute facet tolerance keeps its meaning.
         """
         points = _points(samples, bounds.dimension)
         labels = _binary_labels(is_inside, points.shape[0])
@@ -246,39 +247,30 @@ class ConvexHullRegion(ImmutableArrayRecord):
         selected = points[labels]
         if selected.shape[0] <= bounds.dimension:
             raise ValueError("a full-dimensional convex hull needs at least dimension + 1 points")
-        scale = np.where(bounds.lengths > 0, bounds.lengths, 1.0)
         hull_points = bounds.unit_coordinates(selected) if normalize_variables else selected
         hull = convex_hull(hull_points)
         equations = np.asarray(hull.equations, dtype=float).copy()
+        volume = hull.measure
         if normalize_variables:
+            scale = np.where(bounds.lengths > 0, bounds.lengths, 1.0)
             with np.errstate(over="ignore", under="ignore", invalid="ignore"):
                 normal = equations[:, :-1] / scale
-                wide = ~np.isfinite(scale)
-                half_widths = bounds.upper[wide] / 2.0 - bounds.lower[wide] / 2.0
-                normal[:, wide] = (equations[:, :-1][:, wide] / half_widths) / 2.0
                 physical_equations = np.column_stack(
                     (normal, equations[:, -1] - normal @ bounds.lower)
                 )
-            if np.any(~np.isfinite(physical_equations)) or np.any(
-                (equations[:, :-1] != 0.0) & (normal == 0.0)
+                volume = hull.measure * bounds.measure
+            # A facet coefficient that underflows to zero would change membership.
+            if (
+                not np.all(np.isfinite(physical_equations))
+                or np.any((equations[:, :-1] != 0.0) & (normal == 0.0))
+                or not np.isfinite(volume)
+                or (hull.measure > 0.0 and volume == 0.0)
             ):
                 raise GeometryUnavailableError(
-                    "physical hull facet arithmetic is unavailable", status="arithmetic-unavailable"
+                    "physical hull facet arithmetic is outside the floating-point range",
+                    status="arithmetic-unavailable",
                 )
             equations = physical_equations
-        volume = hull.measure
-        if normalize_variables:
-            # Include the normalized fraction before exponentiation. Large widths
-            # can then cancel small widths without an overflowing intermediate product.
-            with np.errstate(over="ignore", under="ignore", divide="ignore"):
-                volume = hull.measure * bounds.measure
-                if hull.measure > 0.0 and (not np.isfinite(volume) or volume == 0.0):
-                    log_widths = np.log(bounds.lengths)
-                    wide = ~np.isfinite(bounds.lengths)
-                    log_widths[wide] = np.log(
-                        bounds.upper[wide] / 2.0 - bounds.lower[wide] / 2.0
-                    ) + np.log(2.0)
-                    volume = float(np.exp(np.log(hull.measure) + np.sum(log_widths)))
         selected_indices = np.flatnonzero(labels)
         shape = np.zeros(points.shape[0], dtype=bool)
         shape[selected_indices[np.unique(hull.facets)]] = True
@@ -622,7 +614,7 @@ class ConvexHullRegion(ImmutableArrayRecord):
             unit = unit_directions(coordinates - center_unit)
         else:
             center = self.bounds.interpolate(center_unit[None, :])[0]
-            unit = displacement_directions(self.vertices, center)
+            unit = unit_directions(self.vertices - center)
         with np.errstate(divide="ignore", invalid="ignore"):
             distance = np.where(
                 unit > 0,

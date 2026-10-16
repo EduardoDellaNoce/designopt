@@ -2,6 +2,7 @@
 
 Manual half-spaces give analytic membership, slice lengths, and box volumes.
 Unavailable boundary work must preserve candidates and cannot certify convergence.
+Values outside the float64 range must raise errors instead of changing membership.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -33,9 +34,7 @@ from designopt.sso._geometry_policy import GeometryUnavailableError, GeometryWor
 from designopt.sso.box import _box_geometry_key, _box_iteration_converged
 from designopt.sso.models import OptimizationPhase, SsoTerminationReason
 from designopt.sso.regions._planar_geometry import (
-    _weighted_terms,
     cut_restricts_box,
-    displacement_directions,
     normalized_halfspaces,
     planar_deficits,
     unit_directions,
@@ -71,36 +70,50 @@ def test_halfspace_membership_scales_with_its_coordinates(width: float) -> None:
 
 
 def test_translated_membership_and_query_rows_keep_local_tolerances() -> None:
-    """Translation and an unrelated distant row do not relax a plane test."""
+    """Translation and an unrelated distant row do not relax a plane test.
+
+    A tolerance scaled by the distant coordinate 1e6 would be about 2e-9. It would
+    accept the first row, which lies 1e-9 outside the plane.
+    """
     region = PlanarRegion(
-        Box([1000, 0], [1001, 1e300]),
+        Box([1000, 0], [1001, 1e6]),
         cuts=(PlanarCut([1000.5, 0], [1, 0], [1, 1]),),
     )
-    alone = region.classify([[1000.49, 0.5]], include_bounding_box=False)
-    together = region.classify([[1000.49, 0.5], [1001, 1e300]], include_bounding_box=False)
+    row = [1000.5 - 1e-9, 0.5]
+    alone = region.classify([row], include_bounding_box=False)
+    together = region.classify([row, [1001, 1e6]], include_bounding_box=False)
     assert not alone.is_inside[0]
     np.testing.assert_array_equal(together.is_inside, [False, True])
     assert together.score[0] == pytest.approx(alone.score[0], abs=1e-13)
 
 
-def test_weighted_projection_handles_extreme_cancellation() -> None:
-    """Representable projection survives products whose original ordering overflowed."""
-    cut = PlanarCut([0, 0], [1e-308, -1e-308], [1e-100, 1e-100])
-    points = np.array([[1e308, 1e308]])
-    deficit = planar_deficits((cut,), points, 0.0)
-    np.testing.assert_allclose(deficit, [[0]], atol=1e-12)
-    assert (
-        PlanarRegion(Box([0, 0], [1e308, 1e308]), cuts=(cut,))
-        .classify(points, include_bounding_box=False)
-        .is_inside[0]
-    )
+def test_each_cut_anchor_is_inside_its_own_half_space() -> None:
+    """An anchor lies on its plane, so its own difference and deficit are exactly zero.
+
+    The threshold form ``anchor @ w - x @ w`` rounds two different dot products. With this
+    seeded fixture, its matrix form excluded 40 of the 200 anchors from their own half-spaces.
+    """
+    rng = np.random.default_rng(1)
+    cuts = [
+        PlanarCut(rng.uniform(0.0, 1.0, 6), rng.normal(size=6), rng.uniform(0.1, 10.0, 6))
+        for _ in range(200)
+    ]
+    anchors = np.array([cut.anchor for cut in cuts])
+    assert np.all(np.diag(planar_deficits(cuts, anchors, None)) <= 0.0)
 
 
-def test_scaled_difference_preserves_extreme_finite_endpoint_projection() -> None:
-    """A difference wider than float64 still has a finite weighted projection."""
-    terms, exponent = _weighted_terms(np.array([[1e308]]), np.array([[-1e308]]), np.array([1e-308]))
-    restored = np.ldexp(terms.sum(axis=1), exponent)
-    np.testing.assert_allclose(restored, [2], atol=1e-13)
+def test_projection_outside_the_float_range_is_unavailable() -> None:
+    """The difference 1e308 - (-1e308) = 2e308 exceeds the float64 maximum of 1.8e308."""
+    region = PlanarRegion(Box([-1e308], [1e308]), cuts=(PlanarCut([1e308], [1.0], [1.0]),))
+    with pytest.raises(GeometryUnavailableError) as unavailable:
+        region.classify([[-1e308]], include_bounding_box=False)
+    assert unavailable.value.status == "arithmetic-unavailable"
+
+
+def test_cut_direction_outside_the_float_range_is_rejected() -> None:
+    """The ratio 1 / 1e-309 = 1e309 exceeds the float64 maximum of 1.8e308."""
+    with pytest.raises(ValueError, match="direction"):
+        PlanarCut([1.5], [-1.0], [1e-309])
 
 
 @pytest.mark.parametrize("width", [1e-16, 1e-9, 1.0])
@@ -113,29 +126,6 @@ def test_redundant_cut_preserves_analytic_interval(width: float) -> None:
     assert length == pytest.approx(width, rel=1e-12)
     assert not cut_restricts_box(cut, region.bounds)
     assert prune_planar_cuts((cut,), region.bounds) == ()
-
-
-def test_opposite_sign_extreme_domain_retains_both_endpoints() -> None:
-    """Overflowing physical width does not produce empty or collapsed geometry."""
-    box = Box([-1e308], [1e308])
-    region = _defined(box, (PlanarCut([-1e308], [1], [1e308]),))
-    vertices, _, length = region.convex_hull()
-    np.testing.assert_allclose(vertices / 1e308, [[-1], [1]], atol=1e-12)
-    assert np.isinf(length)
-    np.testing.assert_array_equal(region.classify(box.as_array()).is_inside, [True, True])
-    assert geometry_change(region, _defined(box)) == pytest.approx(0, abs=1e-12)
-
-
-def test_mixed_overflow_and_finite_cut_rows_reconstruct_same_interval() -> None:
-    """Only the row with an overflowing coordinate difference needs scaling."""
-    box = Box([-1e308], [1e308])
-    region = _defined(
-        box,
-        (PlanarCut([-1e308], [1], [1e308]), PlanarCut([0], [1], [1e308])),
-    )
-    vertices, _, _ = region.convex_hull()
-    np.testing.assert_allclose(vertices / 1e308, [[0], [1]], atol=1e-12)
-    np.testing.assert_array_equal(region.classify(box.as_array()).is_inside, [False, True])
 
 
 def test_fixed_slice_keeps_small_free_interval_and_plane_tolerance() -> None:
@@ -229,26 +219,9 @@ def test_empty_completed_hull_keeps_zero_measure() -> None:
     assert result.measure == pytest.approx(0, abs=1e-12)
 
 
-def test_unrepresentable_projection_is_explicitly_unavailable() -> None:
-    """Extreme cancellation cannot silently certify empty or complete geometry."""
-    region = _defined(
-        Box([1, 0], [2, 1]),
-        (PlanarCut([1e308, 1e308], [1, -1], [1, 1]),),
-    )
-    result = region.convex_hull_evidence()
-    assert not result.complete and result.status == "arithmetic-unavailable"
-    assert result.vertices is None and result.measure is None
-    evidence = geometry_change_evidence(region, region)
-    assert not evidence.complete and evidence.status == "arithmetic-unavailable"
-    assert evidence.change is None
-    with pytest.raises(GeometryUnavailableError) as unavailable:
-        planar_deficits(region.cuts, np.array([[1.0, 0.0]]), None)
-    assert unavailable.value.status == "arithmetic-unavailable"
-
-
-@pytest.mark.parametrize("width", [1e-16, 1.0, 1e300])
+@pytest.mark.parametrize("width", [1e-16, 1.0, 1e9])
 def test_growth_uses_the_same_fraction_in_every_physical_unit(width: float) -> None:
-    """Ten-percent growth moves [.4, .6] to [.3, .7] even at extreme scales."""
+    """Ten-percent growth moves [.4, .6] to [.3, .7] in every physical unit."""
     box = Box([0], [width])
     region = PlanarRegion(box).generated([[0.4 * width], [0.6 * width]])
     expanded = region.expanded(0.1)
@@ -259,15 +232,15 @@ def test_growth_uses_the_same_fraction_in_every_physical_unit(width: float) -> N
     )
 
 
-def test_direction_helpers_keep_small_and_extreme_vectors() -> None:
-    """Nonzero vectors retain their direction without an absolute epsilon cutoff."""
+def test_unit_directions_keep_small_and_large_finite_vectors() -> None:
+    """Largest-magnitude scaling keeps each nonzero direction without an absolute cutoff.
+
+    The squares of 1e-300 and 1e308 leave the float64 range, but the scaled rows do not.
+    """
     np.testing.assert_allclose(
         unit_directions(np.array([[1e-300, 0], [1e308, 1e308], [0, 0]])),
         [[1, 0], [2**-0.5, 2**-0.5], [0, 0]],
         atol=1e-12,
-    )
-    np.testing.assert_allclose(
-        displacement_directions(np.array([[1e308]]), np.array([-1e308])), [[1]], atol=1e-12
     )
 
 

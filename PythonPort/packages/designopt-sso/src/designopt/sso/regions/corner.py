@@ -5,6 +5,8 @@ included.
 Membership combines these exclusions with design bounds and configured evidence bounds.
 Bounded redundancy proofs retain all cuts when the configured proof limit is insufficient.
 Trimming proposals construct candidate corner cuts and their removal masks from labeled samples.
+Supported numeric domain: ordinary engineering magnitudes in double precision, with plain
+formulas. The package README section "Supported numeric domain" lists the errors outside it.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -45,7 +47,7 @@ from .base import (
     _validate_design_bounds,
     _validate_initial_box,
 )
-from .trimming import CornerTrimmingOptions, _trimming_frame, _validate_candidate_budget
+from .trimming import CornerTrimmingOptions, _validate_candidate_budget
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -1095,13 +1097,12 @@ def corner_cut_candidates(
 
     Raises
     ------
-    TrimmingGeometryUnavailableError
-        A common coordinate scale cannot preserve nonzero finite input values.
+    ValueError
+        The kept centroid or the interpolated anchor is outside the floating-point range.
 
     Notes
     -----
-    Wide coordinates use a common power-of-two scale before the centroid and
-    anchor interpolation. The resulting physical anchor keeps the same slack.
+    The anchor is ``slack * remove + (1 - slack) * centroid``.
     Direction flags select the removed open orthant. Its boundary remains included.
     """
 
@@ -1111,10 +1112,8 @@ def corner_cut_candidates(
         raise ValueError("remove/keep dimensions differ")
     if retained.shape[0] == 0:
         return ()
-    frame, coordinate_exponent = _trimming_frame(np.vstack((rejected[None, :], retained)))
-    rejected, retained = frame[0], frame[1:]
     center = np.mean(retained, axis=0)
-    anchor = np.ldexp(rejected * slack + center * (1 - slack), coordinate_exponent)
+    anchor = rejected * slack + center * (1 - slack)
     directions: tuple[BoolArray, ...] = (
         (rejected >= center,) if away_only else all_corner_directions(rejected.size)
     )
@@ -1183,15 +1182,13 @@ def corner_removal_candidates(
     Raises
     ------
     TrimmingGeometryUnavailableError
-        Finite arithmetic cannot preserve proposal coordinates or anchors.
+        A sample span, corner distance, or anchor is outside the floating-point range.
+        Unavailable arithmetic never means an ordinary proposal that removes no rows.
     ValueError
         Samples or settings are invalid, or the orthant count exceeds ``maximum_candidates``.
 
     Notes
     -----
-    A common binary scale prevents overflow before calculating distances and
-    slack. It preserves the selected corner search and normalization policy.
-    Unavailable arithmetic cannot mean an ordinary proposal that removes no rows.
     Each sample's largest signed coordinate distance identifies its limiting
     face. For each axis, choose the nearest allowed evidence on that limiting
     face, capped by the corresponding full-sample bound. Move the anchor by
@@ -1247,7 +1244,6 @@ def corner_removal_candidates(
     candidate_count = 2 ** points.shape[1] if mode == "all" else 1
     if maximum_candidates is not None and candidate_count > maximum_candidates:
         raise ValueError("trimming proposals exceed maximum_candidates")
-    points, coordinate_exponent = _trimming_frame(points)
     remove = points[remove_index]
     if mode == "all":
         directions = np.asarray(all_corner_directions(points.shape[1]), dtype=bool)
@@ -1257,6 +1253,10 @@ def corner_removal_candidates(
     lower = np.min(points, axis=0)
     upper = np.max(points, axis=0)
     scale = upper - lower if normalize_variables else np.ones(points.shape[1])
+    if not np.all(np.isfinite(scale)):
+        raise TrimmingGeometryUnavailableError(
+            "corner trimming span is outside the floating-point range"
+        )
     scale = np.where(scale != 0, scale, 1.0)
     anchors = np.broadcast_to(remove, directions.shape).copy()
 
@@ -1312,10 +1312,10 @@ def corner_removal_candidates(
         allowed_slack = np.where(np.isfinite(allowed_slack), allowed_slack, 0.0)
         anchors = remove + (1 - trimming_slack) * allowed_slack * sign
         maximum_distance, _ = distances(anchors)
-    with np.errstate(over="ignore", under="ignore"):
-        anchors = np.ldexp(anchors, coordinate_exponent)
-    if np.any(~np.isfinite(anchors)):
-        raise TrimmingGeometryUnavailableError("corner trimming arithmetic is unavailable")
+    if not (np.all(np.isfinite(maximum_distance)) and np.all(np.isfinite(anchors))):
+        raise TrimmingGeometryUnavailableError(
+            "corner trimming arithmetic is outside the floating-point range"
+        )
     cuts = tuple(
         CornerCut(anchor, direction) for anchor, direction in zip(anchors, directions, strict=True)
     )

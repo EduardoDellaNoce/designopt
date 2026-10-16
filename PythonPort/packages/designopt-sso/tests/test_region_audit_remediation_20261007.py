@@ -1,7 +1,7 @@
 """Verify region arithmetic, truthful geometry proof, and scoped work limits.
 
 Small analytic domains isolate volume, positive growth, containment, and
-sampling behavior. Extreme coordinates test the same mathematics after scaling.
+sampling behavior. Values outside the float64 range test the unavailable-geometry signals.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -9,7 +9,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
 import numpy as np
@@ -25,11 +25,8 @@ from designopt.sso import (
     PlanarCut,
     PlanarRegion,
     RegionDefinition,
-    SamplingResult,
     TrimmingPasses,
     component_trimming_leanness,
-    sample_all_feasible,
-    sample_individual_feasible,
     sample_set_hit_and_run,
     trim_components,
 )
@@ -45,60 +42,17 @@ from designopt.sso.regions.geometry import (
     geometry_key,
 )
 from designopt.sso.regions.planar import planar_cut_candidates, planar_trimming_candidates
-from designopt.sso.regions.sampling import _wide_chord_endpoints
-from designopt.sso.regions.trimming import _trimming_frame
-
-
-def test_box_region_balanced_widths_have_unit_measure() -> None:
-    """Large and small widths cancel to the manual four-dimensional volume one."""
-    box = Box(np.zeros(4), [1e200, 1e200, 1e-200, 1e-200])
-    assert BoundingBoxRegion(box, box).measure == pytest.approx(1.0, rel=1e-12)
-
-
-def test_fixed_box_region_has_zero_measure_despite_wide_free_coordinate() -> None:
-    """A fixed coordinate makes the candidate volume zero before width multiplication."""
-    domain = Box([-1e308, 0.0], [1e308, 1.0])
-    candidate = Box([-1e308, 0.5], [1e308, 0.5])
-    assert BoundingBoxRegion(domain, candidate).measure == pytest.approx(0.0, abs=1e-12)
 
 
 def test_balanced_simplex_has_analytic_normalized_measure() -> None:
     """A four-dimensional unit simplex has fraction 1/24 in a unit-volume box."""
-    widths = np.array([1e200, 1e200, 1e-200, 1e-200])
+    widths = np.array([1e3, 1e3, 1e-3, 1e-3])
     points = np.vstack((np.zeros(4), np.diag(widths)))
     hull = ConvexHullRegion.fit(
         Box(np.zeros(4), widths), points, [True] * 5, normalize_variables=True
     )
     assert hull.measure == pytest.approx(1.0 / 24.0, rel=1e-12)
     assert hull.classify((widths / 8.0)[None, :]).is_inside[0]
-
-
-def test_normalized_hull_fit_preserves_a_finite_wide_interval() -> None:
-    """The middle half of a width-2e308 domain has finite length 1e308."""
-    domain = Box([-1e308], [1e308])
-    region = ConvexHullRegion.fit(
-        domain, [[-5e307], [5e307]], [True, True], normalize_variables=True
-    )
-    assert region.measure / 1e308 == pytest.approx(1.0, rel=1e-12)
-    np.testing.assert_array_equal(
-        region.classify([[-6e307], [0.0], [6e307]]).is_inside, [False, True, False]
-    )
-    np.testing.assert_allclose(
-        domain.unit_coordinates(region.expanded(0.1).sampling_box.as_array()),
-        [[0.15], [0.85]],
-        atol=1e-12,
-    )
-
-
-def test_normalized_balanced_wide_hull_has_finite_analytic_area() -> None:
-    """A width-1e308 rectangle with height-6e-309 has area .6."""
-    domain = Box([-1e308, 0.0], [1e308, 1e-308])
-    points = [[-5e307, 2e-309], [5e307, 2e-309], [-5e307, 8e-309], [5e307, 8e-309]]
-    region = ConvexHullRegion.fit(domain, points, [True] * 4, normalize_variables=True)
-    assert region.measure == pytest.approx(0.6, rel=1e-12)
-    np.testing.assert_array_equal(
-        region.classify([[0.0, 5e-309], [0.0, 1e-309]]).is_inside, [True, False]
-    )
 
 
 def test_subnormal_normalized_hull_reports_unrepresentable_physical_facets() -> None:
@@ -132,24 +86,6 @@ def test_square_hull_growth_preserves_direction_after_unit_change(
         atol=1e-12,
     )
     assert grown.classify(points).is_inside.all()
-
-
-@pytest.mark.parametrize("normalize_direction", [False, True])
-def test_large_interval_hull_grows_without_norm_overflow(normalize_direction: bool) -> None:
-    """An interval with finite representable length grows to unit bounds [.3,.7]."""
-    domain = Box([0.0], [1e200])
-    region = ConvexHullRegion.fit(
-        domain,
-        [[4e199], [6e199]],
-        [True, True],
-        normalize_variables=True,
-        normalize_growth_direction=normalize_direction,
-    )
-    np.testing.assert_allclose(
-        domain.unit_coordinates(region.expanded(0.1).sampling_box.as_array()),
-        [[0.3], [0.7]],
-        atol=1e-12,
-    )
 
 
 @pytest.mark.parametrize("kind", ["hull", "planar"])
@@ -211,155 +147,42 @@ def test_planar_growth_uses_the_accepted_signed_direction(normalization: float) 
     np.testing.assert_allclose(grown.cuts[0].anchor, [expected], atol=1e-12)
 
 
-@pytest.mark.parametrize(
-    "sampler", [sample_all_feasible, sample_individual_feasible, sample_set_hit_and_run]
-)
-def test_default_sampling_returns_finite_rows_from_a_wide_interval(
-    sampler: Callable[..., SamplingResult],
-) -> None:
-    """Finite endpoints permit finite samples even when their difference overflows."""
+def test_hit_and_run_rejects_a_box_side_length_outside_the_float_range() -> None:
+    """The side length 1e308 - (-1e308) = 2e308 exceeds the float64 maximum of 1.8e308."""
     domain = Box([-1e308], [1e308])
-    region = BoundingBoxRegion(domain)
-    result = sampler((region,), ComponentLayout(([0],), 1), 4, np.random.default_rng(31))
-    assert np.isfinite(result.samples).all()
-    assert region.classify(result.samples).is_inside.all()
-    assert np.unique(result.samples).size > 1
+    region = BoundingBoxRegion(domain, domain, RegionDefinition([[0.0]], [True], [True]))
+    with pytest.raises(ValueError, match="side length"):
+        sample_set_hit_and_run((region,), ComponentLayout(([0],), 1), 4, np.random.default_rng(114))
 
 
-def test_wide_chord_endpoints_cover_the_analytic_box_segment() -> None:
-    """A line through zero spans the finite endpoints of the one-dimensional box."""
-    domain = Box([-1e308], [1e308])
-    left, right = _wide_chord_endpoints(
-        BoundingBoxRegion(domain), np.array([0.0]), np.array([1.0]), domain, 8
-    )
-    np.testing.assert_allclose(left, [-1e308], rtol=1e-15)
-    np.testing.assert_allclose(right, [1e308], rtol=1e-15)
-
-
-def test_wide_anisotropic_chord_preserves_small_physical_movement() -> None:
-    """The line x=y-5e-309 crosses the narrow coordinate's full interval."""
-    domain = Box([-1e308, 0.0], [1e308, 1e-308])
-    left, right = _wide_chord_endpoints(
-        BoundingBoxRegion(domain), np.array([0.0, 5e-309]), np.ones(2) / np.sqrt(2.0), domain, 8
-    )
-    np.testing.assert_allclose(left / 1e-308, [-0.5, 0.0], atol=1e-12)
-    np.testing.assert_allclose(right / 1e-308, [0.5, 1.0], atol=1e-12)
-
-
-def test_public_wide_hit_and_run_preserves_the_injected_physical_direction() -> None:
-    """Chord samples move on x=y-5e-309 even beside an enormous free coordinate."""
-    domain = Box([-1e308, 0.0], [1e308, 1e-308])
-    region = BoundingBoxRegion(domain, domain, RegionDefinition([[0.0, 5e-309]], [True], [True]))
-    result = sample_set_hit_and_run(
-        (region,),
-        ComponentLayout(([0, 1],), 2),
-        4,
-        np.random.default_rng(114),
-        steps_per_sample=1,
-        selection="random",
-        sample_design_space=True,
-        sampler=lambda box, count, rng: np.tile([1.0, 1.0], (count, 1)),
-    )
-    assert region.classify(result.samples).is_inside.all()
-    assert np.ptp(result.samples[:, 1]) > 0.0
-    np.testing.assert_allclose(
-        (result.samples[:, 0] - result.samples[:, 1]) / 1e-308, -0.5, atol=1e-12
-    )
-
-
-def test_measure_estimation_samples_wide_box_with_finite_analytic_measure() -> None:
-    """The box has width product two although its first width overflows."""
-    domain = Box([-1e308, 0.0], [1e308, 1e-308])
-    region = PlanarRegion(domain).generated(domain.as_array())
-    estimate = region.estimate_measure(16)
-    assert estimate.value == pytest.approx(2.0, rel=1e-12)
-    assert estimate.standard_error == pytest.approx(0.0, abs=1e-12)
-
-
-def test_exact_corner_pruning_keeps_a_necessary_wide_boundary_cut() -> None:
-    """The lower endpoint stays included; the open removed interval stays excluded."""
-    domain = Box([-1e308], [1e308])
-    region = CornerRemovalRegion(domain, check_redundancy_cadence=1).generated(domain.as_array())
-    with np.errstate(over="ignore"):
-        updated = region.updated((CornerCut([-1e308], [True]),))
-        np.testing.assert_array_equal(
-            updated.classify([[-1e308], [0.0], [1e308]]).is_inside, [True, False, False]
-        )
-
-
-@pytest.mark.parametrize("normalize", [False, True])
-def test_wide_planar_proposals_find_a_finite_separating_plane(normalize: bool) -> None:
-    """A plane near zero separates the analytic two-point extreme fixture."""
-    mask, cuts = planar_trimming_candidates(
-        [[-1e308], [1e308]], 1, [True, False], normalize_variables=normalize
-    )
-    assert np.any(~mask[0] & mask[1])
-    assert all(np.isfinite(cut.anchor).all() for cut in cuts)
-    assert all(abs(float(cut.anchor[0] / 1e308)) < 1e-12 for cut in cuts)
-    domain = Box([-1e308], [1e308])
-    for cut in cuts:
-        region = PlanarRegion(domain).generated(domain.as_array(), (cut,))
-        np.testing.assert_array_equal(region.classify(domain.as_array()).is_inside, [True, False])
-
-
-@pytest.mark.parametrize("normalize", [False, True])
-@pytest.mark.parametrize("vectorized", [False, True])
-def test_wide_corner_proposals_include_a_finite_kept_row_separator(
-    normalize: bool, vectorized: bool
-) -> None:
-    """All-corner search includes an open positive orthant anchored near zero."""
-    mask, cuts = corner_removal_candidates(
-        [[-1e308], [1e308]],
-        1,
-        [True, False],
-        normalize_variables=normalize,
-        use_vectorized_operations=vectorized,
-    )
-    eligible = ~mask[0] & mask[1]
-    assert eligible.any()
-    for selected in np.flatnonzero(eligible):
-        assert np.isfinite(cuts[selected].anchor).all()
-        assert abs(float(cuts[selected].anchor[0] / 1e308)) < 1e-12
-        domain = Box([-1e308], [1e308])
-        region = CornerRemovalRegion(domain).generated(domain.as_array(), (cuts[selected],))
-        np.testing.assert_array_equal(region.classify(domain.as_array()).is_inside, [True, False])
-
-
-@pytest.mark.parametrize("width", [1.0, 1e308])
-def test_simple_trimming_helpers_place_separators_at_the_analytic_midpoint(width: float) -> None:
+def test_simple_trimming_helpers_place_separators_at_the_analytic_midpoint() -> None:
     """A kept negative endpoint and rejected positive endpoint have midpoint zero."""
-    domain = Box([-width], [width])
-    plane_cuts = planar_cut_candidates([width], [[-width]])
-    corner_cuts = corner_cut_candidates([width], [[-width]])
+    domain = Box([-1.0], [1.0])
+    plane_cuts = planar_cut_candidates([1.0], [[-1.0]])
+    corner_cuts = corner_cut_candidates([1.0], [[-1.0]])
     assert plane_cuts, "distinct endpoints require a separating plane proposal"
     assert corner_cuts, "distinct endpoints require a separating corner proposal"
     for cut in plane_cuts:
-        np.testing.assert_allclose(cut.anchor / width, [0.0], atol=1e-12)
+        np.testing.assert_allclose(cut.anchor, [0.0], atol=1e-12)
         region = PlanarRegion(domain).generated(domain.as_array(), (cut,))
         np.testing.assert_array_equal(region.classify(domain.as_array()).is_inside, [True, False])
     for corner in corner_cuts:
-        np.testing.assert_allclose(corner.anchor / width, [0.0], atol=1e-12)
+        np.testing.assert_allclose(corner.anchor, [0.0], atol=1e-12)
         corner_region = CornerRemovalRegion(domain).generated(domain.as_array(), (corner,))
         np.testing.assert_array_equal(
             corner_region.classify(domain.as_array()).is_inside, [True, False]
         )
 
 
-def test_binary_trimming_frame_preserves_extreme_coordinate_ratios() -> None:
-    """Common rescaling keeps finite spans and restores the original physical coordinates."""
-    points = np.array([[-1e308, 2e307], [1e308, -4e307]])
-    work, exponent = _trimming_frame(points)
-    assert np.isfinite(np.ptp(work, axis=0)).all()
-    np.testing.assert_allclose(work[0, 1] / work[1, 1], -0.5, atol=1e-12)
-    np.testing.assert_allclose(np.ldexp(work, exponent), points, rtol=1e-15)
+def test_trimming_span_outside_the_float_range_reports_unavailable_geometry() -> None:
+    """The span 1e308 - (-1e308) = 2e308 exceeds the float64 maximum of 1.8e308.
 
-
-def test_unrepresentable_common_trimming_frame_reports_unavailable_geometry() -> None:
-    """A scale transform that loses a nonzero coordinate cannot return ordinary proposals."""
+    An unavailable proposal cannot appear as an ordinary proposal that removes no rows.
+    """
     points = [[-1e308, 1e-308], [1e308, -1e-308]]
-    with pytest.raises(TrimmingGeometryUnavailableError, match="trimming coordinates"):
+    with pytest.raises(TrimmingGeometryUnavailableError, match="floating-point range"):
         planar_trimming_candidates(points, 1, [True, False])
-    with pytest.raises(TrimmingGeometryUnavailableError, match="trimming coordinates"):
+    with pytest.raises(TrimmingGeometryUnavailableError, match="floating-point range"):
         corner_removal_candidates(points, 1, [True, False])
 
 

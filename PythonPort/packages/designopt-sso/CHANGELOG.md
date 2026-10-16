@@ -2,6 +2,45 @@
 
 ## Unreleased
 
+- Behavior change: Region, trimming, and set-walk arithmetic has one stated numeric domain: ordinary engineering
+  magnitudes in double precision. The README section "Supported numeric domain" states it. The rescue arithmetic for
+  values outside it is removed: the binary-exponent planar projections and unit-box half-spaces, the logarithmic
+  `PlanarCut.direction` fallback, the power-of-two trimming frame of the planar and corner proposals, the half-width
+  and logarithmic paths of a normalized `ConvexHullRegion.fit`, and the wide-box chord path of `sample_set_hit_and_run`.
+  Outside the domain, a local check now raises an error and does not change a membership label:
+  - `PlanarRegion.classify`, `convex_hull`, `sampling_box`, growth, and redundancy pruning raise
+    `GeometryUnavailableError` with `arithmetic-unavailable` status when a projection or a unit-box coefficient is not
+    finite. Before, scaled arithmetic returned finite values, and an infinite deficit could keep a decisive sign.
+    `sampling_box` still falls back to its envelope.
+  - `PlanarCut` raises `ValueError` when `inward_normal / normalization` is not finite or is zero in every entry.
+    Before, `direction` returned an equivalent unit direction.
+  - `planar_trimming_candidates` and `corner_removal_candidates` raise `TrimmingGeometryUnavailableError` when a span,
+    distance, projection, anchor, or cut direction is not finite. `planar_cut_candidates` and `corner_cut_candidates`
+    raise `ValueError` from the cut record. Before, a common power-of-two scale kept these proposals finite.
+  - A normalized `ConvexHullRegion.fit` raises `GeometryUnavailableError` when the physical volume is not finite or
+    underflows to zero. Before, logarithms combined the hull fraction and the widths.
+  - `sample_set_hit_and_run` with the default chord locator raises `ValueError` when a proposal box side length is not
+    finite. Before, the walk used unit coordinates for that box.
+  - Planar membership and reconstruction no longer raise `arithmetic-unavailable` when a coordinate subtraction rounds
+    away a nonzero operand and the projection then cancels. The pairwise rounding allowance decides membership, and
+    reconstruction uses the rounded threshold. This rounding occurs only when one coordinate is smaller than 2**-53
+    times the other.
+  The finite checks cannot detect precision loss in a finite result, such as `(1e308 - 1) - 1e308 == 0`.
+  The largest-magnitude scaling before a direction norm (`unit_directions` and the set-walk direction) stays, because it
+  sets the rounding of every in-domain direction. Removing it changed the results of two seeded convex-hull
+  component runs.
+- Planar membership uses the plain pairwise deficit `(a - x) @ w - 10*eps*(|a - x| @ |w|)` for anchor `a`, direction
+  `w`, and point `x`. The pairwise allowance stays: the threshold form `a @ w - x @ w` excluded 40 of 200 cut anchors
+  from their own half-spaces in a seeded six-dimensional probe. Trimming proposals, unit-box half-spaces, and growth use
+  plain differences and quotients. In-domain results are unchanged. On 10,000 random points in 50 random planar regions
+  of one to five dimensions, with coordinate magnitudes from 1e-6 to 1e6, membership labels are identical. Scores differ
+  by at most 6e-14 relative, because the matrix product sums the terms in a different order. Default box runs and
+  default component runs with planar regions (`x0**2 <= 1` and `x1**2 <= 0.25` on [-2, 2] x [-1, 1], seeds 19 and 7,
+  with one component per variable and with one two-variable component) give identical termination, iterations,
+  measures, and final geometry. Two-variable component runs with 100 samples and 8 iterations are also identical with
+  corner and bounding-box regions for both seeds, and with convex-hull regions for seed 19. `planar_deficits` is about
+  28 times faster: 10,000 two-dimensional points and 10 cuts take 1.7 ms instead of 48 ms. `PlanarRegion.classify` is
+  6 to 19 times faster on the same probes. The default two-variable planar runs take about 27% less time.
 - Behavior change: Each option, method, and record field has one name. These duplicate spellings are removed:
   `generate_candidate_space` on `BoundingBoxRegion`, `ConvexHullRegion`, `CornerRemovalRegion`, and `PlanarRegion`
   (use `generated`; `update_candidate_space` stays, because it merges evidence); `PlanarRegion.get_convex_hull`
@@ -227,8 +266,7 @@
   Keep the public constraint columns and positive engineering rejection signals unchanged.
 - Add an optional assignment-state cap and prune impossible required-member branches.
   Reuse prepared assignment inputs independently of per-search geometry caches. Validate custom sampler rows before conversion.
-- Stabilize region measures, growth, sampling, and trimming on extreme finite coordinates.
-  Distinguish empty regions and unavailable tolerance-expanded geometry. Admit configured exact geometry work before allocation.
+- Distinguish empty regions and unavailable tolerance-expanded geometry. Admit configured exact geometry work before allocation.
 - Attribute shared physical model work once across composite evaluators. Pass bound sampler limits through native sampling routes.
   Preserve partial-scoring policy.
 - Add batch iterators with explicit metrics-only retention. Keep aggregate batches and complete traces as the defaults.
@@ -241,7 +279,7 @@
 - Mask fixed coordinates in set sampling. Preserve proposal budgets and remove redundant output clipping.
 - Validate prediction and training column correspondence and compensation base schemas.
 - Prioritize witnessed family edges while retaining unresolved edges for later search.
-- Normalize planar reconstruction and preserve small domains and extreme finite coordinates.
+- Normalize planar reconstruction to unit-box coordinates and preserve small domains.
   Remove box-redundant cuts before counting intersections.
   Keep unavailable geometry separate from a completed empty region and from convergence evidence.
 - Preserve explicit model rejection through inactive projection masks and family solver adapters.

@@ -1,4 +1,4 @@
-"""Store read-only trimming proposal settings and the shared proposal coordinate frame.
+"""Store read-only trimming proposal settings.
 
 Region objects store these settings. The planar and corner region modules use them to construct
 sample-based cut proposals. Each proposal returns one geometry description and one removal-mask
@@ -16,10 +16,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
-
-from designopt.core.arrays import FloatArray
-
-from .base import TrimmingGeometryUnavailableError
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,38 +155,3 @@ def _validate_candidate_budget(value: int | None) -> None:
     """Require a positive non-Boolean proposal-count budget, or None for no budget."""
     if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 1):
         raise ValueError("maximum_candidates must be a positive integer or None")
-
-
-def _trimming_frame(points: FloatArray) -> tuple[FloatArray, int]:
-    """Return finite working coordinates and their common binary scale.
-
-    Parameters
-    ----------
-    points : FloatArray
-        Finite sample-major physical coordinates.
-
-    Returns
-    -------
-    tuple of numpy.ndarray and int
-        Working points and exponent E, with physical points equal to work * 2**E.
-        Ordinary coordinates retain E=0.
-
-    Raises
-    ------
-    TrimmingGeometryUnavailableError
-        A common rescaling would lose a nonzero coordinate.
-
-    A power-of-two rescaling preserves directions and anchor interpolation.
-    Use it only when spans or mean accumulation can overflow. This keeps the
-    scientific normalization choices separate from numerical representation.
-    """
-    maximum = float(np.max(np.abs(points)))
-    with np.errstate(over="ignore"):
-        widths = np.max(points, axis=0) - np.min(points, axis=0)
-    if np.all(np.isfinite(widths)) and maximum <= np.finfo(float).max / points.shape[0]:
-        return points, 0
-    exponent = int(np.frexp(maximum)[1])
-    working = np.ldexp(points, -exponent)
-    if np.any((points != 0.0) & (working == 0.0)):
-        raise TrimmingGeometryUnavailableError("trimming coordinates lose finite information")
-    return working, exponent
