@@ -1,0 +1,420 @@
+"""Test component shape samples and their limits.
+
+Shape samples are boundary designs taken from region evidence. They help later trimming keep the
+region outline. A row budget limits how many shape samples one call can add.
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from designopt.sso import (
+    Box,
+    ComponentLayout,
+    ComponentSsoOptions,
+    DesignEvaluation,
+    LeannessPolicy,
+    PlanarRegion,
+    RegionDefinition,
+    SamplingControls,
+    SamplingResult,
+    ShapeSamplingControls,
+    ShapeType,
+    optimize_components,
+    sample_component_shapes,
+)
+from designopt.sso.models import FloatArray
+
+
+def _regions_with_excluded_shapes() -> tuple[PlanarRegion, PlanarRegion]:
+    """Supply inside and excluded boundary evidence in noncontiguous coordinates."""
+    membership = np.array([False, True, True, False, False])
+    shape = np.ones(5, dtype=bool)
+    return (
+        PlanarRegion(
+            Box([0], [1]),
+            definition=RegionDefinition(
+                np.array([[0.1], [0.25], [0.5], [0.75], [0.9]]), membership, shape
+            ),
+            sampling_bounds=Box([0.25], [0.75]),
+        ),
+        PlanarRegion(
+            Box([0, 0], [1, 1]),
+            definition=RegionDefinition(
+                np.array([[0.1, 0.1], [0.2, 0.3], [0.4, 0.5], [0.6, 0.7], [0.9, 0.9]]),
+                membership,
+                shape,
+            ),
+            sampling_bounds=Box([0.2, 0.3], [0.6, 0.7]),
+        ),
+    )
+
+
+@pytest.mark.parametrize("shape_type, row_limit", [(ShapeType.SIMPLE, 3), (ShapeType.ADVANCED, 6)])
+def test_default_shapes_preserve_eligible_evidence_within_component_bounds(
+    shape_type: ShapeType, row_limit: int
+) -> None:
+    """Omit excluded extrema beyond the box while retaining in-box outside evidence."""
+    box = Box([0.2, 0.25, 0.3], [0.6, 0.75, 0.7])
+    shapes = sample_component_shapes(
+        _regions_with_excluded_shapes(),
+        ComponentLayout(([1], [0, 2]), 3),
+        box,
+        shape_type,
+        np.random.default_rng(19),
+        controls=ShapeSamplingControls(maximum_shape_samples=row_limit),
+    ).samples
+    assert shapes.shape == (row_limit, 3)
+    assert np.all(np.isfinite(shapes))
+    assert np.all(shapes >= box.lower) and np.all(shapes <= box.upper)
+    np.testing.assert_allclose(shapes.min(axis=0), [0.2, 0.25, 0.3], atol=1e-12)
+    np.testing.assert_allclose(shapes.max(axis=0), [0.6, 0.75, 0.7], atol=1e-12)
+
+
+@pytest.mark.parametrize("shape_type, row_limit", [(ShapeType.SIMPLE, 2), (ShapeType.ADVANCED, 5)])
+def test_shape_budget_applies_to_total_eligible_augmentation_rows(
+    shape_type: ShapeType, row_limit: int
+) -> None:
+    """The combined inside/outside or component rows must fit one total budget."""
+    with pytest.raises(ValueError, match="maximum_shape_samples"):
+        sample_component_shapes(
+            _regions_with_excluded_shapes(),
+            ComponentLayout(([1], [0, 2]), 3),
+            Box([0.2, 0.25, 0.3], [0.6, 0.75, 0.7]),
+            shape_type,
+            np.random.default_rng(19),
+            controls=ShapeSamplingControls(maximum_shape_samples=row_limit),
+        )
+
+
+@pytest.mark.parametrize("shape_type", [ShapeType.SIMPLE, ShapeType.ADVANCED])
+def test_excluded_shapes_outside_the_box_do_not_consume_shape_budget(shape_type: ShapeType) -> None:
+    """A region with no eligible boundary evidence returns no augmentation rows."""
+    region = PlanarRegion(
+        Box([0], [1]),
+        definition=RegionDefinition([[0.1], [0.9]], [False, False], [True, True]),
+        sampling_bounds=Box([0.4], [0.6]),
+    )
+    shapes = sample_component_shapes(
+        (region,),
+        ComponentLayout(([0],), 1),
+        Box([0.4], [0.6]),
+        shape_type,
+        np.random.default_rng(1),
+        controls=ShapeSamplingControls(maximum_shape_samples=0),
+    ).samples
+    assert shapes.shape == (0, 1)
+
+
+def test_custom_advanced_complements_outside_current_box_are_rejected() -> None:
+    """Complement coordinates must satisfy the current box before boundary assembly."""
+    with pytest.raises(ValueError, match="shape complements"):
+        sample_component_shapes(
+            _regions_with_excluded_shapes(),
+            ComponentLayout(([1], [0, 2]), 3),
+            Box([0.2, 0.25, 0.3], [0.6, 0.75, 0.7]),
+            ShapeType.ADVANCED,
+            np.random.default_rng(1),
+            controls=ShapeSamplingControls(
+                candidate_sampler=lambda regions, layout, count, rng, *, controls: SamplingResult(
+                    np.tile([0.1, 0.5, 0.5], (count, 1)), np.empty((0, 3)), count, 1
+                ),
+            ),
+        )
+
+
+def test_shape_work_is_preflighted_and_inside_outside_groups_stay_separate() -> None:
+    """Simple shapes keep distinct membership groups and honor the row cap."""
+    regions = (
+        PlanarRegion(
+            Box([0], [1]),
+            definition=RegionDefinition(
+                np.array([[0.1], [0.5], [0.8], [0.9]]),
+                np.array([True, True, False, False]),
+                np.ones(4, bool),
+            ),
+        ),
+        PlanarRegion(
+            Box([0], [1]),
+            definition=RegionDefinition(
+                np.array([[0.1], [0.3], [0.5], [0.9]]),
+                np.array([True, True, False, False]),
+                np.ones(4, bool),
+            ),
+        ),
+    )
+    layout = ComponentLayout(([0], [1]), 2)
+    with pytest.raises(ValueError, match="maximum_shape_samples"):
+        sample_component_shapes(
+            regions,
+            layout,
+            Box([0, 0], [1, 1]),
+            ShapeType.SIMPLE,
+            np.random.default_rng(1),
+            controls=ShapeSamplingControls(maximum_shape_samples=3),
+        )
+    shapes = sample_component_shapes(
+        regions,
+        layout,
+        Box([0, 0], [1, 1]),
+        ShapeType.SIMPLE,
+        np.random.default_rng(1),
+        controls=ShapeSamplingControls(maximum_shape_samples=4),
+    ).samples
+    assert shapes.shape == (4, 2)
+    np.testing.assert_allclose(shapes.min(axis=0), [0.1, 0.1], atol=1e-12)
+    np.testing.assert_allclose(shapes.max(axis=0), [0.9, 0.9], atol=1e-12)
+    # The declared inside group lies below these literal separating thresholds.
+    np.testing.assert_array_equal(shapes[:, 0] <= 0.5, shapes[:, 1] <= 0.3)
+    assert np.count_nonzero(shapes[:, 0] <= 0.5) == 2
+
+
+def test_advanced_shape_complements_use_the_configured_candidate_sampler() -> None:
+    """Each component's boundary is combined with the configured feasible complement."""
+    domain = Box([0], [1])
+    regions = (
+        PlanarRegion(domain).generated([[0.2], [0.8]]),
+        PlanarRegion(domain).generated([[0.3], [0.7]]),
+    )
+
+    def sampler(
+        regions: tuple[object, ...],
+        layout: ComponentLayout,
+        count: int,
+        rng: np.random.Generator,
+        *,
+        controls: SamplingControls,
+    ) -> SamplingResult:
+        """Provide literal feasible complements independent of implementation scheduling."""
+        return SamplingResult(np.tile([0.5, 0.6], (count, 1)), np.empty((0, 2)), count, 1)
+
+    shapes = sample_component_shapes(
+        regions,
+        ComponentLayout(([0], [1]), 2),
+        Box([0.2, 0.3], [0.8, 0.7]),
+        ShapeType.ADVANCED,
+        np.random.default_rng(0),
+        controls=ShapeSamplingControls(maximum_shape_samples=4, candidate_sampler=sampler),
+    ).samples
+    assert Box([0.2, 0.3], [0.8, 0.7]).classify(shapes)[0].all()
+    np.testing.assert_allclose(shapes.min(axis=0), [0.2, 0.3], atol=1e-12)
+    np.testing.assert_allclose(shapes.max(axis=0), [0.8, 0.7], atol=1e-12)
+    # One coordinate defines a boundary; the other uses its configured complement.
+    assert np.all(np.isclose(shapes[:, 0], 0.5) ^ np.isclose(shapes[:, 1], 0.6))
+
+
+@pytest.mark.parametrize("cap, completes", [(3, False), (4, True)])
+def test_advanced_complement_cap_applies_to_a_custom_candidate_sampler(
+    cap: int, completes: bool
+) -> None:
+    """Each complement call needs rows * components proposals, whatever sampler is configured."""
+    domain = Box([0], [1])
+    regions = (
+        PlanarRegion(domain).generated([[0.2], [0.8]]),
+        PlanarRegion(domain).generated([[0.3], [0.7]]),
+    )
+    received: list[SamplingControls] = []
+
+    def sampler(
+        regions: tuple[object, ...],
+        layout: ComponentLayout,
+        count: int,
+        rng: np.random.Generator,
+        *,
+        controls: SamplingControls,
+    ) -> SamplingResult:
+        """Return literal feasible complements and keep the received controls."""
+        received.append(controls)
+        return SamplingResult(np.tile([0.5, 0.6], (count, 1)), np.empty((0, 2)), count, 1)
+
+    candidate_controls = SamplingControls(maximum_evaluations=cap, maximum_padding=0)
+    controls = ShapeSamplingControls(
+        candidate_sampler=sampler, candidate_controls=candidate_controls
+    )
+    arguments = (
+        regions,
+        ComponentLayout(([0], [1]), 2),
+        Box([0.2, 0.3], [0.8, 0.7]),
+        ShapeType.ADVANCED,
+        np.random.default_rng(0),
+    )
+    if not completes:
+        # Two boundary rows in each of two components need at least four proposals.
+        with pytest.raises(RuntimeError, match="maximum_evaluations"):
+            sample_component_shapes(*arguments, controls=controls)
+        return
+    shapes = sample_component_shapes(*arguments, controls=controls)
+    assert shapes.samples.shape == (4, 2)
+    assert received and all(item == candidate_controls for item in received)
+    # The custom sampler reports two proposals and one batch for each component call.
+    assert (shapes.attempted_count, shapes.batches) == (4, 2)
+
+
+def shape_regions(*, second_has_definition: bool = True) -> tuple[PlanarRegion, PlanarRegion]:
+    """Make two unit components with manually specified boundary rows."""
+    definition = RegionDefinition([[0.0], [1.0]], [True, True], [True, True])
+    return (
+        PlanarRegion(Box([0], [1]), definition=definition),
+        PlanarRegion(
+            Box([0], [1]),
+            definition=definition if second_has_definition else None,
+        ),
+    )
+
+
+def test_simple_shape_completion_counts_local_rows() -> None:
+    """Two missing component coordinates require two local completion proposals."""
+    domain = Box([0, 0], [1, 1])
+    layout = ComponentLayout(([0], [1]), 2)
+    result = sample_component_shapes(
+        shape_regions(second_has_definition=False),
+        layout,
+        domain,
+        ShapeType.SIMPLE,
+        np.random.default_rng(9),
+    )
+    rows = result.samples
+    assert rows.shape == (2, 2)
+    assert result.padding_samples.shape == (0, 2)
+    assert np.all(domain.classify(rows)[0])
+    assert np.min(rows[:, 0]) == pytest.approx(0.0)
+    assert np.max(rows[:, 0]) == pytest.approx(1.0)
+    assert result.attempted_count == 2
+
+
+def test_advanced_shapes_report_complement_sampler_work() -> None:
+    """Two boundaries per component require eight local complement proposals."""
+    domain = Box([0, 0], [1, 1])
+    layout = ComponentLayout(([0], [1]), 2)
+    result = sample_component_shapes(
+        shape_regions(),
+        layout,
+        domain,
+        ShapeType.ADVANCED,
+        np.random.default_rng(9),
+    )
+    assert result.samples.shape == (4, 2)
+    assert result.padding_samples.shape == (0, 2)
+    assert np.all(domain.classify(result.samples)[0])
+    assert result.attempted_count == 8
+
+
+@pytest.mark.parametrize("phase", ["exploration", "consolidation"])
+def test_advanced_shapes_count_primary_and_complement_proposals_in_each_phase(phase: str) -> None:
+    """Count primary and complement proposals in the record of their iteration.
+
+    One rejected primary row keeps purity below the strict default target, so consolidation also
+    constructs shape evidence without an adaptive rollback. Two primary rows in two components
+    and eight complement proposals give twelve proposals.
+    """
+    generated = []
+
+    def sampler(
+        regions: object,
+        layout: ComponentLayout,
+        count: int,
+        rng: np.random.Generator,
+        *,
+        controls: SamplingControls,
+    ) -> SamplingResult:
+        """Return controlled feasible designs with truthful local proposal units."""
+        del regions, rng, controls
+        generated.append(count * len(layout.indices))
+        return SamplingResult(
+            np.full((count, layout.dimension), 0.5),
+            np.empty((0, layout.dimension)),
+            count * len(layout.indices),
+            1,
+        )
+
+    domain = Box([0, 0], [1, 1])
+    layout = ComponentLayout(([0], [1]), 2)
+
+    def mixed(samples: FloatArray) -> DesignEvaluation:
+        """Reject one primary row so consolidation must construct shape evidence."""
+        deficits = -np.ones((len(samples), 1))
+        deficits[-1, 0] = 1.0
+        return DesignEvaluation(deficits, np.empty((len(samples), 0)))
+
+    options = dict(
+        maximum_exploration_iterations=int(phase == "exploration"),
+        maximum_consolidation_iterations=int(phase == "consolidation"),
+        number_samples=2,
+        candidate_sampler=sampler,
+        use_padding=False,
+        shape_type=ShapeType.ADVANCED,
+        adaptive_growth=False,
+        apply_leanness=LeannessPolicy.NEVER,
+    )
+    result = optimize_components(
+        mixed,
+        shape_regions(),
+        domain,
+        layout,
+        options=ComponentSsoOptions(**options),
+        rng=np.random.default_rng(2),
+    )
+    assert sum(generated) == 12
+    assert result.iterations[0].sampler_proposals == 12
+    assert result.iterations[0].number_shape_samples_used == 4
+
+
+def _strictly_good(points: np.ndarray) -> DesignEvaluation:
+    """Label every evaluated controlled design acceptable and useful."""
+    return DesignEvaluation(-np.ones((len(points), 1)), np.empty((len(points), 0)))
+
+
+def _fixed_shape_sampler(rows: list[list[float]]) -> object:
+    """Return a custom shape sampler that reports fixed rows and no sampling work."""
+
+    def sampler(*args: object, controls: ShapeSamplingControls) -> SamplingResult:
+        points = np.asarray(rows, dtype=float)
+        return SamplingResult(points, np.empty((0, points.shape[1])), 0, 0)
+
+    return sampler
+
+
+@pytest.mark.parametrize("outside", [0.3, np.nextafter(0.4, -np.inf)])
+def test_custom_shape_sampler_rows_outside_current_box_are_rejected(outside: float) -> None:
+    """Custom augmentation cannot exceed the current box, even by one representable step."""
+    with pytest.raises(ValueError, match="shape_sampler"):
+        optimize_components(
+            _strictly_good,
+            [0.5],
+            Box([0], [1]),
+            ComponentLayout(([0],), 1),
+            options=ComponentSsoOptions(
+                maximum_exploration_iterations=1,
+                maximum_consolidation_iterations=0,
+                number_samples=1,
+                growth_rate=0.1,
+                adaptive_growth=False,
+                shape_sampler=_fixed_shape_sampler([[outside]]),
+            ),
+            rng=np.random.default_rng(2),
+        )
+
+
+def test_custom_shape_sampler_cannot_exceed_total_row_budget() -> None:
+    """Valid custom coordinates remain subject to the total shape row cap."""
+    with pytest.raises(ValueError, match="maximum_shape_samples"):
+        optimize_components(
+            _strictly_good,
+            [0.5],
+            Box([0], [1]),
+            ComponentLayout(([0],), 1),
+            options=ComponentSsoOptions(
+                maximum_exploration_iterations=1,
+                maximum_consolidation_iterations=0,
+                number_samples=1,
+                growth_rate=0.1,
+                adaptive_growth=False,
+                maximum_shape_samples=2,
+                shape_sampler=_fixed_shape_sampler([[0.45], [0.5], [0.55]]),
+            ),
+            rng=np.random.default_rng(2),
+        )

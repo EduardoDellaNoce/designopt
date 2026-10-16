@@ -1,0 +1,562 @@
+"""Test samplers that draw designs inside component candidate regions.
+
+Rejection samplers draw proposals in a box and keep the designs inside the regions. The
+hit-and-run sampler moves along chords inside the regions; a chord is the segment of a line that
+lies inside a region. Proposal budgets and cancellation stop sampling work.
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+
+import numpy as np
+import pytest
+
+from designopt.core.arrays import FloatArray
+from designopt.sso import (
+    AnalyticalRegion,
+    BoundingBoxRegion,
+    Box,
+    ComponentLayout,
+    RegionDefinition,
+    SamplingControls,
+    SamplingResult,
+    sample_all_feasible,
+    sample_individual_feasible,
+    sample_set_hit_and_run,
+)
+
+
+def test_component_sampling() -> None:
+    regions = (
+        BoundingBoxRegion(
+            Box(np.zeros(2), np.ones(2)), Box(np.array([0.0, 0.0]), np.array([0.5, 1.0]))
+        ),
+    )
+    layout = ComponentLayout((np.array([0, 1]),), 2)
+    result = sample_all_feasible(regions, layout, 30, np.random.default_rng(1))
+    assert result.samples.shape == (30, 2)
+    assert np.all(regions[0].classify(result.samples).is_inside)
+    individual = sample_individual_feasible(regions, layout, 20, np.random.default_rng(2))
+    assert individual.samples.shape == (20, 2)
+    assert np.all(regions[0].classify(individual.samples).is_inside)
+    hit_and_run = sample_set_hit_and_run(regions, layout, 15, np.random.default_rng(4))
+    assert hit_and_run.samples.shape == (15, 2)
+    assert np.all(regions[0].classify(hit_and_run.samples).is_inside)
+
+
+def test_all_and_individual_sampler_options_are_forwarded() -> None:
+    """Forward one read-only-style option mapping at every sampling call."""
+
+    calls: list[tuple[int, int, float]] = []
+
+    def fixed_sampler(
+        box: Box,
+        number_samples: int,
+        rng: np.random.Generator,
+        **options: object,
+    ) -> np.ndarray:
+        del rng
+        value = float(options["value"])
+        calls.append((box.dimension, number_samples, value))
+        return np.full((number_samples, box.dimension), value)
+
+    regions = (
+        BoundingBoxRegion(Box(np.zeros(1), np.ones(1))),
+        BoundingBoxRegion(Box(np.zeros(1), np.ones(1))),
+    )
+    layout = ComponentLayout((np.array([0]), np.array([1])), 2)
+    options: Mapping[str, object] = {"value": 0.25}
+    all_result = sample_all_feasible(
+        regions,
+        layout,
+        3,
+        np.random.default_rng(1),
+        sampler=fixed_sampler,
+        sampling_method_options=options,
+    )
+    individual = sample_individual_feasible(
+        regions,
+        layout,
+        3,
+        np.random.default_rng(2),
+        sampler=fixed_sampler,
+        sampling_method_options=options,
+    )
+    np.testing.assert_allclose(all_result.samples, 0.25)
+    np.testing.assert_allclose(individual.samples, 0.25)
+    assert calls
+    np.testing.assert_allclose([value for _, _, value in calls], 0.25, atol=1e-12)
+
+
+def test_feasible_sampler_families_use_the_supplied_base_sampler() -> None:
+    """Both feasible sampler families retain the controlled three-quarter point.
+
+    Repeated interior points make sampler forwarding visible without random-draw assumptions.
+    """
+    region = BoundingBoxRegion(Box(np.zeros(1), np.ones(1)))
+    layout = ComponentLayout((np.array([0]),), 1)
+    base_calls: list[int] = []
+
+    def base_sampler(
+        box: Box,
+        count: int,
+        rng: np.random.Generator,
+    ) -> np.ndarray:
+        """Repeat the three-quarter point so the forwarded sampler is observable."""
+
+        base_calls.append(count)
+        del rng
+        return np.broadcast_to(box.lower + 0.75 * box.lengths, (count, box.dimension)).copy()
+
+    all_result = sample_all_feasible(
+        (region,),
+        layout,
+        4,
+        np.random.default_rng(1),
+        controls=SamplingControls(maximum_evaluations=4, maximum_padding=0),
+        sample_design_space=True,
+        sampler=base_sampler,
+    )
+    individual_result = sample_individual_feasible(
+        (region,),
+        layout,
+        4,
+        np.random.default_rng(2),
+        controls=SamplingControls(maximum_evaluations=4, maximum_padding=0),
+        sample_design_space=True,
+        sampler=base_sampler,
+    )
+    assert all_result.samples.shape == (4, 1)
+    assert individual_result.samples.shape == (4, 1)
+    np.testing.assert_allclose(all_result.samples, 0.75, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(individual_result.samples, 0.75, rtol=0, atol=1e-12)
+    assert base_calls
+
+
+@pytest.mark.parametrize("sample", [sample_all_feasible, sample_individual_feasible])
+def test_sampler_rejects_outside_proposals_for_uninitialized_regions(
+    sample: Callable[..., SamplingResult],
+) -> None:
+    """Initialization semantics cannot bypass the declared proposal box."""
+    bounds = Box([0.0, 0.0], [1.0, 1.0])
+    with pytest.raises(ValueError, match="proposal box"):
+        sample(
+            [BoundingBoxRegion(bounds)],
+            ComponentLayout((np.array([0, 1]),), 2),
+            2,
+            np.random.default_rng(1),
+            sampler=lambda box, n, rng: np.full((n, 2), 2.0),
+        )
+
+
+@pytest.mark.parametrize("sampler_function", [sample_all_feasible, sample_individual_feasible])
+def test_refill_uses_only_needed_rows_within_remaining_allowance(
+    sampler_function: Callable[..., SamplingResult],
+) -> None:
+    """Three then one feasible points fill four rows using only five proposals."""
+    region = AnalyticalRegion(Box([0], [1]), score_function=lambda x: 0.1 - x[:, 0])
+    layout = ComponentLayout((np.array([0]),), 1)
+
+    def sampler(box: Box, count: int, rng: np.random.Generator) -> FloatArray:
+        """Put one rejected point in the initial four-point proposal."""
+        return np.array([[0], [0.5], [0.5], [0.5]]) if count == 4 else np.full((count, 1), 0.5)
+
+    result = sampler_function(
+        [region],
+        layout,
+        4,
+        np.random.default_rng(4),
+        controls=SamplingControls(maximum_evaluations=5),
+        sampler=sampler,
+    )
+    assert result.attempted_count == 5
+    np.testing.assert_allclose(result.samples, np.full((4, 1), 0.5), atol=1e-12)
+
+
+def test_individual_sampler_obeys_global_total_and_optional_component_caps() -> None:
+    """Two independent components cannot double a four-proposal operation cap."""
+    regions = [BoundingBoxRegion(Box([0], [1])) for _ in range(2)]
+    layout = ComponentLayout((np.array([0]), np.array([1])), 2)
+    with pytest.raises(RuntimeError, match="sampling limit"):
+        sample_individual_feasible(
+            regions,
+            layout,
+            4,
+            np.random.default_rng(1),
+            controls=SamplingControls(maximum_evaluations=4),
+        )
+    result = sample_individual_feasible(
+        regions,
+        layout,
+        4,
+        np.random.default_rng(1),
+        controls=SamplingControls(maximum_evaluations=8),
+        maximum_evaluations_per_component=4,
+    )
+    assert result.attempted_count == 8
+    assert np.all(result.samples >= 0) and np.all(result.samples <= 1)
+
+
+def test_sampling_proposal_budget_and_cancellation_stop_sampling() -> None:
+    """Two proposals cannot supply three rows, and cancellation stops before any proposal."""
+    region = BoundingBoxRegion(Box([0], [1]))
+    layout = ComponentLayout((np.array([0]),), 1)
+    with pytest.raises(RuntimeError, match="sampling limit"):
+        sample_all_feasible(
+            [region],
+            layout,
+            3,
+            np.random.default_rng(1),
+            controls=SamplingControls(maximum_evaluations=2, maximum_padding=0),
+        )
+    with pytest.raises(RuntimeError, match="cancelled"):
+        sample_all_feasible(
+            [region], layout, 1, np.random.default_rng(1), cancellation=lambda: True
+        )
+
+
+@pytest.mark.parametrize("sample", [sample_individual_feasible, sample_set_hit_and_run])
+def test_empty_sampling_validates_component_width_and_options(sample: object) -> None:
+    """Zero requested rows retain their column layout and validation without invoking a sampler."""
+    layout = ComponentLayout((np.array([0, 1]),), 2)
+    with pytest.raises(ValueError, match="dimension"):
+        sample([BoundingBoxRegion(Box([0], [1]))], layout, 0, np.random.default_rng(1))
+    with pytest.raises(TypeError, match="options"):
+        sample(
+            [BoundingBoxRegion(Box([0, 0], [1, 1]))],
+            layout,
+            0,
+            np.random.default_rng(1),
+            sampling_method_options={1: 2},
+        )
+    result = sample([BoundingBoxRegion(Box([0, 0], [1, 1]))], layout, 0, np.random.default_rng(1))
+    assert result.samples.shape == (0, 2)
+    assert result.attempted_count == 0
+
+
+def test_individual_sampler_returns_finite_padding_in_layout_order() -> None:
+    """Assemble full padding designs for noncontiguous component indices."""
+
+    layout = ComponentLayout((np.array([2, 0]), np.array([1])), 3)
+    regions = (
+        BoundingBoxRegion(
+            Box(np.zeros(2), np.ones(2)),
+            Box(np.zeros(2), np.array([0.2, 0.3])),
+            sampling_box_slack=1.0,
+        ),
+        BoundingBoxRegion(
+            Box(np.zeros(1), np.ones(1)),
+            Box(np.array([0.4]), np.array([0.6])),
+            sampling_box_slack=1.0,
+        ),
+    )
+    sampled = sample_individual_feasible(
+        regions,
+        layout,
+        12,
+        np.random.default_rng(8),
+        controls=SamplingControls(maximum_padding=None),
+    )
+    assert np.all(sampled.samples[:, 2] <= 0.2)
+    assert np.all(sampled.samples[:, 0] <= 0.3)
+    assert np.all((sampled.samples[:, 1] >= 0.4) & (sampled.samples[:, 1] <= 0.6))
+    assert sampled.padding_samples.shape[0] > 0
+    assert np.all(np.isfinite(sampled.padding_samples))
+
+
+def test_individual_sampler_can_preserve_an_explicit_partial_partition() -> None:
+    """The opt-out retains unassigned columns as unavailable not-a-number (NaN) values."""
+
+    layout = ComponentLayout((np.array([0]),), 2, require_complete=False)
+    region = BoundingBoxRegion(Box(np.zeros(1), np.ones(1)))
+    with pytest.raises(ValueError, match="complete zero-based partition"):
+        sample_individual_feasible(
+            (region,),
+            layout,
+            3,
+            np.random.default_rng(1),
+        )
+    sampled = sample_individual_feasible(
+        (region,),
+        layout,
+        3,
+        np.random.default_rng(1),
+        require_complete_component_partition=False,
+    )
+    assert np.all(np.isfinite(sampled.samples[:, 0]))
+    assert np.all(np.isnan(sampled.samples[:, 1]))
+
+
+def test_hit_and_run_direction_options_are_forwarded_and_reproducible() -> None:
+    """Pass scoped options to the direction sampler; a repeated seed repeats the walk."""
+
+    option_values: list[float] = []
+
+    def directions(
+        box: Box,
+        number_samples: int,
+        rng: np.random.Generator,
+        **options: object,
+    ) -> np.ndarray:
+        del box, rng
+        value = float(options["direction"])
+        option_values.append(value)
+        return np.full((number_samples, 1), value)
+
+    region = BoundingBoxRegion(Box(np.zeros(1), np.ones(1))).generated([[0.2], [0.8]])
+    layout = ComponentLayout((np.array([0]),), 1)
+    first = sample_set_hit_and_run(
+        (region,),
+        layout,
+        3,
+        np.random.default_rng(17),
+        number_candidate_samples=6,
+        sampler=directions,
+        sampling_method_options={"direction": 1.0},
+    )
+    second = sample_set_hit_and_run(
+        (region,),
+        layout,
+        3,
+        np.random.default_rng(17),
+        number_candidate_samples=6,
+        sampler=directions,
+        sampling_method_options={"direction": 1.0},
+    )
+    np.testing.assert_allclose(first.samples, second.samples, rtol=0.0, atol=1e-15)
+    assert option_values
+    np.testing.assert_allclose(option_values, 1.0, atol=1e-12)
+
+
+def test_hit_and_run_honors_padding_caps_and_rejects_a_proposal_cap() -> None:
+    """Hit-and-run returns no padding, and its walk budgets replace a proposal cap."""
+
+    region = BoundingBoxRegion(Box(np.zeros(1), np.ones(1))).generated([[0.2], [0.8]])
+    layout = ComponentLayout((np.array([0]),), 1)
+    sampled = sample_set_hit_and_run(
+        (region,),
+        layout,
+        2,
+        np.random.default_rng(3),
+        controls=SamplingControls(maximum_padding=0),
+        number_candidate_samples=4,
+    )
+    assert sampled.samples.shape == (2, 1)
+    assert sampled.padding_samples.shape == (0, 1)
+    with pytest.raises(ValueError, match="maximum_evaluations"):
+        sample_set_hit_and_run(
+            (region,),
+            layout,
+            2,
+            np.random.default_rng(3),
+            controls=SamplingControls(maximum_evaluations=100),
+        )
+
+
+def test_hit_and_run_accepts_coordinate_directions() -> None:
+    """A zero direction component leaves that coordinate unchanged."""
+    bounds = Box([0.0, 0.0], [1.0, 1.0])
+    region = BoundingBoxRegion(
+        bounds,
+        Box([0.2, 0.2], [0.8, 0.8]),
+        RegionDefinition([[0.2, 0.5], [0.8, 0.5]], [True, True]),
+    )
+    result = sample_set_hit_and_run(
+        [region],
+        ComponentLayout((np.array([0, 1]),), 2),
+        2,
+        np.random.default_rng(1),
+        sampler=lambda box, n, rng: np.tile([1.0, 0.0], (n, 1)),
+        number_candidate_samples=2,
+    )
+    assert result.samples.shape == (2, 2)
+    np.testing.assert_allclose(result.samples[:, 1], [0.5, 0.5], rtol=0, atol=1e-12)
+    assert np.all(region.classify(result.samples).is_inside)
+
+
+@pytest.mark.parametrize("magnitude", [1.0, 1e-310])
+def test_set_walk_moves_only_in_free_coordinates(magnitude: float) -> None:
+    """Move inside a horizontal interval for ordinary and tiny directions.
+
+    Both supplied direction coordinates are nonzero. The fixed coordinate
+    must be masked before normalization and bounded chord construction.
+    """
+    region = BoundingBoxRegion(Box([0, 0], [1, 1])).generated([[0.2, 0.4], [0.8, 0.4]])
+
+    def directions(box: Box, number_samples: int, rng: np.random.Generator) -> np.ndarray:
+        """Return controlled equal direction components for each requested row."""
+        del box, rng
+        return np.full((number_samples, 2), magnitude)
+
+    result = sample_set_hit_and_run(
+        (region,),
+        ComponentLayout(([0, 1],), 2),
+        8,
+        np.random.default_rng(31),
+        sampler=directions,
+        steps_per_sample=1,
+        selection="random",
+    )
+    np.testing.assert_allclose(result.samples[:, 1], 0.4, atol=1e-12)
+    assert np.all((result.samples[:, 0] > 0.2) & (result.samples[:, 0] < 0.8))
+    assert np.ptp(result.samples[:, 0]) > 0.1
+    assert region.classify(result.samples).is_inside.all()
+
+
+def test_set_walk_preserves_a_single_point_candidate() -> None:
+    """Return a fixed candidate point when its proposal box has no free coordinate.
+
+    A zero-dimensional proposal box has no chord direction. Its retained seed
+    remains the only valid chain state.
+    """
+    region = BoundingBoxRegion(Box([0, 0], [1, 1])).generated([[0.3, 0.4]])
+    result = sample_set_hit_and_run(
+        (region,),
+        ComponentLayout(([0, 1],), 2),
+        3,
+        np.random.default_rng(31),
+        selection="random",
+    )
+    np.testing.assert_allclose(result.samples, [[0.3, 0.4]] * 3, atol=1e-12)
+
+
+def test_hit_and_run_uses_supplied_direction_boundary_and_selection() -> None:
+    """Selected hit-and-run points remain feasible under the supplied chord and selection rules.
+
+    The containing interval gives an analytic chord. Callback observations identify the supplied
+    refinement depth and candidate pool size without requiring internal invocation counts.
+    """
+    region = BoundingBoxRegion(Box(np.zeros(1), np.ones(1)))
+    layout = ComponentLayout((np.array([0]),), 1)
+    base_calls: list[int] = []
+
+    def base_sampler(
+        box: Box,
+        count: int,
+        rng: np.random.Generator,
+    ) -> np.ndarray:
+        """Repeat the three-quarter point so the forwarded sampler is observable."""
+
+        base_calls.append(count)
+        del rng
+        return np.broadcast_to(box.lower + 0.75 * box.lengths, (count, box.dimension)).copy()
+
+    selection_calls: list[int] = []
+    boundary_calls: list[int] = []
+
+    def boundary(
+        candidate: object,
+        current: np.ndarray,
+        direction: np.ndarray,
+        box: Box,
+        steps: int,
+    ) -> tuple[float, float]:
+        """Return the containing box chord and record refinement options."""
+
+        del candidate
+        boundary_calls.append(steps)
+        with np.errstate(divide="ignore"):
+            first = np.where(
+                direction > 0,
+                (box.lower - current) / direction,
+                (box.upper - current) / direction,
+            )
+            second = np.where(
+                direction > 0,
+                (box.upper - current) / direction,
+                (box.lower - current) / direction,
+            )
+        return float(np.max(first)), float(np.min(second))
+
+    def selection(
+        reference: np.ndarray,
+        candidates: np.ndarray,
+        count: int,
+        rng: np.random.Generator,
+    ) -> np.ndarray:
+        """Select the leading candidate rows and record their pool size."""
+
+        del reference, rng
+        selection_calls.append(candidates.shape[0])
+        return np.arange(count)
+
+    hit_result = sample_set_hit_and_run(
+        (region,),
+        layout,
+        4,
+        np.random.default_rng(3),
+        number_candidate_samples=8,
+        boundary_refinement_steps=5,
+        boundary_locator=boundary,  # type: ignore[arg-type]
+        sampler=base_sampler,
+        selection_strategy=selection,
+        sample_design_space=True,
+    )
+    assert hit_result.samples.shape == (4, 1)
+    assert region.classify(hit_result.samples).is_inside.all()
+    assert selection_calls
+    assert set(selection_calls) == {8}
+    assert boundary_calls
+    assert all(value == 5 for value in boundary_calls)
+    assert base_calls
+
+
+def test_hit_and_run_accepts_scoped_line_search_and_distance_options() -> None:
+    """Scoped refinement and distance choices return the requested feasible sample rows."""
+    region = BoundingBoxRegion(Box(np.zeros(1), np.ones(1)))
+    layout = ComponentLayout((np.array([0]),), 1)
+    base_calls: list[int] = []
+
+    def base_sampler(
+        box: Box,
+        count: int,
+        rng: np.random.Generator,
+    ) -> np.ndarray:
+        """Repeat the three-quarter point so the forwarded sampler is observable."""
+
+        base_calls.append(count)
+        del rng
+        return np.broadcast_to(box.lower + 0.75 * box.lengths, (count, box.dimension)).copy()
+
+    configured_hit_result = sample_set_hit_and_run(
+        (region,),
+        layout,
+        3,
+        np.random.default_rng(4),
+        number_candidate_samples=6,
+        boundary_refinement_steps=4,
+        selection_distance_options={
+            "NormalizeDimensions": False,
+            "Distance": "cityblock",
+        },
+        sampler=base_sampler,
+    )
+    assert configured_hit_result.samples.shape == (3, 1)
+    assert region.classify(configured_hit_result.samples).is_inside.all()
+    assert base_calls
+
+
+def test_hit_and_run_rejects_a_box_side_length_outside_the_float_range() -> None:
+    """The side length 1e308 - (-1e308) = 2e308 exceeds the float64 maximum of 1.8e308."""
+    domain = Box([-1e308], [1e308])
+    region = BoundingBoxRegion(domain, domain, RegionDefinition([[0.0]], [True], [True]))
+    with pytest.raises(ValueError, match="side length"):
+        sample_set_hit_and_run((region,), ComponentLayout(([0],), 1), 4, np.random.default_rng(114))
+
+
+def test_hit_and_run_cancellation_stops_sampling() -> None:
+    """Seeded chains respect the cooperative stop."""
+    region = BoundingBoxRegion.fit(Box([0], [1]), [[0.5]], [1])
+    layout = ComponentLayout((np.array([0]),), 1)
+    with pytest.raises(RuntimeError, match="cancelled"):
+        sample_set_hit_and_run(
+            [region],
+            layout,
+            1,
+            np.random.default_rng(1),
+            cancellation=lambda: True,
+        )

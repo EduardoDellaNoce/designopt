@@ -1,0 +1,306 @@
+"""Test box trimming, removal orders, box growth, and box measures.
+
+Box trimming removes requested sample rows by moving box faces. It keeps viable rows when a cut
+can do so. A removal order lists rows in the sequence that trimming tries to remove them.
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+
+import numpy as np
+import pytest
+
+from designopt.core.geometry import bounding_boxes
+from designopt.sso import (
+    Box,
+    BoxTrimmingControls,
+    TrimmingOrderMode,
+    TrimmingPasses,
+    box_measure_minimum_length,
+    box_measure_volume,
+    grow_box,
+    growth_rate_adaptation_linear,
+    growth_rate_adaptation_volume,
+    growth_rate_adaptation_volume_conservative,
+    make_box_lean,
+    trim_box,
+    trimming_order,
+)
+
+
+def test_box_validation_geometry_and_measure() -> None:
+    """Classify a rectangle and measure its area and weighted shortest side.
+
+    Side lengths two and four give area eight. Weighting the first side by two gives length one.
+    """
+
+    box = Box(np.array([-1.0, 0.0]), np.array([1.0, 4.0]))
+    assert box.dimension == 2
+    np.testing.assert_array_equal(box.classify([[0, 2], [2, 2]])[0], [True, False])
+    assert box_measure_volume(box) == pytest.approx(8.0, abs=1e-12)
+    assert box_measure_minimum_length(box, weight=[2, 1]) == pytest.approx(1.0, abs=1e-12)
+    with pytest.raises(ValueError, match="bounds"):
+        Box(np.array([1.0]), np.array([0.0]))
+
+
+@pytest.mark.parametrize("measure", [box_measure_volume, box_measure_minimum_length])
+@pytest.mark.parametrize("weight", [0, -1, np.nan, np.inf])
+def test_box_measures_reject_invalid_exponents_and_divisors(
+    measure: Callable[..., float],
+    weight: float,
+) -> None:
+    """Both public weight input and result rules reject nonpositive or NaN or infinite values."""
+    with pytest.raises(ValueError, match="weight"):
+        measure(Box([0, 0], [2, 3]), weight=weight)
+
+
+def test_grow_box_clips_to_domain() -> None:
+    """Grow each bound by 0.3 and clip it to the unit-square domain.
+
+    Coordinate limits prevent the first lower bound from extending below zero.
+    """
+
+    domain = Box(np.zeros(2), np.ones(2))
+    grown = grow_box(Box(np.array([0.25, 0.4]), np.array([0.5, 0.6])), domain, 0.3)
+    np.testing.assert_allclose(grown.as_array(), [[0, 0.1], [0.8, 0.9]])
+
+
+def test_growth_adapters_return_linear_and_volume_factors() -> None:
+    """Return the linear fraction and two-dimensional volume growth factors.
+
+    Linear adaptation uses the purity-to-target ratio. Volume adaptation takes its square root
+    in two dimensions; the conservative rule omits the purity-to-target factor.
+    """
+
+    assert growth_rate_adaptation_linear(0.4, 0.8) == pytest.approx(0.5, abs=1e-7)
+    assert growth_rate_adaptation_volume(0.6, 0.8, 2, 0.0) == pytest.approx(
+        np.sqrt((0.2 * 0.6) / (0.4 * 0.8)), abs=1e-7
+    )
+    assert growth_rate_adaptation_volume_conservative(0.6, 0.8, 2, 0.0) == pytest.approx(
+        np.sqrt(0.2 / 0.4), abs=1e-7
+    )
+
+
+def test_trim_box_removes_bad_end() -> None:
+    samples = np.array([[0.0], [0.5], [1.0]])
+    result, measure = trim_box(
+        samples,
+        np.array([True, True, False]),
+        np.array([2]),
+        Box(np.array([0.0]), np.array([1.0])),
+        slack=0.5,
+    )
+    assert result.upper[0] == pytest.approx(0.75, abs=1e-7)
+    assert measure == pytest.approx(0.75, abs=1e-7)
+
+
+def test_anchored_passes_inside_the_unanchored_box_count_as_completed() -> None:
+    """Every viable anchor stays inside the unanchored result, so all four passes count."""
+    result = trim_box(
+        [[0.1], [0.3], [0.5], [0.9]], [True, True, True, False], [3], Box([0.0], [1.0])
+    )
+    # The upper cut halfway between 0.5 and 0.9 keeps all three viable rows.
+    np.testing.assert_allclose(result.candidate_box.as_array(), [[0.0], [0.7]], atol=1e-12)
+    assert result.measure == pytest.approx(0.7, abs=1e-12)
+    assert result.passes_completed == 4
+    assert result.search_complete
+    assert result.residual_exclusions == 0
+
+
+@pytest.mark.parametrize(
+    ("passes", "maximum_passes", "completed", "complete"),
+    [
+        (TrimmingPasses.FULL, None, 4, True),
+        (TrimmingPasses.REDUCED, None, 4, True),
+        (TrimmingPasses.FULL, 3, 3, False),
+    ],
+)
+def test_mixed_duplicate_and_new_anchored_passes_keep_counts_and_box(
+    passes: TrimmingPasses, maximum_passes: int | None, completed: int, complete: bool
+) -> None:
+    """Anchors 0.6 and 0.9 repeat the unanchored pass; anchor 0.1 needs a new pass."""
+    result = trim_box(
+        [[0.1], [0.4], [0.6], [0.9]],
+        [True, False, True, True],
+        [1],
+        Box([0.0], [1.0]),
+        passes=passes,
+        controls=BoxTrimmingControls(maximum_passes=maximum_passes),
+    )
+    # The lower cut at 0.5 (measure 0.5) beats the anchor-0.1 upper cut at 0.25.
+    np.testing.assert_allclose(result.candidate_box.as_array(), [[0.5], [1.0]], atol=1e-12)
+    assert result.measure == pytest.approx(0.5, abs=1e-12)
+    assert result.passes_completed == completed
+    assert result.search_complete is complete
+    assert result.residual_exclusions == 0
+
+
+@pytest.mark.parametrize("passes", list(TrimmingPasses))
+def test_fixed_coordinate_removes_rejection_without_losing_viable_rows(
+    passes: TrimmingPasses,
+) -> None:
+    """Retain both viable rows and remove an exterior rejection in a zero-volume box."""
+    samples = np.array([[0.0, 0.2], [0.0, 0.4], [0.0, 0.9]])
+    result = trim_box(
+        samples,
+        [True, True, False],
+        [2],
+        Box(np.array([0.0, 0.0]), np.array([0.0, 1.0])),
+        passes=passes,
+    )
+    np.testing.assert_array_equal(result.candidate_box.classify(samples)[0], [True, True, False])
+    assert result.residual_exclusions == 0
+    assert result.measure == pytest.approx(0.0, abs=1e-12)
+
+
+@pytest.mark.parametrize("passes", list(TrimmingPasses))
+def test_zero_volume_keeps_larger_viable_group_after_excluding_interior_rejection(
+    passes: TrimmingPasses,
+) -> None:
+    """Remove an interior rejection and keep the two-row viable group among tied cuts."""
+    samples = np.array([[0.0, 0.05], [0.0, 0.1], [0.0, 0.5], [0.0, 0.6]])
+    result = trim_box(
+        samples,
+        [True, False, True, True],
+        [1],
+        Box(np.array([0.0, 0.0]), np.array([0.0, 1.0])),
+        passes=passes,
+    )
+    np.testing.assert_array_equal(
+        result.candidate_box.classify(samples)[0], [False, False, True, True]
+    )
+    assert result.residual_exclusions == 0
+
+
+def test_box_exact_measure_tie_uses_canonical_geometry() -> None:
+    """A tied objective selects the same geometry under reversed removal orders."""
+    samples = [[0.5], [0.2], [0.1], [0.9]]
+    result = trim_box(
+        samples,
+        [False, True, True, True],
+        [0],
+        Box([0], [1]),
+        measure=lambda box, fraction: 1.0,
+        passes="single",
+    )
+    np.testing.assert_allclose(result.candidate_box.as_array(), [[0], [0.35]], atol=1e-12)
+
+    # Both excluded rows precede the same kept anchors in opposite orders.
+    tied = [[0.5], [0.6], [0.2], [0.1], [0.9]]
+    for order in ([[0, 1], [1, 0]], [[1, 0], [0, 1]]):
+        counterpart = trim_box(
+            tied,
+            [False, False, True, True, True],
+            order,
+            Box([0], [1]),
+            measure=lambda box, fraction: 1.0,
+            passes="single",
+        )
+        np.testing.assert_allclose(counterpart.candidate_box.as_array(), [[0], [0.35]], atol=1e-12)
+
+
+def test_default_candidate_box_matches_explicit_bounding_box() -> None:
+    """Omitting the candidate box uses the relaxed kept-sample bounding box."""
+    samples = np.array([[0.0, 0.0], [1.0, 1.0], [0.2, 0.2], [0.8, 0.8], [0.5, 0.05]])
+    is_keep = np.array([False, False, True, True, False])
+    order = trimming_order(~is_keep, np.zeros(samples.shape[0]))
+    expected_box = bounding_boxes(samples, is_keep)[1]
+    expected = make_box_lean(samples, is_keep, order, expected_box)
+    actual = make_box_lean(samples, is_keep, order)
+    np.testing.assert_allclose(actual.lower, expected.lower)
+    np.testing.assert_allclose(actual.upper, expected.upper)
+    # Removing the low-y row also excludes (0,0), so x retains its lower zero.
+    np.testing.assert_allclose(actual.as_array(), [[0.0, 0.125], [0.9, 0.9]], atol=1e-12)
+    assert np.all(actual.lower <= samples[is_keep].min(axis=0))
+    assert np.all(actual.upper >= samples[is_keep].max(axis=0))
+
+
+def test_orders_map_back_to_full_indices() -> None:
+    order = trimming_order(
+        [False, True, True],
+        [0.0, 3.0, 1.0],
+        mode=TrimmingOrderMode.BOTH,
+    )
+    np.testing.assert_array_equal(order, [[2, 1], [1, 2]])
+
+
+def test_score_order_returns_ascending_and_descending_orders() -> None:
+    """Scores determine ascending and descending orders for only the excluded rows."""
+
+    # Excluded rows 1, 2 and 4 carry scores 0.3, 0.1 and 0.7, so the
+    # ascending order is (2, 1, 4). Independently sorted descending order
+    # supplies a second candidate removal pass.
+    is_exclude = np.array([False, True, True, False, True])
+    score = np.array([0.9, 0.3, 0.1, 0.5, 0.7])
+    order = trimming_order(is_exclude, score, mode=TrimmingOrderMode.BOTH)
+    np.testing.assert_array_equal(order, np.array([[2, 4], [1, 1], [4, 2]]))
+    np.testing.assert_array_equal(order[:, 1], order[::-1, 0])
+    np.testing.assert_array_equal(
+        trimming_order(is_exclude, score, mode=TrimmingOrderMode.LOW_TO_HIGH),
+        order[:, :1],
+    )
+    np.testing.assert_array_equal(
+        trimming_order(is_exclude, score, mode=TrimmingOrderMode.HIGH_TO_LOW),
+        order[:, 1:],
+    )
+    np.testing.assert_array_equal(trimming_order(is_exclude, score), order)
+
+
+def test_low_level_custom_order_preference_maps_excluded_rows() -> None:
+    """A Python configured function can provide multiple validated removal permutations."""
+
+    is_exclude = np.array([False, True, True, False, True])
+    score = np.array([0.9, 0.3, 0.1, 0.5, 0.7])
+    order = trimming_order(
+        is_exclude,
+        score,
+        order_preference=lambda excluded_score: np.column_stack(
+            (
+                np.argsort(excluded_score),
+                np.argsort(excluded_score)[::-1],
+            )
+        ),
+    )
+
+    np.testing.assert_array_equal(order, np.array([[2, 4], [1, 1], [4, 2]]))
+    with pytest.raises(ValueError, match="complete permutation"):
+        trimming_order(
+            is_exclude,
+            score,
+            order_preference=lambda excluded_score: np.zeros(
+                excluded_score.size,
+                dtype=int,
+            ),
+        )
+
+
+def test_score_ties_are_stable_in_both_explicit_orders() -> None:
+    """Equal scores retain declared row order in ascending and descending columns."""
+    np.testing.assert_array_equal(trimming_order([True] * 3, [1, 1, 2]), [[0, 2], [1, 0], [2, 1]])
+
+
+def test_explicit_rejection_sorts_with_stable_ties_in_both_orders() -> None:
+    """Infinite rejections sort last ascending and first descending, retaining row order."""
+    ordered = trimming_order([True, True, True], [np.inf, 2.0, np.inf])
+    np.testing.assert_array_equal(ordered, [[1, 0], [0, 2], [2, 1]])
+
+
+def test_custom_order_receives_and_handles_explicit_rejection_scores() -> None:
+    """A supplied ranking function receives the same positive-infinity rejection signal."""
+    ordered = trimming_order(
+        [True, False, True],
+        [np.inf, -1.0, 2.0],
+        order_preference=lambda scores: np.argsort(scores, kind="stable"),
+    )
+    np.testing.assert_array_equal(ordered, [[2], [0]])
+
+
+@pytest.mark.parametrize("invalid", [np.nan, -np.inf])
+def test_undefined_ordinary_scores_still_raise(invalid: float) -> None:
+    """Unavailable or invalid ordinary scores cannot enter a trimming order."""
+    with pytest.raises(ValueError, match="score"):
+        trimming_order([True], [invalid], mode=TrimmingOrderMode.LOW_TO_HIGH)

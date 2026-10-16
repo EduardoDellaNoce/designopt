@@ -1,0 +1,385 @@
+"""Test the trimming proposals that candidate regions make and apply.
+
+A trimming proposal is a cut that removes one requested sample row. Trimming options select the
+reference designs, the slack, and the candidate budget. Slack sets how far a cut moves from the
+removed row toward the kept rows.
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+from dataclasses import FrozenInstanceError, replace
+
+import numpy as np
+import pytest
+
+from designopt.sso import (
+    BoundingBoxRegion,
+    Box,
+    ConvexHullRegion,
+    CornerRemovalRegion,
+    CornerTrimmingOptions,
+    PlanarRegion,
+    PlanarTrimmingOptions,
+    corner_removal_candidates,
+    planar_trimming_candidates,
+)
+from designopt.sso.regions.base import TrimmingGeometryUnavailableError
+from designopt.sso.regions.corner import corner_cut_candidates
+from designopt.sso.regions.planar import planar_cut_candidates
+
+
+@pytest.mark.parametrize(
+    ("settings", "parameter"),
+    [
+        ({"reference_designs": "unsupported"}, "reference_designs"),
+        ({"trimming_slack": np.nan}, "trimming_slack"),
+        ({"trimming_slack": -0.1}, "trimming_slack"),
+        ({"tolerance": -1.0}, "tolerance"),
+    ],
+)
+def test_planar_settings_reject_invalid_proposal_values(
+    settings: dict[str, object], parameter: str
+) -> None:
+    """Invalid fractions, tolerances, and reference selectors fail before use."""
+    with pytest.raises(ValueError, match=parameter):
+        PlanarTrimmingOptions(**settings)
+
+
+@pytest.mark.parametrize(
+    ("settings", "parameter"),
+    [
+        ({"corners_to_test": "unsupported"}, "corners_to_test"),
+        ({"trimming_slack": np.inf}, "trimming_slack"),
+        ({"maximum_candidates": 0}, "maximum_candidates"),
+    ],
+)
+def test_corner_settings_reject_invalid_proposal_values(
+    settings: dict[str, object], parameter: str
+) -> None:
+    """Invalid corner selectors and explicit enumeration budgets fail early."""
+    with pytest.raises(ValueError, match=parameter):
+        CornerTrimmingOptions(**settings)
+
+
+def test_settings_are_immutable_and_independent_between_regions() -> None:
+    """Two planar objects position their planes using their own slack values."""
+    bounds = Box(np.array([0.0]), np.array([1.0]))
+    first = PlanarRegion(bounds, trimming_options=PlanarTrimmingOptions(trimming_slack=0.25))
+    second = PlanarRegion(bounds, trimming_options=PlanarTrimmingOptions(trimming_slack=0.75))
+    samples = np.array([[0.1], [0.9]])
+    _, first_payload = first.propose_trimming(samples, 0, [False, True])
+    _, second_payload = second.propose_trimming(samples, 0, [False, True])
+    np.testing.assert_allclose(first_payload[0].anchor, [0.7], atol=1e-12)
+    np.testing.assert_allclose(second_payload[0].anchor, [0.3], atol=1e-12)
+    with pytest.raises(FrozenInstanceError):
+        first.trimming_options.trimming_slack = 0.8
+
+
+@pytest.mark.parametrize("region_type", [PlanarRegion, BoundingBoxRegion, ConvexHullRegion])
+def test_planar_settings_survive_initialization_generation_update_and_growth(
+    region_type: type[PlanarRegion] | type[BoundingBoxRegion] | type[ConvexHullRegion],
+) -> None:
+    """Construction, update, and growth preserve each region's proposal settings."""
+    bounds = Box(np.zeros(2), np.ones(2))
+    options = PlanarTrimmingOptions(reference_designs="center", trimming_slack=0.25)
+    region = region_type(bounds, trimming_options=options)
+    initialized = region.initialize_from_box(Box(np.full(2, 0.1), np.full(2, 0.9)))
+    generated = initialized.generated(np.array([[0.2, 0.2], [0.8, 0.2], [0.2, 0.8], [0.8, 0.8]]))
+    updated = generated.apply_trimming(
+        np.array([[0.3, 0.3], [0.7, 0.3], [0.3, 0.7], [0.7, 0.7]]),
+        np.ones(4, dtype=bool),
+        (),
+    )
+    grown = updated.expanded(0.05)
+    for snapshot in (initialized, generated, updated, grown):
+        assert snapshot.trimming_options.reference_designs == "center"
+        assert snapshot.trimming_options.trimming_slack == pytest.approx(0.25)
+        removal, payloads = snapshot.propose_trimming(
+            [[0.2, 0.2], [0.2, 0.8], [0.8, 0.5]], 2, [True, True, False]
+        )
+        np.testing.assert_array_equal(removal, [[False], [False], [True]])
+        assert len(payloads) == 1
+        # The kept center is (0.2,0.5); slack 0.25 retains x<=0.35.
+        np.testing.assert_allclose(payloads[0].anchor, [0.35, 0.5], rtol=0, atol=1e-12)
+    assert region.definition is None
+    np.testing.assert_allclose(initialized.sampling_box.as_array(), [[0.1, 0.1], [0.9, 0.9]])
+
+
+def test_corner_settings_survive_lifecycle_and_control_enumeration() -> None:
+    """Corner growth and updates retain away-only proposals and their slack."""
+    bounds = Box(np.zeros(2), np.ones(2))
+    options = CornerTrimmingOptions(corners_to_test="away", trimming_slack=0.25)
+    region = CornerRemovalRegion(bounds, trimming_options=options)
+    initialized = region.initialize_from_box(Box(np.full(2, 0.1), np.full(2, 0.9)))
+    generated = initialized.generated(np.array([[0.2, 0.2], [0.8, 0.8]]))
+    updated = generated.apply_trimming(np.array([[0.3, 0.3], [0.7, 0.7]]), [True, True], ())
+    grown = updated.expanded(0.05)
+    samples = np.array([[0.1, 0.1], [0.9, 0.9]])
+    removal, payloads = grown.propose_trimming(samples, 0, [False, True])
+    np.testing.assert_array_equal(removal, [[True], [False]])
+    np.testing.assert_allclose(payloads[0].anchor, [0.7, 0.7], atol=1e-12)
+    assert grown.trimming_options.corners_to_test == "away"
+    assert grown.trimming_options.trimming_slack == pytest.approx(0.25)
+    assert region.definition is None
+
+
+def test_corner_candidate_budget_applies_before_geometry_enumeration() -> None:
+    """Region settings limit corner-direction combinations before geometry construction."""
+    bounds = Box(np.zeros(3), np.ones(3))
+    region = CornerRemovalRegion(
+        bounds,
+        trimming_options=CornerTrimmingOptions(maximum_candidates=4),
+    )
+    with pytest.raises(ValueError, match="maximum_candidates"):
+        region.propose_trimming([[0.1, 0.1, 0.1], [0.9, 0.9, 0.9]], 0, [False, True])
+    away = replace(
+        region, trimming_options=CornerTrimmingOptions(corners_to_test="away", maximum_candidates=4)
+    )
+    removal, _ = away.propose_trimming([[0.1, 0.1, 0.1], [0.9, 0.9, 0.9]], 0, [False, True])
+    np.testing.assert_array_equal(removal, [[True], [False]])
+
+
+def test_all_references_can_define_a_plane_toward_nonkept_evidence() -> None:
+    """All-reference proposals include useful geometry absent from kept rows."""
+    points = np.array([[0.0, 0.0], [-0.8, -0.2], [0.0, -0.8]])
+    region = PlanarRegion(
+        Box([-1.0, -1.0], [1.0, 1.0]),
+        trimming_options=PlanarTrimmingOptions(
+            reference_designs="all", normalize_variables=False, tolerance=0.0
+        ),
+    )
+    removal, information = region.propose_trimming(points, 0, [False, True, False])
+    trials = [
+        region.apply_trimming(points, ~removal[:, index], (payload,))
+        for index, payload in enumerate(information)
+    ]
+    memberships = [trial.classify(points).is_inside for trial in trials]
+    assert any(np.array_equal(inside, [False, True, True]) for inside in memberships)
+
+
+def test_corner_normalization_uses_nonkept_sample_spans() -> None:
+    """Additional nonkept span evidence changes the retained corner boundary."""
+    points = np.array([[2.0, 4.0], [4.0, 2.0], [8.0, 8.0], [100.0, 10.0]])
+    region = CornerRemovalRegion(
+        Box([0.0, 0.0], [100.0, 10.0]),
+        trimming_options=CornerTrimmingOptions(corners_to_test="away"),
+    )
+    removal, information = region.propose_trimming(points, 2, [True, True, False, False])
+    full_trial = region.apply_trimming(points, ~removal[:, 0], information)
+    reduced = points[:3]
+    removal_reduced, information_reduced = region.propose_trimming(reduced, 2, [True, True, False])
+    reduced_trial = region.apply_trimming(reduced, ~removal_reduced[:, 0], information_reduced)
+    np.testing.assert_array_equal(
+        full_trial.classify([[6.0, 5.5], [8.0, 8.0]]).is_inside, [True, False]
+    )
+    np.testing.assert_array_equal(
+        reduced_trial.classify([[6.0, 5.5], [8.0, 8.0]]).is_inside, [False, False]
+    )
+
+
+@pytest.mark.parametrize(
+    ("points", "normalize_variables"),
+    [
+        (np.array([[0.0], [1e-18], [2e-18]]), False),
+        (np.array([[0.0], [1e-200], [2e-200]]), False),
+        (np.array([[0.0, 0.0], [1e-18, 1.0], [2e-18, 0.5]]), True),
+    ],
+)
+def test_tiny_nonzero_evidence_can_separate_a_rejected_row(
+    points: np.ndarray, normalize_variables: bool
+) -> None:
+    """Finite nonzero spans and reference vectors remain valid separating evidence."""
+    dimension = points.shape[1]
+    region = PlanarRegion(
+        Box(np.full(dimension, -1.0), np.ones(dimension)),
+        trimming_options=PlanarTrimmingOptions(
+            normalize_variables=normalize_variables, tolerance=0.0
+        ),
+    )
+    removal, _ = region.propose_trimming(points, 2, [True, True, False])
+    assert any(np.array_equal(column, [False, False, True]) for column in removal.T)
+
+
+def test_tiny_nonzero_span_preserves_the_normalized_plane_geometry() -> None:
+    """The center plane uses the finite x span instead of replacing it by one."""
+    points = np.array([[0.0, 0.0], [1e-18, 1.0], [2e-18, 1.5]])
+    region = PlanarRegion(
+        Box([-1e-17, -2.0], [1e-17, 2.0]),
+        tolerance=0.0,
+        trimming_options=PlanarTrimmingOptions(reference_designs="center", tolerance=0.0),
+    )
+    removal, information = region.propose_trimming(points, 2, [True, True, False])
+    trial = region.apply_trimming(points, ~removal[:, 0], information)
+    # In normalized coordinates the retained half-space is 1.5*x + y <= 3.5.
+    np.testing.assert_array_equal(
+        trial.classify([[0.0, 1.6], [2e-18, 1.5]]).is_inside, [True, False]
+    )
+
+
+def test_simple_trimming_helpers_place_separators_at_the_analytic_midpoint() -> None:
+    """A kept negative endpoint and rejected positive endpoint have midpoint zero."""
+    domain = Box([-1.0], [1.0])
+    plane_cuts = planar_cut_candidates([1.0], [[-1.0]])
+    corner_cuts = corner_cut_candidates([1.0], [[-1.0]])
+    assert plane_cuts, "distinct endpoints require a separating plane proposal"
+    assert corner_cuts, "distinct endpoints require a separating corner proposal"
+    for cut in plane_cuts:
+        np.testing.assert_allclose(cut.anchor, [0.0], atol=1e-12)
+        region = PlanarRegion(domain).generated(domain.as_array(), (cut,))
+        np.testing.assert_array_equal(region.classify(domain.as_array()).is_inside, [True, False])
+    for corner in corner_cuts:
+        np.testing.assert_allclose(corner.anchor, [0.0], atol=1e-12)
+        corner_region = CornerRemovalRegion(domain).generated(domain.as_array(), (corner,))
+        np.testing.assert_array_equal(
+            corner_region.classify(domain.as_array()).is_inside, [True, False]
+        )
+
+
+def test_trimming_span_outside_the_float_range_reports_unavailable_geometry() -> None:
+    """The span 1e308 - (-1e308) = 2e308 exceeds the float64 maximum of 1.8e308.
+
+    An unavailable proposal cannot appear as an ordinary proposal that removes no rows.
+    """
+    points = [[-1e308, 1e-308], [1e308, -1e-308]]
+    with pytest.raises(TrimmingGeometryUnavailableError, match="floating-point range"):
+        planar_trimming_candidates(points, 1, [True, False])
+    with pytest.raises(TrimmingGeometryUnavailableError, match="floating-point range"):
+        corner_removal_candidates(points, 1, [True, False])
+
+
+@pytest.mark.parametrize("vectorized", [False, True])
+def test_away_corner_proposal_removes_only_the_target(vectorized: bool) -> None:
+    """The away corner from the kept centroid removes the target and keeps both kept rows."""
+    samples = np.array([[0, 0], [1, 1], [0.75, 0.75]])
+    masks, cuts = corner_removal_candidates(
+        samples,
+        0,
+        [0, 1, 1],
+        corners_to_test="away",
+        use_vectorized_operations=vectorized,
+    )
+    assert masks[0, 0] and not np.any(masks[1:])
+    assert cuts
+
+
+def test_planar_proposals_expose_a_preflight_candidate_budget() -> None:
+    """A caller can bound proposal column work without replacing the generator."""
+    with pytest.raises(ValueError, match="maximum_candidates"):
+        planar_trimming_candidates([[0], [0.5], [1]], 0, [0, 1, 1], maximum_candidates=1)
+    masks, _ = planar_trimming_candidates([[0], [0.5], [1]], 0, [0, 1, 1])
+    assert np.all(masks[0]) and not np.any(masks[1:])
+
+
+def test_planar_reference_choices_apply_keep_only_slack() -> None:
+    """Each reference policy changes target removal when slack uses only retained rows.
+
+    All-row evidence limits the boundary displacement. With zero tolerance, it can retain the
+    rejected boundary row; keep-only evidence permits a cut that removes that row.
+    """
+    points = np.array([[0.0, 0.0], [0.5, 0.5], [1.0, 1.0], [0.0, 1.0], [1.0, 0.0]])
+    keep = np.array([False, False, True, True, True])
+    for reference in ("all", "keep", "boundary", "boundary-center", "center"):
+        removal, cuts = planar_trimming_candidates(
+            points,
+            0,
+            keep,
+            reference_designs=reference,
+            trimming_slack=0.25,
+            consider_only_keep_in_slack=False,
+            normalize_variables=False,
+            tolerance=0.0,
+        )
+        assert removal.shape == (5, len(cuts))
+        assert len(cuts) > 0
+        # With zero tolerance, all-row slack keeps the rejected boundary row.
+        np.testing.assert_array_equal(removal[0], False)
+        keep_only, _ = planar_trimming_candidates(
+            points,
+            0,
+            keep,
+            reference_designs=reference,
+            trimming_slack=0.25,
+            consider_only_keep_in_slack=True,
+            normalize_variables=False,
+            tolerance=0.0,
+        )
+        assert np.any(keep_only[0])
+
+
+def test_corner_modes_and_keep_only_slack_control_target_removal() -> None:
+    """All orthants and the away-only choice expose their different removal geometry.
+
+    A two-dimensional box has four orthant directions. Restricting slack evidence to kept rows
+    lets the away-only proposal remove the controlled rejected point.
+    """
+    points = np.array([[0.0, 0.0], [0.5, 0.5], [1.0, 1.0], [0.0, 1.0], [1.0, 0.0]])
+    keep = np.array([False, False, True, True, True])
+    all_removal, all_cuts = corner_removal_candidates(
+        points,
+        1,
+        keep,
+        corners_to_test="all",
+        use_vectorized_operations=False,
+    )
+    away_removal, away_cuts = corner_removal_candidates(
+        points,
+        1,
+        keep,
+        corners_to_test="away",
+        normalize_variables=False,
+        consider_only_keep_in_slack=False,
+        use_vectorized_operations=True,
+    )
+    assert all_removal.shape == (5, 4)
+    assert len(all_cuts) == 4
+    assert away_removal.shape == (5, 1)
+    assert len(away_cuts) == 1
+    assert np.any(all_removal[1])
+    assert not away_removal[1, 0]
+    keep_only_corner, _ = corner_removal_candidates(
+        points, 1, keep, corners_to_test="away", consider_only_keep_in_slack=True
+    )
+    assert keep_only_corner[1, 0]
+
+
+def test_vectorized_corner_masks_match_scalar_membership() -> None:
+    """Vectorized and scalar corner calculations describe the same removed row sets."""
+    points = np.array([[0.0, 0.0], [0.5, 0.5], [1.0, 1.0], [0.0, 1.0], [1.0, 0.0]])
+    keep = np.array([False, False, True, True, True])
+    all_removal, _ = corner_removal_candidates(
+        points,
+        1,
+        keep,
+        corners_to_test="all",
+        use_vectorized_operations=False,
+    )
+    vectorized, _ = corner_removal_candidates(
+        points, 1, keep, corners_to_test="all", use_vectorized_operations=True
+    )
+    assert {tuple(column) for column in all_removal.T} == {tuple(column) for column in vectorized.T}
+
+
+def test_one_dimensional_planar_slack_changes_the_retained_interval() -> None:
+    """Zero slack retains only the kept endpoint.
+
+    Half slack also retains the three-quarter probe.
+
+    Slack interpolates the separator between the rejected zero and retained one.
+    """
+    for slack, expected in ((0.0, [False, False]), (0.5, [False, True])):
+        _, candidates = planar_trimming_candidates(
+            [[0.0], [1.0]],
+            0,
+            [False, True],
+            reference_designs="keep",
+            trimming_slack=slack,
+            normalize_variables=False,
+            tolerance=0.0,
+        )
+        probe = PlanarRegion(Box([0], [1]), cuts=candidates)
+        np.testing.assert_array_equal(
+            probe.classify([[0.0], [0.75]], include_bounding_box=False).is_inside, expected
+        )
