@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Differential evolution, particle swarm, CMA-ES and Nelder-Mead evaluate merits without building per-row
+  decomposition records that they discard. Results and counts are identical; differential evolution on a 10-D sphere
+  spends about 60% less time.
 - `mma_subproblem` now uses the subproblem solver of `method_of_moving_asymptotes`, so one function builds and solves
   the reciprocal subproblem for both. The method results are bit-identical. On three hand-derivable subproblems
   (one-dimensional without constraints, one-dimensional with an active reciprocal inequality, and two-dimensional

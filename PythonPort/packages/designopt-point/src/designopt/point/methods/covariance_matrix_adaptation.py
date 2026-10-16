@@ -230,7 +230,7 @@ def covariance_matrix_adaptation(
     initial_point = problem.initial_design[0].copy()
     generator = default_rng() if options.generator is None else options.generator
     evaluator = ObjectiveEvaluator(problem, options.evaluation)
-    initial_values, _ = evaluator.evaluate(initial_point)
+    initial_values = evaluator.values(initial_point)
     initial_value = float(initial_values[0])
     best_point, best_value = initial_point.copy(), initial_value
     initial_population = initial_point.reshape(1, -1)
@@ -290,7 +290,7 @@ def covariance_matrix_adaptation(
             normalized_population = 1 - np.abs(np.remainder(normalized_population, 2.0) - 1)
             population = np.tile(initial_point, (population_size, 1))
             population[:, free] = lower[free] + normalized_population * width[free]
-            values, _ = evaluator.evaluate(population)
+            values = evaluator.values(population)
             ordering = np.argsort(values, kind="stable")
             if values[ordering[0]] < best_value:
                 best_point, best_value = population[ordering[0]].copy(), float(values[ordering[0]])

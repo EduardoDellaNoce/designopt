@@ -213,7 +213,7 @@ def nelder_mead(
     simplex = simplex[:evaluated_count]
     physical = np.tile(initial_point, (evaluated_count, 1))
     physical[:, free] = lower[free] + simplex * width[free]
-    values, _ = evaluator.evaluate(physical)
+    values = evaluator.values(physical)
     initial_value = float(values[0])
     history: list[NelderMeadIteration] = []
     trial_points: list[FloatArray] = []
@@ -231,7 +231,7 @@ def nelder_mead(
         candidate = 1.0 - np.abs(np.remainder(candidate, 2.0) - 1.0)
         point = initial_point.copy()
         point[free] = lower[free] + width[free] * candidate
-        objective, _ = evaluator.evaluate(point)
+        objective = evaluator.values(point)
         trial_points.append(point)
         trial_values.append(float(objective[0]))
         return candidate, float(objective[0])

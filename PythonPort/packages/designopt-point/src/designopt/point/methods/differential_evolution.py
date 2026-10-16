@@ -222,7 +222,7 @@ def differential_evolution(
         {} if sampling_options is None else sampling_options,
     )
     initial_population = population.copy()
-    values, _ = evaluator.evaluate(population)
+    values = evaluator.values(population)
     initial_values = values.copy()
     best_index = int(np.argmin(values))
     best_point, best_objective_value = population[best_index].copy(), float(values[best_index])
@@ -246,7 +246,7 @@ def differential_evolution(
         trials = np.where(use_donor[:, None], donors, population)
         trial_values = values.copy()
         if np.any(use_donor):
-            trial_values[use_donor], _ = evaluator.evaluate(trials[use_donor])
+            trial_values[use_donor] = evaluator.values(trials[use_donor])
         accepted = trial_values < values
         population[accepted] = trials[accepted]
         values[accepted] = trial_values[accepted]

@@ -250,7 +250,7 @@ def particle_swarm(
         {} if sampling_options is None else sampling_options,
     )
     initial_population = population.copy()
-    values, _ = evaluator.evaluate(population)
+    values = evaluator.values(population)
     initial_values = values.copy()
     personal_best = population.copy()
     personal_values = values.copy()
@@ -295,7 +295,7 @@ def particle_swarm(
         velocities *= np.minimum(maximum, 1.0)[:, None]
         population = problem.project(population + velocities)
         velocities = population - previous_population
-        values, _ = evaluator.evaluate(population)
+        values = evaluator.values(population)
         improved = values < personal_values
         personal_best[improved] = population[improved]
         personal_values[improved] = values[improved]
