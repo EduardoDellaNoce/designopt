@@ -171,6 +171,17 @@ class GeometryTests(unittest.TestCase):
         self.assertLessEqual(score[0], 0.0)
         self.assertGreater(score[1], 0.0)
 
+    def test_convex_hull_with_a_vertex_at_the_coordinate_origin(self) -> None:
+        """The shoelace area is |0.1 * 1.0 - 0.1 * 0.2| / 2 = 0.04.
+
+        Every generator lies in its hull.
+        """
+
+        points = [[0.0, 0.0], [0.1, 0.1], [0.2, 1.0]]
+        hull = convex_hull(points)
+        self.assertAlmostEqual(hull.measure, 0.04, delta=1e-14)
+        assert_array_equal(hull.classify(points)[0], [True, True, True])
+
     def test_convex_hull_classification_is_translation_scale_and_rotation_invariant(self) -> None:
         """Local facet projections preserve labels under translation, scaling, and rotation.
 

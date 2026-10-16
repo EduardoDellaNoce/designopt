@@ -95,6 +95,21 @@ class ConvexPolytope(ImmutableArrayRecord):
         ``point @ normal + offset <= 0``.
     measure : float
         Nonnegative length, area, volume, or higher-dimensional hypervolume.
+
+    Raises
+    ------
+    ValueError
+        If an equation does not pass through its facet vertices within the allowance below,
+        or a point lies outside a facet by more than ten floating-point spacings of its local
+        projection scale.
+
+    Notes
+    -----
+    A facet vertex ``v`` satisfies ``v @ normal + offset = 0`` up to rounding. The allowance
+    is ``64 * eps`` times the largest of ``|v| @ |normal|``, ``|offset|``, and
+    ``|normal| @ ptp(points)``. Qhull computes each offset from coordinate differences across
+    the hull, so its rounding error grows with the hull extent ``ptp(points)``. Without the
+    extent term, a vertex at the coordinate origin would get a zero allowance.
     """
 
     points: FloatArray
@@ -120,7 +135,12 @@ class ConvexPolytope(ImmutableArrayRecord):
             raise ValueError("equations must have nonzero facet normals")
         references = points[facets]
         residuals = np.einsum("fvd,fd->fv", references, normals) + equations[:, -1, None]
-        scale = np.einsum("fvd,fd->fv", np.abs(references), np.abs(normals))
+        # An offset carries rounding error at the magnitude of the facet arithmetic. The hull
+        # extent bounds that magnitude, so a vertex near the coordinate origin keeps a tolerance.
+        scale = np.maximum(
+            np.einsum("fvd,fd->fv", np.abs(references), np.abs(normals)),
+            (np.abs(normals) @ np.ptp(points, axis=0))[:, None],
+        )
         tolerance = 64.0 * np.finfo(float).eps * np.maximum(scale, np.abs(equations[:, -1, None]))
         if np.any(np.abs(residuals) > tolerance):
             raise ValueError("equations must agree with their facet vertices")
