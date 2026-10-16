@@ -262,22 +262,31 @@ def test_conditioning_diagnostic_does_not_mutate_legacy_random_state() -> None:
 
 
 @pytest.mark.parametrize("response_plot", [False, True])
-def test_failed_borrowed_axes_plot_preserves_caller_artist_and_limits(response_plot: bool) -> None:
-    """Verify a late marker failure preserves the caller's line and axes limits."""
+@pytest.mark.parametrize(
+    "options,message", [({"markevery": 0}, "markevery"), ({"colors": "not-a-color"}, "not-a-color")]
+)
+def test_invalid_plot_option_preserves_caller_artist_and_limits(
+    response_plot: bool, options: dict[str, object], message: str
+) -> None:
+    """Verify an invalid marker or collection option leaves the caller's axes unchanged."""
     figure = Figure()
     try:
         axes = figure.subplots()
         (caller,) = axes.plot([0.0, 1.0], [3.0, 4.0])
         axes.set_xlim(-4.0, 5.0)
         axes.set_ylim(-7.0, 9.0)
-        with pytest.raises(ValueError, match="markevery"):
+        with pytest.raises(ValueError, match=message):
             if response_plot:
                 plot_truss_element_response(
-                    axes, [[0.0, 0.0], [1.0, 0.0]], [[0, 1]], [1.0], plot_options={"markevery": 0}
+                    axes, [[0.0, 0.0], [1.0, 0.0]], [[0, 1]], [1.0], plot_options=options
                 )
             else:
                 plot_truss_deformation(
-                    axes, [[0.0, 0.0], [1.0, 0.0]], [[0, 1]], truss_options={"markevery": 0}
+                    axes,
+                    [[0.0, 0.0], [1.0, 0.0]],
+                    [[0, 1]],
+                    node_displacements=[[0.0, 0.0], [0.1, 0.0]],
+                    deformed_options=options,
                 )
         assert caller in axes.lines
         assert_allclose(axes.get_xlim(), [-4.0, 5.0], atol=1e-12)

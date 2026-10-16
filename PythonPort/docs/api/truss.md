@@ -96,7 +96,6 @@ nearly equal squared radii. Euler calculations avoid unnecessary intermediate
 fourth powers. Invalid or unrepresentable candidate responses raise `ValueError`.
 A search must use a physically evaluable parameterization or handle that outcome explicitly. See the [physical example](../examples/applications.md).
 
-If plotting into caller-supplied axes fails, remove artists and colorbars created by that operation.
-An artist is a Matplotlib drawing object, such as a line or patch.
-Restore the original limits and axes position.
-Caller-owned artists remain attached.
+Plot functions validate inputs and build their line collections before they add any
+artist to caller-supplied axes. An artist is a Matplotlib drawing object, such as a line
+or patch. An invalid input or option therefore leaves the caller's axes unchanged.

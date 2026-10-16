@@ -147,8 +147,9 @@ For tube designs, specify radius and wall fraction with `thickness = radius * fr
 This parameterization avoids invalid independent radius and thickness draws.
 The tube area uses the factored form `pi*t*(2*r - t)` instead of subtracting nearly equal squared radii.
 
-## Plotting failure cleanup
+## Plotting on caller axes
 
-Plot functions can use axes supplied by the caller.
-If plotting fails, remove objects and colorbars created by that operation and restore the saved axes view.
-Preserve objects that the caller added before the operation.
+Plot functions draw on axes supplied by the caller.
+They validate inputs and build their line collections and marker settings before they add anything to the axes.
+An invalid input or option therefore raises `ValueError` and leaves the caller's axes unchanged.
+An error that Matplotlib raises while drawing can leave partly drawn objects.
