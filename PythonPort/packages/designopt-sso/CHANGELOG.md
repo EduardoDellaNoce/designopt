@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Box and component runs that end with `invalid-consolidation-sample` without any acceptable sampled design now log
+  a warning to check the initial design. An infeasible initial design typically causes this. The status is unchanged.
 - Behavior change (approved result change): corner and planar region updates, and corner growth, keep only the coordinate
   extrema of earlier evidence. They add the new samples, moved copies, and cut anchors.
   Before, every earlier row stayed, so evidence and measure cost grew each iteration and runs stopped early with `work-limit`.

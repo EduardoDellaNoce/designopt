@@ -1118,6 +1118,15 @@ def optimize_box(
         generator,
         orderer,
     )
+    if (
+        termination_reason is SsoTerminationReason.INVALID_SAMPLE
+        and all(record.number_acceptable_designs == 0 for record in records)
+        and config.allows_logging("warn")
+    ):
+        _LOGGER.warning(
+            "box SSO found no acceptable sampled design in any iteration; "
+            "check that the initial design satisfies the requirements"
+        )
     return BoxOptimizationResult(
         initial_design=initial,
         design_space=design_space,

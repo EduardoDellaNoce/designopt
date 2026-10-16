@@ -496,6 +496,41 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(result.termination_reason, SsoTerminationReason.ITERATION_LIMIT)
         self.assertEqual(len(result.iterations), options.maximum_iterations)
 
+    def test_runs_from_an_infeasible_initial_design_warn_to_check_it(self) -> None:
+        """The seed (0.9, 0.9) violates x0**2 <= 0.25 and x1**2 <= 0.25 and lies in a corner.
+
+        No sample near it is acceptable, so both runs end with an invalid consolidation sample.
+        """
+
+        evaluator = MappingEvaluator(
+            lambda designs: np.column_stack((designs[:, 0] ** 2, designs[:, 1] ** 2)),
+            performance_upper=np.array([0.25, 0.25]),
+        )
+        domain = Box(np.array([-1.0, -1.0]), np.array([1.0, 1.0]))
+        seed = np.array([0.9, 0.9])
+        runs = (
+            lambda: optimize_box(
+                evaluator,
+                seed,
+                domain,
+                options=BoxSsoOptions(number_samples=50, maximum_iterations=10),
+                rng=np.random.default_rng(1),
+            ),
+            lambda: optimize_components(
+                evaluator,
+                seed,
+                domain,
+                ComponentLayout((np.array([0]), np.array([1])), dimension=2),
+                options=ComponentSsoOptions(number_samples=50, maximum_iterations=10),
+                rng=np.random.default_rng(1),
+            ),
+        )
+        for run in runs:
+            with self.assertLogs("designopt.sso", level="WARNING") as logs:
+                result = run()
+            self.assertEqual(result.termination_reason, SsoTerminationReason.INVALID_SAMPLE)
+            self.assertTrue(any("initial design" in message for message in logs.output))
+
     def test_component_run_stops_with_work_limit_when_a_region_cannot_be_measured(
         self,
     ) -> None:
