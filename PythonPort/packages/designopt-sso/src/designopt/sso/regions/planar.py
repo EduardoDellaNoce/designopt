@@ -16,7 +16,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from itertools import combinations, islice
 from math import comb
 
@@ -50,18 +50,19 @@ from .base import (
     TrimmingGeometryUnavailableError,
     _binary_labels,
     _binary_logical,
-    _definition_boxes,
     _estimate_measure,
     _extreme_evidence,
+    _inside_evidence_box,
     _integer,
+    _optional_count,
     _points,
     _positive_integer,
-    _shape_definition,
     _strict_logical,
-    _validate_design_bounds,
-    _validate_initial_box,
+    _validate_contained_box,
+    _validate_region_fields,
+    _with_geometric_labels,
 )
-from .trimming import PlanarTrimmingOptions
+from .trimming import PlanarTrimmingOptions, _proposal_inputs
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -226,8 +227,8 @@ def prune_planar_cuts(
         or redundancy_tolerance < 0
     ):
         raise ValueError("redundancy tolerances must be nonnegative")
-    selected: list[PlanarCut] = []
-    normalized: list[tuple[FloatArray, float]] = []
+    # Each retained entry holds a cut, its unit direction, and its unit-box threshold.
+    retained: list[tuple[PlanarCut, FloatArray, float]] = []
     active = np.flatnonzero(bounds.lower < bounds.upper)
     for cut in cuts:
         matrix, values, empty = normalized_halfspaces(
@@ -244,7 +245,7 @@ def prune_planar_cuts(
         parallel_index = next(
             (
                 index
-                for index, (other_unit, _) in enumerate(normalized)
+                for index, (_, other_unit, _) in enumerate(retained)
                 if (
                     np.array_equal(
                         np.round(unit, digit_rounding),
@@ -257,21 +258,19 @@ def prune_planar_cuts(
             None,
         )
         if parallel_index is None:
-            selected.append(cut)
-            normalized.append((unit, threshold))
-        elif threshold > normalized[parallel_index][1] + redundancy_tolerance:
-            selected[parallel_index] = cut
-            normalized[parallel_index] = (unit, threshold)
-    if not detailed or len(selected) <= 1:
-        return tuple(selected)
+            retained.append((cut, unit, threshold))
+        elif threshold > retained[parallel_index][2] + redundancy_tolerance:
+            retained[parallel_index] = (cut, unit, threshold)
+    if not detailed or len(retained) <= 1:
+        return tuple(cut for cut, _, _ in retained)
 
-    keep = np.ones(len(selected), dtype=bool)
-    for index, (unit, threshold) in enumerate(normalized):
-        other_indices = [other for other in range(len(selected)) if other != index and keep[other]]
+    keep = np.ones(len(retained), dtype=bool)
+    for index, (_, unit, threshold) in enumerate(retained):
+        other_indices = [other for other in range(len(retained)) if other != index and keep[other]]
         if not other_indices:
             continue
-        a_ub = -np.stack([normalized[other][0] for other in other_indices])
-        b_ub = -np.asarray([normalized[other][1] for other in other_indices])
+        a_ub = -np.stack([retained[other][1] for other in other_indices])
+        b_ub = -np.asarray([retained[other][2] for other in other_indices])
         result = linprog(
             unit,
             A_ub=a_ub,
@@ -281,39 +280,7 @@ def prune_planar_cuts(
         )
         if result.success and float(result.fun) >= threshold - redundancy_tolerance:
             keep[index] = False
-    return tuple(cut for cut, retained in zip(selected, keep, strict=True) if retained)
-
-
-def _classify_planar_geometry(
-    cuts: Sequence[PlanarCut],
-    bounds: Box,
-    points: FloatArray,
-) -> BoolArray:
-    """Classify points against cuts and design bounds without definition state.
-
-    Parameters
-    ----------
-    cuts : sequence of PlanarCut
-        Retained half-spaces.
-    bounds : Box
-        Inclusive outer limits in the cut coordinate order.
-    points : FloatArray
-        Finite matrix with shape ``(n_samples, dimension)``.
-
-    Returns
-    -------
-    BoolArray
-        Row mask satisfying all cuts and bounds. Each projection uses its local rounding allowance.
-
-    Notes
-    -----
-    Half-space intersection determines membership without using sampled definition labels.
-    """
-
-    inside = bounds.classify(points)[0]
-    if cuts:
-        inside &= np.all(planar_deficits(cuts, points, None) <= 0.0, axis=1)
-    return inside
+    return tuple(cut for (cut, _, _), kept in zip(retained, keep, strict=True) if kept)
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -417,7 +384,7 @@ class PlanarRegion(ImmutableArrayRecord):
 
     def __post_init__(self) -> None:
         """Validate constructor fields, normalize their values, and copy changeable data."""
-        _validate_design_bounds(self.bounds)
+        _validate_region_fields(self.bounds, self.definition)
         if not isinstance(self.trimming_options, PlanarTrimmingOptions):
             raise TypeError("trimming_options must be PlanarTrimmingOptions")
         if self.tolerance is not None and (not np.isfinite(self.tolerance) or self.tolerance < 0):
@@ -455,22 +422,11 @@ class PlanarRegion(ImmutableArrayRecord):
             raise ValueError("growth_direction_type must be plane-direction or away-from-center")
         object.__setattr__(self, "growth_direction_type", normalized_growth)
         if self.sampling_bounds is not None:
-            if self.sampling_bounds.dimension != self.bounds.dimension:
-                raise ValueError("sampling bounds and design bounds dimensions differ")
-            if np.any(self.sampling_bounds.lower < self.bounds.lower) or np.any(
-                self.sampling_bounds.upper > self.bounds.upper
-            ):
-                raise ValueError("sampling bounds must lie inside design bounds")
+            _validate_contained_box(self.bounds, self.sampling_bounds, "sampling_bounds")
         if any(not isinstance(cut, PlanarCut) for cut in self.cuts):
             raise TypeError("cuts must contain PlanarCut records")
         if any(cut.anchor.size != self.bounds.dimension for cut in self.cuts):
             raise ValueError("planar cut dimensions differ from the region")
-        if (
-            self.definition is not None
-            and self.definition.samples.shape[1] != self.bounds.dimension
-        ):
-            raise ValueError("definition and bounds dimensions differ")
-
         object.__setattr__(self, "cuts", tuple(self.cuts))
         ImmutableArrayRecord.__post_init__(self)
 
@@ -497,7 +453,7 @@ class PlanarRegion(ImmutableArrayRecord):
             if self.sampling_bounds is not None
             else self.bounds
             if self.definition is None
-            else _definition_boxes(self.definition, self.bounds)[0]
+            else _inside_evidence_box(self.definition, self.bounds)
         )
         if not self.cuts:
             return envelope
@@ -524,18 +480,18 @@ class PlanarRegion(ImmutableArrayRecord):
         if empty or not active.size or not matrix.shape[0]:
             return envelope
         lower_unit, upper_unit = np.zeros(self.bounds.dimension), np.ones(self.bounds.dimension)
+        limits = [(0.0, 1.0)] * active.size
+        # Expand the numerical envelope by rounding allowance. The cuts
+        # still determine membership; LP rounding cannot exclude a boundary.
+        rounding = 10.0 * np.finfo(float).eps
         for column, axis in enumerate(active):
             objective = np.eye(active.size)[column]
-            limits = [(0.0, 1.0)] * active.size
             low = linprog(objective, A_ub=-matrix, b_ub=-thresholds, bounds=limits, method="highs")
             high = linprog(
                 -objective, A_ub=-matrix, b_ub=-thresholds, bounds=limits, method="highs"
             )
             if not low.success or not high.success:
                 return envelope
-            # Expand the numerical envelope by rounding allowance. The cuts
-            # still determine membership; LP rounding cannot exclude a boundary.
-            rounding = 10.0 * np.finfo(float).eps
             lower_unit[axis], upper_unit[axis] = (
                 np.clip(low.fun - rounding, 0.0, 1.0),
                 np.clip(-high.fun + rounding, 0.0, 1.0),
@@ -678,15 +634,11 @@ class PlanarRegion(ImmutableArrayRecord):
         include_bounding_box = _strict_logical(include_bounding_box, "include_bounding_box")
         if self.definition is None and not self.cuts:
             return RegionClassification(*self.sampling_box.classify(points))
-        tolerance: float | None
+        tolerance = self.tolerance
         if distance_to_plane_tolerance is not None:
             tolerance = float(distance_to_plane_tolerance)
             if not np.isfinite(tolerance) or tolerance < 0:
                 raise ValueError("distance_to_plane_tolerance must be finite and nonnegative")
-        elif self.tolerance is not None:
-            tolerance = self.tolerance
-        else:
-            tolerance = None
         # Read the proposal box only when the query uses it. With cuts, an uncached
         # proposal box costs 2 * dimension bounded linear programs.
         bounding_box = self.sampling_box if include_bounding_box else self.bounds
@@ -727,16 +679,7 @@ class PlanarRegion(ImmutableArrayRecord):
         """
         points = _points(samples, self.bounds.dimension)
         cuts = () if trimming_information is None else tuple(trimming_information)
-        provisional = replace(
-            self,
-            cuts=cuts,
-            definition=RegionDefinition(points, np.ones(points.shape[0], dtype=bool)),
-            sampling_bounds=None,
-            redundancy_check_count=0,
-        )
-        labels = provisional.classify(points, include_bounding_box=False).is_inside
-        shape = _shape_definition(points, labels, [cut.anchor for cut in cuts])
-        return replace(provisional, definition=RegionDefinition(points, labels, shape))
+        return _with_geometric_labels(self, points, cuts, None, 0)
 
     def update_candidate_space(
         self,
@@ -851,16 +794,7 @@ class PlanarRegion(ImmutableArrayRecord):
                 check_count = 0
                 if detailed_redundancy and self.perform_detailed_redundancy_check:
                     combined = prune_planar_cuts(combined, self.bounds, detailed=True)
-        provisional = replace(
-            self,
-            cuts=combined,
-            definition=RegionDefinition(evidence, np.ones(evidence.shape[0], dtype=bool)),
-            sampling_bounds=self.sampling_box,
-            redundancy_check_count=check_count,
-        )
-        labels = provisional.classify(evidence, include_bounding_box=False).is_inside
-        shape = _shape_definition(evidence, labels, [cut.anchor for cut in combined])
-        return replace(provisional, definition=RegionDefinition(evidence, labels, shape))
+        return _with_geometric_labels(self, evidence, combined, self.sampling_box, check_count)
 
     def initialize_from_box(self, initial_box: Box) -> PlanarRegion:
         """Initialize a separate region from a bounded local proposal box.
@@ -875,7 +809,7 @@ class PlanarRegion(ImmutableArrayRecord):
         PlanarRegion
             Region initialized from the envelope, retaining all object options.
         """
-        _validate_initial_box(self.bounds, initial_box)
+        _validate_contained_box(self.bounds, initial_box, "initial_box")
         return replace(
             self, cuts=(), definition=None, sampling_bounds=initial_box, redundancy_check_count=0
         )
@@ -899,16 +833,9 @@ class PlanarRegion(ImmutableArrayRecord):
         tuple of numpy.ndarray and tuple
             Removal-mask columns and corresponding geometry description.
         """
+        # The option fields are the keyword settings of planar_trimming_candidates.
         return planar_trimming_candidates(
-            samples,
-            remove_index,
-            is_keep,
-            reference_designs=self.trimming_options.reference_designs,
-            trimming_slack=self.trimming_options.trimming_slack,
-            consider_only_keep_in_slack=self.trimming_options.consider_only_keep_in_slack,
-            normalize_variables=self.trimming_options.normalize_variables,
-            tolerance=self.trimming_options.tolerance,
-            maximum_candidates=self.trimming_options.maximum_candidates,
+            samples, remove_index, is_keep, **asdict(self.trimming_options)
         )
 
     def apply_trimming(
@@ -1000,15 +927,11 @@ class PlanarRegion(ImmutableArrayRecord):
         moved_anchors = self.bounds.interpolate(
             np.clip(anchor_unit + growth_rate * anchor_direction, 0.0, 1.0)
         )
-        grown_all = tuple(
-            PlanarCut(
-                moved_anchors[index],
-                cut.inward_normal,
-                cut.normalization,
-            )
-            for index, cut in enumerate(retained)
+        moved_cuts = tuple(
+            PlanarCut(anchor, cut.inward_normal, cut.normalization)
+            for anchor, cut in zip(moved_anchors, retained, strict=True)
         )
-        grown = tuple(cut for cut in grown_all if cut_restricts_box(cut, self.bounds))
+        grown = tuple(cut for cut in moved_cuts if cut_restricts_box(cut, self.bounds))
         if self.check_redundant_trimming_growth:
             grown = prune_planar_cuts(
                 grown,
@@ -1034,15 +957,9 @@ class PlanarRegion(ImmutableArrayRecord):
         )
         if self.check_duplicate_points_growth:
             evidence = np.unique(evidence, axis=0)
-        provisional = replace(
-            self,
-            cuts=grown,
-            definition=RegionDefinition(evidence, np.ones(evidence.shape[0], dtype=bool)),
-            sampling_bounds=grown_envelope,
+        return _with_geometric_labels(
+            self, evidence, grown, grown_envelope, self.redundancy_check_count
         )
-        labels = provisional.classify(evidence, include_bounding_box=False).is_inside
-        shape = _shape_definition(evidence, labels, [cut.anchor for cut in grown])
-        return replace(provisional, definition=RegionDefinition(evidence, labels, shape))
 
     def convex_hull(
         self,
@@ -1102,12 +1019,7 @@ class PlanarRegion(ImmutableArrayRecord):
             )
         if not np.isfinite(tolerance) or tolerance < 0:
             raise ValueError("tolerance must be finite and nonnegative")
-        if maximum_candidates is not None and (
-            isinstance(maximum_candidates, bool)
-            or not isinstance(maximum_candidates, int)
-            or maximum_candidates < 1
-        ):
-            raise ValueError("maximum_candidates must be a positive integer or None")
+        _optional_count(maximum_candidates, "maximum_candidates", 1)
         fixed = (
             np.full(self.bounds.dimension, np.nan)
             if fixed_variables is None
@@ -1124,7 +1036,7 @@ class PlanarRegion(ImmutableArrayRecord):
         effective_bounds = (
             self.sampling_bounds
             if self.sampling_bounds is not None
-            else _definition_boxes(self.definition, self.bounds)[0]
+            else _inside_evidence_box(self.definition, self.bounds)
         )
         empty_points = np.empty((0, free.size), dtype=float)
         empty_facets = np.empty((0, free.size), dtype=int)
@@ -1411,35 +1323,16 @@ def planar_trimming_candidates(
     examines only these sample-derived directions, not every possible plane.
     """
 
-    points = as_float_array(samples, name="samples", ndim=2)
-    keep = _binary_labels(is_keep, points.shape[0], "is_keep")
-    if points.ndim != 2 or points.shape[0] == 0 or np.any(~np.isfinite(points)):
-        raise ValueError("samples must be a nonempty finite matrix")
-    if keep.shape != (points.shape[0],) or not np.any(keep):
-        raise ValueError("is_keep must select at least one sample")
-    if (
-        not isinstance(remove_index, int)
-        or isinstance(remove_index, bool)
-        or remove_index < 0
-        or remove_index >= points.shape[0]
-    ):
-        raise ValueError("remove_index is outside the sample rows")
-    if not 0 <= trimming_slack <= 1:
-        raise ValueError("trimming_slack must lie in [0, 1]")
-    if not isinstance(consider_only_keep_in_slack, bool) or not isinstance(
-        normalize_variables, bool
-    ):
-        raise TypeError("slack and normalization switches must be bool")
-
-    settings = PlanarTrimmingOptions(
+    points, keep = _proposal_inputs(samples, remove_index, is_keep)
+    # The options record validates every keyword setting and normalizes the reference mode.
+    mode = PlanarTrimmingOptions(
         reference_designs,
         trimming_slack,
         consider_only_keep_in_slack,
         normalize_variables,
         tolerance,
         maximum_candidates,
-    )
-    mode = settings.reference_designs
+    ).reference_designs
     reference_count = (
         points.shape[0] - 1
         if mode == "all"
@@ -1458,7 +1351,6 @@ def planar_trimming_candidates(
             "planar trimming span is outside the floating-point range"
         )
     scale = np.where(scale != 0, scale, 1.0)
-    mode = reference_designs.casefold().replace("_", "-")
     if mode == "all":
         references = np.delete(points, remove_index, axis=0)
     elif mode == "keep":
@@ -1468,12 +1360,8 @@ def planar_trimming_candidates(
             np.concatenate((np.argmin(retained, axis=0), np.argmax(retained, axis=0)))
         )
         references = retained[boundary]
-    elif mode == "center":
+    else:  # center
         references = np.empty((0, points.shape[1]))
-    else:
-        raise ValueError(
-            "reference_designs must be all, keep, boundary, boundary-center, or center"
-        )
     references = np.vstack((references, np.mean(retained, axis=0)))
     remove = points[remove_index]
     directions = (references - remove) / scale
@@ -1491,8 +1379,6 @@ def planar_trimming_candidates(
         offset = 10 * abs(float(np.spacing(maximum)))
     else:
         offset = float(tolerance)
-        if not np.isfinite(offset):
-            raise ValueError("tolerance must be finite or None")
     dot_product -= offset
     anchors = np.broadcast_to(remove, (normals.shape[0], remove.size)).copy()
     if trimming_slack < 1:

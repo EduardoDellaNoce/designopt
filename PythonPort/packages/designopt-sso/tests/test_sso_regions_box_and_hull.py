@@ -57,6 +57,27 @@ def test_candidate_bounds_require_positive_width(region_type: type) -> None:
         region_type(Box(np.array([0.0, 1.0]), np.array([1.0, 1.0])))
 
 
+@pytest.mark.parametrize(
+    ("region_type", "field"),
+    [
+        (BoundingBoxRegion, "box"),
+        (ConvexHullRegion, "sampling_bounds"),
+        (PlanarRegion, "sampling_bounds"),
+        (CornerRemovalRegion, "sampling_bounds"),
+    ],
+)
+@pytest.mark.parametrize(
+    "envelope",
+    [Box(np.array([-0.5, 0.0]), np.array([0.5, 1.0])), Box(np.zeros(3), np.ones(3))],
+)
+def test_region_rejects_a_stored_box_outside_its_domain(
+    region_type: type, field: str, envelope: Box
+) -> None:
+    """A stored candidate or proposal box must lie in the domain and match its dimension."""
+    with pytest.raises(ValueError, match=field):
+        region_type(Box(np.zeros(2), np.ones(2)), **{field: envelope})
+
+
 def test_bounding_box_fit_and_growth() -> None:
     region = BoundingBoxRegion.fit(
         Box(np.zeros(2), np.ones(2)),

@@ -10,6 +10,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import FrozenInstanceError, replace
 
 import numpy as np
@@ -62,6 +63,22 @@ def test_corner_settings_reject_invalid_proposal_values(
     """Invalid corner selectors and explicit enumeration budgets fail early."""
     with pytest.raises(ValueError, match=parameter):
         CornerTrimmingOptions(**settings)
+
+
+@pytest.mark.parametrize(
+    ("propose", "switch"),
+    [
+        (planar_trimming_candidates, "consider_only_keep_in_slack"),
+        (planar_trimming_candidates, "normalize_variables"),
+        (corner_removal_candidates, "use_vectorized_operations"),
+    ],
+)
+def test_proposal_functions_name_a_switch_that_is_not_boolean(
+    propose: Callable[..., object], switch: str
+) -> None:
+    """A numeric switch fails with the name of that switch."""
+    with pytest.raises(TypeError, match=switch):
+        propose([[0.1, 0.1], [0.9, 0.9]], 0, [False, True], **{switch: 1})
 
 
 def test_settings_are_immutable_and_independent_between_regions() -> None:

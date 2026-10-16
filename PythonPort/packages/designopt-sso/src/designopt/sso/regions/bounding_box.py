@@ -23,15 +23,62 @@ from .base import (
     RegionDefinition,
     TrimmingGeometryUnavailableError,
     _binary_labels,
-    _bounding_box_shape_definition,
     _definition_boxes,
     _merge_labeled_evidence,
     _points,
-    _validate_design_bounds,
-    _validate_initial_box,
+    _validate_contained_box,
+    _validate_region_fields,
 )
 from .planar import planar_trimming_candidates
 from .trimming import PlanarTrimmingOptions
+
+
+def _face_shape_rows(samples: FloatArray, box: Box) -> BoolArray:
+    """Mark the nearest sample on each side of every box face.
+
+    Parameters
+    ----------
+    samples : FloatArray
+        Finite sample matrix with one column per box coordinate.
+    box : Box
+        Box whose faces need shape evidence.
+
+    Returns
+    -------
+    BoolArray
+        Row mask for the nearest interior and exterior evidence at each face.
+
+    Notes
+    -----
+    A row can support a face only when its other coordinates lie inside the box.
+    This projection prevents an unrelated corner point from setting a face's evidence.
+    Stable distance ordering selects the first row when distances tie.
+    Geometric face distances alone select the rows; membership labels do not.
+    """
+
+    shape = np.zeros(samples.shape[0], dtype=bool)
+    dimensions = np.arange(box.dimension)
+    for dimension in dimensions:
+        other = dimensions[dimensions != dimension]
+        if other.size:
+            projected = Box(box.lower[other], box.upper[other])
+            in_projection = projected.classify(samples[:, other])[0]
+        else:
+            in_projection = np.ones(samples.shape[0], dtype=bool)
+        candidates = np.flatnonzero(in_projection)
+        if candidates.size == 0:
+            continue
+        lower_distance = samples[candidates, dimension] - box.lower[dimension]
+        upper_distance = box.upper[dimension] - samples[candidates, dimension]
+        for distance in (lower_distance, upper_distance):
+            order = np.argsort(np.abs(distance), kind="stable")
+            outside = order[distance[order] < 0]
+            inside = order[distance[order] >= 0]
+            if outside.size:
+                shape[candidates[outside[0]]] = True
+            if inside.size:
+                shape[candidates[inside[0]]] = True
+    return shape
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -67,23 +114,13 @@ class BoundingBoxRegion(ImmutableArrayRecord):
 
     def __post_init__(self) -> None:
         """Validate constructor fields, normalize their values, and copy changeable data."""
-        _validate_design_bounds(self.bounds)
+        _validate_region_fields(self.bounds, self.definition)
         if not isinstance(self.trimming_options, PlanarTrimmingOptions):
             raise TypeError("trimming_options must be PlanarTrimmingOptions")
         if not 0 <= self.sampling_box_slack <= 1:
             raise ValueError("sampling_box_slack must lie in [0, 1]")
-        if self.box is not None and self.box.dimension != self.bounds.dimension:
-            raise ValueError("box and bounds dimensions differ")
-        if self.box is not None and (
-            np.any(self.box.lower < self.bounds.lower) or np.any(self.box.upper > self.bounds.upper)
-        ):
-            raise ValueError("box must lie inside candidate-region bounds")
-        if (
-            self.definition is not None
-            and self.definition.samples.shape[1] != self.bounds.dimension
-        ):
-            raise ValueError("definition and bounds dimensions differ")
-
+        if self.box is not None:
+            _validate_contained_box(self.bounds, self.box, "box")
         ImmutableArrayRecord.__post_init__(self)
 
     @property
@@ -200,7 +237,7 @@ class BoundingBoxRegion(ImmutableArrayRecord):
             np.maximum(np.min(selected, axis=0), bounds.lower),
             np.minimum(np.max(selected, axis=0), bounds.upper),
         )
-        shape = _bounding_box_shape_definition(points, labels, box)
+        shape = _face_shape_rows(points, box)
         return cls(
             bounds,
             box,
@@ -231,15 +268,10 @@ class BoundingBoxRegion(ImmutableArrayRecord):
         """
 
         points = _points(samples, self.bounds.dimension)
-        labels = (
-            np.ones(points.shape[0], dtype=bool)
-            if is_inside is None
-            else _binary_labels(is_inside, points.shape[0])
-        )
         return type(self).fit(
             self.bounds,
             points,
-            labels,
+            np.ones(points.shape[0], dtype=bool) if is_inside is None else is_inside,
             sampling_box_slack=self.sampling_box_slack,
             trimming_options=self.trimming_options,
         )
@@ -308,7 +340,7 @@ class BoundingBoxRegion(ImmutableArrayRecord):
         BoundingBoxRegion
             Region initialized from the envelope, retaining all object options.
         """
-        _validate_initial_box(self.bounds, initial_box)
+        _validate_contained_box(self.bounds, initial_box, "initial_box")
         return self.generated(initial_box.as_array())
 
     def propose_trimming(
@@ -399,9 +431,9 @@ class BoundingBoxRegion(ImmutableArrayRecord):
             if not np.isfinite(growth_rate) or growth_rate < 0:
                 raise ValueError("growth_rate must be nonnegative and finite")
             return self
-        grown_box = grow_box(self.box, self.bounds, growth_rate)
         if growth_rate == 0:
             return self
+        grown_box = grow_box(self.box, self.bounds, growth_rate)
         if self.definition is None:
             return self.generated(grown_box.as_array())
         evidence = np.vstack((self.definition.samples, grown_box.as_array()))

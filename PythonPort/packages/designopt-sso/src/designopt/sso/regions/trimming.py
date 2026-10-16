@@ -1,4 +1,4 @@
-"""Store read-only trimming proposal settings.
+"""Store read-only trimming proposal settings and validate proposal inputs.
 
 Region objects store these settings. The planar and corner region modules use them to construct
 sample-based cut proposals. Each proposal returns one geometry description and one removal-mask
@@ -6,6 +6,7 @@ column. Rows identify affected samples.
 Component coordinators rank the resulting candidates.
 A proposal need not remove its target or preserve every preferred keep row.
 Inspect target removal and preferred-row loss before selecting a cut.
+The proposal functions validate their keyword settings by constructing these records.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -16,6 +17,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
+
+from designopt.core.arrays import BoolArray, FloatArray, as_float_array
+
+from .base import _binary_labels, _optional_count
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,7 +76,7 @@ class PlanarTrimmingOptions:
             raise ValueError("reference_designs has an unsupported value")
         object.__setattr__(self, "reference_designs", mode)
         _validate_slack(self.trimming_slack)
-        _validate_candidate_budget(self.maximum_candidates)
+        _optional_count(self.maximum_candidates, "maximum_candidates", 1)
         for name in ("consider_only_keep_in_slack", "normalize_variables"):
             if not isinstance(getattr(self, name), bool):
                 raise TypeError(f"{name} must be bool")
@@ -135,7 +140,7 @@ class CornerTrimmingOptions:
             raise ValueError("corners_to_test must be all or away")
         object.__setattr__(self, "corners_to_test", mode)
         _validate_slack(self.trimming_slack)
-        _validate_candidate_budget(self.maximum_candidates)
+        _optional_count(self.maximum_candidates, "maximum_candidates", 1)
         for name in (
             "consider_only_keep_in_slack",
             "normalize_variables",
@@ -151,7 +156,41 @@ def _validate_slack(value: float) -> None:
         raise ValueError("trimming_slack must lie in [0, 1]")
 
 
-def _validate_candidate_budget(value: int | None) -> None:
-    """Require a positive non-Boolean proposal-count budget, or None for no budget."""
-    if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 1):
-        raise ValueError("maximum_candidates must be a positive integer or None")
+def _proposal_inputs(
+    samples: object, remove_index: int, is_keep: object
+) -> tuple[FloatArray, BoolArray]:
+    """Validate the rows, target row, and keep mask of one trimming proposal.
+
+    Parameters
+    ----------
+    samples : object
+        Nonempty finite matrix with one sample per row.
+    remove_index : int
+        Zero-based index of the target row.
+    is_keep : object
+        One binary entry per row. At least one entry must be true.
+
+    Returns
+    -------
+    tuple of numpy.ndarray and numpy.ndarray
+        The ``float64`` sample matrix and the Boolean keep mask.
+
+    Raises
+    ------
+    ValueError
+        The rows, the keep mask, or the target index is invalid.
+    """
+    points = as_float_array(samples, name="samples", ndim=2)
+    keep = _binary_labels(is_keep, points.shape[0], "is_keep")
+    if points.shape[0] == 0 or np.any(~np.isfinite(points)):
+        raise ValueError("samples must be a nonempty finite matrix")
+    if not np.any(keep):
+        raise ValueError("is_keep must select at least one sample")
+    if (
+        not isinstance(remove_index, int)
+        or isinstance(remove_index, bool)
+        or remove_index < 0
+        or remove_index >= points.shape[0]
+    ):
+        raise ValueError("remove_index is outside the sample rows")
+    return points, keep

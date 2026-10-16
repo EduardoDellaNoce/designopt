@@ -23,7 +23,7 @@ from .base import (
     RegionDefinition,
     _points,
     _strict_logical,
-    _validate_design_bounds,
+    _validate_region_fields,
 )
 
 type AnalyticalScoreFunction = Callable[..., object]
@@ -75,7 +75,7 @@ class AnalyticalRegion(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Validate dimensions, options, and retained definition evidence."""
 
-        _validate_design_bounds(self.bounds)
+        _validate_region_fields(self.bounds, self.definition)
         parameters = tuple(self.score_parameters)
         object.__setattr__(self, "score_parameters", parameters)
         object.__setattr__(
@@ -91,12 +91,6 @@ class AnalyticalRegion(ImmutableArrayRecord):
             if np.any(lower > upper):
                 raise ValueError("sampling_bounds must overlap candidate-region bounds")
             object.__setattr__(self, "sampling_bounds", Box(lower, upper))
-        if (
-            self.definition is not None
-            and self.definition.samples.shape[1] != self.bounds.dimension
-        ):
-            raise ValueError("definition and bounds dimensions differ")
-
         ImmutableArrayRecord.__post_init__(self)
 
     @property

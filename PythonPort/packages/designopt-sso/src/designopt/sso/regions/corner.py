@@ -15,8 +15,8 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass, field, replace
-from itertools import product
+from dataclasses import asdict, dataclass, field, replace
+from itertools import islice, product
 
 import numpy as np
 
@@ -37,17 +37,17 @@ from .base import (
     RegionDefinition,
     TrimmingGeometryUnavailableError,
     _binary_labels,
-    _definition_boxes,
     _estimate_measure,
     _extreme_evidence,
+    _inside_evidence_box,
     _points,
     _positive_integer,
-    _shape_definition,
     _strict_logical,
-    _validate_design_bounds,
-    _validate_initial_box,
+    _validate_contained_box,
+    _validate_region_fields,
+    _with_geometric_labels,
 )
-from .trimming import CornerTrimmingOptions, _validate_candidate_budget
+from .trimming import CornerTrimmingOptions, _proposal_inputs
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -177,6 +177,55 @@ def _classify_corner_geometry(
     return inside
 
 
+def _corner_partition_axes(
+    bounds: Box, cuts: Sequence[CornerCut], extra_knots: FloatArray | None = None
+) -> list[FloatArray]:
+    """Return one representative coordinate for every interval and knot of each axis.
+
+    The knots of an axis are the domain limits, the rows of ``extra_knots``, and every cut
+    anchor coordinate strictly inside the domain. The representatives are the sorted knots
+    and the midpoints between neighboring knots.
+
+    Parameters
+    ----------
+    bounds : Box
+        Domain whose limits are knots on every axis.
+    cuts : sequence of CornerCut
+        Cuts whose interior anchor coordinates are knots.
+    extra_knots : FloatArray, optional
+        Additional knots with one column per coordinate, such as proposal-box limits.
+
+    Returns
+    -------
+    list of FloatArray
+        One sorted coordinate vector per axis.
+
+    Notes
+    -----
+    Corner membership changes only at a knot. Along each axis, the knots and the open
+    intervals between them therefore partition the domain into product pieces of constant
+    membership. Every grid point of these representatives lies in one piece, and every piece
+    contains one grid point. Checking the grid is therefore an exact membership certificate.
+    """
+    extra = np.empty((0, bounds.dimension)) if extra_knots is None else extra_knots
+    axes = []
+    for dimension in range(bounds.dimension):
+        knots = np.unique(
+            np.r_[
+                bounds.lower[dimension],
+                bounds.upper[dimension],
+                extra[:, dimension],
+                [
+                    cut.anchor[dimension]
+                    for cut in cuts
+                    if bounds.lower[dimension] < cut.anchor[dimension] < bounds.upper[dimension]
+                ],
+            ]
+        )
+        axes.append(np.sort(np.r_[knots, knots[:-1] / 2.0 + knots[1:] / 2.0]))
+    return axes
+
+
 def _detailed_corner_prune(
     cuts: Sequence[CornerCut],
     bounds: Box,
@@ -214,20 +263,7 @@ def _detailed_corner_prune(
     """
     maximum_cells = _positive_integer(maximum_cells, "maximum_cells")
     selected = list(cuts)
-    axes = []
-    for dimension in range(bounds.dimension):
-        knots = np.unique(
-            np.r_[
-                bounds.lower[dimension],
-                bounds.upper[dimension],
-                [
-                    cut.anchor[dimension]
-                    for cut in selected
-                    if bounds.lower[dimension] < cut.anchor[dimension] < bounds.upper[dimension]
-                ],
-            ]
-        )
-        axes.append(np.sort(np.r_[knots, knots[:-1] / 2.0 + knots[1:] / 2.0]))
+    axes = _corner_partition_axes(bounds, selected)
     count = int(np.prod([axis.size for axis in axes], dtype=object))
     if count > maximum_cells:
         return tuple(selected)
@@ -235,8 +271,6 @@ def _detailed_corner_prune(
         others = [other for other in selected if other is not cut]
         redundant = True
         iterator = product(*axes)
-        from itertools import islice
-
         while batch := list(islice(iterator, batch_size)):
             points = np.asarray(batch)
             without = _classify_corner_geometry(others, bounds, points)
@@ -417,7 +451,7 @@ class CornerRemovalRegion(ImmutableArrayRecord):
 
     def __post_init__(self) -> None:
         """Validate constructor fields, normalize their values, and copy changeable data."""
-        _validate_design_bounds(self.bounds)
+        _validate_region_fields(self.bounds, self.definition)
         if not isinstance(self.trimming_options, CornerTrimmingOptions):
             raise TypeError("trimming_options must be CornerTrimmingOptions")
         if not np.isfinite(self.detach_tolerance) or self.detach_tolerance < 0:
@@ -457,22 +491,11 @@ class CornerRemovalRegion(ImmutableArrayRecord):
             )
         object.__setattr__(self, "growth_direction_type", growth_type)
         if self.sampling_bounds is not None:
-            if self.sampling_bounds.dimension != self.bounds.dimension:
-                raise ValueError("sampling bounds and design bounds dimensions differ")
-            if np.any(self.sampling_bounds.lower < self.bounds.lower) or np.any(
-                self.sampling_bounds.upper > self.bounds.upper
-            ):
-                raise ValueError("sampling bounds must lie inside design bounds")
+            _validate_contained_box(self.bounds, self.sampling_bounds, "sampling_bounds")
         if any(not isinstance(cut, CornerCut) for cut in self.cuts):
             raise TypeError("cuts must contain CornerCut records")
         if any(cut.anchor.size != self.bounds.dimension for cut in self.cuts):
             raise ValueError("corner cut dimensions differ from the region")
-        if (
-            self.definition is not None
-            and self.definition.samples.shape[1] != self.bounds.dimension
-        ):
-            raise ValueError("definition and bounds dimensions differ")
-
         object.__setattr__(self, "cuts", tuple(self.cuts))
         ImmutableArrayRecord.__post_init__(self)
 
@@ -489,7 +512,7 @@ class CornerRemovalRegion(ImmutableArrayRecord):
             return self.sampling_bounds
         if self.definition is None:
             return self.bounds
-        return _definition_boxes(self.definition, self.bounds)[0]
+        return _inside_evidence_box(self.definition, self.bounds)
 
     @property
     def active_design(self) -> FloatArray:
@@ -500,12 +523,9 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         FloatArray
             Retained inside evidence with shape ``(n_active, dimension)``.
         """
-        active = (
-            np.empty((0, self.bounds.dimension), dtype=float)
-            if self.definition is None
-            else self.definition.samples[self.definition.is_inside]
-        )
-        return active
+        if self.definition is None:
+            return np.empty((0, self.bounds.dimension), dtype=float)
+        return self.definition.samples[self.definition.is_inside]
 
     @property
     def measure(self) -> float | None:
@@ -612,12 +632,9 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         include_bounding_box = _strict_logical(include_bounding_box, "include_bounding_box")
         if self.definition is None and not self.cuts:
             return RegionClassification(*self.sampling_box.classify(points))
-        definition_box = self.sampling_box
+        bounding_box = self.sampling_box if include_bounding_box else self.bounds
         if not self.cuts:
-            inside, score = (definition_box if include_bounding_box else self.bounds).classify(
-                points
-            )
-            return RegionClassification(inside, score)
+            return RegionClassification(*bounding_box.classify(points))
         if self.use_3d_operations:
             anchors = np.stack([cut.anchor for cut in self.cuts])
             directions = np.stack([cut.corner_direction for cut in self.cuts])
@@ -645,7 +662,6 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         else:
             score = np.max(deficits, axis=1)
             inside = ~removed
-        bounding_box = definition_box if include_bounding_box else self.bounds
         bounds_inside, bounds_score = bounding_box.classify(points)
         inside &= bounds_inside
         score = np.maximum(score, bounds_score)
@@ -672,21 +688,9 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         """
         points = _points(samples, self.bounds.dimension)
         cuts = () if trimming_information is None else tuple(trimming_information)
-        provisional = replace(
-            self,
-            cuts=cuts,
-            definition=RegionDefinition(points, np.ones(points.shape[0], dtype=bool)),
-            sampling_bounds=None,
-            redundancy_check_count=0,
+        return _with_geometric_labels(
+            self, points, cuts, None, 0, include_anchors=self.include_anchors_in_shape_definition
         )
-        labels = provisional.classify(points, include_bounding_box=False).is_inside
-        shape = _shape_definition(
-            points,
-            labels,
-            [cut.anchor for cut in cuts],
-            include_anchors=self.include_anchors_in_shape_definition,
-        )
-        return replace(provisional, definition=RegionDefinition(points, labels, shape))
 
     def update_candidate_space(
         self,
@@ -780,29 +784,25 @@ class CornerRemovalRegion(ImmutableArrayRecord):
                         batch_size=self.redundancy_batch_size,
                         maximum_cells=self.redundancy_maximum_cells,
                     )
-        provisional = replace(
+        region = _with_geometric_labels(
             self,
-            cuts=combined,
-            definition=RegionDefinition(evidence, np.ones(evidence.shape[0], dtype=bool)),
-            sampling_bounds=self.sampling_box,
-            redundancy_check_count=check_count,
-        )
-        labels = provisional.classify(evidence, include_bounding_box=False).is_inside
-        if self.detach_tolerance > 0 and combined:
-            combined = _detach_corner_cuts(
-                combined,
-                evidence[labels],
-                self.detach_tolerance,
-            )
-            provisional = replace(provisional, cuts=combined)
-            labels = provisional.classify(evidence, include_bounding_box=False).is_inside
-        shape = _shape_definition(
             evidence,
-            labels,
-            [cut.anchor for cut in combined],
+            combined,
+            self.sampling_box,
+            check_count,
             include_anchors=self.include_anchors_in_shape_definition,
         )
-        return replace(provisional, definition=RegionDefinition(evidence, labels, shape))
+        if self.detach_tolerance > 0 and combined:
+            # Alignment uses the inside evidence of the combined cuts, then labels again.
+            region = _with_geometric_labels(
+                region,
+                evidence,
+                _detach_corner_cuts(combined, region.active_design, self.detach_tolerance),
+                region.sampling_bounds,
+                check_count,
+                include_anchors=self.include_anchors_in_shape_definition,
+            )
+        return region
 
     def initialize_from_box(self, initial_box: Box) -> CornerRemovalRegion:
         """Initialize a separate region from a bounded local proposal box.
@@ -817,7 +817,7 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         CornerRemovalRegion
             Region initialized from the envelope, retaining all object options.
         """
-        _validate_initial_box(self.bounds, initial_box)
+        _validate_contained_box(self.bounds, initial_box, "initial_box")
         return replace(
             self, cuts=(), definition=None, sampling_bounds=initial_box, redundancy_check_count=0
         )
@@ -846,16 +846,9 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         tuple of numpy.ndarray and tuple
             Removal-mask columns and corresponding geometry description.
         """
+        # The option fields are the keyword settings of corner_removal_candidates.
         return corner_removal_candidates(
-            samples,
-            remove_index,
-            is_keep,
-            corners_to_test=self.trimming_options.corners_to_test,
-            trimming_slack=self.trimming_options.trimming_slack,
-            consider_only_keep_in_slack=self.trimming_options.consider_only_keep_in_slack,
-            normalize_variables=self.trimming_options.normalize_variables,
-            use_vectorized_operations=self.trimming_options.use_vectorized_operations,
-            maximum_candidates=self.trimming_options.maximum_candidates,
+            samples, remove_index, is_keep, **asdict(self.trimming_options)
         )
 
     def apply_trimming(
@@ -933,7 +926,8 @@ class CornerRemovalRegion(ImmutableArrayRecord):
             if self.normalize_growth_direction
             else np.ones(self.bounds.dimension)
         )
-        inside = self.active_design / scale
+        active = self.active_design
+        inside = active / scale
         grown: list[CornerCut] = []
         for cut in self.cuts:
             if self.growth_direction_type == "diagonal":
@@ -983,12 +977,7 @@ class CornerRemovalRegion(ImmutableArrayRecord):
                     maximum_cells=self.redundancy_maximum_cells,
                 )
         if self.detach_tolerance > 0 and anchors:
-            anchors = _detach_corner_cuts(
-                anchors,
-                self.active_design,
-                self.detach_tolerance,
-            )
-        active = self.active_design
+            anchors = _detach_corner_cuts(anchors, active, self.detach_tolerance)
         center = (
             np.mean(active, axis=0)
             if active.shape[0]
@@ -1023,20 +1012,14 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         )
         if self.check_duplicate_points_growth:
             evidence = np.unique(evidence, axis=0)
-        provisional = replace(
+        return _with_geometric_labels(
             self,
-            cuts=anchors,
-            definition=RegionDefinition(evidence, np.ones(evidence.shape[0], dtype=bool)),
-            sampling_bounds=grown_envelope,
-        )
-        labels = provisional.classify(evidence, include_bounding_box=False).is_inside
-        shape = _shape_definition(
             evidence,
-            labels,
-            [cut.anchor for cut in anchors],
+            anchors,
+            grown_envelope,
+            self.redundancy_check_count,
             include_anchors=self.include_anchors_in_shape_definition,
         )
-        return replace(provisional, definition=RegionDefinition(evidence, labels, shape))
 
 
 def all_corner_directions(dimension: int) -> tuple[BoolArray, ...]:
@@ -1212,35 +1195,16 @@ def corner_removal_candidates(
     region or less preferred-row loss. The candidate budget applies before enumeration.
     """
 
-    points = as_float_array(samples, name="samples", ndim=2)
-    keep = _binary_labels(is_keep, points.shape[0], "is_keep")
-    if points.ndim != 2 or points.shape[0] == 0 or np.any(~np.isfinite(points)):
-        raise ValueError("samples must be a nonempty finite matrix")
-    if keep.shape != (points.shape[0],) or not np.any(keep):
-        raise ValueError("is_keep must select at least one sample")
-    if (
-        not isinstance(remove_index, int)
-        or isinstance(remove_index, bool)
-        or remove_index < 0
-        or remove_index >= points.shape[0]
-    ):
-        raise ValueError("remove_index is outside the sample rows")
-    if not 0 <= trimming_slack <= 1:
-        raise ValueError("trimming_slack must lie in [0, 1]")
-    if not all(
-        isinstance(value, bool)
-        for value in (
-            consider_only_keep_in_slack,
-            normalize_variables,
-            use_vectorized_operations,
-        )
-    ):
-        raise TypeError("corner trimming switches must be bool")
-
-    _validate_candidate_budget(maximum_candidates)
-    mode = corners_to_test.casefold().replace("_", "-")
-    if mode not in {"all", "away"}:
-        raise ValueError("corners_to_test must be all or away")
+    points, keep = _proposal_inputs(samples, remove_index, is_keep)
+    # The options record validates every keyword setting and normalizes the corner mode.
+    mode = CornerTrimmingOptions(
+        corners_to_test,
+        trimming_slack,
+        consider_only_keep_in_slack,
+        normalize_variables,
+        use_vectorized_operations,
+        maximum_candidates,
+    ).corners_to_test
     candidate_count = 2 ** points.shape[1] if mode == "all" else 1
     if maximum_candidates is not None and candidate_count > maximum_candidates:
         raise ValueError("trimming proposals exceed maximum_candidates")

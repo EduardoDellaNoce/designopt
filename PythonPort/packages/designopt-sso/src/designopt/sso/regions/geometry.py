@@ -24,6 +24,10 @@ from .._geometry_policy import GeometryEvidence as GeometryEvidence
 from .._geometry_policy import GeometryUnavailableError as GeometryUnavailableError
 from .._geometry_policy import GeometryWorkPolicy as GeometryWorkPolicy
 from .base import CandidateRegion, GeometryComparable, _positive_integer
+from .bounding_box import BoundingBoxRegion
+from .convex_hull import ConvexHullRegion
+from .corner import CornerRemovalRegion, _corner_partition_axes
+from .planar import PlanarRegion
 
 _DEFAULT_GEOMETRY_WORK = GeometryWorkPolicy()
 
@@ -46,11 +50,6 @@ def validate_geometry_comparable(region: CandidateRegion) -> None:
     This check verifies the callable interface. Each subsequent comparison validates its result.
     The interface check alone does not prove a custom region's mathematical claims.
     """
-    from .bounding_box import BoundingBoxRegion
-    from .convex_hull import ConvexHullRegion
-    from .corner import CornerRemovalRegion
-    from .planar import PlanarRegion
-
     if not isinstance(
         region, (BoundingBoxRegion, ConvexHullRegion, CornerRemovalRegion, PlanarRegion)
     ) and not isinstance(region, GeometryComparable):
@@ -306,10 +305,6 @@ def _convex_vertices(region: CandidateRegion, maximum_cells: int) -> FloatArray:
     Convex sets are determined by their vertices. Redundant points can be removed without
     changing the represented set. An unfitted hull uses its initial proposal box.
     """
-    from .bounding_box import BoundingBoxRegion
-    from .convex_hull import ConvexHullRegion
-    from .planar import PlanarRegion
-
     if isinstance(region, BoundingBoxRegion):
         box = region.box or region.bounds
         if 2**box.dimension > maximum_cells:
@@ -397,8 +392,6 @@ def geometry_key(
     ValueError
         Inputs, a custom key, or the region representation are invalid.
     """
-    from .corner import CornerRemovalRegion
-
     policy = _work_policy(policy, maximum_cells)
     maximum_cells = policy.maximum_cells
     custom_key = getattr(region, "geometry_key", None)
@@ -584,9 +577,6 @@ def geometry_change(
     ValueError
         Domains differ, custom output is invalid, or a representation combination is unsupported.
     """
-    from .bounding_box import BoundingBoxRegion
-    from .corner import CornerRemovalRegion
-
     policy = _work_policy(policy, maximum_cells)
     maximum_cells = policy.maximum_cells
     if not np.array_equal(prior.bounds.as_array(), current.bounds.as_array()):
@@ -698,8 +688,6 @@ def geometry_is_subset(
     ValueError
         Inputs or the representation combination are unsupported.
     """
-    from .corner import CornerRemovalRegion
-
     policy = _work_policy(policy, maximum_cells)
     maximum_cells = policy.maximum_cells
     if not np.array_equal(proposed.bounds.as_array(), container.bounds.as_array()):
@@ -711,23 +699,12 @@ def geometry_is_subset(
             raise TypeError("is_geometry_subset_of must return bool")
         return bool(value)
     if isinstance(proposed, CornerRemovalRegion) and isinstance(container, CornerRemovalRegion):
-        domain = proposed.bounds
-        axes = []
-        for dimension in range(domain.dimension):
-            knots = np.unique(
-                np.r_[
-                    domain.lower[dimension],
-                    domain.upper[dimension],
-                    proposed.sampling_box.as_array()[:, dimension],
-                    container.sampling_box.as_array()[:, dimension],
-                    [
-                        cut.anchor[dimension]
-                        for cut in (*proposed.cuts, *container.cuts)
-                        if domain.lower[dimension] < cut.anchor[dimension] < domain.upper[dimension]
-                    ],
-                ]
-            )
-            axes.append(np.sort(np.r_[knots, knots[:-1] / 2.0 + knots[1:] / 2.0]))
+        # Both evidence boxes also bound membership, so their limits are partition knots too.
+        axes = _corner_partition_axes(
+            proposed.bounds,
+            (*proposed.cuts, *container.cuts),
+            np.vstack((proposed.sampling_box.as_array(), container.sampling_box.as_array())),
+        )
         if int(np.prod([axis.size for axis in axes], dtype=object)) > maximum_cells:
             raise GeometryUnavailableError(
                 "trimmer geometry exceeds maximum_cells", status="work-limit"

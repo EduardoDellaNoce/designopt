@@ -18,11 +18,17 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from designopt.core.arrays import FloatArray, ImmutableArrayRecord, IntArray, as_float_array
+from designopt.core.arrays import (
+    BoolArray,
+    FloatArray,
+    ImmutableArrayRecord,
+    IntArray,
+    as_float_array,
+)
 from designopt.core.geometry import Box
 from designopt.core.regions import region_limit_line_search, select_max_distance
 
-from .base import CandidateRegion, SamplingMethod, _strict_logical
+from .base import CandidateRegion, SamplingMethod, _optional_count, _strict_logical
 from .layout import ComponentLayout
 
 
@@ -112,18 +118,8 @@ class SamplingControls:
 
     def __post_init__(self) -> None:
         """Require each cap to be an integer in its documented range or None."""
-        if self.maximum_evaluations is not None and (
-            isinstance(self.maximum_evaluations, bool)
-            or not isinstance(self.maximum_evaluations, int)
-            or self.maximum_evaluations <= 0
-        ):
-            raise ValueError("maximum_evaluations must be a positive integer or None")
-        if self.maximum_padding is not None and (
-            isinstance(self.maximum_padding, bool)
-            or not isinstance(self.maximum_padding, int)
-            or self.maximum_padding < 0
-        ):
-            raise ValueError("maximum_padding must be a nonnegative integer or None")
+        _optional_count(self.maximum_evaluations, "maximum_evaluations", 1)
+        _optional_count(self.maximum_padding, "maximum_padding", 0)
 
 
 # Shared default of the built-in samplers. The record is frozen, so sharing it is safe.
@@ -163,6 +159,33 @@ def _sampling_options(
     if not isinstance(options, Mapping) or not all(isinstance(option, str) for option in options):
         raise TypeError(f"{name} must be a string-keyed mapping or None")
     return dict(options)
+
+
+def _batch_padding(points: FloatArray, inside: BoolArray, room: int | None) -> FloatArray:
+    """Return the rejected proposals of one batch that padding keeps.
+
+    Padding keeps the rejected rows drawn before the last accepted row of the batch.
+    A batch without an accepted row contributes all its rejected rows. ``room`` caps the
+    returned row count; ``None`` sets no cap.
+
+    Parameters
+    ----------
+    points : FloatArray
+        Proposal rows of one batch, in drawing order.
+    inside : BoolArray
+        Membership label of each proposal row.
+    room : int or None
+        Nonnegative number of padding rows that the caller can still keep.
+
+    Returns
+    -------
+    FloatArray
+        Rejected rows in drawing order, possibly with zero rows.
+    """
+    accepted = np.flatnonzero(inside)
+    cutoff = int(accepted[-1]) + 1 if accepted.size else points.shape[0]
+    rejected = points[:cutoff][~inside[:cutoff]]
+    return rejected if room is None else rejected[:room]
 
 
 def _sample_from_method(
@@ -315,26 +338,20 @@ def sample_all_feasible(
             rng,
             sampler_options,
         )
-        if points.shape != (batch_size, layout.dimension) or np.any(~np.isfinite(points)):
-            raise ValueError("sampler returned invalid complete-design samples")
         inside = np.ones(batch_size, dtype=bool)
         for region, indices in zip(regions, layout.indices, strict=True):
             inside &= region.classify(points[:, indices]).is_inside
         take = int(np.count_nonzero(inside))
         if take:
             accepted.append(points[inside])
-        if take:
-            accepted_positions = np.flatnonzero(inside)
-            cutoff = int(accepted_positions[take - 1]) + 1
-        else:
-            cutoff = points.shape[0]
-        if np.any(~inside[:cutoff]):
-            candidate_padding = points[:cutoff][~inside[:cutoff]]
-            if maximum_padding is not None:
-                candidate_padding = candidate_padding[: max(maximum_padding - rejected_count, 0)]
-            if candidate_padding.size:
-                rejected.append(candidate_padding)
-                rejected_count += candidate_padding.shape[0]
+        padding_rows = _batch_padding(
+            points,
+            inside,
+            None if maximum_padding is None else max(maximum_padding - rejected_count, 0),
+        )
+        if padding_rows.size:
+            rejected.append(padding_rows)
+            rejected_count += padding_rows.shape[0]
         need -= take
         attempted += batch_size
         batches += 1
@@ -470,25 +487,18 @@ def sample_individual_feasible(
                 rng,
                 sampler_options,
             )
-            if points.shape != (batch_size, indices.size) or np.any(~np.isfinite(points)):
-                raise ValueError("sampler returned invalid component samples")
             inside = region.classify(points).is_inside
             take = int(np.count_nonzero(inside))
             if take:
                 accepted.append(points[inside])
-                accepted_positions = np.flatnonzero(inside)
-                cutoff = int(accepted_positions[take - 1]) + 1
-            else:
-                cutoff = points.shape[0]
-            if np.any(~inside[:cutoff]):
-                candidate_padding = points[:cutoff][~inside[:cutoff]]
-                if maximum_padding is not None:
-                    candidate_padding = candidate_padding[
-                        : max(maximum_padding - rejected_count, 0)
-                    ]
-                if candidate_padding.size:
-                    rejected.append(candidate_padding)
-                    rejected_count += candidate_padding.shape[0]
+            padding_rows = _batch_padding(
+                points,
+                inside,
+                None if maximum_padding is None else max(maximum_padding - rejected_count, 0),
+            )
+            if padding_rows.size:
+                rejected.append(padding_rows)
+                rejected_count += padding_rows.shape[0]
             need -= take
             attempted += batch_size
             batches += 1
@@ -572,12 +582,7 @@ def _validate_sampling_limits(
     ):
         if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
             raise ValueError(f"{name} must be an integer not less than {minimum}")
-    if maximum_evaluations_per_component is not None and (
-        isinstance(maximum_evaluations_per_component, bool)
-        or not isinstance(maximum_evaluations_per_component, int)
-        or maximum_evaluations_per_component <= 0
-    ):
-        raise ValueError("maximum_evaluations_per_component must be a positive integer or None")
+    _optional_count(maximum_evaluations_per_component, "maximum_evaluations_per_component", 1)
 
 
 def sample_set_hit_and_run(
@@ -810,6 +815,7 @@ def sample_set_hit_and_run(
         seed_indices = rng.integers(0, seeds.shape[0], chain_count)
         chains = seeds[seed_indices].copy()
         free_coordinates = box.upper > box.lower
+        direction_box = Box(-np.ones(indices.size), np.ones(indices.size))
         for chain_index in range(chain_count):
             current = chains[chain_index]
             for _ in range(steps_per_sample):
@@ -818,15 +824,11 @@ def sample_set_hit_and_run(
                     _check_sampling_cancelled(cancellation)
                     direction_sample = _sample_from_method(
                         sample_direction,
-                        Box(-np.ones(indices.size), np.ones(indices.size)),
+                        direction_box,
                         1,
                         rng,
                         direction_options,
                     )
-                    if direction_sample.shape != (1, indices.size) or np.any(
-                        ~np.isfinite(direction_sample)
-                    ):
-                        raise ValueError("sampler returned invalid directions")
                     attempted += 1
                     direction = direction_sample[0].copy()
                     direction[~free_coordinates] = 0.0

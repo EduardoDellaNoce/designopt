@@ -19,7 +19,7 @@ from itertools import product
 import numpy as np
 
 from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, as_float_array
-from designopt.core.geometry import Box, ConvexPolytope, convex_hull
+from designopt.core.geometry import Box, ConvexPolytope, convex_hull, grow_box
 
 from .._geometry_policy import GeometryUnavailableError
 from ._planar_geometry import unit_directions
@@ -32,11 +32,24 @@ from .base import (
     _merge_labeled_evidence,
     _points,
     _strict_logical,
-    _validate_design_bounds,
-    _validate_initial_box,
+    _validate_contained_box,
+    _validate_region_fields,
 )
 from .planar import planar_trimming_candidates
 from .trimming import PlanarTrimmingOptions
+
+
+def _spans_every_coordinate(rows: FloatArray, scale: FloatArray) -> bool:
+    """Return whether rows can span a full-dimensional hull after division by ``scale``.
+
+    A full-dimensional hull in d coordinates needs at least d + 1 rows whose differences from
+    the first row have rank d. ``scale`` holds the fit coordinate widths, so the rank test uses
+    the coordinates of the hull fit.
+    """
+    dimension = rows.shape[1]
+    return rows.shape[0] > dimension and bool(
+        np.linalg.matrix_rank((rows - rows[0]) / scale) == dimension
+    )
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -104,7 +117,7 @@ class ConvexHullRegion(ImmutableArrayRecord):
 
     def __post_init__(self) -> None:
         """Validate constructor fields, normalize their values, and copy changeable data."""
-        _validate_design_bounds(self.bounds)
+        _validate_region_fields(self.bounds, self.definition)
         if self.classification_tolerance is not None and (
             isinstance(self.classification_tolerance, bool)
             or not np.isfinite(self.classification_tolerance)
@@ -113,12 +126,8 @@ class ConvexHullRegion(ImmutableArrayRecord):
             raise ValueError("classification_tolerance must be finite and nonnegative or None")
         if not isinstance(self.trimming_options, PlanarTrimmingOptions):
             raise TypeError("trimming_options must be PlanarTrimmingOptions")
-        if self.sampling_bounds is not None and (
-            self.sampling_bounds.dimension != self.bounds.dimension
-            or np.any(self.sampling_bounds.lower < self.bounds.lower)
-            or np.any(self.sampling_bounds.upper > self.bounds.upper)
-        ):
-            raise ValueError("sampling_bounds must lie inside candidate-region bounds")
+        if self.sampling_bounds is not None:
+            _validate_contained_box(self.bounds, self.sampling_bounds, "sampling_bounds")
         if not 0 <= self.sampling_box_slack <= 1:
             raise ValueError("sampling_box_slack must lie in [0, 1]")
         normalize_variables = _strict_logical(self.normalize_variables, "normalize_variables")
@@ -128,11 +137,6 @@ class ConvexHullRegion(ImmutableArrayRecord):
         )
         object.__setattr__(self, "normalize_variables", normalize_variables)
         object.__setattr__(self, "normalize_growth_direction", normalize_growth)
-        if (
-            self.definition is not None
-            and self.definition.samples.shape[1] != self.bounds.dimension
-        ):
-            raise ValueError("definition and bounds dimensions differ")
         if self.vertices is None or self.equations is None or self.volume is None:
             if not (self.vertices is None and self.equations is None and self.volume is None):
                 raise ValueError("vertices, equations, and volume must be supplied together")
@@ -148,14 +152,12 @@ class ConvexHullRegion(ImmutableArrayRecord):
             raise ValueError("vertices must contain at least one hull vertex")
         if np.any(vertices < self.bounds.lower) or np.any(vertices > self.bounds.upper):
             raise ValueError("vertices must lie inside candidate-region bounds")
+        # The d vertices with the largest projections on a facet normal lie on that facet.
+        # Argsort lists them in increasing projection; classification measures from the first.
         relative_vertices = vertices - vertices[0]
         reference_indices = np.argsort(relative_vertices @ equations[:, :-1].T, axis=0)[
             -self.bounds.dimension :, :
         ].T
-        vertices = vertices.copy()
-        equations = equations.copy()
-        vertices.setflags(write=False)
-        equations.setflags(write=False)
         object.__setattr__(self, "vertices", vertices)
         object.__setattr__(self, "equations", equations)
         object.__setattr__(
@@ -249,7 +251,7 @@ class ConvexHullRegion(ImmutableArrayRecord):
             raise ValueError("a full-dimensional convex hull needs at least dimension + 1 points")
         hull_points = bounds.unit_coordinates(selected) if normalize_variables else selected
         hull = convex_hull(hull_points)
-        equations = np.asarray(hull.equations, dtype=float).copy()
+        equations = hull.equations
         volume = hull.measure
         if normalize_variables:
             scale = np.where(bounds.lengths > 0, bounds.lengths, 1.0)
@@ -273,12 +275,12 @@ class ConvexHullRegion(ImmutableArrayRecord):
                     status="arithmetic-unavailable",
                 )
             equations = physical_equations
-        selected_indices = np.flatnonzero(labels)
+        hull_vertices = np.unique(hull.facets)
         shape = np.zeros(points.shape[0], dtype=bool)
-        shape[selected_indices[np.unique(hull.facets)]] = True
+        shape[np.flatnonzero(labels)[hull_vertices]] = True
         return cls(
             bounds,
-            selected[np.unique(hull.facets)].copy(),
+            selected[hull_vertices],
             equations,
             volume,
             RegionDefinition(points, labels, shape),
@@ -372,15 +374,10 @@ class ConvexHullRegion(ImmutableArrayRecord):
         """
 
         points = _points(samples, self.bounds.dimension)
-        labels = (
-            np.ones(points.shape[0], dtype=bool)
-            if is_inside is None
-            else _binary_labels(is_inside, points.shape[0])
-        )
         return type(self).fit(
             self.bounds,
             points,
-            labels,
+            np.ones(points.shape[0], dtype=bool) if is_inside is None else is_inside,
             sampling_box_slack=self.sampling_box_slack,
             trimming_options=self.trimming_options,
             normalize_variables=self.normalize_variables,
@@ -476,7 +473,7 @@ class ConvexHullRegion(ImmutableArrayRecord):
         ConvexHullRegion
             Region initialized from the envelope, retaining all object options.
         """
-        _validate_initial_box(self.bounds, initial_box)
+        _validate_contained_box(self.bounds, initial_box, "initial_box")
         return replace(
             self,
             vertices=None,
@@ -551,26 +548,18 @@ class ConvexHullRegion(ImmutableArrayRecord):
         """
         points = _points(samples, self.bounds.dimension)
         labels = _binary_labels(is_inside, points.shape[0])
-        if labels.shape != (points.shape[0],):
-            raise ValueError("is_inside must have one entry per sample")
         fit_scale = (
             self.bounds.lengths if self.normalize_variables else np.ones(self.bounds.dimension)
         )
-        selected = points[labels]
+        # Mixed labels make the merge fit a hull to the new inside rows alone. Check those rows
+        # first, so that a degenerate fit reports unavailable trimming geometry.
         needs_fresh_fit = self.definition is None or (np.any(labels) and np.any(~labels))
-        if needs_fresh_fit and (
-            selected.shape[0] <= self.bounds.dimension
-            or np.linalg.matrix_rank((selected - selected[0]) / fit_scale) < self.bounds.dimension
-        ):
+        if needs_fresh_fit and not _spans_every_coordinate(points[labels], fit_scale):
             raise TrimmingGeometryUnavailableError(
                 "hull trimming needs full-dimensional inside evidence"
             )
         points, labels = _merge_labeled_evidence(self, points, labels)
-        selected = points[labels]
-        if (
-            selected.shape[0] <= self.bounds.dimension
-            or np.linalg.matrix_rank((selected - selected[0]) / fit_scale) < self.bounds.dimension
-        ):
+        if not _spans_every_coordinate(points[labels], fit_scale):
             raise TrimmingGeometryUnavailableError(
                 "hull trimming needs full-dimensional inside evidence"
             )
@@ -601,8 +590,6 @@ class ConvexHullRegion(ImmutableArrayRecord):
         if not np.isfinite(growth_rate) or growth_rate < 0:
             raise ValueError("growth_rate must be nonnegative and finite")
         if self.vertices is None:
-            from designopt.core.geometry import grow_box
-
             box = grow_box(self.sampling_box, self.bounds, growth_rate)
             if np.any(box.lengths == 0):
                 return replace(self, sampling_bounds=box)

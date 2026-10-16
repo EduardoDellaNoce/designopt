@@ -3,6 +3,8 @@
 Membership queries return aligned inside labels and scores. Each point-matrix row is one sample.
 The shared records preserve region evidence, classification results, and measure estimates.
 Validation checks dimensions and values before region algorithms use them.
+The evidence helpers merge labeled rows, derive evidence boxes, and mark shape rows. Planar and
+corner regions also label their evidence by their own geometric membership.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -11,8 +13,8 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Protocol, Self, runtime_checkable
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Any, Protocol, Self, runtime_checkable
 
 import numpy as np
 
@@ -27,9 +29,10 @@ from designopt.core.geometry import Box, bounding_boxes
 from .._geometry_policy import GeometryUnavailableError, GeometryWorkPolicy
 from .._sample_contracts import _binary_labels as _binary_labels
 from .._sample_contracts import _points as _points
-from .._sample_contracts import _trim_inputs as _trim_inputs
 
 if TYPE_CHECKING:
+    from .bounding_box import BoundingBoxRegion
+    from .convex_hull import ConvexHullRegion
     from .corner import CornerRemovalRegion
     from .planar import PlanarRegion
 
@@ -69,6 +72,19 @@ def _integer(value: object, name: str) -> int:
     return int(value)
 
 
+def _optional_count(value: object, name: str, minimum: int) -> None:
+    """Require ``None`` or a built-in integer of at least ``minimum``, zero or one.
+
+    Work limits use this rule. ``None`` sets no limit. Boolean and NumPy integer values are
+    rejected, so a limit is always an ordinary Python ``int``.
+    """
+    if value is not None and (
+        isinstance(value, bool) or not isinstance(value, int) or value < minimum
+    ):
+        kind = "positive" if minimum == 1 else "nonnegative"
+        raise ValueError(f"{name} must be a {kind} integer or None")
+
+
 def _binary_logical(value: object, name: str) -> bool:
     """Normalize a scalar logical or a numeric zero/one value."""
 
@@ -89,23 +105,28 @@ def _strict_logical(value: object, name: str) -> bool:
     return bool(value)
 
 
-def _validate_design_bounds(bounds: Box) -> None:
-    """Enforce the positive-width candidate-space design-domain input and result rules."""
-
+def _validate_region_fields(bounds: Box, definition: RegionDefinition | None) -> None:
+    """Require a positive-width design domain and evidence rows with one column per variable."""
     if bounds.dimension == 0 or np.any(bounds.lengths <= 0):
         raise ValueError("candidate-region bounds must have positive width")
+    if definition is not None and definition.samples.shape[1] != bounds.dimension:
+        raise ValueError("definition and bounds dimensions differ")
 
 
-def _validate_initial_box(bounds: Box, initial_box: Box) -> None:
-    """Require an initial proposal envelope contained by the region domain."""
-    if not isinstance(initial_box, Box) or initial_box.dimension != bounds.dimension:
-        raise ValueError("initial_box and candidate-region dimensions differ")
-    if np.any(initial_box.lower < bounds.lower) or np.any(initial_box.upper > bounds.upper):
-        raise ValueError("initial_box must lie inside candidate-region bounds")
+def _validate_contained_box(bounds: Box, box: object, name: str) -> None:
+    """Require a candidate or proposal box that lies inside the region domain.
+
+    ``name`` is the checked argument or field, such as ``initial_box`` or ``sampling_bounds``.
+    A value that is not a :class:`~designopt.core.geometry.Box` raises the dimension error.
+    """
+    if not isinstance(box, Box) or box.dimension != bounds.dimension:
+        raise ValueError(f"{name} and candidate-region dimensions differ")
+    if np.any(box.lower < bounds.lower) or np.any(box.upper > bounds.upper):
+        raise ValueError(f"{name} must lie inside candidate-region bounds")
 
 
 def _merge_labeled_evidence(
-    region: CandidateRegion, samples: object, is_inside: object | None
+    region: BoundingBoxRegion | ConvexHullRegion, samples: object, is_inside: object | None
 ) -> tuple[FloatArray, BoolArray]:
     """Merge evidence, restricting prior inside rows by the new labeled fit.
 
@@ -138,12 +159,10 @@ def _merge_labeled_evidence(
         if is_inside is None
         else _binary_labels(is_inside, points.shape[0])
     )
-    if labels.shape != (points.shape[0],):
-        raise ValueError("is_inside must have one entry per sample")
     if region.definition is not None:
         prior_labels = region.definition.is_inside.copy()
         if np.any(labels) and np.any(~labels):
-            fresh = region.generated(points, labels)  # type: ignore[attr-defined]
+            fresh = region.generated(points, labels)
             prior_labels &= fresh.classify(region.definition.samples).is_inside
         points = np.vstack((region.definition.samples, points))
         labels = np.r_[prior_labels, labels]
@@ -152,6 +171,21 @@ def _merge_labeled_evidence(
         indices = points.shape[0] - 1 - last
         points, labels = points[indices], labels[indices]
     return points, labels
+
+
+def _inside_evidence_box(definition: RegionDefinition, bounds: Box) -> Box:
+    """Return the tight box of inside evidence rows, clipped to the design domain.
+
+    The box uses the coordinate extrema of the inside rows. Without inside evidence, it is
+    ``bounds``. Planar and corner regions use it as their default proposal box.
+    """
+    inside = definition.samples[definition.is_inside]
+    if inside.shape[0] == 0:
+        return bounds
+    return Box(
+        np.maximum(np.min(inside, axis=0), bounds.lower),
+        np.minimum(np.max(inside, axis=0), bounds.upper),
+    )
 
 
 def _definition_boxes(definition: RegionDefinition, bounds: Box) -> tuple[Box, Box]:
@@ -178,9 +212,9 @@ def _definition_boxes(definition: RegionDefinition, bounds: Box) -> tuple[Box, B
 
     if not np.any(definition.is_inside):
         return bounds, bounds
-    strict, relaxed = bounding_boxes(definition.samples, definition.is_inside)
+    _, relaxed = bounding_boxes(definition.samples, definition.is_inside)
     return (
-        Box(np.maximum(strict.lower, bounds.lower), np.minimum(strict.upper, bounds.upper)),
+        _inside_evidence_box(definition, bounds),
         Box(np.maximum(relaxed.lower, bounds.lower), np.minimum(relaxed.upper, bounds.upper)),
     )
 
@@ -219,7 +253,6 @@ def _shape_definition(
     shape = np.zeros(samples.shape[0], dtype=bool)
     if samples.shape[0] == 0:
         return shape
-    dimensions = np.arange(samples.shape[1])
     shape[np.argmin(samples, axis=0)] = True
     shape[np.argmax(samples, axis=0)] = True
     inside_indices = np.flatnonzero(is_inside)
@@ -229,9 +262,8 @@ def _shape_definition(
         shape[inside_indices[np.argmax(inside, axis=0)]] = True
     if include_anchors:
         for anchor in anchors:
-            matches = np.all(samples[:, dimensions] == anchor[dimensions], axis=1)
-            shape[matches] = True
-    return np.asarray(shape, dtype=bool)
+            shape[np.all(samples == anchor, axis=1)] = True
+    return shape
 
 
 def _extreme_evidence(definition: RegionDefinition) -> FloatArray:
@@ -247,57 +279,60 @@ def _extreme_evidence(definition: RegionDefinition) -> FloatArray:
     return np.asarray(definition.samples[keep], dtype=np.float64)
 
 
-def _bounding_box_shape_definition(
-    samples: FloatArray,
-    is_inside: BoolArray,
-    box: Box,
-) -> BoolArray:
-    """Mark the nearest sample on each side of every box face.
+def _with_geometric_labels[R: (PlanarRegion, CornerRemovalRegion)](
+    region: R,
+    evidence: FloatArray,
+    cuts: tuple[Any, ...],
+    sampling_bounds: Box | None,
+    redundancy_check_count: int,
+    *,
+    include_anchors: bool = True,
+) -> R:
+    """Return a cut region whose evidence labels come from its own geometric membership.
+
+    Give ``region`` the new cuts, proposal envelope, and cadence count. Classify every evidence
+    row against the design bounds and the cuts, without the evidence box. Store these labels
+    and the shape rows of :func:`_shape_definition` as the new definition.
 
     Parameters
     ----------
-    samples : FloatArray
-        Finite sample matrix with one column per box coordinate.
-    is_inside : BoolArray
-        Retained label argument. Geometric face distances determine the selected rows.
-    box : Box
-        Box whose faces need shape evidence.
+    region : PlanarRegion or CornerRemovalRegion
+        Region whose configuration the result keeps.
+    evidence : FloatArray
+        Finite rows with shape ``(n_samples, dimension)``.
+    cuts : tuple
+        Cuts of the result, of the cut type of ``region``.
+    sampling_bounds : Box or None
+        Explicit proposal envelope of the result. ``None`` uses the inside-evidence box.
+    redundancy_check_count : int
+        Completed pruning events since the last detailed redundancy check.
+    include_anchors : bool, default=True
+        Also mark rows equal to a cut anchor as shape rows.
 
     Returns
     -------
-    BoolArray
-        Row mask for the nearest interior and exterior evidence at each face.
+    PlanarRegion or CornerRemovalRegion
+        New read-only region with the same type as ``region``.
 
     Notes
     -----
-    A row can support a face only when its other coordinates lie inside the box.
-    This projection prevents an unrelated corner point from setting a face's evidence.
-    Stable distance ordering selects the first row when distances tie.
+    Planar and corner membership is a geometric rule. Supplied labels cannot define membership
+    between sampled rows, so these regions recompute every label from their cuts. The first
+    definition labels every row inside only so that the region counts as generated while it
+    classifies its own evidence.
     """
-
-    shape = np.zeros(samples.shape[0], dtype=bool)
-    dimensions = np.arange(box.dimension)
-    for dimension in dimensions:
-        other = dimensions[dimensions != dimension]
-        if other.size:
-            projected = Box(box.lower[other], box.upper[other])
-            in_projection = projected.classify(samples[:, other])[0]
-        else:
-            in_projection = np.ones(samples.shape[0], dtype=bool)
-        candidates = np.flatnonzero(in_projection)
-        if candidates.size == 0:
-            continue
-        lower_distance = samples[candidates, dimension] - box.lower[dimension]
-        upper_distance = box.upper[dimension] - samples[candidates, dimension]
-        for distance in (lower_distance, upper_distance):
-            order = np.argsort(np.abs(distance), kind="stable")
-            outside = order[distance[order] < 0]
-            inside = order[distance[order] >= 0]
-            if outside.size:
-                shape[candidates[outside[0]]] = True
-            if inside.size:
-                shape[candidates[inside[0]]] = True
-    return shape
+    provisional = replace(
+        region,
+        cuts=cuts,
+        definition=RegionDefinition(evidence, np.ones(evidence.shape[0], dtype=bool)),
+        sampling_bounds=sampling_bounds,
+        redundancy_check_count=redundancy_check_count,
+    )
+    labels = provisional.classify(evidence, include_bounding_box=False).is_inside
+    shape = _shape_definition(
+        evidence, labels, [cut.anchor for cut in cuts], include_anchors=include_anchors
+    )
+    return replace(provisional, definition=RegionDefinition(evidence, labels, shape))
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -405,12 +440,7 @@ def _estimate_measure(
             * max(1, region.definition.samples.shape[0] if region.definition else 1)
         )
     )
-    if maximum_evaluations is not None and (
-        isinstance(maximum_evaluations, bool)
-        or not isinstance(maximum_evaluations, int)
-        or maximum_evaluations < 0
-    ):
-        raise ValueError("maximum_evaluations must be a nonnegative integer or None")
+    _optional_count(maximum_evaluations, "maximum_evaluations", 0)
     cache = region._estimate_cache
     key = (count, seed)
     if not refresh and key in cache:
@@ -783,19 +813,13 @@ class RegionDefinition(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Validate constructor fields, normalize their values, and copy changeable data."""
         samples = as_samples(self.samples, name="definition samples")
-        if not np.all(np.isfinite(samples)):
-            raise ValueError("definition samples must be finite")
         inside = _binary_labels(self.is_inside, samples.shape[0])
-        if samples.ndim != 2 or inside.shape != (samples.shape[0],):
-            raise ValueError("definition samples and labels have incompatible shapes")
         shape = (
-            inside.copy()
+            inside
             if self.is_shape is None
             else _binary_labels(self.is_shape, samples.shape[0], "is_shape")
         )
-        if shape.shape != inside.shape:
-            raise ValueError("is_shape must have one value per sample")
-        object.__setattr__(self, "samples", samples.copy())
-        object.__setattr__(self, "is_inside", inside.copy())
-        object.__setattr__(self, "is_shape", shape.copy())
+        object.__setattr__(self, "samples", samples)
+        object.__setattr__(self, "is_inside", inside)
+        object.__setattr__(self, "is_shape", shape)
         ImmutableArrayRecord.__post_init__(self)
