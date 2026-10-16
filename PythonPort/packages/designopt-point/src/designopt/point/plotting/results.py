@@ -1,4 +1,4 @@
-"""Draw optimization histories, objective contours, derivative traces, and Pareto fronts.
+"""Draw result dashboards, objective contours, and Pareto fronts from recorded results.
 
 Dashboards combine recorded designs and objective values with optional callback evaluations.
 Display limits and normalization can use observed data when problem bounds are infinite.
@@ -16,15 +16,11 @@ from typing import Any, Literal
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.axes import Axes
-from matplotlib.figure import Figure
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 
+from designopt.point.differentiation import finite_difference_gradient
 from designopt.point.problem import _as_real_array
-from designopt.point.results import (
-    GradientIteration,
-    MultiobjectiveOptimizationResult,
-    OptimizationResult,
-)
+from designopt.point.results import MultiobjectiveOptimizationResult, OptimizationResult
 
 from .base import (
     HistoryRenderer,
@@ -38,13 +34,14 @@ from .base import (
     _finalize_plot,
     _finite_limits,
     _history_renderer,
-    _objective_gradient,
     _objective_grid,
+    _plot_constraint_boundaries,
     _plot_contour,
-    _plot_contour_and_path,
     _plot_history,
+    _plot_objective,
     _set_design_axis_limits,
     _set_grid,
+    _target_axes,
     _variable_names,
 )
 
@@ -77,9 +74,10 @@ def plot_results(
 
     Notes
     -----
+    This is the quick summary view. ``plot_point_optimization_results`` draws the full dashboard.
     Use retained iteration numbers for the design and objective histories.
-    For a two-variable result, the optional third panel evaluates a contour grid and overlays the
-    recorded path.
+    For a two-variable result, the optional third panel evaluates a 100-by-100 objective grid with
+    12 contour levels, overlays the recorded path, and draws each constraint's zero contour.
     Backgrounds prefer the saved ``result.merit_function`` and otherwise evaluate the problem
     objective.
     A merit value combines objectives into one scalar and applies the saved constraint penalty
@@ -110,114 +108,27 @@ def plot_results(
     axes[1].set_ylabel("Objective")
     axes[1].grid(True)
     if panel_count == 3:
-        _plot_contour_and_path(result, axes[2], names)
-    figure.tight_layout()
-    return PlotResult(figure=figure, axes=axes)
-
-
-@_close_new_figures_on_error
-def plot_gradients(result: OptimizationResult) -> PlotResult:
-    """Plot gradient norms and accepted step sizes for a local result.
-
-    Parameters
-    ----------
-    result : OptimizationResult
-        Local result whose history contains ``GradientIteration`` gradient
-        vectors and accepted step sizes.
-
-    Returns
-    -------
-    PlotResult
-        Figure with gradient-norm and accepted-step-size axes.
-
-    Notes
-    -----
-    Filter retained records to gradient iterations.
-    Plot Euclidean gradient norms and accepted line-search step sizes against their recorded
-    iteration numbers.
-    Each gradient belongs to its record starting_point, before the accepted design update.
-    A raw gradient can remain nonzero at a bound-constrained optimum because the box blocks descent.
-    Projected stationarity tests only feasible descent directions. The norm curve is diagnostic
-    evidence, not an optimality certificate.
-    """
-
-    gradient_steps = [item for item in result.history if isinstance(item, GradientIteration)]
-    if not gradient_steps or any(
-        item.gradient.shape != (result.problem.bounds.dimension,)
-        or not np.all(np.isfinite(item.gradient))
-        for item in gradient_steps
-    ):
-        raise ValueError("gradient evidence is unavailable; enable retain_derivatives.")
-    figure, axes_array = plt.subplots(1, 2, figsize=(10.0, 4.0))
-    axes = tuple(np.asarray(axes_array).reshape(-1))
-    axes[0].plot(
-        [item.iteration for item in gradient_steps],
-        [np.linalg.norm(item.gradient) for item in gradient_steps],
-        marker="o",
-    )
-    axes[0].set_ylabel("Gradient norm")
-    axes[1].plot(
-        [item.iteration for item in gradient_steps],
-        [item.step_size for item in gradient_steps],
-        marker="o",
-    )
-    axes[1].set_ylabel("Step size")
-    for axis in axes:
-        axis.set_xlabel("Iteration")
+        axis = axes[2]
+        x_grid, y_grid, values = _objective_grid(
+            result, 0, 1, resolution=100, use_design_space_limits=True
+        )
+        axis.contour(x_grid, y_grid, values, levels=12)
+        axis.plot(history[:, 0], history[:, 1], marker="o")
+        if result.problem.constraints is not None:
+            points = np.column_stack((x_grid.reshape(-1), y_grid.reshape(-1)))
+            _plot_constraint_boundaries(
+                axis,
+                x_grid,
+                y_grid,
+                _constraint_grids(result, points, None),
+                {"colors": "tab:red"},
+                {"colors": "tab:blue"},
+            )
+        axis.set_xlabel(names[0])
+        axis.set_ylabel(names[1])
         axis.grid(True)
     figure.tight_layout()
     return PlotResult(figure=figure, axes=axes)
-
-
-@_close_new_figures_on_error
-def plot_line_search(result: OptimizationResult, iteration: int = -1) -> PlotResult:
-    """Plot all objective samples made by one recorded line search.
-
-    Parameters
-    ----------
-    result : OptimizationResult
-        Local result containing ``GradientIteration`` records with line-search traces.
-    iteration : int
-        Index into the retained gradient iterations; negative indices follow
-        Python indexing: -1 selects the last record, -2 selects the second-last, and so on.
-
-    Returns
-    -------
-    PlotResult
-        Figure with sampled objective values and the selected design-update step reference line.
-
-    Notes
-    -----
-    Select one retained gradient iteration with ordinary Python indexing.
-    Draw stored trial objective values against step sizes and mark the selected design-update step.
-    The dashed reference does not certify that the line-search criterion was satisfied.
-    A failed search can select a zero step as a no-motion fallback.
-    Missing objective evidence becomes ``NaN`` and is not drawn as a numeric sample.
-    Use :func:`~designopt.point.plotting.plot_point_line_search_progress` for phase and completion
-    distinctions.
-    """
-
-    gradient_steps = [item for item in result.history if isinstance(item, GradientIteration)]
-    if not gradient_steps:
-        raise ValueError("result has no gradient line-search trace.")
-    step = gradient_steps[iteration]
-    if step.line_search is None:
-        raise ValueError("selected iteration has no line-search trace.")
-    figure, axis = plt.subplots()
-    axis.plot(
-        [item.step_size for item in step.line_search.iterations],
-        [
-            np.nan if item.objective is None else item.objective
-            for item in step.line_search.iterations
-        ],
-        marker="o",
-    )
-    axis.axvline(step.line_search.step_size, linestyle="--", color="tab:red")
-    axis.set_xlabel("Step size")
-    axis.set_ylabel("Objective")
-    axis.grid(True)
-    figure.tight_layout()
-    return PlotResult(figure=figure, axes=(axis,))
 
 
 @_close_new_figures_on_error
@@ -319,6 +230,7 @@ def plot_point_optimization_results(
     Let ``g`` be the finite-difference gradient there and ``s`` contain the coordinate grid spans.
     The arrow displacement is ``gradient_arrow_scale * s * g / ||g||``.
     A zero gradient produces a zero displacement.
+    Without an objective contour, or with a zero scale, the arrow has zero length.
     Equal spans preserve the gradient direction in design units. Unequal spans can change it.
     The arrow is a schematic direction cue; its displacement is not a recorded solver step.
     """
@@ -329,26 +241,6 @@ def plot_point_optimization_results(
     has_constraints = show_constraints and (
         constraints is not None or result.problem.constraints is not None
     )
-    arrow_start: np.ndarray | None = None
-    arrow_span: np.ndarray | None = None
-    if dimension == 2 and show_contour and gradient_arrow_scale > 0.0:
-        # Use the same clipped endpoints as the contour grid.
-        limits = np.asarray(
-            [
-                np.clip(
-                    _design_limits(
-                        result,
-                        coordinate,
-                        use_design_space_limits=contour_use_design_space_limits,
-                    ),
-                    result.problem.bounds.lower[coordinate],
-                    result.problem.bounds.upper[coordinate],
-                )
-                for coordinate in range(dimension)
-            ]
-        )
-        arrow_span = limits[:, 1] - limits[:, 0]
-        arrow_start = limits[:, 0] + 0.1 * arrow_span
     history = result.point_history
     names = _variable_names(dimension, design_variable_names)
     renderer = _history_renderer(line_type)
@@ -356,6 +248,8 @@ def plot_point_optimization_results(
     if normalized_structure not in {"horizontal", "vertical", "grid"}:
         raise ValueError("subplot_structure must be 'horizontal', 'vertical', or 'grid'.")
     styles = style_options or ProgressStyleOptions()
+
+    # Choose the panels first; the figure layout depends on their number.
     panels: list[tuple[str, int | None]] = [("design_history", None), ("objective_history", None)]
     if make_normalized_design_variable_plots:
         panels.extend((("normalized", None), ("normalized_error", None)))
@@ -366,7 +260,6 @@ def plot_point_optimization_results(
         panels.append(("contour", None))
     if dimension == 2 and show_surface:
         panels.append(("surface", None))
-
     panel_count = len(panels)
     if normalized_structure == "vertical":
         rows, columns = panel_count, 1
@@ -376,7 +269,7 @@ def plot_point_optimization_results(
     else:
         rows, columns = 1, panel_count
     figure = plt.figure(figsize=(5.0 * columns, 4.0 * rows))
-    axes_list: list[Axes] = []
+
     iterations = np.asarray([0, *(item.iteration for item in result.history)], dtype=np.float64)
     normalized = np.zeros_like(history)
     normalized_names = list(names)
@@ -401,6 +294,7 @@ def plot_point_optimization_results(
             evaluate_objective=show_contour or show_surface,
         )
 
+    axes_list: list[Axes] = []
     for panel_index, (panel, variable) in enumerate(panels, start=1):
         projection = "3d" if panel == "surface" else None
         axis = figure.add_subplot(rows, columns, panel_index, projection=projection)
@@ -467,40 +361,26 @@ def plot_point_optimization_results(
                 figure.colorbar(contour, ax=axis, label="Objective")
             if has_constraints:
                 grid_points = np.column_stack((x_grid.reshape(-1), y_grid.reshape(-1)))
-                inequality, equality = _constraint_grids(result, grid_points, constraints)
-                for index in range(inequality.shape[1]):
-                    _plot_contour(
-                        axis,
-                        x_grid,
-                        y_grid,
-                        inequality[:, index].reshape(x_grid.shape),
-                        levels=[0.0],
-                        **_artist_options(
-                            {"colors": "tab:red", "linewidths": 2.0},
-                            styles.inequality_constraint,
-                        ),
-                    )
-                for index in range(equality.shape[1]):
-                    _plot_contour(
-                        axis,
-                        x_grid,
-                        y_grid,
-                        equality[:, index].reshape(x_grid.shape),
-                        levels=[0.0],
-                        **_artist_options(
-                            {"colors": "tab:blue", "linewidths": 2.0},
-                            styles.equality_constraint,
-                        ),
-                    )
-            if arrow_start is not None:
-                assert arrow_span is not None
-                start, span = arrow_start, arrow_span
-                gradient = _objective_gradient(result, start)[:2]
-            else:
-                grid_lower = np.array([np.min(x_grid), np.min(y_grid)])
-                span = np.array([np.ptp(x_grid), np.ptp(y_grid)])
-                start = grid_lower + 0.1 * span
-                gradient = np.zeros(2)
+                _plot_constraint_boundaries(
+                    axis,
+                    x_grid,
+                    y_grid,
+                    _constraint_grids(result, grid_points, constraints),
+                    _artist_options(
+                        {"colors": "tab:red", "linewidths": 2.0}, styles.inequality_constraint
+                    ),
+                    _artist_options(
+                        {"colors": "tab:blue", "linewidths": 2.0}, styles.equality_constraint
+                    ),
+                )
+            # The schematic gradient arrow starts ten percent into the clipped grid.
+            span = np.array([np.ptp(x_grid), np.ptp(y_grid)])
+            start = np.array([np.min(x_grid), np.min(y_grid)]) + 0.1 * span
+            gradient = (
+                _objective_gradient(result, start)[:2]
+                if show_contour and gradient_arrow_scale > 0.0
+                else np.zeros(2)
+            )
             norm = float(np.linalg.norm(gradient))
             direction = np.zeros(2) if norm == 0.0 else gradient / norm
             delta = gradient_arrow_scale * span * direction
@@ -554,12 +434,31 @@ def plot_point_optimization_results(
     )
 
 
+def _objective_gradient(result: OptimizationResult, point: np.ndarray) -> np.ndarray:
+    """Evaluate a bounds-aware finite-difference objective gradient.
+
+    Prefer the saved merit callback; otherwise apply finite differences to the problem objective.
+    A merit value combines objectives into one scalar and applies the saved constraint penalty
+    policy.
+    The result's ``evaluation_options`` records that policy.
+    Pass the problem bounds so derivative probes remain within the domain.
+    These later callback evaluations do not alter completed solver counts.
+    """
+    return finite_difference_gradient(
+        lambda value: float(
+            np.asarray(_plot_objective(result)(value.reshape(1, -1))).reshape(-1)[0]
+        ),
+        point,
+        bounds=result.problem.bounds,
+    )
+
+
 @_close_new_figures_on_error
 def plot_point_optimization_contour_2d(
     objective: Callable[[np.ndarray], object],
     bounds: object,
     *,
-    figure: Figure | None = None,
+    ax: Axes | None = None,
     grid_relative_step_size: float = 0.01,
     contour_levels: int | Sequence[float] = 10,
     design_variable_names: tuple[str, str] | None = None,
@@ -579,11 +478,10 @@ def plot_point_optimization_contour_2d(
         Objective callback evaluated at points with one sample per row.
     bounds : object
         Two-dimensional :class:`Bounds` defining the evaluation grid.
-    figure : Figure | None
-        Figure to reuse. Overlay contours on its first ordinary two-dimensional axes, preserving
-        existing artists.
-        If omitted, create a new figure. Finalization can restyle, save, and close the supplied
-        figure.
+    ax : Axes | None
+        Axes that receive the contours, keeping their existing artists.
+        ``None`` creates a new figure with one axes.
+        Finalization can restyle, save, and close the figure that owns ``ax``.
     grid_relative_step_size : float
         Grid spacing as a fraction of each bound width, in ``(0, 1]``.
     contour_levels : int | Sequence[float]
@@ -608,19 +506,17 @@ def plot_point_optimization_contour_2d(
     Returns
     -------
     PlotResult
-        Figure and contour axes, reusing ``figure`` when it was supplied.
+        Figure and contour axes; the axes are ``ax`` when it was supplied.
 
     Notes
     -----
     Build a Cartesian grid with spacing based on each bound width.
     Evaluate one scalar objective value per point, then draw contour levels.
-    Reuse the first ordinary two-dimensional axes of a supplied figure.
-    If no such axes exist, create them. Keep existing artists and overlay the new contours.
     Update coordinate labels and grid visibility on the selected axes.
     When requested, set bound-based limits and equal aspect, and add a colorbar.
     Apply ``plot_options`` to the selected axes and figure; line options also affect existing lines
     there.
-    If saving occurs with ``close_after_saving=True``, close the supplied figure after saving.
+    If saving occurs with ``close_after_saving=True``, close the figure after saving.
     """
 
     from designopt.point.problem import Bounds
@@ -639,9 +535,7 @@ def plot_point_optimization_contour_2d(
     values = _as_real_array(objective(points), name="objective").reshape(-1)
     if values.size != points.shape[0] or not np.all(np.isfinite(values)):
         raise ValueError("objective must return one finite scalar per grid point.")
-    created = plt.figure() if figure is None else figure
-    existing_axes = tuple(axis for axis in created.axes if not isinstance(axis, Axes3D))
-    axis = existing_axes[0] if existing_axes else created.add_subplot(111)
+    figure, axis = _target_axes(ax)
     contour = _plot_contour(
         axis,
         x_grid,
@@ -662,9 +556,9 @@ def plot_point_optimization_contour_2d(
         axis.set_aspect("equal", adjustable="box")
     _set_grid(axis, show_grid)
     if show_colorbar:
-        created.colorbar(contour, ax=axis, label="Objective")
-    created.tight_layout()
-    return _finalize_plot(PlotResult(created, (axis,)), plot_options, "objective_contour.png")
+        figure.colorbar(contour, ax=axis, label="Objective")
+    figure.tight_layout()
+    return _finalize_plot(PlotResult(figure, (axis,)), plot_options, "objective_contour.png")
 
 
 @_close_new_figures_on_error

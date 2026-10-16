@@ -2,6 +2,39 @@
 
 ## Unreleased
 
+- Point plotting has one module for each kind of view. `gradient` holds every derivative and line-search view,
+  including `plot_gradients` and `plot_line_search`, which moved from `results`. `animation` holds `AnimationOptions`,
+  `SliderOptions`, `AnimationController`, and `plot_create_gif_video_slider`, which moved from `base`.
+  `plot_population_progress` builds its generic or stage panels and then shares one animate-or-draw step.
+  Constraint boundaries, recorded-step arrows, and stage legends each have one drawing step instead of two or three
+  copies. Unused private code is gone. The plotting modules have 5,229 lines instead of 5,943.
+  A probe of 78 plotting routes compared the figures before and after this change. The routes cover every public
+  function, static and animated, with saved images and animations. Plotted arrays, styles, labels, legends, axis
+  limits, every animation frame, and saved file bytes are bit-identical. The only difference is the default filename
+  given below for the former `plot_objective_value_progress_2d`.
+- Behavior change: Point plotting has one function for each view.
+  `plot_objective_value_progress_2d` is removed. `plot_objective_value_progress_nd` draws the same figure for a
+  two-variable result. With a folder `save_path`, that figure is now saved as `objective_progress.png` instead of
+  `objective_progress_2d.png`. The `default_filename` parameter of `plot_objective_value_progress_nd` is removed.
+  `plot_differential_evolution_progress`, `plot_genetic_algorithm_progress`, and `plot_particle_swarm_progress` are
+  removed. Call `plot_population_progress(result, stage="differential_evolution")`, `stage="genetic_algorithm"`, or
+  `stage="particle_swarm"`; these calls draw identical figures and keep the default filenames.
+  The four names are also gone from the `designopt.point` exports.
+- Behavior change: `AnimationOptions` is the only channel for animation settings.
+  `plot_create_gif_video_slider` no longer accepts `frames_per_second`, `interactive_slider`, `save_path`,
+  `save_individual_frames`, `dpi`, `slider_options`, `selected_frames`, `frame_filename`, `frame_save_options`,
+  `writer`, `writer_options`, or `pause_between_frames`. Set the matching `AnimationOptions` field instead:
+  `interactive_slider=False` is `AnimationOptions(slider=SliderOptions(enabled=False))`, and
+  `save_individual_frames` is `individual_frames_path`.
+  The animated plots no longer accept `slider_options`; pass `AnimationOptions(slider=SliderOptions(...))`.
+  `plot_population_progress` no longer accepts `frames_per_second` or `save_path`.
+  `plot_point_line_search_progress` keeps `pause_between_frames` with its default `True`.
+  An out-of-range `SliderOptions.initial_frame` still raises `IndexError`, now before the slider axes is added to the
+  caller's figure.
+- Behavior change: `plot_point_optimization_contour_2d` takes `ax=` instead of `figure=` and draws into that axes.
+  Before, it searched the supplied figure for its first two-dimensional axes and created one if none existed.
+  `plot_line_search`, `plot_point_line_search_progress`, and `plot_bayesian` now also accept `ax=`.
+  With `ax=None`, each function creates the same figure as before.
 - The README now holds the point method explanations from the removed `docs/point-optimization.md` and
   `docs/api/point.md`: the problem statement with a worked constrained example, the solver capability table, the
   custom-solver `call_style` contract, the collaborator call layouts, the workflow options, mapped-workflow infinity

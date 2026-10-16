@@ -36,9 +36,6 @@ from designopt.point.plotting import (
     PlotResult,
     ProgressStyleOptions,
     animate_population,
-    plot_differential_evolution_progress,
-    plot_genetic_algorithm_progress,
-    plot_particle_swarm_progress,
     plot_population,
     plot_population_progress,
 )
@@ -378,8 +375,9 @@ def test_static_stage_plot_saves_through_plot_options() -> None:
     """The stage drawing routine reuses the shared save and close policy."""
 
     with TemporaryDirectory() as folder:
-        plotted = plot_differential_evolution_progress(
+        plotted = plot_population_progress(
             population_stage_result("differential_evolution"),
+            stage="differential_evolution",
             show_contour=False,
             plot_options=PlotOptions(save_path=folder, close_after_saving=True),
         )
@@ -397,8 +395,8 @@ def test_stage_artists_show_the_recorded_donor_and_trial_data() -> None:
     """Donor vectors and trial-vector splits come from the retained trace."""
 
     result = population_stage_result("differential_evolution")
-    plotted = plot_differential_evolution_progress(
-        result, show_contour=False, style_options=_styles()
+    plotted = plot_population_progress(
+        result, stage="differential_evolution", show_contour=False, style_options=_styles()
     )
     assert not isinstance(plotted, AnimationController)
     record = result.history[-1]
@@ -460,8 +458,8 @@ def test_recombination_mask_disambiguates_coincidental_donor_equality() -> None:
     )
     history = (*tuple(result.history[:-1]), record)
     rebuilt = replace(result, history=history)
-    plotted = plot_differential_evolution_progress(
-        rebuilt, show_contour=False, style_options=_styles()
+    plotted = plot_population_progress(
+        rebuilt, stage="differential_evolution", show_contour=False, style_options=_styles()
     )
     assert not isinstance(plotted, AnimationController)
     # Individual 0's donor equals its population vector by construction.
@@ -474,8 +472,9 @@ def test_recombination_mask_disambiguates_coincidental_donor_equality() -> None:
 def test_differential_evolution_style_options_override_every_stage_marker() -> None:
     """Caller style options control each differential evolution stage artist."""
 
-    plotted = plot_differential_evolution_progress(
+    plotted = plot_population_progress(
         population_stage_result("differential_evolution"),
+        stage="differential_evolution",
         show_contour=False,
         style_options=_styles(
             stage_scatter={"alpha": 0.5},
@@ -569,7 +568,9 @@ def test_stage_artists_show_the_recorded_offspring_and_survivors() -> None:
     """Offspring, mutated, and survivor artists come from the retained trace."""
 
     result = population_stage_result("genetic_algorithm")
-    plotted = plot_genetic_algorithm_progress(result, show_contour=False, style_options=_styles())
+    plotted = plot_population_progress(
+        result, stage="genetic_algorithm", show_contour=False, style_options=_styles()
+    )
     assert not isinstance(plotted, AnimationController)
     record = result.history[-1]
     current = result.history[-2].population
@@ -587,8 +588,9 @@ def test_stage_artists_show_the_recorded_offspring_and_survivors() -> None:
 def test_genetic_algorithm_style_options_override_every_stage_marker() -> None:
     """Caller style options control each genetic algorithm stage artist."""
 
-    plotted = plot_genetic_algorithm_progress(
+    plotted = plot_population_progress(
         population_stage_result("genetic_algorithm"),
+        stage="genetic_algorithm",
         show_contour=False,
         style_options=_styles(
             selection_parents={"color": "orange"},
@@ -630,7 +632,9 @@ def test_panel_carries_positions_best_positions_and_velocity_arrows() -> None:
     """One panel per pair shows both swarms, both bests, and the velocities."""
 
     result = population_stage_result("particle_swarm")
-    plotted = plot_particle_swarm_progress(result, show_contour=False, style_options=_styles())
+    plotted = plot_population_progress(
+        result, stage="particle_swarm", show_contour=False, style_options=_styles()
+    )
     assert not isinstance(plotted, AnimationController)
     quivers = [
         artist
@@ -665,36 +669,45 @@ def test_subplot_grid_honors_the_requested_rows_and_columns() -> None:
     """``number_of_rows``/``number_of_columns`` control the swarm panel layout."""
 
     result = population_stage_result("particle_swarm", 4)
-    plotted = plot_particle_swarm_progress(
-        result, show_contour=False, number_of_rows=2, number_of_columns=3
+    plotted = plot_population_progress(
+        result, stage="particle_swarm", show_contour=False, number_of_rows=2, number_of_columns=3
     )
     assert not isinstance(plotted, AnimationController)
     requested_grid = plotted.axes[0].get_subplotspec().get_gridspec()
     assert (requested_grid.nrows, requested_grid.ncols) == (2, 3)
-    default_layout = plot_particle_swarm_progress(
-        result, show_contour=False, style_options=_styles()
+    default_layout = plot_population_progress(
+        result, stage="particle_swarm", show_contour=False, style_options=_styles()
     )
     assert not isinstance(default_layout, AnimationController)
     default_grid = default_layout.axes[0].get_subplotspec().get_gridspec()
     assert (default_grid.nrows, default_grid.ncols) == (2, 3)
-    single_row = plot_particle_swarm_progress(result, show_contour=False, number_of_rows=1)
+    single_row = plot_population_progress(
+        result, stage="particle_swarm", show_contour=False, number_of_rows=1
+    )
     assert not isinstance(single_row, AnimationController)
     row_grid = single_row.axes[0].get_subplotspec().get_gridspec()
     assert (row_grid.nrows, row_grid.ncols) == (1, 6)
     with pytest.raises(ValueError, match="subplot grid"):
-        plot_particle_swarm_progress(
-            result, show_contour=False, number_of_rows=1, number_of_columns=2
+        plot_population_progress(
+            result,
+            stage="particle_swarm",
+            show_contour=False,
+            number_of_rows=1,
+            number_of_columns=2,
         )
     with pytest.raises(TypeError, match="number_of_rows"):
-        plot_particle_swarm_progress(result, show_contour=False, number_of_rows=1.5)
+        plot_population_progress(
+            result, stage="particle_swarm", show_contour=False, number_of_rows=1.5
+        )
 
 
 def test_first_frame_uses_the_initial_swarm_and_style_overrides_apply() -> None:
     """Frame zero shows the initial population and the initial optimum."""
 
     result = population_stage_result("particle_swarm")
-    controller = plot_particle_swarm_progress(
+    controller = plot_population_progress(
         result,
+        stage="particle_swarm",
         show_contour=False,
         animate=True,
         style_options=_styles(

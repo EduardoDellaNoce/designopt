@@ -578,10 +578,29 @@ Refinement phases and log copies retain linear and integer metadata.
 Combined search and refinement histories use completed search iterations to offset refinement identifiers.
 Each retained phase result keeps its original identifiers. Capped histories therefore preserve the combined time coordinate.
 
-[`plotting`](src/designopt/point/plotting) exports ten visualization entry points, such as `plot_point_optimization_results`.
-They return `PlotResult` or `AnimationController` objects instead of changing global figure state.
+[`plotting`](src/designopt/point/plotting) draws retained evidence. Each function shows one view:
+
+| View | Function | Retained evidence |
+| --- | --- | --- |
+| Design and objective histories with a contour and path | `plot_results` (summary) or `plot_point_optimization_results` (dashboard with surface, constraint, normalized, and per-variable panels) | Point and objective histories |
+| Objective contour of a callback | `plot_point_optimization_contour_2d` | None; it evaluates the callback on the bounds |
+| Pareto front and Pareto designs | `plot_point_multiobjective_optimization_results` | Pareto archive and final population |
+| Path projections for each variable pair beside the objective history | `plot_objective_value_progress_nd` | Point and objective histories |
+| Constrained path and aggregate violation | `plot_constraint_optimization_progress` | `ConstrainedIteration` records |
+| Gradient norms and step sizes | `plot_gradients` | `GradientIteration` derivatives |
+| Gradient and search-direction vectors | `plot_point_gradient_progress` | `GradientIteration` derivatives |
+| One line search | `plot_line_search` (trial curve) or `plot_point_line_search_progress` (phases, selected step, fallback) | Line-search trace |
+| Bayesian surrogate | `plot_bayesian` (final model) or `plot_bayesian_progress_1d` (each iteration's model and expected improvement) | Retained surrogates |
+| Populations | `plot_population`, `animate_population`, or `plot_population_progress` | `PopulationIteration` records |
+
+The plot functions return `PlotResult` or `AnimationController` objects instead of changing global figure state.
+The single-view functions `plot_line_search`, `plot_point_line_search_progress`, `plot_bayesian`, and `plot_point_optimization_contour_2d` accept `ax=` to draw into an existing axes.
+The other views create their own figure.
+`plot_population_progress` shows the current and next populations by default.
+`stage="differential_evolution"`, `"genetic_algorithm"`, or `"particle_swarm"` shows the recorded decisions of that algorithm, and `stage="auto"` selects them from the record type.
 `PlotOptions` separates figure, line, axes, legend, grid, export, and close-after-save settings.
-`AnimationOptions` controls frame rate, slider, writer, dots per inch (DPI), and `selected_frames` for still-image exports.
+`AnimationOptions` holds every animation setting: frame rate, the `slider` (`SliderOptions`), writer, dots per inch (DPI), still-image and animation export, and `selected_frames` for still images.
+`plot_create_gif_video_slider` animates any figure through one frame-update callback.
 Plots draw every requested view. A progress plot of `n` variables shows `n(n-1)/2` coordinate pairs and one objective-history panel by default.
 Use `selected_pairs` or `panel_budget` to show fewer views; `panel_budget` keeps the objective history.
 `subplot_structure="grid"` arranges a two-column dashboard in one figure.

@@ -1,7 +1,8 @@
 """Draw objective and constraint histories beside recorded design trajectories.
 
-Animations reveal retained points and population states in sequence.
+Each design panel projects the recorded path onto two design coordinates.
 Optional contours evaluate objective or constraint callbacks on coordinate slices.
+Animations reveal retained points and population states in sequence.
 The plots show recorded optimization progress without executing a solver.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
@@ -16,6 +17,7 @@ from itertools import combinations, islice
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.artist import Artist
+from matplotlib.axes import Axes
 from matplotlib.collections import LineCollection, PathCollection
 from matplotlib.lines import Line2D
 
@@ -25,15 +27,12 @@ from designopt.point.results import (
     PopulationOptimizationResult,
 )
 
-from .animation import plot_create_gif_video_slider
+from .animation import AnimationController, AnimationOptions, plot_create_gif_video_slider
 from .base import (
-    AnimationController,
-    AnimationOptions,
     HistoryRenderer,
     PlotOptions,
     PlotResult,
     ProgressStyleOptions,
-    SliderOptions,
     _artist_options,
     _close_new_figures_on_error,
     _constraint_grids,
@@ -41,6 +40,7 @@ from .base import (
     _finalize_plot,
     _history_renderer,
     _objective_grid,
+    _plot_constraint_boundaries,
     _plot_contour,
     _plot_history,
     _population_iterations,
@@ -48,115 +48,6 @@ from .base import (
     _set_grid,
     _variable_names,
 )
-
-
-@_close_new_figures_on_error
-def plot_objective_value_progress_2d(
-    result: OptimizationResult,
-    *,
-    algorithm: str | None = None,
-    show_contour: bool = True,
-    contour_levels: int | Sequence[float] = 10,
-    contour_resolution: int = 100,
-    contour_use_design_space_limits: bool = True,
-    include_legend: bool = True,
-    include_arrow: bool = True,
-    arrow_scale: float = 0.01,
-    line_type: HistoryRenderer = "line",
-    use_design_space_as_axis_limits: bool = True,
-    show_grid: bool | str = True,
-    variable_names: tuple[str, str] | None = None,
-    style_options: ProgressStyleOptions | None = None,
-    animate: bool = False,
-    animation_options: AnimationOptions | None = None,
-    slider_options: SliderOptions | None = None,
-    plot_options: PlotOptions | None = None,
-) -> PlotResult | AnimationController:
-    """Plot a two-dimensional optimization path over its objective contour.
-
-    Parameters
-    ----------
-    result : OptimizationResult
-        Two-variable scalar result providing accepted-point and objective histories.
-    algorithm : str | None
-        Algorithm label displayed in the figure. No solver is executed.
-    show_contour : bool
-        Whether to draw the objective contour background.
-    contour_levels : int | Sequence[float]
-        Number or locations of contour levels to draw.
-    contour_resolution : int
-        Number of grid samples per plotted design dimension.
-    contour_use_design_space_limits : bool
-        Evaluate contours over problem bounds instead of history limits.
-    include_legend : bool
-        Whether to add a legend for labeled artists.
-    include_arrow : bool
-        Whether to draw a direction arrow on the trajectory.
-    arrow_scale : float
-        Arrowhead width as a fraction of the larger coordinate display span.
-    line_type : HistoryRenderer
-        Requested Matplotlib line or trajectory representation.
-    use_design_space_as_axis_limits : bool
-        Use problem bounds instead of observed data to set axis limits.
-    show_grid : bool | str
-        Whether to display axes grid lines.
-    variable_names : tuple[str, str] | None
-        Optional labels for design variables.
-    style_options : ProgressStyleOptions | None
-        Per-artist overrides for contours, paths, points, populations, arrows,
-        and the objective-history line; defaults use Matplotlib style settings.
-    animate : bool
-        Whether to return an animated rather than static rendering.
-    animation_options : AnimationOptions | None
-        Frame rate, save, and pause controls used when animated.
-    slider_options : SliderOptions | None
-        Interactive slider visibility, placement, labeling, and initial frame.
-    plot_options : PlotOptions | None
-        Static finalization controls for grid, title, figure size, saving, and closing.
-
-    Returns
-    -------
-    PlotResult | AnimationController
-        Static contour/path/objective-history figure, or a controller that
-        reveals the accepted trajectory one iteration per frame.
-
-    Notes
-    -----
-    Require exactly two design variables, then use the shared pairwise progress drawing routine.
-    Recorded scalar values color trajectory points.
-    Backgrounds prefer the saved ``result.merit_function`` and otherwise evaluate the problem
-    objective.
-    A merit value combines objectives into one scalar and applies the saved constraint penalty
-    policy.
-    See :class:`~designopt.point.results.OptimizationResult` for the ``evaluation_options``
-    contract.
-    Recorded scalar histories follow the method's evaluation policy at the full recorded designs.
-    Background evaluations can call user callbacks again; they do not alter completed solver counts.
-    """
-
-    if result.problem.bounds.dimension != 2:
-        raise ValueError("plot_objective_value_progress_2d requires two variables.")
-    return plot_objective_value_progress_nd(
-        result,
-        algorithm=algorithm,
-        show_contour=show_contour,
-        contour_levels=contour_levels,
-        contour_resolution=contour_resolution,
-        contour_use_design_space_limits=contour_use_design_space_limits,
-        include_legend=include_legend,
-        include_arrow=include_arrow,
-        arrow_scale=arrow_scale,
-        line_type=line_type,
-        use_design_space_as_axis_limits=use_design_space_as_axis_limits,
-        show_grid=show_grid,
-        variable_names=variable_names,
-        style_options=style_options,
-        animate=animate,
-        animation_options=animation_options,
-        slider_options=slider_options,
-        plot_options=plot_options,
-        default_filename="objective_progress_2d.png",
-    )
 
 
 @_close_new_figures_on_error
@@ -178,13 +69,13 @@ def plot_objective_value_progress_nd(
     style_options: ProgressStyleOptions | None = None,
     animate: bool = False,
     animation_options: AnimationOptions | None = None,
-    slider_options: SliderOptions | None = None,
     plot_options: PlotOptions | None = None,
-    default_filename: str = "objective_progress.png",
     selected_pairs: Sequence[tuple[int, int]] | None = None,
     panel_budget: int | None = None,
 ) -> PlotResult | AnimationController:
-    """Plot selected pairwise design projections and scalar objective history.
+    """Plot pairwise design projections of the recorded path beside the objective history.
+
+    A two-variable result shows one design panel; an ``n``-variable result shows ``n(n-1)/2``.
 
     Parameters
     ----------
@@ -204,7 +95,7 @@ def plot_objective_value_progress_nd(
     include_legend : bool
         Whether to add a legend for labeled artists.
     include_arrow : bool
-        Whether to draw a direction arrow on the trajectory.
+        Whether to draw a direction arrow on the last recorded step.
     arrow_scale : float
         Arrowhead width as a fraction of the larger coordinate display span.
     line_type : HistoryRenderer
@@ -220,13 +111,10 @@ def plot_objective_value_progress_nd(
     animate : bool
         Whether to return an animated rather than static rendering.
     animation_options : AnimationOptions | None
-        Frame rate, save, and pause controls when animated; initial frame is a slider option.
-    slider_options : SliderOptions | None
-        Interactive slider visibility, placement, labeling, and initial frame.
+        Frame rate, slider, export, and pause controls when animated.
     plot_options : PlotOptions | None
         Static grid, title, figure-size, save, and close controls.
-    default_filename : str
-        Filename used when ``plot_options.save_path`` names an output directory.
+        A folder ``save_path`` receives ``objective_progress.png``.
     selected_pairs : sequence of pairs, optional
         Zero-based (first index is 0) coordinate projections to draw; defaults to every unordered
         pair.
@@ -310,6 +198,24 @@ def plot_objective_value_progress_nd(
     path = result.point_history
     objective_history = result.objective_history
     iteration_coordinates = np.asarray([0, *(item.iteration for item in result.history)])
+    arrow_options = _artist_options({"color": "tab:red"}, styles.direction_arrow)
+
+    def step_arrow(axis: Axes, first: int, second: int, end: int) -> Artist:
+        """Draw the recorded step that ends at path row ``end`` in one projection.
+
+        The head width scales with the larger of the current x and y display spans.
+        """
+        delta = path[end, [first, second]] - path[end - 1, [first, second]]
+        return axis.arrow(
+            path[end - 1, first],
+            path[end - 1, second],
+            delta[0],
+            delta[1],
+            length_includes_head=True,
+            head_width=arrow_scale * max(np.ptp(axis.get_xlim()), np.ptp(axis.get_ylim())),
+            **arrow_options,
+        )
+
     path_scatters: list[PathCollection] = []
     path_lines: list[Line2D] = []
     population_scatters: list[PathCollection | None] = []
@@ -331,48 +237,39 @@ def plot_objective_value_progress_nd(
                 levels=contour_levels,
                 **_artist_options({}, styles.contour),
             )
-        if isinstance(result, PopulationOptimizationResult):
+        if population_result is not None:
             population_scatter = axis.scatter(
-                result.final_population[:, first],
-                result.final_population[:, second],
+                population_result.final_population[:, first],
+                population_result.final_population[:, second],
                 label="final population",
                 **_artist_options({"alpha": 0.3}, styles.final_population),
             )
         else:
             population_scatter = None
         population_scatters.append(population_scatter)
-        path_scatter = axis.scatter(
-            path[:, first],
-            path[:, second],
-            c=objective_history,
-            label="Recorded points",
-            **_artist_options({}, styles.optimum_candidate),
-        )
-        path_line = axis.plot(
-            path[:, first],
-            path[:, second],
-            label=algorithm or "optimization",
-            **_artist_options({}, styles.path),
-        )[0]
-        path_scatters.append(path_scatter)
-        path_lines.append(path_line)
-        arrow_artist: Artist | None = None
-        if include_arrow and path.shape[0] > 1:
-            delta = path[-1, [first, second]] - path[-2, [first, second]]
-            arrow_artist = axis.arrow(
-                path[-2, first],
-                path[-2, second],
-                delta[0],
-                delta[1],
-                length_includes_head=True,
-                head_width=arrow_scale
-                * max(
-                    np.ptp(axis.get_xlim()),
-                    np.ptp(axis.get_ylim()),
-                ),
-                **_artist_options({"color": "tab:red"}, styles.direction_arrow),
+        path_scatters.append(
+            axis.scatter(
+                path[:, first],
+                path[:, second],
+                c=objective_history,
+                label="Recorded points",
+                **_artist_options({}, styles.optimum_candidate),
             )
-        arrow_artists.append(arrow_artist)
+        )
+        path_lines.append(
+            axis.plot(
+                path[:, first],
+                path[:, second],
+                label=algorithm or "optimization",
+                **_artist_options({}, styles.path),
+            )[0]
+        )
+        # The static arrow uses the axis span before design limits are applied.
+        arrow_artists.append(
+            step_arrow(axis, first, second, path.shape[0] - 1)
+            if include_arrow and path.shape[0] > 1
+            else None
+        )
         axis.set_xlabel(names[first])
         axis.set_ylabel(names[second])
         if use_design_space_as_axis_limits:
@@ -398,12 +295,10 @@ def plot_objective_value_progress_nd(
     _set_grid(objective_axis, show_grid)
     if include_legend:
         objective_axis.legend()
-    if animate:
-        figure.tight_layout(rect=(0.0, 0.0, 1.0, 0.94))
-    else:
-        figure.tight_layout()
     if not animate:
-        return _finalize_plot(PlotResult(figure, axes), plot_options, default_filename)
+        figure.tight_layout()
+        return _finalize_plot(PlotResult(figure, axes), plot_options, "objective_progress.png")
+    figure.tight_layout(rect=(0.0, 0.0, 1.0, 0.94))
 
     def update(frame: int) -> tuple[Artist, ...]:
         """Draw the recorded data for one animation frame.
@@ -448,17 +343,7 @@ def plot_objective_value_progress_nd(
                 existing_arrow.remove()
                 arrow_artists[index] = None
             if include_arrow and stop > 1:
-                delta = path[stop - 1, [first, second]] - path[stop - 2, [first, second]]
-                new_arrow = axes[index].arrow(
-                    path[stop - 2, first],
-                    path[stop - 2, second],
-                    delta[0],
-                    delta[1],
-                    length_includes_head=True,
-                    head_width=arrow_scale
-                    * max(np.ptp(axes[index].get_xlim()), np.ptp(axes[index].get_ylim())),
-                    **_artist_options({"color": "tab:red"}, styles.direction_arrow),
-                )
+                new_arrow = step_arrow(axes[index], first, second, stop - 1)
                 arrow_artists[index] = new_arrow
                 updated.append(new_arrow)
         if objective_line is not None:
@@ -480,11 +365,7 @@ def plot_objective_value_progress_nd(
         return tuple(updated)
 
     return plot_create_gif_video_slider(
-        figure,
-        objective_history.size,
-        update,
-        animation_options=animation_options,
-        slider_options=slider_options,
+        figure, objective_history.size, update, animation_options=animation_options
     )
 
 
@@ -505,7 +386,6 @@ def plot_constraint_optimization_progress(
     style_options: ProgressStyleOptions | None = None,
     animate: bool = False,
     animation_options: AnimationOptions | None = None,
-    slider_options: SliderOptions | None = None,
     plot_options: PlotOptions | None = None,
 ) -> PlotResult | AnimationController:
     """Plot constrained spatial progress and objective/violation histories.
@@ -542,9 +422,7 @@ def plot_constraint_optimization_progress(
     animate : bool
         Whether to return an animated rather than static rendering.
     animation_options : AnimationOptions | None
-        Frame rate, export, and pause controls when animated.
-    slider_options : SliderOptions | None
-        Interactive slider visibility, placement, labeling, and initial frame.
+        Frame rate, slider, export, and pause controls when animated.
     plot_options : PlotOptions | None
         Static grid, title, figure-size, save, and close controls.
 
@@ -619,31 +497,14 @@ def plot_constraint_optimization_progress(
         )
     if show_constraint_boundaries and result.problem.constraints is not None:
         points = np.column_stack((x_grid.reshape(-1), y_grid.reshape(-1)))
-        inequality, equality = _constraint_grids(result, points, None)
-        for index in range(inequality.shape[1]):
-            _plot_contour(
-                spatial_axis,
-                x_grid,
-                y_grid,
-                inequality[:, index].reshape(x_grid.shape),
-                levels=[0.0],
-                **_artist_options(
-                    {"colors": "tab:red", "linewidths": 2.0},
-                    styles.inequality_constraint,
-                ),
-            )
-        for index in range(equality.shape[1]):
-            _plot_contour(
-                spatial_axis,
-                x_grid,
-                y_grid,
-                equality[:, index].reshape(x_grid.shape),
-                levels=[0.0],
-                **_artist_options(
-                    {"colors": "tab:blue", "linewidths": 2.0},
-                    styles.equality_constraint,
-                ),
-            )
+        _plot_constraint_boundaries(
+            spatial_axis,
+            x_grid,
+            y_grid,
+            _constraint_grids(result, points, None),
+            _artist_options({"colors": "tab:red", "linewidths": 2.0}, styles.inequality_constraint),
+            _artist_options({"colors": "tab:blue", "linewidths": 2.0}, styles.equality_constraint),
+        )
     path = result.point_history
     initial = spatial_axis.scatter(
         path[0, 0],
@@ -706,6 +567,7 @@ def plot_constraint_optimization_progress(
     )[0]
     violation_values = np.asarray([float(item.constraints.violation()[0]) for item in records])
     violation_iterations = np.asarray([item.iteration for item in records])
+    # Path row k + 1 belongs to history record k; the violation channel uses these row numbers.
     constrained_frames = np.asarray(
         [
             index + 1
@@ -767,11 +629,7 @@ def plot_constraint_optimization_progress(
         return initial, intermediate, final, path_line, objective_line, violation_line
 
     return plot_create_gif_video_slider(
-        figure,
-        path.shape[0],
-        update,
-        animation_options=animation_options,
-        slider_options=slider_options,
+        figure, path.shape[0], update, animation_options=animation_options
     )
 
 

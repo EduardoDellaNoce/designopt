@@ -1,12 +1,16 @@
 """Draw optimization results and recorded algorithm steps with Matplotlib.
 
 Import public plot functions and option records from ``designopt.point.plotting``.
-The submodules group related plots. ``base`` contains shared options and drawing helpers.
-``animation`` handles sliders and animation exports. ``results`` draws final result dashboards.
-``progress`` draws objective and constraint histories. ``bayesian`` draws surrogate and acquisition
-curves.
-``gradient`` draws derivative steps and line searches. ``population`` draws population histories.
-``stages`` draws the intermediate decisions of each population algorithm.
+Each submodule holds one kind of view:
+
+- ``results``: result dashboards, a standalone objective contour, and Pareto fronts.
+- ``progress``: objective and constraint histories beside the recorded design path.
+- ``gradient``: gradient norms and vectors, search directions, and line searches.
+- ``bayesian``: surrogate predictions, uncertainty, and acquisition curves.
+- ``population``: population movement and, through ``stages``, the decisions of each population
+  algorithm.
+- ``animation``: frame sliders, image and animation export, and their options.
+- ``base``: figure and style options and the drawing steps that several views share.
 
 Plots use recorded results. Some optional backgrounds also evaluate objective or constraint
 callbacks.
@@ -18,39 +22,23 @@ Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
-from .animation import plot_create_gif_video_slider
-from .base import (
+from .animation import (
     AnimationController,
     AnimationOptions,
-    PlotOptions,
-    PlotResult,
-    ProgressStyleOptions,
     SliderOptions,
+    plot_create_gif_video_slider,
 )
-from .bayesian import (
-    plot_bayesian,
-    plot_bayesian_progress_1d,
-)
+from .base import PlotOptions, PlotResult, ProgressStyleOptions
+from .bayesian import plot_bayesian, plot_bayesian_progress_1d
 from .gradient import (
+    plot_gradients,
+    plot_line_search,
     plot_point_gradient_progress,
     plot_point_line_search_progress,
 )
-from .population import (
-    animate_population,
-    plot_differential_evolution_progress,
-    plot_genetic_algorithm_progress,
-    plot_particle_swarm_progress,
-    plot_population,
-    plot_population_progress,
-)
-from .progress import (
-    plot_constraint_optimization_progress,
-    plot_objective_value_progress_2d,
-    plot_objective_value_progress_nd,
-)
+from .population import animate_population, plot_population, plot_population_progress
+from .progress import plot_constraint_optimization_progress, plot_objective_value_progress_nd
 from .results import (
-    plot_gradients,
-    plot_line_search,
     plot_point_multiobjective_optimization_results,
     plot_point_optimization_contour_2d,
     plot_point_optimization_results,
@@ -69,13 +57,9 @@ __all__ = [
     "plot_bayesian_progress_1d",
     "plot_constraint_optimization_progress",
     "plot_create_gif_video_slider",
-    "plot_differential_evolution_progress",
-    "plot_genetic_algorithm_progress",
     "plot_gradients",
     "plot_line_search",
-    "plot_objective_value_progress_2d",
     "plot_objective_value_progress_nd",
-    "plot_particle_swarm_progress",
     "plot_point_gradient_progress",
     "plot_point_line_search_progress",
     "plot_point_multiobjective_optimization_results",

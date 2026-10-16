@@ -4,6 +4,9 @@ The functions require one design variable and saved predictive models.
 Prediction standard deviations set the displayed uncertainty intervals.
 Progress figures use the previous model for acquisition and the updated model for prediction.
 
+A surrogate is a model fitted to recorded observations.
+Acquisition is the score used to select the next evaluation.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -34,12 +37,16 @@ from .base import (
     _close_new_figures_on_error,
     _finalize_plot,
     _set_grid,
+    _target_axes,
 )
 
 
 @_close_new_figures_on_error
 def plot_bayesian(
-    result: BayesianOptimizationResult, *, plot_options: PlotOptions | None = None
+    result: BayesianOptimizationResult,
+    *,
+    ax: Axes | None = None,
+    plot_options: PlotOptions | None = None,
 ) -> PlotResult:
     """Plot a one-dimensional Bayesian surrogate, uncertainty, and samples.
 
@@ -51,6 +58,8 @@ def plot_bayesian(
     result : BayesianOptimizationResult
         One-dimensional Bayesian result containing a predictive surrogate
         and its evaluated points/objectives.
+    ax : Axes | None
+        Axes that receive the plot. ``None`` creates a new figure with one axes.
     plot_options : PlotOptions | None
         Grid, title, figure-size, save, and close controls.
 
@@ -77,7 +86,7 @@ def plot_bayesian(
         -1, 1
     )
     prediction = model.predict(grid)
-    figure, axis = plt.subplots()
+    figure, axis = _target_axes(ax)
     axis.plot(grid[:, 0], prediction.mean, label="surrogate")
     axis.fill_between(
         grid[:, 0],
@@ -104,12 +113,21 @@ def _tol_color(name: str) -> tuple[float, float, float]:
     return float(channels[0]), float(channels[1]), float(channels[2])
 
 
+def _saved_model(model: object) -> GaussianProcess:
+    """Return a retained prediction model, or explain how to retain one.
+
+    A frame needs a model with ``predict``. Results keep these models only on request.
+    """
+    if not hasattr(model, "predict"):
+        raise ValueError(
+            "the result does not retain a surrogate for this frame; rerun the optimization "
+            "with BayesianOptions(retain_surrogates=True) and retained iteration history."
+        )
+    return cast(GaussianProcess, model)
+
+
 def _bayesian_progress_frame(
-    grid: np.ndarray,
-    objective_values: np.ndarray,
-    model: object,
-    title: str,
-    include_legend: bool,
+    grid: np.ndarray, objective_values: np.ndarray, model: object, title: str
 ) -> tuple[Figure, Axes]:
     """Draw the objective, surrogate mean, and uncertainty band of one frame.
 
@@ -117,12 +135,7 @@ def _bayesian_progress_frame(
     Draw dotted limits one prediction standard deviation above and below the mean.
     Reject a frame whose model does not retain prediction support.
     """
-    if not hasattr(model, "predict"):
-        raise ValueError(
-            "the result does not retain a surrogate for this frame; rerun the optimization "
-            "with BayesianOptions(retain_surrogates=True) and retained iteration history."
-        )
-    prediction = cast(GaussianProcess, model).predict(grid)
+    prediction = _saved_model(model).predict(grid)
     figure, axis = plt.subplots()
     axis.plot(
         grid[:, 0],
@@ -158,8 +171,6 @@ def _bayesian_progress_frame(
     axis.set_xlim(float(np.min(grid)), float(np.max(grid)))
     axis.set_title(title)
     _set_grid(axis, "minor")
-    if include_legend:
-        axis.legend(loc="lower left")
     return figure, axis
 
 
@@ -199,13 +210,13 @@ def plot_bayesian_progress_1d(
         Whether to close each figure once it has been saved.
     save_options : Mapping[str, Any] | None
         Dictionary-like named options forwarded to :meth:`Figure.savefig`.
+    include_legend : bool
+        Whether to add the legend entries of every frame.
     retain_figures : bool
         Retain figures in the returned tuple. False saves and releases each figure.
         Each retained figure holds its artists in memory until the caller closes it.
     frame_stride : int
         Render every stride-th recorded iteration plus the final one.
-    include_legend : bool
-        Whether to add the legend entries of every frame.
 
     Returns
     -------
@@ -271,8 +282,22 @@ def plot_bayesian_progress_1d(
     if offset < 1:
         raise ValueError("the result does not retain its initial design of experiments.")
     plots: list[PlotResult] = []
+
+    def finish(figure: Figure, axis: Axes, filename: str) -> None:
+        """Add the legend, then save, retain, or release one completed frame."""
+        if include_legend:
+            axis.legend(loc="lower left")
+        if folder is not None:
+            figure.savefig(folder / filename, **keyword_save_options)
+            if close_figure_after_saving:
+                plt.close(figure)
+        if retain_figures:
+            plots.append(PlotResult(figure=figure, axes=tuple(figure.axes)))
+        else:
+            plt.close(figure)
+
     figure, axis = _bayesian_progress_frame(
-        grid, objective_values, result.initial_surrogate, "Initial Data", include_legend
+        grid, objective_values, result.initial_surrogate, "Initial Data"
     )
     axis.plot(
         evaluated[:offset, 0],
@@ -282,41 +307,22 @@ def plot_bayesian_progress_1d(
         markersize=20.0,
         label="Evaluated Points",
     )
-    if include_legend:
-        axis.legend(loc="lower left")
-    if folder is not None:
-        figure.savefig(folder / "InitialData.png", **keyword_save_options)
-        if close_figure_after_saving:
-            plt.close(figure)
-    if retain_figures:
-        plots.append(PlotResult(figure=figure, axes=tuple(figure.axes)))
-    else:
-        plt.close(figure)
+    finish(figure, axis, "InitialData.png")
     for index, record in enumerate(iterations):
         if index % frame_stride and index != len(iterations) - 1:
             continue
-        previous_model = record.previous_surrogate
         previous_best = record.previous_best_value
         if record.evaluation_offset is None or previous_best is None:
             raise ValueError("acquisition chronology evidence is unavailable.")
         offset = record.evaluation_offset
-        if not hasattr(previous_model, "predict"):
-            raise ValueError(
-                "the result does not retain a surrogate for this frame; rerun the optimization "
-                "with BayesianOptions(retain_surrogates=True) and retained iteration history."
-            )
         improvement = expected_improvement(
             grid,
-            cast(GaussianProcess, previous_model),
+            _saved_model(record.previous_surrogate),
             float(previous_best),
             record.exploration,
         )
         figure, axis = _bayesian_progress_frame(
-            grid,
-            objective_values,
-            record.surrogate,
-            f"Iteration {record.iteration}",
-            include_legend,
+            grid, objective_values, record.surrogate, f"Iteration {record.iteration}"
         )
         axis.plot(
             evaluated[:offset, 0],
@@ -344,16 +350,5 @@ def plot_bayesian_progress_1d(
             linewidth=2.0,
             label="Previous Expected Improvement",
         )
-        if include_legend:
-            axis.legend(loc="lower left")
-        if folder is not None:
-            filename = f"Iteration-{record.iteration:0{digits}d}.png"
-            figure.savefig(folder / filename, **keyword_save_options)
-            if close_figure_after_saving:
-                plt.close(figure)
-        if retain_figures:
-            plots.append(PlotResult(figure=figure, axes=tuple(figure.axes)))
-        else:
-            plt.close(figure)
-        offset += record.evaluated_points.shape[0]
+        finish(figure, axis, f"Iteration-{record.iteration:0{digits}d}.png")
     return tuple(plots)

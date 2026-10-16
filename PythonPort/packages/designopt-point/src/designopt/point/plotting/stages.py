@@ -4,6 +4,7 @@ Differential evolution panels show donors, trials, and survivors.
 Genetic algorithm panels show parents, offspring, mutation, and survivor selection.
 Particle swarm panels show positions, personal and global best positions, and velocities.
 The shared layout projects retained algorithm evidence onto pairs of design coordinates.
+``plot_population_progress`` selects these panels with its ``stage`` option.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -13,7 +14,6 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from itertools import combinations
-from pathlib import Path
 from typing import Any, cast
 
 import matplotlib.pyplot as plt
@@ -29,24 +29,18 @@ from designopt.point.methods.genetic_algorithm import GeneticIteration
 from designopt.point.methods.particle_swarm import ParticleSwarmIteration
 from designopt.point.results import PopulationIteration, PopulationOptimizationResult
 
-from .animation import plot_create_gif_video_slider
 from .base import (
-    AnimationController,
-    AnimationOptions,
-    PlotOptions,
-    PlotResult,
     PopulationStage,
     ProgressStyleOptions,
-    SliderOptions,
     _artist_options,
-    _finalize_plot,
     _objective_grid,
     _plot_contour,
     _population_start,
     _set_design_axis_limits,
     _set_grid,
-    _variable_names,
 )
+
+type FrameUpdate = Callable[[int], tuple[Artist, ...]]
 
 _STAGE_TITLES: Mapping[str, tuple[str, ...]] = {
     "differential_evolution": (
@@ -62,13 +56,6 @@ _STAGE_TITLES: Mapping[str, tuple[str, ...]] = {
         "Selection of Next Generation",
     ),
     "particle_swarm": (),
-}
-
-
-_STAGE_LABELS: Mapping[str, str] = {
-    "differential_evolution": "Differential Evolution",
-    "genetic_algorithm": "Genetic Algorithm",
-    "particle_swarm": "Particle Swarm",
 }
 
 
@@ -114,6 +101,89 @@ def _resolve_population_stage(
     return stage
 
 
+def _stage_panels(
+    result: PopulationOptimizationResult,
+    frames: Sequence[PopulationIteration],
+    stage: PopulationStage,
+    names: tuple[str, ...],
+    styles: ProgressStyleOptions,
+    *,
+    show_contour: bool,
+    contour_resolution: int,
+    include_legend: bool,
+    use_design_space_as_axis_limits: bool,
+    show_grid: bool | str,
+    number_of_rows: int | None,
+    number_of_columns: int | None,
+) -> tuple[Figure, tuple[Axes, ...], FrameUpdate]:
+    """Create the algorithm-stage figure of one population optimizer and its frame callback.
+
+    Use unordered coordinate pairs.
+    Differential evolution and genetic algorithms give each pair a row of four stage panels;
+    a two-variable problem uses a two-by-two grid. Particle swarm gives each pair one panel.
+    The returned callback fills every panel from one retained generation.
+    """
+    dimension = result.problem.bounds.dimension
+    pairs = tuple(combinations(range(dimension), 2))
+    if stage == "particle_swarm":
+        number_rows, number_columns = _stage_layout(len(pairs), number_of_rows, number_of_columns)
+        axis_pairs: tuple[tuple[int, int] | None, ...] = tuple(
+            pairs[index] if index < len(pairs) else None
+            for index in range(number_rows * number_columns)
+        )
+    else:
+        if number_of_rows is not None or number_of_columns is not None:
+            raise ValueError(
+                "number_of_rows and number_of_columns apply to the particle-swarm stage only."
+            )
+        number_rows, number_columns = (2, 2) if dimension == 2 else (len(pairs), 4)
+        axis_pairs = tuple(pairs[index // 4] for index in range(number_rows * number_columns))
+    figure, axes = _create_stage_axes(
+        result,
+        axis_pairs,
+        names,
+        _STAGE_TITLES[stage],
+        number_rows=number_rows,
+        number_columns=number_columns,
+        show_contour=show_contour,
+        contour_resolution=contour_resolution,
+        show_grid=show_grid,
+        use_design_space_as_axis_limits=use_design_space_as_axis_limits,
+        styles=styles,
+    )
+    if stage == "differential_evolution":
+        update = _differential_evolution_stage_update(
+            result,
+            cast(Sequence[DifferentialEvolutionIteration], frames),
+            figure,
+            axes,
+            pairs,
+            styles,
+            include_legend,
+        )
+    elif stage == "genetic_algorithm":
+        update = _genetic_algorithm_stage_update(
+            result,
+            cast(Sequence[GeneticIteration], frames),
+            figure,
+            axes,
+            pairs,
+            styles,
+            include_legend,
+        )
+    else:
+        update = _particle_swarm_stage_update(
+            result,
+            cast(Sequence[ParticleSwarmIteration], frames),
+            figure,
+            axes,
+            pairs,
+            styles,
+            include_legend,
+        )
+    return figure, axes, update
+
+
 def _stage_layout(
     pair_count: int, number_of_rows: int | None, number_of_columns: int | None
 ) -> tuple[int, int]:
@@ -147,87 +217,6 @@ def _stage_layout(
     if rows * columns < pair_count:
         raise ValueError("the requested subplot grid cannot hold every pair of design variables.")
     return rows, columns
-
-
-def _stage_marker_options(
-    styles: ProgressStyleOptions,
-    defaults: Mapping[str, object],
-    override: Mapping[str, object] | None,
-) -> dict[str, Any]:
-    """Merge shared, stage-default, and user marker options in precedence order.
-
-    Apply base size, shared marker options, stage defaults, then caller overrides.
-    Later mappings replace matching keys from earlier mappings.
-    """
-    merged: dict[str, Any] = {"s": 100.0}
-    merged.update(dict(styles.stage_scatter or {}))
-    merged.update(dict(defaults))
-    merged.update(dict(override or {}))
-    return merged
-
-
-def _stage_derived_options(
-    base: Mapping[str, Any],
-    defaults: Mapping[str, object],
-    override: Mapping[str, object] | None,
-) -> dict[str, Any]:
-    """Derive one stage marker style from an already resolved style.
-
-    Copy the resolved style, then apply derived defaults and caller overrides.
-    """
-    merged = dict(base)
-    merged.update(dict(defaults))
-    merged.update(dict(override or {}))
-    return merged
-
-
-def _stage_scatter(axis: Axes, label: str, options: Mapping[str, Any]) -> PathCollection:
-    """Create one empty labeled stage scatter updated frame by frame.
-
-    Create an empty Matplotlib scatter with the supplied label and style.
-    Frame callbacks fill its coordinate offsets later.
-    """
-    return axis.scatter([], [], label=label, **cast(dict[str, Any], dict(options)))
-
-
-def _stage_line_collection(
-    axis: Axes, styles: ProgressStyleOptions, defaults: Mapping[str, object]
-) -> LineCollection:
-    """Create one unlabeled connector-line collection for a stage panel.
-
-    Add an empty collection to the axes.
-    Shared connector styles override the stage defaults.
-    """
-    collection = LineCollection([], **_artist_options(defaults, styles.stage_line))
-    axis.add_collection(collection)
-    return collection
-
-
-def _set_stage_offsets(
-    artist: PathCollection, points: np.ndarray, first: int, second: int
-) -> PathCollection:
-    """Update one stage scatter with the selected projection of design rows.
-
-    Select the two requested coordinate columns from sample rows.
-    Empty input clears the scatter by assigning an empty two-column offset matrix.
-    """
-    selected = np.asarray(points, dtype=np.float64)
-    if selected.size == 0:
-        artist.set_offsets(np.empty((0, 2), dtype=np.float64))
-        return artist
-    artist.set_offsets(selected.reshape(-1, selected.shape[-1])[:, [first, second]])
-    return artist
-
-
-def _stage_legend(
-    axis: Axes, handles: Sequence[Artist], labels: Sequence[str], include_legend: bool
-) -> None:
-    """Attach the legend entries of one stage panel.
-
-    If the legend is enabled, use the supplied handles and labels in their supplied order.
-    """
-    if include_legend:
-        axis.legend(list(handles), list(labels))
 
 
 def _create_stage_axes(
@@ -300,6 +289,85 @@ def _create_stage_axes(
     return figure, axes
 
 
+def _stage_marker_options(
+    styles: ProgressStyleOptions,
+    defaults: Mapping[str, object],
+    override: Mapping[str, object] | None,
+) -> dict[str, Any]:
+    """Merge shared, stage-default, and user marker options in precedence order.
+
+    Apply base size, shared marker options, stage defaults, then caller overrides.
+    Later mappings replace matching keys from earlier mappings.
+    """
+    merged: dict[str, Any] = {"s": 100.0}
+    merged.update(dict(styles.stage_scatter or {}))
+    merged.update(dict(defaults))
+    merged.update(dict(override or {}))
+    return merged
+
+
+def _stage_derived_options(
+    base: Mapping[str, Any],
+    defaults: Mapping[str, object],
+    override: Mapping[str, object] | None,
+) -> dict[str, Any]:
+    """Derive one stage marker style from an already resolved style.
+
+    Copy the resolved style, then apply derived defaults and caller overrides.
+    """
+    merged = dict(base)
+    merged.update(dict(defaults))
+    merged.update(dict(override or {}))
+    return merged
+
+
+def _stage_scatter(axis: Axes, label: str, options: Mapping[str, Any]) -> PathCollection:
+    """Create one empty labeled stage scatter updated frame by frame.
+
+    Create an empty Matplotlib scatter with the supplied label and style.
+    Frame callbacks fill its coordinate offsets later.
+    """
+    return axis.scatter([], [], label=label, **cast(dict[str, Any], dict(options)))
+
+
+def _stage_line_collection(
+    axis: Axes, styles: ProgressStyleOptions, defaults: Mapping[str, object]
+) -> LineCollection:
+    """Create one unlabeled connector-line collection for a stage panel.
+
+    Add an empty collection to the axes.
+    Shared connector styles override the stage defaults.
+    """
+    collection = LineCollection([], **_artist_options(defaults, styles.stage_line))
+    axis.add_collection(collection)
+    return collection
+
+
+def _stage_markers(axis: Axes) -> list[PathCollection]:
+    """Return the stage marker scatters of one panel in creation order.
+
+    Connector lines and contours are not scatters, so the list holds only labeled stage markers.
+    Differential evolution and genetic algorithm panels list these markers in their legends.
+    """
+    return [item for item in axis.collections if isinstance(item, PathCollection)]
+
+
+def _set_stage_offsets(
+    artist: PathCollection, points: np.ndarray, first: int, second: int
+) -> PathCollection:
+    """Update one stage scatter with the selected projection of design rows.
+
+    Select the two requested coordinate columns from sample rows.
+    Empty input clears the scatter by assigning an empty two-column offset matrix.
+    """
+    selected = np.asarray(points, dtype=np.float64)
+    if selected.size == 0:
+        artist.set_offsets(np.empty((0, 2), dtype=np.float64))
+        return artist
+    artist.set_offsets(selected.reshape(-1, selected.shape[-1])[:, [first, second]])
+    return artist
+
+
 def _differential_evolution_stage_update(
     result: PopulationOptimizationResult,
     frames: Sequence[DifferentialEvolutionIteration],
@@ -308,7 +376,7 @@ def _differential_evolution_stage_update(
     pairs: Sequence[tuple[int, int]],
     styles: ProgressStyleOptions,
     include_legend: bool,
-) -> Callable[[int], tuple[Artist, ...]]:
+) -> FrameUpdate:
     """Create the mutation, donor, recombination, and selection panel artists.
 
     Build scatter and connector artists, then return a callback for recorded generations.
@@ -386,50 +454,9 @@ def _differential_evolution_stage_update(
                 survivor_axis, "Trial (Donor) Maintained", trial_options
             ),
         }
-        _stage_legend(
-            selection_axis,
-            (panel["selection_population"], panel["selection_donors"]),
-            ("Current Population", "Selected Donors"),
-            include_legend,
-        )
-        _stage_legend(
-            donor_axis,
-            (panel["donor_population"], panel["donor_selected"], panel["donor_vectors"]),
-            ("Current Population", "Selected Donors", "Donor Vector"),
-            include_legend,
-        )
-        _stage_legend(
-            recombination_axis,
-            (
-                panel["recombination_population_excluded"],
-                panel["recombination_donor_excluded"],
-                panel["recombination_population_trial"],
-                panel["recombination_donor_trial"],
-            ),
-            (
-                "Population (Not Included)",
-                "Donor (Not Included)",
-                "Trial Vector (from Population)",
-                "Trial Vector (from Donor)",
-            ),
-            include_legend,
-        )
-        _stage_legend(
-            survivor_axis,
-            (
-                panel["survivor_population_replaced"],
-                panel["survivor_trial_rejected"],
-                panel["survivor_population_kept"],
-                panel["survivor_trial_kept"],
-            ),
-            (
-                "Population Not Maintained",
-                "Donor Not Maintained",
-                "Trial (Population) Maintained",
-                "Trial (Donor) Maintained",
-            ),
-            include_legend,
-        )
+        if include_legend:
+            for axis in (selection_axis, donor_axis, recombination_axis, survivor_axis):
+                axis.legend(handles=_stage_markers(axis))
         panels.append(panel)
 
     def update(frame: int) -> tuple[Artist, ...]:
@@ -498,7 +525,7 @@ def _differential_evolution_stage_update(
             _set_stage_offsets(
                 panel["survivor_trial_kept"], trials[accepted & use_donor], first, second
             )
-            updated.extend(panel[key] for key in panel)
+            updated.extend(panel.values())
         figure.suptitle(
             f"Differential Evolution Iteration {record.iteration}, "
             f"Population Size {record.population.shape[0]}"
@@ -516,7 +543,7 @@ def _genetic_algorithm_stage_update(
     pairs: Sequence[tuple[int, int]],
     styles: ProgressStyleOptions,
     include_legend: bool,
-) -> Callable[[int], tuple[Artist, ...]]:
+) -> FrameUpdate:
     """Create the selection, crossover, mutation, and survivor panel artists.
 
     Build scatter and connector artists, then return a callback for recorded generations.
@@ -592,49 +619,9 @@ def _genetic_algorithm_stage_update(
                 survivor_axis, "Mutation Maintained", mutated_options
             ),
         }
-        _stage_legend(
-            selection_axis,
-            (panel["selection_population"], panel["selection_parents"]),
-            ("Current Population", "Selected Parents"),
-            include_legend,
-        )
-        _stage_legend(
-            crossover_axis,
-            (
-                panel["crossover_population"],
-                panel["crossover_offspring"],
-                panel["crossover_parents"],
-            ),
-            ("Current Population", "Offspring", "Selected Parents"),
-            include_legend,
-        )
-        _stage_legend(
-            mutation_axis,
-            (
-                panel["mutation_population_excluded"],
-                panel["mutation_population_included"],
-                panel["mutation_offspring"],
-                panel["mutation_mutated"],
-            ),
-            ("Population (Not Included)", "Population (Included)", "Offspring", "Mutated"),
-            include_legend,
-        )
-        _stage_legend(
-            survivor_axis,
-            (
-                panel["survivor_population_replaced"],
-                panel["survivor_mutation_rejected"],
-                panel["survivor_population_kept"],
-                panel["survivor_mutation_kept"],
-            ),
-            (
-                "Population Not Maintained",
-                "Mutation Not Maintained",
-                "Population Maintained",
-                "Mutation Maintained",
-            ),
-            include_legend,
-        )
+        if include_legend:
+            for axis in (selection_axis, crossover_axis, mutation_axis, survivor_axis):
+                axis.legend(handles=_stage_markers(axis))
         panels.append(panel)
 
     def update(frame: int) -> tuple[Artist, ...]:
@@ -715,7 +702,7 @@ def _genetic_algorithm_stage_update(
             )
             _set_stage_offsets(panel["survivor_population_kept"], current[~use_new], first, second)
             _set_stage_offsets(panel["survivor_mutation_kept"], mutated[use_new], first, second)
-            updated.extend(panel[key] for key in panel)
+            updated.extend(panel.values())
         figure.suptitle(
             f"Genetic Algorithm Iteration {record.iteration}, "
             f"Population Size {record.population.shape[0]}"
@@ -733,7 +720,7 @@ def _particle_swarm_stage_update(
     pairs: Sequence[tuple[int, int]],
     styles: ProgressStyleOptions,
     include_legend: bool,
-) -> Callable[[int], tuple[Artist, ...]]:
+) -> FrameUpdate:
     """Create swarm position, personal-best, global-best, and velocity artists.
 
     Build position and best-position artists, then return a callback for recorded generations.
@@ -776,24 +763,26 @@ def _particle_swarm_stage_update(
             "next_population": _stage_scatter(axis, "Next Population", next_options),
             "velocities": quiver,
         }
-        _stage_legend(
-            axis,
-            (
-                panel["current_population"],
-                panel["next_population"],
-                panel["individual_best"],
-                panel["global_best"],
-                Line2D([], [], **cast(dict[str, Any], dict(velocity_options))),
-            ),
-            (
-                "Current Population",
-                "Next Population",
-                "Individual Best Position",
-                "Global Best Position",
-                "Velocities",
-            ),
-            include_legend,
-        )
+        if include_legend:
+            # The legend lists the swarm before its attraction targets.
+            # A line stands in for the velocity arrows.
+            velocity_legend = Line2D([], [], **cast(dict[str, Any], dict(velocity_options)))
+            axis.legend(
+                [
+                    panel["current_population"],
+                    panel["next_population"],
+                    panel["individual_best"],
+                    panel["global_best"],
+                    velocity_legend,
+                ],
+                [
+                    "Current Population",
+                    "Next Population",
+                    "Individual Best Position",
+                    "Global Best Position",
+                    "Velocities",
+                ],
+            )
         panels.append(panel)
 
     def update(frame: int) -> tuple[Artist, ...]:
@@ -833,112 +822,10 @@ def _particle_swarm_stage_update(
             quiver = panel["velocities"]
             quiver.set_offsets(current[:, [first, second]])
             quiver.set_UVC(velocities[:, first], velocities[:, second])
-            updated.extend(panel[key] for key in panel)
+            updated.extend(panel.values())
         figure.suptitle(
             f"Particle Swarm Iteration {record.iteration}, Population Size {following.shape[0]}"
         )
         return tuple(updated)
 
     return update
-
-
-def _plot_population_stage_progress(
-    result: PopulationOptimizationResult,
-    frames: Sequence[PopulationIteration],
-    stage: PopulationStage,
-    *,
-    animate: bool,
-    frames_per_second: float | None,
-    save_path: str | Path | None,
-    animation_options: AnimationOptions | None,
-    slider_options: SliderOptions | None,
-    show_contour: bool,
-    contour_resolution: int,
-    include_legend: bool,
-    variable_names: tuple[str, ...] | None,
-    use_design_space_as_axis_limits: bool,
-    show_grid: bool | str,
-    number_of_rows: int | None,
-    number_of_columns: int | None,
-    style_options: ProgressStyleOptions | None,
-    plot_options: PlotOptions | None,
-) -> PlotResult | AnimationController:
-    """Render the algorithm-stage panels of one population optimizer.
-
-    Use unordered coordinate pairs and the selected algorithm's stage layout.
-    Create its frame-update callback, then draw the last generation or return a shared animation
-    controller.
-    """
-    dimension = result.problem.bounds.dimension
-    names = _variable_names(dimension, variable_names)
-    styles = style_options or ProgressStyleOptions()
-    pairs = tuple(combinations(range(dimension), 2))
-    titles = _STAGE_TITLES[stage]
-    if stage == "particle_swarm":
-        number_rows, number_columns = _stage_layout(len(pairs), number_of_rows, number_of_columns)
-        axis_pairs: tuple[tuple[int, int] | None, ...] = tuple(
-            pairs[index] if index < len(pairs) else None
-            for index in range(number_rows * number_columns)
-        )
-    else:
-        if number_of_rows is not None or number_of_columns is not None:
-            raise ValueError(
-                "number_of_rows and number_of_columns apply to the particle-swarm stage only."
-            )
-        number_rows, number_columns = (2, 2) if dimension == 2 else (len(pairs), 4)
-        axis_pairs = tuple(pairs[index // 4] for index in range(number_rows * number_columns))
-    figure, axes = _create_stage_axes(
-        result,
-        axis_pairs,
-        names,
-        titles,
-        number_rows=number_rows,
-        number_columns=number_columns,
-        show_contour=show_contour,
-        contour_resolution=contour_resolution,
-        show_grid=show_grid,
-        use_design_space_as_axis_limits=use_design_space_as_axis_limits,
-        styles=styles,
-    )
-    if stage == "differential_evolution":
-        update = _differential_evolution_stage_update(
-            result,
-            cast(Sequence[DifferentialEvolutionIteration], frames),
-            figure,
-            axes,
-            pairs,
-            styles,
-            include_legend,
-        )
-    elif stage == "genetic_algorithm":
-        update = _genetic_algorithm_stage_update(
-            result,
-            cast(Sequence[GeneticIteration], frames),
-            figure,
-            axes,
-            pairs,
-            styles,
-            include_legend,
-        )
-    else:
-        update = _particle_swarm_stage_update(
-            result,
-            cast(Sequence[ParticleSwarmIteration], frames),
-            figure,
-            axes,
-            pairs,
-            styles,
-            include_legend,
-        )
-    if animate:
-        return plot_create_gif_video_slider(
-            figure,
-            len(frames),
-            update,
-            frames_per_second=frames_per_second,
-            save_path=save_path,
-            animation_options=animation_options,
-            slider_options=slider_options,
-        )
-    update(len(frames) - 1)
-    return _finalize_plot(PlotResult(figure, axes), plot_options, f"{stage}_progress.png")

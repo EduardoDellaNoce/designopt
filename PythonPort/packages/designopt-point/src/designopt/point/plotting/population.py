@@ -10,28 +10,29 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from pathlib import Path
+from collections.abc import Sequence
 
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.animation import FuncAnimation
 from matplotlib.artist import Artist
+from matplotlib.axes import Axes
 from matplotlib.collections import PathCollection
+from matplotlib.figure import Figure
 
-from designopt.point.results import (
-    PopulationIteration,
-    PopulationOptimizationResult,
-)
+from designopt.point.results import PopulationIteration, PopulationOptimizationResult
 
-from .animation import plot_create_gif_video_slider
-from .base import (
+from .animation import (
     AnimationController,
     AnimationOptions,
+    SliderOptions,
+    plot_create_gif_video_slider,
+)
+from .base import (
     PlotOptions,
     PlotResult,
     PopulationStage,
     ProgressStyleOptions,
-    SliderOptions,
     _artist_options,
     _close_new_figures_on_error,
     _finalize_plot,
@@ -44,7 +45,7 @@ from .base import (
     _set_grid,
     _variable_names,
 )
-from .stages import _plot_population_stage_progress, _resolve_population_stage
+from .stages import FrameUpdate, _resolve_population_stage, _stage_panels
 
 
 @_close_new_figures_on_error
@@ -146,7 +147,7 @@ def animate_population(
         raise ValueError("population animation requires at least two dimensions.")
     if isinstance(interval, bool) or not isinstance(interval, (int, np.integer)) or interval < 1:
         raise ValueError("interval must be a positive integer.")
-    frames = [item for item in result.history if isinstance(item, PopulationIteration)]
+    frames = _population_iterations(result)
     if not frames:
         raise ValueError("population animation requires recorded iterations.")
     figure, axis = plt.subplots()
@@ -189,8 +190,9 @@ def animate_population(
         figure,
         len(frames),
         update,
-        animation_options=AnimationOptions(frames_per_second=1000.0 / interval),
-        interactive_slider=False,
+        animation_options=AnimationOptions(
+            frames_per_second=1000.0 / interval, slider=SliderOptions(enabled=False)
+        ),
     )
     return controller.animation
 
@@ -199,84 +201,98 @@ def animate_population(
 def plot_population_progress(
     result: PopulationOptimizationResult,
     *,
+    stage: PopulationStage = "none",
     animate: bool = False,
-    frames_per_second: float | None = None,
-    save_path: str | Path | None = None,
     animation_options: AnimationOptions | None = None,
-    slider_options: SliderOptions | None = None,
     show_contour: bool = True,
     contour_resolution: int = 100,
     include_legend: bool = True,
     variable_names: tuple[str, ...] | None = None,
     use_design_space_as_axis_limits: bool = True,
     show_grid: bool | str = True,
-    stage: PopulationStage = "none",
     number_of_rows: int | None = None,
     number_of_columns: int | None = None,
     style_options: ProgressStyleOptions | None = None,
     plot_options: PlotOptions | None = None,
 ) -> PlotResult | AnimationController:
-    """Plot or animate current/next populations in every ordered projection.
+    """Plot or animate population movement, or the recorded stages of its algorithm.
 
     Parameters
     ----------
     result : PopulationOptimizationResult
         Result with initial population and ``PopulationIteration`` generation records.
+    stage : PopulationStage
+        Panels to draw for each generation:
+
+        - ``"none"`` shows the current and next population in every ordered coordinate pair.
+        - ``"differential_evolution"`` shows mutation selection, donor vectors,
+          recombination, and survivor selection for each unordered pair.
+          It requires ``DifferentialEvolutionIteration`` records.
+        - ``"genetic_algorithm"`` shows parent selection, crossover, mutation, and
+          survivor selection for each unordered pair. It requires ``GeneticIteration`` records.
+        - ``"particle_swarm"`` shows the current and next swarm, personal and global best
+          positions, and velocity arrows in one panel per unordered pair.
+          It requires ``ParticleSwarmIteration`` records.
+        - ``"auto"`` selects the algorithm stage from the record type, or ``"none"``.
     animate : bool
         Whether to return an animated rather than static rendering.
-    frames_per_second : float | None
-        Positive output animation frame rate.
-    save_path : str | Path | None
-        Destination path for an exported animation.
     animation_options : AnimationOptions | None
-        Frame rate, export, and pause controls; explicit
-        ``frames_per_second`` and ``save_path`` override corresponding fields.
-    slider_options : SliderOptions | None
-        Interactive slider visibility, placement, labeling, and initial frame.
+        Frame rate, slider, export, and pause controls when animated.
     show_contour : bool
-        Whether to draw the objective contour background.
+        Whether to draw the objective contour background. Contours need two variables.
     contour_resolution : int
         Number of grid samples per plotted design dimension.
     include_legend : bool
-        Whether to add a legend for labeled artists.
+        Whether to add a legend to every panel.
     variable_names : tuple[str, ...] | None
         Optional labels for design variables.
     use_design_space_as_axis_limits : bool
         Use problem bounds instead of observed data to set axis limits.
     show_grid : bool | str
         Whether to display axes grid lines.
-    stage : PopulationStage
-        Algorithm-stage drawing routine to use.  ``'none'`` keeps the generic
-        current/next projection, ``'auto'`` selects the differential-evolution,
-        genetic-algorithm, or particle-swarm stage panels from the recorded
-        iteration type, and the remaining values request one explicitly.
     number_of_rows : int | None
-        Positive subplot-row count for the particle-swarm stage layout.
+        Positive subplot-row count for the particle-swarm stage; derived from the pair count when
+        omitted. Other stages reject it.
     number_of_columns : int | None
-        Positive subplot-column count for the particle-swarm stage layout.
+        Positive subplot-column count for the particle-swarm stage; derived from the pair count
+        when omitted. Other stages reject it.
     style_options : ProgressStyleOptions | None
         Overrides for contours, current/next-population scatters, and every
         algorithm-stage artist.
     plot_options : PlotOptions | None
         Static grid, title, figure-size, save, and close controls.
+        A folder ``save_path`` receives ``population_progress.png`` or ``<stage>_progress.png``.
 
     Returns
     -------
     PlotResult | AnimationController
-        Static final current/next population projections, or a generation
-        controller updating every ordered pair of design variables.
+        Static panels of the last retained generation, or a generation controller.
 
     Notes
     -----
-    Generic plots use every ordered coordinate pair, so swapped axes receive separate panels.
     Each frame compares the saved starting population with the population produced by that
-    generation.
-    Sparse histories require enough evidence to identify the starting population.
-    Stage plots instead use unordered coordinate pairs and recorded algorithm-specific decisions.
-    Contours are available only for two-variable problems.
-    When no generation records exist, return a static initial/final population plot.
-    That fallback uses ``current_population`` styles for initial markers and ``final_population``
-    styles for final markers.
+    generation. Sparse histories require enough evidence to identify the starting population.
+    The plot draws saved decisions; it does not rerun the algorithm.
+
+    The generic view uses every ordered coordinate pair, so swapped axes receive separate panels.
+
+    Differential evolution: saved donor indices and vectors show mutation. Each recombination mask
+    entry selects a whole trial row. True selects the donor row; false selects the target row.
+    Coordinates are not selected independently. This saved decision distinguishes the Python
+    whole-row variant from coordinate-wise crossover. Survivor decisions distinguish retained
+    population members from accepted or rejected trials.
+
+    Genetic algorithm: saved parent indices show selection. Offspring show crossover and mutation.
+    Survivor evidence identifies which original and mutated candidates remain in the next
+    population.
+
+    Particle swarm: personal and global best positions provide the recorded attraction targets.
+    Velocity arrows show the displacement information retained for that generation.
+
+    When no generation records exist, or the problem has one variable, return a static
+    initial/final population plot from ``plot_population``. That fallback uses
+    ``current_population`` styles for initial markers and ``final_population`` styles for final
+    markers.
     Backgrounds prefer the saved ``result.merit_function`` and otherwise evaluate the problem
     objective.
     A merit value combines objectives into one scalar and applies the saved constraint penalty
@@ -297,30 +313,63 @@ def plot_population_progress(
             "population_progress.png",
         )
     resolved_stage = _resolve_population_stage(stage, frames)
-    if resolved_stage != "none":
-        return _plot_population_stage_progress(
+    names = _variable_names(result.problem.bounds.dimension, variable_names)
+    styles = style_options or ProgressStyleOptions()
+    if resolved_stage == "none":
+        figure, axes, update = _current_next_panels(
             result,
             frames,
-            resolved_stage,
-            animate=animate,
-            frames_per_second=frames_per_second,
-            save_path=save_path,
-            animation_options=animation_options,
-            slider_options=slider_options,
+            names,
+            styles,
             show_contour=show_contour,
             contour_resolution=contour_resolution,
             include_legend=include_legend,
-            variable_names=variable_names,
+            use_design_space_as_axis_limits=use_design_space_as_axis_limits,
+            show_grid=show_grid,
+        )
+        default_filename = "population_progress.png"
+    else:
+        figure, axes, update = _stage_panels(
+            result,
+            frames,
+            resolved_stage,
+            names,
+            styles,
+            show_contour=show_contour,
+            contour_resolution=contour_resolution,
+            include_legend=include_legend,
             use_design_space_as_axis_limits=use_design_space_as_axis_limits,
             show_grid=show_grid,
             number_of_rows=number_of_rows,
             number_of_columns=number_of_columns,
-            style_options=style_options,
-            plot_options=plot_options,
         )
+        default_filename = f"{resolved_stage}_progress.png"
+    if animate:
+        return plot_create_gif_video_slider(
+            figure, len(frames), update, animation_options=animation_options
+        )
+    update(len(frames) - 1)
+    return _finalize_plot(PlotResult(figure, axes), plot_options, default_filename)
+
+
+def _current_next_panels(
+    result: PopulationOptimizationResult,
+    frames: Sequence[PopulationIteration],
+    names: tuple[str, ...],
+    styles: ProgressStyleOptions,
+    *,
+    show_contour: bool,
+    contour_resolution: int,
+    include_legend: bool,
+    use_design_space_as_axis_limits: bool,
+    show_grid: bool | str,
+) -> tuple[Figure, tuple[Axes, ...], FrameUpdate]:
+    """Create current and next population panels for every ordered coordinate pair.
+
+    An ``n``-variable problem gets an ``n``-by-``(n - 1)`` grid. Row ``i`` uses coordinate ``i`` as
+    its y axis. The returned callback shows one generation's starting and resulting populations.
+    """
     dimension = result.problem.bounds.dimension
-    names = _variable_names(dimension, variable_names)
-    styles = style_options or ProgressStyleOptions()
     pairs = tuple(
         (row, column) for row in range(dimension) for column in range(dimension) if row != column
     )
@@ -415,286 +464,4 @@ def plot_population_progress(
         )
         return tuple(updated)
 
-    if animate:
-        return plot_create_gif_video_slider(
-            figure,
-            len(frames),
-            update,
-            frames_per_second=frames_per_second,
-            save_path=save_path,
-            animation_options=animation_options,
-            slider_options=slider_options,
-        )
-    update(len(frames) - 1)
-    return _finalize_plot(PlotResult(figure, axes), plot_options, "population_progress.png")
-
-
-@_close_new_figures_on_error
-def plot_differential_evolution_progress(
-    result: PopulationOptimizationResult,
-    *,
-    animate: bool = False,
-    frames_per_second: float | None = None,
-    save_path: str | Path | None = None,
-    animation_options: AnimationOptions | None = None,
-    slider_options: SliderOptions | None = None,
-    show_contour: bool = True,
-    contour_resolution: int = 100,
-    include_legend: bool = True,
-    variable_names: tuple[str, ...] | None = None,
-    use_design_space_as_axis_limits: bool = True,
-    show_grid: bool | str = True,
-    style_options: ProgressStyleOptions | None = None,
-    plot_options: PlotOptions | None = None,
-) -> PlotResult | AnimationController:
-    """Plot or animate the four differential-evolution stages of each generation.
-
-    Every pair of design variables receives mutation-selection, donor-vector,
-    recombination, and survivor-selection panels.
-
-    Parameters
-    ----------
-    result : PopulationOptimizationResult
-        Result whose history contains ``DifferentialEvolutionIteration`` records.
-    animate : bool
-        Whether to return an animated rather than static rendering.
-    frames_per_second : float | None
-        Positive output animation frame rate.
-    save_path : str | Path | None
-        Destination path for an exported animation.
-    animation_options : AnimationOptions | None
-        Frame rate, export, and pause controls.
-    slider_options : SliderOptions | None
-        Interactive slider visibility, placement, labeling, and initial frame.
-    show_contour : bool
-        Whether to draw the objective contour background in two dimensions.
-    contour_resolution : int
-        Number of grid samples per plotted design dimension.
-    include_legend : bool
-        Whether to add the legend entries of every stage panel.
-    variable_names : tuple[str, ...] | None
-        Optional labels for design variables.
-    use_design_space_as_axis_limits : bool
-        Use problem bounds instead of observed data to set axis limits.
-    show_grid : bool | str
-        Whether to display axes grid lines.
-    style_options : ProgressStyleOptions | None
-        Overrides for the contour, connector lines, and every stage marker.
-    plot_options : PlotOptions | None
-        Static grid, title, figure-size, save, and close controls.
-
-    Returns
-    -------
-    PlotResult | AnimationController
-        Static final-generation stage panels, or a generation controller.
-
-    Notes
-    -----
-    Project every unordered coordinate pair into four stage panels.
-    Saved donor indices and vectors show mutation. Each recombination mask entry selects a whole
-    trial row.
-    True selects the donor row; false selects the target row. Coordinates are not selected
-    independently.
-    This saved decision distinguishes the Python whole-row variant from coordinate-wise crossover.
-    Survivor decisions distinguish retained population members from accepted or rejected trials.
-    The function draws saved decisions without rerunning differential evolution.
-    """
-
-    return plot_population_progress(
-        result,
-        animate=animate,
-        frames_per_second=frames_per_second,
-        save_path=save_path,
-        animation_options=animation_options,
-        slider_options=slider_options,
-        show_contour=show_contour,
-        contour_resolution=contour_resolution,
-        include_legend=include_legend,
-        variable_names=variable_names,
-        use_design_space_as_axis_limits=use_design_space_as_axis_limits,
-        show_grid=show_grid,
-        stage="differential_evolution",
-        style_options=style_options,
-        plot_options=plot_options,
-    )
-
-
-@_close_new_figures_on_error
-def plot_genetic_algorithm_progress(
-    result: PopulationOptimizationResult,
-    *,
-    animate: bool = False,
-    frames_per_second: float | None = None,
-    save_path: str | Path | None = None,
-    animation_options: AnimationOptions | None = None,
-    slider_options: SliderOptions | None = None,
-    show_contour: bool = True,
-    contour_resolution: int = 100,
-    include_legend: bool = True,
-    variable_names: tuple[str, ...] | None = None,
-    use_design_space_as_axis_limits: bool = True,
-    show_grid: bool | str = True,
-    style_options: ProgressStyleOptions | None = None,
-    plot_options: PlotOptions | None = None,
-) -> PlotResult | AnimationController:
-    """Plot or animate the four genetic-algorithm stages of each generation.
-
-    Every pair of design variables receives parent-selection, crossover,
-    mutation, and survivor-selection panels.
-
-    Parameters
-    ----------
-    result : PopulationOptimizationResult
-        Result whose history contains ``GeneticIteration`` records.
-    animate : bool
-        Whether to return an animated rather than static rendering.
-    frames_per_second : float | None
-        Positive output animation frame rate.
-    save_path : str | Path | None
-        Destination path for an exported animation.
-    animation_options : AnimationOptions | None
-        Frame rate, export, and pause controls.
-    slider_options : SliderOptions | None
-        Interactive slider visibility, placement, labeling, and initial frame.
-    show_contour : bool
-        Whether to draw the objective contour background in two dimensions.
-    contour_resolution : int
-        Number of grid samples per plotted design dimension.
-    include_legend : bool
-        Whether to add the legend entries of every stage panel.
-    variable_names : tuple[str, ...] | None
-        Optional labels for design variables.
-    use_design_space_as_axis_limits : bool
-        Use problem bounds instead of observed data to set axis limits.
-    show_grid : bool | str
-        Whether to display axes grid lines.
-    style_options : ProgressStyleOptions | None
-        Overrides for the contour, connector lines, and every stage marker.
-    plot_options : PlotOptions | None
-        Static grid, title, figure-size, save, and close controls.
-
-    Returns
-    -------
-    PlotResult | AnimationController
-        Static final-generation stage panels, or a generation controller.
-
-    Notes
-    -----
-    Project every unordered coordinate pair into four stage panels.
-    Saved parent indices show selection. Offspring show crossover and mutation.
-    Survivor evidence identifies which original and mutated candidates remain in the next
-    population.
-    The function draws saved decisions without rerunning the genetic algorithm.
-    """
-
-    return plot_population_progress(
-        result,
-        animate=animate,
-        frames_per_second=frames_per_second,
-        save_path=save_path,
-        animation_options=animation_options,
-        slider_options=slider_options,
-        show_contour=show_contour,
-        contour_resolution=contour_resolution,
-        include_legend=include_legend,
-        variable_names=variable_names,
-        use_design_space_as_axis_limits=use_design_space_as_axis_limits,
-        show_grid=show_grid,
-        stage="genetic_algorithm",
-        style_options=style_options,
-        plot_options=plot_options,
-    )
-
-
-@_close_new_figures_on_error
-def plot_particle_swarm_progress(
-    result: PopulationOptimizationResult,
-    *,
-    animate: bool = False,
-    frames_per_second: float | None = None,
-    save_path: str | Path | None = None,
-    animation_options: AnimationOptions | None = None,
-    slider_options: SliderOptions | None = None,
-    show_contour: bool = True,
-    contour_resolution: int = 100,
-    include_legend: bool = True,
-    variable_names: tuple[str, ...] | None = None,
-    use_design_space_as_axis_limits: bool = True,
-    show_grid: bool | str = True,
-    number_of_rows: int | None = None,
-    number_of_columns: int | None = None,
-    style_options: ProgressStyleOptions | None = None,
-    plot_options: PlotOptions | None = None,
-) -> PlotResult | AnimationController:
-    """Plot or animate swarm positions, best positions, and velocity arrows.
-
-    Every pair of design variables receives one panel showing the current and
-    next swarm, the personal- and global-best positions, and the velocity field.
-
-    Parameters
-    ----------
-    result : PopulationOptimizationResult
-        Result whose history contains ``ParticleSwarmIteration`` records.
-    animate : bool
-        Whether to return an animated rather than static rendering.
-    frames_per_second : float | None
-        Positive output animation frame rate.
-    save_path : str | Path | None
-        Destination path for an exported animation.
-    animation_options : AnimationOptions | None
-        Frame rate, export, and pause controls.
-    slider_options : SliderOptions | None
-        Interactive slider visibility, placement, labeling, and initial frame.
-    show_contour : bool
-        Whether to draw the objective contour background in two dimensions.
-    contour_resolution : int
-        Number of grid samples per plotted design dimension.
-    include_legend : bool
-        Whether to add the legend entries of every stage panel.
-    variable_names : tuple[str, ...] | None
-        Optional labels for design variables.
-    use_design_space_as_axis_limits : bool
-        Use problem bounds instead of observed data to set axis limits.
-    show_grid : bool | str
-        Whether to display axes grid lines.
-    number_of_rows : int | None
-        Positive subplot-row count; derived from the pair count when omitted.
-    number_of_columns : int | None
-        Positive subplot-column count; derived from the pair count when omitted.
-    style_options : ProgressStyleOptions | None
-        Overrides for the contour and every swarm marker or velocity arrow.
-    plot_options : PlotOptions | None
-        Static grid, title, figure-size, save, and close controls.
-
-    Returns
-    -------
-    PlotResult | AnimationController
-        Static final-generation swarm panels, or a generation controller.
-
-    Notes
-    -----
-    Project every unordered coordinate pair into one panel.
-    Personal and global best positions provide the recorded attraction targets.
-    Velocity arrows show the displacement information retained for that generation.
-    The function draws saved decisions without rerunning particle swarm optimization.
-    """
-
-    return plot_population_progress(
-        result,
-        animate=animate,
-        frames_per_second=frames_per_second,
-        save_path=save_path,
-        animation_options=animation_options,
-        slider_options=slider_options,
-        show_contour=show_contour,
-        contour_resolution=contour_resolution,
-        include_legend=include_legend,
-        variable_names=variable_names,
-        use_design_space_as_axis_limits=use_design_space_as_axis_limits,
-        show_grid=show_grid,
-        stage="particle_swarm",
-        number_of_rows=number_of_rows,
-        number_of_columns=number_of_columns,
-        style_options=style_options,
-        plot_options=plot_options,
-    )
+    return figure, axes, update

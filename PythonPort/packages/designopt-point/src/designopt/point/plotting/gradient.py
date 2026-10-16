@@ -1,7 +1,8 @@
 """Draw local optimization steps and recorded line-search evaluations.
 
-Gradient views show derivative vectors, search directions, and accepted trajectories.
-Line-search views distinguish saved trial phases, selected steps, and failed no-motion fallbacks.
+Gradient views show derivative norms, derivative vectors, search directions, and accepted
+trajectories. Line-search views show the trial steps of one saved search.
+The detailed view distinguishes saved trial phases, selected steps, and failed no-motion fallbacks.
 Animations update saved evidence. Optional background curves evaluate the stored objective or merit
 callback.
 
@@ -11,44 +12,226 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
+from typing import Any, cast
 
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.artist import Artist
+from matplotlib.axes import Axes
 from matplotlib.collections import PathCollection
+from matplotlib.lines import Line2D
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 
 from designopt.point.problem import _as_real_array
-from designopt.point.results import (
-    OptimizationResult,
-)
+from designopt.point.results import GradientIteration, OptimizationResult
 
-from .animation import plot_create_gif_video_slider
+from .animation import AnimationController, AnimationOptions, plot_create_gif_video_slider
 from .base import (
-    AnimationController,
-    AnimationOptions,
     PlotOptions,
     PlotResult,
     ProgressStyleOptions,
-    SliderOptions,
     _artist_options,
     _close_new_figures_on_error,
+    _design_limits,
     _finalize_plot,
     _finite_limits,
-    _gradient_iterations,
-    _label_spatial_axis,
     _objective_grid,
     _plot_contour,
     _plot_objective,
-    _plot_spatial_line,
     _set_grid,
-    _set_spatial_limits,
-    _set_spatial_line,
-    _spatial_quiver,
+    _target_axes,
     _variable_names,
 )
+
+
+def _gradient_iterations(result: OptimizationResult) -> tuple[GradientIteration, ...]:
+    """Return retained gradient iteration records in history order.
+
+    Filter the retained history by ``GradientIteration`` type and preserve record order.
+    """
+    return tuple(item for item in result.history if isinstance(item, GradientIteration))
+
+
+@_close_new_figures_on_error
+def plot_gradients(result: OptimizationResult) -> PlotResult:
+    """Plot gradient norms and accepted step sizes for a local result.
+
+    Parameters
+    ----------
+    result : OptimizationResult
+        Local result whose history contains ``GradientIteration`` gradient
+        vectors and accepted step sizes.
+
+    Returns
+    -------
+    PlotResult
+        Figure with gradient-norm and accepted-step-size axes.
+
+    Notes
+    -----
+    Filter retained records to gradient iterations.
+    Plot Euclidean gradient norms and accepted line-search step sizes against their recorded
+    iteration numbers.
+    Each gradient belongs to its record starting_point, before the accepted design update.
+    A raw gradient can remain nonzero at a bound-constrained optimum because the box blocks descent.
+    Projected stationarity tests only feasible descent directions. The norm curve is diagnostic
+    evidence, not an optimality certificate.
+    """
+
+    gradient_steps = _gradient_iterations(result)
+    if not gradient_steps or any(
+        item.gradient.shape != (result.problem.bounds.dimension,)
+        or not np.all(np.isfinite(item.gradient))
+        for item in gradient_steps
+    ):
+        raise ValueError("gradient evidence is unavailable; enable retain_derivatives.")
+    figure, axes_array = plt.subplots(1, 2, figsize=(10.0, 4.0))
+    axes = tuple(np.asarray(axes_array).reshape(-1))
+    axes[0].plot(
+        [item.iteration for item in gradient_steps],
+        [np.linalg.norm(item.gradient) for item in gradient_steps],
+        marker="o",
+    )
+    axes[0].set_ylabel("Gradient norm")
+    axes[1].plot(
+        [item.iteration for item in gradient_steps],
+        [item.step_size for item in gradient_steps],
+        marker="o",
+    )
+    axes[1].set_ylabel("Step size")
+    for axis in axes:
+        axis.set_xlabel("Iteration")
+        axis.grid(True)
+    figure.tight_layout()
+    return PlotResult(figure=figure, axes=axes)
+
+
+@_close_new_figures_on_error
+def plot_line_search(
+    result: OptimizationResult, iteration: int = -1, *, ax: Axes | None = None
+) -> PlotResult:
+    """Plot all objective samples made by one recorded line search.
+
+    Parameters
+    ----------
+    result : OptimizationResult
+        Local result containing ``GradientIteration`` records with line-search traces.
+    iteration : int
+        Index into the retained gradient iterations; negative indices follow
+        Python indexing: -1 selects the last record, -2 selects the second-last, and so on.
+    ax : Axes | None
+        Axes that receive the plot. ``None`` creates a new figure with one axes.
+
+    Returns
+    -------
+    PlotResult
+        Figure with sampled objective values and the selected design-update step reference line.
+
+    Notes
+    -----
+    Select one retained gradient iteration with ordinary Python indexing.
+    Draw stored trial objective values against step sizes, in trial order, and mark the selected
+    design-update step.
+    The dashed reference does not certify that the line-search criterion was satisfied.
+    A failed search can select a zero step as a no-motion fallback.
+    Missing objective evidence becomes ``NaN`` and is not drawn as a numeric sample.
+    Use :func:`plot_point_line_search_progress` for phase and completion distinctions.
+    """
+
+    gradient_steps = _gradient_iterations(result)
+    if not gradient_steps:
+        raise ValueError("result has no gradient line-search trace.")
+    step = gradient_steps[iteration]
+    if step.line_search is None:
+        raise ValueError("selected iteration has no line-search trace.")
+    figure, axis = _target_axes(ax)
+    axis.plot(
+        [item.step_size for item in step.line_search.iterations],
+        [
+            np.nan if item.objective is None else item.objective
+            for item in step.line_search.iterations
+        ],
+        marker="o",
+    )
+    axis.axvline(step.line_search.step_size, linestyle="--", color="tab:red")
+    axis.set_xlabel("Step size")
+    axis.set_ylabel("Objective")
+    axis.grid(True)
+    figure.tight_layout()
+    return PlotResult(figure=figure, axes=(axis,))
+
+
+def _plot_spatial_line(axis: Axes, points: np.ndarray, options: Mapping[str, object]) -> Line2D:
+    """Create a two- or three-dimensional line for spatial optimization data.
+
+    Use two coordinate columns for ordinary axes or three columns for spatial axes.
+    """
+    if points.shape[1] == 2:
+        return axis.plot(points[:, 0], points[:, 1], **cast(dict[str, Any], dict(options)))[0]
+    assert isinstance(axis, Axes3D)
+    return cast(
+        Line2D,
+        axis.plot(
+            points[:, 0],
+            points[:, 1],
+            points[:, 2],
+            **cast(dict[str, Any], dict(options)),
+        )[0],
+    )
+
+
+def _set_spatial_line(line: Line2D, points: np.ndarray) -> None:
+    """Update a two- or three-dimensional line with sample coordinates.
+
+    Replace x and y data. If points have three columns, also replace the z data.
+    """
+    line.set_data(points[:, 0], points[:, 1])
+    if points.shape[1] == 3:
+        cast(Any, line).set_3d_properties(points[:, 2])
+
+
+def _spatial_quiver(
+    axis: Axes,
+    start: np.ndarray,
+    delta: np.ndarray,
+    options: Mapping[str, object],
+) -> Artist:
+    """Draw one two- or three-dimensional vector at a sample point.
+
+    Use coordinate-unit scaling in two dimensions and unnormalized vectors in three dimensions.
+    The vector components therefore retain the requested plotted lengths.
+
+    A quiver plot draws vector arrows at sample coordinates.
+    Keeping coordinate-unit scaling makes arrow lengths represent the supplied components.
+    """
+    keyword_options = cast(dict[str, Any], dict(options))
+    if start.size == 2:
+        return axis.quiver(
+            start[0],
+            start[1],
+            delta[0],
+            delta[1],
+            angles="xy",
+            scale_units="xy",
+            scale=1.0,
+            **keyword_options,
+        )
+    assert isinstance(axis, Axes3D)
+    return cast(
+        Artist,
+        axis.quiver(
+            start[0],
+            start[1],
+            start[2],
+            delta[0],
+            delta[1],
+            delta[2],
+            normalize=False,
+            **keyword_options,
+        ),
+    )
 
 
 @_close_new_figures_on_error
@@ -66,7 +249,6 @@ def plot_point_gradient_progress(
     style_options: ProgressStyleOptions | None = None,
     animate: bool = False,
     animation_options: AnimationOptions | None = None,
-    slider_options: SliderOptions | None = None,
     plot_options: PlotOptions | None = None,
 ) -> PlotResult | AnimationController:
     """Plot recorded gradients, search directions, and accepted design points.
@@ -92,14 +274,13 @@ def plot_point_gradient_progress(
         Evaluate contours over problem bounds instead of history limits.
     use_design_space_as_axis_limits : bool
         Use problem bounds instead of observed data to set axis limits.
+        Observed limits pad the recorded path by 0.05 design units on each side.
     style_options : ProgressStyleOptions | None
         Overrides for contours, paths, points, gradient arrows, and search arrows.
     animate : bool
         Whether to return an animated rather than static rendering.
     animation_options : AnimationOptions | None
-        Frame rate, export, and pause controls when animated.
-    slider_options : SliderOptions | None
-        Interactive slider visibility, placement, labeling, and initial frame.
+        Frame rate, slider, export, and pause controls when animated.
     plot_options : PlotOptions | None
         Static grid, title, figure-size, save, and close controls.
 
@@ -168,65 +349,51 @@ def plot_point_gradient_progress(
                 levels=contour_levels,
                 **_artist_options({}, styles.contour),
             )
+    path = result.point_history
     for axis in axes:
-        _label_spatial_axis(axis, names)
-        if use_design_space_as_axis_limits:
-            _set_spatial_limits(axis, result)
-        else:
-            observed = result.point_history
-            axis.set_xlim(float(observed[:, 0].min()) - 0.05, float(observed[:, 0].max()) + 0.05)
-            axis.set_ylim(float(observed[:, 1].min()) - 0.05, float(observed[:, 1].max()) + 0.05)
-            if isinstance(axis, Axes3D):
-                axis.set_zlim(
-                    float(observed[:, 2].min()) - 0.05, float(observed[:, 2].max()) + 0.05
+        axis.set_xlabel(names[0])
+        axis.set_ylabel(names[1])
+        limit_setters: list[Callable[[float, float], object]] = [axis.set_xlim, axis.set_ylim]
+        if dimension == 3:
+            assert isinstance(axis, Axes3D)
+            axis.set_zlabel(names[2])
+            limit_setters.append(axis.set_zlim)
+        for coordinate, set_limits in enumerate(limit_setters):
+            if use_design_space_as_axis_limits:
+                set_limits(*_design_limits(result, coordinate))
+            else:
+                set_limits(
+                    float(path[:, coordinate].min()) - 0.05,
+                    float(path[:, coordinate].max()) + 0.05,
                 )
         _set_grid(axis, True)
+
+    def marker_style(face: str, edge: str, label: str) -> dict[str, object]:
+        """Return the default style of one ten-point circular marker without a line."""
+        return {
+            "marker": "o",
+            "markersize": 10.0,
+            "markerfacecolor": face,
+            "markeredgecolor": edge,
+            "linestyle": "none",
+            "label": label,
+        }
 
     empty = np.empty((0, dimension), dtype=np.float64)
     previous_point = _plot_spatial_line(
         iteration_axis,
         empty,
-        _artist_options(
-            {
-                "marker": "o",
-                "markersize": 10.0,
-                "markerfacecolor": "0.5",
-                "markeredgecolor": "0.5",
-                "linestyle": "none",
-                "label": "Previous point",
-            },
-            styles.intermediate_point,
-        ),
+        _artist_options(marker_style("0.5", "0.5", "Previous point"), styles.intermediate_point),
     )
     current_point = _plot_spatial_line(
         iteration_axis,
         empty,
-        _artist_options(
-            {
-                "marker": "o",
-                "markersize": 10.0,
-                "markerfacecolor": "black",
-                "markeredgecolor": "black",
-                "linestyle": "none",
-                "label": "Current point",
-            },
-            styles.optimum_candidate,
-        ),
+        _artist_options(marker_style("black", "black", "Current point"), styles.optimum_candidate),
     )
     final_point = _plot_spatial_line(
         iteration_axis,
         empty,
-        _artist_options(
-            {
-                "marker": "o",
-                "markersize": 10.0,
-                "markerfacecolor": "yellow",
-                "markeredgecolor": "black",
-                "linestyle": "none",
-                "label": "Final point",
-            },
-            styles.final_point,
-        ),
+        _artist_options(marker_style("yellow", "black", "Final point"), styles.final_point),
     )
     step_line = _plot_spatial_line(
         iteration_axis,
@@ -248,35 +415,25 @@ def plot_point_gradient_progress(
         progress_axis,
         empty,
         _artist_options(
-            {
-                "marker": "o",
-                "markersize": 10.0,
-                "markerfacecolor": "black",
-                "markeredgecolor": "black",
-                "linestyle": "none",
-                "label": "Accepted points",
-            },
-            styles.intermediate_point,
+            marker_style("black", "black", "Accepted points"), styles.intermediate_point
         ),
     )
-    path = result.point_history
     initial_point = _plot_spatial_line(
         progress_axis,
         path[:1],
         _artist_options(
-            {
-                "marker": "o",
-                "markersize": 10.0,
-                "markerfacecolor": "tab:green",
-                "markeredgecolor": "tab:green",
-                "linestyle": "none",
-                "label": "Initial point",
-            },
-            styles.initial_point,
+            marker_style("tab:green", "tab:green", "Initial point"), styles.initial_point
         ),
     )
     iteration_axis.legend()
     progress_axis.legend()
+    gradient_options = _artist_options(
+        {"color": "tab:red", "linewidth": 1.5, "label": "Gradient"}, styles.gradient_arrow
+    )
+    search_options = _artist_options(
+        {"color": "navy", "linewidth": 1.5, "label": "Search direction"},
+        styles.search_direction_arrow,
+    )
     vector_artists: list[Artist] = []
 
     def update(frame: int) -> tuple[Artist, ...]:
@@ -312,25 +469,22 @@ def plot_point_gradient_progress(
             current.reshape(1, -1) if frame == len(gradient_steps) - 1 else empty,
         )
         _set_spatial_line(step_line, np.vstack((previous, current)))
-        gradient_arrow = _spatial_quiver(
-            iteration_axis,
-            previous,
-            arrow_scale * np.asarray(step.gradient, dtype=np.float64),
-            _artist_options(
-                {"color": "tab:red", "linewidth": 1.5, "label": "Gradient"},
-                styles.gradient_arrow,
-            ),
+        vector_artists.append(
+            _spatial_quiver(
+                iteration_axis,
+                previous,
+                arrow_scale * np.asarray(step.gradient, dtype=np.float64),
+                gradient_options,
+            )
         )
-        search_arrow = _spatial_quiver(
-            iteration_axis,
-            previous,
-            arrow_scale * np.asarray(step.search_direction, dtype=np.float64),
-            _artist_options(
-                {"color": "navy", "linewidth": 1.5, "label": "Search direction"},
-                styles.search_direction_arrow,
-            ),
+        vector_artists.append(
+            _spatial_quiver(
+                iteration_axis,
+                previous,
+                arrow_scale * np.asarray(step.search_direction, dtype=np.float64),
+                search_options,
+            )
         )
-        vector_artists.extend((gradient_arrow, search_arrow))
         revealed = path[: frame + 2]
         _set_spatial_line(accepted_path, revealed)
         _set_spatial_line(accepted_points, revealed[1:])
@@ -353,11 +507,7 @@ def plot_point_gradient_progress(
 
     if animate:
         return plot_create_gif_video_slider(
-            figure,
-            len(gradient_steps),
-            update,
-            animation_options=animation_options,
-            slider_options=slider_options,
+            figure, len(gradient_steps), update, animation_options=animation_options
         )
     update(len(gradient_steps) - 1)
     figure.tight_layout()
@@ -369,13 +519,13 @@ def plot_point_line_search_progress(
     result: OptimizationResult,
     iteration: int = -1,
     *,
+    ax: Axes | None = None,
     plot_objective_value_along_line: bool = True,
     objective_value_along_line_discretization: int = 100,
     pause_between_frames: bool = True,
     style_options: ProgressStyleOptions | None = None,
     animate: bool = False,
     animation_options: AnimationOptions | None = None,
-    slider_options: SliderOptions | None = None,
     plot_options: PlotOptions | None = None,
 ) -> PlotResult | AnimationController:
     """Plot or animate one complete line-search evaluation trace.
@@ -386,20 +536,22 @@ def plot_point_line_search_progress(
         Local result whose ``GradientIteration`` history contains line-search evaluations.
     iteration : int
         Index into retained gradient iterations. Negative indices count from the end.
+    ax : Axes | None
+        Axes that receive the plot. ``None`` creates a new figure with one axes.
+        An animation adds its slider to the figure that owns ``ax``.
     plot_objective_value_along_line : bool
         Draw a discretized objective curve along the selected search direction.
     objective_value_along_line_discretization : int
         Number of curve samples; must be at least two.
     pause_between_frames : bool
-        Optional delay between interactively displayed frames.
+        Pause after each interactively displayed frame. This value replaces the
+        ``pause_between_frames`` field of ``animation_options``.
     style_options : ProgressStyleOptions | None
         Overrides for objective curve, evaluation categories, and accepted point.
     animate : bool
         Whether to return an animated rather than static rendering.
     animation_options : AnimationOptions | None
-        Frame rate, export, and pause controls when animated.
-    slider_options : SliderOptions | None
-        Interactive slider visibility, placement, labeling, and initial frame.
+        Frame rate, slider, and export controls when animated.
     plot_options : PlotOptions | None
         Static grid, title, figure-size, save, and close controls.
 
@@ -456,7 +608,7 @@ def plot_point_line_search_progress(
         dtype=np.float64,
     )
     maximum_step = max(float(np.max(step_sizes)), float(line_search.step_size), 0.0)
-    figure, axis = plt.subplots()
+    figure, axis = _target_axes(ax)
     if plot_objective_value_along_line:
         current_design = np.asarray(step.starting_point, dtype=np.float64).reshape(-1)
         line_steps = np.linspace(0.0, maximum_step, objective_value_along_line_discretization)
@@ -623,12 +775,7 @@ def plot_point_line_search_progress(
             *evaluation_lines,
         )
 
-    configuration = animation_options or AnimationOptions()
-    configuration = replace(configuration, pause_between_frames=pause_between_frames)
-    return plot_create_gif_video_slider(
-        figure,
-        len(trace),
-        update,
-        animation_options=configuration,
-        slider_options=slider_options,
+    configuration = replace(
+        animation_options or AnimationOptions(), pause_between_frames=pause_between_frames
     )
+    return plot_create_gif_video_slider(figure, len(trace), update, animation_options=configuration)

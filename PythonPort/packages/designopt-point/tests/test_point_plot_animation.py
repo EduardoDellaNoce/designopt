@@ -66,7 +66,12 @@ def test_requested_fps_controls_gif_frame_duration(
             return (line,)
 
         controller = plot_create_gif_video_slider(
-            figure, 3, update, interactive_slider=False, frames_per_second=fps
+            figure,
+            3,
+            update,
+            animation_options=AnimationOptions(
+                frames_per_second=fps, slider=SliderOptions(enabled=False)
+            ),
         )
         controller.set_frame(1)
         output = controller.save(tmp_path / "timed.gif", writer=PillowWriter(fps=17))
@@ -98,7 +103,12 @@ def test_failed_animation_preserves_existing_destination(tmp_path: Path) -> None
             line.set_ydata([float(frame), 0.0])
             return (line,)
 
-        controller = plot_create_gif_video_slider(figure, 3, update, interactive_slider=False)
+        controller = plot_create_gif_video_slider(
+            figure,
+            3,
+            update,
+            animation_options=AnimationOptions(slider=SliderOptions(enabled=False)),
+        )
         controller.set_frame(0)
         output = tmp_path / "preserved.gif"
         output.write_bytes(b"previous-completed-animation")
@@ -154,11 +164,7 @@ def test_animation_controller_scrubs_and_exports_individual_frames() -> None:
 
     with TemporaryDirectory() as folder:
         controller = plot_create_gif_video_slider(
-            figure,
-            3,
-            update,
-            interactive_slider=True,
-            save_individual_frames=folder,
+            figure, 3, update, animation_options=AnimationOptions(individual_frames_path=folder)
         )
         controller.set_frame(2)
         assert controller.current_frame == 2

@@ -27,6 +27,7 @@ from numpy.random import default_rng
 from numpy.testing import assert_allclose
 from point_plot_assertions import assert_xy_data, contour_vertices
 from point_plot_fixtures import (
+    bayesian_stage_result,
     gradient_trace_result,
     quadratic_problem,
     single_step_result,
@@ -62,6 +63,7 @@ from designopt.point.plotting import (
     plot_bayesian,
     plot_gradients,
     plot_line_search,
+    plot_point_line_search_progress,
     plot_point_multiobjective_optimization_results,
     plot_point_optimization_contour_2d,
     plot_point_optimization_results,
@@ -484,18 +486,28 @@ def test_failed_plot_keeps_caller_figure_and_releases_its_own() -> None:
     assert set(plt.get_fignums()) == previous
 
 
-def test_reusing_contour_figure_keeps_the_data_axes() -> None:
-    """The default colorbar cannot be mistaken for the plotting axes."""
+def test_contour_overlay_on_supplied_axes_keeps_the_existing_contours() -> None:
+    """A second contour drawn on the first plot's axes adds its levels to that axes.
+
+    The colorbar of the first plot is a separate axes and receives no contours.
+    """
 
     def objective(points: FloatArray) -> FloatArray:
         """Return a scalar quadratic for each contour point."""
         return np.sum(points * points, axis=1)
 
-    first = plot_point_optimization_contour_2d(objective, Bounds([0.0, 0.0], [1.0, 1.0]))
+    bounds = Bounds([0.0, 0.0], [1.0, 1.0])
+    first = plot_point_optimization_contour_2d(objective, bounds, contour_options={"gid": "first"})
     second = plot_point_optimization_contour_2d(
-        objective, Bounds([0.0, 0.0], [1.0, 1.0]), figure=first.figure
+        objective,
+        bounds,
+        ax=first.axes[0],
+        show_colorbar=False,
+        contour_options={"gid": "second"},
     )
-    assert second.axes[0] is first.axes[0]
+    assert second.axes == first.axes
+    assert second.figure is first.figure
+    assert {"first", "second"} <= {artist.get_gid() for artist in first.axes[0].collections}
 
 
 def test_contour_reuses_axes_and_controls_colorbar_aspect_and_limits() -> None:
@@ -507,7 +519,7 @@ def test_contour_reuses_axes_and_controls_colorbar_aspect_and_limits() -> None:
     plotted = plot_point_optimization_contour_2d(
         problem.objective,
         problem.bounds,
-        figure=figure,
+        ax=axis,
         grid_relative_step_size=0.25,
         contour_levels=4,
         show_colorbar=False,
@@ -518,6 +530,55 @@ def test_contour_reuses_axes_and_controls_colorbar_aspect_and_limits() -> None:
     assert all(item is axis for item in figure.axes)
     np.testing.assert_allclose(axis.get_xlim(), [-1.0, 1.0])
     assert not any(line.get_visible() for line in axis.get_xgridlines())
+
+
+@pytest.mark.parametrize(
+    ("plotter", "result_factory", "expected"),
+    [
+        (plot_line_search, gradient_trace_result, [[0.0, 1.28], [0.5, 0.5]]),
+        (plot_point_line_search_progress, gradient_trace_result, [[0.0, 1.28], [0.5, 0.5]]),
+        (
+            plot_bayesian,
+            bayesian_stage_result,
+            [[-0.5, 0.5625], [0.0, 0.0625], [0.5, 0.0625], [0.25, 0.0], [0.125, 0.015625]],
+        ),
+    ],
+)
+def test_single_view_plots_draw_into_a_supplied_axes(
+    plotter: Callable[..., PlotResult],
+    result_factory: Callable[[], OptimizationResult],
+    expected: list[list[float]],
+) -> None:
+    """A supplied axes receives the recorded samples without a new figure.
+
+    The expected rows are (step size, objective) trials or (design, objective) evaluations.
+    """
+    result = result_factory()
+    figure, axis = plt.subplots()
+    (caller_line,) = axis.plot([0.0, 1.0], [2.0, 3.0])
+    figures = set(plt.get_fignums())
+    plotted = plotter(result, ax=axis)
+    assert plotted.figure is figure
+    assert plotted.axes == (axis,)
+    assert set(plt.get_fignums()) == figures
+    assert caller_line in axis.lines
+    assert_allclose(caller_line.get_ydata(), [2.0, 3.0], atol=1e-12)
+    drawn = np.vstack(
+        [
+            *(
+                np.column_stack((line.get_xdata(), line.get_ydata()))
+                for line in axis.lines
+                if line is not caller_line
+            ),
+            *(
+                np.asarray(item.get_offsets())
+                for item in axis.collections
+                if isinstance(item, PathCollection)
+            ),
+        ]
+    )
+    for row in expected:
+        assert np.any(np.all(np.isclose(drawn, row, rtol=0.0, atol=1e-12), axis=1))
 
 
 @pytest.mark.parametrize("plotter", [plot_results, plot_point_optimization_results])

@@ -58,7 +58,6 @@ from designopt.point.plotting import (
     SliderOptions,
     plot_constraint_optimization_progress,
     plot_line_search,
-    plot_objective_value_progress_2d,
     plot_objective_value_progress_nd,
     plot_point_gradient_progress,
     plot_point_line_search_progress,
@@ -194,19 +193,15 @@ def test_scalar_contour_progress_gradient_and_line_search_surfaces() -> None:
     assert_allclose(
         (vertices[:, 0] - 0.25) ** 2 + (vertices[:, 1] + 0.1) ** 2, 0.25, atol=1e-3, rtol=0.0
     )
-    for plotter in (plot_objective_value_progress_2d, plot_objective_value_progress_nd):
-        plotted = plotter(result, show_contour=False, style_options=styles)
-        assert_xy_data(plotted.axes, "trajectory", result.point_history)
-        assert_xy_data(
-            plotted.axes,
-            "objective",
-            np.column_stack(
-                (
-                    [0, *(record.iteration for record in result.history)],
-                    result.objective_history,
-                )
-            ),
-        )
+    plotted = plot_objective_value_progress_nd(result, show_contour=False, style_options=styles)
+    assert_xy_data(plotted.axes, "trajectory", result.point_history)
+    assert_xy_data(
+        plotted.axes,
+        "objective",
+        np.column_stack(
+            ([0, *(record.iteration for record in result.history)], result.objective_history)
+        ),
+    )
     gradient = plot_point_gradient_progress(result, show_contour=False, style_options=styles)
     assert_xy_data(gradient.axes, "trajectory", result.point_history)
     line_search = plot_point_line_search_progress(result, style_options=styles)
@@ -357,7 +352,7 @@ def test_objective_progress_builds_pairwise_axes_without_contours() -> None:
             generator=default_rng(52),
         ),
     )
-    two_plot = plot_objective_value_progress_2d(
+    two_plot = plot_objective_value_progress_nd(
         two_result,
         show_contour=False,
         style_options=ProgressStyleOptions(
@@ -456,7 +451,7 @@ def test_stem_history_hides_future_segments() -> None:
             lambda x: np.sum(x * x, axis=1), [[0.0, 0.0]], Bounds([0.0, 0.0], [1.0, 1.0])
         )
     )
-    controller = plot_objective_value_progress_2d(
+    controller = plot_objective_value_progress_nd(
         result, show_contour=False, line_type="stem", animate=True
     )
     assert isinstance(controller, AnimationController)
@@ -478,7 +473,7 @@ def test_sparse_objective_animation_reveals_recorded_iteration_prefixes() -> Non
 
     Frames select retained records. Their iteration identifiers still describe completed work.
     """
-    plotted = plot_objective_value_progress_2d(
+    plotted = plot_objective_value_progress_nd(
         sparse_gradient_result(),
         show_contour=False,
         animate=True,
@@ -503,7 +498,7 @@ def test_unbounded_progress_arrows_have_finite_vertices() -> None:
     )
     result = replace(result, problem=unbounded)
     for animate in (False, True):
-        plotted = plot_objective_value_progress_2d(
+        plotted = plot_objective_value_progress_nd(
             result,
             show_contour=False,
             animate=animate,
