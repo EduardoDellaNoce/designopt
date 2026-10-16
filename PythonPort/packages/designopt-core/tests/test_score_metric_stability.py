@@ -1,4 +1,4 @@
-"""Check numeric stability of requirement scores and classification ratios.
+"""Check numeric stability of requirement scores.
 
 Analytic extreme-value results and scaling invariants distinguish intermediate overflow from
 unrepresentable final values.
@@ -11,7 +11,6 @@ import numpy as np
 import pytest
 
 from designopt.core.evaluation import deficit_to_label_score
-from designopt.core.metrics import classification_evaluation_metrics
 
 
 @pytest.mark.parametrize("scale", [1e-200, 1e200])
@@ -76,24 +75,6 @@ def test_all_inactive_built_in_modes_use_satisfying_sentinel(
     labels, scores = deficit_to_label_score(deficits, score_good=mode)
     assert np.all(labels)
     np.testing.assert_allclose(scores, [-1.0, -1.0], rtol=1e-12, atol=1e-12)
-
-
-@pytest.mark.parametrize("count", [1e-200, 1.0, 1e308])
-def test_equal_classification_counts_give_half(count: float) -> None:
-    """All five ratios have the hand-computed value one half."""
-    actual = classification_evaluation_metrics(count, count, count, count)
-    np.testing.assert_allclose(actual, [0.5] * 5, rtol=2e-14)
-
-
-def test_classification_pair_ratios_ignore_irrelevant_large_counts() -> None:
-    """True negatives do not erase the precision, recall, or F1 inputs."""
-    _, precision, recall, _, f1 = classification_evaluation_metrics(1e-200, 1e-200, 1e-200, 1e308)
-    np.testing.assert_allclose([precision, recall, f1], [0.5, 0.5, 0.5], rtol=2e-14)
-
-
-def test_zero_classification_denominators_remain_undefined() -> None:
-    """Scaling does not turn a mathematically undefined metric into zero."""
-    assert np.all(np.isnan(classification_evaluation_metrics(0.0, 0.0, 0.0, 0.0)))
 
 
 def test_complex_custom_score_is_rejected_before_float_conversion() -> None:

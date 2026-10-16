@@ -100,6 +100,25 @@ class ClassificationMetricTests(unittest.TestCase):
         for actual, wanted in zip(array_metrics, expected, strict=True):
             np.testing.assert_allclose(actual, wanted, equal_nan=True)
 
+    def test_equal_counts_give_half_at_any_count_scale(self) -> None:
+        """All five ratios have the hand-computed value one half for equal counts."""
+
+        for count in (1.0, 1e6):
+            with self.subTest(count=count):
+                actual = classification_evaluation_metrics(count, count, count, count)
+                np.testing.assert_allclose(actual, [0.5] * 5, rtol=1e-15)
+
+    def test_evaluation_metrics_zero_denominators_are_nan(self) -> None:
+        """Zero counts leave every ratio without participating samples."""
+
+        self.assertTrue(np.all(np.isnan(classification_evaluation_metrics(0.0, 0.0, 0.0, 0.0))))
+
+    def test_count_sums_outside_the_numeric_domain_raise(self) -> None:
+        """The accuracy denominator 2e308 + 2 exceeds the double-precision range."""
+
+        with self.assertRaisesRegex(ValueError, "accuracy"):
+            classification_evaluation_metrics(1e308, 1e308, 1.0, 1.0)
+
     def test_evaluation_metrics_reject_mixed_scalar_and_membership_inputs(self) -> None:
         """One request uses either four scalar counts or four binary membership arrays."""
 

@@ -2,8 +2,12 @@
 
 Compare expected and predicted labels to form four confusion-matrix categories: true/false
 positive and true/false negative. True means the prediction matches the expected class. Positive
-is the class labeled one or true. Metrics combine their counts into ratios. Scaling the
-participating counts avoids intermediate overflow.
+is the class labeled one or true. Metrics combine their counts into ratios.
+
+Supported numeric domain: ordinary nonnegative counts in double precision, such as sample counts.
+The ratios use their plain form. For example, precision is the true-positive count divided by the
+sum of true-positive and false-positive counts. A count sum that is not finite raises ValueError
+that names the metric.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -157,37 +161,33 @@ def _ratio(numerator: float, denominator: float) -> float:
     return numerator / denominator if denominator else np.nan
 
 
-def _count_ratio(
-    counts: tuple[FloatArray, ...],
-    numerator_weights: tuple[float, ...],
-    denominator_weights: tuple[float, ...],
-) -> FloatArray:
-    """Scale participating counts before calculating their ratio.
+def _count_ratio(name: str, numerator: FloatArray, denominator: FloatArray) -> FloatArray:
+    """Divide two count sums of one metric. A zero denominator gives NaN.
 
     Parameters
     ----------
-    counts : tuple of numpy.ndarray
-        Validated nonnegative finite count arrays with equal shapes.
-    numerator_weights, denominator_weights : tuple of float
-        One fixed multiplier per participating count array.
+    name : str
+        Metric name for the error message.
+    numerator, denominator : numpy.ndarray
+        Count sums with equal shapes. Each numerator is at most its denominator.
 
     Returns
     -------
     numpy.ndarray
-        Weighted count ratios with the common count shape. Zero divided by zero remains NaN.
+        Count ratios with the common count shape. Zero divided by zero is NaN.
+
+    Raises
+    ------
+    ValueError
+        If a count sum is not finite. The counts are then outside the supported numeric domain.
 
     Notes
     -----
-    A common scale preserves the ratio and prevents intermediate count sums from overflowing.
+    A zero denominator means that the metric has no participating samples, so the ratio is
+    undefined. An infinite sum would give a wrong ratio, such as 0 or NaN, instead of a signal.
     """
-    values = np.stack(counts)
-    scale = np.max(values, axis=0)
-    values = values / np.where(scale > 0.0, scale, 1.0)
-    coefficient_shape = (len(counts),) + (1,) * (values.ndim - 1)
-    numerator = np.sum(values * np.asarray(numerator_weights).reshape(coefficient_shape), axis=0)
-    denominator = np.sum(
-        values * np.asarray(denominator_weights).reshape(coefficient_shape), axis=0
-    )
+    if not (np.all(np.isfinite(numerator)) and np.all(np.isfinite(denominator))):
+        raise ValueError(f"{name} count sums are not finite; the counts are outside the domain")
     with np.errstate(divide="ignore", invalid="ignore"):
         return np.asarray(numerator / denominator, dtype=np.float64)
 
@@ -252,8 +252,7 @@ def classification_evaluation_metrics(
 ]:
     """Calculate nine metrics from four counts or four classification membership arrays.
 
-    Membership arrays reduce along the sample axis. Scale participating counts to preserve
-    representable ratios without intermediate overflow.
+    Membership arrays reduce along the sample axis. Each metric divides two count sums.
 
     Parameters
     ----------
@@ -267,12 +266,21 @@ def classification_evaluation_metrics(
         Scalars for scalar-count input. Array inputs are summed over axis zero, preserving
         their remaining test dimensions.
 
+    Raises
+    ------
+    ValueError
+        If the inputs are invalid, or if a count sum is not finite. The message names the
+        metric. Such counts are outside the supported numeric domain of this module.
+
     Notes
     -----
     Four scalar nonnegative counts produce scalar metrics. Four identically shaped binary arrays
     are reduced along their first axis, preserving one metric value per remaining test column.
-    Scaling all counts by the same positive factor leaves these ratios unchanged. Zero
-    denominators return NaN. Scaled sums avoid intermediate overflow for finite large counts.
+    With tp, tn, fp, and fn the true/false positive and negative counts, accuracy is
+    (tp + tn)/(tp + tn + fp + fn), precision is tp/(tp + fp), recall is tp/(tp + fn),
+    specificity is tn/(tn + fp), and the F1 score is 2*tp/(2*tp + fp + fn).
+    Scaling all counts by the same positive factor leaves these ratios unchanged. A zero
+    denominator returns NaN, because the metric then has no participating samples.
     """
 
     raw = tuple(
@@ -302,11 +310,13 @@ def classification_evaluation_metrics(
             raise ValueError("membership arrays must contain only binary values")
         fp, fn, tp, tn = (np.sum(value, axis=0, dtype=np.float64) for value in raw)
 
-    accuracy = _count_ratio((tn, tp, fp, fn), (1.0, 1.0, 0.0, 0.0), (1.0,) * 4)
-    precision = _count_ratio((tp, fp), (1.0, 0.0), (1.0, 1.0))
-    recall = _count_ratio((tp, fn), (1.0, 0.0), (1.0, 1.0))
-    specificity = _count_ratio((tn, fp), (1.0, 0.0), (1.0, 1.0))
-    f1_score = _count_ratio((tp, fp, fn), (2.0, 0.0, 0.0), (2.0, 1.0, 1.0))
+    # Counts outside the domain can overflow these sums. _count_ratio reports them by name.
+    with np.errstate(over="ignore"):
+        accuracy = _count_ratio("accuracy", tp + tn, tp + tn + fp + fn)
+        precision = _count_ratio("precision", tp, tp + fp)
+        recall = _count_ratio("recall", tp, tp + fn)
+        specificity = _count_ratio("specificity", tn, tn + fp)
+        f1_score = _count_ratio("f1_score", 2 * tp, 2 * tp + fp + fn)
     if all(scalar):
         return (
             float(accuracy),
