@@ -17,8 +17,8 @@ from dataclasses import dataclass
 import numpy as np
 
 from designopt.core.arrays import FloatArray, ImmutableArrayRecord, IntArray, as_float_array
-from designopt.core.geometry import Box, region_limit_line_search
-from designopt.core.regions import select_max_distance
+from designopt.core.geometry import Box
+from designopt.core.regions import region_limit_line_search, select_max_distance
 
 from .base import CandidateRegion, SamplingMethod, _strict_logical
 from .layout import ComponentLayout

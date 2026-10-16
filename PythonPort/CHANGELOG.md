@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The repository policy stage of `run_local_quality_checks.py` checks lazily loaded package initializers.
+  For each initializer with an `_EXPORT_MODULES` map, the `TYPE_CHECKING` imports, the map, and the literal `__all__`
+  must list the same names, and the imports and the map must name the same owning module.
+  The diagnostic names the package and the mismatched names. The check parses source and imports no package.
+
 - Rename the pre-release report field and verdict `release_qualified` to `package_checks_passed`.
   The required stages contain no behavior test suite, so the old name claimed more than the checks establish.
   Describe the installed-archive check as a short smoke test of public functions.

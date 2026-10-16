@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- Behavior change: Remove the modules `designopt.sso.family.common`, `designopt.sso.family.components`, and
+  `designopt.sso.family.search`. They only re-exported names. Import these names from `designopt.sso.family`.
+  Import names that the package root does not export, such as `OrderMode`, `ScoreFunction`, `PatternKey`,
+  `FamilyCostFunction`, `VariantConstraint`, `ScalarObjective`, and `InequalityConstraint`, from their owning modules.
+  Import `BoolArray`, `FloatArray`, and `IntArray` from `designopt.core.arrays`.
+- Behavior change: Objects that `designopt.sso.component` and `designopt.sso.xray` re-export keep the module name
+  of their owning private module. Before, these modules changed `__module__` to their own name.
+  Class representations, `help`, tracebacks, configuration descriptors, and new pickles now show names such as
+  `designopt.sso._component_trimming.ComponentTrimResult` and `designopt.sso._xray_types.DesignVariable`.
+  `inspect.getsource` now finds the source of these objects. Before, it raised `OSError`.
+  Pickles saved before this change still load, because both public modules still export the names.
+- Behavior change: `designopt.sso.xray` no longer exports the private helpers `_theme_colors` and `_worksheet_rows`.
+- Behavior change: `planar_cut_candidates` and `planar_trimming_candidates` move to `designopt.sso.regions.planar`.
+  `corner_cut_candidates` and `corner_removal_candidates` move to `designopt.sso.regions.corner`.
+  `designopt.sso.regions.trimming` keeps only `PlanarTrimmingOptions`, `CornerTrimmingOptions`, and their shared helpers,
+  so the four names are no longer importable from it. `designopt.sso` and `designopt.sso.component` still export them.
+  This removes the import cycle between the trimming module and the corner and planar modules, and the deferred
+  imports inside the proposal functions that the cycle required. Proposal results are unchanged.
 - Behavior change: `read_batch_cases(limits=...)`, `batch_sso_stochastic_analysis(input_limits=...)`, and
   `iter_batch_sso_stochastic_analysis(input_limits=...)` accept only `designopt.core.InputLimits` or `None`.
   `InputLimits` replaces `WorkbookReadLimits` and `ResourceBudgetPolicy`.

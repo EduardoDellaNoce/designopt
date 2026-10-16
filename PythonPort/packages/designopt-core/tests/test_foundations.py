@@ -26,14 +26,16 @@ from designopt.core import (
 )
 from designopt.core.geometry import (
     Box,
-    boundary_samples,
     bounding_boxes,
-    closest_points_with_different_labels,
     convex_hull,
     ellipse_2d,
     find_convex_hull_facet_normal_inside,
-    grow_positive_label_region,
     is_in_convex_hull_with_facet_normal,
+)
+from designopt.core.regions import (
+    boundary_samples,
+    closest_points_with_different_labels,
+    grow_positive_label_region,
     region_limit_line_search,
     select_max_distance,
 )

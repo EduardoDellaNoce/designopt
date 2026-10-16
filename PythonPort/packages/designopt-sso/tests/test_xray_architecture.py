@@ -11,8 +11,8 @@ import pickle
 import designopt.sso.xray as facade
 
 
-def test_xray_records_retain_facade_pickle_references() -> None:
-    """The decomposition preserves serialized references to the public module.
+def test_xray_records_survive_pickle_round_trip() -> None:
+    """Restored records equal the originals and are the classes that the public module exports.
 
     Python pickle saves object data with references to their defining modules. This conversion to
     saved data is serialization.

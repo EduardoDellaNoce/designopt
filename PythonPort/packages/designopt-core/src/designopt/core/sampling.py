@@ -21,7 +21,8 @@ from scipy.spatial.distance import pdist
 from scipy.stats import qmc
 
 from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, as_vector
-from designopt.core.geometry import Box, region_limit_line_search, select_max_distance
+from designopt.core.geometry import Box
+from designopt.core.regions import region_limit_line_search, select_max_distance
 
 RegionCriterion = Callable[[FloatArray], object]
 

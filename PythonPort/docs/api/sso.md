@@ -77,8 +77,7 @@ No plotter calls `show`.
 These models group boxes and components across a product family.
 Import them from their family modules; the `designopt.sso` package root does not re-export them.
 
-`designopt.sso.family.CandidateRegion` and
-`designopt.sso.family.components.CandidateRegion` name the same family input
+`designopt.sso.family.CandidateRegion` names the family input
 contract, or required query interface: `RegionQuery | FamilyRegionQuery`. Python candidate regions supply
 `bounds` and `classify(designs)` through `RegionQuery`. A family-only adapter
 can instead supply `lower_bounds`, `upper_bounds`, and `contains(designs)`;

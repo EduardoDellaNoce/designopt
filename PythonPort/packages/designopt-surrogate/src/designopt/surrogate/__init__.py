@@ -53,7 +53,13 @@ if TYPE_CHECKING:
         SnapshotMode,
     )
     from designopt.surrogate.metrics import RegressionMetrics, regression_metrics
-    from designopt.surrogate.model_protocols import validate_prediction_batch
+    from designopt.surrogate.model_protocols import (
+        Prediction,
+        SurrogateModel,
+        predict_measures,
+        select_prediction,
+        validate_prediction_batch,
+    )
     from designopt.surrogate.model_selection import ModelSelectionPolicy
     from designopt.surrogate.models import (
         CascadeForwardSurrogate,
@@ -61,12 +67,8 @@ if TYPE_CHECKING:
         LinearSurrogate,
         NonlinearSurrogate,
         PolynomialSurrogate,
-        Prediction,
-        SurrogateModel,
         gaussian_process_search_surrogate,
-        predict_measures,
         quadratic_response,
-        select_prediction,
     )
     from designopt.surrogate.plotting import (
         plot_cross_validation_predictions,

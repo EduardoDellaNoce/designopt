@@ -20,6 +20,7 @@ _CORE_FACADES = (
     "designopt.core",
     "designopt.core.arrays",
     "designopt.core.geometry",
+    "designopt.core.grid",
     "designopt.core.io",
     "designopt.core.metrics",
     "designopt.core.plotting",
@@ -63,27 +64,26 @@ def test_geometry_and_regions_behave_consistently_in_either_import_order(
     first: str,
     second: str,
 ) -> None:
-    """Both import orders expose interoperable grid data and region operations."""
+    """Both import orders give grid and region operations that accept geometry boxes."""
 
     _run_fresh(
         "import importlib; import numpy as np; "
         f"importlib.import_module({first!r}); "
         f"importlib.import_module({second!r}); "
-        "geometry = importlib.import_module('designopt.core.geometry'); "
-        "regions = importlib.import_module('designopt.core.regions'); "
-        "box = geometry.Box([0.0], [1.0]); "
-        "grid, data = geometry.compute_design_space_grid_value("
+        "from designopt.core.geometry import Box; "
+        "from designopt.core.grid import compute_design_space_grid_value; "
+        "from designopt.core.regions import boundary_samples, region_limit_line_search; "
+        "box = Box([0.0], [1.0]); "
+        "grid, data = compute_design_space_grid_value("
         "lambda rows: 2 * rows[:, 0], box, number_points=1); "
         "np.testing.assert_allclose(grid, [[0.5, 1.0]], rtol=1e-12); "
         "np.testing.assert_allclose(data.function_values, [[1.0]], rtol=1e-12); "
         "points = [[0.0], [0.5], [1.0]]; labels = [True, False, False]; "
         "criterion = lambda rows: rows[:, 0] <= 0.6; "
-        "\nfor facade in (geometry, regions):\n"
-        "    np.testing.assert_array_equal("
-        "facade.boundary_samples(points, labels), [True, True, False])\n"
-        "    inside, outside = facade.region_limit_line_search("
-        "criterion, [[0.2]], [[1.0]], box, max_iterations=30, tolerance=1e-9)\n"
-        "    assert outside is not None\n"
-        "    assert inside[0] <= 0.4 <= outside[0]\n"
-        "    assert outside[0] - inside[0] <= 1e-8\n"
+        "np.testing.assert_array_equal(boundary_samples(points, labels), [True, True, False]); "
+        "inside, outside = region_limit_line_search("
+        "criterion, [[0.2]], [[1.0]], box, max_iterations=30, tolerance=1e-9); "
+        "assert outside is not None; "
+        "assert inside[0] <= 0.4 <= outside[0]; "
+        "assert outside[0] - inside[0] <= 1e-8"
     )

@@ -55,10 +55,9 @@ from designopt.sso.regions import (
     sample_individual_feasible,
     sample_set_hit_and_run,
 )
-from designopt.sso.regions.corner import _detailed_corner_prune
+from designopt.sso.regions.corner import _detailed_corner_prune, corner_removal_candidates
 from designopt.sso.regions.geometry import validate_geometry_comparable
-from designopt.sso.regions.planar import prune_planar_cuts
-from designopt.sso.regions.trimming import corner_removal_candidates, planar_trimming_candidates
+from designopt.sso.regions.planar import planar_trimming_candidates, prune_planar_cuts
 
 
 def test_default_corner_cadence_preserves_empty_geometry() -> None:

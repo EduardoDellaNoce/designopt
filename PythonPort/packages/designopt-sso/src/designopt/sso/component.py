@@ -2,8 +2,8 @@
 
 The implementation uses separate modules for region operations, trimming, convergence, and
 optimization.
-This module re-exports their public names so existing import paths resolve to the same
-implementations.
+This module re-exports their public names. Each object keeps the module name of its owning
+implementation module, so ``inspect`` can read its source.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -27,12 +27,8 @@ from ._component_trimming import (
     preserve_viable_cut_cost,
     trim_components,
 )
-from .regions.trimming import (
-    corner_cut_candidates,
-    corner_removal_candidates,
-    planar_cut_candidates,
-    planar_trimming_candidates,
-)
+from .regions.corner import corner_cut_candidates, corner_removal_candidates
+from .regions.planar import planar_cut_candidates, planar_trimming_candidates
 
 __all__ = [
     "ComponentChoiceStrategy",
@@ -57,24 +53,3 @@ __all__ = [
     "sample_component_shapes",
     "trim_components",
 ]
-
-for _public_object in (
-    ComponentChoiceStrategy,
-    ComponentTrimResult,
-    CutCostStrategy,
-    CutDiagnostics,
-    OptimalComponentChoiceStrategy,
-    balanced_component_choice,
-    choose_component_trim_result,
-    component_trimming_component_choice,
-    component_trimming_cost,
-    component_trimming_leanness,
-    component_trimming_optimal_choice,
-    optimize_components,
-    postprocess_components,
-    preserve_viable_cut_cost,
-    sample_component_shapes,
-    trim_components,
-):
-    _public_object.__module__ = __name__
-del _public_object

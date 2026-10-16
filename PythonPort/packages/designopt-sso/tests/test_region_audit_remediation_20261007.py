@@ -35,6 +35,7 @@ from designopt.sso import (
 )
 from designopt.sso._component_trimming import _component_leanness_pass, _TrimWork
 from designopt.sso.regions.base import TrimmingGeometryUnavailableError
+from designopt.sso.regions.corner import corner_cut_candidates, corner_removal_candidates
 from designopt.sso.regions.geometry import (
     GeometryUnavailableError,
     GeometryWorkPolicy,
@@ -43,14 +44,9 @@ from designopt.sso.regions.geometry import (
     geometry_is_subset,
     geometry_key,
 )
+from designopt.sso.regions.planar import planar_cut_candidates, planar_trimming_candidates
 from designopt.sso.regions.sampling import _wide_chord_endpoints
-from designopt.sso.regions.trimming import (
-    _trimming_frame,
-    corner_cut_candidates,
-    corner_removal_candidates,
-    planar_cut_candidates,
-    planar_trimming_candidates,
-)
+from designopt.sso.regions.trimming import _trimming_frame
 
 
 def test_box_region_balanced_widths_have_unit_measure() -> None:

@@ -4,6 +4,7 @@ Corner anchors and direction flags identify the open regions to exclude. Cut bou
 included.
 Membership combines these exclusions with design bounds and configured evidence bounds.
 Bounded redundancy proofs retain all cuts when the configured proof limit is insufficient.
+Trimming proposals construct candidate corner cuts and their removal masks from labeled samples.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -18,7 +19,13 @@ from itertools import product
 import numpy as np
 
 from designopt.core import deficit_to_label_score
-from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, as_vector
+from designopt.core.arrays import (
+    BoolArray,
+    FloatArray,
+    ImmutableArrayRecord,
+    as_float_array,
+    as_vector,
+)
 from designopt.core.geometry import Box, grow_box
 
 from .base import (
@@ -26,6 +33,7 @@ from .base import (
     MeasureEstimate,
     RegionClassification,
     RegionDefinition,
+    TrimmingGeometryUnavailableError,
     _binary_labels,
     _definition_boxes,
     _estimate_measure,
@@ -37,7 +45,7 @@ from .base import (
     _validate_design_bounds,
     _validate_initial_box,
 )
-from .trimming import CornerTrimmingOptions
+from .trimming import CornerTrimmingOptions, _trimming_frame, _validate_candidate_budget
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -386,7 +394,7 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         Read-only validated removal-proposal settings owned by this region.
         By default, proposals process one corner at a time to reduce coordinate workspace.
         Sample-by-corner distances and masks remain allocated. The direct
-        :func:`~designopt.sso.regions.trimming.corner_removal_candidates` helper
+        :func:`corner_removal_candidates` helper
         separately defaults to vectorized coordinate operations.
     """
 
@@ -865,7 +873,7 @@ class CornerRemovalRegion(ImmutableArrayRecord):
 
         By default, process one corner at a time to reduce coordinate workspace.
         Sample-by-corner distances and masks remain allocated. The direct
-        :func:`~designopt.sso.regions.trimming.corner_removal_candidates` helper
+        :func:`corner_removal_candidates` helper
         separately defaults to vectorized coordinate operations.
 
         Parameters
@@ -882,8 +890,6 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         tuple of numpy.ndarray and tuple
             Removal-mask columns and corresponding geometry description.
         """
-        from .trimming import corner_removal_candidates
-
         return corner_removal_candidates(
             samples,
             remove_index,
@@ -1104,3 +1110,261 @@ def all_corner_directions(dimension: int) -> tuple[BoolArray, ...]:
     return tuple(
         np.asarray(values, dtype=bool) for values in product((False, True), repeat=dimension)
     )
+
+
+def corner_cut_candidates(
+    remove: object,
+    keep: object,
+    *,
+    away_only: bool = True,
+    slack: float = 0.5,
+) -> tuple[CornerCut, ...]:
+    """Construct open corner cuts anchored between the rejected point and kept centroid.
+
+    An orthant extends from its anchor in one selected direction on every coordinate axis.
+
+    Parameters
+    ----------
+    remove : object
+        One finite rejected vector with shape ``(dimension,)``.
+    keep : object
+        Finite retained reference matrix with shape ``(n_keep, dimension)``.
+    away_only : bool
+        If true, generate only the corner directed away from the retained-row
+        centroid; otherwise enumerate every orthant direction.
+    slack : float
+        Interpolation fraction between rejected and retained boundary evidence.
+
+    Returns
+    -------
+    tuple[CornerCut, ...]
+        Candidate removed orthants. Costs are assigned independently by the
+        configured cut-ranking strategy.
+
+    Raises
+    ------
+    TrimmingGeometryUnavailableError
+        A common coordinate scale cannot preserve nonzero finite input values.
+
+    Notes
+    -----
+    Wide coordinates use a common power-of-two scale before the centroid and
+    anchor interpolation. The resulting physical anchor keeps the same slack.
+    Direction flags select the removed open orthant. Its boundary remains included.
+    """
+
+    rejected = as_float_array(remove, name="remove")
+    retained = as_float_array(keep, name="keep")
+    if rejected.ndim != 1 or retained.ndim != 2 or retained.shape[1] != rejected.size:
+        raise ValueError("remove/keep dimensions differ")
+    if retained.shape[0] == 0:
+        return ()
+    frame, coordinate_exponent = _trimming_frame(np.vstack((rejected[None, :], retained)))
+    rejected, retained = frame[0], frame[1:]
+    center = np.mean(retained, axis=0)
+    anchor = np.ldexp(rejected * slack + center * (1 - slack), coordinate_exponent)
+    directions: tuple[BoolArray, ...] = (
+        (rejected >= center,) if away_only else all_corner_directions(rejected.size)
+    )
+    return tuple(CornerCut(anchor, direction) for direction in directions)
+
+
+def corner_removal_candidates(
+    samples: object,
+    remove_index: int,
+    is_keep: object,
+    *,
+    corners_to_test: str = "all",
+    trimming_slack: float = 0.5,
+    consider_only_keep_in_slack: bool = True,
+    normalize_variables: bool = True,
+    use_vectorized_operations: bool = True,
+    maximum_candidates: int | None = None,
+) -> tuple[BoolArray, tuple[CornerCut, ...]]:
+    """Construct corner-removal masks and cuts from labeled samples.
+
+    An orthant extends from its anchor in one selected direction on every coordinate axis.
+    Vectorized operations calculate many candidate distances together as arrays.
+
+    Parameters
+    ----------
+    samples : object
+        Values with samples on the first axis.
+    remove_index : int
+        Zero-based index of the target row proposed for removal. Removal is
+        not guaranteed; inspect its entries in the returned mask.
+    is_keep : object
+        One Boolean entry per sample. True identifies preferred keep evidence,
+        not a guarantee of survival under every proposed cut.
+    corners_to_test : str
+        ``all`` tests ``2**dimension`` orientations, the default. ``away`` tests
+        one orientation away from the kept centroid, the coordinate-wise mean.
+        See the table below for the search and work tradeoff.
+    trimming_slack : float
+        Fraction in [0, 1], default 0.5. Zero uses the full allowed displacement
+        on each limiting face, capped by sample bounds; 0.5 uses half. One
+        leaves the anchor at the target. This is not centroid interpolation.
+    consider_only_keep_in_slack : bool
+        If true, only preferred keep rows limit corner displacement, default
+        true. Otherwise every row outside the open corner may limit it. The
+        target itself can then block displacement on a face and remain retained.
+    normalize_variables : bool
+        If true, divide corner distances by each variable's full sample span
+        when determining limiting dimensions and slack, default true. Equal
+        fractions of nonzero ranges receive equal weight. This can change
+        limiting faces and retained geometry. A zero span uses working scale one.
+    use_vectorized_operations : bool, default=True
+        If True, use arrays with axes (samples, corners, coordinates). Coordinate workspace
+        grows as their product. If False, process one corner at a time.
+        Both retain sample-by-corner distances and masks. This direct helper defaults
+        to True; :class:`CornerTrimmingOptions` and corner regions default to False.
+    maximum_candidates : int | None
+        Optional orthant enumeration cap; None permits any candidate count.
+
+    Returns
+    -------
+    tuple[BoolArray, tuple[CornerCut, ...]]
+        Removal matrix with shape ``(n_samples, n_cuts)`` and aligned corner cuts.
+        True marks a removed sample. Inspect target removal and preferred-row
+        loss for each column; neither outcome is guaranteed by the input labels.
+
+    Raises
+    ------
+    TrimmingGeometryUnavailableError
+        Finite arithmetic cannot preserve proposal coordinates or anchors.
+    ValueError
+        Samples or settings are invalid, or the orthant count exceeds ``maximum_candidates``.
+
+    Notes
+    -----
+    A common binary scale prevents overflow before calculating distances and
+    slack. It preserves the selected corner search and normalization policy.
+    Unavailable arithmetic cannot mean an ordinary proposal that removes no rows.
+    Each sample's largest signed coordinate distance identifies its limiting
+    face. For each axis, choose the nearest allowed evidence on that limiting
+    face, capped by the corresponding full-sample bound. Move the anchor by
+    that displacement times ``1 - trimming_slack``. Thus zero uses the full
+    allowance and 0.5 uses half; neither means centroid interpolation.
+    Slack one leaves the target at the anchor. Strict corner inequalities retain
+    that target and every boundary face. Other allowed evidence can also prevent
+    target removal. Preferred keep labels guide placement without certifying
+    that every preferred row survives.
+
+    ======= ================================== =====================
+    Mode    Orientations                       Candidate count
+    ======= ================================== =====================
+    all     Every Boolean direction            2**dimension
+    away    One direction away from centroid   1
+    ======= ================================== =====================
+
+    All exhausts orientations for this anchor construction, not every possible
+    corner placement. Its count grows exponentially with dimension. Away saves
+    distance work and memory but can miss an orientation with a better retained
+    region or less preferred-row loss. The candidate budget applies before enumeration.
+    """
+
+    points = as_float_array(samples, name="samples", ndim=2)
+    keep = _binary_labels(is_keep, points.shape[0], "is_keep")
+    if points.ndim != 2 or points.shape[0] == 0 or np.any(~np.isfinite(points)):
+        raise ValueError("samples must be a nonempty finite matrix")
+    if keep.shape != (points.shape[0],) or not np.any(keep):
+        raise ValueError("is_keep must select at least one sample")
+    if (
+        not isinstance(remove_index, int)
+        or isinstance(remove_index, bool)
+        or remove_index < 0
+        or remove_index >= points.shape[0]
+    ):
+        raise ValueError("remove_index is outside the sample rows")
+    if not 0 <= trimming_slack <= 1:
+        raise ValueError("trimming_slack must lie in [0, 1]")
+    if not all(
+        isinstance(value, bool)
+        for value in (
+            consider_only_keep_in_slack,
+            normalize_variables,
+            use_vectorized_operations,
+        )
+    ):
+        raise TypeError("corner trimming switches must be bool")
+
+    _validate_candidate_budget(maximum_candidates)
+    mode = corners_to_test.casefold().replace("_", "-")
+    if mode not in {"all", "away"}:
+        raise ValueError("corners_to_test must be all or away")
+    candidate_count = 2 ** points.shape[1] if mode == "all" else 1
+    if maximum_candidates is not None and candidate_count > maximum_candidates:
+        raise ValueError("trimming proposals exceed maximum_candidates")
+    points, coordinate_exponent = _trimming_frame(points)
+    remove = points[remove_index]
+    if mode == "all":
+        directions = np.asarray(all_corner_directions(points.shape[1]), dtype=bool)
+    else:
+        directions = (remove >= np.mean(points[keep], axis=0))[None, :]
+    sign = np.where(directions, -1.0, 1.0)
+    lower = np.min(points, axis=0)
+    upper = np.max(points, axis=0)
+    scale = upper - lower if normalize_variables else np.ones(points.shape[1])
+    scale = np.where(scale != 0, scale, 1.0)
+    anchors = np.broadcast_to(remove, directions.shape).copy()
+
+    def distances(current_anchors: FloatArray) -> tuple[FloatArray, np.ndarray]:
+        """Return cut distances and their limiting dimensions.
+
+        Parameters
+        ----------
+        current_anchors : FloatArray
+            Corner anchor coordinates with one anchor per row.
+
+        Returns
+        -------
+        tuple[FloatArray, np.ndarray]
+            Per-sample/cut distances and limiting-dimension indices.
+        """
+        if not use_vectorized_operations:
+            distances_by_cut = []
+            dimensions_by_cut = []
+            for anchor, cut_sign in zip(current_anchors, sign, strict=True):
+                per_cut = (points - anchor) * cut_sign / scale
+                distances_by_cut.append(np.max(per_cut, axis=1))
+                dimensions_by_cut.append(np.argmax(per_cut, axis=1))
+            return np.column_stack(distances_by_cut), np.column_stack(dimensions_by_cut)
+        per_dimension = (
+            (points[:, None, :] - current_anchors[None, :, :])
+            * sign[None, :, :]
+            / scale[None, None, :]
+        )
+        return np.max(per_dimension, axis=2), np.argmax(per_dimension, axis=2)
+
+    maximum_distance, limiting_dimension = distances(anchors)
+    if trimming_slack < 1:
+        slack_to_bound = (upper - remove) * (sign > 0) + (remove - lower) * (sign < 0)
+        allowed_sample = maximum_distance >= 0
+        if consider_only_keep_in_slack:
+            allowed_sample &= keep[:, None]
+        allowed_slack = np.empty(directions.shape, dtype=float)
+        for candidate in range(directions.shape[0]):
+            for dimension in range(points.shape[1]):
+                relevant = allowed_sample[:, candidate] & (
+                    limiting_dimension[:, candidate] == dimension
+                )
+                available = (
+                    float(np.min(maximum_distance[relevant, candidate])) * scale[dimension]
+                    if np.any(relevant)
+                    else np.inf
+                )
+                allowed_slack[candidate, dimension] = min(
+                    available,
+                    slack_to_bound[candidate, dimension],
+                )
+        allowed_slack = np.where(np.isfinite(allowed_slack), allowed_slack, 0.0)
+        anchors = remove + (1 - trimming_slack) * allowed_slack * sign
+        maximum_distance, _ = distances(anchors)
+    with np.errstate(over="ignore", under="ignore"):
+        anchors = np.ldexp(anchors, coordinate_exponent)
+    if np.any(~np.isfinite(anchors)):
+        raise TrimmingGeometryUnavailableError("corner trimming arithmetic is unavailable")
+    cuts = tuple(
+        CornerCut(anchor, direction) for anchor, direction in zip(anchors, directions, strict=True)
+    )
+    return np.asarray(maximum_distance < 0, dtype=bool), cuts

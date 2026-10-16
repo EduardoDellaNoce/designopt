@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Behavior change: `designopt.core.geometry` no longer re-exports grid and labeled-sample region functions.
+  Import `DesignSpaceGridData` and `compute_design_space_grid_value` from `designopt.core.grid`.
+  Import `boundary_samples`, `closest_points_with_different_labels`, `grow_positive_label_region`,
+  `region_limit_line_search`, `select_max_distance`, and `sort_min_distance` from `designopt.core.regions`.
+  `dir(designopt.core.geometry)` no longer lists these names.
 - Behavior change: Merge `ResourceBudgetPolicy` and `WorkbookReadLimits` into one reader-limit type, `InputLimits`.
   Import it from `designopt.core`. Its module is `designopt.core.input_limits`.
   Remove the module `designopt.core.resources` and the export `designopt.core.io.WorkbookReadLimits`.

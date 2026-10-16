@@ -43,28 +43,12 @@ Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
-from designopt.sso.family.boxes import (
-    BoxCommonality,
-    BoxGrouping,
-    IntervalGrouping,
-    box_commonality,
-    group_boxes,
-    group_intervals,
-    interval_commonality,
-    optimize_box_product_family_exhaustive,
-)
-from designopt.sso.family.common import (
+from designopt.sso.family.assignment_enumeration import (
     DEFAULT_MAXIMUM_PATTERNS,
     DEFAULT_MAXIMUM_SCHEMES,
-    AssignmentScheme,
-    AssignmentVectorization,
-    BellNumberResult,
-    ComponentAssignmentSchemes,
-    ComponentAssignmentVectorization,
     all_assignment_schemes,
     all_binary_vectors,
     all_commonality_patterns,
-    assignment_schemes_from_commonality,
     bell_number,
     canonicalize_assignment,
     canonicalize_assignment_with_arrays,
@@ -75,44 +59,78 @@ from designopt.sso.family.common import (
     iter_commonality_patterns,
     restricted_assignment_schemes,
     stirling_numbers,
-    vectors_for_assignment_scheme,
-    vectors_for_assignment_schemes,
 )
-from designopt.sso.family.component_feasibility import ConstraintPenaltyPolicy
-from designopt.sso.family.component_regions import FamilyRegionQuery, ScoredFamilyRegionQuery
-from designopt.sso.family.components import (
-    CandidateRegion,
-    CliqueGroupingResult,
-    CliqueSearchOptions,
-    CliqueSelectionMethod,
-    CommonalityValidationResult,
-    CommonDesignFinder,
-    CommonDesignOptions,
-    GroupingSampler,
-    RandomGroupingOptions,
-    ScoreGroupingMethod,
-    all_inclusive_bounds,
-    clique_compatible_groups,
-    common_bounds,
-    component_cumulative_score,
-    component_product_family_constraints,
-    exhaustive_score_compatible_groups,
-    find_common_design,
-    greedy_compatible_groups,
-    optimize_component_product_family_exhaustive,
-    optimize_component_product_family_metaheuristic,
-    random_compatible_groups,
-    score_compatible_groups,
-    uniform_grouping_sampler,
-    validate_component_commonality,
-    worst_incompatible_score_groups,
-)
-from designopt.sso.family.search import (
+from designopt.sso.family.assignment_filtering import assignment_schemes_from_commonality
+from designopt.sso.family.assignment_genetic import (
     AssignmentGeneticOptions,
     AssignmentGeneticOutput,
     AssignmentMetaheuristic,
     AssignmentMetaheuristicResult,
-    BoundedOptimizer,
+    genetic_assignment_metaheuristic,
+)
+from designopt.sso.family.assignment_models import (
+    AssignmentScheme,
+    AssignmentVectorization,
+    BellNumberResult,
+    ComponentAssignmentSchemes,
+    ComponentAssignmentVectorization,
+)
+from designopt.sso.family.assignment_vectorization import (
+    vectors_for_assignment_scheme,
+    vectors_for_assignment_schemes,
+)
+from designopt.sso.family.boxes import (
+    BoxCommonality,
+    BoxGrouping,
+    IntervalGrouping,
+    box_commonality,
+    group_boxes,
+    group_intervals,
+    interval_commonality,
+    optimize_box_product_family_exhaustive,
+)
+from designopt.sso.family.component_feasibility import (
+    CommonDesignFinder,
+    CommonDesignOptions,
+    ConstraintPenaltyPolicy,
+    component_cumulative_score,
+    find_common_design,
+)
+from designopt.sso.family.component_grouping import (
+    CliqueSearchOptions,
+    CliqueSelectionMethod,
+    GroupingSampler,
+    RandomGroupingOptions,
+    clique_compatible_groups,
+    greedy_compatible_groups,
+    random_compatible_groups,
+    uniform_grouping_sampler,
+)
+from designopt.sso.family.component_optimization import (
+    component_product_family_constraints,
+    optimize_component_product_family_exhaustive,
+    optimize_component_product_family_metaheuristic,
+)
+from designopt.sso.family.component_regions import (
+    CandidateRegion,
+    FamilyRegionQuery,
+    ScoredFamilyRegionQuery,
+    all_inclusive_bounds,
+    common_bounds,
+)
+from designopt.sso.family.component_results import (
+    CliqueGroupingResult,
+    CommonalityValidationResult,
+)
+from designopt.sso.family.component_scoring import (
+    ScoreGroupingMethod,
+    exhaustive_score_compatible_groups,
+    score_compatible_groups,
+    validate_component_commonality,
+    worst_incompatible_score_groups,
+)
+from designopt.sso.family.search_adapters import BoundedOptimizer, scipy_bounded_optimizer
+from designopt.sso.family.search_state import (
     BoxExhaustiveResult,
     CommonDesignResult,
     ExhaustiveFamilyResult,
@@ -122,8 +140,6 @@ from designopt.sso.family.search import (
     SearchCache,
     SearchDiagnostics,
     SearchOutcome,
-    genetic_assignment_metaheuristic,
-    scipy_bounded_optimizer,
 )
 
 __all__: list[str] = [

@@ -20,11 +20,8 @@ from mpl_toolkits.mplot3d import proj3d
 from designopt.core.geometry import (
     Box,
     Ellipsoid,
-    boundary_samples,
     circle_2d,
-    closest_points_with_different_labels,
     compute_convex_hull,
-    compute_design_space_grid_value,
     ellipse_2d,
     ellipsoid_3d,
     find_convex_hull_facet_normal_inside,
@@ -32,11 +29,9 @@ from designopt.core.geometry import (
     find_triangulation_facets,
     is_in_convex_hull_linear_programming,
     is_in_convex_hull_with_facet_normal,
-    region_limit_line_search,
-    select_max_distance,
-    sort_min_distance,
     sphere_3d,
 )
+from designopt.core.grid import compute_design_space_grid_value
 from designopt.core.plotting import (
     activate_graphics_object,
     color_palette_ibm,
@@ -59,6 +54,13 @@ from designopt.core.plotting import (
     plot_line_with_shaded_region,
     plot_sphere_3d,
     set_figure_size,
+)
+from designopt.core.regions import (
+    boundary_samples,
+    closest_points_with_different_labels,
+    region_limit_line_search,
+    select_max_distance,
+    sort_min_distance,
 )
 
 

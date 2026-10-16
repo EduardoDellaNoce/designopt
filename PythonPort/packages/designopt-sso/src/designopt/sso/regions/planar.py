@@ -4,6 +4,8 @@ Membership requires each point to satisfy every retained half-space and the appl
 Cut normals define the retained side of each plane. Growth moves the boundaries within the outer
 design domain.
 Redundancy checks remove cuts only under the configured proof procedure.
+Trimming proposals construct candidate planes and their removal masks from labeled samples.
+Planar, bounding-box, and convex-hull regions use these proposals.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -20,11 +22,19 @@ from scipy.optimize import linprog
 from scipy.spatial import ConvexHull, QhullError
 
 from designopt.core import deficit_to_label_score
-from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, IntArray, as_vector
+from designopt.core.arrays import (
+    BoolArray,
+    FloatArray,
+    ImmutableArrayRecord,
+    IntArray,
+    as_float_array,
+    as_vector,
+)
 from designopt.core.geometry import Box, grow_box
 
 from .._geometry_policy import GeometryUnavailableError
 from ._planar_geometry import (
+    _weighted_terms,
     cut_restricts_box,
     displacement_directions,
     normalized_halfspaces,
@@ -36,6 +46,7 @@ from .base import (
     MeasureEstimate,
     RegionClassification,
     RegionDefinition,
+    TrimmingGeometryUnavailableError,
     _binary_labels,
     _binary_logical,
     _definition_boxes,
@@ -49,7 +60,7 @@ from .base import (
     _validate_design_bounds,
     _validate_initial_box,
 )
-from .trimming import PlanarTrimmingOptions
+from .trimming import PlanarTrimmingOptions, _trimming_frame
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -987,8 +998,6 @@ class PlanarRegion(ImmutableArrayRecord):
         tuple of numpy.ndarray and tuple
             Removal-mask columns and corresponding geometry description.
         """
-        from .trimming import planar_trimming_candidates
-
         return planar_trimming_candidates(
             samples,
             remove_index,
@@ -1363,3 +1372,292 @@ class PlanarRegion(ImmutableArrayRecord):
         """
 
         return self.convex_hull(tolerance, fixed_variables)
+
+
+def planar_cut_candidates(
+    remove: object,
+    keep: object,
+    *,
+    slack: float = 0.5,
+) -> tuple[PlanarCut, ...]:
+    """Construct separating planes from a rejected point toward retained references.
+
+    Parameters
+    ----------
+    remove : object
+        One finite rejected vector with shape ``(dimension,)``.
+    keep : object
+        Finite retained reference matrix with shape ``(n_keep, dimension)``.
+    slack : float
+        Interpolation fraction between rejected and retained boundary evidence.
+
+    Returns
+    -------
+    tuple[PlanarCut, ...]
+        Candidate separating half-spaces. Costs are assigned independently by
+        the configured cut-ranking strategy.
+
+    Raises
+    ------
+    TrimmingGeometryUnavailableError
+        A common coordinate scale cannot preserve nonzero finite input values.
+
+    Notes
+    -----
+    Wide coordinates use a common power-of-two scale before differences and
+    means. The normal-to-scale ratio preserves the physical half-space.
+    Each retained row and the retained centroid define a direction from the rejected point.
+    The anchor interpolates along that direction. A proposal can exclude other retained rows;
+    selection must examine the resulting geometry.
+    """
+
+    rejected = as_float_array(remove, name="remove")
+    retained = as_float_array(keep, name="keep")
+    if rejected.ndim != 1 or retained.ndim != 2 or retained.shape[1] != rejected.size:
+        raise ValueError("remove/keep dimensions differ")
+    if not 0 <= slack <= 1:
+        raise ValueError("slack must lie in [0, 1]")
+    if retained.shape[0] == 0:
+        return ()
+    frame, coordinate_exponent = _trimming_frame(np.vstack((rejected[None, :], retained)))
+    rejected, retained = frame[0], frame[1:]
+    center = np.mean(retained, axis=0)
+    references = np.vstack((retained, center[None, :]))
+    scale = np.ptp(retained, axis=0)
+    scale = np.where(scale != 0, scale, np.ldexp(1.0, -coordinate_exponent))
+    cuts: list[PlanarCut] = []
+    for reference in references:
+        normal = reference - rejected
+        if not np.any(normal != 0):
+            continue
+        anchor = np.ldexp(rejected * slack + reference * (1 - slack), coordinate_exponent)
+        cuts.append(PlanarCut(anchor, normal, scale))
+    return tuple(cuts)
+
+
+def planar_trimming_candidates(
+    samples: object,
+    remove_index: int,
+    is_keep: object,
+    *,
+    reference_designs: str = "keep",
+    trimming_slack: float = 0.5,
+    consider_only_keep_in_slack: bool = True,
+    normalize_variables: bool = True,
+    tolerance: float | None = None,
+    maximum_candidates: int | None = None,
+) -> tuple[BoolArray, tuple[PlanarCut, ...]]:
+    """Construct planar removal masks and cuts from labeled samples.
+
+    Parameters
+    ----------
+    samples : object
+        Values with samples on the first axis.
+    remove_index : int
+        Zero-based index of the target row proposed for removal. Removal is
+        not guaranteed; inspect its entries in the returned mask.
+    is_keep : object
+        One Boolean entry per sample. True identifies preferred keep evidence,
+        not a guarantee of survival under every proposed cut.
+    reference_designs : str
+        ``all`` uses all n rows except the target. ``keep``, the default, uses
+        preferred keep rows. ``boundary`` and ``boundary-center`` use kept
+        coordinate minima/maxima. ``center`` uses only their centroid, the
+        coordinate-wise mean. Every mode appends that centroid. See the table
+        below for candidate counts and search breadth.
+    trimming_slack : float
+        Fraction in [0, 1], default 0.5. Zero uses the full allowed displacement
+        to limiting retained-side evidence; 0.5 uses half; one leaves the anchor
+        at the target. This is not interpolation to the centroid.
+    consider_only_keep_in_slack : bool
+        If true, only preferred keep rows limit plane displacement, default
+        true. Otherwise every retained-side row may limit it. The target itself
+        can then limit displacement and remain retained.
+    normalize_variables : bool
+        If true, divide planar distances by the retained rows' per-variable
+        spans before constructing and positioning the cuts, default true.
+        Equal fractions of nonzero ranges receive equal weight. This can change
+        normals, ranking, and retained geometry. A zero span uses physical scale
+        one; normalization is a scientific weighting choice as well as scaling.
+    tolerance : float | None
+        Nonnegative numerical tolerance. If ``None``, use a default based on the numeric scale.
+    maximum_candidates : int | None
+        Optional proposal-count budget, checked before generating reference arrays.
+        None permits any proposal count.
+
+    Returns
+    -------
+    tuple[BoolArray, tuple[PlanarCut, ...]]
+        Removal matrix with shape ``(n_samples, n_cuts)`` and aligned planar cuts.
+        True marks a removed sample, whether preferred keep evidence or the
+        target. Inspect target removal and preferred-row loss for each column.
+        Coincident references can produce zero columns without an arithmetic failure.
+
+    Raises
+    ------
+    TrimmingGeometryUnavailableError
+        Finite arithmetic cannot preserve proposal coordinates or directions.
+    ValueError
+        Samples or settings are invalid, or the proposal count exceeds ``maximum_candidates``.
+
+    Notes
+    -----
+    A common binary scale prevents overflow in wide coordinate differences and
+    means. Binary factors then form normalized directions and slack distances.
+    This representation preserves the selected variable normalization and
+    reference policy. Unavailable arithmetic cannot mean an empty proposal.
+    Normals point from the target toward reference rows. For each normal,
+    limiting evidence supplies the nearest allowed retained-side projection,
+    with the configured distance offset. Anchor displacement is that allowed
+    distance times ``1 - trimming_slack``. If no limiting projection is
+    available, displacement is zero. Slack one leaves the target on the plane;
+    inclusive planar membership retains it. Other allowed evidence can also
+    prevent target removal. Positive projected deficits mark removal.
+
+    The reference modes have these candidate-count upper bounds. Here n is the
+    sample count, k is the preferred keep count, and d is the dimension.
+
+    ================= ============================== =====================
+    Mode              References before centroid     Candidate upper bound
+    ================= ============================== =====================
+    all               Every row except target        n
+    keep              Preferred keep rows            k + 1
+    boundary          Kept coordinate extrema        min(2*d, k) + 1
+    boundary-center   Kept coordinate extrema        min(2*d, k) + 1
+    center            None                           1
+    ================= ============================== =====================
+
+    Coordinate extrema select one row attaining each kept minimum or maximum.
+    They do not enumerate a complete geometric boundary. The centroid is always
+    appended, so both boundary spellings currently use the same evidence.
+    Coincident references can reduce the actual count. More references require
+    more sample-by-proposal comparisons and can reveal a different retained
+    half-space. Restricted modes save work but can miss useful cuts. Even all
+    examines only these sample-derived directions, not every possible plane.
+    """
+
+    points = as_float_array(samples, name="samples", ndim=2)
+    keep = _binary_labels(is_keep, points.shape[0], "is_keep")
+    if points.ndim != 2 or points.shape[0] == 0 or np.any(~np.isfinite(points)):
+        raise ValueError("samples must be a nonempty finite matrix")
+    if keep.shape != (points.shape[0],) or not np.any(keep):
+        raise ValueError("is_keep must select at least one sample")
+    if (
+        not isinstance(remove_index, int)
+        or isinstance(remove_index, bool)
+        or remove_index < 0
+        or remove_index >= points.shape[0]
+    ):
+        raise ValueError("remove_index is outside the sample rows")
+    if not 0 <= trimming_slack <= 1:
+        raise ValueError("trimming_slack must lie in [0, 1]")
+    if not isinstance(consider_only_keep_in_slack, bool) or not isinstance(
+        normalize_variables, bool
+    ):
+        raise TypeError("slack and normalization switches must be bool")
+
+    settings = PlanarTrimmingOptions(
+        reference_designs,
+        trimming_slack,
+        consider_only_keep_in_slack,
+        normalize_variables,
+        tolerance,
+        maximum_candidates,
+    )
+    mode = settings.reference_designs
+    reference_count = (
+        points.shape[0] - 1
+        if mode == "all"
+        else int(np.count_nonzero(keep))
+        if mode == "keep"
+        else min(2 * points.shape[1], int(np.count_nonzero(keep)))
+        if mode in {"boundary", "boundary-center"}
+        else 0
+    ) + 1
+    if maximum_candidates is not None and reference_count > maximum_candidates:
+        raise ValueError("trimming proposals exceed maximum_candidates")
+    points, coordinate_exponent = _trimming_frame(points)
+    retained = points[keep]
+    scale = np.ptp(retained, axis=0) if normalize_variables else np.ones(points.shape[1])
+    zero_scale = np.ldexp(1.0, -coordinate_exponent) if normalize_variables else 1.0
+    scale = np.where(scale != 0, scale, zero_scale)
+    mode = reference_designs.casefold().replace("_", "-")
+    if mode == "all":
+        references = np.delete(points, remove_index, axis=0)
+    elif mode == "keep":
+        references = retained
+    elif mode in {"boundary", "boundary-center"}:
+        boundary = np.unique(
+            np.concatenate((np.argmin(retained, axis=0), np.argmax(retained, axis=0)))
+        )
+        references = retained[boundary]
+    elif mode == "center":
+        references = np.empty((0, points.shape[1]))
+    else:
+        raise ValueError(
+            "reference_designs must be all, keep, boundary, boundary-center, or center"
+        )
+    references = np.vstack((references, np.mean(retained, axis=0)))
+    remove = points[remove_index]
+    terms, _ = _weighted_terms(
+        references, np.broadcast_to(remove, references.shape), np.ones(remove.size), scale
+    )
+    normals = unit_directions(terms[np.any(terms != 0.0, axis=1)])
+    if points.shape[1] == 1:
+        normals = np.unique(np.sign(normals), axis=0)
+    if normals.shape[0] == 0:
+        return np.empty((points.shape[0], 0), dtype=bool), ()
+
+    terms, exponents = _weighted_terms(
+        np.broadcast_to(remove, points.shape), points, np.ones(remove.size), scale
+    )
+    projection_exponent = int(np.max(exponents))
+    distance = np.ldexp(terms, exponents[:, None] - projection_exponent)
+    dot_product = distance @ normals.T
+    if tolerance is None:
+        maximum = float(np.max(np.abs(distance))) if distance.size else 0.0
+        offset = 10 * abs(float(np.spacing(maximum)))
+    else:
+        offset = float(tolerance)
+        if not np.isfinite(offset):
+            raise ValueError("tolerance must be finite or None")
+        # Unnormalized working distances carry the common coordinate scale.
+        with np.errstate(over="ignore", under="ignore"):
+            offset = float(
+                np.ldexp(
+                    offset,
+                    -projection_exponent - (coordinate_exponent if not normalize_variables else 0),
+                )
+            )
+    dot_product -= offset
+    anchors = np.broadcast_to(remove, (normals.shape[0], remove.size)).copy()
+    if trimming_slack < 1:
+        allowed = dot_product <= 0
+        if consider_only_keep_in_slack:
+            allowed &= keep[:, None]
+        allowed_distance = np.where(allowed, -dot_product, np.inf)
+        slack_per_plane = np.min(allowed_distance, axis=0)
+        slack_per_plane = np.where(np.isfinite(slack_per_plane), slack_per_plane, 0.0)
+        displacement = (1 - trimming_slack) * slack_per_plane
+        dot_product += displacement
+        # Form the displacement through binary factors before applying its
+        # exponent. A large projection can multiply a small coordinate scale.
+        a, a_exp = np.frexp(normals)
+        b, b_exp = np.frexp(scale)
+        c, c_exp = np.frexp(displacement[:, None])
+        with np.errstate(over="ignore", under="ignore"):
+            shift = np.ldexp(a * b * c, a_exp + b_exp + c_exp + projection_exponent)
+            anchors += shift
+    with np.errstate(over="ignore", under="ignore"):
+        anchors = np.ldexp(anchors, coordinate_exponent)
+        physical_normals = (
+            np.ldexp(normals, -coordinate_exponent) if normalize_variables else normals
+        )
+    if np.any(~np.isfinite(anchors)) or np.any((normals != 0.0) & (physical_normals == 0.0)):
+        raise TrimmingGeometryUnavailableError("planar trimming arithmetic is unavailable")
+    cuts = tuple(
+        PlanarCut(anchor, normal, scale)
+        for anchor, normal in zip(anchors, physical_normals, strict=True)
+    )
+    # Physical normals and working scales encode the original physical plane.
+    return np.asarray(dot_product > 0, dtype=bool), cuts

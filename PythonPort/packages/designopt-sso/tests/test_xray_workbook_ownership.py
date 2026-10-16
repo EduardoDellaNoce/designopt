@@ -26,8 +26,7 @@ from designopt.sso import (
     XRaySession,
     parse_xray_workbook,
 )
-from designopt.sso._xray_workbook import _read_workbook
-from designopt.sso.xray import _theme_colors, _worksheet_rows
+from designopt.sso._xray_workbook import _read_workbook, _theme_colors, _worksheet_rows
 
 
 class _DeficitEvaluator:

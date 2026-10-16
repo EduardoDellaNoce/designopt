@@ -30,6 +30,7 @@ from .base import (
     _validate_design_bounds,
     _validate_initial_box,
 )
+from .planar import planar_trimming_candidates
 from .trimming import PlanarTrimmingOptions
 
 
@@ -352,8 +353,6 @@ class BoundingBoxRegion(ImmutableArrayRecord):
         tuple of numpy.ndarray and tuple
             Removal-mask columns and corresponding geometry description.
         """
-        from .trimming import planar_trimming_candidates
-
         return planar_trimming_candidates(
             samples,
             remove_index,

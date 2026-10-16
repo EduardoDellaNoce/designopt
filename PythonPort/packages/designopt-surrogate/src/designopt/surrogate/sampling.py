@@ -25,7 +25,8 @@ from scipy.optimize import minimize
 
 from designopt.core import measure_normalization_factor, measure_to_deficit
 from designopt.core.arrays import FloatArray, IntArray
-from designopt.core.geometry import Box, region_limit_line_search, select_max_distance
+from designopt.core.geometry import Box
+from designopt.core.regions import region_limit_line_search, select_max_distance
 from designopt.surrogate.acquisition import (
     AcquisitionOptimizationResult,
     accepted_optimizer_designs,

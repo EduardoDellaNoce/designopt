@@ -6,6 +6,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+import inspect
 import pickle
 
 import numpy as np
@@ -16,8 +17,8 @@ from designopt.sso._component_convergence import _component_converged
 from designopt.sso.models import Box, ComponentSsoOptions, OptimizationPhase
 
 
-def test_component_facade_preserves_public_symbols_and_pickle_references() -> None:
-    """The package and interface expose the same function and record objects."""
+def test_component_trim_result_survives_pickle_round_trip() -> None:
+    """A restored trim result is the public class and keeps its regions and counts."""
     region = BoundingBoxRegion(Box([0], [1]), Box([0.2], [0.8]))
     result = facade.ComponentTrimResult(
         (region,),
@@ -37,6 +38,11 @@ def test_component_facade_preserves_public_symbols_and_pickle_references() -> No
     assert restored.passes_completed == 1
     assert restored.search_complete is False
     assert restored.residual_exclusions == 2
+
+
+def test_component_module_exports_have_readable_source() -> None:
+    """Source inspection finds the class definition of a re-exported public record."""
+    assert "class ComponentTrimResult" in inspect.getsource(facade.ComponentTrimResult)
 
 
 def test_component_convergence_policy_separates_phase_rules() -> None:
