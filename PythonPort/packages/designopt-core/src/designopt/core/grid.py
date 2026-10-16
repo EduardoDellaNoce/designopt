@@ -11,7 +11,6 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from math import prod
 from typing import Literal
 
 import numpy as np
@@ -24,7 +23,6 @@ from designopt.core.arrays import (
     as_samples,
 )
 from designopt.core.geometry.box import Box
-from designopt.core.resources import ResourceBudgetPolicy
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -64,7 +62,6 @@ def compute_design_space_grid_value(
     fixed_variables: object | None = None,
     role: Literal["scalar", "objective", "constraint"] = "scalar",
     callback_options: Mapping[str, object] | None = None,
-    resource_policy: ResourceBudgetPolicy | None = None,
 ) -> tuple[FloatArray | tuple[FloatArray, FloatArray], DesignSpaceGridData]:
     """Evaluate a supplied function on a structured grid with one to three free dimensions.
 
@@ -95,9 +92,6 @@ def compute_design_space_grid_value(
     callback_options : mapping, optional
         Dictionary-like keyword/value pairs passed to the supplied function, regardless of
         its role.
-    resource_policy : ResourceBudgetPolicy, optional
-        Bounds grid evaluations and estimates for arrays retained in memory at the same time
-        before grid allocation or any supplied function. Defaults to the standard policy.
 
     Returns
     -------
@@ -128,8 +122,6 @@ def compute_design_space_grid_value(
         raise ValueError("role must be scalar, objective, or constraint")
     if callback_options is not None and not isinstance(callback_options, Mapping):
         raise TypeError("callback_options must be a mapping or None")
-    if resource_policy is not None and not isinstance(resource_policy, ResourceBudgetPolicy):
-        raise TypeError("resource_policy must be ResourceBudgetPolicy or None")
     options = dict(callback_options) if callback_options is not None else {}
     fixed = (
         np.full(design_space.dimension, np.nan)
@@ -154,15 +146,6 @@ def compute_design_space_grid_value(
     )
     if counts.shape != (free.size,) or np.any(counts < 1):
         raise ValueError("number_points must be positive and match the free dimensions")
-    policy = resource_policy or ResourceBudgetPolicy()
-    total = prod(int(count) for count in counts)
-    policy.require_at_most(total, "maximum_evaluations", "design-space grid")
-    policy.estimate_allocation(
-        total,
-        design_space.dimension + 2 * int(free.size) + 2,
-        copies=2,
-        operation="design-space grid",
-    )
     intervals = [
         Box(design_space.lower[[index]], design_space.upper[[index]]).interpolate(
             (

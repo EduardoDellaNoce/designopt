@@ -22,7 +22,6 @@ from mpl_toolkits.mplot3d.axes3d import Axes3D
 
 from designopt.core.arrays import FloatArray, IntArray, as_integer_array, as_samples, as_vector
 from designopt.core.geometry.ellipsoid import Ellipsoid, ellipsoid_3d
-from designopt.core.resources import ResourceBudgetPolicy
 
 
 def _indices(value: object, dimension: int) -> IntArray:
@@ -210,7 +209,6 @@ def plot_circle_2d(
     radius: float,
     *,
     number_points: int = 1_000,
-    resource_policy: ResourceBudgetPolicy | None = None,
     **patch_options: object,
 ) -> Polygon:
     """Plot a circle using the requested number of sampled vertices.
@@ -227,9 +225,6 @@ def plot_circle_2d(
         Positive finite radius.
     number_points : int, default=1000
         Polygon vertex count.
-    resource_policy : ResourceBudgetPolicy, optional
-        Limit generated vertices and estimated NumPy bytes allocated here before allocation;
-        forwarded to :func:`plot_ellipse_2d`.
     **patch_options : object
         Polygon properties.
 
@@ -242,8 +237,6 @@ def plot_circle_2d(
     ------
     ValueError
         If center, radius, or point count is invalid.
-    OverflowError
-        If generated vertices or known arrays exceed resource_policy.
 
     ``center`` contains x/y coordinates, ``radius`` is positive and finite, and
     ``number_points`` is at least three. Patch options are forwarded to :func:`plot_ellipse_2d`.
@@ -258,7 +251,6 @@ def plot_circle_2d(
         radius,
         0.0,
         number_points=number_points,
-        resource_policy=resource_policy,
         **options,
     )
 
@@ -271,7 +263,6 @@ def plot_ellipse_2d(
     *,
     rotation_angle: float | None = None,
     number_points: int = 1_000,
-    resource_policy: ResourceBudgetPolicy | None = None,
     **patch_options: object,
 ) -> Polygon:
     """Plot a counterclockwise-rotated ellipse and return the polygon attached to the supplied
@@ -298,11 +289,6 @@ def plot_ellipse_2d(
         Compatibility alias for ``theta``.
     number_points : int, default=1000
         Exact generated vertex count, including coincident first/last points.
-    resource_policy : ResourceBudgetPolicy, optional
-        Limits vertex count with ``maximum_samples`` and a conservative estimate for NumPy
-        arrays allocated here with ``maximum_memory_estimate_bytes``. Matplotlib artist and
-        renderer allocations are excluded. Pass an explicitly larger policy for trusted
-        high-resolution work.
     **patch_options : object
         Polygon properties. Aliases such as ``FaceColor`` map to Matplotlib names.
 
@@ -315,8 +301,6 @@ def plot_ellipse_2d(
     ------
     ValueError
         If center, semi_axes, rotation, or point count is invalid, or aliases conflict.
-    OverflowError
-        If generated vertices or known arrays exceed resource_policy.
 
     Notes
     -----
@@ -355,9 +339,6 @@ def plot_ellipse_2d(
         number_points = _number_points(number_points, minimum=3)
     if np.any(axes_value <= 0) or not np.isfinite(theta):
         raise ValueError("semi axes must be positive and theta finite")
-    policy = resource_policy or ResourceBudgetPolicy()
-    policy.require_at_most(number_points, "maximum_samples", "ellipse vertices")
-    policy.estimate_allocation(number_points, copies=12, operation="ellipse vertices")
     angle = np.linspace(0.0, 2.0 * np.pi, number_points)
     local = np.column_stack((axes_value[0] * np.cos(angle), axes_value[1] * np.sin(angle)))
     cosine, sine = np.cos(theta), np.sin(theta)
@@ -387,7 +368,6 @@ def plot_ellipsoid_3d(
     rotation_angle: object | None = None,
     number_points: int = 100,
     resolution: int | None = None,
-    resource_policy: ResourceBudgetPolicy | None = None,
     **surface_options: object,
 ) -> object:
     """Plot a rotated ellipsoid using an ``N``-by-``N`` angular grid.
@@ -414,11 +394,6 @@ def plot_ellipsoid_3d(
         Exact azimuth and polar grid size.
     resolution : int, optional
         Deprecated compatibility alias for ``number_points``.
-    resource_policy : ResourceBudgetPolicy, optional
-        Limits ``number_points ** 2`` grid samples and a conservative estimate for NumPy
-        grids allocated here before allocation. Matplotlib artist, renderer, and user
-        surface-option allocations are excluded. Explicitly larger policies permit trusted
-        high-resolution work.
     **surface_options : object
         Surface properties forwarded to :meth:`Axes3D.plot_surface`.
 
@@ -431,8 +406,6 @@ def plot_ellipsoid_3d(
     ------
     ValueError
         If geometry, angles, or point count is invalid, or aliases conflict.
-    OverflowError
-        If generated grid samples or known arrays exceed resource_policy.
 
     Notes
     -----
@@ -481,9 +454,6 @@ def plot_ellipsoid_3d(
         count = _number_points(resolution, minimum=4, name="resolution")
     else:
         count = _number_points(number_points, minimum=2)
-    policy = resource_policy or ResourceBudgetPolicy()
-    policy.require_at_most(count * count, "maximum_samples", "ellipsoid grid samples")
-    policy.estimate_allocation(20 * count * count + 2 * count, operation="ellipsoid surface grid")
     raw_axes = np.asarray(semi_axes)
     axes_value = np.full(3, float(raw_axes), dtype=np.float64) if raw_axes.ndim == 0 else semi_axes
     geometry = ellipsoid_3d(
@@ -524,7 +494,6 @@ def plot_sphere_3d(
     *,
     number_points: int = 100,
     resolution: int | None = None,
-    resource_policy: ResourceBudgetPolicy | None = None,
     **surface_options: object,
 ) -> object:
     """Plot a sphere as a Matplotlib three-dimensional surface.
@@ -541,9 +510,6 @@ def plot_sphere_3d(
         Positive finite sphere radius.
     number_points, resolution : int, optional
         Surface grid size and compatibility alias.
-    resource_policy : ResourceBudgetPolicy, optional
-        Grid-sample limits and known array-allocation limits passed to
-        :func:`plot_ellipsoid_3d`.
     **surface_options : object
         Options forwarded to :func:`plot_ellipsoid_3d`.
 
@@ -556,8 +522,6 @@ def plot_sphere_3d(
     ------
     ValueError
         If center, radius, or point count is invalid, or resolution aliases conflict.
-    OverflowError
-        If generated grid samples or known arrays exceed resource_policy.
 
     This convenience wrapper passes three equal semi-axes to :func:`plot_ellipsoid_3d`;
     resolution and surface options are unchanged.
@@ -570,7 +534,6 @@ def plot_sphere_3d(
         np.full(3, radius, dtype=np.float64),
         number_points=number_points,
         resolution=resolution,
-        resource_policy=resource_policy,
         **options,
     )
 

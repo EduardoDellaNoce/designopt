@@ -17,7 +17,6 @@ from enum import StrEnum
 import numpy as np
 
 from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array, as_vector
-from designopt.core.resources import ResourceBudgetPolicy
 
 OdeFunction = Callable[..., object]
 
@@ -93,7 +92,6 @@ def integrate_runge_kutta(
     *,
     method: RungeKuttaMethod | str = RungeKuttaMethod.FORWARD_EULER,
     evaluate_auxiliary_outputs: bool | None = None,
-    resource_policy: ResourceBudgetPolicy | None = None,
 ) -> OdeResult:
     """Integrate an ordinary differential equation (ODE) at the supplied times.
 
@@ -125,9 +123,6 @@ def integrate_runge_kutta(
         state-only single-time trajectory. True requests and validates auxiliary outputs at
         every stored time, including a single time; False returns states without a separate
         output evaluation.
-    resource_policy : ResourceBudgetPolicy, optional
-        Bounds known state/stage arrays and supplied function work (stages and requested
-        output times) before supplied functions.
 
     Returns
     -------
@@ -176,16 +171,6 @@ def integrate_runge_kutta(
     request_outputs = (
         times.size > 1 if evaluate_auxiliary_outputs is None else evaluate_auxiliary_outputs
     )
-    policy = resource_policy or ResourceBudgetPolicy()
-    policy.require_at_most(int(times.size), "maximum_samples", "ODE output times")
-    policy.require_at_most(
-        int(times.size - 1) * int(b.size) + (int(times.size) if request_outputs else 0),
-        "maximum_evaluations",
-        "ODE callback work",
-    )
-    policy.estimate_allocation(
-        int(times.size + b.size), int(initial.size), copies=2, operation="ODE state and stages"
-    )
     states = np.empty((times.size, initial.size), dtype=np.float64)
     states[0] = initial
     for time_index in range(1, times.size):
@@ -212,7 +197,6 @@ def integrate_runge_kutta(
             inputs,
             times,
             required=evaluate_auxiliary_outputs is True,
-            policy=policy,
         )
         if request_outputs
         else None
@@ -285,7 +269,6 @@ def _auxiliary_trajectory(
     times: FloatArray,
     *,
     required: bool,
-    policy: ResourceBudgetPolicy,
 ) -> FloatArray | None:
     """Evaluate finite auxiliary output rows at every stored state and time.
 
@@ -302,8 +285,6 @@ def _auxiliary_trajectory(
         Nonempty vector of stored evaluation times.
     required : bool
         Reject absent auxiliary output at the first time when True.
-    policy : ResourceBudgetPolicy
-        Bound the known output allocation after the first call establishes its width.
 
     Returns
     -------
@@ -315,8 +296,6 @@ def _auxiliary_trajectory(
     ------
     ValueError
         If auxiliary presence changes, values are nonreal or nonfinite, or widths differ.
-    OverflowError
-        If the known auxiliary-array estimate exceeds the policy.
 
     Notes
     -----
@@ -334,9 +313,6 @@ def _auxiliary_trajectory(
     )
     if has_output and not np.all(np.isfinite(initial_output)):
         raise ValueError("ODE auxiliary output must be finite")
-    policy.estimate_allocation(
-        int(times.size), int(initial_output.size), copies=2, operation="ODE auxiliary outputs"
-    )
     outputs = np.empty((times.size, initial_output.size), dtype=np.float64) if has_output else None
     if outputs is not None:
         outputs[0] = initial_output

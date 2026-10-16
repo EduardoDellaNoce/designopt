@@ -1,7 +1,7 @@
 """Check typed configuration evidence and corrected numerical foundation behavior.
 
 Small models and analytic functions expose type-dependent responses, derivative cancellation,
-and geometry. Explicit budgets check known storage independently of machine speed.
+and geometry.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -31,7 +31,6 @@ from designopt.core.numdiff import (
     signal_derivative,
 )
 from designopt.core.regions import sort_min_distance
-from designopt.core.resources import ResourceBudgetPolicy
 
 
 @dataclass(frozen=True)
@@ -347,83 +346,45 @@ def test_valid_rotated_ellipsoid_keeps_boundary_and_interior_geometry() -> None:
 
 
 @pytest.mark.parametrize("normalize", [True, False])
-def test_path_budget_rejects_aggregate_storage_and_admits_a_complete_path(normalize: bool) -> None:
-    """A limit smaller than coordinates plus distances rejects the operation."""
+def test_path_from_first_point_visits_line_points_in_nearest_order(normalize: bool) -> None:
+    """Order collinear points by nearest neighbor from the first row."""
     points = [[0.0], [3.0], [1.0], [2.0]]
-    with pytest.raises(OverflowError, match="maximum_memory_estimate_bytes"):
-        sort_min_distance(
-            points,
-            n_initial_points=1,
-            normalize_dimensions=normalize,
-            resource_policy=ResourceBudgetPolicy(maximum_memory_estimate_bytes=130),
-        )
     order, distance = sort_min_distance(
         points,
         n_initial_points=1,
         normalize_dimensions=normalize,
-        resource_policy=ResourceBudgetPolicy(maximum_memory_estimate_bytes=2_000),
     )
     assert_array_equal(order, [0, 2, 3, 1])
     assert_allclose(distance, [0, 1 / 3, 1 / 3, 1 / 3] if normalize else [0, 1, 1, 1], atol=1e-12)
 
 
-def test_single_point_path_also_obeys_its_output_budget() -> None:
-    """The short path still retains coordinates and two returned arrays."""
-    with pytest.raises(OverflowError, match="maximum_memory_estimate_bytes"):
-        sort_min_distance(
-            [[1.0]], resource_policy=ResourceBudgetPolicy(maximum_memory_estimate_bytes=8)
-        )
-
-
-def test_single_wide_point_obeys_the_coordinate_validation_budget() -> None:
-    """A single point still requires known coordinate-validation work."""
+def test_single_wide_point_path_has_zero_distance() -> None:
+    """Return the only row with a zero leading distance."""
     rows = np.ones((1, 1_000))
-    with pytest.raises(OverflowError, match="maximum_memory_estimate_bytes"):
-        sort_min_distance(
-            rows, resource_policy=ResourceBudgetPolicy(maximum_memory_estimate_bytes=8_500)
-        )
-    order, distances = sort_min_distance(
-        rows, resource_policy=ResourceBudgetPolicy(maximum_memory_estimate_bytes=12_000)
-    )
+    order, distances = sort_min_distance(rows)
     assert_array_equal(order, [0])
     assert_allclose(distances, [0.0], atol=1e-12)
 
 
-def test_path_budget_includes_distance_validation_before_traversal() -> None:
-    """A matrix that fits alone cannot bypass the validation-mask allocation peak."""
+def test_path_through_unit_spaced_line_has_unit_segments() -> None:
+    """Visit every row of a unit-spaced line with unit-length segments."""
     rows = np.arange(128, dtype=np.float64)[:, None]
-    with pytest.raises(OverflowError, match="maximum_memory_estimate_bytes"):
-        sort_min_distance(
-            rows,
-            n_initial_points=1,
-            normalize_dimensions=False,
-            resource_policy=ResourceBudgetPolicy(maximum_memory_estimate_bytes=150_000),
-        )
     order, distances = sort_min_distance(
         rows,
         n_initial_points=1,
         normalize_dimensions=False,
-        resource_policy=ResourceBudgetPolicy(maximum_memory_estimate_bytes=200_000),
     )
     assert set(order) == set(range(128))
     assert_allclose(distances[1:], 1.0, atol=1e-12)
 
 
-def test_wide_path_coordinates_cannot_bypass_the_combined_budget() -> None:
-    """Coordinate validation can be the known allocation peak for a wide point matrix."""
+def test_wide_point_path_segments_have_euclidean_length() -> None:
+    """Measure segments between wide rows with the Euclidean norm."""
     rows = np.repeat(np.array([[0.0], [1.0], [2.0]]), 1_000, axis=1)
-    with pytest.raises(OverflowError, match="maximum_memory_estimate_bytes"):
-        sort_min_distance(
-            rows,
-            n_initial_points=1,
-            normalize_dimensions=False,
-            resource_policy=ResourceBudgetPolicy(maximum_memory_estimate_bytes=26_000),
-        )
     order, distances = sort_min_distance(
         rows,
         n_initial_points=1,
         normalize_dimensions=False,
-        resource_policy=ResourceBudgetPolicy(maximum_memory_estimate_bytes=40_000),
     )
     assert set(order) == {0, 1, 2}
     assert_allclose(distances[1:], np.sqrt(1_000.0), atol=1e-12)

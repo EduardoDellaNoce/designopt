@@ -1,7 +1,7 @@
 """Check numeric, mapping, sampling, and geometry boundary behavior.
 
-Analytic solutions, explicit limits, and controlled supplied functions verify validation before
-work and preservation of meaningful empty outputs.
+Analytic solutions and controlled supplied functions verify validation before work and
+preservation of meaningful empty outputs.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -41,7 +41,6 @@ from designopt.core.regions import (
     select_max_distance,
     sort_min_distance,
 )
-from designopt.core.resources import ResourceBudgetPolicy
 from designopt.core.sampling import (
     HitAndRunOptions,
     LatinHypercubeBackendOptions,
@@ -430,24 +429,12 @@ def test_distance_preparation_does_not_repair_invalid_supplied_parameters(
         )
 
 
-def test_farthest_selection_preflights_known_memory_and_work() -> None:
-    """Tiny caps reject the operation before oversized known coordinate work."""
+def test_farthest_selection_orders_rows_by_nearest_selected_distance() -> None:
+    """Select the farthest query row, then the row farthest from the enlarged reference set."""
 
-    for policy, token in (
-        (ResourceBudgetPolicy(maximum_memory_estimate_bytes=24), "maximum_memory_estimate_bytes"),
-        (ResourceBudgetPolicy(maximum_evaluations=1), "maximum_evaluations"),
-    ):
-        with pytest.raises(OverflowError, match=token):
-            select_max_distance([[0, 0]], [[1, 0], [0, 1], [1, 1]], resource_policy=policy)
     query = [[0.1], [0.9], [0.5]]
     assert_array_equal(
-        select_max_distance(
-            [[0]],
-            query,
-            2,
-            normalize_dimensions=False,
-            resource_policy=ResourceBudgetPolicy(maximum_memory_estimate_bytes=256),
-        ),
+        select_max_distance([[0]], query, 2, normalize_dimensions=False),
         [1, 2],
     )
 
@@ -482,37 +469,6 @@ def test_samplers_contain_opposite_sign_extreme_bounds(sampler: object) -> None:
     assert np.all(samples >= box.lower) and np.all(samples <= box.upper)
     assert_allclose(samples[:, 1], 3, atol=1e-14)
     assert np.ptp(samples[:, 0] / 1e308) > 0.01
-
-
-@pytest.mark.parametrize(
-    "sampler",
-    [random_sample, latin_hypercube_sample, full_factorial_sample, point_hit_and_run_sample],
-)
-def test_samplers_reject_tiny_known_array_budget(sampler: object) -> None:
-    """All sampler families enforce a caller's limit for known array-allocation estimates."""
-
-    kwargs = {} if sampler is full_factorial_sample else {"rng": np.random.default_rng(5)}
-    with pytest.raises(OverflowError, match="maximum_memory_estimate_bytes"):
-        sampler(
-            Box([0], [1]),
-            4,
-            resource_policy=ResourceBudgetPolicy(maximum_memory_estimate_bytes=8),
-            **kwargs,
-        )
-
-
-def test_rejection_sampling_enforces_total_candidate_budget() -> None:
-    """Work limits bound rejected batches independently of requested acceptance."""
-
-    for sampler in (random_sample, latin_hypercube_sample):
-        with pytest.raises(OverflowError, match="maximum_evaluations"):
-            sampler(
-                Box([0], [1]),
-                2,
-                rng=np.random.default_rng(5),
-                region_criterion=lambda rows: np.zeros(rows.shape[0], dtype=bool),
-                resource_policy=ResourceBudgetPolicy(maximum_evaluations=3),
-            )
 
 
 def test_native_random_cd_latin_backend_preserves_strata() -> None:
@@ -626,34 +582,6 @@ def test_partition_validation_diagnoses_large_missing_domain_without_full_alloca
 
     valid, _ = is_valid_component_index([[0]], n_dimension=10**15)
     assert not valid
-
-
-def test_gradient_preflights_stencil_work_and_memory() -> None:
-    """Differentiation enforces explicit known-work caps before user evaluation."""
-
-    def unavailable(_: np.ndarray) -> object:
-        """Raise if a request rejected by resource limits still evaluates the supplied function."""
-        raise RuntimeError("callback unavailable")
-
-    for policy, token in (
-        (ResourceBudgetPolicy(maximum_evaluations=1), "maximum_evaluations"),
-        (ResourceBudgetPolicy(maximum_memory_estimate_bytes=8), "maximum_memory_estimate_bytes"),
-    ):
-        with pytest.raises(OverflowError, match=token):
-            gradient(unavailable, [[0, 1]], resource_policy=policy)
-
-
-def test_functional_setup_preflights_large_node_count() -> None:
-    """An oversized interpolation grid is rejected before constructing it."""
-
-    with pytest.raises(OverflowError, match="maximum_samples"):
-        ContinuousVariableMapping.from_design_spaces(
-            lambda _: 0,
-            [[0], [1]],
-            [[0], [1]],
-            [0.5],
-            number_of_free_interpolation_nodes=10**12,
-        )
 
 
 def test_functional_batch_support_preparation_preserves_each_curve() -> None:

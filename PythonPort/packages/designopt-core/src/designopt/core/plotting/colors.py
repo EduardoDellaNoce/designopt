@@ -24,8 +24,6 @@ from matplotlib.colors import Colormap, LinearSegmentedColormap, to_rgb
 from numpy.typing import NDArray
 from scipy.interpolate import Akima1DInterpolator, PchipInterpolator, interp1d
 
-from designopt.core.resources import ResourceBudgetPolicy
-
 type InterpolationMethod = Literal[
     "linear",
     "nearest",
@@ -869,7 +867,6 @@ def colormap_viridis(
     number_levels: int | None = None,
     *,
     interpolation_options: InterpolationOptions = None,
-    resource_policy: ResourceBudgetPolicy | None = None,
 ) -> NDArray[np.float64]:
     """Return or resample a color map from the viridis family.
 
@@ -886,10 +883,6 @@ def colormap_viridis(
     interpolation_options : str, sequence, or mapping, optional
         Resampling method and accepted SciPy options. The default method is ``"linear"``.
         These controls apply when ``number_levels`` is supplied. See Notes for supported choices.
-    resource_policy : ResourceBudgetPolicy, optional
-        Limit output levels and known resampling allocations before creating
-        resolution-dependent arrays. Exclude internal allocations made by third-party
-        interpolation code. For trusted large requests, supply explicitly larger limits.
 
     Returns
     -------
@@ -902,8 +895,6 @@ def colormap_viridis(
         If interpolation_options has an unsupported type.
     ValueError
         If map_name, number_levels, or interpolation settings are invalid.
-    OverflowError
-        If requested output levels or known resampling arrays exceed resource_policy.
 
     Notes
     -----
@@ -946,7 +937,7 @@ def colormap_viridis(
     base = _load_first_party_colormap("viridis-rgb", f"{normalized_name}-rgb.csv")
     if base is None:
         base = _matplotlib_viridis_base(normalized_name, map_name)
-    return _resample_colormap(base, number_levels, interpolation_options, resource_policy)
+    return _resample_colormap(base, number_levels, interpolation_options)
 
 
 def colormap_cmocean(
@@ -955,7 +946,6 @@ def colormap_cmocean(
     *,
     invert: bool = False,
     interpolation_options: InterpolationOptions = None,
-    resource_policy: ResourceBudgetPolicy | None = None,
 ) -> NDArray[np.float64]:
     """Return cmocean red, green, and blue (RGB) data, with optional inversion and resampling.
 
@@ -973,11 +963,6 @@ def colormap_cmocean(
     interpolation_options : str, sequence, or mapping, optional
         Resampling method and accepted SciPy options. The default method is ``"linear"``.
         These controls apply when ``number_levels`` is supplied. See Notes for supported choices.
-    resource_policy : ResourceBudgetPolicy, optional
-        Limit output levels and known resampling allocations before creating
-        resolution-dependent arrays. Exclude cmocean base data and internal third-party
-        interpolation allocations. For trusted large requests, supply explicitly larger
-        limits.
 
     Returns
     -------
@@ -992,8 +977,6 @@ def colormap_cmocean(
         If invert is not Boolean or interpolation_options has an unsupported type.
     ValueError
         If map_name, number_levels, or the selected interpolation settings are invalid.
-    OverflowError
-        If requested output levels or known resampling arrays exceed resource_policy.
 
     Notes
     -----
@@ -1044,7 +1027,7 @@ def colormap_cmocean(
     )
     with resource.open("r", encoding="utf-8") as stream:
         base = np.loadtxt(stream)
-    return _resample_colormap(base, number_levels, interpolation_options, resource_policy)
+    return _resample_colormap(base, number_levels, interpolation_options)
 
 
 def _matplotlib_viridis_base(normalized_name: str, original_name: str) -> NDArray[np.float64]:
@@ -1109,10 +1092,8 @@ def _resample_colormap(
     base: NDArray[np.float64],
     number_levels: int | None,
     interpolation_options: InterpolationOptions,
-    resource_policy: ResourceBudgetPolicy | None,
 ) -> NDArray[np.float64]:
-    """Resample red, green, and blue (RGB) rows after checking known resolution-dependent
-    allocations.
+    """Resample red, green, and blue (RGB) rows to the requested level count.
 
     Estimating colors between source rows is interpolation. Set channels below zero to zero and
     channels above one to one; this is clipping. It limits spline overshoot to valid RGB
@@ -1126,9 +1107,6 @@ def _resample_colormap(
         Requested positive output count; ``None`` returns a writable copy.
     interpolation_options : str, sequence, mapping, or None
         Resampling method and SciPy interpolation options.
-    resource_policy : ResourceBudgetPolicy or None
-        Output-sample limits and conservative estimates for arrays allocated here. Exclude
-        interpolator coefficients and other third-party allocations.
 
     Returns
     -------
@@ -1143,14 +1121,9 @@ def _resample_colormap(
     ValueError
         If levels or interpolation options are invalid, or interpolation produces nonfinite
         channels.
-    OverflowError
-        If requested levels or known arrays exceed the resource policy.
     """
 
     levels = base.shape[0] if number_levels is None else _positive_level_count(number_levels)
-    policy = resource_policy or ResourceBudgetPolicy()
-    policy.require_at_most(levels, "maximum_samples", "colormap levels")
-    policy.estimate_allocation(12 * levels + base.shape[0], operation="colormap resampling")
     if number_levels is None:
         return base.copy()
     method, options = _parse_interpolation_options(interpolation_options)

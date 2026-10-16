@@ -29,7 +29,6 @@ from designopt.core.arrays import (
 )
 from designopt.core.configuration import clone_configuration
 from designopt.core.geometry.box import Box
-from designopt.core.resources import ResourceBudgetPolicy
 
 type MappingMetadata = object
 type SystemFunction = Callable[..., object]
@@ -1142,7 +1141,6 @@ class ContinuousVariableMapping:
         fixed_point_values: object | None = None,
         interpolator_factory: InterpolatorFactory = _default_interpolator_factory,
         interpolation_options: Mapping[str, object] | None = None,
-        resource_policy: ResourceBudgetPolicy | None = None,
     ) -> ContinuousMappingSetup:
         """Construct a functional-variable mapping and expand design data over its interpolation
         nodes.
@@ -1174,9 +1172,6 @@ class ContinuousVariableMapping:
             at present locations must be finite.
         interpolator_factory, interpolation_options : optional
             Interpolator construction function and its keyword/value arguments.
-        resource_policy : ResourceBudgetPolicy, optional
-            Bounds interpolation nodes and transformed design arrays before constructing any
-            grid. The estimate excludes hidden interpolation workspace.
 
         Returns
         -------
@@ -1209,10 +1204,6 @@ class ContinuousVariableMapping:
             1 if node_count_input is None else node_count_input,
             base_bounds.shape[1],
         )
-        policy = resource_policy or ResourceBudgetPolicy()
-        total_nodes = sum(int(count) for count in free_node_count)
-        policy.require_at_most(total_nodes, "maximum_samples", "functional interpolation nodes")
-        policy.estimate_allocation(total_nodes, copies=8, operation="functional design arrays")
         parameter_points = tuple(
             Box(base_bounds[0, [index]], base_bounds[1, [index]]).interpolate(
                 (

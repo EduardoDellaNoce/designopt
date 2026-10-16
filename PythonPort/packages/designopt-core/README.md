@@ -60,10 +60,9 @@ Before box truncation, a nonzero ray move has L1 length `growth_rate`.
 Labeling separately compares nearest-positive-sample distances under the selected metric, which defaults to Euclidean distance.
 The same `growth_rate` supplies that distance threshold. Changing the metric can change labels without changing radial moves.
 
-`ResourceBudgetPolicy` sets maximum known memory and work estimates for coordinates, outputs, grids, and sampling.
-It also bounds derivative stencils: the offsets where finite differences evaluate the function.
-The estimates exclude hidden NumPy and SciPy workspace and workspace in arbitrary user-supplied functions.
-An explicit policy therefore limits known work without promising a bound on every allocation inside a dependency.
+`ResourceBudgetPolicy` limits untrusted file input, such as workbook archives and spreadsheet literal text.
+Numerical and plotting functions take no resource policy.
+Their method options, such as sample counts, iteration budgets, and grid sizes, set their work.
 
 Single-point design grids and initialization scans use the interval midpoint.
 Fixed interpolation constraints replace free nodes at the same locations.

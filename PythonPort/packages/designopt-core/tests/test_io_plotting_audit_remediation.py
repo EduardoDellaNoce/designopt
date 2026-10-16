@@ -36,7 +36,6 @@ from designopt.core.plotting import (
     save_gif_video_3d_azimuth_rotation,
     save_print_figure,
 )
-from designopt.core.resources import ResourceBudgetPolicy
 
 
 @pytest.fixture
@@ -214,14 +213,12 @@ def test_print_export_decodes_dotted_alias_and_nonalias_formats(
                 assert np.any(np.ptp(np.asarray(image.convert("RGB")).reshape(-1, 3), axis=0) > 0)
 
 
-def test_cmocean_rejects_invalid_configuration_and_explicit_resource_limits() -> None:
-    """The documented failures provide configuration tokens and scoped resource control."""
+def test_cmocean_rejects_invalid_configuration() -> None:
+    """The documented failures provide configuration tokens."""
     with pytest.raises(TypeError, match="invert"):
         colormap_cmocean(invert=1)  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="colormap"):
         colormap_cmocean("unknown-palette")
-    with pytest.raises(OverflowError, match="maximum_samples"):
-        colormap_cmocean(number_levels=3, resource_policy=ResourceBudgetPolicy(maximum_samples=2))
 
 
 def test_cmocean_reports_the_missing_optional_dependency(monkeypatch: pytest.MonkeyPatch) -> None:

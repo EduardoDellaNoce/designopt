@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- Behavior change: Remove `ResourceBudgetPolicy` governance from numerical and plotting functions.
+  These functions do not read untrusted input. File readers keep their limits.
+  Remove the `resource_policy` parameter and the policy caps that it enforced.
+  `compute_design_space_grid_value`, `gradient`, and `hessian` lose the evaluation and memory-estimate caps.
+  `integrate_runge_kutta`, `select_max_distance`, `sort_min_distance`, and `grow_positive_label_region`
+  lose the sample, evaluation, and memory-estimate caps.
+  `random_sample`, `latin_hypercube_sample`, `full_factorial_sample`, and `point_hit_and_run_sample`
+  lose the sample, evaluation, and memory-estimate caps.
+  `ContinuousVariableMapping.from_design_spaces`, `prepare_distance_metric`, `colormap_viridis`, and `colormap_cmocean`
+  lose the sample and memory-estimate caps.
+  `plot_circle_2d`, `plot_ellipse_2d`, `plot_ellipsoid_3d`, and `plot_sphere_3d` lose the sample and memory-estimate caps.
+  `save_gif_video_3d_azimuth_rotation` loses the memory-estimate cap for GIF frames.
+  The default caps were 2,000,000 samples, 2,000,000 evaluations, and a 512 MiB memory estimate.
+  These functions no longer raise `OverflowError` for these caps. Callers must not pass `resource_policy`.
+  Method budgets stay, such as `max_iterations`, `n_initial_points`, `number_points`, and `maximum_frame_count`.
+  Nearest-distance blocks use a fixed size of 1,024 rows. Block size does not change the distances.
+  Results for inputs that were accepted before are unchanged.
 - Explain local shell proposals, inferred derivative-step error balance, and failed figure-export window behavior.
   Preserve sampling, derivative, and export defaults.
 - Supply workbook loaders for controlled lifecycle checks. Keep default loading and archive admission unchanged.
@@ -32,15 +49,13 @@
   Require declared output dimensions when an empty batch uses per-row callback evaluation.
   Stabilize box and deficit arithmetic for extreme finite bounds.
   Reject entry into an already active `RunArchive` and release its logging resources after exit.
-- Limit known gradient and Hessian allocations through resource policies.
-  Expose optional derivative evaluation records and `DerivativePolicy`.
+- Expose optional derivative evaluation records and `DerivativePolicy`.
   Preserve declared shapes for empty batches and designs with zero dimensions.
   Diagnose unrepresentable perturbations and non-finite distances.
   Validate hit-and-run settings for empty batches and store independent option snapshots.
   Move grid evaluation to `core.grid` with an explicit supplied-function role and dictionary-like option mapping.
   Keep the public grid imports available through the geometry interface.
 - Add file export through temporary files, with restoration after handled failures.
-  Bound geometry and color-palette resolution.
   Correct intermediate colors in Paul Tol's nightfall and iridescent palettes.
 - Before workbook loading, check actual Extensible Markup Language (XML) cell extents and cached formula results.
   Enforce archive and worksheet limits. Preserve missing numeric values and reject complex model inputs.

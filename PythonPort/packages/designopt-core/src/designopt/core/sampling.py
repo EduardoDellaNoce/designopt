@@ -1,9 +1,9 @@
 """Generate design samples within a box using an explicit random generator.
 
 Methods include uniform, Latin-hypercube, full-factorial, and hybrid hit-and-run sampling. A
-region predicate can restrict feasible samples. Resource limits bound known allocations and
-candidate work. Each sampling method uses its own geometric construction or random rule for
-moving from the current point to the next point.
+region predicate can restrict feasible samples. Iteration budgets bound candidate work. Each
+sampling method uses its own geometric construction or random rule for moving from the current
+point to the next point.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -22,7 +22,6 @@ from scipy.stats import qmc
 
 from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, as_vector
 from designopt.core.geometry import Box, region_limit_line_search, select_max_distance
-from designopt.core.resources import ResourceBudgetPolicy
 
 RegionCriterion = Callable[[FloatArray], object]
 
@@ -142,13 +141,12 @@ def random_sample(
     region_criterion: RegionCriterion | None = None,
     max_iterations: int = 1000,
     backend_options: RandomBackendOptions | Mapping[str, object] | None = None,
-    resource_policy: ResourceBudgetPolicy | None = None,
 ) -> FloatArray:
     """Draw uniform samples from a box and optionally reject samples outside the requested region.
 
     Each candidate uses independent unit coordinates mapped into the box. Reject rows where the
     supplied region function returns false. Drawing candidates and retaining accepted rows is
-    rejection sampling. Iteration and resource limits bound the candidate rows considered.
+    rejection sampling. The iteration limit bounds the candidate rows considered.
 
     Parameters
     ----------
@@ -167,9 +165,6 @@ def random_sample(
     backend_options : RandomBackendOptions or mapping, optional
         Draw precision. Dictionary-like mappings accept NumPy data type ``dtype`` and
         ``Like``, which takes the data type of its value.
-    resource_policy : ResourceBudgetPolicy, optional
-        Bounds sample arrays and total generated candidate rows. Rejection batches stop
-        before exceeding the work cap.
 
     Returns
     -------
@@ -187,19 +182,11 @@ def random_sample(
     _validate_count(n_sample, allow_zero=True)
     _validate_iterations(max_iterations)
     backend = _random_backend_options(backend_options)
-    policy = resource_policy or ResourceBudgetPolicy()
-    policy.require_at_most(n_sample, "maximum_samples", "random sampling")
-    policy.estimate_allocation(
-        n_sample, design_box.dimension, copies=4, operation="random sampling"
-    )
     result = np.empty((n_sample, design_box.dimension), dtype=np.float64)
     generated = 0
-    for batch_index in range(max_iterations):
+    for _ in range(max_iterations):
         if generated == n_sample:
             return result
-        policy.require_at_most(
-            (batch_index + 1) * n_sample, "maximum_evaluations", "random candidate rows"
-        )
         normalized = rng.random(
             (n_sample, design_box.dimension),
             dtype=backend.dtype,  # type: ignore[arg-type]
@@ -227,7 +214,6 @@ def latin_hypercube_sample(
     criterion: str | None = None,
     iterations: int | None = None,
     backend_options: LatinHypercubeBackendOptions | Mapping[str, object] | None = None,
-    resource_policy: ResourceBudgetPolicy | None = None,
 ) -> FloatArray:
     """Generate Latin-hypercube batches and retain samples accepted by the region predicate.
 
@@ -261,9 +247,6 @@ def latin_hypercube_sample(
         Override the number of independent Latin designs ranked per batch.
     backend_options : LatinHypercubeBackendOptions or mapping, optional
         Option object or dictionary supplying defaults for SciPy and quality-criterion
-    resource_policy : ResourceBudgetPolicy, optional
-        Bounds known arrays and total candidate rows across rejection and ranking
-        iterations. The estimates exclude hidden SciPy optimization workspace.
 
     Returns
     -------
@@ -285,11 +268,6 @@ def latin_hypercube_sample(
     _validate_count(n_sample, allow_zero=True)
     _validate_iterations(max_iterations)
     backend = _latin_hypercube_backend_options(backend_options)
-    policy = resource_policy or ResourceBudgetPolicy()
-    policy.require_at_most(n_sample, "maximum_samples", "Latin-hypercube sampling")
-    policy.estimate_allocation(
-        n_sample, design_box.dimension, copies=5, operation="Latin-hypercube sampling"
-    )
     scramble_value = backend.scramble if scramble is None else scramble
     strength_value = backend.strength if strength is None else strength
     criterion_value = backend.criterion if criterion is None else criterion
@@ -302,21 +280,12 @@ def latin_hypercube_sample(
         criterion=criterion_value,  # type: ignore[arg-type]
         iterations=iterations_value,
     )
-    if resolved.criterion == "maximin":
-        policy.estimate_allocation(
-            n_sample * (n_sample - 1) // 2, operation="Latin maximin pairwise distances"
-        )
     result = np.empty((n_sample, design_box.dimension), dtype=np.float64)
     if n_sample == 0:
         return result
     generated = 0
     free = design_box.upper > design_box.lower
-    for batch_index in range(max_iterations):
-        policy.require_at_most(
-            (batch_index + 1) * n_sample * resolved.iterations,
-            "maximum_evaluations",
-            "Latin candidate rows",
-        )
+    for _ in range(max_iterations):
         candidates = np.tile(design_box.lower, (n_sample, 1))
         if np.any(free):
             normalized = _best_latin_hypercube(int(np.count_nonzero(free)), n_sample, rng, resolved)
@@ -426,7 +395,6 @@ def full_factorial_sample(
     n_sample: int,
     *,
     condensed: bool = False,
-    resource_policy: ResourceBudgetPolicy | None = None,
 ) -> FloatArray:
     """Generate every combination of equally spaced coordinate levels in a box.
 
@@ -442,8 +410,6 @@ def full_factorial_sample(
     condensed : bool, default=False
         If true, place levels strictly inside the bounds at ``i/(n_levels+1)``; otherwise
         include both bounds when more than one level exists.
-    resource_policy : ResourceBudgetPolicy, optional
-        Bounds total rows and known grid/output allocations before generation.
 
     Returns
     -------
@@ -460,12 +426,6 @@ def full_factorial_sample(
     _validate_count(n_sample, allow_zero=False)
     if not isinstance(condensed, bool):
         raise ValueError("condensed must be boolean")
-    policy = resource_policy or ResourceBudgetPolicy()
-    policy.require_at_most(n_sample, "maximum_samples", "factorial sampling")
-    policy.require_at_most(n_sample, "maximum_evaluations", "factorial rows")
-    policy.estimate_allocation(
-        n_sample, design_box.dimension, copies=4, operation="factorial grids"
-    )
     lower, upper = 1, n_sample
     while lower < upper:
         middle = (lower + upper) // 2
@@ -643,7 +603,6 @@ def point_hit_and_run_sample(
     rng: np.random.Generator,
     region_criterion: RegionCriterion | None = None,
     options: HitAndRunOptions | None = None,
-    resource_policy: ResourceBudgetPolicy | None = None,
 ) -> FloatArray:
     """Sample a feasible box region with a hybrid hit-and-run and adaptive ball-walk chain.
 
@@ -668,9 +627,6 @@ def point_hit_and_run_sample(
         Additional function returning one Boolean feasibility result per row inside the box.
     options : HitAndRunOptions, optional
         Initialization, transition, adaptation, and thinning controls.
-    resource_policy : ResourceBudgetPolicy, optional
-        Bounds known output/initialization/transition arrays and a conservative
-        candidate-check work estimate before drawing or invoking predicates.
 
     Returns
     -------
@@ -709,33 +665,8 @@ def point_hit_and_run_sample(
     config = options if options is not None else HitAndRunOptions()
     if config.initial_point is not None and config.initial_point.size != design_box.dimension:
         raise ValueError("initial_point width must match the design box")
-    if resource_policy is not None and not isinstance(resource_policy, ResourceBudgetPolicy):
-        raise TypeError("resource_policy must be ResourceBudgetPolicy or None")
     if n_sample == 0:
         return np.empty((0, design_box.dimension), dtype=np.float64)
-    policy = resource_policy or ResourceBudgetPolicy()
-    policy.require_at_most(n_sample, "maximum_samples", "hit-and-run samples")
-    transitions = int(config.burn_in_steps) + n_sample * int(config.thinning_steps)
-    initialization_work = (
-        1
-        + int(config.initial_random_draws)
-        + int(config.initial_line_scans) * int(config.initial_line_scan_grid_points)
-    )
-    policy.require_at_most(
-        initialization_work + transitions * (4 * int(config.line_search_iterations) + 5),
-        "maximum_evaluations",
-        "hit-and-run candidate checks",
-    )
-    retained_rows = (
-        n_sample
-        + max(int(config.burn_in_steps), int(config.thinning_steps))
-        + int(config.initial_random_draws)
-        + int(config.initial_line_scans)
-        + int(config.initial_line_scan_grid_points)
-    )
-    policy.estimate_allocation(
-        retained_rows, design_box.dimension, copies=4, operation="hit-and-run arrays"
-    )
     original_box = design_box
     original_criterion = region_criterion
     free = design_box.upper > design_box.lower
@@ -838,7 +769,6 @@ def point_hit_and_run_sample(
                     normalize_dimensions=config.thinning_normalize_dimensions,
                     metric=config.thinning_distance_metric,
                     distance_options=config.thinning_distance_options,
-                    resource_policy=policy,
                 )
                 result[sample_index - 1] = thinning[selected[0]]
             else:

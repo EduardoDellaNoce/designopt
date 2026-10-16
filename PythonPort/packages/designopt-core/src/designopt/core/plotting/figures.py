@@ -27,7 +27,6 @@ from matplotlib.text import Text
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 
 from designopt.core.io.outputs import staged_output_files
-from designopt.core.resources import ResourceBudgetPolicy
 
 if TYPE_CHECKING:
     from PIL import Image
@@ -670,7 +669,6 @@ def save_gif_video_3d_azimuth_rotation(
     duration: float = 5.0,
     frames_per_second: float = 30.0,
     maximum_frame_count: int = 10_000,
-    resource_policy: ResourceBudgetPolicy | None = None,
     elevation: float | None = None,
     save_gif: bool = True,
     gif_writer_options: Mapping[str, object] | Sequence[object] | None = None,
@@ -681,8 +679,8 @@ def save_gif_video_3d_azimuth_rotation(
     """Save a full azimuth rotation as an animated Graphics Interchange Format (GIF) file, video,
     or both.
 
-    Capture successive camera views within the frame and storage limits. Restore the caller's
-    view after success or failure.
+    Capture successive camera views within the frame limit. Restore the caller's view after
+    success or failure.
 
     Parameters
     ----------
@@ -700,11 +698,6 @@ def save_gif_video_3d_azimuth_rotation(
         Positive animation duration and frame rate.
     maximum_frame_count : int, default=10000
         Safety limit applied after rounding ``duration * frames_per_second``.
-    resource_policy : ResourceBudgetPolicy, optional
-        Limits predictable GIF frame storage before capture. The default permits at most 512
-        mebibytes (MiB) of estimated frame bytes allocated here. Allocations in the canvas
-        (drawing surface), renderer (drawing implementation), encoder (file writer), and
-        FFmpeg child process are excluded.
     save_gif, save_video : bool
         Select at least one output type.
     gif_writer_options, video_writer_options : mapping or name/value sequence
@@ -725,8 +718,6 @@ def save_gif_video_3d_azimuth_rotation(
         If output switches or writer options have unsupported types.
     ValueError
         If timing, axes, camera, writer settings, or destinations are invalid.
-    OverflowError
-        If predictable GIF frame storage exceeds resource_policy.
     RuntimeError
         If video was requested but FFmpeg is unavailable.
 
@@ -812,12 +803,6 @@ def save_gif_video_3d_azimuth_rotation(
         )
         return ()
 
-    policy = resource_policy or ResourceBudgetPolicy()
-    width, height = figure.canvas.get_width_height()
-    if save_gif:
-        policy.estimate_allocation(
-            frame_count, width, height, item_size=4, copies=2, operation="GIF frame storage"
-        )
     if save_video and not writers.is_available("ffmpeg"):
         raise RuntimeError("video export requires an FFmpeg executable available to Matplotlib")
     if save_gif:

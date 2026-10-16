@@ -1,7 +1,7 @@
 """Check core filtering, geometry, mapping composition, integration, and truss mechanics.
 
 Analytic fields and truss formulas supply independent expected numerical outputs.
-Controlled callbacks and resource limits examine batching and evaluation boundaries.
+Controlled callbacks examine batching and evaluation boundaries.
 These tests exercise Python subsystem composition with small authored inputs.
 
 pytest.mark.parametrize runs a test once for each specified input case.
@@ -26,7 +26,6 @@ from openpyxl import Workbook
 from designopt.core.evaluation import measure_to_deficit
 from designopt.core.functions import evaluate_samples
 from designopt.core.geometry import Box, ConvexPolytope
-from designopt.core.grid import compute_design_space_grid_value
 from designopt.core.integrate import integrate_runge_kutta
 from designopt.core.io import RunArchive, read_workbook_model_data
 from designopt.core.mapping import (
@@ -37,7 +36,6 @@ from designopt.core.mapping import (
 )
 from designopt.core.numdiff import hessian
 from designopt.core.regions import select_max_distance, sort_min_distance
-from designopt.core.resources import ResourceBudgetPolicy
 from designopt.core.sampling import (
     HitAndRunOptions,
     latin_hypercube_sample,
@@ -249,24 +247,6 @@ def test_hit_and_run_rejects_nan_radius_factor() -> None:
     validation."""
     with pytest.raises(ValueError, match="ball_walk_radius_update_factor"):
         HitAndRunOptions(ball_walk_radius_update_factor=np.nan)
-
-
-@pytest.mark.parametrize("operation", ["grid", "hessian"])
-def test_numerical_budgets_reject_before_callbacks(operation: str) -> None:
-    """Verify that oversized work is rejected before invoking an expensive collaborator."""
-
-    def forbidden(_: object) -> None:
-        """Fail if preflight invokes the model despite the declared evaluation limit."""
-        pytest.fail("callback evaluated beyond resource policy")
-
-    policy = ResourceBudgetPolicy(maximum_evaluations=1)
-    with pytest.raises(OverflowError, match="maximum_evaluations"):
-        if operation == "grid":
-            compute_design_space_grid_value(
-                forbidden, Box([0], [1]), number_points=2, resource_policy=policy
-            )
-        else:
-            hessian(forbidden, [[1]], resource_policy=policy)
 
 
 def test_hessian_can_omit_trace_without_changing_derivatives() -> None:

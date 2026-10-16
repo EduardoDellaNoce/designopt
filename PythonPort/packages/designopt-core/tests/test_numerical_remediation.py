@@ -2,8 +2,7 @@
 
 Fixtures are the supplied inputs and collaborators used to set up each test.
 
-Analytic derivatives and explicit resource limits distinguish valid computations from
-unrepresentable steps or excessive known work.
+Analytic derivatives distinguish valid computations from unrepresentable steps.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -32,57 +31,29 @@ from designopt.core.regions import (
     select_max_distance,
     sort_min_distance,
 )
-from designopt.core.resources import ResourceBudgetPolicy
 from designopt.core.sampling import HitAndRunOptions, point_hit_and_run_sample
 
 
-@pytest.mark.parametrize("retain_trace", [True, False])
-@pytest.mark.parametrize("differentiate", [gradient, hessian])
-def test_derivative_memory_budget_includes_response_width(
-    differentiate: object, retain_trace: bool
-) -> None:
-    """Reject derivative arrays wider than the supplied memory estimate allows."""
-
-    def quadratic(points: np.ndarray) -> np.ndarray:
-        """Return one hundred output groups with the same analytic quadratic value."""
-        return np.repeat(np.sum(points**2, axis=1)[:, None], 100, axis=1)
-
-    with pytest.raises(OverflowError, match="maximum_memory_estimate_bytes"):
-        differentiate(
-            quadratic,
-            [[0.0, 0.0]],
-            resource_policy=ResourceBudgetPolicy(maximum_memory_estimate_bytes=2_000),
-            retain_evaluation_trace=retain_trace,
-        )
-
-
-def test_hessian_sufficient_budget_preserves_analytic_result_and_tuple_channels() -> None:
-    """A shared planner admits two channels together when their arrays fit."""
+def test_hessian_returns_analytic_result_for_each_tuple_channel() -> None:
+    """Differentiate each tuple output group of a quadratic independently."""
 
     result = hessian(
         lambda rows: (np.sum(rows**2, axis=1), 3.0 * np.sum(rows**2, axis=1)),
         [[0.0, 0.0]],
-        resource_policy=ResourceBudgetPolicy(maximum_memory_estimate_bytes=10_000),
     )
     assert isinstance(result, tuple)
     assert_allclose(result[0].values[0, 0], [[2.0, 0.0], [0.0, 2.0]], atol=1e-10)
     assert_allclose(result[1].values[0, 0], [[6.0, 0.0], [0.0, 6.0]], atol=1e-10)
 
 
-def test_hessian_trace_can_be_omitted_to_fit_owned_memory_budget() -> None:
-    """Dropping stored evaluation points and values admits the same derivatives under a tighter
-    cap. Both paths include scratch arrays for stable derivative accumulation.
-    """
-
-    policy = ResourceBudgetPolicy(maximum_memory_estimate_bytes=1_000)
+def test_hessian_without_trace_keeps_derivatives_and_returns_empty_trace() -> None:
+    """Omit stored evaluation points and values without changing the derivatives."""
 
     def function(rows: np.ndarray) -> np.ndarray:
         """Return the scalar value of the controlled quadratic function."""
         return np.sum(rows**2, axis=1)
 
-    with pytest.raises(OverflowError, match="maximum_memory_estimate_bytes"):
-        hessian(function, [[0.0, 0.0]], resource_policy=policy)
-    result = hessian(function, [[0.0, 0.0]], resource_policy=policy, retain_evaluation_trace=False)
+    result = hessian(function, [[0.0, 0.0]], retain_evaluation_trace=False)
     assert_allclose(result.values[0, 0], [[2.0, 0.0], [0.0, 2.0]], atol=1e-10)
     assert result.evaluation_points.shape == (0, 2)
     assert result.function_values.shape == (0, 1)
@@ -211,11 +182,7 @@ def test_bounded_path_starts_preserve_permutation_and_literal_segments() -> None
     order, distances = sort_min_distance(rows, n_initial_points=1, normalize_dimensions=False)
     assert_array_equal(order, [0, 2, 3, 1])
     assert_allclose(distances, [0, 1, 1, 1], atol=1e-12)
-    with pytest.raises(OverflowError, match="n_initial_points"):
-        sort_min_distance(rows, resource_policy=ResourceBudgetPolicy(maximum_evaluations=20))
-    bounded, _ = sort_min_distance(
-        rows, n_initial_points=1, resource_policy=ResourceBudgetPolicy(maximum_evaluations=20)
-    )
+    bounded, _ = sort_min_distance(rows, n_initial_points=1)
     assert set(bounded) == {0, 1, 2, 3}
 
 
