@@ -21,6 +21,7 @@ from designopt.core.evaluation import (
     requirement_space_labels,
 )
 from designopt.core.functions import evaluate_samples
+from designopt.core.input_limits import InputLimits
 from designopt.core.mapping import (
     BottomUpMapping,
     CallableMapping,
@@ -36,7 +37,6 @@ from designopt.core.mapping import (
     SurrogateMappingOutput,
 )
 from designopt.core.numdiff import DerivativePolicy
-from designopt.core.resources import ResourceBudgetPolicy
 
 __all__: list[str] = [
     "BottomUpMapping",
@@ -53,9 +53,9 @@ __all__: list[str] = [
     "FixedVariableMapping",
     "FunctionalDesignBatch",
     "FunctionalDesignMapping",
+    "InputLimits",
     "MappingResult",
     "RequirementSpace",
-    "ResourceBudgetPolicy",
     "SurrogateMapping",
     "SurrogateMappingOutput",
     "deficit_to_label_score",

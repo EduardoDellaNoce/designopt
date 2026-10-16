@@ -24,8 +24,8 @@ from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 from PIL import Image
 
+from designopt.core import InputLimits
 from designopt.core.io import (
-    WorkbookReadLimits,
     get_number_digits_integer,
     preflight_workbook_worksheets,
     read_workbook_model_data,
@@ -172,10 +172,10 @@ def test_workbook_preflight_rejects_oversized_resolved_text(
 ) -> None:
     """A shared table or combined inline runs must fail the same eight-character limit."""
     path = _text_workbook(tmp_path, encoding, runs)
-    limits = WorkbookReadLimits(maximum_cell_text_length=8)
-    with pytest.raises(ValueError, match="maximum_cell_text_length"):
+    limits = InputLimits(maximum_string_length=8)
+    with pytest.raises(ValueError, match="maximum_string_length"):
         preflight_workbook_worksheets(path, limits)
-    with pytest.raises(ValueError, match="maximum_cell_text_length"):
+    with pytest.raises(ValueError, match="maximum_string_length"):
         read_workbook_model_data(path, has_header=True, quantity_columns=[1], limits=limits)
 
 
@@ -191,7 +191,7 @@ def test_workbook_text_limit_resets_per_entry_and_excludes_phonetic_annotations(
         path,
         has_header=True,
         quantity_columns=[1],
-        limits=WorkbookReadLimits(maximum_cell_text_length=8),
+        limits=InputLimits(maximum_string_length=8),
     )
     np.testing.assert_allclose(result.design_samples, [[2]], atol=1e-12)
     np.testing.assert_allclose(result.measure_samples, [[5]], atol=1e-12)

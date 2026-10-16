@@ -20,9 +20,9 @@ import numpy as np
 import openpyxl
 import pytest
 
+from designopt.core import InputLimits
 from designopt.core.io import (
     WorkbookModelData,
-    WorkbookReadLimits,
     iter_bounded_worksheet_rows,
     preflight_workbook_worksheets,
     read_workbook_model_data,
@@ -94,7 +94,7 @@ def test_missing_or_understated_dimensions_preserve_numeric_content(
             node.set("ref", dimension)
 
     _rewrite_worksheet(path, rewrite)
-    info = preflight_workbook_worksheets(path, WorkbookReadLimits())
+    info = preflight_workbook_worksheets(path, InputLimits())
     assert info[0].title == "Inputs"
     assert info[0].maximum_row == 2 and info[0].maximum_column == 2
     result = read_workbook_model_data(path, has_header=True, quantity_columns=[1])
@@ -121,7 +121,7 @@ def test_coordinate_preflight_rejects_sparse_extents_before_materialization(
 
     _rewrite_worksheet(path, rewrite)
     with pytest.raises(ValueError, match=token):
-        preflight_workbook_worksheets(path, WorkbookReadLimits(maximum_rows=3, maximum_columns=3))
+        preflight_workbook_worksheets(path, InputLimits(maximum_rows=3, maximum_columns=3))
 
 
 def test_preflight_reports_uncached_formula_coordinates(tmp_path: Path) -> None:
@@ -138,7 +138,7 @@ def test_preflight_reports_uncached_formula_coordinates(tmp_path: Path) -> None:
         cells[0].find("{*}v").text = "  "
 
     _rewrite_worksheet(path, rewrite)
-    info = preflight_workbook_worksheets(path, WorkbookReadLimits())[0]
+    info = preflight_workbook_worksheets(path, InputLimits())[0]
     assert info.uncached_formula_coordinates == frozenset({"A2"})
     assert info.formula_coordinates == frozenset({"A2", "B2"})
 
@@ -155,7 +155,7 @@ def test_streamed_cells_reject_before_broad_row_retention() -> None:
             yield (4, 5, 6)
             raise AssertionError("reader consumed rows past the first excess row")
 
-    rows = iter(iter_bounded_worksheet_rows(Sheet(), limits=WorkbookReadLimits(maximum_cells=5)))
+    rows = iter(iter_bounded_worksheet_rows(Sheet(), limits=InputLimits(maximum_cells=5)))
     assert next(rows) == (1, 2, 3)
     with pytest.raises(ValueError, match="maximum_cells"):
         next(rows)
@@ -172,12 +172,12 @@ def test_styled_read_only_cells_survive_bounded_iterator(tmp_path: Path) -> None
         workbook.save(path)
     finally:
         workbook.close()
-    info = preflight_workbook_worksheets(path, WorkbookReadLimits())[0]
+    info = preflight_workbook_worksheets(path, InputLimits())[0]
     workbook = openpyxl.load_workbook(path, read_only=True, data_only=True)
     try:
         rows = tuple(
             iter_bounded_worksheet_rows(
-                workbook.active, limits=WorkbookReadLimits(), info=info, values_only=False
+                workbook.active, limits=InputLimits(), info=info, values_only=False
             )
         )
         assert rows[1][0].fill.fgColor.rgb == "FF12AB34"
@@ -201,7 +201,7 @@ def test_preflight_rejects_unusable_numeric_formula_cache(tmp_path: Path, cached
 
     _rewrite_worksheet(path, rewrite)
     with pytest.raises(ValueError, match="formula at A2"):
-        preflight_workbook_worksheets(path, WorkbookReadLimits())
+        preflight_workbook_worksheets(path, InputLimits())
 
 
 def test_preflight_reports_formula_locations_without_explicit_cell_references(
@@ -224,6 +224,6 @@ def test_preflight_reports_formula_locations_without_explicit_cell_references(
         cells[0].find("{*}v").text = None
 
     _rewrite_worksheet(path, rewrite)
-    info = preflight_workbook_worksheets(path, WorkbookReadLimits())[0]
+    info = preflight_workbook_worksheets(path, InputLimits())[0]
     assert info.formula_coordinates == frozenset({"A2"})
     assert info.uncached_formula_coordinates == frozenset({"A2"})

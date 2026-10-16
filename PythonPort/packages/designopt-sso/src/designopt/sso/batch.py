@@ -33,13 +33,12 @@ from typing import Any, Protocol, cast
 import numpy as np
 
 from designopt.core.arrays import ImmutableArrayRecord
+from designopt.core.input_limits import InputLimits
 from designopt.core.io import (
-    WorkbookReadLimits,
     iter_bounded_worksheet_rows,
     parse_spreadsheet_value,
     preflight_workbook_worksheets,
 )
-from designopt.core.resources import ResourceBudgetPolicy
 
 from ._geometry_policy import GeometryWorkPolicy
 from .box import (
@@ -216,18 +215,18 @@ class BatchSsoRun(ImmutableArrayRecord):
     optimization_result: SsoResult | None
 
 
-def _parse_value(value: object, *, resource_policy: ResourceBudgetPolicy | None) -> object:
+def _parse_value(value: object, *, limits: InputLimits) -> object:
     """Parse one spreadsheet value, mapping blank cells/strings to ``None``."""
     if value is None:
         return None
     if isinstance(value, str) and not value.strip():
         return None
-    return parse_spreadsheet_value(value, resource_policy=resource_policy)
+    return parse_spreadsheet_value(value, limits=limits)
 
 
 def _csv_rows(
     path: Path,
-    limits: WorkbookReadLimits,
+    limits: InputLimits,
 ) -> tuple[list[str], list[dict[str, object]]]:
     """Read a UTF-8-with-byte order mark (BOM)-compatible comma-separated values (CSV) into headers
     and row mappings.
@@ -240,10 +239,10 @@ def _csv_rows(
                 f"batch CSV contains {len(headers):,} columns; the configured limit is "
                 f"{limits.maximum_columns:,}"
             )
-        if any(len(header) > limits.maximum_cell_text_length for header in headers):
+        if any(len(header) > limits.maximum_string_length for header in headers):
             raise ValueError(
                 "batch CSV header exceeds the configured "
-                f"{limits.maximum_cell_text_length:,}-character cell limit"
+                f"{limits.maximum_string_length:,}-character cell limit"
             )
         if len(headers) > limits.maximum_cells:
             raise ValueError("batch CSV header exceeds maximum_cells")
@@ -259,10 +258,10 @@ def _csv_rows(
                 raise ValueError(f"batch CSV row {index} has a different width from its headers")
             values = cast(dict[str, object], row)
             for value in values.values():
-                if isinstance(value, str) and len(value) > limits.maximum_cell_text_length:
+                if isinstance(value, str) and len(value) > limits.maximum_string_length:
                     raise ValueError(
                         f"batch CSV cell contains {len(value):,} characters; the configured "
-                        f"limit is {limits.maximum_cell_text_length:,}"
+                        f"limit is {limits.maximum_string_length:,}"
                     )
             rows.append(values)
         return headers, rows
@@ -270,7 +269,7 @@ def _csv_rows(
 
 def _workbook_rows(
     path: Path,
-    limits: WorkbookReadLimits,
+    limits: InputLimits,
 ) -> tuple[list[str], list[dict[str, object]]]:
     """Read the active Excel sheet in value-only mode and close the workbook."""
     try:
@@ -295,20 +294,20 @@ def _workbook_rows(
                 f"batch worksheet contains {len(headers):,} columns; the configured limit is "
                 f"{limits.maximum_columns:,}"
             )
-        if any(len(header) > limits.maximum_cell_text_length for header in headers):
+        if any(len(header) > limits.maximum_string_length for header in headers):
             raise ValueError(
                 "batch worksheet header exceeds the configured "
-                f"{limits.maximum_cell_text_length:,}-character cell limit"
+                f"{limits.maximum_string_length:,}-character cell limit"
             )
         rows: list[dict[str, object]] = []
         for row in values:
             if len(row) != len(headers):
                 raise ValueError("batch worksheet rows must match the header column count")
             for value in row:
-                if isinstance(value, str) and len(value) > limits.maximum_cell_text_length:
+                if isinstance(value, str) and len(value) > limits.maximum_string_length:
                     raise ValueError(
                         f"batch worksheet cell contains {len(value):,} characters; the "
-                        f"configured limit is {limits.maximum_cell_text_length:,}"
+                        f"configured limit is {limits.maximum_string_length:,}"
                     )
             rows.append(dict(zip(headers, row, strict=True)))
         return headers, rows
@@ -319,7 +318,7 @@ def _workbook_rows(
 def read_batch_cases(
     filename: str | Path,
     *,
-    limits: WorkbookReadLimits | ResourceBudgetPolicy | None = None,
+    limits: InputLimits | None = None,
 ) -> tuple[BatchCase, ...]:
     """Read cases from a comma-separated values (CSV) or Excel batch table.
 
@@ -328,16 +327,17 @@ def read_batch_cases(
     filename : str or pathlib.Path
         ``.csv``, ``.xlsx``, or ``.xlsm`` file.  Excel support requires the
         package's optional ``io`` dependency.
-    limits : WorkbookReadLimits or ResourceBudgetPolicy or None, optional
-        Resource policy for CSV or workbook bytes, rows, columns, cells, and text.
+    limits : InputLimits or None, optional
+        Limits for CSV or workbook bytes, rows, columns, cells, text, and option literals.
+        ``None`` selects ``InputLimits()``.
 
     Returns
     -------
     tuple of BatchCase
         Cases in source-row order. Empty option cells become ``None`` and inherit
         fixed run policies. IDs are stripped of surrounding whitespace; blank IDs reject.
-        Row/cell limits include the header in both CSV and Excel. Shared resource
-        policies also bound parsed literal depth and produced elements.
+        Row/cell limits include the header in both CSV and Excel. The literal depth and
+        element limits bound each parsed option value.
 
     Raises
     ------
@@ -349,15 +349,9 @@ def read_batch_cases(
     """
 
     path = Path(filename)
-    resource_limits = (
-        WorkbookReadLimits.from_policy(limits)
-        if isinstance(limits, ResourceBudgetPolicy)
-        else WorkbookReadLimits()
-        if limits is None
-        else limits
-    )
-    if not isinstance(resource_limits, WorkbookReadLimits):
-        raise TypeError("limits must be WorkbookReadLimits, ResourceBudgetPolicy, or None")
+    resource_limits = InputLimits() if limits is None else limits
+    if not isinstance(resource_limits, InputLimits):
+        raise TypeError("limits must be InputLimits or None")
     if path.is_file() and path.stat().st_size > resource_limits.maximum_file_bytes:
         raise ValueError(
             f"batch input is {path.stat().st_size:,} bytes; the configured limit is "
@@ -376,7 +370,6 @@ def read_batch_cases(
         raise ValueError("batch table must contain exact ID and ReferenceID columns")
     option_names = [name for name in headers if name not in required]
     cases: list[BatchCase] = []
-    literal_policy = limits if isinstance(limits, ResourceBudgetPolicy) else None
     for row_number, row in enumerate(rows, start=2):
         raw_id = row["ID"]
         if raw_id is None or not str(raw_id).strip():
@@ -386,7 +379,7 @@ def read_batch_cases(
                 str(raw_id).strip(),
                 "" if row["ReferenceID"] is None else str(row["ReferenceID"]).strip(),
                 {
-                    name: _parse_value(row.get(name), resource_policy=literal_policy)
+                    name: _parse_value(row.get(name), limits=resource_limits)
                     for name in option_names
                 },
             )
@@ -525,7 +518,7 @@ def batch_sso_stochastic_analysis(
     component_postprocessor: Callable[[ComponentOptimizationResult], ComponentRunMetrics] = (
         postprocess_components
     ),
-    input_limits: WorkbookReadLimits | ResourceBudgetPolicy | None = None,
+    input_limits: InputLimits | None = None,
     seed: int | None = None,
 ) -> BatchSsoResult:
     """Run reproducible box or component solution space optimization (SSO) batches.
@@ -550,8 +543,8 @@ def batch_sso_stochastic_analysis(
         Optimizers for the selected box or component workflow.
     box_postprocessor, component_postprocessor : callable
         Convert full optimization results into scientific metric summaries.
-    input_limits : WorkbookReadLimits or ResourceBudgetPolicy or None
-        Resource limits for input comma-separated values (CSV) or workbook tables.
+    input_limits : InputLimits or None
+        Limits for input comma-separated values (CSV) or workbook tables.
     seed : int or None
         A non-None seed initializes every case independently and overrides its
         prepared ``random_state``. ``None`` uses each explicit case state, or a
@@ -1268,7 +1261,7 @@ def iter_batch_sso_stochastic_analysis(
     component_postprocessor: Callable[[ComponentOptimizationResult], ComponentRunMetrics] = (
         postprocess_components
     ),
-    input_limits: WorkbookReadLimits | ResourceBudgetPolicy | None = None,
+    input_limits: InputLimits | None = None,
     seed: int | None = None,
     retain_optimization_results: bool = True,
 ) -> Iterator[BatchSsoRun]:
@@ -1299,8 +1292,8 @@ def iter_batch_sso_stochastic_analysis(
         Component-SSO optimizer used when ``component_layout`` is supplied.
     component_postprocessor : callable
         Converts each component optimization result to its batch metrics.
-    input_limits : WorkbookReadLimits or ResourceBudgetPolicy or None, optional
-        Resource limits used only when ``cases`` is a comma-separated values (CSV) or workbook path.
+    input_limits : InputLimits or None, optional
+        Limits used only when ``cases`` is a comma-separated values (CSV) or workbook path.
     seed : int, optional
         A non-None seed initializes every case independently and overrides its
         prepared ``random_state``. ``None`` uses each explicit case state, or a

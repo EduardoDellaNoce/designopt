@@ -28,6 +28,7 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
+from designopt.core import InputLimits
 from designopt.core.integrate import RungeKuttaMethod, integrate_runge_kutta
 from designopt.core.io import (
     ConsoleLogging,
@@ -47,7 +48,6 @@ from designopt.core.numdiff import (
     hessian,
     signal_derivative,
 )
-from designopt.core.resources import ResourceBudgetPolicy
 from designopt.core.signal import (
     derivative_with_low_pass_filter,
     low_pass_filter_first_order,
@@ -425,19 +425,19 @@ class SpreadsheetAndArchiveTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            policy = ResourceBudgetPolicy(maximum_samples=321)
+            limits = InputLimits(maximum_rows=321)
             with RunArchive(
                 "evidence",
                 root=root,
                 start_logging=False,
-                resource_policy=policy,
+                input_limits=limits,
                 work_estimates={"projection_samples": 123},
             ) as archive:
                 assert archive.path is not None
                 payload = json.loads(
                     (archive.path / "Resource Policy.json").read_text(encoding="utf-8")
                 )
-            self.assertEqual(payload["policy"]["maximum_samples"], 321)
+            self.assertEqual(payload["policy"]["maximum_rows"], 321)
             self.assertEqual(payload["work_estimates"]["projection_samples"], 123)
 
             with self.assertRaisesRegex(ValueError, "finite nonnegative"):
@@ -445,7 +445,7 @@ class SpreadsheetAndArchiveTests(unittest.TestCase):
                     "invalid",
                     root=root,
                     start_logging=False,
-                    resource_policy=policy,
+                    input_limits=limits,
                     work_estimates={"bad": -1},
                 ).__enter__()
             self.assertFalse((root / "RESULTS" / "invalid").exists())

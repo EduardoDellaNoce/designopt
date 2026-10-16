@@ -14,7 +14,7 @@ import re
 import numpy as np
 from numpy.typing import NDArray
 
-from designopt.core.resources import ResourceBudgetPolicy
+from designopt.core.input_limits import InputLimits
 
 type SpreadsheetScalar = float | bool | str
 type SpreadsheetValue = SpreadsheetScalar | NDArray[np.float64] | list[list[object]]
@@ -29,7 +29,7 @@ def parse_spreadsheet_value(
     maximum_text_length: int = 1_000_000,
     maximum_nesting_depth: int = 32,
     maximum_elements: int = 100_000,
-    resource_policy: ResourceBudgetPolicy | None = None,
+    limits: InputLimits | None = None,
 ) -> SpreadsheetValue | object:
     """Parse numbers, strings, numeric matrices, and cell arrays from spreadsheet text.
     text.
@@ -47,8 +47,8 @@ def parse_spreadsheet_value(
         Maximum nested cell-array depth.
     maximum_elements : int, default=100_000
         Maximum scalar elements produced or accepted from one cell.
-    resource_policy : ResourceBudgetPolicy | None, optional
-        Shared policy whose string, literal-depth, and literal-element limits further
+    limits : InputLimits | None, optional
+        Input limits whose string-length, literal-depth, and literal-element fields further
         tighten the explicit parser limits.
 
     Returns
@@ -61,7 +61,7 @@ def parse_spreadsheet_value(
     Raises
     ------
     TypeError
-        If the input, explicit integer limits, or resource_policy has an unsupported type.
+        If the input, explicit integer limits, or ``limits`` has an unsupported type.
     ValueError
         If a bracketed literal is malformed, has unequal row lengths, or contains
         unsupported elements, or exceeds a text, depth, or element limit.
@@ -75,15 +75,12 @@ def parse_spreadsheet_value(
     these limits are not a peak-memory guarantee.
     """
 
-    if resource_policy is not None:
-        if not isinstance(resource_policy, ResourceBudgetPolicy):
-            raise TypeError("resource_policy must be ResourceBudgetPolicy or None")
-        maximum_text_length = min(maximum_text_length, resource_policy.maximum_string_length)
-        maximum_nesting_depth = min(
-            maximum_nesting_depth,
-            resource_policy.maximum_literal_depth,
-        )
-        maximum_elements = min(maximum_elements, resource_policy.maximum_literal_elements)
+    if limits is not None:
+        if not isinstance(limits, InputLimits):
+            raise TypeError("limits must be InputLimits or None")
+        maximum_text_length = min(maximum_text_length, limits.maximum_string_length)
+        maximum_nesting_depth = min(maximum_nesting_depth, limits.maximum_literal_depth)
+        maximum_elements = min(maximum_elements, limits.maximum_literal_elements)
     for name, value in (
         ("maximum_text_length", maximum_text_length),
         ("maximum_nesting_depth", maximum_nesting_depth),

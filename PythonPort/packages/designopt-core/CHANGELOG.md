@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- Behavior change: Merge `ResourceBudgetPolicy` and `WorkbookReadLimits` into one reader-limit type, `InputLimits`.
+  Import it from `designopt.core`. Its module is `designopt.core.input_limits`.
+  Remove the module `designopt.core.resources` and the export `designopt.core.io.WorkbookReadLimits`.
+  `InputLimits` keeps these fields with unchanged defaults: `maximum_file_bytes`, `maximum_archive_members`,
+  `maximum_archive_expanded_bytes`, `maximum_archive_compression_ratio`, `maximum_rows`, `maximum_columns`,
+  `maximum_cells`, `maximum_string_length`, `maximum_literal_depth`, and `maximum_literal_elements`.
+  `maximum_string_length` replaces `WorkbookReadLimits.maximum_cell_text_length`. Its default stays 1,000,000 characters.
+  Workbook text-length errors now name `maximum_string_length`. The fields are keyword-only.
+  Remove the fields that no reader enforced: `maximum_sheets`, `maximum_variables`, `maximum_pairs`, `maximum_samples`,
+  `maximum_evaluations`, `maximum_figures`, `maximum_output_rows`, `maximum_output_bytes`,
+  `maximum_memory_estimate_bytes`, and `maximum_wall_time_seconds`.
+  Remove `require_at_most`, `estimate_allocation`, and `WorkbookReadLimits.from_policy`.
+  `read_workbook_model_data` and `preflight_workbook_worksheets` accept only `InputLimits`.
+  `parse_spreadsheet_value` renames `resource_policy` to `limits`.
+  `RunArchive` and `save_diary_files` rename `resource_policy` to `input_limits`.
+  `Resource Policy.json` keeps its name and keys and records the remaining fields.
+  Results for accepted inputs are unchanged.
 - Behavior change: Remove `ResourceBudgetPolicy` governance from numerical and plotting functions.
   These functions do not read untrusted input. File readers keep their limits.
   Remove the `resource_policy` parameter and the policy caps that it enforced.

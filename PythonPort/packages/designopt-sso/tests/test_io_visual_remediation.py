@@ -20,8 +20,8 @@ from mpl_toolkits.mplot3d import proj3d
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 from scipy.spatial import ConvexHull
 
-from designopt.core import DeficitScoringPolicy, ResourceBudgetPolicy
-from designopt.core.io import WorkbookReadLimits, parse_spreadsheet_value
+from designopt.core import DeficitScoringPolicy, InputLimits
+from designopt.core.io import parse_spreadsheet_value
 from designopt.sso import (
     BatchCase,
     Box,
@@ -83,23 +83,23 @@ def _table(tmp_path: Path, suffix: str, rows: list[list[object]]) -> Path:
 
 @pytest.mark.parametrize("suffix", [".csv", ".xlsx"])
 @pytest.mark.parametrize(
-    "policy,literal,token",
+    "limits,literal,token",
     [
-        (ResourceBudgetPolicy(maximum_literal_elements=1), "[1 2]", "elements"),
-        (ResourceBudgetPolicy(maximum_literal_depth=1), "{{1}}", "depth"),
+        (InputLimits(maximum_literal_elements=1), "[1 2]", "elements"),
+        (InputLimits(maximum_literal_depth=1), "{{1}}", "depth"),
     ],
 )
-def test_batch_forwards_literal_policy(
-    tmp_path: Path, suffix: str, policy: ResourceBudgetPolicy, literal: str, token: str
+def test_batch_forwards_literal_limits(
+    tmp_path: Path, suffix: str, limits: InputLimits, literal: str, token: str
 ) -> None:
     """Direct, comma-separated values (CSV) and Excel workbook (XLSX) parsing enforce the same
-    literal element/depth policy.
+    literal element/depth limits.
     """
     path = _table(tmp_path, suffix, [["ID", "ReferenceID", "Vector"], ["case", "", literal]])
     with pytest.raises(ValueError, match=token):
-        parse_spreadsheet_value(literal, resource_policy=policy)
+        parse_spreadsheet_value(literal, limits=limits)
     with pytest.raises(ValueError, match=token):
-        read_batch_cases(path, limits=policy)
+        read_batch_cases(path, limits=limits)
 
 
 @pytest.mark.parametrize("suffix", [".csv", ".xlsx"])
@@ -140,7 +140,7 @@ def test_csv_and_workbook_share_header_inclusive_caps(
     path = _table(
         tmp_path, suffix, [["ID", "ReferenceID"]] + [[str(index), ""] for index in range(rows)]
     )
-    limits = WorkbookReadLimits(maximum_rows=maximum_rows, maximum_cells=maximum_cells)
+    limits = InputLimits(maximum_rows=maximum_rows, maximum_cells=maximum_cells)
     if allowed:
         cases = read_batch_cases(path, limits=limits)
         assert tuple(case.id for case in cases) == tuple(str(index) for index in range(rows))

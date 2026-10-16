@@ -17,7 +17,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from numpy.typing import NDArray
 
-from designopt.core.io import WorkbookReadLimits
+from designopt.core import InputLimits
 from designopt.sso import (
     BatchCase,
     BoundingBoxRegion,
@@ -942,11 +942,11 @@ class UtilityTests(unittest.TestCase):
             path = Path(directory) / "batch.csv"
             path.write_text("ID,ReferenceID\na,r\nb,r\n", encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "1-row limit"):
-                read_batch_cases(path, limits=WorkbookReadLimits(maximum_rows=1))
+                read_batch_cases(path, limits=InputLimits(maximum_rows=1))
             with self.assertRaisesRegex(ValueError, "character"):
                 read_batch_cases(
                     path,
-                    limits=WorkbookReadLimits(maximum_cell_text_length=1),
+                    limits=InputLimits(maximum_string_length=1),
                 )
 
     def test_headless_xray_and_plot(self) -> None:

@@ -19,7 +19,8 @@ from types import SimpleNamespace
 import numpy as np
 from numpy.testing import assert_allclose
 
-from designopt.core.io import WorkbookReadLimits, read_workbook_model_data
+from designopt.core import InputLimits
+from designopt.core.io import read_workbook_model_data
 
 
 def _write_workbook(path: Path, sheets: Sequence[Sequence[Sequence[object]]]) -> None:
@@ -179,13 +180,13 @@ class WorkbookDataTests(unittest.TestCase):
             ),
             (
                 _FakeWorkbook([_FakeWorksheet((("A",), (1,), (2,)))]),
-                {"limits": WorkbookReadLimits(maximum_rows=2)},
+                {"limits": InputLimits(maximum_rows=2)},
                 "maximum_rows",
             ),
             (
                 _FakeWorkbook([_FakeWorksheet((("A",), ("12345",)))]),
-                {"limits": WorkbookReadLimits(maximum_cell_text_length=4)},
-                "maximum_cell_text_length",
+                {"limits": InputLimits(maximum_string_length=4)},
+                "maximum_string_length",
             ),
         )
         for workbook, options, token in cases:

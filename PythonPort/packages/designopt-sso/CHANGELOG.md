@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Behavior change: `read_batch_cases(limits=...)`, `batch_sso_stochastic_analysis(input_limits=...)`, and
+  `iter_batch_sso_stochastic_analysis(input_limits=...)` accept only `designopt.core.InputLimits` or `None`.
+  `InputLimits` replaces `WorkbookReadLimits` and `ResourceBudgetPolicy`.
+  Batch literal parsing now always applies the literal depth and element limits of the supplied `InputLimits`.
+  Before, it applied them only for a `ResourceBudgetPolicy` and otherwise used the parser defaults.
+  The defaults are equal (depth 32, 100,000 elements). Default limits and results are unchanged.
+  Text-length limits use `maximum_string_length`, which replaces `maximum_cell_text_length`.
 - Behavior change: Remove resource governance from the SSO optimizers, samplers, trimming, family grouping, and plotting.
   These functions do not read untrusted input. Batch file readers and X-Ray keep their limits.
   Remove `SsoResourcePolicy` and the `resources` field of `BoxSsoOptions` and `ComponentSsoOptions`.

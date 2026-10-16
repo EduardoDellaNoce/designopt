@@ -60,8 +60,10 @@ Before box truncation, a nonzero ray move has L1 length `growth_rate`.
 Labeling separately compares nearest-positive-sample distances under the selected metric, which defaults to Euclidean distance.
 The same `growth_rate` supplies that distance threshold. Changing the metric can change labels without changing radial moves.
 
-`ResourceBudgetPolicy` limits untrusted file input, such as workbook archives and spreadsheet literal text.
-Numerical and plotting functions take no resource policy.
+`InputLimits` limits untrusted file input: file bytes, ZIP archive members and expansion, table extents, text length, and spreadsheet literals.
+Workbook readers, the spreadsheet literal parser, and the `designopt.sso` batch-table reader take one `InputLimits` object.
+A reader rejects input that exceeds a limit before it creates the related data.
+Numerical and plotting functions take no input limits.
 Their method options, such as sample counts, iteration budgets, and grid sizes, set their work.
 
 Single-point design grids and initialization scans use the interval midpoint.

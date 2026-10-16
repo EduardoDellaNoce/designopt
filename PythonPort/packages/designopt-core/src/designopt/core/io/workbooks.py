@@ -16,9 +16,9 @@ from __future__ import annotations
 import posixpath
 import re
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass, fields
+from dataclasses import dataclass
 from importlib import import_module
-from numbers import Integral, Real
+from numbers import Integral
 from pathlib import Path
 from typing import Protocol, cast
 from zipfile import BadZipFile, ZipFile, ZipInfo
@@ -26,7 +26,7 @@ from zipfile import BadZipFile, ZipFile, ZipInfo
 import numpy as np
 
 from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
-from designopt.core.resources import ResourceBudgetPolicy
+from designopt.core.input_limits import InputLimits
 
 
 class _Worksheet(Protocol):
@@ -64,88 +64,6 @@ class _Workbook(Protocol):
 
     def close(self) -> None:
         """Close the workbook and its backing archive, if present."""
-
-
-@dataclass(frozen=True, slots=True)
-class WorkbookReadLimits:
-    """Store limits for workbook bytes, archive expansion, and loaded worksheet data.
-
-    XML means Extensible Markup Language.
-
-    Check known sizes before parsing and enforce row and cell limits during reading.
-
-    Parameters
-    ----------
-    maximum_file_bytes : int
-        Maximum compressed workbook file size when the input path exists.
-    maximum_rows : int
-        Maximum rows read from one worksheet, including its optional header.
-    maximum_columns : int
-        Maximum columns read from one worksheet.
-    maximum_cells : int
-        Maximum row-column cells read from one worksheet.
-    maximum_cell_text_length : int
-        Maximum characters accepted from one text cell.
-    maximum_archive_members : int
-        Maximum members in the Excel Open XML workbook (XLSX) ZIP container.
-    maximum_archive_expanded_bytes : int
-        Maximum sum of declared uncompressed member sizes.
-    maximum_archive_compression_ratio : float
-        Maximum expanded-to-compressed ratio of one member.
-    """
-
-    maximum_file_bytes: int = 50 * 1024 * 1024
-    maximum_rows: int = 200_000
-    maximum_columns: int = 1024
-    maximum_cells: int = 5_000_000
-    maximum_cell_text_length: int = 1_000_000
-    maximum_archive_members: int = 2_048
-    maximum_archive_expanded_bytes: int = 200 * 1024 * 1024
-    maximum_archive_compression_ratio: float = 200.0
-
-    def __post_init__(self) -> None:
-        """Require positive integer limits and a positive finite compression ratio."""
-        for item in fields(self):
-            value = getattr(self, item.name)
-            if item.name == "maximum_archive_compression_ratio":
-                if isinstance(value, bool) or not isinstance(value, Real):
-                    raise TypeError(f"{item.name} must be a positive finite number")
-                if not np.isfinite(value) or value <= 0:
-                    raise ValueError(f"{item.name} must be a positive finite number")
-                continue
-            if isinstance(value, bool) or not isinstance(value, int):
-                raise TypeError(f"{item.name} must be a positive integer")
-            if value <= 0:
-                raise ValueError(f"{item.name} must be a positive integer")
-
-    @classmethod
-    def from_policy(cls, policy: ResourceBudgetPolicy) -> WorkbookReadLimits:
-        """Create workbook-specific limits from the shared resource policy.
-
-        Parameters
-        ----------
-        policy : ResourceBudgetPolicy
-            Explicit shared policy supplied at a public workflow boundary.
-
-        Returns
-        -------
-        WorkbookReadLimits
-            Workbook-specific limits whose fields cannot be reassigned. Workbook and
-            comma-separated value (CSV) readers use these limits.
-        """
-
-        if not isinstance(policy, ResourceBudgetPolicy):
-            raise TypeError("policy must be ResourceBudgetPolicy")
-        return cls(
-            maximum_file_bytes=policy.maximum_file_bytes,
-            maximum_rows=policy.maximum_rows,
-            maximum_columns=policy.maximum_columns,
-            maximum_cells=policy.maximum_cells,
-            maximum_cell_text_length=policy.maximum_string_length,
-            maximum_archive_members=policy.maximum_archive_members,
-            maximum_archive_expanded_bytes=policy.maximum_archive_expanded_bytes,
-            maximum_archive_compression_ratio=policy.maximum_archive_compression_ratio,
-        )
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -204,7 +122,7 @@ def read_workbook_model_data(
     *,
     quantity_columns: Integral | Sequence[object] = (),
     has_header: bool,
-    limits: WorkbookReadLimits | ResourceBudgetPolicy | None = None,
+    limits: InputLimits | None = None,
     workbook_loader: Callable[..., object] | None = None,
 ) -> WorkbookModelData:
     """Read paired design and measure samples from a one- or two-sheet ``.xlsx`` workbook.
@@ -223,8 +141,8 @@ def read_workbook_model_data(
     has_header : bool
         Treat the first row of each sheet as names. Missing names become ``Column1``,
         ``Column2``, and so on.
-    limits : WorkbookReadLimits or ResourceBudgetPolicy or None, optional
-        Resource policy. ``None`` selects conservative default limits.
+    limits : InputLimits or None, optional
+        File, archive, worksheet, and cell-text limits. ``None`` selects ``InputLimits()``.
     workbook_loader : callable or None, optional
         Load a workbook with the keyword arguments ``filename``, ``read_only=True``, and
         ``data_only=True``. Return an object exposing ``worksheets`` and ``close()``.
@@ -263,15 +181,9 @@ def read_workbook_model_data(
     selected_columns = _validate_quantity_columns(quantity_columns)
     if not isinstance(has_header, bool):
         raise TypeError("has_header must be boolean")
-    resource_limits = (
-        WorkbookReadLimits.from_policy(limits)
-        if isinstance(limits, ResourceBudgetPolicy)
-        else WorkbookReadLimits()
-        if limits is None
-        else limits
-    )
-    if not isinstance(resource_limits, WorkbookReadLimits):
-        raise TypeError("limits must be WorkbookReadLimits, ResourceBudgetPolicy, or None")
+    resource_limits = InputLimits() if limits is None else limits
+    if not isinstance(resource_limits, InputLimits):
+        raise TypeError("limits must be InputLimits or None")
     if workbook_loader is not None and not callable(workbook_loader):
         raise TypeError("workbook_loader must be callable or None")
     path = Path(filename)
@@ -343,7 +255,7 @@ def read_workbook_model_data(
         workbook.close()
 
 
-def validate_workbook_archive(path: Path, limits: WorkbookReadLimits) -> None:
+def validate_workbook_archive(path: Path, limits: InputLimits) -> None:
     """Validate the ZIP file archive metadata in an Excel Open Extensible Markup Language (XML)
     (XLSX) workbook before loading cells.
 
@@ -351,18 +263,18 @@ def validate_workbook_archive(path: Path, limits: WorkbookReadLimits) -> None:
     ----------
     path : pathlib.Path
         Existing workbook container.
-    limits : WorkbookReadLimits
+    limits : InputLimits
         Member, expanded-byte and compression-ratio limits.
 
     Returns
     -------
     None
-        Return after all members satisfy the policy.
+        Return after all members satisfy the limits.
 
     Raises
     ------
     ValueError
-        If the ZIP is unreadable or any archive member violates the policy.
+        If the ZIP is unreadable or any archive member violates a limit.
     """
 
     try:
@@ -482,7 +394,7 @@ class WorksheetXMLInfo:
     formula_coordinates: frozenset[str] = frozenset()
 
 
-def _xml_coordinate(value: str, limits: WorkbookReadLimits) -> tuple[int, int]:
+def _xml_coordinate(value: str, limits: InputLimits) -> tuple[int, int]:
     """Decode a bounded Excel Open XML (XLSX) cell coordinate without allocating a grid.
 
     XML means Extensible Markup Language.
@@ -492,7 +404,7 @@ def _xml_coordinate(value: str, limits: WorkbookReadLimits) -> tuple[int, int]:
     value : str
         Cell coordinate with a letter column and positive row number, such as ``B12``,
         without a sheet name.
-    limits : WorkbookReadLimits
+    limits : InputLimits
         Hard row and column limits, enforced while decoding to avoid creating arbitrarily
         large integers from malicious coordinate attributes.
 
@@ -539,7 +451,7 @@ def _xml_cell_coordinate(row: int, column: int) -> str:
     return "".join(reversed(letters)) + str(row)
 
 
-def _check_sheet_extent(rows: int, columns: int, limits: WorkbookReadLimits) -> None:
+def _check_sheet_extent(rows: int, columns: int, limits: InputLimits) -> None:
     """Reject worksheet extents above the row, column, or cell budgets, including header rows."""
     if rows > limits.maximum_rows:
         raise ValueError("worksheet exceeds maximum_rows")
@@ -550,7 +462,7 @@ def _check_sheet_extent(rows: int, columns: int, limits: WorkbookReadLimits) -> 
 
 
 def preflight_workbook_worksheets(
-    filename: str | Path, limits: WorkbookReadLimits | ResourceBudgetPolicy
+    filename: str | Path, limits: InputLimits
 ) -> tuple[WorksheetXMLInfo, ...]:
     """Validate archive metadata, cell text, and coordinates before OpenPyXL loads cell objects.
 
@@ -562,7 +474,7 @@ def preflight_workbook_worksheets(
     filename : path_like
         Existing Excel Open XML workbook (XLSX)/macro-enabled Excel Open XML workbook (XLSM)
         ZIP container.
-    limits : WorkbookReadLimits or ResourceBudgetPolicy
+    limits : InputLimits
         File, archive, row, column, cell and text limits. Row and cell budgets include
         headers and empty cells in the rectangular worksheet extent.
 
@@ -588,17 +500,12 @@ def preflight_workbook_worksheets(
     they do not form the resolved cell value. The bounded row iterator checks resolved values
     again after loading.
     """
-    policy = (
-        WorkbookReadLimits.from_policy(limits)
-        if isinstance(limits, ResourceBudgetPolicy)
-        else limits
-    )
-    if not isinstance(policy, WorkbookReadLimits):
-        raise TypeError("limits must be WorkbookReadLimits or ResourceBudgetPolicy")
+    if not isinstance(limits, InputLimits):
+        raise TypeError("limits must be InputLimits")
     path = Path(filename)
-    if path.stat().st_size > policy.maximum_file_bytes:
+    if path.stat().st_size > limits.maximum_file_bytes:
         raise ValueError("workbook exceeds maximum_file_bytes")
-    validate_workbook_archive(path, policy)
+    validate_workbook_archive(path, limits)
     try:
         from defusedxml.common import DefusedXmlException
         from defusedxml.ElementTree import ParseError, iterparse, parse
@@ -632,10 +539,8 @@ def preflight_workbook_worksheets(
                         elif event == "end" and tag == "t":
                             if not phonetic_depth:
                                 entry_length += len(node.text or "")
-                                if entry_length > policy.maximum_cell_text_length:
-                                    raise ValueError(
-                                        "workbook cell exceeds maximum_cell_text_length"
-                                    )
+                                if entry_length > limits.maximum_string_length:
+                                    raise ValueError("workbook cell exceeds maximum_string_length")
                             node.clear()
                         elif event == "end" and tag == "si" and table is not None:
                             table.clear()
@@ -673,10 +578,10 @@ def preflight_workbook_worksheets(
                             reference = node.attrib.get("ref", "")
                             if reference:
                                 end_row, end_column = _xml_coordinate(
-                                    reference.split(":")[-1], policy
+                                    reference.split(":")[-1], limits
                                 )
                                 rows, columns = max(rows, end_row), max(columns, end_column)
-                                _check_sheet_extent(rows, columns, policy)
+                                _check_sheet_extent(rows, columns, limits)
                         elif event == "start" and tag == "c":
                             cell_text_length = 0
                         elif event == "start" and tag == "rPh":
@@ -694,11 +599,11 @@ def preflight_workbook_worksheets(
                                 raise ValueError("worksheet contains an invalid row coordinate")
                             column_index = 0
                             rows = max(rows, row_index)
-                            _check_sheet_extent(rows, columns, policy)
+                            _check_sheet_extent(rows, columns, limits)
                         elif event == "end" and tag == "c":
                             coordinate = node.attrib.get("r")
                             if coordinate is not None:
-                                cell_row, column_index = _xml_coordinate(coordinate, policy)
+                                cell_row, column_index = _xml_coordinate(coordinate, limits)
                             else:
                                 cell_row, column_index = row_index, column_index + 1
                                 if cell_row < 1:
@@ -706,8 +611,8 @@ def preflight_workbook_worksheets(
                                 coordinate = _xml_cell_coordinate(cell_row, column_index)
                             rows, columns = max(rows, cell_row), max(columns, column_index)
                             produced += 1
-                            _check_sheet_extent(rows, columns, policy)
-                            if produced > policy.maximum_cells:
+                            _check_sheet_extent(rows, columns, limits)
+                            if produced > limits.maximum_cells:
                                 raise ValueError("worksheet exceeds maximum_cells")
                             children = {child.tag.rsplit("}", 1)[-1]: child for child in node}
                             if "f" in children:
@@ -733,8 +638,8 @@ def preflight_workbook_worksheets(
                         elif event == "end" and tag == "t":
                             if not phonetic_depth:
                                 cell_text_length += len(node.text or "")
-                            if cell_text_length > policy.maximum_cell_text_length:
-                                raise ValueError("workbook cell exceeds maximum_cell_text_length")
+                            if cell_text_length > limits.maximum_string_length:
+                                raise ValueError("workbook cell exceeds maximum_string_length")
                         elif event == "end" and tag == "row":
                             node.clear()
                 result.append(
@@ -755,7 +660,7 @@ def preflight_workbook_worksheets(
 def iter_bounded_worksheet_rows(
     worksheet: _Worksheet,
     *,
-    limits: WorkbookReadLimits,
+    limits: InputLimits,
     values_only: bool = True,
     info: WorksheetXMLInfo | None = None,
 ) -> Iterable[tuple[object, ...]]:
@@ -768,7 +673,7 @@ def iter_bounded_worksheet_rows(
     ----------
     worksheet : worksheet-like
         OpenPyXL worksheet or supplied object exposing ``iter_rows``.
-    limits : WorkbookReadLimits
+    limits : InputLimits
         Maximum row/cell counts, including headers, and maximum cell text length.
     values_only : bool, optional
         False preserves styled OpenPyXL cells; True yields resolved values.
@@ -812,8 +717,8 @@ def iter_bounded_worksheet_rows(
             raise ValueError("worksheet exceeds maximum_cells")
         for cell in row:
             value = cell if values_only else getattr(cell, "value", None)
-            if isinstance(value, str) and len(value) > limits.maximum_cell_text_length:
-                raise ValueError("workbook cell exceeds maximum_cell_text_length")
+            if isinstance(value, str) and len(value) > limits.maximum_string_length:
+                raise ValueError("workbook cell exceeds maximum_string_length")
         yield tuple(row)
 
 
@@ -845,7 +750,7 @@ def _read_numeric_sheet(
     worksheet: _Worksheet,
     *,
     has_header: bool,
-    limits: WorkbookReadLimits,
+    limits: InputLimits,
     info: WorksheetXMLInfo | None = None,
 ) -> tuple[FloatArray, tuple[str, ...]]:
     """Read bounded worksheet rows into a rectangular numeric matrix and corresponding column
@@ -858,7 +763,7 @@ def _read_numeric_sheet(
         ``iter_rows``.
     has_header : bool
         Treat the first row as names rather than numeric samples.
-    limits : WorkbookReadLimits
+    limits : InputLimits
         Maximum rows, columns, cells, and cell text length. Row and cell counts include
         headers.
     info : WorksheetXMLInfo or None
@@ -873,7 +778,7 @@ def _read_numeric_sheet(
     Raises
     ------
     ValueError
-        If declared or produced worksheet data exceed the resource policy.
+        If declared or produced worksheet data exceed a limit.
 
     Notes
     -----
@@ -899,10 +804,10 @@ def _read_numeric_sheet(
         )
     if has_header:
         for value in rows[0]:
-            if isinstance(value, str) and len(value) > limits.maximum_cell_text_length:
+            if isinstance(value, str) and len(value) > limits.maximum_string_length:
                 raise ValueError(
                     f"workbook cell contains {len(value):,} characters; the configured limit "
-                    f"is {limits.maximum_cell_text_length:,}"
+                    f"is {limits.maximum_string_length:,}"
                 )
         names = tuple(
             str(value) if value is not None and str(value) else f"Column{index + 1}"
@@ -917,7 +822,7 @@ def _read_numeric_sheet(
         for column_index, value in enumerate(row):
             data[row_index, column_index] = _cell_to_float(
                 value,
-                maximum_text_length=limits.maximum_cell_text_length,
+                maximum_text_length=limits.maximum_string_length,
             )
     return data, names
 

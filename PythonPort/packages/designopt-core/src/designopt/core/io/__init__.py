@@ -1,8 +1,8 @@
 """Parse configuration values, read bounded workbooks, and archive run files.
 
-Literal parsing treats input text as data and never executes it. File operations use explicit
-resource limits and responsibility for creating and closing each file to control allocation,
-output replacement, and cleanup.
+Literal parsing treats input text as data and never executes it. Readers of untrusted input
+take one explicit ``designopt.core.InputLimits`` object. File operations own the creation and
+closing of each file to control allocation, output replacement, and cleanup.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -23,7 +23,6 @@ from designopt.core.io.run_archive import (
 )
 from designopt.core.io.workbooks import (
     WorkbookModelData,
-    WorkbookReadLimits,
     WorksheetXMLInfo,
     iter_bounded_worksheet_rows,
     preflight_workbook_worksheets,
@@ -38,7 +37,6 @@ __all__: list[str] = [
     "RunArchive",
     "SpreadsheetValue",
     "WorkbookModelData",
-    "WorkbookReadLimits",
     "WorksheetXMLInfo",
     "archive_files",
     "create_run_directory",

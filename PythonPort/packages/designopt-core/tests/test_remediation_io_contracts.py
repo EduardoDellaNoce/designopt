@@ -15,7 +15,8 @@ import numpy as np
 import openpyxl
 import pytest
 
-from designopt.core.io import WorkbookReadLimits, parse_spreadsheet_value, read_workbook_model_data
+from designopt.core import InputLimits
+from designopt.core.io import parse_spreadsheet_value, read_workbook_model_data
 from designopt.core.io.fields import extract_fields
 
 
@@ -84,9 +85,7 @@ def test_headerless_workbook_retains_first_numeric_row(tmp_path: Path) -> None:
     np.testing.assert_allclose(result.design_samples, [[1], [2]], rtol=1e-12)
     np.testing.assert_allclose(result.measure_samples, [[10], [20]], rtol=1e-12)
     with pytest.raises(ValueError, match="rows"):
-        read_workbook_model_data(
-            filename, has_header=False, limits=WorkbookReadLimits(maximum_rows=1)
-        )
+        read_workbook_model_data(filename, has_header=False, limits=InputLimits(maximum_rows=1))
 
 
 def test_two_sheet_models_require_paired_rows(tmp_path: Path) -> None:

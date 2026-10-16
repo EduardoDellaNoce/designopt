@@ -29,8 +29,8 @@ from zipfile import BadZipFile, ZipFile, ZipInfo
 
 import numpy as np
 
+from designopt.core.input_limits import InputLimits
 from designopt.core.io import (
-    WorkbookReadLimits,
     WorksheetXMLInfo,
     iter_bounded_worksheet_rows,
     parse_spreadsheet_value,
@@ -518,7 +518,7 @@ _NUMERIC_WORKBOOK_HEADERS = frozenset(
 )
 
 
-def _reader_limits(limits: XRayResourceLimits) -> WorkbookReadLimits:
+def _reader_limits(limits: XRayResourceLimits) -> InputLimits:
     """Translate X-Ray workbook limits into shared reader limits.
 
     Return matching file, archive, worksheet, and cell text bounds.
@@ -530,7 +530,7 @@ def _reader_limits(limits: XRayResourceLimits) -> WorkbookReadLimits:
 
     Returns
     -------
-    WorkbookReadLimits
+    InputLimits
         Matching scoped reader limits without relaxing any X-Ray bound.
 
     Notes
@@ -538,12 +538,12 @@ def _reader_limits(limits: XRayResourceLimits) -> WorkbookReadLimits:
     Copy relevant limits directly, so the shared reader cannot admit work beyond the X-Ray
     policy.
     """
-    return WorkbookReadLimits(
+    return InputLimits(
         maximum_file_bytes=limits.maximum_workbook_bytes,
         maximum_rows=limits.maximum_worksheet_rows,
         maximum_columns=limits.maximum_worksheet_columns,
         maximum_cells=limits.maximum_worksheet_cells,
-        maximum_cell_text_length=limits.maximum_string_length,
+        maximum_string_length=limits.maximum_string_length,
         maximum_archive_members=limits.maximum_archive_members,
         maximum_archive_expanded_bytes=limits.maximum_archive_expanded_bytes,
         maximum_archive_compression_ratio=limits.maximum_archive_compression_ratio,

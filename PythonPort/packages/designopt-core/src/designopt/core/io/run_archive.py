@@ -35,7 +35,7 @@ from weakref import WeakValueDictionary
 
 import numpy as np
 
-from designopt.core.resources import ResourceBudgetPolicy
+from designopt.core.input_limits import InputLimits
 
 _INVALID_FOLDER_CHARACTER = re.compile(r'[<>:"|?*/\\]')
 _DIAGNOSTIC_IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z]\w*(?::[A-Za-z]\w*)+$")
@@ -425,10 +425,10 @@ class RunArchive:
         Capture process-wide stdout/stderr as well as the selected logger. Such contexts
         serialize and also capture unrelated threads' printing. Set false for logger-only
         capture with a task-specific logger when running concurrent work.
-    resource_policy : ResourceBudgetPolicy | None, optional
-        Effective resource policy recorded as run evidence on entry.
+    input_limits : InputLimits | None, optional
+        Input limits of the run, recorded in ``Resource Policy.json`` on entry.
     work_estimates : mapping of str to number, optional
-        Nonnegative pre-allocation estimates retained with the policy.
+        Nonnegative pre-allocation estimates retained with the input limits.
 
     Attributes
     ----------
@@ -458,7 +458,7 @@ class RunArchive:
     search_folders: tuple[Path | str, ...] = ()
     logger: logging.Logger = field(default_factory=lambda: logging.getLogger())
     start_logging: bool = True
-    resource_policy: ResourceBudgetPolicy | None = None
+    input_limits: InputLimits | None = None
     work_estimates: Mapping[str, int | float] = field(default_factory=dict)
     capture_console: bool = True
     path: Path | None = field(init=False, default=None)
@@ -485,7 +485,7 @@ class RunArchive:
         """
         if self._active:
             raise RuntimeError("RunArchive instance is already active")
-        resource_evidence = _resource_evidence_text(self.resource_policy, self.work_estimates)
+        resource_evidence = _resource_evidence_text(self.input_limits, self.work_estimates)
         self.path = create_run_directory(self.root, self.folder_name)
         self._active = True
         try:
@@ -575,7 +575,7 @@ def save_diary_files(
     root: Path | str | None = None,
     start_diary: bool = True,
     logger: logging.Logger | None = None,
-    resource_policy: ResourceBudgetPolicy | None = None,
+    input_limits: InputLimits | None = None,
     work_estimates: Mapping[str, int | float] | None = None,
 ) -> RunArchive:
     """Create a run-archive context with the supplied configuration.
@@ -597,10 +597,10 @@ def save_diary_files(
         Enable scoped stdout, stderr, and logger capture.
     logger : logging.Logger, optional
         Logger to attach during the context.
-    resource_policy : ResourceBudgetPolicy | None, optional
-        Effective resource limits retained in ``Resource Policy.json``.
+    input_limits : InputLimits | None, optional
+        Input limits of the run, retained in ``Resource Policy.json``.
     work_estimates : mapping of str to number, optional
-        Nonnegative work estimates retained beside the resource limits.
+        Nonnegative work estimates retained beside the input limits.
 
     Returns
     -------
@@ -623,19 +623,22 @@ def save_diary_files(
         search_folders=tuple(additional_search_folders),
         logger=logging.getLogger() if logger is None else logger,
         start_logging=start_diary,
-        resource_policy=resource_policy,
+        input_limits=input_limits,
         work_estimates={} if work_estimates is None else dict(work_estimates),
     )
 
 
 def _resource_evidence_text(
-    policy: ResourceBudgetPolicy | None,
+    limits: InputLimits | None,
     estimates: Mapping[str, int | float],
 ) -> str | None:
-    """Validate a resource policy and work estimates, then format them for the run record."""
+    """Validate input limits and work estimates, then format them for the run record.
 
-    if policy is not None and not isinstance(policy, ResourceBudgetPolicy):
-        raise TypeError("resource_policy must be ResourceBudgetPolicy or None")
+    The record keeps the key ``"policy"`` for the input limits.
+    """
+
+    if limits is not None and not isinstance(limits, InputLimits):
+        raise TypeError("input_limits must be InputLimits or None")
     normalized_estimates: dict[str, int | float] = {}
     for name, value in estimates.items():
         if not isinstance(name, str) or not name:
@@ -645,10 +648,10 @@ def _resource_evidence_text(
         if not math.isfinite(value) or value < 0:
             raise ValueError("work estimates must be finite nonnegative numbers")
         normalized_estimates[name] = value
-    if policy is None and not normalized_estimates:
+    if limits is None and not normalized_estimates:
         return None
     payload = {
-        "policy": None if policy is None else dict(policy.as_mapping()),
+        "policy": None if limits is None else dict(limits.as_mapping()),
         "work_estimates": normalized_estimates,
     }
     return json.dumps(payload, indent=2, sort_keys=True) + "\n"
