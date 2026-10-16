@@ -9,7 +9,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -34,6 +34,13 @@ from designopt.core.sampling import (
     latin_hypercube_sample,
     random_sample,
 )
+
+_UNIT_BOX = Box(np.zeros(2), np.ones(2))
+
+
+def _rng() -> np.random.Generator:
+    """Return a fixed-seed generator for a sampling call."""
+    return np.random.default_rng(1)
 
 
 def test_colormap_interpolation_preserves_endpoints_and_normalized_channels() -> None:
@@ -116,17 +123,12 @@ def test_ellipse_plotting_honors_scalar_axes_rotation_and_exact_point_count(
     """The polygon uses the requested point count and follows its geometric equation."""
 
     axes = plotting_figure.subplots()
-    circle = plot_circle_2d(
-        axes,
-        [2.0, 3.0],
-        2.0,
-        **{"NumberPoints": 9, "FaceColor": "none"},
-    )
+    circle = plot_circle_2d(axes, [2.0, 3.0], 2.0, number_points=9, facecolor="none")
     ellipse = plot_ellipse_2d(
         axes,
         [0.0, 0.0],
         [2.0, 1.0],
-        rotation_angle=np.pi / 2,
+        np.pi / 2,
         number_points=9,
         facecolor="none",
     )
@@ -140,7 +142,7 @@ def test_ellipse_plotting_honors_scalar_axes_rotation_and_exact_point_count(
     assert_allclose(np.max(ellipse.get_xy(), axis=0), [1.0, 2.0], atol=1e-12)
 
 
-def test_ellipsoid_plotting_produces_n_by_n_surfaces_and_rotation_aliases() -> None:
+def test_ellipsoid_plotting_produces_n_by_n_surfaces_on_the_rotated_boundary() -> None:
     """Sphere/ellipsoid grids use N points in both angular dimensions."""
 
     sphere_axes = _SurfaceAxes()
@@ -148,7 +150,8 @@ def test_ellipsoid_plotting_produces_n_by_n_surfaces_and_rotation_aliases() -> N
         sphere_axes,  # type: ignore[arg-type]
         [1.0, 2.0, 3.0],
         2.0,
-        **{"NumberPoints": 7, "FaceColor": "none"},
+        number_points=7,
+        facecolor="none",
     )
     assert sphere_axes.values is not None
     x, y, z = sphere_axes.values
@@ -156,33 +159,14 @@ def test_ellipsoid_plotting_produces_n_by_n_surfaces_and_rotation_aliases() -> N
     assert_allclose((x - 1) ** 2 + (y - 2) ** 2 + (z - 3) ** 2, 4.0, atol=1e-10)
     assert sphere_axes.options["facecolor"] == "none"
 
-    vector_axes = _SurfaceAxes()
-    alias_axes = _SurfaceAxes()
-    angles = np.asarray([0.2, -0.3, 0.4])
-    plot_ellipsoid_3d(
-        vector_axes,  # type: ignore[arg-type]
-        np.zeros(3),
-        [2.0, 3.0, 4.0],
-        angles,
-        number_points=7,
-    )
-    plot_ellipsoid_3d(
-        alias_axes,  # type: ignore[arg-type]
-        np.zeros(3),
-        [2.0, 3.0, 4.0],
-        rotation_angle=angles,
-        number_points=7,
-    )
-    assert vector_axes.values is not None and alias_axes.values is not None
-    for vector_value, alias_value in zip(vector_axes.values, alias_axes.values, strict=True):
-        assert_allclose(vector_value, alias_value, atol=1e-15)
-
     rotated_axes = _SurfaceAxes()
     plot_ellipsoid_3d(
         rotated_axes,  # type: ignore[arg-type]
         np.zeros(3),
         [2.0, 3.0, 4.0],
-        rotation_angle=[0.0, 0.0, np.arctan2(0.8, 0.6)],
+        0.0,
+        0.0,
+        np.arctan2(0.8, 0.6),
         number_points=7,
     )
     assert rotated_axes.values is not None
@@ -193,9 +177,9 @@ def test_ellipsoid_plotting_produces_n_by_n_surfaces_and_rotation_aliases() -> N
     assert_allclose(radius_squared, 1.0, rtol=1e-12, atol=1e-12)
 
 
-def test_random_backend_dtype_matches_like_semantics_and_advances_generator() -> None:
-    """Single precision controls numeric rounding, option aliases, and advancement of the
-    generator's stored state.
+def test_random_backend_dtype_controls_precision_and_advances_generator() -> None:
+    """Single precision controls numeric rounding and advancement of the generator's stored
+    state, through the typed record or a mapping.
     """
 
     box = Box(np.zeros(2), np.ones(2))
@@ -222,13 +206,13 @@ def test_random_backend_dtype_matches_like_semantics_and_advances_generator() ->
         box,
         8,
         rng=np.random.default_rng(19),
-        backend_options={"Like": np.float32(0)},
+        backend_options={"dtype": np.float32},
     )
     assert_allclose(mapped, actual, atol=0.0)
 
 
 def test_latin_hypercube_backend_options_accept_typed_and_named_controls() -> None:
-    """Typed controls and Criterion/Smooth aliases configure SciPy sampling."""
+    """Typed controls and mapping keys in any letter case configure SciPy sampling."""
 
     box = Box(np.zeros(2), np.ones(2))
     typed = latin_hypercube_sample(
@@ -244,7 +228,7 @@ def test_latin_hypercube_backend_options_accept_typed_and_named_controls() -> No
         box,
         8,
         rng=np.random.default_rng(29),
-        backend_options={"Smooth": "off", "Criterion": "maximin"},
+        backend_options={"Scramble": False, "Criterion": "maximin"},
     )
     assert_allclose(mapped, typed, atol=0.0)
     for dimension in range(2):
@@ -257,6 +241,27 @@ def test_latin_hypercube_backend_options_accept_typed_and_named_controls() -> No
             rng=np.random.default_rng(1),
             backend_options={"unknown": 1},
         )
+
+
+@pytest.mark.parametrize(
+    ("call", "name"),
+    [
+        (lambda: random_sample(_UNIT_BOX, 1, rng=_rng(), backend_options={"Like": 0.0}), "like"),
+        (
+            lambda: latin_hypercube_sample(
+                _UNIT_BOX, 1, rng=_rng(), backend_options={"Smooth": "off"}
+            ),
+            "smooth",
+        ),
+        (lambda: colormap_viridis("viridis", 4, interpolation_options="spline"), "spline"),
+        (lambda: colormap_viridis("viridis", 4, interpolation_options={"kind": "cubic"}), "kind"),
+    ],
+)
+def test_removed_option_spellings_raise(call: Callable[[], object], name: str) -> None:
+    """Each option has one spelling; a removed spelling names itself in the error."""
+
+    with pytest.raises(ValueError, match=name):
+        call()
 
 
 def test_latin_maximin_quality_ranks_manual_designs() -> None:

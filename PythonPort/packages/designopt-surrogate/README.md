@@ -244,17 +244,17 @@ These classifier controls affect fitted boundaries; they do not certify accuracy
 `regression_metrics` excludes zero-weight observations before weighted arithmetic, scale estimation, and logarithmic-domain checks.
 Maximum error remains the unweighted maximum across every supplied row.
 Normalized positive weights make weighted metrics independent of a common finite weight scale.
+The weights must have a finite sum.
 
 Mean absolute percentage error (MAPE) averages absolute residuals divided by absolute observations, then multiplies by 100.
 Symmetric mean absolute percentage error (SMAPE) divides by the mean of absolute observed and predicted responses.
 It also multiplies by 100, giving a percentage range from zero to 200.
-Each denominator has a local floating-point spacing floor based on effective response magnitudes.
-The floor prevents division by zero. MAPE near zero can still be very large or infinite.
+Each denominator has a floor: the floating-point spacing at the largest effective response magnitude.
+The floor prevents division by zero. MAPE near zero observations can still be very large.
+If all effective observations of an output are zero, the floor is the smallest positive double, and MAPE overflows to `+inf` for any residual of ordinary size.
 The weighted median orders absolute residuals and locates half the cumulative positive weight.
 At a half-weight boundary within rounding tolerance, it averages the two adjacent residuals.
 
-Root metrics are calculated separately from squared metrics.
-Root mean squared error (RMSE) and residual standard deviation can therefore remain finite when squared values exceed float64 range.
 Mean squared logarithmic error (MSLE) and root mean squared logarithmic error (RMSLE) are undefined for negative effective observations.
 They use natural-log residuals `log(1+observed) - log(1+predicted)`.
 This transform reduces the influence of large absolute response differences.
@@ -267,3 +267,14 @@ R-squared compares squared prediction error with observed response variation.
 Adjusted R-squared also accounts for the number of predictors used by the model.
 Adjusted R-squared uses the positive-weight observation count.
 It is also unavailable when that count is at most `n_predictors + 1`.
+R-squared is `1 - SS_res/SS_tot`. `SS_res` is the weighted sum of squared residuals.
+`SS_tot` is the weighted sum of squared deviations of the observations from their mean.
+`SS_tot = 0` when all effective observations are equal; R-squared is then 0/0.
+R-squared and explained variance are `NaN` when the range of the effective observations is at most one floating-point spacing at their largest magnitude.
+This includes `SS_tot = 0`. At one spacing, the rounding error of the mean is as large as the variation, so `SS_tot` has no correct digits.
+
+The supported numeric domain of `regression_metrics` is ordinary engineering magnitudes in double precision,
+for example 1e-6 to 1e6 in the units of each response.
+The formulas use their plain form. Variances subtract the mean before squaring, which keeps ordinary accuracy for responses with a large offset.
+Magnitudes beyond about 1e154, or response variation below about 1e-154, leave the double-precision range.
+A metric other than MAPE that is then not finite raises `ValueError` that names it.

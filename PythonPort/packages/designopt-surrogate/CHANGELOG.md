@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- Behavior change: `cross_validate` has one partition parameter, `data_validation_partition`, with default 5.
+  It takes a balanced fold count or one positive fold label per sample. The duplicate `n_folds` is removed and
+  raises `TypeError`. Results are unchanged.
+- Behavior change: `GaussianProcessSurrogate(optimize_hyperparameters=...)` raises `ValueError` that names the
+  parameter for `"basisfunction"` and `"kernelfunction"`. These names select discrete families, which
+  likelihood optimization cannot change; use `basis_candidates` and `kernel_candidates`. Before, they were accepted
+  and optimized nothing. The supported values and their meanings are unchanged. The `ValueError` for an invalid
+  value now includes its cause.
+- Behavior change: `regression_metrics` uses plain formulas, for example R-squared = 1 - SS_res/SS_tot.
+  Its supported numeric domain is ordinary engineering magnitudes in double precision.
+  The binary-exponent scaling of root moments, the halved differences for overflowing residuals,
+  and the overflow-safe weight normalization are removed. Variances still subtract the mean before squaring.
+  Outside the domain, a metric other than MAPE that is not finite now raises `ValueError` that names it.
+  Before, RMSE and the residual standard deviation stayed finite when MSE overflowed, and residuals beyond
+  the double-precision range gave finite weighted metrics. Sample weights whose sum overflows now raise `ValueError`.
+  MAPE keeps its spacing floor and can still be `+inf` when all effective observations of an output are zero.
+  Results in the domain are unchanged: on 1,000 random datasets with magnitudes 1e-6 to 1e6, the largest
+  relative difference is 3.8e-13, except a mean bias error near zero, whose difference is at most 6e-16 times the MAE.
+  The mean of a constant column is no longer set to that constant. So a constant residual can now give a
+  mean absolute deviation and residual standard deviation of rounding size, such as 1.4e-17 for five residuals of 0.1.
+  Before, both were exactly zero.
 - Behavior change: Acquisition queries request latent uncertainty only through the optional method
   `predict_latent(design_samples)`. `GaussianProcessSurrogate` provides it, and it equals
   `predict(design_samples, uncertainty_kind="latent")`. Active learning, the acquisition samplers, the candidate

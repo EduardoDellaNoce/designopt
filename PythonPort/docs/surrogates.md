@@ -303,8 +303,9 @@ weights remain valid when each held-out fold has positive diagnostic mass.
 `fit_metadata` follows each fold.
 `fit_adapter` supports other fitting interfaces while preserving correctly sliced row metadata.
 The final fit uses all rows and their aligned fitting inputs. Work controls
-check known fold/prediction totals before work. `regression_metrics` normalizes finite
-sample weights without overflow.
+check known fold/prediction totals before work. `regression_metrics` normalizes positive
+sample weights to sum to one. It uses plain formulas for ordinary engineering magnitudes in double precision.
+A metric other than MAPE that is not finite raises `ValueError` that names it.
 Metric names alone do not define percentage scales, near-zero denominators, logarithmic domains, or weighted medians.
 Read the [regression metric reference](api/modules/designopt/surrogate/metrics.md) for those conventions before comparing reported values.
 `find_uncertainty_score` scans score-stratified candidates within

@@ -44,6 +44,9 @@ class MappingEvaluatorBehaviorTests(unittest.TestCase):
         self.assertIs(output.bottom_up_mapping_output, metadata)
         assert_allclose(output.performance_normalization_factor, [1.0])
         assert_allclose(output.physical_feasibility_normalization_factor, [1.0])
+        for removed in ("measures", "mapping_output"):
+            with self.subTest(removed=removed), self.assertRaisesRegex(AttributeError, removed):
+                getattr(output, removed)
 
     def test_callable_preserves_response_tuple_and_applies_deficit_options(self) -> None:
         """Ordinary functions or objects that can be called use tuple outputs plus asymmetric

@@ -21,7 +21,7 @@ from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 
 from designopt.core.arrays import FloatArray, IntArray, as_integer_array, as_samples, as_vector
-from designopt.core.geometry.ellipsoid import Ellipsoid, ellipsoid_3d
+from designopt.core.geometry.ellipsoid import ellipsoid_3d
 
 
 def _indices(value: object, dimension: int) -> IntArray:
@@ -261,7 +261,6 @@ def plot_ellipse_2d(
     semi_axes: object,
     theta: float = 0.0,
     *,
-    rotation_angle: float | None = None,
     number_points: int = 1_000,
     **patch_options: object,
 ) -> Polygon:
@@ -285,12 +284,10 @@ def plot_ellipse_2d(
         Positive scalar radius or two positive semi-axis lengths.
     theta : float, default=0.0
         Counterclockwise rotation in radians.
-    rotation_angle : float, optional
-        Compatibility alias for ``theta``.
     number_points : int, default=1000
         Exact generated vertex count, including coincident first/last points.
     **patch_options : object
-        Polygon properties. Aliases such as ``FaceColor`` map to Matplotlib names.
+        Matplotlib polygon properties.
 
     Returns
     -------
@@ -300,13 +297,11 @@ def plot_ellipse_2d(
     Raises
     ------
     ValueError
-        If center, semi_axes, rotation, or point count is invalid, or aliases conflict.
+        If center, semi_axes, theta, or point count is invalid.
 
     Notes
     -----
     A scalar ``semi_axes`` value creates a circle.
-    ``RotationAngle``/``NumberPoints`` keys are compatibility aliases; ``theta`` and
-    ``number_points`` remain the usual Python option names.
     """
 
     center_value = as_vector(center, name="center", size=2)
@@ -318,40 +313,17 @@ def plot_ellipse_2d(
     )
     if np.any(~np.isfinite(axes_value)):
         raise ValueError("semi_axes must be finite")
-    options = dict(patch_options)
-    alias_rotation = options.pop("RotationAngle", None)
-    alias_points = options.pop("NumberPoints", None)
-    if rotation_angle is not None and alias_rotation is not None:
-        raise ValueError("provide only one rotation-angle compatibility alias")
-    selected_rotation = rotation_angle if rotation_angle is not None else alias_rotation
-    if selected_rotation is not None:
-        if theta != 0.0:
-            raise ValueError("provide theta or rotation_angle, not both")
-        rotation_value = np.asarray(selected_rotation)
-        if rotation_value.ndim != 0 or np.iscomplexobj(rotation_value):
-            raise ValueError("rotation_angle must be a finite scalar")
-        theta = float(rotation_value)
-    if alias_points is not None:
-        if number_points != 1_000:
-            raise ValueError("provide number_points or NumberPoints, not both")
-        number_points = _number_points(alias_points, minimum=3)
-    else:
-        number_points = _number_points(number_points, minimum=3)
+    count = _number_points(number_points, minimum=3)
     if np.any(axes_value <= 0) or not np.isfinite(theta):
         raise ValueError("semi axes must be positive and theta finite")
-    angle = np.linspace(0.0, 2.0 * np.pi, number_points)
+    angle = np.linspace(0.0, 2.0 * np.pi, count)
     local = np.column_stack((axes_value[0] * np.cos(angle), axes_value[1] * np.sin(angle)))
     cosine, sine = np.cos(theta), np.sin(theta)
     rotation = np.asarray([[cosine, -sine], [sine, cosine]], dtype=np.float64)
     points = local @ rotation.T + center_value
-    normalized_options = _matplotlib_artist_options(options)
     # The generated endpoints coincide.
     # Use ``closed=False`` to prevent Matplotlib from adding another closing point.
-    patch = Polygon(
-        points,
-        closed=False,
-        **cast(dict[str, Any], normalized_options),
-    )
+    patch = Polygon(points, closed=False, **cast(dict[str, Any], patch_options))
     axes.add_patch(patch)
     axes.autoscale_view()
     return patch
@@ -361,13 +333,11 @@ def plot_ellipsoid_3d(
     axes: Axes3D,
     center: object,
     semi_axes: object,
-    alpha: object = 0.0,
+    alpha: float = 0.0,
     beta: float = 0.0,
     gamma: float = 0.0,
     *,
-    rotation_angle: object | None = None,
     number_points: int = 100,
-    resolution: int | None = None,
     **surface_options: object,
 ) -> object:
     """Plot a rotated ellipsoid using an ``N``-by-``N`` angular grid.
@@ -387,13 +357,9 @@ def plot_ellipsoid_3d(
     semi_axes : float or array_like
         Positive scalar radius or three positive semi-axis lengths.
     alpha, beta, gamma : float
-        x/y/z rotation angles in radians.
-    rotation_angle : array_like, optional
-        Three-value compatibility alias for the separate angles.
+        x/y/z rotation angles in radians, applied as ``Rz @ Ry @ Rx``.
     number_points : int, default=100
-        Exact azimuth and polar grid size.
-    resolution : int, optional
-        Deprecated compatibility alias for ``number_points``.
+        Exact azimuth and polar grid size, at least two.
     **surface_options : object
         Surface properties forwarded to :meth:`Axes3D.plot_surface`.
 
@@ -405,66 +371,13 @@ def plot_ellipsoid_3d(
     Raises
     ------
     ValueError
-        If geometry, angles, or point count is invalid, or aliases conflict.
-
-    Notes
-    -----
-    ``rotation_angle`` accepts an x/y/z angle vector. For positional compatibility, a
-    three-value ``alpha`` argument is interpreted the same way when ``beta`` and ``gamma``
-    retain their defaults. ``resolution`` is retained as a deprecated Python alias for
-    ``number_points``.
-
-    The regular point count accepts at least two points per angular axis. The deprecated
-    resolution alias requires at least four. These limits validate the selected existing route;
-    they do not change the requested sampling resolution.
+        If geometry, angles, or point count is invalid.
     """
 
-    options = dict(surface_options)
-    alias_rotation = options.pop("RotationAngle", None)
-    alias_points = options.pop("NumberPoints", None)
-    aliases = tuple(value is not None for value in (rotation_angle, alias_rotation))
-    if sum(aliases) > 1:
-        raise ValueError("provide only one rotation-angle compatibility alias")
-    selected_rotation = rotation_angle if rotation_angle is not None else alias_rotation
-    alpha_array = np.asarray(alpha)
-    alpha_is_vector = alpha_array.ndim == 1 and alpha_array.size == 3
-    if selected_rotation is not None and alpha_is_vector:
-        raise ValueError("provide a positional rotation vector or rotation_angle, not both")
-    if selected_rotation is None and alpha_is_vector:
-        if beta != 0.0 or gamma != 0.0:
-            raise ValueError("a rotation vector cannot be combined with beta or gamma")
-        selected_rotation = alpha_array
-    if selected_rotation is not None:
-        alpha_is_default = alpha_is_vector or (alpha_array.ndim == 0 and float(alpha_array) == 0.0)
-        if not alpha_is_default or beta != 0.0 or gamma != 0.0:
-            raise ValueError("provide separate angles or rotation_angle, not both")
-        angles = as_vector(selected_rotation, name="rotation_angle", size=3)
-        alpha_value, beta_value, gamma_value = (float(value) for value in angles)
-    else:
-        alpha_value = float(np.asarray(alpha))
-        beta_value = float(beta)
-        gamma_value = float(gamma)
-    if alias_points is not None:
-        if number_points != 100 or resolution is not None:
-            raise ValueError("provide only one surface-resolution option")
-        count = _number_points(alias_points, minimum=2)
-    elif resolution is not None:
-        if number_points != 100:
-            raise ValueError("provide number_points or resolution, not both")
-        count = _number_points(resolution, minimum=4, name="resolution")
-    else:
-        count = _number_points(number_points, minimum=2)
+    count = _number_points(number_points, minimum=2)
     raw_axes = np.asarray(semi_axes)
     axes_value = np.full(3, float(raw_axes), dtype=np.float64) if raw_axes.ndim == 0 else semi_axes
-    geometry = ellipsoid_3d(
-        center,
-        axes_value,
-        alpha_value,
-        beta_value,
-        gamma_value,
-    )
-    if not isinstance(geometry, Ellipsoid):
-        raise TypeError("ellipsoid geometry construction returned response values")
+    geometry = ellipsoid_3d(center, axes_value, alpha, beta, gamma)
     azimuth = np.linspace(0.0, 2 * np.pi, count)
     polar = np.linspace(0.0, np.pi, count)
     polar_grid, azimuth_grid = np.meshgrid(polar, azimuth)
@@ -478,12 +391,11 @@ def plot_ellipsoid_3d(
     )
     points: FloatArray = unit @ np.diag(geometry.semi_axes) @ geometry.rotation.T
     points += geometry.center
-    normalized_options = _matplotlib_artist_options(options)
     return axes.plot_surface(
         points[..., 0],
         points[..., 1],
         points[..., 2],
-        **cast(dict[str, Any], normalized_options),
+        **cast(dict[str, Any], surface_options),
     )
 
 
@@ -493,7 +405,6 @@ def plot_sphere_3d(
     radius: float,
     *,
     number_points: int = 100,
-    resolution: int | None = None,
     **surface_options: object,
 ) -> object:
     """Plot a sphere as a Matplotlib three-dimensional surface.
@@ -508,8 +419,8 @@ def plot_sphere_3d(
         Finite three-value sphere center.
     radius : float
         Positive finite sphere radius.
-    number_points, resolution : int, optional
-        Surface grid size and compatibility alias.
+    number_points : int, default=100
+        Exact azimuth and polar grid size, at least two.
     **surface_options : object
         Options forwarded to :func:`plot_ellipsoid_3d`.
 
@@ -521,7 +432,7 @@ def plot_sphere_3d(
     Raises
     ------
     ValueError
-        If center, radius, or point count is invalid, or resolution aliases conflict.
+        If center, radius, or point count is invalid.
 
     This convenience wrapper passes three equal semi-axes to :func:`plot_ellipsoid_3d`;
     resolution and surface options are unchanged.
@@ -533,33 +444,19 @@ def plot_sphere_3d(
         center,
         np.full(3, radius, dtype=np.float64),
         number_points=number_points,
-        resolution=resolution,
         **options,
     )
 
 
-def _number_points(value: object, *, minimum: int, name: str = "number_points") -> int:
+def _number_points(value: object, *, minimum: int) -> int:
     """Validate an integer plotting resolution and require it to be at least ``minimum``."""
 
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)):
-        raise ValueError(f"{name} must be an integer")
+        raise ValueError("number_points must be an integer")
     count = int(value)
     if count < minimum:
-        raise ValueError(f"{name} must be at least {minimum}")
+        raise ValueError(f"number_points must be at least {minimum}")
     return count
-
-
-def _matplotlib_artist_options(options: dict[str, object]) -> dict[str, object]:
-    """Translate supported CamelCase patch and surface option names to Matplotlib properties."""
-
-    aliases = {
-        "FaceColor": "facecolor",
-        "EdgeColor": "edgecolor",
-        "FaceAlpha": "alpha",
-        "LineWidth": "linewidth",
-        "LineStyle": "linestyle",
-    }
-    return {aliases.get(name, name): value for name, value in options.items()}
 
 
 def shaded_region_polygon(

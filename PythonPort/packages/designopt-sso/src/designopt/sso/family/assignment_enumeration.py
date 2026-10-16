@@ -27,7 +27,7 @@ from designopt.sso.family.assignment_models import (
     _pattern_matrix,
 )
 
-type OrderMode = Literal["by_groups", "rgs", "byComponentVariants", "byGroups"]
+type OrderMode = Literal["by_groups", "rgs"]
 
 DEFAULT_MAXIMUM_SCHEMES = 100_000
 """Maximum assignment schemes built in memory by default."""
@@ -35,45 +35,34 @@ DEFAULT_MAXIMUM_SCHEMES = 100_000
 DEFAULT_MAXIMUM_PATTERNS = 100_000
 """Maximum commonality patterns built in memory by default."""
 
-_ORDER_MODE_ALIASES: dict[str, Literal["by_groups", "rgs"]] = {
-    "by_groups": "by_groups",
-    "rgs": "rgs",
-    "byComponentVariants": "by_groups",
-    "byGroups": "by_groups",
-}
 
+def _normalize_order_mode(order: str) -> OrderMode:
+    """Validate the assignment order and return it unchanged.
 
-def _normalize_order_mode(order: str) -> Literal["by_groups", "rgs"]:
-    """Map the documented order spellings to the two Python sort modes.
-
-    Look up the exact snake-case or CamelCase spelling in the alias table.
-    Other capitalization or separators are not accepted.
     Group-count order and restricted-growth string (RGS) order preserve the same set of assignments.
     Restricted-growth labels start at 0 and introduce each new group with the next unused label.
 
     Parameters
     ----------
     order : str
-        ``"by_groups"``/``"rgs"`` (Python spellings) or the CamelCase
-        ``"byComponentVariants"``/``"byGroups"`` aliases.
+        ``"by_groups"`` or ``"rgs"``. Other capitalization or separators are not accepted.
 
     Returns
     -------
-    Literal['by_groups', 'rgs']
-        The normalized Python sort mode.
+    OrderMode
+        The validated sort mode.
 
     Raises
     ------
     ValueError
-        The order is not one of the documented spellings.
+        The order is not ``"by_groups"`` or ``"rgs"``.
     """
 
-    try:
-        return _ORDER_MODE_ALIASES[order]
-    except KeyError:
-        raise ValueError(
-            "order must be 'by_groups', 'rgs', 'byComponentVariants', or 'byGroups'"
-        ) from None
+    if order == "by_groups":
+        return "by_groups"
+    if order == "rgs":
+        return "rgs"
+    raise ValueError("order must be 'by_groups' or 'rgs'")
 
 
 def _validate_nonnegative_integer(value: int, name: str) -> None:

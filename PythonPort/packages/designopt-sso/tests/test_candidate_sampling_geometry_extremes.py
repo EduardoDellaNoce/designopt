@@ -43,7 +43,7 @@ def test_set_walk_moves_only_in_free_coordinates(magnitude: float) -> None:
         ComponentLayout(([0, 1],), 2),
         8,
         np.random.default_rng(31),
-        direction_sampler=directions,
+        sampler=directions,
         steps_per_sample=1,
         selection="random",
     )

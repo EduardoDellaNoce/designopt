@@ -245,30 +245,6 @@ class MappingEvaluationOutput(ImmutableArrayRecord):
     performance_normalization_factor: FloatArray
     physical_feasibility_normalization_factor: FloatArray
 
-    @property
-    def measures(self) -> FloatArray:
-        """Compatibility alias for the performance measures.
-
-        Returns
-        -------
-        FloatArray
-            Performance-measure matrix retained by the mapping evaluation.
-        """
-
-        return self.performance_measure
-
-    @property
-    def mapping_output(self) -> object | None:
-        """Compatibility alias for additional bottom-up mapping output.
-
-        Returns
-        -------
-        object | None
-            Additional mapping metadata, or ``None`` when absent.
-        """
-
-        return self.bottom_up_mapping_output
-
 
 @dataclass(frozen=True, slots=True, eq=False)
 class MappingEvaluator(ImmutableArrayRecord):

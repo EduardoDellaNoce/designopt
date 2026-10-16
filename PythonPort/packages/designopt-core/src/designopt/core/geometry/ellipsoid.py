@@ -192,51 +192,26 @@ class Ellipsoid(ImmutableArrayRecord):
         return np.asarray(score <= tolerance, dtype=np.bool_), score
 
 
-def ellipse_2d(
-    center: object,
-    semi_axes: object,
-    theta: float = 0.0,
-) -> Ellipsoid | FloatArray:
-    """Construct an ellipse or evaluate points from a packed parameter vector.
+def ellipse_2d(center: object, semi_axes: object, theta: float = 0.0) -> Ellipsoid:
+    """Construct an ellipse from its center, semi-axes, and rotation angle.
 
     A planar rotation maps principal-axis coordinates into world coordinates.
 
     Parameters
     ----------
     center : array_like
-        Two-value center for geometry construction, or sample matrix in compatibility
-        evaluation mode.
+        Two finite center coordinates.
     semi_axes : array_like
-        Two positive semi-axis lengths, or compatibility parameter vector ``[center_x,
-        center_y, semi_x, semi_y, theta?]``.
+        Two positive semi-axis lengths.
     theta : float, default=0.0
         Counterclockwise rotation in radians.
 
     Returns
     -------
-    Ellipsoid or numpy.ndarray
-        Geometry in geometry-construction mode; normalized squared radii in compatibility
-        evaluation mode.
-
-    Notes
-    -----
-    ``ellipse_2d(center, semi_axes, theta)`` is the usual Python form for constructing geometry.
-    As an alternative call form, ``ellipse_2d(samples, parameters)`` accepts
-    ``parameters=[center_x, center_y, semi_x, semi_y, theta?]`` and returns the normalized
-    squared radius for each sample.
+    Ellipsoid
+        Two-dimensional ellipse geometry. Use :meth:`Ellipsoid.normalized_radius_squared`
+        to evaluate sample points.
     """
-
-    parameter_array = np.asarray(semi_axes)
-    if parameter_array.ndim == 1 and parameter_array.size in {4, 5}:
-        parameters = as_vector(parameter_array, name="parameters")
-        angle = float(parameters[4]) if parameters.size == 5 else 0.0
-        geometry = _ellipse_2d_geometry(parameters[:2], parameters[2:4], angle)
-        return geometry.normalized_radius_squared(center)
-    return _ellipse_2d_geometry(center, semi_axes, theta)
-
-
-def _ellipse_2d_geometry(center: object, semi_axes: object, theta: float) -> Ellipsoid:
-    """Construct the two-dimensional ellipse after selecting the requested call form."""
 
     angle = as_float_array(theta, name="theta", ndim=0)
     if not np.isfinite(angle):
@@ -253,8 +228,8 @@ def ellipsoid_3d(
     alpha: float = 0.0,
     beta: float = 0.0,
     gamma: float = 0.0,
-) -> Ellipsoid | FloatArray:
-    """Construct or evaluate a three-dimensional ellipsoid using rotation ``Rz @ Ry @ Rx``.
+) -> Ellipsoid:
+    """Construct a three-dimensional ellipsoid with rotation ``Rz @ Ry @ Rx``.
 
     Apply the x, y, and z rotations in that order to map local coordinates into world
     coordinates.
@@ -262,38 +237,18 @@ def ellipsoid_3d(
     Parameters
     ----------
     center : array_like
-        Three-value center, or sample matrix in compatibility evaluation mode.
+        Three finite center coordinates.
     semi_axes : array_like
-        Three positive semi-axes, or parameter vector ``[cx, cy, cz, ax, ay, az, alpha?,
-        beta?, gamma?]``.
+        Three positive semi-axis lengths.
     alpha, beta, gamma : float, default=0.0
         Rotation angles about x, y, and z respectively, in radians.
 
     Returns
     -------
-    Ellipsoid or numpy.ndarray
-        Geometry in geometry-construction mode; normalized squared radii in compatibility
-        evaluation mode.
+    Ellipsoid
+        Three-dimensional ellipsoid geometry. Use :meth:`Ellipsoid.normalized_radius_squared`
+        to evaluate sample points.
     """
-
-    parameter_array = np.asarray(semi_axes)
-    if parameter_array.ndim == 1 and 6 <= parameter_array.size <= 9:
-        parameters = as_vector(parameter_array, name="parameters")
-        angles = np.zeros(3, dtype=np.float64)
-        angles[: parameters.size - 6] = parameters[6:]
-        geometry = _ellipsoid_3d_geometry(parameters[:3], parameters[3:6], *angles.tolist())
-        return geometry.normalized_radius_squared(center)
-    return _ellipsoid_3d_geometry(center, semi_axes, alpha, beta, gamma)
-
-
-def _ellipsoid_3d_geometry(
-    center: object,
-    semi_axes: object,
-    alpha: float,
-    beta: float,
-    gamma: float,
-) -> Ellipsoid:
-    """Construct the rotated ellipsoid after selecting the requested call form."""
 
     angles = as_float_array([alpha, beta, gamma], name="rotation angles")
     if not np.all(np.isfinite(angles)):
@@ -310,64 +265,45 @@ def _ellipsoid_3d_geometry(
     )
 
 
-def circle_2d(center: object, radius: object) -> Ellipsoid | FloatArray:
-    """Construct a circle or evaluate points from a parameter vector.
+def circle_2d(center: object, radius: object) -> Ellipsoid:
+    """Construct a circle as an ellipse with two equal semi-axes.
 
-    Equal ellipse semi-axes make the boundary independent of rotation.
-
-    Parameters
-    ----------
-    center, radius : object
-        Center/radius geometry-construction arguments or samples/parameter-vector
-        compatibility arguments.
-
-    Returns
-    -------
-    Ellipsoid or numpy.ndarray
-        Circle geometry or normalized squared radii.
-
-    In geometry-construction mode, ``center`` has two entries and ``radius`` is a positive
-    scalar. If ``radius`` instead contains ``[center_x, center_y, radius]``, ``center`` is
-    interpreted as a sample matrix and normalized squared radii are returned.
-    """
-
-    parameter_array = np.asarray(radius)
-    if parameter_array.ndim == 1 and parameter_array.size == 3:
-        parameters = as_vector(parameter_array, name="parameters")
-        geometry = _ellipse_2d_geometry(
-            parameters[:2], np.full(2, parameters[2], dtype=np.float64), 0.0
-        )
-        return geometry.normalized_radius_squared(center)
-    radius_value = float(as_float_array(radius, name="radius", ndim=0))
-    return _ellipse_2d_geometry(center, np.full(2, radius_value, dtype=np.float64), 0.0)
-
-
-def sphere_3d(center: object, radius: object) -> Ellipsoid | FloatArray:
-    """Construct a sphere or evaluate points from a parameter vector.
-
-    Equal ellipsoid semi-axes make the boundary independent of rotation.
+    Equal semi-axes make the boundary independent of rotation.
 
     Parameters
     ----------
-    center, radius : object
-        Center/radius geometry-construction arguments or samples/parameter-vector
-        compatibility arguments.
+    center : array_like
+        Two finite center coordinates.
+    radius : float
+        Positive finite radius.
 
     Returns
     -------
-    Ellipsoid or numpy.ndarray
-        Sphere geometry or normalized squared radii.
-
-    A four-entry ``radius`` value means ``[center_x, center_y, center_z, radius]`` and switches
-    to sample-evaluation mode; otherwise an :class:`Ellipsoid` with equal semi-axes is returned.
+    Ellipsoid
+        Circle geometry.
     """
 
-    parameter_array = np.asarray(radius)
-    if parameter_array.ndim == 1 and parameter_array.size == 4:
-        parameters = as_vector(parameter_array, name="parameters")
-        geometry = _ellipsoid_3d_geometry(
-            parameters[:3], np.full(3, parameters[3], dtype=np.float64), 0.0, 0.0, 0.0
-        )
-        return geometry.normalized_radius_squared(center)
     radius_value = float(as_float_array(radius, name="radius", ndim=0))
-    return _ellipsoid_3d_geometry(center, np.full(3, radius_value, dtype=np.float64), 0.0, 0.0, 0.0)
+    return ellipse_2d(center, np.full(2, radius_value, dtype=np.float64))
+
+
+def sphere_3d(center: object, radius: object) -> Ellipsoid:
+    """Construct a sphere as an ellipsoid with three equal semi-axes.
+
+    Equal semi-axes make the boundary independent of rotation.
+
+    Parameters
+    ----------
+    center : array_like
+        Three finite center coordinates.
+    radius : float
+        Positive finite radius.
+
+    Returns
+    -------
+    Ellipsoid
+        Sphere geometry.
+    """
+
+    radius_value = float(as_float_array(radius, name="radius", ndim=0))
+    return ellipsoid_3d(center, np.full(3, radius_value, dtype=np.float64))

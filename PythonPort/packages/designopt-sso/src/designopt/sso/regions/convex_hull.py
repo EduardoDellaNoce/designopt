@@ -394,29 +394,6 @@ class ConvexHullRegion(ImmutableArrayRecord):
             classification_tolerance=self.classification_tolerance,
         )
 
-    def generate_candidate_space(
-        self,
-        samples: object,
-        is_inside: object | None = None,
-    ) -> ConvexHullRegion:
-        """Compatibility spelling for :meth:`generated`.
-
-        Parameters
-        ----------
-        samples : object
-            Values with samples on the first axis.
-        is_inside : object | None
-            One Boolean membership label per sample row. If ``None``, label every supplied sample as
-            inside.
-
-        Returns
-        -------
-        ConvexHullRegion
-            New hull region with retained samples and labels in its definition.
-        """
-
-        return self.generated(samples, is_inside)
-
     def update_candidate_space(
         self,
         samples: object,

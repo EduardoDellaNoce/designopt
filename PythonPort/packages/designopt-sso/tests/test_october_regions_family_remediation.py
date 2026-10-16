@@ -76,9 +76,7 @@ def test_corner_proof_preserves_opposing_cuts_and_budgeted_boundary() -> None:
     bounds = Box([0], [1])
     cuts = (CornerCut([0.5], [False]), CornerCut([0.5], [True]))
     for cap in (1, 100):
-        reduced = _detailed_corner_prune(
-            cuts, bounds, np.empty((0, 1)), use_only_anchors=True, batch_size=2, maximum_cells=cap
-        )
+        reduced = _detailed_corner_prune(cuts, bounds, batch_size=2, maximum_cells=cap)
         region = CornerRemovalRegion(bounds, reduced)
         np.testing.assert_array_equal(
             region.classify([[0.25], [0.5], [0.75]]).is_inside, [False, True, False]

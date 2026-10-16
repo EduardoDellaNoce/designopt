@@ -28,6 +28,7 @@ from designopt.sso import (
     optimize_box,
     trimming_order,
 )
+from designopt.sso.batch import sso_stochastic_options
 
 
 class ThresholdEvaluator:
@@ -64,19 +65,22 @@ class TrimmingOrderDefaultTests(unittest.TestCase):
         )
         np.testing.assert_array_equal(trimming_order(is_exclude, score), order)
 
-    def test_option_defaults_and_score_spellings_select_both_directions(self) -> None:
-        """Default box and component options request both score directions."""
+    def test_option_defaults_and_both_spelling_select_both_directions(self) -> None:
+        """Default options and the spelling "both" request both score directions."""
 
         self.assertIs(BoxSsoOptions().trimming_order, TrimmingOrderMode.BOTH)
         self.assertIs(ComponentSsoOptions().trimming_order, TrimmingOrderMode.BOTH)
-        self.assertIs(
-            BoxSsoOptions(trimming_order="score").trimming_order,
-            TrimmingOrderMode.BOTH,
-        )
-        self.assertIs(
-            BoxSsoOptions(trimming_order="score-both").trimming_order,
-            TrimmingOrderMode.BOTH,
-        )
+        self.assertIs(BoxSsoOptions(trimming_order="both").trimming_order, TrimmingOrderMode.BOTH)
+
+    def test_score_spellings_translate_only_in_batch_options(self) -> None:
+        """Batch tables translate "score" and "score-both" to BOTH; typed options reject them."""
+
+        for spelling in ("score", "score-both"):
+            with self.subTest(spelling=spelling):
+                translated = sso_stochastic_options("box", {"TrimmingOrder": spelling})
+                self.assertIs(translated.trimming_order, TrimmingOrderMode.BOTH)
+                with self.assertRaisesRegex(TypeError, "TrimmingOrderMode"):
+                    BoxSsoOptions(trimming_order=spelling)  # type: ignore[arg-type]
 
     def test_low_level_custom_order_preference_maps_excluded_rows(self) -> None:
         """A Python configured function can provide multiple validated removal permutations."""

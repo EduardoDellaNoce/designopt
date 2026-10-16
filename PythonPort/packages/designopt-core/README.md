@@ -109,8 +109,9 @@ Geometric weights are normalized over active requirements in each row.
 Every built-in good scorer returns `-1` when all requirements are inactive or the row has no requirements.
 Scaling all geometric weights by the same positive factor leaves the score unchanged because their relative weights stay equal.
 Violation norms use absolute weights and stable reductions to preserve representable extreme magnitudes.
-Classification ratios scale only the counts that participate in the ratio.
+Classification ratios divide plain count sums. For example, precision is the true-positive count divided by the sum of true-positive and false-positive counts.
 These count ratios return `NaN` when their denominator is zero.
+Their supported domain is ordinary counts. A count sum that is not finite raises `ValueError` that names the metric.
 
 `colormap_viridis` and `colormap_cmocean` return ordered red, green, and blue (RGB) channels normalized to [0, 1].
 Both preserve the source table when `number_levels=None` and use linear interpolation by default for requested levels.

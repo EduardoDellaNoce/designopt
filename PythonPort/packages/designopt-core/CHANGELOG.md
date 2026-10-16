@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- Behavior change: Each option and record field has one name. These duplicate spellings are removed:
+  `MappingResult.performance_measure` and `.physical_feasibility_measure` (use `performance` and
+  `physical_feasibility`); `ContinuousVariableMapping.from_design_spaces(number_of_stencils=...)` (use
+  `number_of_free_interpolation_nodes`, whose default is now the literal 1 instead of `None`); the `random_sample`
+  backend mapping key `Like` (use `dtype`); the `latin_hypercube_sample` backend mapping key `Smooth` and its
+  `"on"`/`"off"` values (use the Boolean `scramble`); `plot_ellipse_2d(rotation_angle=...)`
+  (use `theta`); `plot_ellipsoid_3d(rotation_angle=...)` and a three-value positional `alpha` (use `alpha`, `beta`,
+  `gamma`); `resolution` of `plot_ellipsoid_3d` and `plot_sphere_3d` (use `number_points`); the plot keys
+  `RotationAngle`, `NumberPoints`, `FaceColor`, `EdgeColor`, `FaceAlpha`, `LineWidth`, and `LineStyle` (use the
+  Python option or the Matplotlib property); and, for `colormap_viridis` and `colormap_cmocean` interpolation, the
+  method `"spline"` (use `"cubic"`), the mapping key `kind` (use `method`), and the extrapolation value `"extrap"`
+  (use SciPy's `"extrapolate"`). A removed keyword raises `TypeError`, a removed key or name raises `ValueError`,
+  and a removed plot key reaches Matplotlib, which raises `AttributeError`. Each error names the spelling.
+  Results are unchanged.
+- Behavior change: `ellipse_2d`, `ellipsoid_3d`, `circle_2d`, and `sphere_3d` always return an `Ellipsoid`.
+  Before, a parameter vector in the semi-axis or radius position, as in `ellipse_2d(samples, [cx, cy, a, b,
+  theta])`, returned normalized squared radii instead. That call now raises `ValueError`.
+  Use `ellipse_2d(center, semi_axes, theta).normalized_radius_squared(samples)`.
+  Constructed geometry and radii are unchanged.
+- Behavior change: `classification_evaluation_metrics` divides plain count sums. For example, precision is TP/(TP + FP),
+  with TP and FP the true-positive and false-positive counts.
+  The common scaling of the participating counts is removed. The supported domain is ordinary counts.
+  A count sum that is not finite, such as 1e308 + 1e308, now raises `ValueError` that names the metric.
+  Before, the scaled ratio was returned. Results in the domain are unchanged (relative difference at most 4e-16).
 - Add one evaluator and mapping result contract to core. The public functions `coerce_evaluation`
   (`designopt.core.evaluation`) and `coerce_mapping_result` (`designopt.core.mapping`) are exported from `designopt.core`.
   `designopt.core.arrays.as_output_group` holds the shape rule that both apply to each returned output group.

@@ -2,6 +2,38 @@
 
 ## Unreleased
 
+- Behavior change: Each option, method, and record field has one name. These duplicate spellings are removed:
+  `generate_candidate_space` on `BoundingBoxRegion`, `ConvexHullRegion`, `CornerRemovalRegion`, and `PlanarRegion`
+  (use `generated`; `update_candidate_space` stays, because it merges evidence); `PlanarRegion.get_convex_hull`
+  (use `convex_hull`); the `sample_set_hit_and_run` parameters `number_chains` (use `number_candidate_samples`),
+  `direction_sampler` (use `sampler`, the name of the other region samplers), `direction_sampler_options` (use
+  `sampling_method_options`), and `region_limit_line_search_options` (use `boundary_refinement_steps`);
+  `MappingEvaluationOutput.measures` and `.mapping_output` (use `performance_measure` and
+  `bottom_up_mapping_output`); `BoxRunMetrics.normalized_measure_after_trim` (use `normalized_measure`); the
+  `trimming_order` strings `score_low_to_high`, `score_high_to_low`, `score_both`, and `score` (use `low_to_high`,
+  `high_to_low`, and `both`); the product-family `order` values `"byComponentVariants"` and `"byGroups"` (use
+  `"by_groups"`); and `plot_intervals(normalize_intervals=...)` (use `normalize`). `plot_intervals` with one box
+  now raises `ValueError` for `labels`, which name boxes in the multi-box view; use `variable_labels`. Before,
+  `labels` labeled the variables of one box. The metric plots read only the record fields; the fallback attribute
+  names that no record has are removed. A removed keyword raises `TypeError` and a removed attribute raises
+  `AttributeError`, each naming the spelling. The batch-option translation keeps the CamelCase names:
+  it maps `RegionLimitLineSearchOptions` (a one-element list, such as `[8]`) to `boundary_refinement_steps` and
+  now also accepts `TrimmingOrder` `score-both`. Results are unchanged.
+- Behavior change: Remove the inactive options, which changed nothing: `PlanarRegion.redundancy_batch_size`,
+  `PlanarRegion.use_only_other_anchors_in_redundancy_check`,
+  `CornerRemovalRegion.use_only_other_anchors_in_redundancy_check`,
+  `CornerRemovalRegion.updated(redundancy_tolerance=...)`, and `prune_corner_cuts(tolerance=...)`. The detailed
+  redundancy proofs use only geometry: bounded linear programs for planar cuts and an exact partition for corner
+  cuts. `CornerRemovalRegion.redundancy_batch_size` stays; it sets the proof batch size. Results are unchanged.
+- Behavior change: `maximum_iterations` of `BoxSsoOptions` and `ComponentSsoOptions` is an optional total with
+  default `None`. Each phase iteration limit comes from one source. Two explicit phase limits are used as given.
+  Otherwise, `maximum_function_evaluations` allocates each missing phase limit, as before. Without a budget, the total
+  allocates it; `None` means a total of 40. An explicit total must equal the sum of two explicit phase limits, must
+  not be smaller than one explicit phase limit, and cannot be combined with an evaluation budget unless both phase
+  limits are explicit. These conflicts raise `ValueError`. Before, explicit phase limits and an evaluation budget
+  silently replaced the total: `maximum_iterations=2` with phase limits 8 and 4 ran 12 iterations.
+  `maximum_iterations=None` now means the default total instead of raising `ValueError`.
+  Runs that set no total, or a total without a conflict, are unchanged; the default gives 20 iterations to each phase.
 - Behavior change: Each SSO strategy kind has one fixed call with a keyword-only `controls` record.
   Component SSO calls every candidate sampler as `sampler(regions, layout, number_samples, rng, *, controls)`
   with `SamplingControls(maximum_evaluations, maximum_padding)`. It calls every shape sampler as

@@ -497,7 +497,8 @@ class WorkflowTests(unittest.TestCase):
             rng=np.random.default_rng(19),
         )
         self.assertEqual(result.termination_reason, SsoTerminationReason.ITERATION_LIMIT)
-        self.assertEqual(len(result.iterations), options.maximum_iterations)
+        # The default total is 40 iterations.
+        self.assertEqual(len(result.iterations), 40)
 
     def test_runs_from_an_infeasible_initial_design_warn_to_check_it(self) -> None:
         """The seed (0.9, 0.9) violates x0**2 <= 0.25 and x1**2 <= 0.25 and lies in a corner.

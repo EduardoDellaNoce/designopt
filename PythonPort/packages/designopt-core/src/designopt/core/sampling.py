@@ -44,7 +44,6 @@ class RandomBackendOptions:
     -----
     NumPy supports single- and double-precision draws. Selecting single precision changes both
     the generated values and generator advancement before box scaling.
-    behavior before box scaling.
     """
 
     dtype: DTypeLike = np.float64
@@ -164,8 +163,7 @@ def random_sample(
     max_iterations : int, default=1000
         Maximum number of full ``n_sample`` candidate batches.
     backend_options : RandomBackendOptions or mapping, optional
-        Draw precision. Dictionary-like mappings accept NumPy data type ``dtype`` and
-        ``Like``, which takes the data type of its value.
+        Draw precision. A mapping accepts the NumPy data type key ``dtype``.
 
     Returns
     -------
@@ -956,8 +954,8 @@ def _random_backend_options(
 ) -> RandomBackendOptions:
     """Validate typed or mapping options for uniform random draws.
 
-    Dictionary-like option keys ignore letter case, underscores, and hyphens. ``Like`` uses the
-    NumPy element data type (dtype) of its value and is mutually exclusive with ``dtype``.
+    Mapping keys ignore letter case, underscores, and hyphens. The only key is ``dtype``, the NumPy
+    element data type of the draws.
     """
 
     if value is None:
@@ -969,17 +967,10 @@ def _random_backend_options(
     normalized = {
         str(name).casefold().replace("_", "").replace("-", ""): item for name, item in value.items()
     }
-    unknown = sorted(set(normalized) - {"dtype", "like"})
+    unknown = sorted(set(normalized) - {"dtype"})
     if unknown:
         raise ValueError(f"unsupported random backend options: {unknown}")
-    if "dtype" in normalized and "like" in normalized:
-        raise ValueError("provide dtype or Like, not both")
-    dtype = (
-        np.asarray(normalized["like"]).dtype
-        if "like" in normalized
-        else normalized.get("dtype", np.float64)
-    )
-    return RandomBackendOptions(dtype=cast(DTypeLike, dtype))
+    return RandomBackendOptions(dtype=cast(DTypeLike, normalized.get("dtype", np.float64)))
 
 
 def _latin_hypercube_backend_options(
@@ -987,8 +978,8 @@ def _latin_hypercube_backend_options(
 ) -> LatinHypercubeBackendOptions:
     """Validate typed or mapping Latin-hypercube controls.
 
-    Dictionary-like option keys ignore letter case, underscores, and hyphens. ``Smooth`` accepts
-    Boolean values or ``"on"``/``"off"`` and aliases ``scramble``.
+    Mapping keys ignore letter case, underscores, and hyphens. The keys are the field names of
+    :class:`LatinHypercubeBackendOptions`.
     """
 
     if value is None:
@@ -1000,27 +991,11 @@ def _latin_hypercube_backend_options(
     normalized = {
         str(name).casefold().replace("_", "").replace("-", ""): item for name, item in value.items()
     }
-    aliases = {
-        "scramble": "scramble",
-        "strength": "strength",
-        "optimization": "optimization",
-        "criterion": "criterion",
-        "iterations": "iterations",
-    }
-    unknown = sorted(set(normalized) - set(aliases) - {"smooth"})
+    names = {"scramble", "strength", "optimization", "criterion", "iterations"}
+    unknown = sorted(set(normalized) - names)
     if unknown:
         raise ValueError(f"unsupported Latin-hypercube backend options: {unknown}")
-    values = {aliases[name]: item for name, item in normalized.items() if name in aliases}
-    if "smooth" in normalized:
-        if "scramble" in values:
-            raise ValueError("provide Scramble or Smooth, not both")
-        smooth = normalized["smooth"]
-        if isinstance(smooth, str) and smooth.casefold() in {"on", "off"}:
-            values["scramble"] = smooth.casefold() == "on"
-        elif isinstance(smooth, (bool, np.bool_)):
-            values["scramble"] = bool(smooth)
-        else:
-            raise ValueError("Smooth must be 'on', 'off', or bool")
+    values = dict(normalized)
     if "criterion" in values and isinstance(values["criterion"], str):
         values["criterion"] = values["criterion"].casefold()
     return LatinHypercubeBackendOptions(**values)  # type: ignore[arg-type]

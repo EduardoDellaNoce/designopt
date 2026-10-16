@@ -119,24 +119,15 @@ class ProductFamilyBehaviorTests(unittest.TestCase):
             (0, 1, 0, 2, 1),
         )
 
-    def test_order_mode_accepts_documented_group_order_spellings(self) -> None:
-        """byComponentVariants and byGroups select the documented group order."""
+    def test_order_mode_rejects_camel_case_spellings(self) -> None:
+        """The group order has one spelling, by_groups; the CamelCase names raise."""
 
-        by_groups = all_assignment_schemes(4)
-        self.assertEqual(all_assignment_schemes(4, order="byComponentVariants"), by_groups)
-        self.assertEqual(all_assignment_schemes(4, order="byGroups"), by_groups)
         complete = all_commonality_patterns(4, sort_by_shared_count=False)
-        restricted_by_groups = restricted_assignment_schemes(complete)
-        self.assertEqual(
-            restricted_assignment_schemes(complete, order="byComponentVariants"),
-            restricted_by_groups,
-        )
-        self.assertEqual(
-            restricted_assignment_schemes(complete, order="byGroups"),
-            restricted_by_groups,
-        )
-        with self.assertRaisesRegex(ValueError, "order"):
-            all_assignment_schemes(3, order="byComponentVariant")  # type: ignore[arg-type]
+        for order in ("byComponentVariants", "byGroups"):
+            with self.subTest(order=order), self.assertRaisesRegex(ValueError, "order"):
+                all_assignment_schemes(4, order=order)  # type: ignore[arg-type]
+            with self.subTest(order=order), self.assertRaisesRegex(ValueError, "order"):
+                restricted_assignment_schemes(complete, order=order)  # type: ignore[arg-type]
 
     def test_restricted_assignment_normalization_ordering_and_missing_variants(self) -> None:
         """Restricted schemes normalize patterns and preserve both order modes."""

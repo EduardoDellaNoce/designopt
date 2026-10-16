@@ -235,8 +235,9 @@ class GaussianProcessSurrogate:
         ``"kernelscale"`` and ``"sigma"`` are their respective aliases.
         ``"sigma"`` selects noise variance, not standard deviation.
         Names ignore case, underscores, and hyphens. An empty sequence disables both.
-        ``"basisfunction"`` and ``"kernelfunction"`` are accepted names but enable
-        neither continuous setting. Use candidate families for discrete selection.
+        Other names raise ``ValueError``. This includes ``"basisfunction"`` and
+        ``"kernelfunction"``, which are discrete choices: select them with
+        ``basis_candidates`` and ``kernel_candidates``.
         One accepted training row disables continuous optimization.
     optimizer_method : str, default="L-BFGS-B"
         Method passed to :func:`scipy.optimize.minimize` for covariance optimization.
@@ -477,7 +478,7 @@ class GaussianProcessSurrogate:
         try:
             self._optimization_flags()
         except (TypeError, ValueError) as error:
-            raise ValueError("optimize_hyperparameters is invalid") from error
+            raise ValueError(f"optimize_hyperparameters is invalid: {error}") from error
 
     def __getstate__(self) -> dict[str, object]:
         """Return every configured and fitted field for serialization.
@@ -846,8 +847,14 @@ class GaussianProcessSurrogate:
         else:
             requested = self.optimize_hyperparameters
         names = {str(name).casefold().replace("_", "").replace("-", "") for name in requested}
-        recognized = {"kernelscale", "lengthscale", "sigma", "noise"}
-        unknown = names - recognized - {"basisfunction", "kernelfunction"}
+        discrete = names & {"basisfunction", "kernelfunction"}
+        if discrete:
+            raise ValueError(
+                f"{sorted(discrete)} names a discrete choice; continuous optimization "
+                "changes only length_scale and noise. Use basis_candidates or "
+                "kernel_candidates for discrete selection"
+            )
+        unknown = names - {"kernelscale", "lengthscale", "sigma", "noise"}
         if unknown:
             raise ValueError(f"unrecognized hyperparameters: {sorted(unknown)}")
         return bool(names & {"kernelscale", "lengthscale"}), bool(names & {"sigma", "noise"})

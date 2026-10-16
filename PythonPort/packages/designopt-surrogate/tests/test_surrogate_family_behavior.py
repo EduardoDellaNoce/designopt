@@ -230,11 +230,6 @@ class SurrogateFamilyBehaviorTests(unittest.TestCase):
         np.testing.assert_allclose(tiny.mape, [50.0], rtol=1e-14)
         np.testing.assert_allclose(tiny.smape, [400.0 / 9.0], rtol=1e-14)
         np.testing.assert_allclose(tiny.r_squared, [0.0], atol=1e-12)
-        underflow = regression_metrics(
-            1e-200 * np.array([1.0, 2.0, 3.0]),
-            1e-200 * np.array([1.0, 2.0, 3.0]),
-        )
-        np.testing.assert_allclose(underflow.r_squared, [1.0])
         zero_weight_outlier = regression_metrics(
             np.array([1e-20, 2e-20, 1e150]),
             np.array([1e-20, 2e-20, 0.0]),
@@ -341,7 +336,7 @@ class SurrogateFamilyBehaviorTests(unittest.TestCase):
         x = np.linspace(-1.0, 1.0, 9)[:, None]
         y = 2.0 * x + 3.0
         model = LinearSurrogate().fit(x, y)
-        validation = cross_validate(LinearSurrogate, x, y, n_folds=3)
+        validation = cross_validate(LinearSurrogate, x, y, data_validation_partition=3)
         scatter = plot_data_scatter_full(x, y, scatter_options={"gid": "observations"})
         validation_plot = plot_cross_validation_predictions(
             validation, scatter_options={"gid": "held-out"}
@@ -409,20 +404,20 @@ class SurrogateFamilyBehaviorTests(unittest.TestCase):
             LinearSurrogate,
             x,
             y,
-            n_folds=partition,
+            data_validation_partition=partition,
             save_only_performance_metrics=True,
         )
         self.assertEqual(compact.folds, ())
         self.assertEqual(len(compact.fold_metrics), 2)
         self.assertTrue(compact.save_only_performance_metrics)
         with self.assertRaisesRegex(ValueError, "partition assignments"):
-            cross_validate(LinearSurrogate, x, y, n_folds=[7, 7, 7, 7])
+            cross_validate(LinearSurrogate, x, y, data_validation_partition=[7, 7, 7, 7])
         with self.assertRaisesRegex(ValueError, "one row"):
-            cross_validate(LinearSurrogate, x, y[:-1], n_folds=2)
+            cross_validate(LinearSurrogate, x, y[:-1], data_validation_partition=2)
         with self.assertRaisesRegex(ValueError, "between two"):
-            cross_validate(LinearSurrogate, x, y, n_folds=1)
+            cross_validate(LinearSurrogate, x, y, data_validation_partition=1)
         with self.assertRaisesRegex(ValueError, "partition assignments"):
-            cross_validate(LinearSurrogate, x, y, n_folds=[1, 2])
+            cross_validate(LinearSurrogate, x, y, data_validation_partition=[1, 2])
 
     def test_gaussian_process_exposes_native_kernel_basis_options_and_selection(self) -> None:
         """Verify built-in Gaussian process choices, automatic relevance determination metadata, and

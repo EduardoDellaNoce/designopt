@@ -585,17 +585,14 @@ def sample_set_hit_and_run(
     rng: np.random.Generator,
     *,
     controls: SamplingControls = _DEFAULT_SAMPLING_CONTROLS,
-    number_chains: int | None = None,
     number_candidate_samples: int | None = None,
     steps_per_sample: int = 3,
     maximum_direction_attempts: int = 100,
     cancellation: Callable[[], bool] | None = None,
     boundary_refinement_steps: int = 8,
     sample_design_space: bool = False,
-    direction_sampler: SamplingMethod | None = None,
     sampler: SamplingMethod | None = None,
     sampling_method_options: Mapping[str, object] | None = None,
-    direction_sampler_options: Mapping[str, object] | None = None,
     boundary_locator: Callable[
         [CandidateRegion, FloatArray, FloatArray, Box, int], tuple[float, float]
     ]
@@ -603,7 +600,6 @@ def sample_set_hit_and_run(
     selection: str = "max_distance",
     selection_strategy: Callable[[FloatArray, FloatArray, int, np.random.Generator], IntArray]
     | None = None,
-    region_limit_line_search_options: int | Sequence[object] | Mapping[str, object] | None = None,
     selection_distance_options: Sequence[object] | Mapping[str, object] | None = None,
 ) -> SamplingResult:
     """Sample component regions with bounded set hit-and-run walks.
@@ -649,11 +645,10 @@ def sample_set_hit_and_run(
         Caller caps. This sampler returns no padding rows, so it honors every
         ``maximum_padding``. Its walk budgets limit its work, so it rejects a
         ``maximum_evaluations`` cap.
-    number_chains, number_candidate_samples : int, optional
-        Alias controls for the candidate chain count per component. The latter
-        takes precedence and must be at least ``number_samples``. If both are
-        omitted, use ``10 * number_samples`` chains. More chains increase walk
-        work and the selection pool; they do not guarantee better coverage.
+    number_candidate_samples : int, optional
+        Candidate chain count per component, at least ``number_samples``. If omitted,
+        use ``10 * number_samples`` chains. More chains increase walk work and the
+        selection pool; they do not guarantee better coverage.
     steps_per_sample : int, default=3
         Maximum requested transitions per chain. Failed direction/proposal
         attempts end the chain early at its current point, possibly its seed.
@@ -666,18 +661,14 @@ def sample_set_hit_and_run(
     sample_design_space : bool, default=False
         If true, initialize and bound chains with each region's outer design
         bounds instead of its potentially tighter sampling box.
-    direction_sampler : callable, optional
-        Direction sampler receiving a centered box with lower -1 and upper 1
-        on every component coordinate, a count, and the generator. Returned
-        directions are normalized before chord construction. This is the
-        preferred name for the legacy ``sampler`` argument.
     sampler : callable, optional
-        Legacy alias for ``direction_sampler``; supplying both raises an error.
+        Direction sampler. It receives a centered box with lower -1 and upper 1
+        on every component coordinate, a count, and the generator. Returned
+        directions are normalized before chord construction. It has the same
+        interface as the proposal sampler of :func:`sample_individual_feasible`.
+        ``None`` draws uniform directions in the centered box.
     sampling_method_options : mapping, optional
-        Legacy keyword options forwarded to the direction sampler.
-    direction_sampler_options : mapping, optional
-        Preferred keyword options forwarded to the direction sampler;
-        supplying both option mappings raises an error.
+        Keyword options forwarded only to the direction sampler.
     boundary_locator : callable, optional
         Returns lower and upper signed chord distances for a region, current
         point, unit direction, bounding box, and refinement-step count.
@@ -689,8 +680,6 @@ def sample_set_hit_and_run(
     selection_strategy : callable, optional
         Custom selector returning ``number_samples`` distinct zero-based
         indices into the candidate-chain rows.
-    region_limit_line_search_options : int, sequence, or mapping, optional
-        Compatibility form for overriding ``boundary_refinement_steps``.
     selection_distance_options : sequence or mapping, optional
         Name-value controls for maximum-distance selection, including
         normalization, SciPy metric name, and metric keyword arguments.
@@ -739,31 +728,6 @@ def sample_set_hit_and_run(
             "sample_set_hit_and_run does not support controls.maximum_evaluations; "
             "its walk budgets limit the work"
         )
-    if region_limit_line_search_options is not None:
-        if isinstance(region_limit_line_search_options, Mapping):
-            normalized_options = {
-                str(name).casefold().replace("_", "").replace("-", ""): value
-                for name, value in region_limit_line_search_options.items()
-            }
-            value = normalized_options.get(
-                "maxiterations",
-                normalized_options.get("maximumiterations", boundary_refinement_steps),
-            )
-        elif isinstance(region_limit_line_search_options, Sequence) and not isinstance(
-            region_limit_line_search_options,
-            (str, bytes),
-        ):
-            line_options = tuple(region_limit_line_search_options)
-            if len(line_options) != 1:
-                raise ValueError(
-                    "region_limit_line_search_options must contain one iteration count"
-                )
-            value = line_options[0]
-        else:
-            value = region_limit_line_search_options
-        if isinstance(value, bool) or not isinstance(value, (int, np.integer)):
-            raise ValueError("boundary-refinement iterations must be a positive integer")
-        boundary_refinement_steps = int(value)
     if (
         isinstance(steps_per_sample, bool)
         or not isinstance(steps_per_sample, int)
@@ -781,10 +745,9 @@ def sample_set_hit_and_run(
     if not layout.require_complete:
         raise ValueError("hit-and-run sampling requires a complete component partition")
     sample_design_space = _strict_logical(sample_design_space, "sample_design_space")
-    requested_candidates = (
-        number_candidate_samples if number_candidate_samples is not None else number_chains
+    chain_count = (
+        10 * number_samples if number_candidate_samples is None else number_candidate_samples
     )
-    chain_count = 10 * number_samples if requested_candidates is None else requested_candidates
     if (
         isinstance(chain_count, bool)
         or not isinstance(chain_count, int)
@@ -796,22 +759,11 @@ def sample_set_hit_and_run(
     criterion = selection.casefold().replace("-", "_")
     if criterion not in ("max_distance", "random"):
         raise ValueError("selection must be 'max_distance' or 'random'")
-    if sampler is not None and direction_sampler is not None:
-        raise ValueError("provide sampler or direction_sampler, not both")
-    sample_direction = direction_sampler or sampler or _sample_uniform
-    if sampling_method_options is not None and direction_sampler_options is not None:
-        raise ValueError("provide sampling_method_options or direction_sampler_options, not both")
-    direction_options = _sampling_options(
-        (
-            direction_sampler_options
-            if direction_sampler_options is not None
-            else sampling_method_options
-        ),
-        "direction_sampler_options",
-    )
+    sample_direction = _sample_uniform if sampler is None else sampler
+    direction_options = _sampling_options(sampling_method_options, "sampling_method_options")
     locate_boundary = _region_chord if boundary_locator is None else boundary_locator
     if not callable(sample_direction) or not callable(locate_boundary):
-        raise TypeError("direction sampler and boundary_locator must be callable")
+        raise TypeError("sampler and boundary_locator must be callable")
     if selection_strategy is not None and not callable(selection_strategy):
         raise TypeError("selection_strategy must be callable or None")
     normalize_selection, selection_metric, distance_options = _selection_distance_config(
@@ -870,7 +822,7 @@ def sample_set_hit_and_run(
                     if direction_sample.shape != (1, indices.size) or np.any(
                         ~np.isfinite(direction_sample)
                     ):
-                        raise ValueError("direction_sampler returned invalid directions")
+                        raise ValueError("sampler returned invalid directions")
                     attempted += 1
                     direction = direction_sample[0].copy()
                     direction[~free_coordinates] = 0.0

@@ -182,6 +182,18 @@ class PlottingTests(unittest.TestCase):
                 design_space_upper_bound=3.0,
             )
 
+    def test_single_interval_plot_has_one_name_for_each_option(self) -> None:
+        """Variable labels use ``variable_labels``; ``normalize`` alone selects normalization.
+
+        Unknown keywords reach Matplotlib as line properties, which rejects them by name.
+        """
+        _figure, axes = plt.subplots()
+        box = np.array([[0.0, 0.0], [1.0, 1.0]])
+        with self.assertRaisesRegex(ValueError, "variable_labels"):
+            plot_intervals(axes, box, domain=box, labels=["a", "b"])
+        with self.assertRaisesRegex(AttributeError, "normalize_intervals"):
+            plot_intervals(axes, box, domain=box, normalize_intervals=False)  # type: ignore[call-arg]
+
     def test_interval_plot_rejects_labels_that_do_not_cover_every_variable(self) -> None:
         """A two-variable interval plot requires one supplied label for each variable."""
         _figure, axes = plt.subplots()

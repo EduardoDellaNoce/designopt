@@ -193,8 +193,7 @@ def cross_validate(
     design_samples: FloatArray,
     measures: FloatArray,
     *,
-    n_folds: int | Sequence[int] | NDArray[np.integer] = 5,
-    data_validation_partition: int | Sequence[int] | NDArray[np.integer] | None = None,
+    data_validation_partition: int | Sequence[int] | NDArray[np.integer] = 5,
     save_only_performance_metrics: bool = False,
     shuffle: bool = True,
     rng: np.random.Generator | None = None,
@@ -217,17 +216,15 @@ def cross_validate(
     measures : array_like
         Measure matrix with one row per design. A vector is promoted to one
         output column.
-    n_folds : int or array_like of int, default=5
+    data_validation_partition : int or array_like of int, default=5
         Balanced fold count or one positive fold label per sample. Arbitrary
         labels are normalized in first-appearance order.
-    data_validation_partition : int or array_like of int, optional
-        Explicit partition specification taking precedence over ``n_folds``.
     save_only_performance_metrics : bool, default=False
         Omit the data-heavy :class:`CrossValidationFold` records when true;
         aggregate and per-fold metrics are still retained. Each fold record copies
         the training and validation data and keeps its fitted model, so the records
-        store about ``8 * n_folds * n_samples * (n_dimensions + n_outputs)`` bytes
-        of arrays plus the fold models.
+        store about ``8 * number_of_folds * n_samples * (n_dimensions + n_outputs)``
+        bytes of arrays plus the fold models.
     shuffle : bool, default=True
         Randomize sample order before assigning balanced scalar-count folds.
         Explicit assignment vectors are never shuffled.
@@ -264,8 +261,7 @@ def cross_validate(
 
     A scalar partition specification creates that many balanced folds.  A
     one-dimensional integer specification assigns each sample to a fold;
-    arbitrary positive labels are normalized in first-appearance order.  The
-    ``data_validation_partition`` keyword takes precedence over the legacy ``n_folds`` name.
+    arbitrary positive labels are normalized in first-appearance order.
 
     Notes
     -----
@@ -293,7 +289,7 @@ def cross_validate(
         raise ValueError("measures must have one row for each design sample")
     if not isinstance(save_only_performance_metrics, (bool, np.bool_)):
         raise TypeError("save_only_performance_metrics must be boolean")
-    partition = n_folds if data_validation_partition is None else data_validation_partition
+    partition = data_validation_partition
     if isinstance(partition, (int, np.integer)) and not isinstance(partition, (bool, np.bool_)):
         number_folds = int(partition)
         if not 2 <= number_folds <= x.shape[0]:

@@ -258,7 +258,7 @@ def test_public_wide_hit_and_run_preserves_the_injected_physical_direction() -> 
         steps_per_sample=1,
         selection="random",
         sample_design_space=True,
-        direction_sampler=lambda box, count, rng: np.tile([1.0, 1.0], (count, 1)),
+        sampler=lambda box, count, rng: np.tile([1.0, 1.0], (count, 1)),
     )
     assert region.classify(result.samples).is_inside.all()
     assert np.ptp(result.samples[:, 1]) > 0.0
@@ -509,35 +509,23 @@ def test_distinct_unavailable_causes_survive_trim_and_leanness_collection(
         np.testing.assert_array_equal(region.classify(points[:, indices]).is_inside, [True, True])
 
 
-@pytest.mark.parametrize("only_anchors", [False, True])
-@pytest.mark.parametrize("batch_size", [1, 64])
-def test_inactive_planar_evidence_controls_preserve_exact_half_space_proof(
-    only_anchors: bool, batch_size: int
-) -> None:
-    """Retained compatibility controls cannot select finite-evidence pruning."""
+def test_planar_update_prunes_with_the_exact_half_space_proof() -> None:
+    """Of x >= 0.4 and x >= 0.2, the proof keeps x >= 0.4, not a finite-evidence choice."""
     domain = Box([0.0], [1.0])
-    region = PlanarRegion(
-        domain,
-        use_only_other_anchors_in_redundancy_check=only_anchors,
-        redundancy_batch_size=batch_size,
-    ).generated(domain.as_array())
+    region = PlanarRegion(domain).generated(domain.as_array())
     updated = region.updated((PlanarCut([0.4], [1.0], [1.0]), PlanarCut([0.2], [1.0], [1.0])))
     np.testing.assert_array_equal(
         updated.classify([[0.0], [0.3], [0.5], [1.0]]).is_inside, [False, False, True, True]
     )
 
 
-@pytest.mark.parametrize("only_anchors", [False, True])
 @pytest.mark.parametrize("batch_size", [1, 64])
-def test_corner_proof_controls_preserve_necessary_open_boundary_cut(
-    only_anchors: bool, batch_size: int
-) -> None:
+def test_corner_proof_batches_preserve_necessary_open_boundary_cut(batch_size: int) -> None:
     """Exact partition batching retains a boundary that finite anchor evidence could miss."""
     domain = Box([0.0], [1.0])
     region = CornerRemovalRegion(
         domain,
         check_redundancy_cadence=1,
-        use_only_other_anchors_in_redundancy_check=only_anchors,
         redundancy_batch_size=batch_size,
     ).generated(domain.as_array())
     updated = region.updated((CornerCut([0.0], [True]),))

@@ -216,7 +216,7 @@ def run(
         LinearSurrogate,
         designs,
         measures,
-        n_folds=5,
+        data_validation_partition=5,
         rng=generator,
     )
     lower_limits = np.array([0.70, 0.70])

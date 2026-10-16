@@ -626,7 +626,7 @@ def test_cross_validation_checks_every_diagnostic_fold_before_model_creation() -
             forbidden,
             np.arange(4.0)[:, None],
             np.arange(4.0),
-            n_folds=[1, 2, 2, 1],
+            data_validation_partition=[1, 2, 2, 1],
             diagnostic_weights=np.array([1.0, 0.0, 0.0, 1.0]),
         )
 
@@ -637,7 +637,7 @@ def test_cross_validation_keeps_zero_entries_when_each_fold_has_positive_mass() 
         LinearSurrogate,
         np.arange(4.0)[:, None],
         np.array([1.0, 2.0, 3.0, 4.0]),
-        n_folds=[1, 2, 2, 1],
+        data_validation_partition=[1, 2, 2, 1],
         diagnostic_weights=np.array([1.0, 0.0, 2.0, 0.0]),
     )
     assert_allclose(result.predictions[:, 0], [1, 2, 3, 4], atol=1e-12)

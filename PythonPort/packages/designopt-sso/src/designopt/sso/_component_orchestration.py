@@ -584,7 +584,6 @@ def optimize_components(
     termination_reason = SsoTerminationReason.NOT_RUN
     if (
         exploration_iterations + consolidation_iterations == 0
-        and config.maximum_iterations > 0
         and config.maximum_function_evaluations is not None
         and (
             config.maximum_exploration_iterations is None

@@ -131,6 +131,8 @@ Both box and component optimization default to fixed phase iteration schedules.
 Work limits, invalid evaluations, and caller stops can still end a run.
 Set the corresponding flag to `False` to enable its convergence criterion.
 `maximum_exploration_iterations` and `maximum_consolidation_iterations` limit their respective phase allocations.
+The optional total `maximum_iterations` (default `None`, a total of 40) or the evaluation budget allocates a missing phase limit.
+A total that disagrees with explicit phase limits, or that competes with the evaluation budget, raises `ValueError`.
 
 Exploration convergence requires successful trimming, `exploration_purity`, and sufficiently small normalized geometry change.
 The default exploration purity is `0.95`.

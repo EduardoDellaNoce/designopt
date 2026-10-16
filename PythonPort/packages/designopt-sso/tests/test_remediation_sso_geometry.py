@@ -130,7 +130,7 @@ def test_expanded_fitted_box_samples_new_envelope() -> None:
 def test_generate_replaces_update_accumulates(constructor: Callable[..., object] | None) -> None:
     """Regeneration discards prior evidence while incremental update retains it."""
     first = constructor(Box([0], [1])).generated([[0.1], [0.4]])
-    replacement = first.generate_candidate_space([[0.6], [0.9]])
+    replacement = first.generated([[0.6], [0.9]])
     update = first.update_candidate_space([[0.6], [0.9]])
     assert not replacement.classify([[0.2]]).is_inside[0]
     assert update.classify([[0.2], [0.8]]).is_inside.all()

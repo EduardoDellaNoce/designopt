@@ -165,7 +165,6 @@ def plot_intervals(
     normalize: bool = True,
     design_space_lower_bound: object | None = None,
     design_space_upper_bound: object | None = None,
-    normalize_intervals: bool | None = None,
     variable_labels: Sequence[str] | None = None,
     label_options: dict[str, Any] | None = None,
     text_formatting: str = " %.g",
@@ -183,8 +182,7 @@ def plot_intervals(
     normalize each variable independently, draw the design-space and interval
     verticals, connect both interval boundaries, and annotate all four values.
     The older multi-box Python route remains available as a compact comparison.
-    ``domain`` is shorthand for both design-space bounds, while ``labels`` is
-    retained as an alias for ``variable_labels``.
+    ``domain`` is shorthand for both design-space bounds.
     A corridor is the pair of lines connecting lower and upper bounds across variables.
     These lines show how interval endpoints vary between variables. They do not add shaded area.
 
@@ -197,20 +195,16 @@ def plot_intervals(
     domain : object | None
         Outer design-space box or a two-row array of lower and upper bounds.
     labels : Sequence[str] | None
-        Display labels aligned with the corresponding labels entries.
+        Legend labels, one per box, in the multi-box view. A single box
+        labels its variables with ``variable_labels`` instead.
     normalize : bool
-        Scale displayed bounds by their design-space span. For a single box,
-        ``normalize_intervals`` takes precedence when explicitly supplied.
+        Scale displayed bounds by their design-space span.
     design_space_lower_bound : object | None
         Lower bound, broadcast according to the documented data shape.
     design_space_upper_bound : object | None
         Upper bound, broadcast according to the documented data shape.
-    normalize_intervals : bool | None
-        Explicit single-box normalization override. ``None`` inherits
-        ``normalize``; otherwise the value selects raw or per-variable
-        design-space coordinates.
     variable_labels : Sequence[str] | None
-        Display labels aligned with the corresponding variable labels entries.
+        Axis labels, one per variable, in the single-box view.
     label_options : dict[str, Any] | None
         Matplotlib keyword options applied to interval labels.
     text_formatting : str
@@ -263,12 +257,14 @@ def plot_intervals(
     if reference is not None and reference.shape[1] != dimension:
         raise ValueError("boxes and domain must share the same dimension")
     if single_input:
+        if labels is not None:
+            raise ValueError("labels names boxes in the multi-box view; use variable_labels")
         return _plot_single_interval_box(
             axes,
             arrays[0],
             reference=reference,
-            labels=variable_labels if variable_labels is not None else labels,
-            normalize=normalize if normalize_intervals is None else normalize_intervals,
+            labels=variable_labels,
+            normalize=normalize,
             design_space_lower_bound=design_space_lower_bound,
             design_space_upper_bound=design_space_upper_bound,
             label_options=label_options,

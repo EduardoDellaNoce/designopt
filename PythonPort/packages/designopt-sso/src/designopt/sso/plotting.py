@@ -1236,30 +1236,10 @@ _COMPONENT_TIME_STAGES: tuple[tuple[str, str], ...] = (
 )
 
 
-def _metric_series(metrics: object, *names: str) -> FloatArray | None:
-    """Return the first populated optional metric series as a float array."""
-    for name in names:
-        value = getattr(metrics, name, None)
-        if value is None:
-            continue
-        array = np.asarray(value, dtype=float)
-        if array.size:
-            return array
-    return None
-
-
-def _stage_time_series(metrics: object, stage: str) -> FloatArray | None:
-    """Return one optional per-stage elapsed-time series."""
-    mapping = getattr(metrics, "stage_times", None)
-    if isinstance(mapping, Mapping) and stage in mapping:
-        values = np.asarray(mapping[stage], dtype=float)
-        return values if values.size else None
-    return _metric_series(
-        metrics,
-        f"time_{stage}",
-        f"time_elapsed_{stage}",
-        f"{stage}_time",
-    )
+def _metric_series(metrics: object, name: str) -> FloatArray | None:
+    """Return one recorded metric series as a float array, or ``None`` when it is empty."""
+    array = np.asarray(getattr(metrics, name), dtype=float)
+    return array if array.size else None
 
 
 def _exploration_end(metrics: BoxRunMetrics) -> int | None:
@@ -1282,12 +1262,7 @@ def _normalized_before_trim(metrics: BoxRunMetrics) -> FloatArray | None:
     design-space measure, so the same constant scale recovers the pre-trim
     series whenever the metrics do not expose it directly.
     """
-    explicit = _metric_series(
-        metrics,
-        "measure_before_trim_normalized",
-        "normalized_measure_before_trim",
-        "total_measure_before_trim_normalized",
-    )
+    explicit = _metric_series(metrics, "normalized_measure_before_trim")
     if explicit is not None:
         return explicit
     after = np.asarray(metrics.measure_after_trim, dtype=float)
@@ -1309,11 +1284,7 @@ def _labeled_sample_counts(
     """Return the labeled sample-count series available for one run."""
     requirement_spaces = bool(getattr(metrics, "is_using_requirement_spaces", False))
     series: list[tuple[str, FloatArray]] = []
-    acceptable_useful = _metric_series(
-        metrics,
-        "number_acceptable_and_useful_designs",
-        "acceptable_and_useful_designs",
-    )
+    acceptable_useful = _metric_series(metrics, "number_acceptable_and_useful_designs")
     if acceptable_useful is None:
         evaluations = np.asarray(metrics.evaluations, dtype=float)
         purity = np.asarray(metrics.purity, dtype=float)
@@ -1329,10 +1300,10 @@ def _labeled_sample_counts(
             )
         )
     if requirement_spaces:
-        acceptable = _metric_series(metrics, "number_acceptable_designs", "acceptable_designs")
+        acceptable = _metric_series(metrics, "number_acceptable_designs")
         if acceptable is not None:
             series.append(("number of acceptable samples", acceptable))
-        useful = _metric_series(metrics, "number_useful_designs", "useful_designs")
+        useful = _metric_series(metrics, "number_useful_designs")
         if useful is not None:
             series.append(("number of useful samples", useful))
     series.append(("sample size", np.asarray(metrics.evaluations, dtype=float)))
@@ -1341,12 +1312,7 @@ def _labeled_sample_counts(
 
 def _measure_change_ratio(metrics: BoxRunMetrics) -> tuple[FloatArray, FloatArray]:
     """Return iteration steps and the pre-trim measure ratio of consecutive steps."""
-    explicit = _metric_series(
-        metrics,
-        "ratio_measure_change_before_trim",
-        "ratio_total_measure_change_before_trim",
-        "measure_change_ratio",
-    )
+    explicit = _metric_series(metrics, "ratio_measure_change_before_trim")
     measure = np.asarray(metrics.measure_before_trim, dtype=float)
     if explicit is not None and explicit.size == measure.size:
         return np.arange(1, measure.size + 1, dtype=float), explicit
@@ -1459,16 +1425,8 @@ def _metric_views(
         finish("TotalMeasureNormalized", figure, axis)
 
         if component:
-            before = _metric_series(
-                metrics,
-                "component_measure_before_trim_normalized",
-                "normalized_component_measure_before_trim",
-            )
-            after = _metric_series(
-                metrics,
-                "component_measure_after_trim_normalized",
-                "normalized_component_measure_after_trim",
-            )
+            before = _metric_series(metrics, "normalized_component_measure_before_trim")
+            after = _metric_series(metrics, "normalized_component_measure_after_trim")
             normalized_components = before is not None or after is not None
             if before is None:
                 before = _metric_series(metrics, "component_measure_before_trim")
@@ -1494,18 +1452,8 @@ def _metric_views(
                             )
                 finish("ComponentMeasures", figure, axis)
         else:
-            before = _metric_series(
-                metrics,
-                "design_variable_interval_size_before_trim_normalized",
-                "normalized_interval_size_before_trim",
-                "interval_size_before_trim_normalized",
-            )
-            after = _metric_series(
-                metrics,
-                "design_variable_interval_size_after_trim_normalized",
-                "normalized_interval_size_after_trim",
-                "interval_size_after_trim_normalized",
-            )
+            before = _metric_series(metrics, "normalized_interval_size_before_trim")
+            after = _metric_series(metrics, "normalized_interval_size_after_trim")
             if before is not None or after is not None:
                 figure, axis = start("normalized design variable interval sizes ($I_i/I_{i,ds}$)")
                 for label, values in (("before", before), ("after", after)):
@@ -1564,7 +1512,7 @@ def _metric_views(
         views.append(("TotalEvaluationsPurityNormalizedMeasure", figure))
 
         if component:
-            padding = _metric_series(metrics, "padding_ratio", "ratio_padding")
+            padding = _metric_series(metrics, "padding_ratio")
             if padding is not None:
                 figure, axis = start("ratio of padding samples")
                 axis.plot(steps[: padding.size], padding, **options)
@@ -1574,7 +1522,7 @@ def _metric_views(
         stage_series = tuple(
             (label, values)
             for stage, label in stages
-            if (values := _stage_time_series(metrics, stage)) is not None
+            if (values := _metric_series(metrics, f"time_elapsed_{stage}")) is not None
         )
         if stage_series:
             figure, axis = start("time elapsed (s)")

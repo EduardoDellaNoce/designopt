@@ -333,46 +333,6 @@ def _classify_planar_geometry(
     return inside
 
 
-def _detailed_planar_prune(
-    cuts: Sequence[PlanarCut],
-    bounds: Box,
-    evidence: FloatArray,
-    *,
-    use_only_anchors: bool,
-    batch_size: int,
-) -> tuple[PlanarCut, ...]:
-    """Prune cuts with bounded half-space comparisons.
-
-    Parameters
-    ----------
-    cuts : sequence of PlanarCut
-        Half-spaces considered for sequential redundancy checks.
-    bounds : Box
-        Domain in which the checks must hold.
-    evidence : FloatArray
-        Retained inactive input. Finite evidence cannot certify redundancy.
-    use_only_anchors : bool
-        Retained inactive selector. Every check uses bounded half-space geometry.
-    batch_size : int
-        Retained inactive control. Each detailed check solves a separate linear program.
-
-    Returns
-    -------
-    tuple of PlanarCut
-        Cuts retained by :func:`prune_planar_cuts` using its default numerical tolerances.
-
-    Notes
-    -----
-    This helper defines the detailed-check policy shared by growth and updates.
-    The linear program tests whether a cut can be violated under the other cuts and box bounds.
-    """
-
-    # Finite evidence cannot certify geometric redundancy. Keep these legacy
-    # arguments for compatibility while checking the bounded half-spaces.
-    del evidence, use_only_anchors, batch_size
-    return prune_planar_cuts(cuts, bounds, detailed=True)
-
-
 @dataclass(frozen=True, slots=True, eq=False)
 class PlanarRegion(ImmutableArrayRecord):
     """Candidate region formed by a design box and planar half-space cuts.
@@ -422,9 +382,6 @@ class PlanarRegion(ImmutableArrayRecord):
     perform_detailed_redundancy_check : bool
         If true, run bounded half-space redundancy pruning after the
         cheap cut checks when growth or cadence permits it.
-    use_only_other_anchors_in_redundancy_check : bool
-        Retained inactive control. Bounded half-space proof does not select
-        sample or anchor evidence.
     measure_estimation_factor : int
         Multiplier used to derive the measure-estimation sample count.
     redundancy_digit_rounding_tolerance : int
@@ -439,9 +396,6 @@ class PlanarRegion(ImmutableArrayRecord):
         negative geometric mean of inside margins or Euclidean norm of positive
         outside violations. Both preserve membership; :meth:`classify` combines
         the cut score with the selected box score.
-    redundancy_batch_size : int
-        Retained inactive control. Half-space proof solves one linear program
-        per cut and does not use projection batches.
     redundancy_check_count : int
         Number of completed growth or update checks since the detailed-check cadence restarted.
     trimming_options : PlanarTrimmingOptions
@@ -461,12 +415,10 @@ class PlanarRegion(ImmutableArrayRecord):
     check_duplicate_points_update: bool = True
     check_redundancy_cadence: int = 1
     perform_detailed_redundancy_check: bool = True
-    use_only_other_anchors_in_redundancy_check: bool = False
     measure_estimation_factor: int = 10
     redundancy_digit_rounding_tolerance: int = 10
     growth_direction_type: str = "plane-direction"
     compute_variant_score: bool = False
-    redundancy_batch_size: int = 64
     redundancy_check_count: int = 0
     trimming_options: PlanarTrimmingOptions = field(default_factory=PlanarTrimmingOptions)
 
@@ -493,11 +445,7 @@ class PlanarRegion(ImmutableArrayRecord):
                 "measure_samples",
                 _positive_integer(self.measure_samples, "measure_samples"),
             )
-        for name in (
-            "check_redundancy_cadence",
-            "measure_estimation_factor",
-            "redundancy_batch_size",
-        ):
+        for name in ("check_redundancy_cadence", "measure_estimation_factor"):
             object.__setattr__(self, name, _positive_integer(getattr(self, name), name))
         object.__setattr__(
             self,
@@ -516,7 +464,6 @@ class PlanarRegion(ImmutableArrayRecord):
             "check_duplicate_points_growth",
             "check_duplicate_points_update",
             "perform_detailed_redundancy_check",
-            "use_only_other_anchors_in_redundancy_check",
             "compute_variant_score",
         ):
             object.__setattr__(self, name, _binary_logical(getattr(self, name), name))
@@ -809,28 +756,6 @@ class PlanarRegion(ImmutableArrayRecord):
         shape = _shape_definition(points, labels, [cut.anchor for cut in cuts])
         return replace(provisional, definition=RegionDefinition(points, labels, shape))
 
-    def generate_candidate_space(
-        self,
-        samples: object,
-        trimming_information: Sequence[PlanarCut] | None = None,
-    ) -> PlanarRegion:
-        """Compatibility spelling for :meth:`generated`.
-
-        Parameters
-        ----------
-        samples : object
-            Values with samples on the first axis.
-        trimming_information : Sequence[PlanarCut] | None
-            Planar cuts for the new region. ``None`` applies no cuts.
-
-        Returns
-        -------
-        PlanarRegion
-            New planar region with retained samples and geometric labels in its definition.
-        """
-
-        return self.generated(samples, trimming_information)
-
     def update_candidate_space(
         self,
         samples: object,
@@ -943,13 +868,7 @@ class PlanarRegion(ImmutableArrayRecord):
             if run_detailed:
                 check_count = 0
                 if detailed_redundancy and self.perform_detailed_redundancy_check:
-                    combined = _detailed_planar_prune(
-                        combined,
-                        self.bounds,
-                        evidence,
-                        use_only_anchors=self.use_only_other_anchors_in_redundancy_check,
-                        batch_size=self.redundancy_batch_size,
-                    )
+                    combined = prune_planar_cuts(combined, self.bounds, detailed=True)
         provisional = replace(
             self,
             cuts=combined,
@@ -1116,13 +1035,7 @@ class PlanarRegion(ImmutableArrayRecord):
                 digit_rounding=self.redundancy_digit_rounding_tolerance,
             )
             if self.perform_detailed_redundancy_check:
-                grown = _detailed_planar_prune(
-                    grown,
-                    self.bounds,
-                    self.definition.samples,
-                    use_only_anchors=self.use_only_other_anchors_in_redundancy_check,
-                    batch_size=self.redundancy_batch_size,
-                )
+                grown = prune_planar_cuts(grown, self.bounds, detailed=True)
         sample_unit = self.bounds.unit_coordinates(self.definition.samples)
         unit = (
             unit_directions(sample_unit - center_unit)
@@ -1349,29 +1262,6 @@ class PlanarRegion(ImmutableArrayRecord):
         except GeometryUnavailableError as error:
             return PlanarHullEvidence(None, None, None, False, error.status)
         return PlanarHullEvidence(vertices, simplices, measure, True, "complete")
-
-    def get_convex_hull(
-        self,
-        tolerance: float = 1e-9,
-        fixed_variables: object | None = None,
-    ) -> tuple[FloatArray, IntArray, float | None]:
-        """Compatibility spelling for :meth:`convex_hull`.
-
-        Parameters
-        ----------
-        tolerance : float
-            Nonnegative dimensionless plane tolerance after unit-box normalization.
-        fixed_variables : object | None
-            Optional variable values used to lift a lower-dimensional hull.
-
-        Returns
-        -------
-        tuple[FloatArray, IntArray, float | None]
-            Hull vertices, remapped simplex indices, and geometric measure;
-            the measure is ``None`` when unavailable.
-        """
-
-        return self.convex_hull(tolerance, fixed_variables)
 
 
 def planar_cut_candidates(

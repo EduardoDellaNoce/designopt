@@ -121,25 +121,38 @@ class GeometryCompatibilityTests(unittest.TestCase):
         self.assertEqual(int(np.count_nonzero(free)), 4)
         np.testing.assert_array_equal(boundary, [0, 1, 2, 3])
 
-    def test_ellipse_functions_construct_or_evaluate(self) -> None:
-        """The factories accept system-parameter vectors in the documented coordinate order."""
+    def test_ellipse_and_circle_radii_follow_their_semi_axes(self) -> None:
+        """Squared normalized radii are (x/a)**2 + (y/b)**2 for an axis-aligned ellipse."""
 
-        geometry = ellipse_2d([0.0, 0.0], [2.0, 1.0])
-        self.assertIsInstance(geometry, Ellipsoid)
-        response = ellipse_2d(
-            np.array([[0.0, 0.0], [2.0, 0.0], [0.0, 2.0]]),
-            [0.0, 0.0, 2.0, 1.0, 0.0],
+        points = np.array([[0.0, 0.0], [2.0, 0.0], [0.0, 2.0]])
+        np.testing.assert_allclose(
+            ellipse_2d([0.0, 0.0], [2.0, 1.0]).normalized_radius_squared(points),
+            [0.0, 1.0, 4.0],
+            atol=1e-12,
         )
-        np.testing.assert_allclose(response, [0.0, 1.0, 4.0])
-        circle_response = circle_2d(np.array([[0.0, 0.0], [2.0, 0.0]]), [0.0, 0.0, 2.0])
-        np.testing.assert_allclose(circle_response, [0.0, 1.0])
+        np.testing.assert_allclose(
+            circle_2d([0.0, 0.0], 2.0).normalized_radius_squared(points[:2]),
+            [0.0, 1.0],
+            atol=1e-12,
+        )
+
+    def test_factories_reject_a_packed_parameter_vector(self) -> None:
+        """The packed call form (samples, parameter vector) is invalid geometry."""
+
+        points = np.array([[0.0, 0.0], [2.0, 0.0]])
+        with self.assertRaisesRegex(ValueError, "center"):
+            ellipse_2d(points, [0.0, 0.0, 2.0, 1.0, 0.0])
+        with self.assertRaisesRegex(ValueError, "radius"):
+            circle_2d(points, [0.0, 0.0, 2.0])
+        with self.assertRaisesRegex(ValueError, "center"):
+            ellipsoid_3d(np.zeros((2, 3)), [1.0, 2.0, 3.0, 2.0, 3.0, 4.0])
+        with self.assertRaisesRegex(ValueError, "radius"):
+            sphere_3d(np.zeros((2, 3)), [1.0, 2.0, 3.0, 2.0])
 
     def test_rotated_ellipsoid_preserves_independent_world_boundaries(self) -> None:
         """A right-angle rotation swaps the unequal world axes and preserves its boundary."""
 
         geometry = ellipsoid_3d([1.0, 2.0, 3.0], [2.0, 3.0, 4.0], 0, 0, np.pi / 2)
-        self.assertIsInstance(geometry, Ellipsoid)
-        assert isinstance(geometry, Ellipsoid)
         inside, score = geometry.classify([[1, 2, 3], [1, 4, 3], [1, 6, 3]])
         np.testing.assert_array_equal(inside, [True, True, False])
         np.testing.assert_allclose(score, [-1.0, 0.0, 3.0], atol=1e-12)
@@ -150,19 +163,18 @@ class GeometryCompatibilityTests(unittest.TestCase):
             atol=1e-12,
         )
 
-    def test_ellipsoid_response_accepts_omitted_zero_rotation_angles(self) -> None:
-        """All supported abbreviated parameter forms retain the same axis-aligned surface."""
+    def test_ellipsoid_and_sphere_default_to_zero_rotation(self) -> None:
+        """Omitted angles give the axis-aligned surface: a semi-axis endpoint has radius one."""
         points = np.array([[1.0, 2.0, 3.0], [3.0, 2.0, 3.0]])
-        for parameters in (
-            [1.0, 2.0, 3.0, 2.0, 3.0, 4.0],
-            [1.0, 2.0, 3.0, 2.0, 3.0, 4.0, 0.0],
-            [1.0, 2.0, 3.0, 2.0, 3.0, 4.0, 0.0, 0.0],
-            [1.0, 2.0, 3.0, 2.0, 3.0, 4.0, 0.0, 0.0, 0.0],
-        ):
-            np.testing.assert_allclose(ellipsoid_3d(points, parameters), [0.0, 1.0])
         np.testing.assert_allclose(
-            sphere_3d(points, [1.0, 2.0, 3.0, 2.0]),
+            ellipsoid_3d([1.0, 2.0, 3.0], [2.0, 3.0, 4.0]).normalized_radius_squared(points),
             [0.0, 1.0],
+            atol=1e-12,
+        )
+        np.testing.assert_allclose(
+            sphere_3d([1.0, 2.0, 3.0], 2.0).normalized_radius_squared(points),
+            [0.0, 1.0],
+            atol=1e-12,
         )
 
     def test_ellipsoid_validation_rejects_invalid_geometry_and_query(self) -> None:
@@ -305,21 +317,21 @@ class GeometryCompatibilityTests(unittest.TestCase):
             axes_3d,
             [0.0, 0.0, 0.0],
             [2.0, 1.0, 0.5],
-            resolution=9,
-            alpha=np.pi / 2,
-            FaceAlpha=0.2,
+            np.pi / 2,
+            number_points=9,
+            facecolor="none",
         )
         self.assertIn(surface, axes_3d.collections)
         _assert_rendered_points(
             axes_3d, surface, [[2, 0, 0], [-2, 0, 0], [0, 0, 1], [0, -0.5, 0], [0, 0.5, 0]]
         )
-        sphere = plot_sphere_3d(axes_3d, [0.0, 0.0, 0.0], 1.0, resolution=9)
+        sphere = plot_sphere_3d(axes_3d, [0.0, 0.0, 0.0], 1.0, number_points=9)
         self.assertIn(sphere, axes_3d.collections)
         _assert_rendered_points(
             axes_3d, sphere, [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, 0, 1], [0, 0, -1]]
         )
-        with self.assertRaisesRegex(ValueError, "resolution"):
-            plot_ellipsoid_3d(axes_3d, np.zeros(3), np.ones(3), resolution=3)
+        with self.assertRaisesRegex(ValueError, "number_points"):
+            plot_ellipsoid_3d(axes_3d, np.zeros(3), np.ones(3), number_points=1)
 
     def test_region_distance_selection_and_paths_have_literal_rankings(self) -> None:
         """Cross-label boundaries and greedy farthest/nearest choices retain geometric meaning."""

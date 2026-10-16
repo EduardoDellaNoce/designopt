@@ -42,6 +42,7 @@ from designopt.sso import (
     plot_selective_projection,
     plot_sso_comparison_box_component_metrics,
     read_batch_cases,
+    sample_set_hit_and_run,
 )
 from designopt.sso.batch import batch_sso_stochastic_analysis, sso_stochastic_options
 
@@ -667,6 +668,39 @@ class BatchCompatibilityTests(unittest.TestCase):
             np.random.default_rng(2),
         )
         np.testing.assert_allclose(sampled.samples, [[0.4], [0.4]])
+
+    def test_hit_and_run_options_reach_the_sampler_parameters(self) -> None:
+        """A one-element RegionLimitLineSearchOptions sequence sets boundary_refinement_steps.
+
+        A zero refinement count is invalid, so the walk-limit error shows that the value arrived.
+        """
+
+        regions = (PlanarRegion(Box(np.zeros(1), np.ones(1))).generated([[0.2], [0.8]]),)
+        layout = ComponentLayout((np.array([0]),), 1)
+
+        def configured(steps: list[int]) -> ComponentSsoOptions:
+            options = sso_stochastic_options(
+                "component",
+                {
+                    "CandidateSpaceSamplingFunction": sample_set_hit_and_run,
+                    "CandidateSpaceSamplingOptions": {
+                        "NumberGeneratedCandidateSamples": 4,
+                        "LineWalkSteps": 2,
+                        "RegionLimitLineSearchOptions": steps,
+                    },
+                },
+            )
+            assert isinstance(options, ComponentSsoOptions)
+            return options
+
+        sampler = configured([4]).candidate_sampler
+        assert sampler is not None
+        sampled = sampler(regions, layout, 2, np.random.default_rng(5))
+        self.assertTrue(regions[0].classify(sampled.samples).is_inside.all())
+        invalid = configured([0]).candidate_sampler
+        assert invalid is not None
+        with self.assertRaisesRegex(ValueError, "walk limits"):
+            invalid(regions, layout, 2, np.random.default_rng(5))
 
 
 if __name__ == "__main__":

@@ -163,7 +163,7 @@ def test_hit_and_run_accepts_coordinate_directions() -> None:
         ComponentLayout((np.array([0, 1]),), 2),
         2,
         np.random.default_rng(1),
-        direction_sampler=lambda box, n, rng: np.tile([1.0, 0.0], (n, 1)),
+        sampler=lambda box, n, rng: np.tile([1.0, 0.0], (n, 1)),
         number_candidate_samples=2,
     )
     assert result.samples.shape == (2, 2)

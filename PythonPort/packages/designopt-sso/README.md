@@ -87,7 +87,7 @@ Before geometry is generated, a bounded candidate classifies designs within its 
 This envelope is the box used to generate trial points.
 An undefined region measure remains unavailable as `None`.
 `BoundingBoxRegion.initialize_from_box` generates box geometry and evidence immediately, so its measure is available.
-`generate_candidate_space` replaces geometry and retained evidence. `update_candidate_space` keeps only the coordinate extrema of the existing evidence, for all and for inside rows, and adds the new samples and cut anchors.
+`generated` replaces geometry and retained evidence. `update_candidate_space` keeps only the coordinate extrema of the existing evidence, for all and for inside rows, and adds the new samples and cut anchors.
 Corner growth keeps the same extrema plus the moved copies of every earlier row. This rule keeps the evidence bounded. Measure estimates draw `measure_estimation_factor` samples per evidence row, so their cost stays bounded too.
 Expansion grows the proposal envelope within the design domain, including an envelope initialized from a point.
 
@@ -126,8 +126,7 @@ Corner redundancy proofs check cell interiors and boundary faces in an anchor pa
 Membership is constant within each partition piece, so one representative suffices for each piece.
 If `redundancy_maximum_cells` is insufficient, the detailed proof retains every cut presented to it.
 `redundancy_batch_size` controls the number of representatives processed together.
-Planar detailed pruning instead uses bounded linear programs.
-Its legacy anchor selector and batch-size control are inactive.
+Planar detailed pruning instead uses one bounded linear program per cut, so it has no batch-size control.
 Finite evidence alone cannot certify either kind of geometric redundancy.
 Corner `detach_tolerance` is a separate optional anchor-alignment operation.
 Positive values can change geometry; the default zero disables alignment.
@@ -205,8 +204,13 @@ This can skip trimming even while fixed iteration counts continue.
 If `fixed_consolidation_iterations=False`, that acceptance also permits early stopping.
 Consolidation has no geometry-change criterion.
 
-Without explicit phase limits or an evaluation budget, `maximum_iterations=40` allocates twenty iterations to each phase.
-Explicit phase iteration limits or evaluation budgets change this allocation.
+Each phase iteration limit comes from one source.
+Explicit `maximum_exploration_iterations` and `maximum_consolidation_iterations` are used as given.
+Otherwise, `maximum_function_evaluations` allocates each missing phase limit from the evaluation budget.
+Without a budget, the total `maximum_iterations` allocates each missing limit.
+Its default `None` means a total of 40, so the default run gives twenty iterations to each phase.
+An explicit total must equal the sum of two explicit phase limits and must not be smaller than one explicit phase limit.
+An explicit total together with an evaluation budget raises `ValueError` unless both phase limits are explicit, because the budget and the total would allocate the same limit.
 The hard run-total evaluation cap still applies.
 
 For convex geometry, change uses symmetric L-infinity Hausdorff distance between the convex sets.

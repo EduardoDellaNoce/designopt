@@ -9,15 +9,13 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from typing import cast
-
 import numpy as np
 
 from designopt.core.arrays import (
     FloatArray,
     as_samples,
 )
-from designopt.core.geometry import Ellipsoid, ellipse_2d
+from designopt.core.geometry import ellipse_2d
 
 
 def two_ellipses_requirement_space(
@@ -74,11 +72,11 @@ def two_ellipses_requirement_space(
     )
     if parameters.shape != (2, 5) or np.any(~np.isfinite(parameters)):
         raise ValueError("system_parameters must be a finite 2-by-5 matrix")
-    performance = cast(
-        Ellipsoid, ellipse_2d(parameters[0, :2], parameters[0, 2:4], float(parameters[0, 4]))
+    performance = ellipse_2d(
+        parameters[0, :2], parameters[0, 2:4], float(parameters[0, 4])
     ).normalized_radius_squared(samples)
-    feasibility = cast(
-        Ellipsoid, ellipse_2d(parameters[1, :2], parameters[1, 2:4], float(parameters[1, 4]))
+    feasibility = ellipse_2d(
+        parameters[1, :2], parameters[1, 2:4], float(parameters[1, 4])
     ).normalized_radius_squared(samples)
     return np.asarray(performance, dtype=np.float64), np.asarray(feasibility, dtype=np.float64)
 

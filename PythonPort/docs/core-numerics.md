@@ -132,7 +132,6 @@ ellipse = ellipse_2d(center=[0, 0], semi_axes=[2, 1])
 radius_squared = ellipse.normalized_radius_squared([[0, 0], [2, 0]])
 ```
 
-The documented parameter-vector call forms remain available
-for existing comparison workflows. New Python code should use the explicit
-factory/query form to keep the returned object type clear.
+Each factory always returns an `Ellipsoid`. The call form
+`(samples, parameter_vector)` is not accepted: construct the geometry, then query it.
 A factory constructs an object; a query asks that object for a geometric result.

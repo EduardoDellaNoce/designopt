@@ -900,8 +900,8 @@ def colormap_viridis(
     -----
     If ``number_levels`` is ``None``, return packaged base data without interpolation.
     Select a method name, an ordered ``(method, fill_value)`` sequence, or a mapping.
-    A sequence value ``"extrap"`` selects SciPy's extrapolation spelling ``"extrapolate"``.
-    Mappings accept ``method`` or ``kind``.
+    The second sequence value is the SciPy ``fill_value``, for example ``"extrapolate"``.
+    Mappings name the method with ``method``.
     Additional accepted options are ``bounds_error``, ``fill_value``, ``assume_sorted``,
     and ``copy``.
 
@@ -909,7 +909,6 @@ def colormap_viridis(
     ``"nearest"``, ``"nearest-up"``, ``"previous"``, ``"next"``, and ``"zero"`` use constant pieces.
     ``"slinear"``, ``"quadratic"``, and ``"cubic"`` use separate polynomials in each interval.
     Their degrees are one, two, and three, respectively.
-    ``"spline"`` is an alias for ``"cubic"``.
     ``"pchip"`` fits cubic pieces matching values and estimated slopes at support locations.
     This piecewise cubic Hermite interpolation preserves monotonic channel intervals.
     ``"makima"`` estimates slopes from neighboring intervals and fits cubic pieces.
@@ -986,8 +985,8 @@ def colormap_cmocean(
 
     If ``number_levels`` is ``None``, preserve the source table without interpolation.
     Select a method name, an ordered ``(method, fill_value)`` sequence, or a mapping.
-    A sequence value ``"extrap"`` selects SciPy's extrapolation spelling ``"extrapolate"``.
-    Mappings accept ``method`` or ``kind``.
+    The second sequence value is the SciPy ``fill_value``, for example ``"extrapolate"``.
+    Mappings name the method with ``method``.
     Additional accepted options are ``bounds_error``, ``fill_value``, ``assume_sorted``,
     and ``copy``.
 
@@ -995,7 +994,6 @@ def colormap_cmocean(
     ``"nearest"``, ``"nearest-up"``, ``"previous"``, ``"next"``, and ``"zero"`` use constant pieces.
     ``"slinear"``, ``"quadratic"``, and ``"cubic"`` use separate polynomials in each interval.
     Their degrees are one, two, and three, respectively.
-    ``"spline"`` is an alias for ``"cubic"``.
     ``"pchip"`` fits cubic pieces matching values and estimated slopes at support locations.
     This piecewise cubic Hermite interpolation preserves monotonic channel intervals.
     ``"makima"`` estimates slopes from neighboring intervals and fits cubic pieces.
@@ -1173,9 +1171,8 @@ def _parse_interpolation_options(
     Notes
     -----
 
-    A text value selects the method. An ordered sequence accepts ``(method, extrapolation)``. A
-    dictionary-like mapping accepts ``method`` or ``kind`` and supported ``interp1d`` options.
-    The name ``spline`` selects cubic interpolation.
+    A text value selects the method. An ordered sequence accepts ``(method, fill_value)``. A
+    dictionary-like mapping accepts ``method`` and supported ``interp1d`` options.
     """
 
     method: str = "linear"
@@ -1189,7 +1186,7 @@ def _parse_interpolation_options(
             str(name).casefold().replace("_", "").replace("-", ""): item
             for name, item in value.items()
         }
-        method = str(normalized.pop("method", normalized.pop("kind", "linear")))
+        method = str(normalized.pop("method", "linear"))
         option_aliases = {
             "boundserror": "bounds_error",
             "fillvalue": "fill_value",
@@ -1209,13 +1206,11 @@ def _parse_interpolation_options(
         if len(positional) > 2:
             raise ValueError("at most a method and extrapolation option are supported")
         if len(positional) == 2:
-            options["fill_value"] = "extrapolate" if positional[1] == "extrap" else positional[1]
+            options["fill_value"] = positional[1]
             options["bounds_error"] = False
     else:
         raise TypeError("interpolation_options must be text, a sequence, a mapping, or None")
     normalized_method = method.casefold().replace("_", "-")
-    aliases = {"spline": "cubic"}
-    normalized_method = aliases.get(normalized_method, normalized_method)
     supported = {
         "linear",
         "nearest",

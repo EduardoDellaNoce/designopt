@@ -774,6 +774,7 @@ _CALLBACK_OPTION_ALIASES = {
     "max_function_evaluations": "maximum_evaluations",
     "maximum_function_evaluations": "maximum_evaluations",
     "number_generated_candidate_samples": "number_candidate_samples",
+    "region_limit_line_search_options": "boundary_refinement_steps",
     "line_walk_steps": "steps_per_sample",
     "selection_criterion": "selection",
     "order_preference": "mode",
@@ -811,6 +812,7 @@ def _enum_value(name: str, value: object) -> object:
         aliases = {
             "score-low-to-high": TrimmingOrderMode.LOW_TO_HIGH,
             "score-high-to-low": TrimmingOrderMode.HIGH_TO_LOW,
+            "score-both": TrimmingOrderMode.BOTH,
             "score": TrimmingOrderMode.BOTH,
         }
         normalized = value.casefold()
@@ -1044,6 +1046,14 @@ def _callback_keywords(
             value = _enum_value("trimming_order", value)
         elif normalized == "selection" and isinstance(value, str):
             value = value.casefold().replace("-", "_")
+        elif (
+            normalized == "boundary_refinement_steps"
+            and isinstance(value, Sequence)
+            and not isinstance(value, (str, bytes))
+            and len(value) == 1
+        ):
+            # A table cell can give this iteration limit as a one-element list, such as [8].
+            value = value[0]
         return normalized, value
 
     if isinstance(raw_options, Mapping):

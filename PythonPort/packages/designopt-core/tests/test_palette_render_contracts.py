@@ -19,18 +19,18 @@ def test_single_color_selects_first_authored_palette_endpoint() -> None:
     )
 
 
-def test_spline_channels_are_finite_and_valid_rgb() -> None:
-    """Overshooting spline interpolation is bounded while endpoints survive.
+def test_cubic_channels_are_finite_and_valid_rgb() -> None:
+    """Overshooting cubic interpolation is bounded while endpoints survive.
 
     Setting interpolated channels below zero to zero and above one to one is clipping. It
-    corrects spline overshoot while preserving colors at the authored endpoints.
+    corrects cubic overshoot while preserving colors at the authored endpoints.
     """
-    colors = colormap_viridis("cividis", 1001, interpolation_options="spline")
+    colors = colormap_viridis("cividis", 1001, interpolation_options="cubic")
     assert np.all(np.isfinite(colors))
     assert np.all((colors >= 0.0) & (colors <= 1.0))
     base = colormap_viridis("cividis")
     np.testing.assert_allclose(colors[[0, -1]], base[[0, -1]], atol=1e-12)
-    colors = colormap_cmocean("topo", 1001, interpolation_options="spline")
+    colors = colormap_cmocean("topo", 1001, interpolation_options="cubic")
     assert np.all(np.isfinite(colors))
     assert np.all((colors >= 0.0) & (colors <= 1.0))
 

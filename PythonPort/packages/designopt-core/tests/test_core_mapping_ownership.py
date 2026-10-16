@@ -116,20 +116,18 @@ class MappingEvaluatorBehaviorTests(unittest.TestCase):
         assert result.performance is not None
         assert_allclose(result.performance, [[1.0, 3.0]])
 
-        legacy_setup = ContinuousVariableMapping.from_design_spaces(
-            response,
-            [[0.0, 10.0], [1.0, 20.0]],
-            [[-1.0, 2.0], [1.0, 4.0]],
-            [0.0, 3.0],
-            number_of_stencils=[2, 1],
-        )
-        assert_allclose(legacy_setup.mapping.parameter_points[0], [0.0, 1.0])
-        with self.assertRaisesRegex(ValueError, "specify either"):
-            ContinuousVariableMapping.from_design_spaces(
-                response,
-                [[0.0, 10.0], [1.0, 20.0]],
-                [[-1.0, 2.0], [1.0, 4.0]],
-                [0.0, 3.0],
-                number_of_free_interpolation_nodes=[2, 1],
-                number_of_stencils=[2, 1],
+    def test_mapping_records_have_one_name_per_output_group(self) -> None:
+        """``performance`` and ``number_of_free_interpolation_nodes`` replace the removed alias names."""
+
+        result = CallableMapping(lambda sample: sample[:, :1]).response(np.zeros((1, 2)))
+        for removed in ("performance_measure", "physical_feasibility_measure"):
+            with self.subTest(removed=removed), self.assertRaisesRegex(AttributeError, removed):
+                getattr(result, removed)
+        with self.assertRaisesRegex(TypeError, "number_of_stencils"):
+            ContinuousVariableMapping.from_design_spaces(  # type: ignore[call-arg]
+                lambda rows: np.zeros((len(cast(list[object], rows)), 1)),
+                [[0.0], [1.0]],
+                [[-1.0], [1.0]],
+                [0.0],
+                number_of_stencils=2,
             )

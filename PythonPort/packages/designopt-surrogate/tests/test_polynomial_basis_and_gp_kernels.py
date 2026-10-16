@@ -167,6 +167,19 @@ class GaussianProcessKernelTests(TestCase):
             self.assertTrue(np.all(np.isfinite(prediction.mean)))
             np.testing.assert_allclose(prediction.mean, measures, rtol=1e-5, atol=1e-5)
 
+    def test_optimization_rejects_discrete_choice_names(self) -> None:
+        """Likelihood optimization changes only length scales and noise.
+
+        The names ``basisfunction`` and ``kernelfunction`` select discrete families,
+        so the option rejects them instead of accepting a request that optimizes nothing.
+        """
+        for value in ("basisfunction", "KernelFunction", ("noise", "basis_function")):
+            with (
+                self.subTest(value=value),
+                self.assertRaisesRegex(ValueError, "optimize_hyperparameters"),
+            ):
+                GaussianProcessSurrogate(optimize_hyperparameters=value)
+
     def test_constant_response_preserves_mean_outside_training_range(self) -> None:
         """Predict a constant mean and finite uncertainty inside and outside the training range.
 

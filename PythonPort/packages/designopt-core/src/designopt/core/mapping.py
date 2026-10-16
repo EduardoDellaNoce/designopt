@@ -125,32 +125,6 @@ class MappingResult(ImmutableArrayRecord):
             object.__setattr__(self, name, array)
         ImmutableArrayRecord.__post_init__(self)
 
-    @property
-    def performance_measure(self) -> FloatArray | None:
-        """Return the performance output group through its older property name.
-
-        Returns
-        -------
-        numpy.ndarray or None
-            Performance matrix with one design per row, or ``None`` when that output group
-            was not produced.
-        """
-
-        return self.performance
-
-    @property
-    def physical_feasibility_measure(self) -> FloatArray | None:
-        """Return the physical-feasibility output group through its older property name.
-
-        Returns
-        -------
-        numpy.ndarray or None
-            Physical-feasibility matrix with one design per row, or ``None`` when that
-            output group was not produced.
-        """
-
-        return self.physical_feasibility
-
 
 class BottomUpMapping(Protocol):
     """Define the response method required to map numeric design samples to system measures.
@@ -1149,8 +1123,7 @@ class ContinuousVariableMapping:
         initial_design: object,
         *,
         component_indices: Sequence[object] = (),
-        number_of_free_interpolation_nodes: int | Sequence[int] | None = None,
-        number_of_stencils: int | Sequence[int] | None = None,
+        number_of_free_interpolation_nodes: int | Sequence[int] = 1,
         fixed_point_locations: object | None = None,
         fixed_point_values: object | None = None,
         interpolator_factory: InterpolatorFactory = _default_interpolator_factory,
@@ -1179,8 +1152,6 @@ class ContinuousVariableMapping:
         number_of_free_interpolation_nodes : int or sequence of int, default=1
             Positive grid-node count per functional variable before fixed-node replacement.
             A count of one places the sole node at the midpoint.
-        number_of_stencils : int or sequence of int, optional
-            Compatibility alias for ``number_of_free_interpolation_nodes``.
         fixed_point_locations, fixed_point_values : array_like, optional
             Equal row-by-variable matrices. NaN locations mark absent fixed points; values
             at present locations must be finite.
@@ -1204,18 +1175,8 @@ class ContinuousVariableMapping:
         initial = as_vector(initial_design, name="initial_design", size=base_bounds.shape[1])
         if np.any(initial < value_bounds[0]) or np.any(initial > value_bounds[1]):
             raise ValueError("initial_design must lie within functional_bounds")
-        if number_of_free_interpolation_nodes is not None and number_of_stencils is not None:
-            raise ValueError(
-                "specify either number_of_free_interpolation_nodes or its "
-                "compatibility alias number_of_stencils, not both"
-            )
-        node_count_input = (
-            number_of_stencils
-            if number_of_stencils is not None
-            else number_of_free_interpolation_nodes
-        )
         free_node_count = _coerce_free_interpolation_node_count(
-            1 if node_count_input is None else node_count_input,
+            number_of_free_interpolation_nodes,
             base_bounds.shape[1],
         )
         parameter_points = tuple(

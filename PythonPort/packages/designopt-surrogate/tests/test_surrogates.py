@@ -93,8 +93,12 @@ class SurrogateTests(unittest.TestCase):
         """
         x = np.arange(12, dtype=float)[:, None]
         y = 2 * x + 1
-        first = cross_validate(LinearSurrogate, x, y, n_folds=3, rng=np.random.default_rng(4))
-        second = cross_validate(LinearSurrogate, x, y, n_folds=3, rng=np.random.default_rng(4))
+        first = cross_validate(
+            LinearSurrogate, x, y, data_validation_partition=3, rng=np.random.default_rng(4)
+        )
+        second = cross_validate(
+            LinearSurrogate, x, y, data_validation_partition=3, rng=np.random.default_rng(4)
+        )
         np.testing.assert_array_equal(first.fold_index, second.fold_index)
         np.testing.assert_allclose(first.predictions, y, atol=1e-10)
 

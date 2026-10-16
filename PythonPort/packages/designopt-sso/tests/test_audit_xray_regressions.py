@@ -198,9 +198,7 @@ def test_box_reports_evaluation_budget_termination() -> None:
         forbidden,
         Box([0], [1]),
         Box([0], [1]),
-        options=BoxSsoOptions(
-            number_samples=2, maximum_function_evaluations=1, maximum_iterations=1
-        ),
+        options=BoxSsoOptions(number_samples=2, maximum_function_evaluations=1),
     )
     assert result.termination_reason is SsoTerminationReason.EVALUATION_LIMIT
     assert result.final_measure == pytest.approx(1.0)
@@ -224,10 +222,10 @@ def test_parameter_records_require_finite_values(value: float) -> None:
         DesignParameter("p", value)
 
 
-def test_options_reject_unsupported_none_and_zero_adaptive_target() -> None:
+def test_options_reject_negative_total_and_zero_adaptive_target() -> None:
     """Invalid scalar options fail before an optimizer starts."""
     with pytest.raises(ValueError, match="maximum_iterations"):
-        BoxSsoOptions(maximum_iterations=None)
+        BoxSsoOptions(maximum_iterations=-1)
     with pytest.raises(ValueError, match="target_accepted_fraction"):
         BoxSsoOptions(target_accepted_fraction=0)
 

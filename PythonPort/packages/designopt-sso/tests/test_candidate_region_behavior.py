@@ -24,6 +24,7 @@ from designopt.sso import (
     PlanarRegion,
     RegionDefinition,
     SamplingControls,
+    prune_corner_cuts,
     sample_all_feasible,
     sample_individual_feasible,
     sample_set_hit_and_run,
@@ -216,10 +217,8 @@ class CandidateRegionGeometryBehaviorTests(unittest.TestCase):
             check_duplicate_points_growth=0,  # type: ignore[arg-type]
             check_duplicate_points_update=1,  # type: ignore[arg-type]
             perform_detailed_redundancy_check=0,  # type: ignore[arg-type]
-            use_only_other_anchors_in_redundancy_check=1,  # type: ignore[arg-type]
             compute_variant_score=1,  # type: ignore[arg-type]
             redundancy_digit_rounding_tolerance=-2,
-            redundancy_batch_size=8,
         )
         self.assertFalse(region.normalize_growth_direction)
         self.assertTrue(region.check_redundant_trimming_growth)
@@ -235,7 +234,6 @@ class CandidateRegionGeometryBehaviorTests(unittest.TestCase):
         np.testing.assert_allclose(region.cuts[0].anchor, [0.6, 0.5])
         for name, value in (
             ("check_redundancy_cadence", 0),
-            ("redundancy_batch_size", 1.5),
             ("measure_estimation_factor", -1),
         ):
             with self.subTest(name=name), self.assertRaises(ValueError):
@@ -264,21 +262,21 @@ class CandidateRegionGeometryBehaviorTests(unittest.TestCase):
             samples,
             (PlanarCut(np.array([0.75, 0.5]), np.array([-1.0, 0.0]), np.ones(2)),),
         )
-        points, index, measure = clipped.get_convex_hull()
+        points, index, measure = clipped.convex_hull()
         np.testing.assert_allclose(
             points[np.lexsort((points[:, 1], points[:, 0]))],
             [[0, 0], [0, 1], [0.75, 0], [0.75, 1]],
         )
         self.assertGreater(index.size, 0)
         self.assertAlmostEqual(measure or 0.0, 0.75)
-        slice_points, slice_index, slice_measure = clipped.get_convex_hull(
+        slice_points, slice_index, slice_measure = clipped.convex_hull(
             fixed_variables=[np.nan, 0.5]
         )
         np.testing.assert_allclose(slice_points.ravel(), [0.0, 0.75])
         self.assertGreater(slice_index.size, 0)
         self.assertAlmostEqual(slice_measure or 0.0, 0.75)
         with self.assertRaisesRegex(ValueError, "one value per design variable"):
-            clipped.get_convex_hull(fixed_variables=[np.nan, 0.5, 0.75])
+            clipped.convex_hull(fixed_variables=[np.nan, 0.5, 0.75])
 
     def test_corner_generation_vectorization_variant_update_and_growth(self) -> None:
         """Scalar and vectorized calculations remove the same lower-left corner geometry.
@@ -481,7 +479,7 @@ class CandidateSamplingBehaviorTests(unittest.TestCase):
         np.testing.assert_allclose([value for _, _, value in calls], 0.25, atol=1e-12)
 
     def test_hit_and_run_direction_options_are_forwarded_and_reproducible(self) -> None:
-        """Pass scoped direction options without widening unrelated sampler calls."""
+        """Pass scoped options to the direction sampler; a repeated seed repeats the walk."""
 
         option_values: list[float] = []
 
@@ -504,8 +502,8 @@ class CandidateSamplingBehaviorTests(unittest.TestCase):
             3,
             np.random.default_rng(17),
             number_candidate_samples=6,
-            direction_sampler=directions,
-            direction_sampler_options={"direction": 1.0},
+            sampler=directions,
+            sampling_method_options={"direction": 1.0},
         )
         second = sample_set_hit_and_run(
             (region,),
@@ -513,23 +511,12 @@ class CandidateSamplingBehaviorTests(unittest.TestCase):
             3,
             np.random.default_rng(17),
             number_candidate_samples=6,
-            direction_sampler=directions,
+            sampler=directions,
             sampling_method_options={"direction": 1.0},
         )
-        np.testing.assert_allclose(first.samples, second.samples)
+        np.testing.assert_allclose(first.samples, second.samples, rtol=0.0, atol=1e-15)
         self.assertTrue(option_values)
         np.testing.assert_allclose(option_values, 1.0, atol=1e-12)
-        with self.assertRaisesRegex(ValueError, "not both"):
-            sample_set_hit_and_run(
-                (region,),
-                layout,
-                1,
-                np.random.default_rng(1),
-                number_candidate_samples=2,
-                direction_sampler=directions,
-                sampling_method_options={"direction": 1.0},
-                direction_sampler_options={"direction": 1.0},
-            )
 
     def test_hit_and_run_honors_padding_caps_and_rejects_a_proposal_cap(self) -> None:
         """Hit-and-run returns no padding, and its walk budgets replace a proposal cap."""
@@ -554,6 +541,71 @@ class CandidateSamplingBehaviorTests(unittest.TestCase):
                 np.random.default_rng(3),
                 controls=SamplingControls(maximum_evaluations=100),
             )
+
+
+class RemovedSpellingTests(unittest.TestCase):
+    """Check that each region and sampler concept accepts one spelling."""
+
+    def test_removed_region_methods_raise_attribute_error(self) -> None:
+        """``generated`` and ``convex_hull`` are the only names for regeneration and hulls."""
+
+        bounds = Box(np.zeros(1), np.ones(1))
+        for region in (
+            BoundingBoxRegion(bounds),
+            ConvexHullRegion(bounds),
+            CornerRemovalRegion(bounds),
+            PlanarRegion(bounds),
+        ):
+            with (
+                self.subTest(region=type(region).__name__),
+                self.assertRaisesRegex(AttributeError, "generate_candidate_space"),
+            ):
+                region.generate_candidate_space([[0.5]])  # type: ignore[attr-defined]
+        with self.assertRaisesRegex(AttributeError, "get_convex_hull"):
+            PlanarRegion(bounds).get_convex_hull()  # type: ignore[attr-defined]
+
+    def test_removed_and_inactive_parameters_raise_type_error(self) -> None:
+        """Inactive redundancy controls and duplicate hit-and-run names are not parameters."""
+
+        bounds = Box(np.zeros(1), np.ones(1))
+        region = BoundingBoxRegion(bounds).generated([[0.2], [0.8]])
+        layout = ComponentLayout((np.array([0]),), 1)
+
+        def walk(**options: object) -> object:
+            """Run a one-sample walk with one extra keyword."""
+            return sample_set_hit_and_run(
+                (region,),
+                layout,
+                1,
+                np.random.default_rng(1),
+                **options,  # type: ignore[arg-type]
+            )
+
+        calls = (
+            ("redundancy_batch_size", lambda: PlanarRegion(bounds, redundancy_batch_size=8)),  # type: ignore[call-arg]
+            (
+                "use_only_other_anchors_in_redundancy_check",
+                lambda: PlanarRegion(bounds, use_only_other_anchors_in_redundancy_check=True),  # type: ignore[call-arg]
+            ),
+            (
+                "use_only_other_anchors_in_redundancy_check",
+                lambda: CornerRemovalRegion(
+                    bounds, use_only_other_anchors_in_redundancy_check=True
+                ),  # type: ignore[call-arg]
+            ),
+            (
+                "redundancy_tolerance",
+                lambda: CornerRemovalRegion(bounds).updated((), redundancy_tolerance=1e-10),  # type: ignore[call-arg]
+            ),
+            ("tolerance", lambda: prune_corner_cuts((), tolerance=1e-10)),  # type: ignore[call-arg]
+            ("number_chains", lambda: walk(number_chains=2)),
+            ("direction_sampler", lambda: walk(direction_sampler=None)),
+            ("direction_sampler_options", lambda: walk(direction_sampler_options={})),
+            ("region_limit_line_search_options", lambda: walk(region_limit_line_search_options=4)),
+        )
+        for name, call in calls:
+            with self.subTest(name=name), self.assertRaisesRegex(TypeError, name):
+                call()
 
 
 if __name__ == "__main__":

@@ -31,6 +31,7 @@ from designopt.sso import (
     SamplingResult,
     ShapeSamplingControls,
     ShapeType,
+    TrimmingOrderMode,
     component_trimming_component_choice,
     component_trimming_cost,
     component_trimming_optimal_choice,
@@ -147,6 +148,61 @@ class SsoOptionBehaviorTests(unittest.TestCase):
         )
         self.assertEqual(options.phase_iterations(), (3, 2))
 
+    def test_total_iterations_allocate_missing_phase_limits(self) -> None:
+        """A total alone splits evenly; one explicit phase limit leaves the rest to the other."""
+
+        cases = (
+            ({}, (20, 20)),
+            ({"maximum_iterations": 9}, (4, 5)),
+            ({"maximum_iterations": 12, "maximum_exploration_iterations": 8}, (8, 4)),
+            ({"maximum_iterations": 12, "maximum_consolidation_iterations": 8}, (4, 8)),
+            ({"maximum_exploration_iterations": 8, "maximum_consolidation_iterations": 4}, (8, 4)),
+            (
+                {
+                    "maximum_iterations": 12,
+                    "maximum_exploration_iterations": 8,
+                    "maximum_consolidation_iterations": 4,
+                },
+                (8, 4),
+            ),
+            ({"maximum_exploration_iterations": 50}, (50, 0)),
+        )
+        for options, expected in cases:
+            with self.subTest(options=options):
+                self.assertEqual(BoxSsoOptions(**options).phase_iterations(), expected)  # type: ignore[arg-type]
+
+    def test_total_iterations_that_conflict_with_other_limits_raise(self) -> None:
+        """A total cannot disagree with explicit phase limits or share the budget allocation."""
+
+        conflicts = (
+            {
+                "maximum_iterations": 2,
+                "maximum_exploration_iterations": 8,
+                "maximum_consolidation_iterations": 4,
+            },
+            {"maximum_iterations": 2, "maximum_exploration_iterations": 8},
+            {"maximum_iterations": 2, "maximum_consolidation_iterations": 8},
+            {"maximum_iterations": 10, "maximum_function_evaluations": 100},
+            {
+                "maximum_iterations": 10,
+                "maximum_function_evaluations": 100,
+                "maximum_exploration_iterations": 3,
+            },
+        )
+        for options in conflicts:
+            with (
+                self.subTest(options=options),
+                self.assertRaisesRegex(ValueError, "maximum_iterations"),
+            ):
+                BoxSsoOptions(**options)  # type: ignore[arg-type]
+        consistent = BoxSsoOptions(
+            maximum_iterations=4,
+            maximum_exploration_iterations=3,
+            maximum_consolidation_iterations=1,
+            maximum_function_evaluations=100,
+        )
+        self.assertEqual(consistent.phase_iterations(), (3, 1))
+
     def test_invalid_schedules_and_ranges_are_rejected(self) -> None:
         """Reject booleans, zero sample batches, and inverted adaptation ranges."""
 
@@ -164,9 +220,10 @@ class SsoOptionBehaviorTests(unittest.TestCase):
 
         compatible = BoxSsoOptions(
             apply_leanness="end-only",  # type: ignore[arg-type]
-            trimming_order="score-low-to-high",  # type: ignore[arg-type]
+            trimming_order="low-to-high",  # type: ignore[arg-type]
         )
         self.assertIs(compatible.apply_leanness, LeannessPolicy.END_ONLY)
+        self.assertIs(compatible.trimming_order, TrimmingOrderMode.LOW_TO_HIGH)
         component = ComponentSsoOptions(shape_type="simple")  # type: ignore[arg-type]
         self.assertIs(component.shape_type_exploration, ShapeType.SIMPLE)
         self.assertIs(component.shape_type_consolidation, ShapeType.SIMPLE)
@@ -708,7 +765,7 @@ class ComponentBehaviorTests(unittest.TestCase):
             number_candidate_samples=8,
             boundary_refinement_steps=5,
             boundary_locator=boundary,  # type: ignore[arg-type]
-            direction_sampler=base_sampler,
+            sampler=base_sampler,
             selection_strategy=selection,
             sample_design_space=True,
         )
@@ -743,7 +800,7 @@ class ComponentBehaviorTests(unittest.TestCase):
             3,
             np.random.default_rng(4),
             number_candidate_samples=6,
-            region_limit_line_search_options=(4,),
+            boundary_refinement_steps=4,
             selection_distance_options={
                 "NormalizeDimensions": False,
                 "Distance": "cityblock",
@@ -1096,12 +1153,10 @@ class LowLevelTrimmingOptionTests(unittest.TestCase):
             check_duplicate_points_update=False,
             check_redundancy_cadence=2,
             perform_detailed_redundancy_check=False,
-            use_only_other_anchors_in_redundancy_check=True,
             measure_estimation_factor=2,
             redundancy_digit_rounding_tolerance=8,
             growth_direction_type="away-from-center",
             compute_variant_score=True,
-            redundancy_batch_size=8,
         )
         outside_domain = planar.classify(
             np.array([[1.2, 1.2]]),
@@ -1138,7 +1193,6 @@ class LowLevelTrimmingOptionTests(unittest.TestCase):
                 check_redundancy_cadence=2,
                 redundancy_batch_size=8,
                 perform_detailed_redundancy_check=False,
-                use_only_other_anchors_in_redundancy_check=False,
                 measure_estimation_factor=2,
                 use_3d_operations=True,
                 compute_variant_score=True,

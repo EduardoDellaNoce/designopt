@@ -97,19 +97,13 @@ class CornerCut(ImmutableArrayRecord):
         return np.where(self.corner_direction, self.anchor, -self.anchor)
 
 
-def prune_corner_cuts(
-    cuts: Sequence[CornerCut],
-    *,
-    tolerance: float = 1e-10,
-) -> tuple[CornerCut, ...]:
+def prune_corner_cuts(cuts: Sequence[CornerCut]) -> tuple[CornerCut, ...]:
     """Remove duplicate or dominated corner orthants while preserving order.
 
     Parameters
     ----------
     cuts : Sequence[CornerCut]
         Selected corner cuts in input order.
-    tolerance : float
-        Retained nonnegative argument. Exact anchor dominance does not use a tolerance.
 
     Returns
     -------
@@ -120,10 +114,9 @@ def prune_corner_cuts(
     -----
     Cuts with equal directions remove open orthants. A smaller signed anchor removes every point
     removed by a larger signed anchor. Keep only undominated anchors for each direction.
+    The comparison is exact, so it uses no tolerance.
     """
 
-    if tolerance < 0:
-        raise ValueError("tolerance must be nonnegative")
     retained: list[CornerCut] = []
     for cut in cuts:
         matching = [
@@ -185,9 +178,7 @@ def _classify_corner_geometry(
 def _detailed_corner_prune(
     cuts: Sequence[CornerCut],
     bounds: Box,
-    evidence: FloatArray,
     *,
-    use_only_anchors: bool,
     batch_size: int,
     maximum_cells: int = 100_000,
 ) -> tuple[CornerCut, ...]:
@@ -209,10 +200,6 @@ def _detailed_corner_prune(
         Cuts considered for sequential removal.
     bounds : Box
         Domain in which redundancy must hold.
-    evidence : FloatArray
-        Retained inactive input. Finite sample agreement is not a geometric proof.
-    use_only_anchors : bool
-        Retained inactive selector. The proof always checks cells and boundary faces.
     batch_size : int
         Positive number of representatives classified per batch.
     maximum_cells : int
@@ -223,7 +210,6 @@ def _detailed_corner_prune(
     tuple of CornerCut
         Cuts remaining after sequential proofs. Insufficient work returns every input cut.
     """
-    del evidence, use_only_anchors
     maximum_cells = _positive_integer(maximum_cells, "maximum_cells")
     selected = list(cuts)
     axes = []
@@ -371,9 +357,6 @@ class CornerRemovalRegion(ImmutableArrayRecord):
     perform_detailed_redundancy_check : bool
         If true, run geometric corner-cut redundancy pruning after the cheap
         checks when growth or cadence permits it.
-    use_only_other_anchors_in_redundancy_check : bool
-        Retained inactive control. Exact partition proof uses cells and faces,
-        rather than selected sample or anchor evidence.
     measure_estimation_factor : int
         Multiplier used to derive the measure-estimation sample count.
     use_3d_operations : bool
@@ -415,7 +398,6 @@ class CornerRemovalRegion(ImmutableArrayRecord):
     redundancy_batch_size: int = 64
     redundancy_maximum_cells: int = 100_000
     perform_detailed_redundancy_check: bool = True
-    use_only_other_anchors_in_redundancy_check: bool = True
     measure_estimation_factor: int = 10
     use_3d_operations: bool = False
     compute_variant_score: bool = False
@@ -461,7 +443,6 @@ class CornerRemovalRegion(ImmutableArrayRecord):
             "check_duplicate_points_growth",
             "check_duplicate_points_update",
             "perform_detailed_redundancy_check",
-            "use_only_other_anchors_in_redundancy_check",
             "use_3d_operations",
             "compute_variant_score",
         ):
@@ -705,28 +686,6 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         )
         return replace(provisional, definition=RegionDefinition(points, labels, shape))
 
-    def generate_candidate_space(
-        self,
-        samples: object,
-        trimming_information: Sequence[CornerCut] | None = None,
-    ) -> CornerRemovalRegion:
-        """Compatibility spelling for :meth:`generated`.
-
-        Parameters
-        ----------
-        samples : object
-            Values with samples on the first axis.
-        trimming_information : Sequence[CornerCut] | None
-            Corner cuts for the new region. ``None`` applies no cuts.
-
-        Returns
-        -------
-        CornerRemovalRegion
-            New corner region with retained samples and geometric labels in its definition.
-        """
-
-        return self.generated(samples, trimming_information)
-
     def update_candidate_space(
         self,
         samples: object,
@@ -766,7 +725,6 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         definition: RegionDefinition | None = None,
         *,
         prune_redundant: bool = True,
-        redundancy_tolerance: float = 1e-10,
     ) -> CornerRemovalRegion:
         """Return a corner-removal region with new cuts and evidence.
 
@@ -778,8 +736,6 @@ class CornerRemovalRegion(ImmutableArrayRecord):
             Evidence associated with the new cuts; ``None`` supplies no new points.
         prune_redundant : bool
             Whether to discard dominated or duplicate corner cuts.
-        redundancy_tolerance : float
-            Retained nonnegative argument passed to exact anchor-dominance pruning.
 
         Returns
         -------
@@ -811,7 +767,7 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         check_count = self.redundancy_check_count
         should_prune = prune_redundant and self.check_redundant_trimming_update
         if should_prune:
-            combined = prune_corner_cuts(combined, tolerance=redundancy_tolerance)
+            combined = prune_corner_cuts(combined)
             check_count += 1
             if check_count >= self.check_redundancy_cadence:
                 check_count = 0
@@ -819,8 +775,6 @@ class CornerRemovalRegion(ImmutableArrayRecord):
                     combined = _detailed_corner_prune(
                         combined,
                         self.bounds,
-                        evidence,
-                        use_only_anchors=self.use_only_other_anchors_in_redundancy_check,
                         batch_size=self.redundancy_batch_size,
                         maximum_cells=self.redundancy_maximum_cells,
                     )
@@ -1023,8 +977,6 @@ class CornerRemovalRegion(ImmutableArrayRecord):
                 anchors = _detailed_corner_prune(
                     anchors,
                     self.bounds,
-                    self.definition.samples,
-                    use_only_anchors=self.use_only_other_anchors_in_redundancy_check,
                     batch_size=self.redundancy_batch_size,
                     maximum_cells=self.redundancy_maximum_cells,
                 )

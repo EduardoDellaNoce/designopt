@@ -62,27 +62,20 @@ if TYPE_CHECKING:
 
 type Schedule = int | tuple[int, ...]
 _LOGGING_LEVELS = ("all", "trace", "debug", "info", "warn", "error", "off")
+_DEFAULT_TOTAL_ITERATIONS = 40
 
 
-def _coerce_enum[EnumT: StrEnum](
-    value: object,
-    enum_type: type[EnumT],
-    *,
-    aliases: Mapping[str, EnumT] | None = None,
-) -> EnumT:
+def _coerce_enum[EnumT: StrEnum](value: object, enum_type: type[EnumT]) -> EnumT:
     """Convert a named option choice or its case-insensitive string spelling.
 
     An enum is a fixed set of named choices.
 
-    Hyphens and underscores are treated equivalently.  ``aliases`` supports
-    legacy names whose semantics are verified by their caller.
+    Hyphens and underscores are treated equivalently.
     """
     if isinstance(value, enum_type):
         return value
     if isinstance(value, str):
         normalized = value.casefold().replace("-", "_")
-        if aliases is not None and normalized in aliases:
-            return aliases[normalized]
         for member in enum_type:
             if normalized in (
                 member.name.casefold().replace("-", "_"),
@@ -839,17 +832,18 @@ class CommonSsoOptions:
         Custom factor function called with clipped purity, target purity,
         design dimension, and estimated acceptable fraction of added volume.
         ``None`` selects volume-model adaptation. Return a finite nonnegative factor.
-    maximum_iterations : int
-        Combined fallback iteration limit.  Explicit phase limits override the
-        corresponding allocation.
+    maximum_iterations : int or None, default=None
+        Optional total of the exploration and consolidation iteration limits. ``None``
+        uses a total of 40 when no evaluation budget allocates the phases.
+        See Notes for the allocation rule and the conflicts that raise ``ValueError``.
     maximum_function_evaluations : int, optional
         Hard sample-evaluation budget.  An iteration is not partially sampled.
     maximum_exploration_evaluations, maximum_consolidation_evaluations : int, optional
         Additional phase caps; explicit phase iteration limits never waive
         the hard run total. Only newly evaluated sample rows consume these caps.
     maximum_exploration_iterations, maximum_consolidation_iterations : int or None
-        Explicit phase iteration limits. When unspecified, the total iteration
-        or evaluation allowance determines the phase allocation.
+        Explicit phase iteration limits. A missing limit comes from the total
+        iteration or evaluation allowance; see Notes.
     fixed_exploration_iterations : bool, default=True
         Disable exploration convergence stopping. Other stopping reasons and
         budgets still apply. False enables the criterion below.
@@ -911,6 +905,24 @@ class CommonSsoOptions:
     Purity clipping occurs first, factor clipping second, and rate clipping last.
     The low-purity reset retains geometry instead of adopting an unsuitable expansion.
 
+    The phase iteration limits come from one source each, in this order:
+
+    1. Two explicit phase limits are used as given. A given ``maximum_iterations``
+       must equal their sum.
+    2. With ``maximum_function_evaluations``, the evaluation budget allocates each missing
+       phase limit. Without explicit phase limits, each phase receives half of the budget.
+       A given ``maximum_iterations`` raises ``ValueError``, because the budget and the
+       total would both allocate the same limit.
+    3. Otherwise, the total allocates each missing phase limit. Without explicit phase
+       limits, exploration receives ``total // 2`` and consolidation the remainder.
+       With one explicit limit, the other phase receives the rest of the total. A given
+       ``maximum_iterations`` must not be smaller than the explicit limit. ``None`` uses a
+       total of 40, and the other phase receives ``max(0, 40 - explicit limit)``.
+
+    The evaluation budget also stops a run early when it cannot fund the next iteration.
+    Phase allocation from the budget prevents exploration from spending the whole budget
+    and leaving no consolidation iterations.
+
     Retention flags deliberately default to false to keep traces compact.
     Grouped ``save_samples``, ``save_evaluation``, ``save_labels``, and
     ``save_spaces`` flags are Python conveniences that enable their related
@@ -936,7 +948,7 @@ class CommonSsoOptions:
     exploration_geometry_tolerance: float = 1e-2
     exploration_purity: float = 0.95
     consolidation_purity: float = 1.0
-    maximum_iterations: int = 40
+    maximum_iterations: int | None = None
     maximum_function_evaluations: int | None = None
     maximum_exploration_evaluations: int | None = None
     maximum_consolidation_evaluations: int | None = None
@@ -988,16 +1000,7 @@ class CommonSsoOptions:
         object.__setattr__(
             self,
             "trimming_order",
-            _coerce_enum(
-                self.trimming_order,
-                TrimmingOrderMode,
-                aliases={
-                    "score_low_to_high": TrimmingOrderMode.LOW_TO_HIGH,
-                    "score_high_to_low": TrimmingOrderMode.HIGH_TO_LOW,
-                    "score_both": TrimmingOrderMode.BOTH,
-                    "score": TrimmingOrderMode.BOTH,
-                },
-            ),
+            _coerce_enum(self.trimming_order, TrimmingOrderMode),
         )
         for name in ("growth_rate", "minimum_growth_rate", "maximum_growth_rate"):
             if not np.isfinite(getattr(self, name)) or getattr(self, name) < 0:
@@ -1029,8 +1032,6 @@ class CommonSsoOptions:
             self.exploration_geometry_tolerance < 0
         ):
             raise ValueError("exploration_geometry_tolerance must be finite and nonnegative")
-        if self.maximum_iterations is None:
-            raise ValueError("maximum_iterations must be a nonnegative integer")
         if self.target_accepted_fraction == 0 and self.adaptive_growth:
             raise ValueError("target_accepted_fraction must be positive for adaptive growth")
         if self.maximum_purity_for_adaptation == 1 and self.adaptive_growth:
@@ -1051,6 +1052,7 @@ class CommonSsoOptions:
                 raise ValueError(f"{name} must be a nonnegative integer or None")
         if self.maximum_trimming_passes == 0:
             raise ValueError("maximum_trimming_passes must be positive or None")
+        self._check_iteration_limits()
         for name in (
             "adaptive_growth",
             "do_not_adapt_on_full_purity",
@@ -1177,18 +1179,51 @@ class CommonSsoOptions:
             threshold < len(_LOGGING_LEVELS) - 1 and _LOGGING_LEVELS.index(normalized) >= threshold
         )
 
+    def _check_iteration_limits(self) -> None:
+        """Reject a total iteration limit that disagrees with another phase-limit source.
+
+        Raises
+        ------
+        ValueError
+            If ``maximum_iterations`` differs from the sum of two explicit phase limits,
+            is smaller than one explicit phase limit, or competes with the evaluation
+            budget for the allocation of a missing phase limit.
+        """
+        total = self.maximum_iterations
+        if total is None:
+            return
+        exploration = self.maximum_exploration_iterations
+        consolidation = self.maximum_consolidation_iterations
+        if exploration is not None and consolidation is not None:
+            if exploration + consolidation != total:
+                raise ValueError(
+                    "maximum_iterations must equal maximum_exploration_iterations + "
+                    "maximum_consolidation_iterations when all three are given"
+                )
+        elif self.maximum_function_evaluations is not None:
+            raise ValueError(
+                "maximum_iterations conflicts with maximum_function_evaluations: the evaluation "
+                "budget allocates a missing phase iteration limit; give both phase limits or "
+                "omit maximum_iterations"
+            )
+        elif max(exploration or 0, consolidation or 0) > total:
+            raise ValueError("a phase iteration limit must not exceed maximum_iterations")
+
     def phase_iterations(self) -> tuple[int, int]:
         """Resolve exploration and consolidation iteration limits.
 
         Returns
         -------
         exploration, consolidation : tuple of int
-            Nonnegative limits after reconciling total, phase-specific, and
-            function-evaluation budgets.  Evaluation budgets are split evenly
-            when neither phase limit is explicit.
+            Nonnegative phase limits. Two explicit phase limits are used as given.
+            Otherwise, an evaluation budget allocates each missing limit, and the
+            budget is split evenly when neither phase limit is explicit. Without a
+            budget, the total iteration limit allocates each missing limit.
         """
         exploration = self.maximum_exploration_iterations
         consolidation = self.maximum_consolidation_iterations
+        if exploration is not None and consolidation is not None:
+            return exploration, consolidation
         if self.maximum_function_evaluations is not None:
             budget = self.maximum_function_evaluations
             if exploration is None and consolidation is None:
@@ -1213,7 +1248,7 @@ class CommonSsoOptions:
                 consolidation = _iterations_within_budget(
                     self._phase_schedule(OptimizationPhase.CONSOLIDATION), remaining
                 )
-            elif exploration is None:
+            else:
                 remaining = max(
                     0,
                     budget
@@ -1224,15 +1259,17 @@ class CommonSsoOptions:
                 exploration = _iterations_within_budget(
                     self._phase_schedule(OptimizationPhase.EXPLORATION), remaining
                 )
+            return exploration, consolidation
+        total = self.maximum_iterations
+        if total is None:
+            total = _DEFAULT_TOTAL_ITERATIONS
         if exploration is None and consolidation is None:
-            exploration = self.maximum_iterations // 2
-            consolidation = self.maximum_iterations - exploration
-        elif exploration is None:
+            exploration = total // 2
+            return exploration, total - exploration
+        if exploration is None:
             assert consolidation is not None
-            exploration = max(0, self.maximum_iterations - consolidation)
-        elif consolidation is None:
-            consolidation = max(0, self.maximum_iterations - exploration)
-        return exploration, consolidation
+            return max(0, total - consolidation), consolidation
+        return exploration, max(0, total - exploration)
 
     def _phase_schedule(self, phase: OptimizationPhase) -> Schedule:
         """Return the effective sample schedule for ``phase``."""
@@ -1742,18 +1779,6 @@ class BoxRunMetrics(ImmutableArrayRecord):
     time_elapsed_trim: FloatArray = field(default_factory=_empty_float_series)
     time_elapsed_convergence: FloatArray = field(default_factory=_empty_float_series)
     time_elapsed_iteration: FloatArray = field(default_factory=_empty_float_series)
-
-    @property
-    def normalized_measure_after_trim(self) -> FloatArray:
-        """Return ``normalized_measure`` under an explicit after-trim name.
-
-        Returns
-        -------
-        FloatArray
-            Post-trim measure normalized by the design-space measure, with
-            shape ``(n_iterations,)``.
-        """
-        return self.normalized_measure
 
 
 @dataclass(frozen=True, slots=True, eq=False)

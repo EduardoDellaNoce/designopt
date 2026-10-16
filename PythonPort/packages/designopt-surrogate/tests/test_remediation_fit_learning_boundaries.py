@@ -157,14 +157,20 @@ def test_malformed_gp_callback_does_not_become_a_different_model() -> None:
 def test_cross_validation_uses_model_or_caller_predictor_count() -> None:
     """Linear adjusted R-squared agrees with its formula-based one-predictor value."""
     x = np.arange(8.0)[:, None]
-    result = cross_validate(LinearSurrogate, x, x * x, n_folds=[1, 1, 1, 1, 2, 2, 2, 2])
+    result = cross_validate(
+        LinearSurrogate, x, x * x, data_validation_partition=[1, 1, 1, 1, 2, 2, 2, 2]
+    )
     assert_allclose(
         [fold.adjusted_r_squared[0] for fold in result.fold_metrics],
         [-40.26530612244898, -2.320197044334975],
         atol=1e-10,
     )
     explicit = cross_validate(
-        LinearSurrogate, x, x * x, n_folds=[1, 1, 1, 1, 2, 2, 2, 2], n_predictors=0
+        LinearSurrogate,
+        x,
+        x * x,
+        data_validation_partition=[1, 1, 1, 1, 2, 2, 2, 2],
+        n_predictors=0,
     )
     assert_allclose(
         explicit.fold_metrics[0].adjusted_r_squared, explicit.fold_metrics[0].r_squared, atol=1e-12
@@ -547,7 +553,9 @@ def test_unknown_cv_predictor_count_keeps_adjusted_metric_unavailable() -> None:
             return None
 
     x = np.arange(8.0)[:, None]
-    result = cross_validate(UnknownCountLinear, x, x * x, n_folds=[1, 1, 1, 1, 2, 2, 2, 2])
+    result = cross_validate(
+        UnknownCountLinear, x, x * x, data_validation_partition=[1, 1, 1, 1, 2, 2, 2, 2]
+    )
     assert np.isnan(result.fold_metrics[0].adjusted_r_squared).all()
     assert np.isfinite(result.fold_metrics[0].r_squared).all()
 
