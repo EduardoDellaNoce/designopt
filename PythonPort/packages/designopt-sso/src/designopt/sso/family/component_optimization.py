@@ -1,9 +1,22 @@
-"""Optimize component-family designs and discrete assignments.
+"""Optimize component-family assignments and their shared continuous designs.
 
-Exhaustive search evaluates allowed assignments. The metaheuristic searches their reduced integer
-representation.
-Continuous subproblems find shared component designs. Verified cached results prevent repeated
-subproblem work.
+A component family assigns each product variant to a group; each group shares one component
+design. The family problem is nested:
+
+- the outer, discrete problem chooses the assignment;
+- the inner, continuous problem chooses one design block per group that lies in every member's
+  region and satisfies the user constraints, at minimum family cost.
+
+:func:`optimize_component_product_family_exhaustive` solves the inner problem for every requested
+assignment. :func:`optimize_component_product_family_metaheuristic` lets an integer metaheuristic,
+by default the genetic algorithm of :mod:`.assignment_genetic`, choose assignments and solves the
+inner problem for each proposal. Both prepare each group with a verified common-design witness,
+which supplies the start design and the bounds, and both qualify every solver proposal against
+region membership, the region score, and the raw constraints. Canonical assignment labels make
+equivalent labelings share one cached inner solution.
+
+Neither route proves a global optimum: a bounded common-design search can miss a feasible group,
+and the default inner solver (SLSQP) is local.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -11,56 +24,46 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, MutableMapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from typing import Any, cast
 
 import numpy as np
 from numpy.typing import NDArray
 
-from designopt.core.arrays import FloatArray
-from designopt.sso.family.assignment_enumeration import (
-    DEFAULT_MAXIMUM_SCHEMES,
-    _enforce_work_limit,
-    _validate_work_limit,
-    all_assignment_schemes,
-    canonicalize_assignment,
-    iter_assignment_schemes,
-)
+from designopt.core.arrays import FloatArray, as_float_array
 from designopt.sso.family.assignment_genetic import (
     AssignmentGeneticOptions,
     AssignmentMetaheuristic,
     AssignmentMetaheuristicResult,
     genetic_assignment_metaheuristic,
 )
-from designopt.sso.family.assignment_models import AssignmentScheme
-from designopt.sso.family.component_feasibility import (
+from designopt.sso.family.assignments import (
+    DEFAULT_MAXIMUM_SCHEMES,
+    AssignmentScheme,
+    _enforce_work_limit,
+    _validate_work_limit,
+    all_assignment_schemes,
+    canonicalize_assignment,
+    iter_assignment_schemes,
+)
+from designopt.sso.family.common_design import (
+    CandidateRegion,
     CommonDesignFinder,
     CommonDesignOptions,
-    _run_bounded_optimizer,
-    component_cumulative_score,
-)
-from designopt.sso.family.component_regions import (
-    CandidateRegion,
-    _candidate_vector,
-    _constraint_values,
     _region_bounds,
     _region_classification,
-    _validate_regions,
-)
-from designopt.sso.family.component_search import (
-    _common_problem_key,
-    _configured_subproblem_finder,
-    _evaluate_common_pattern,
-    _resolve_search_cache,
-    _result_bounds,
+    _SubsetSearch,
+    _witness_bounds,
+    component_cumulative_score,
 )
 from designopt.sso.family.search_adapters import (
     BoundedOptimizer,
-    _validate_optimizer_candidate,
+    _constraint_values,
+    _solve_bounded_subproblem,
     scipy_bounded_optimizer,
 )
 from designopt.sso.family.search_state import (
-    CommonDesignResult,
     ExhaustiveFamilyResult,
     FamilyCostFunction,
     FamilyOptimizationCandidate,
@@ -81,51 +84,41 @@ def component_product_family_constraints(
     constraint_options: Mapping[str, object] | None = None,
     use_variant_score: bool = True,
 ) -> FloatArray:
-    """Build component-region scores and normalized user constraint residuals.
+    """Return the region-score and user-constraint columns of component-family designs.
 
-    Split each design row into one block per assignment group. Append the group's cumulative region
-    score and optional user residuals. Keep positive engineering scores in the
-    returned matrix. Rejected membership with a nonpositive score produces
-    positive infinity. Final family qualification also checks membership independently.
-    A shared block must satisfy the constraints for its selected variants.
+    Split each design row into one block per assignment group. Report the cumulative region score of
+    each block for its members, then each block's user residuals. A rejected region membership with
+    a satisfying score gives positive infinity, so a negative score cannot hide the rejection.
 
     Parameters
     ----------
     designs : object
-        Design values with one candidate design per row.
+        Design rows; one row holds one block per group, in group-label order.
     regions : Sequence[CandidateRegion]
-        Candidate regions in component order.
+        One region per product variant.
     assignment : AssignmentScheme
-        Restricted-growth assignment selecting a region group for each variant.
+        Canonical group label of each variant.
     constraint_function : VariantConstraint | None
-        Return an inequality array or a two-item inequality/equality tuple for one group block.
-        This public matrix keeps inequalities strict and normalizes equalities with tolerance 1e-8.
-        Final family optimization applies its separate documented inequality allowance.
-        Negative infinity is inactive. Positive infinity rejects the design.
-        Solver-only finite placeholders do not change final raw qualification.
+        Inequality array, or ``(inequality, equality)`` tuple, for one group block. Inequalities
+        stay strict here; equalities become ``abs(residual) - 1e-8``.
     constraint_options : Mapping[str, object] | None
-        Keyword options forwarded only to ``constraint_function``.
+        Keyword arguments of ``constraint_function``.
     use_variant_score : bool
-        Whether to transform region deficits before aggregating their ranking scores.
-        This setting does not change native region membership.
+        Whether to apply the variant-score transform to the region scores.
 
     Returns
     -------
     FloatArray
-        Matrix with one row per design and one region-score column per group,
-        followed by each group's user residual columns, when supplied.
-        Adjusted residuals at or below zero are satisfied.
-        Raw positive infinity rejects a design. Negative infinity is inactive.
-        Rejected region membership cannot be overridden by a negative ranking score.
+        One row per design: one score column per group, then the residual columns of every group.
+        Values at or below zero are satisfied.
 
     Raises
     ------
     TypeError
-        A region lacks the required bounds or membership capabilities.
+        A region lacks the required capabilities.
     ValueError
-        Designs, assignments, region data, or user residual shapes are invalid.
+        Designs, the assignment, region data, or residual shapes are invalid.
     """
-
     values = np.asarray(designs, dtype=np.float64)
     if values.ndim == 1:
         values = values[None, :]
@@ -171,143 +164,116 @@ def optimize_component_product_family_exhaustive(
     initial_designs: Sequence[object] | None = None,
     constraint_function: VariantConstraint | None = None,
     constraint_options: Mapping[str, object] | None = None,
-    use_variant_score: bool | None = None,
-    common_design_finder: CommonDesignFinder | None = None,
-    common_design_options: CommonDesignOptions | None = None,
-    commonality_optimizer: Callable[..., OptimizationResult] | None = None,
-    commonality_optimizer_options: Mapping[str, object] | None = None,
+    use_variant_score: bool = True,
+    common_design: CommonDesignOptions | CommonDesignFinder | None = None,
     cache: SearchCache | None = None,
-    subproblem_optimization_cache: MutableMapping[tuple[int, ...], OptimizationResult]
-    | None = None,
-    partial_commonality_pattern_cache: MutableMapping[tuple[int, ...], CommonDesignResult]
-    | None = None,
     rng: np.random.Generator | None = None,
     maximum_schemes: int | None = DEFAULT_MAXIMUM_SCHEMES,
     evaluation_budget: int | None = None,
-    result_budget: int | None = None,
     cancellation_function: Callable[[], bool] | None = None,
 ) -> ExhaustiveFamilyResult:
-    """Process the requested discrete component-family assignment schemes.
+    """Solve the shared-design subproblem of every requested component-family assignment.
 
-    Evaluate assignments in order and solve their continuous design subproblems. By default,
-    common-design witnesses initialize group blocks. Supplied assignment bounds replace that witness
-    preparation. Independent validation checks returned candidates before caching or comparison.
-    Every group must pass native region membership, independently of its ranking score.
-    User arrays represent inequalities; two-item tuples contain inequality and equality arrays.
-    Final qualification permits inequality residuals through 1e-8 and absolute equality residuals
-    through 1e-8. Each allowance is applied once. Common-design inequalities remain strict.
+    For each assignment, in order:
 
-    Exhaustive means traversal of the requested discrete assignments. A bounded common-design search
-    can miss a feasible group and prevent its continuous solve. The default continuous solver uses
-    local Sequential Least Squares Programming (SLSQP). Its result need not be a global minimum.
-    Complete traversal therefore gives neither global optimality nor proof that all rejected groups
-    are infeasible. Search quality depends on the common-design budget and the supplied solvers.
+    1. Reuse a cached result for the same problem and prepared inputs.
+    2. Without supplied bounds, search a common-design witness for each group. The witnesses form
+       the start design and their intersection boxes form the bounds. A group without a witness
+       makes the assignment unavailable.
+    3. Run the continuous optimizer and qualify its proposal: every group block must lie in all of
+       its members' regions, have a cumulative score of at most ``1e-8``, and satisfy the user
+       constraints with the ``1e-8`` inequality and equality allowances. A better feasible start
+       design replaces the proposal.
 
-    The continuous cost solver and commonality-search solver have independent configured functions
-    and option mappings. The two cache mappings can also be reused independently across searches.
+    Exhaustive means traversal of the requested discrete assignments. It certifies neither a global
+    optimum nor the infeasibility of rejected groups.
 
     Parameters
     ----------
     cost_function : FamilyCostFunction
-        Called as ``cost_function(design, assignment)`` and returns a scalar family cost.
-        ``design`` is a one-dimensional vector with
-        ``n_region_variables * assignment.number_of_groups`` entries.
-        Concatenate one region-variable block per canonical group, in group-label order.
-        Each block follows the region-variable order. See the layout example below.
+        ``cost_function(design, assignment)`` returns the scalar family cost. ``design`` holds one
+        region-width block per canonical group, in group-label order; see the layout below.
     regions : Sequence[CandidateRegion]
-        One candidate region per product variant, in variant order.
-        All regions use the same region-variable order and width.
+        One region per product variant, with one shared variable order and width.
     optimizer : BoundedOptimizer | Callable[..., OptimizationResult]
-        Bounded continuous optimization strategy.
+        Continuous optimizer of the family cost; default SciPy SLSQP.
     optimizer_options : Mapping[str, object] | None
-        Keyword options forwarded only to the continuous family optimizer.
+        Keyword arguments of ``optimizer``.
     assignment_schemes : Sequence[AssignmentScheme] | None
-        Schemes to optimize in caller order; ``None`` enumerates every scheme.
+        Schemes in caller order; ``None`` enumerates every partition.
     assignment_bounds : Sequence[tuple[object, object]] | None
-        Optional lower/upper vector pairs, one pair per explicit ``assignment_schemes`` entry.
-        Each vector uses the cost-function block order and requires
-        ``n_region_variables * assignment.number_of_groups`` entries for that scheme.
-        Supplying bounds skips common-design witness preparation.
-        Without ``initial_designs``, use each bound pair's midpoint as the initial design.
-        Final region membership and constraints still qualify the optimizer result.
+        One ``(lower, upper)`` pair per explicit scheme, in the cost-function block layout.
+        Supplied bounds replace the witness preparation of step 2; without ``initial_designs`` the
+        start design is their midpoint. Final qualification still applies.
     initial_designs : Sequence[object] | None
-        Optional starting vectors, one per explicit ``assignment_schemes`` entry, in scheme order.
-        Each vector uses the cost-function block order and requires
-        ``n_region_variables * assignment.number_of_groups`` entries for that scheme.
-        Each starting vector must lie within its assignment bounds.
-        Without supplied bounds, common-design witnesses still establish those bounds.
+        One start vector per explicit scheme, in the block layout, inside its bounds.
     constraint_function : VariantConstraint | None
-        Optional constraint function. Values at or below zero are feasible.
-        Negative infinity is inactive. Positive infinity rejects the design.
-        Solver-only finite placeholders do not change final raw qualification.
+        Inequality array, or ``(inequality, equality)`` tuple, for one group block. Negative
+        infinity is inactive; positive infinity rejects the design.
     constraint_options : Mapping[str, object] | None
-        Keyword options forwarded only to ``constraint_function``.
-    use_variant_score : bool | None
-        Whether to use the standard variant-score transform; ``None`` selects the default.
-    common_design_finder : CommonDesignFinder | None
-        Optional function or object that can be called that finds a design shared by selected
-        regions.
-    common_design_options : CommonDesignOptions | None
-        Built-in Python common-design search settings used to validate assignments.
-    commonality_optimizer : Callable[..., OptimizationResult] | None
-        Optional continuous optimizer used only for common-design searches.
-    commonality_optimizer_options : Mapping[str, object] | None
-        Keyword options forwarded only to ``commonality_optimizer``.
+        Keyword arguments of ``constraint_function``.
+    use_variant_score : bool, default=True
+        Whether region scores use the variant-score transform. Membership is checked regardless.
+    common_design : CommonDesignOptions | CommonDesignFinder | None
+        Witness search of step 2: ``None`` for the default :func:`find_common_design`, its
+        options, or a caller-supplied finder. The built-in search inherits ``constraint_function``,
+        ``constraint_options``, ``use_variant_score``, and, when the options set no ``rng``, the
+        generator; options that set those constraint or score fields raise ValueError.
     cache : SearchCache | None
-        Search cache shared across compatible subproblems.
-    subproblem_optimization_cache : MutableMapping[tuple[int, ...], OptimizationResult] | None
-        Changeable cache of verified continuous optimization results, keyed by the subproblem
-        assignment.
-    partial_commonality_pattern_cache : MutableMapping[tuple[int, ...], CommonDesignResult] | None
-        Reusable common-design results keyed by sorted region-index tuples.
+        Cache of common-design and subproblem answers; a new cache when ``None``. To keep the
+        answers in your own mappings, build ``SearchCache(common_designs=...,
+        subproblem_optimizations=...)``.
     rng : np.random.Generator | None
-        Random generator used for sampling. Sampling advances its state. If omitted, create a new
-        generator without a specified seed.
+        Generator of the common-design search. ``None`` creates an unseeded generator.
     maximum_schemes : int | None, default=100000
-        Maximum assignment subproblems optimized; ``None`` explicitly
-        disables the guard.
-    evaluation_budget, result_budget : int | None
-        Cooperative assignment-work and retained-result caps. Setting either
-        enables streaming partial completion, reported in ``complete``.
+        For complete traversal, the scheme count is checked before work and an excess raises
+        OverflowError. With ``evaluation_budget`` or ``cancellation_function``, schemes are
+        generated as needed and this limit stops the traversal instead. ``None`` removes it.
+    evaluation_budget : int | None
+        Maximum number of processed assignments; every processed assignment is retained. Setting it
+        enables partial traversal, reported by ``complete`` and ``stop_reason``.
     cancellation_function : callable | None
-        Checked between assignments. Partial results are not durable resume state.
+        Predicate checked between assignments; setting it also enables partial traversal.
+        A partial result cannot be resumed.
 
     Returns
     -------
     ExhaustiveFamilyResult
-        Retained candidates and diagnostics. ``complete`` describes discrete traversal only.
-        ``best`` selects the lowest-cost eligible finite candidate.
-        If none exists, it raises ValueError.
+        Candidates and diagnostics. ``complete`` describes the discrete traversal only.
+        ``best`` returns the lowest-cost candidate with a design.
 
     Raises
     ------
     TypeError
-        A region lacks the required capability.
+        A region or ``common_design`` lacks the required capability.
     ValueError
-        Region, cache, search, assignment, or prepared-input contracts are invalid.
+        Regions, schemes, prepared inputs, options, or solver proposals are invalid.
     OverflowError
-        Complete assignment enumeration exceeds maximum_schemes.
+        Complete enumeration exceeds maximum_schemes.
 
     Notes
     -----
-    For assignment ``(0, 1, 0)`` with two region variables ``(x, y)``, use
-    ``design = [x_group_0, y_group_0, x_group_1, y_group_1]``.
-    Variants 0 and 2 share the first block. Variant 1 uses the second block.
-    Prepared bounds and initial designs use this same four-entry layout.
-    Explicit schemes preserve the alignment between each scheme and its prepared arrays.
+    For assignment ``(0, 1, 0)`` with region variables ``(x, y)``, the design is
+    ``[x_group_0, y_group_0, x_group_1, y_group_1]``. Variants 0 and 2 share the first block;
+    variant 1 uses the second. Prepared bounds and start designs use the same layout.
     """
-
     if not regions:
         raise ValueError("at least one component candidate region is required")
-    _validate_regions(regions)
+    problem = _ComponentFamilyProblem.start(
+        regions,
+        cost_function,
+        optimizer,
+        optimizer_options,
+        constraint_function,
+        constraint_options,
+        use_variant_score,
+        common_design,
+        cache,
+        np.random.default_rng() if rng is None else rng,
+    )
     maximum_schemes = _validate_work_limit(maximum_schemes, "maximum_schemes")
     evaluation_budget = _validate_work_limit(evaluation_budget, "evaluation_budget")
-    result_budget = _validate_work_limit(result_budget, "result_budget")
-    partial_mode = (
-        evaluation_budget is not None
-        or result_budget is not None
-        or cancellation_function is not None
-    )
+    partial_mode = evaluation_budget is not None or cancellation_function is not None
     if assignment_schemes is not None and not partial_mode:
         _enforce_work_limit(
             len(assignment_schemes),
@@ -331,79 +297,27 @@ def optimize_component_product_family_exhaustive(
         raise ValueError("assignment_bounds must contain one pair per assignment scheme")
     if initial_designs is not None and len(initial_designs) != len(assignment_schemes or ()):
         raise ValueError("initial_designs must contain one design per assignment scheme")
-    generator = np.random.default_rng() if rng is None else rng
-    working_cache = _resolve_search_cache(
-        cache,
-        subproblem_optimization_cache,
-        partial_commonality_pattern_cache,
-    )
-    active_constraint = (
-        constraint_function
-        if constraint_function is not None
-        else (
-            common_design_options.constraint_function if common_design_options is not None else None
-        )
-    )
-    active_constraint_options = (
-        constraint_options
-        if constraint_options is not None
-        else (
-            common_design_options.constraint_options if common_design_options is not None else None
-        )
-    )
-    active_variant_score = (
-        use_variant_score
-        if use_variant_score is not None
-        else (
-            common_design_options.use_variant_score if common_design_options is not None else True
-        )
-    )
-    configured_finder = _configured_subproblem_finder(
-        common_design_finder,
-        common_design_options,
-        commonality_optimizer,
-        commonality_optimizer_options,
-        active_constraint,
-        active_constraint_options,
-        active_variant_score,
-        generator,
-    )
+    limits = (evaluation_budget, maximum_schemes if partial_mode else None)
     candidates: list[FamilyOptimizationCandidate] = []
     stop_reason = None
     for index, assignment in enumerate(schemes):
         if cancellation_function is not None and cancellation_function():
             stop_reason = "cancelled"
             break
-        limits = (evaluation_budget, result_budget, maximum_schemes if partial_mode else None)
         if any(limit is not None and len(candidates) >= limit for limit in limits):
             stop_reason = "budget-exhausted"
             break
-        candidates.append(
-            FamilyOptimizationCandidate(
-                assignment,
-                _optimize_component_assignment(
-                    cost_function,
-                    regions,
-                    assignment,
-                    optimizer,
-                    optimizer_options,
-                    active_constraint,
-                    active_constraint_options,
-                    active_variant_score,
-                    configured_finder,
-                    working_cache,
-                    generator,
-                    precomputed_bounds=(
-                        None if assignment_bounds is None else assignment_bounds[index]
-                    ),
-                    precomputed_initial=(
-                        None if initial_designs is None else initial_designs[index]
-                    ),
-                ),
-            )
+        optimization = problem.optimize(
+            assignment,
+            None if assignment_bounds is None else assignment_bounds[index],
+            None if initial_designs is None else initial_designs[index],
         )
+        candidates.append(FamilyOptimizationCandidate(assignment, optimization))
     return ExhaustiveFamilyResult(
-        tuple(candidates), working_cache.diagnostics.snapshot(), stop_reason is None, stop_reason
+        tuple(candidates),
+        problem.search.cache.diagnostics.snapshot(),
+        stop_reason is None,
+        stop_reason,
     )
 
 
@@ -419,185 +333,91 @@ def optimize_component_product_family_metaheuristic(
     optimizer_options: Mapping[str, object] | None = None,
     constraint_function: VariantConstraint | None = None,
     constraint_options: Mapping[str, object] | None = None,
-    use_variant_score: bool | None = None,
-    common_design_finder: CommonDesignFinder | None = None,
-    common_design_options: CommonDesignOptions | None = None,
-    commonality_optimizer: Callable[..., OptimizationResult] | None = None,
-    commonality_optimizer_options: Mapping[str, object] | None = None,
+    use_variant_score: bool = True,
+    common_design: CommonDesignOptions | CommonDesignFinder | None = None,
     cache: SearchCache | None = None,
-    subproblem_optimization_cache: MutableMapping[tuple[int, ...], OptimizationResult]
-    | None = None,
-    partial_commonality_pattern_cache: MutableMapping[tuple[int, ...], CommonDesignResult]
-    | None = None,
     rng: np.random.Generator | None = None,
 ) -> MetaheuristicFamilyResult:
-    """Run an integer metaheuristic over cached component subproblems.
+    """Search assignments with an integer metaheuristic over cached shared-design subproblems.
 
-    Search integer group labels while solving the corresponding continuous shared-design
-    subproblems. Canonical labels make equivalent groupings reuse the same cache entry, which
-    reduces repeated optimization.
-    Native membership independently qualifies every final group block. User constraint arrays are
-    inequalities; two-item tuples contain inequality and equality arrays. Final inequality residuals
-    and absolute equality residuals each have a 1e-8 allowance, applied once.
+    The metaheuristic proposes group labels for variants 1 to ``n - 1``; variant 0 always has label
+    zero. Each proposal is relabeled canonically, so equivalent labelings reuse one cached
+    subproblem. The objective of a proposal is the qualified cost of its continuous subproblem, as
+    in :func:`optimize_component_product_family_exhaustive`; an infeasible subproblem costs positive
+    infinity. Finally, the selected assignment is solved (or read from the cache) and returned.
 
-    With no outer solver supplied, an elitist integer genetic algorithm (GA) is used with the
-    defaults of ten candidates and one hundred generations.
-    Caller-supplied three-argument metaheuristics remain fully supported; a mapping
-    in ``metaheuristic_options`` is expanded as keyword arguments for them.
-    A metaheuristic searches assignments through repeated candidate variation and selection.
-    It can find useful assignments within finite work, but it does not certify the globally best
-    assignment.
+    Without ``metaheuristic``, the built-in genetic algorithm runs with the workflow defaults
+    of ten candidates and one hundred generations. A metaheuristic finds useful assignments within
+    finite work; it does not certify the best assignment.
 
     Parameters
     ----------
     cost_function : FamilyCostFunction
-        Called as ``cost_function(design, assignment)`` and returns a scalar family cost.
-        ``design`` is a one-dimensional vector with
-        ``n_region_variables * assignment.number_of_groups`` entries.
-        Concatenate one region-variable block per canonical group, in group-label order.
-        Each block follows the region-variable order. See the layout example below.
+        ``cost_function(design, assignment)`` returns the scalar family cost. ``design`` holds one
+        region-width block per canonical group, in group-label order.
     regions : Sequence[CandidateRegion]
-        One candidate region per product variant, in variant order.
-        All regions use the same region-variable order and width.
+        One region per product variant, with one shared variable order and width.
     metaheuristic : AssignmentMetaheuristic | Callable[..., AssignmentMetaheuristicResult] | None
-        Called as ``metaheuristic(objective, lower_bounds, upper_bounds, **options)``.
-        ``None`` selects the built-in integer genetic algorithm.
-        For ``n_variants`` regions, integer bounds contain ``n_variants - 1`` entries.
-        Lower bounds are all zero. Upper bounds are ``[1, 2, ..., n_variants - 1]``.
-        These reduced group labels omit the first variant's label, fixed to zero.
-        The objective accepts reduced labels or a full ``n_variants`` label vector.
-        Return ``AssignmentMetaheuristicResult`` with either layout in ``assignment_values``.
-        Reduced labels must satisfy the supplied bounds; zero is prepended before canonicalization.
-        Full labels must be nonnegative integers; the reduced upper bounds do not apply to them.
-        Both layouts are relabeled by first appearance, preserving group membership.
-        For example, reduced ``[0, 2]`` becomes full ``[0, 0, 2]``, then canonical ``(0, 0, 1)``.
+        ``metaheuristic(objective, lower_bounds, upper_bounds, **options)``. For ``n`` variants the
+        integer bounds have ``n - 1`` entries: zeros and ``[1, 2, ..., n - 1]``. The objective and
+        the returned ``assignment_values`` accept these reduced labels, which must respect the
+        bounds, or a full vector of ``n`` nonnegative labels. Both are relabeled by first
+        appearance: reduced ``[0, 2]`` becomes full ``[0, 0, 2]``, then canonical ``(0, 0, 1)``.
+        ``None`` selects :func:`genetic_assignment_metaheuristic`.
     metaheuristic_options : AssignmentGeneticOptions | Mapping[str, object] | None
-        Built-in Python genetic options or keywords for a caller-supplied assignment solver.
+        Options of the built-in genetic algorithm, or keyword arguments of a supplied metaheuristic.
     optimizer : BoundedOptimizer | Callable[..., OptimizationResult]
-        Bounded continuous optimization strategy.
+        Continuous optimizer of the family cost; default SciPy SLSQP.
     optimizer_options : Mapping[str, object] | None
-        Keyword options forwarded only to the continuous family optimizer.
+        Keyword arguments of ``optimizer``.
     constraint_function : VariantConstraint | None
-        Optional constraint function. Values at or below zero are feasible.
-        Negative infinity is inactive. Positive infinity rejects the design.
-        Solver-only finite placeholders do not change final raw qualification.
+        Inequality array, or ``(inequality, equality)`` tuple, for one group block.
     constraint_options : Mapping[str, object] | None
-        Keyword options forwarded only to ``constraint_function``.
-    use_variant_score : bool | None
-        Whether to use the standard variant-score transform; ``None`` selects the default.
-    common_design_finder : CommonDesignFinder | None
-        Optional function or object that can be called that finds a design shared by selected
-        regions.
-    common_design_options : CommonDesignOptions | None
-        Built-in Python common-design search settings used to validate assignments.
-    commonality_optimizer : Callable[..., OptimizationResult] | None
-        Optional continuous optimizer used only for common-design searches.
-    commonality_optimizer_options : Mapping[str, object] | None
-        Keyword options forwarded only to ``commonality_optimizer``.
+        Keyword arguments of ``constraint_function``.
+    use_variant_score : bool, default=True
+        Whether region scores use the variant-score transform. Membership is checked regardless.
+    common_design : CommonDesignOptions | CommonDesignFinder | None
+        Witness search, as in :func:`optimize_component_product_family_exhaustive`.
     cache : SearchCache | None
-        Search cache shared across compatible subproblems.
-    subproblem_optimization_cache : MutableMapping[tuple[int, ...], OptimizationResult] | None
-        Changeable cache of verified continuous optimization results, keyed by the subproblem
-        assignment.
-    partial_commonality_pattern_cache : MutableMapping[tuple[int, ...], CommonDesignResult] | None
-        Reusable common-design results keyed by sorted region-index tuples.
+        Cache of common-design and subproblem answers; a new cache when ``None``.
     rng : np.random.Generator | None
-        Random generator used for sampling. Sampling advances its state. If omitted, create a new
-        generator without a specified seed.
+        Generator of the genetic algorithm and the common-design search. ``None`` creates an
+        unseeded generator.
 
     Returns
     -------
     MetaheuristicFamilyResult
-        Optimization result including the best design and retained diagnostics.
+        Selected assignment and its qualified design, metaheuristic output, cache, and diagnostics.
 
     Raises
     ------
     TypeError
-        A region or injected solver has the wrong capability, result type, or options type.
+        A region, ``common_design``, or the metaheuristic has the wrong capability, result type, or
+        options type.
     ValueError
-        Region, cache, search, or assignment contracts are invalid.
-
-    Notes
-    -----
-    For assignment ``(0, 1, 0)`` with two region variables ``(x, y)``, the cost receives
-    ``[x_group_0, y_group_0, x_group_1, y_group_1]``.
-    Variants 0 and 2 share the first block. Variant 1 uses the second block.
-    Canonical labels start at zero and introduce new groups in first-appearance order.
-    This removes label-name differences so equivalent groupings reuse one cached subproblem.
+        Regions, options, labels, or solver proposals are invalid.
     """
-
     if not regions:
         raise ValueError("at least one component candidate region is required")
-    _validate_regions(regions)
     generator = np.random.default_rng() if rng is None else rng
-    working_cache = _resolve_search_cache(
+    problem = _ComponentFamilyProblem.start(
+        regions,
+        cost_function,
+        optimizer,
+        optimizer_options,
+        constraint_function,
+        constraint_options,
+        use_variant_score,
+        common_design,
         cache,
-        subproblem_optimization_cache,
-        partial_commonality_pattern_cache,
-    )
-    active_constraint = (
-        constraint_function
-        if constraint_function is not None
-        else (
-            common_design_options.constraint_function if common_design_options is not None else None
-        )
-    )
-    active_constraint_options = (
-        constraint_options
-        if constraint_options is not None
-        else (
-            common_design_options.constraint_options if common_design_options is not None else None
-        )
-    )
-    active_variant_score = (
-        use_variant_score
-        if use_variant_score is not None
-        else (
-            common_design_options.use_variant_score if common_design_options is not None else True
-        )
-    )
-    configured_finder = _configured_subproblem_finder(
-        common_design_finder,
-        common_design_options,
-        commonality_optimizer,
-        commonality_optimizer_options,
-        active_constraint,
-        active_constraint_options,
-        active_variant_score,
         generator,
     )
     lower = np.zeros(len(regions) - 1, dtype=np.int64)
     upper = np.arange(1, len(regions), dtype=np.int64)
 
     def objective(values: NDArray[np.int64]) -> float:
-        """Return the scalar optimization objective for one candidate.
-
-        Parameters
-        ----------
-        values : NDArray[np.int64]
-            Candidate group labels in reduced or full product-variant order.
-            Labels identify shared groups, not region indices.
-
-        Returns
-        -------
-        float
-            Finite scalar objective or penalized cost for the candidate.
-        """
-        assignment = _assignment_from_metaheuristic(values, len(regions), lower, upper)
-        result = _optimize_component_assignment(
-            cost_function,
-            regions,
-            assignment,
-            optimizer,
-            optimizer_options,
-            active_constraint,
-            active_constraint_options,
-            active_variant_score,
-            configured_finder,
-            working_cache,
-            generator,
-        )
-        return result.cost
+        """Return the qualified subproblem cost of one reduced or full label vector."""
+        return problem.optimize(_assignment_from_labels(values, len(regions), lower, upper)).cost
 
     if metaheuristic is None:
         if metaheuristic_options is None:
@@ -607,11 +427,7 @@ def optimize_component_product_family_metaheuristic(
         else:
             genetic_options = AssignmentGeneticOptions(**cast(Any, dict(metaheuristic_options)))
         outer_result = genetic_assignment_metaheuristic(
-            objective,
-            lower.copy(),
-            upper.copy(),
-            options=genetic_options,
-            rng=generator,
+            objective, lower.copy(), upper.copy(), options=genetic_options, rng=generator
         )
     else:
         if isinstance(metaheuristic_options, AssignmentGeneticOptions):
@@ -620,122 +436,79 @@ def optimize_component_product_family_metaheuristic(
             )
         configurable_metaheuristic = cast(Callable[..., object], metaheuristic)
         raw_outer_result = configurable_metaheuristic(
-            objective,
-            lower.copy(),
-            upper.copy(),
-            **dict(metaheuristic_options or {}),
+            objective, lower.copy(), upper.copy(), **dict(metaheuristic_options or {})
         )
         if not isinstance(raw_outer_result, AssignmentMetaheuristicResult):
             raise TypeError("metaheuristic must return AssignmentMetaheuristicResult")
         outer_result = raw_outer_result
-    assignment = _assignment_from_metaheuristic(
-        outer_result.assignment_values,
-        len(regions),
-        lower,
-        upper,
-    )
-    optimization = _optimize_component_assignment(
-        cost_function,
-        regions,
-        assignment,
-        optimizer,
-        optimizer_options,
-        active_constraint,
-        active_constraint_options,
-        active_variant_score,
-        configured_finder,
-        working_cache,
-        generator,
-    )
+    assignment = _assignment_from_labels(outer_result.assignment_values, len(regions), lower, upper)
     return MetaheuristicFamilyResult(
-        FamilyOptimizationCandidate(assignment, optimization),
+        FamilyOptimizationCandidate(assignment, problem.optimize(assignment)),
         outer_result.output,
-        working_cache,
-        working_cache.diagnostics.snapshot(),
+        problem.search.cache,
+        problem.search.cache.diagnostics.snapshot(),
     )
 
 
-def _optimize_component_assignment(
-    cost_function: FamilyCostFunction,
-    regions: Sequence[CandidateRegion],
-    assignment: AssignmentScheme,
-    optimizer: BoundedOptimizer | Callable[..., OptimizationResult],
-    optimizer_options: Mapping[str, object] | None,
-    constraint_function: VariantConstraint | None,
-    constraint_options: Mapping[str, object] | None,
-    use_variant_score: bool,
-    common_design_finder: CommonDesignFinder | None,
-    cache: SearchCache,
-    rng: np.random.Generator,
-    *,
-    precomputed_bounds: tuple[object, object] | None = None,
-    precomputed_initial: object | None = None,
-) -> OptimizationResult:
-    """Optimize one assignment's continuous shared-component design.
+@dataclass(slots=True)
+class _ComponentFamilyProblem:
+    """One component-family problem: regions, cost, solvers, constraints, and the shared cache.
 
-    Reuse a cached result for the same problem and prepared inputs. Without supplied bounds,
-    obtain a feasible witness and bounds for each group. Otherwise skip witness preparation and use
-    the supplied bounds. Run the bounded optimizer, independently validate its result, and retain a
-    better feasible initial design when available.
-
-    Parameters
-    ----------
-    cost_function : FamilyCostFunction
-        Called with the flattened continuous design and its assignment; returns a scalar cost.
-        The vector contains one region-width block per canonical group, in group-label order.
-    regions : Sequence[CandidateRegion]
-        One region per product variant. All regions have the same variable order and width.
-    assignment : AssignmentScheme
-        Canonical group labels in product-variant order.
-    optimizer : BoundedOptimizer | Callable[..., OptimizationResult]
-        Continuous solver receiving objective, initial design, bounds, and constraints.
-    optimizer_options : Mapping[str, object] | None
-        Keyword options passed only to the continuous solver.
-    constraint_function : VariantConstraint | None
-        Optional user constraints evaluated independently on every group block.
-    constraint_options : Mapping[str, object] | None
-        Keyword options passed only to the user constraints.
-    use_variant_score : bool
-        Whether to transform region scores before aggregation. Native membership remains required.
-    common_design_finder : CommonDesignFinder | None
-        Shared-design search used to prepare witnesses and bounds when bounds are absent.
-    cache : SearchCache
-        Reusable verified results. This operation binds and updates the cache and its diagnostics.
-    rng : np.random.Generator
-        Generator forwarded to common-design preparation. Sampling advances its state.
-    precomputed_bounds : tuple[object, object] | None
-        Lower and upper vectors, each with
-        ``n_region_variables * assignment.number_of_groups`` entries in group-block order.
-        Supplied bounds replace witness preparation. Final membership checks remain active.
-    precomputed_initial : object | None
-        Starting vector with the same width and block order, inside the effective bounds.
-        If omitted, concatenate witnesses or use supplied bounds' midpoint.
-
-    Returns
-    -------
-    OptimizationResult
-        Verified feasible candidate and raw cost, or unavailable design with infinite cost.
-        Preserve the continuous solver's diagnostics.
-
-    Raises
-    ------
-    TypeError
-        A region or solver lacks the required capability or returns an invalid result type.
-    ValueError
-        Assignment, cache configuration, prepared vectors, bounds, or solver candidates are invalid.
-
-    Notes
-    -----
-    Canonical group ``g`` owns entries ``g * n_region_variables`` through
-    ``(g + 1) * n_region_variables - 1``. Sharing uses the same block for all group members.
-    The cost and constraints therefore evaluate a design for each shared component, not each
-    variant.
+    ``optimize`` solves the shared-design subproblem of one assignment. The cache key covers the
+    region geometry, the common-design policy, and the identities or values of every input that
+    changes a subproblem answer.
     """
-    if len(assignment.groups) != len(regions):
-        raise ValueError("assignment width must match the number of product variants")
-    cache.bind_problem(
-        (
-            _common_problem_key(regions, common_design_finder),
+
+    search: _SubsetSearch
+    cache_key: tuple[object, ...]
+    cost_function: FamilyCostFunction
+    optimizer: BoundedOptimizer | Callable[..., OptimizationResult]
+    optimizer_options: Mapping[str, object] | None
+    constraint_function: VariantConstraint | None
+    constraint_options: Mapping[str, object] | None
+    use_variant_score: bool
+    dimension: int
+
+    @classmethod
+    def start(
+        cls,
+        regions: Sequence[CandidateRegion],
+        cost_function: FamilyCostFunction,
+        optimizer: BoundedOptimizer | Callable[..., OptimizationResult],
+        optimizer_options: Mapping[str, object] | None,
+        constraint_function: VariantConstraint | None,
+        constraint_options: Mapping[str, object] | None,
+        use_variant_score: bool,
+        common_design: CommonDesignOptions | CommonDesignFinder | None,
+        cache: SearchCache | None,
+        generator: np.random.Generator,
+    ) -> _ComponentFamilyProblem:
+        """Give the built-in witness search the family constraints, score, and generator.
+
+        A caller-supplied finder is used as given. Options that set their own constraint function,
+        constraint options, or ``use_variant_score=False`` raise ValueError, because the family
+        operation defines these for the witness search and for final qualification alike.
+        """
+        if common_design is None or isinstance(common_design, CommonDesignOptions):
+            settings = CommonDesignOptions() if common_design is None else common_design
+            if (
+                settings.constraint_function is not None
+                or settings.constraint_options is not None
+                or not settings.use_variant_score
+            ):
+                raise ValueError(
+                    "set constraint_function, constraint_options, and use_variant_score on the "
+                    "family optimization; its common-design search inherits them"
+                )
+            common_design = replace(
+                settings,
+                use_variant_score=use_variant_score,
+                constraint_function=constraint_function,
+                constraint_options=constraint_options,
+                rng=generator if settings.rng is None else settings.rng,
+            )
+        search = _SubsetSearch.start(regions, common_design, cache, generator)
+        cache_key = search.problem_key(
             id(cost_function),
             id(optimizer),
             id(constraint_function),
@@ -743,233 +516,178 @@ def _optimize_component_assignment(
             _configuration_key(optimizer_options),
             _configuration_key(constraint_options),
         )
-    )
-    cache._problem_owners = (
-        tuple(regions),
-        cost_function,
-        optimizer,
-        constraint_function,
-        common_design_finder,
-    )
-    prepared_configuration = (
-        _configuration_key(precomputed_bounds),
-        _configuration_key(precomputed_initial),
-    )
-    cache.bind_subproblem_configuration(assignment, prepared_configuration)
-    cached = cache.get_subproblem(assignment)
-    if cached is not None:
-        return cached
-    cache.diagnostics.assignment_evaluations += 1
-    if precomputed_bounds is None:
-        lower_parts: list[FloatArray] = []
-        upper_parts: list[FloatArray] = []
-        initial_parts: list[FloatArray] = []
-        for members in assignment.memberships:
-            common = _evaluate_common_pattern(
-                regions,
-                members,
-                cache,
-                common_design_finder,
-                None,
-                rng,
-            )
-            if not common.feasible or common.design is None:
-                result = OptimizationResult(None, np.inf)
-                if common.certified_infeasible:
-                    cache.store_subproblem(assignment, result)
-                return result
-            lower, upper = _result_bounds(common, [regions[index] for index in members])
-            lower_parts.append(lower)
-            upper_parts.append(upper)
-            initial_parts.append(common.design)
-        lower_bounds = np.concatenate(lower_parts)
-        upper_bounds = np.concatenate(upper_parts)
-        initial_design = (
-            np.concatenate(initial_parts)
-            if precomputed_initial is None
-            else _candidate_vector(precomputed_initial, lower_bounds.size, "initial design")
+        return cls(
+            search,
+            cache_key,
+            cost_function,
+            optimizer,
+            optimizer_options,
+            constraint_function,
+            constraint_options,
+            use_variant_score,
+            _region_bounds(regions[0])[0].size,
         )
-    else:
-        lower_bounds = _candidate_vector(
-            precomputed_bounds[0],
-            _region_bounds(regions[0])[0].size * assignment.number_of_groups,
-            "assignment lower bounds",
-        )
-        upper_bounds = _candidate_vector(
-            precomputed_bounds[1],
-            lower_bounds.size,
-            "assignment upper bounds",
-        )
-        if np.any(lower_bounds > upper_bounds):
-            raise ValueError("assignment bounds must be ordered")
-        initial_design = (
-            (lower_bounds + upper_bounds) / 2.0
-            if precomputed_initial is None
-            else _candidate_vector(precomputed_initial, lower_bounds.size, "initial design")
-        )
-    if np.any(initial_design < lower_bounds) or np.any(initial_design > upper_bounds):
-        raise ValueError("initial design must lie within the assignment bounds")
 
-    def objective(design: FloatArray) -> float:
-        """Return the scalar optimization objective for one candidate.
+    def optimize(
+        self,
+        assignment: AssignmentScheme,
+        prepared_bounds: tuple[object, object] | None = None,
+        prepared_initial: object | None = None,
+    ) -> OptimizationResult:
+        """Return the qualified shared-design optimum of one assignment.
 
-        Parameters
-        ----------
-        design : FloatArray
-            One candidate design vector.
+        Group ``g`` owns entries ``g * dimension`` through ``(g + 1) * dimension - 1`` of the
+        design. A cached result is reused while the problem and the prepared inputs are unchanged.
+        Only results with a design, and certified-infeasible groups, are cached; a search miss can
+        be retried.
 
-        Returns
-        -------
-        float
-            Raw family cost. Positive infinity rejects the candidate. Solver-only placeholders
-            do not replace this value during final qualification.
+        Raises
+        ------
+        ValueError
+            The assignment width, prepared vectors, start design, or solver proposal is invalid.
         """
-        return float(cost_function(np.asarray(design, dtype=np.float64), assignment))
-
-    constraint = _component_constraint(
-        regions,
-        assignment,
-        constraint_function,
-        constraint_options,
-        use_variant_score,
-    )
-    result = _run_bounded_optimizer(
-        optimizer,
-        objective,
-        initial_design,
-        lower_bounds,
-        upper_bounds,
-        constraint,
-        optimizer_options,
-    )
-    result = _validated_optimization_result(result, lower_bounds, upper_bounds, constraint)
-    if result.design is not None:
-        value = objective(result.design)
-        result = OptimizationResult(
-            result.design if np.isfinite(value) else None,
-            value if np.isfinite(value) else np.inf,
-            result.output,
+        search = self.search
+        regions = search.regions
+        if len(assignment.groups) != len(regions):
+            raise ValueError("assignment width must match the number of product variants")
+        cache = search.cache
+        search.bind_cache(
+            self.cache_key, (self.cost_function, self.optimizer, self.constraint_function)
         )
-    if np.all(constraint(initial_design) <= 0):
-        initial_cost = objective(initial_design)
-        if np.isfinite(initial_cost) and (result.design is None or initial_cost < result.cost):
-            result = OptimizationResult(initial_design, initial_cost, result.output)
+        cache.bind_subproblem_configuration(
+            assignment,
+            (_configuration_key(prepared_bounds), _configuration_key(prepared_initial)),
+        )
+        cached = cache.get_subproblem(assignment)
+        if cached is not None:
+            return cached
+        cache.diagnostics.assignment_evaluations += 1
+        if prepared_bounds is None:
+            lower_parts: list[FloatArray] = []
+            upper_parts: list[FloatArray] = []
+            initial_parts: list[FloatArray] = []
+            for members in assignment.memberships:
+                common = search.evaluate(members)
+                if not common.feasible or common.design is None:
+                    result = OptimizationResult(None, np.inf)
+                    if common.certified_infeasible:
+                        cache.store_subproblem(assignment, result)
+                    return result
+                lower, upper = _witness_bounds(common)
+                lower_parts.append(lower)
+                upper_parts.append(upper)
+                initial_parts.append(common.design)
+            lower_bounds = np.concatenate(lower_parts)
+            upper_bounds = np.concatenate(upper_parts)
+            initial_design = (
+                np.concatenate(initial_parts)
+                if prepared_initial is None
+                else _candidate_vector(prepared_initial, lower_bounds.size, "initial design")
+            )
+        else:
+            lower_bounds = _candidate_vector(
+                prepared_bounds[0],
+                self.dimension * assignment.number_of_groups,
+                "assignment lower bounds",
+            )
+            upper_bounds = _candidate_vector(
+                prepared_bounds[1], lower_bounds.size, "assignment upper bounds"
+            )
+            if np.any(lower_bounds > upper_bounds):
+                raise ValueError("assignment bounds must be ordered")
+            initial_design = (
+                (lower_bounds + upper_bounds) / 2.0
+                if prepared_initial is None
+                else _candidate_vector(prepared_initial, lower_bounds.size, "initial design")
+            )
+        if np.any(initial_design < lower_bounds) or np.any(initial_design > upper_bounds):
+            raise ValueError("initial design must lie within the assignment bounds")
 
-    if result.design is not None:
-        cache.store_subproblem(assignment, result)
-    return result
+        def objective(design: FloatArray) -> float:
+            """Return the raw family cost; positive infinity rejects the design."""
+            return float(self.cost_function(np.asarray(design, dtype=np.float64), assignment))
 
+        result = _solve_bounded_subproblem(
+            self.optimizer,
+            self.optimizer_options,
+            objective,
+            initial_design,
+            lower_bounds,
+            upper_bounds,
+            self._qualification_constraint(assignment),
+        )
+        if result.design is not None:
+            cache.store_subproblem(assignment, result)
+        return result
 
-def _component_constraint(
-    regions: Sequence[CandidateRegion],
-    assignment: AssignmentScheme,
-    constraint_function: VariantConstraint | None,
-    constraint_options: Mapping[str, object] | None,
-    use_variant_score: bool,
-) -> Callable[[FloatArray], FloatArray]:
-    """Build a constraint configured function for each assignment-group design block.
+    def _qualification_constraint(
+        self, assignment: AssignmentScheme
+    ) -> Callable[[FloatArray], FloatArray]:
+        """Return the residuals that qualify a design of ``assignment``, feasible at or below zero.
 
-    For every group, append its tolerated cumulative score, a hard membership
-    channel, and normalized user residuals. Membership is feasible only when all
-    selected regions accept the block. This channel does not depend on score scale.
-    Score and inequality allowances are 1e-8. Equality allowance is also 1e-8.
-    Compare these adjusted residuals with zero to apply each allowance once.
-    """
-    dimension = _region_bounds(regions[0])[0].size
-    constraint_kwargs = dict(constraint_options or {})
-
-    def evaluate(design: FloatArray) -> FloatArray:
-        """Evaluate region scores and user constraints for each assignment-group design block.
-
-        Parameters
-        ----------
-        design : FloatArray
-            One candidate design vector.
-
-        Returns
-        -------
-        FloatArray
-            Region and user-constraint violations for every assignment group.
+        For every group block: the cumulative score of its members minus ``1e-8``; a membership
+        channel, ``-1`` when every member region accepts the block and ``+1`` otherwise; and the
+        user residuals with the ``1e-8`` inequality and equality allowances. The membership channel
+        does not depend on the score scale, so a tiny positive score cannot pass as membership.
         """
-        values = np.asarray(design, dtype=np.float64).reshape(-1)
-        if values.size != dimension * assignment.number_of_groups:
-            raise ValueError("design width does not match assignment component variants")
-        violations: list[float] = []
-        for group, members in enumerate(assignment.memberships):
-            block = values[group * dimension : (group + 1) * dimension]
-            selected_regions = [regions[member] for member in members]
-            score = component_cumulative_score(
-                block[None, :],
-                selected_regions,
-                use_variant_score=use_variant_score,
-            )
-            violations.append(float(score[0]) - 1e-8)
-            inside = all(
-                _region_classification(region, block[None, :])[0][0] for region in selected_regions
-            )
-            violations.append(-1.0 if inside else 1.0)
-            if constraint_function is not None:
-                extra = _constraint_values(
-                    constraint_function(block, **constraint_kwargs), inequality_tolerance=1e-8
+        regions = self.search.regions
+        dimension = self.dimension
+        constraint_function = self.constraint_function
+        constraint_kwargs = dict(self.constraint_options or {})
+
+        def evaluate(design: FloatArray) -> FloatArray:
+            """Return the region and user residuals of every group block."""
+            values = np.asarray(design, dtype=np.float64).reshape(-1)
+            if values.size != dimension * assignment.number_of_groups:
+                raise ValueError("design width does not match assignment component variants")
+            violations: list[float] = []
+            for group, members in enumerate(assignment.memberships):
+                block = values[group * dimension : (group + 1) * dimension]
+                selected_regions = [regions[member] for member in members]
+                score = component_cumulative_score(
+                    block[None, :], selected_regions, use_variant_score=self.use_variant_score
                 )
-                violations.extend(float(value) for value in extra)
-        return np.asarray(violations, dtype=np.float64)
+                violations.append(float(score[0]) - 1e-8)
+                inside = all(
+                    _region_classification(region, block[None, :])[0][0]
+                    for region in selected_regions
+                )
+                violations.append(-1.0 if inside else 1.0)
+                if constraint_function is not None:
+                    extra = _constraint_values(
+                        constraint_function(block, **constraint_kwargs), inequality_tolerance=1e-8
+                    )
+                    violations.extend(float(value) for value in extra)
+            return np.asarray(violations, dtype=np.float64)
 
-    return evaluate
-
-
-def _validated_optimization_result(
-    result: OptimizationResult,
-    lower_bounds: FloatArray,
-    upper_bounds: FloatArray,
-    constraint: Callable[[FloatArray], FloatArray],
-) -> OptimizationResult:
-    """Return an independently checked optimization proposal.
-
-    If the design is unavailable, preserve solver output and set its cost to infinity. Otherwise
-    validate design width, bounds, finite cost, and constraint residuals before reuse.
-    """
-    if result.design is None:
-        return OptimizationResult(None, np.inf, result.output)
-    return _validate_optimizer_candidate(
-        result, lower_bounds, upper_bounds, constraint, constraint_tolerance=0.0
-    )
+        return evaluate
 
 
-def _assignment_from_metaheuristic(
+def _candidate_vector(value: object, size: int, name: str) -> FloatArray:
+    """Return a finite one-dimensional vector of length ``size``; reject other shapes."""
+    vector = as_float_array(value, name=name)
+    if vector.ndim != 1 or vector.size != size or np.any(~np.isfinite(vector)):
+        raise ValueError(f"{name} must be a finite vector of length {size}")
+    return vector
+
+
+def _assignment_from_labels(
     values: object,
     n_variants: int,
     lower_bounds: NDArray[np.int64],
     upper_bounds: NDArray[np.int64],
 ) -> AssignmentScheme:
-    """Convert bounded integer search values to a canonical assignment.
+    """Convert reduced or full metaheuristic labels to a canonical assignment.
 
-    Accept full variant labels or reduced labels with the first variant omitted. For reduced labels,
-    enforce the supplied bounds and prepend zero. Relabel both layouts by first appearance.
-    This preserves memberships and gives equivalent groupings the same cache key.
-
-    Parameters
-    ----------
-    values : object
-        Finite, real integer vector with ``n_variants`` or ``n_variants - 1`` entries.
-        Entries are group labels, not region indices. Full labels must be nonnegative.
-    n_variants : int
-        Number of product variants, including the first variant omitted from reduced input.
-    lower_bounds, upper_bounds : NDArray[np.int64]
-        Reduced integer bounds. The family workflow supplies zero lower bounds and
-        upper bounds ``[1, 2, ..., n_variants - 1]``.
-        Full labels bypass these reduced-coordinate bounds.
-
-    Returns
-    -------
-    AssignmentScheme
-        Canonical labels in product-variant order. First appearances receive labels 0, 1, and so on.
+    Reduced labels omit variant 0, must lie inside the integer bounds, and receive a leading zero.
+    Full labels need only be nonnegative. Both are relabeled by first appearance, which keeps the
+    memberships and gives equivalent labelings one cache key.
 
     Raises
     ------
     ValueError
-        Labels are not a finite real integer vector of an accepted width, violate reduced bounds,
-        or contain negative full labels.
+        Labels are not a finite real integer vector of an accepted width, violate the reduced
+        bounds, or contain negative full labels.
     """
     raw = np.asarray(values)
     if raw.ndim != 1 or np.iscomplexobj(raw) or not np.all(np.isfinite(raw)):

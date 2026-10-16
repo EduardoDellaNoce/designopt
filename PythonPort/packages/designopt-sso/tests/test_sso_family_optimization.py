@@ -548,7 +548,10 @@ def test_exhaustive_partial_prefix_is_distinct_and_honest(kind: str) -> None:
 
     if kind == "box":
         result = optimize_box_product_family_exhaustive(
-            cost, np.array([[[0, 0, 0]], [[1, 1, 1]]]), optimizer=_return_initial, result_budget=2
+            cost,
+            np.array([[[0, 0, 0]], [[1, 1, 1]]]),
+            optimizer=_return_initial,
+            evaluation_budget=2,
         ).components[0]
     else:
         regions = [AnalyticalRegion(Box([0], [1])) for _ in range(3)]
@@ -556,8 +559,8 @@ def test_exhaustive_partial_prefix_is_distinct_and_honest(kind: str) -> None:
             cost,
             regions,
             optimizer=_return_initial,
-            common_design_options=CommonDesignOptions(score_optimizer=_return_initial),
-            result_budget=2,
+            common_design=CommonDesignOptions(score_optimizer=_return_initial),
+            evaluation_budget=2,
         )
     assert not result.complete
     assert result.stop_reason == "budget-exhausted"
@@ -786,7 +789,7 @@ def test_nonfinite_true_cost_preserves_finite_incumbent(kind: str) -> None:
             cost,
             [AnalyticalRegion(Box([0], [1]))],
             optimizer=fabricated,
-            common_design_options=CommonDesignOptions(score_optimizer=_return_initial),
+            common_design=CommonDesignOptions(score_optimizer=_return_initial),
         )
     np.testing.assert_allclose(result.best.optimization.design, [0.5], atol=1e-12)
     assert result.best.optimization.cost == pytest.approx(0.25)
@@ -821,9 +824,9 @@ def test_final_family_equality_applies_absolute_tolerance_once(kind: str, residu
         assert np.isposinf(result.candidates[0].optimization.cost)
     common = find_common_design(
         [AnalyticalRegion(Box([0.0], [1.0]))],
-        known_designs=[[0.9]],
-        check_score_optimization=False,
-        constraint_function=constraint,
+        CommonDesignOptions(
+            known_designs=[[0.9]], check_score_optimization=False, constraint_function=constraint
+        ),
     )
     assert common.feasible == (abs(residual) <= 1e-8)
 
@@ -1096,7 +1099,7 @@ def test_failed_pattern_invalidates_shared_superset() -> None:
         regions,
         optimizer=midpoint_optimizer,
         assignment_schemes=(AssignmentScheme((0, 0, 0)),),
-        common_design_finder=finder,
+        common_design=finder,
         cache=cache,
     )
     with pytest.raises(ValueError, match="feasible"):
@@ -1141,7 +1144,7 @@ def test_search_miss_is_retried_and_can_become_feasible() -> None:
     kwargs = {
         "optimizer": midpoint_optimizer,
         "assignment_schemes": (AssignmentScheme((0, 0)),),
-        "common_design_finder": finder,
+        "common_design": finder,
         "cache": cache,
     }
     first = optimize_component_product_family_exhaustive(cost, regions, **kwargs)
@@ -1190,7 +1193,7 @@ def test_metaheuristic_is_injected_and_reuses_subproblem_cache() -> None:
             regions,
             metaheuristic=metaheuristic,
             optimizer=cached_optimizer,
-            common_design_finder=finder,
+            common_design=finder,
             cache=cache,
         )
         assert result.candidate.assignment.groups == (0, 0, 0)
@@ -1202,7 +1205,7 @@ def test_metaheuristic_is_injected_and_reuses_subproblem_cache() -> None:
         allow_optimization = False
 
 
-def test_metaheuristic_forwards_all_solver_options_and_separate_caches() -> None:
+def test_metaheuristic_forwards_all_solver_options_and_fills_caller_cache_mappings() -> None:
     """Outer, commonality, cost, and constraint options remain independent."""
 
     regions = (
@@ -1271,13 +1274,13 @@ def test_metaheuristic_forwards_all_solver_options_and_separate_caches() -> None
         metaheuristic_options={"marker": 9},
         optimizer=cost_optimizer,
         optimizer_options={"token": 42},
-        commonality_optimizer=commonality_optimizer,
-        commonality_optimizer_options={"marker": 31},
+        common_design=CommonDesignOptions(
+            score_optimizer=commonality_optimizer, score_optimizer_options={"marker": 31}
+        ),
         constraint_function=lambda design, *, limit: design - limit,
         constraint_options={"limit": 3.0},
         use_variant_score=False,
-        subproblem_optimization_cache=subproblems,
-        partial_commonality_pattern_cache=commonality,
+        cache=SearchCache(common_designs=commonality, subproblem_optimizations=subproblems),
     )
     assert result.candidate.assignment.groups == (0, 0, 1)
     assert result.metaheuristic_output == {"marker": 9}
@@ -1289,6 +1292,35 @@ def test_metaheuristic_forwards_all_solver_options_and_separate_caches() -> None
         point = result.candidate.optimization.design[group : group + 1][None, :]
         assert region.classify(point).is_inside[0]
     assert subproblems[(0, 0, 1)].cost == pytest.approx(23.25, abs=1e-7)
+
+
+@pytest.mark.parametrize(
+    "family_owned",
+    [
+        {"constraint_function": lambda design: design - 1.0},
+        {"constraint_options": {"limit": 1.0}},
+        {"use_variant_score": False},
+    ],
+)
+@pytest.mark.parametrize(
+    "route",
+    [optimize_component_product_family_exhaustive, optimize_component_product_family_metaheuristic],
+)
+def test_family_optimization_rejects_common_design_options_that_set_family_fields(
+    route: Callable, family_owned: dict[str, object]
+) -> None:
+    """Constraints and the score transform are set once, on the family operation."""
+
+    def optimizer(*args: object, **kwargs: object) -> OptimizationResult:
+        raise AssertionError("optimizer called before the configuration check")
+
+    with pytest.raises(ValueError, match="constraint_function"):
+        route(
+            lambda design, assignment: 0.0,
+            [AnalyticalRegion(Box([0.0], [1.0]))],
+            optimizer=optimizer,
+            common_design=CommonDesignOptions(**family_owned),
+        )
 
 
 def test_metaheuristic_component_proposal_preserves_verified_initial_witness() -> None:
@@ -1312,7 +1344,7 @@ def test_metaheuristic_component_proposal_preserves_verified_initial_witness() -
         [region],
         optimizer=propose_point,
         metaheuristic=outer,
-        common_design_finder=finder,
+        common_design=finder,
     )
     np.testing.assert_allclose(result.candidate.optimization.design, [0.25], atol=1e-12)
 
@@ -1342,7 +1374,7 @@ def test_native_assignment_ga_is_default_and_returns_complete_trace() -> None:
             generations=4,
         ),
         optimizer=midpoint_optimizer,
-        common_design_finder=finder,
+        common_design=finder,
         rng=np.random.default_rng(13),
     )
     assert result.candidate.assignment.groups == (0, 0, 0)

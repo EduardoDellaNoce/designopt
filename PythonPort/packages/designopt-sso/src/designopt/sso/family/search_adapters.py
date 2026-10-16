@@ -1,8 +1,15 @@
-"""Adapt continuous optimizers to product-family search input and result rules.
+"""Connect continuous solvers to product-family searches and qualify their proposals.
 
-Adapters return a bounded candidate design, its cost, and solver diagnostics.
-Candidate validation independently checks finite values, bounds, and constraint feasibility before
-accepting the result.
+Family constraints are residual vectors that are feasible at or below zero. A constraint function
+returns either an inequality array or an ``(inequality, equality)`` tuple; an equality is feasible
+when its absolute residual is at most ``1e-8``. Negative infinity marks an inactive residual and
+positive infinity rejects a design. NaN is an error.
+
+A numerical solver needs finite values. At the solver boundary, explicit infinite signals become
+finite placeholders: they guide the solver but prove nothing. Every proposal is then qualified
+against the raw objective and constraints, so a solver result is a proposal, never evidence by
+itself. The qualification keeps a feasible start design when the proposal is invalid or worse.
+The best verified design kept so far is called the incumbent.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -11,7 +18,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from typing import Protocol
+from typing import Protocol, cast
 
 import numpy as np
 from scipy.optimize import minimize
@@ -24,87 +31,12 @@ type ScalarObjective = Callable[[FloatArray], float]
 type InequalityConstraint = Callable[[FloatArray], FloatArray]
 
 
-def _finite_solver_objective(
-    objective: ScalarObjective,
-    *,
-    allow_inactive_score: bool = False,
-) -> ScalarObjective:
-    """Adapt an explicit infinite signal only at the numerical solver boundary.
-
-    Keep finite values unchanged. Positive infinity receives the finite placeholder one.
-    Optional negative-infinity scores receive minus one. These placeholders guide numerical
-    work; the caller must qualify the raw objective, constraints, and membership afterward.
-    They are not engineering measurements or feasibility evidence.
-
-    Parameters
-    ----------
-    objective : callable
-        Raw scalar objective or common-design score.
-    allow_inactive_score : bool, default=False
-        Permit negative infinity as an inactive common-design score. Ordinary costs remain finite.
-
-    Returns
-    -------
-    callable
-        Scalar solver objective with finite placeholders for the permitted signals.
-    """
-
-    def evaluate(design: FloatArray) -> float:
-        """Return a finite solver value while keeping malformed results diagnostic."""
-        value = as_float_array(objective(design), name="optimizer objective")
-        if value.ndim or np.isnan(value):
-            raise ValueError("optimizer objective must be scalar and must not contain NaN")
-        if np.isposinf(value):
-            return 1.0
-        if np.isneginf(value):
-            if allow_inactive_score:
-                return -1.0
-            raise ValueError("ordinary optimizer objective must not be negative infinity")
-        return float(value)
-
-    return evaluate
-
-
-def _finite_solver_constraint(
-    constraint: InequalityConstraint | None,
-) -> InequalityConstraint | None:
-    """Append a rejection inequality to finite solver-only residual placeholders.
-
-    The final extra channel is positive one when any raw residual is positive infinity.
-    It is negative one otherwise. This channel keeps explicit rejection independent of
-    other residual magnitudes. The raw constraint still decides final qualification.
-
-    Parameters
-    ----------
-    constraint : callable or None
-        Raw nonpositive-feasible residual function. None means no constraint function.
-
-    Returns
-    -------
-    callable or None
-        Finite constraint function with a stable extra rejection channel, or None.
-    """
-    if constraint is None:
-        return None
-
-    def evaluate(design: FloatArray) -> FloatArray:
-        """Keep raw positive infinity rejected while presenting finite solver residuals."""
-        raw = as_float_array(constraint(design), name="optimizer constraint").reshape(-1)
-        finite = finite_solver_residuals(raw[None, :])[0]
-        return np.append(finite, 1.0 if np.any(np.isposinf(raw)) else -1.0)
-
-    return evaluate
-
-
 class BoundedOptimizer(Protocol):
-    """Caller-supplied continuous optimizer used by exhaustive and nested searches.
+    """Caller-supplied continuous optimizer used by exhaustive and nested family searches.
 
-    Accept a scalar objective, initial vector, coordinate bounds, and optional nonpositive-feasible
-    constraint. Return a proposed design, cost, and solver output for independent validation by the
-    family workflow.
-
-    Objects qualify by supplying the required call method. This is structural typing; Protocol
-    declares the optimizer interface.
+    The optimizer receives a scalar objective, a start vector, coordinate bounds, and an optional
+    constraint that is feasible at or below zero. It returns a proposed design, its cost, and solver
+    output. Objects qualify by supplying this call signature (structural typing).
     """
 
     def __call__(
@@ -116,26 +48,25 @@ class BoundedOptimizer(Protocol):
         constraint: InequalityConstraint | None,
         **options: object,
     ) -> OptimizationResult:
-        """Minimize an objective subject to bounds and ``constraint(x) <= 0``.
+        """Minimize ``objective`` subject to the bounds and ``constraint(x) <= 0``.
 
         Parameters
         ----------
         objective : callable
-            Scalar objective for one continuous design vector.
+            Scalar objective for one design vector.
         initial_design : FloatArray
-            Initial vector in the same coordinate order as the bounds.
+            Start vector in bound order.
         lower_bounds, upper_bounds : FloatArray
-            Ordered bound vectors matching the initial vector's width.
+            Bound vectors with the start vector's width.
         constraint : callable or None
-            Nonpositive-feasible residual vector, or no additional constraints.
+            Residual vector that is feasible at or below zero, or ``None``.
         **options : object
             Settings accepted by the chosen optimizer.
 
         Returns
         -------
         OptimizationResult
-            Proposed design, cost, and optimizer-specific diagnostics.
-            The family coordinator independently qualifies the raw result.
+            Proposed design, cost, and solver output. The family workflow qualifies it.
         """
 
 
@@ -150,55 +81,47 @@ def scipy_bounded_optimizer(
     tolerance: float | None = None,
     jacobian: Callable[[FloatArray], FloatArray] | str | None = None,
 ) -> OptimizationResult:
-    """Minimize bounded continuous designs with SciPy Sequential Least Squares Programming (SLSQP).
+    """Minimize a bounded continuous design with SciPy Sequential Least Squares Programming (SLSQP).
 
-    Run the bounded solver and reevaluate its objective at the proposed design.
-    The result is a proposal. It can violate constraints even when its cost is finite.
-    Family workflows independently qualify it before accepting or caching it.
-    Direct callers must check bounds, constraints, and result.output.success.
-    Negate nonpositive toolbox residuals for SciPy's nonnegative inequality convention.
-    SLSQP solves local quadratic approximations with linearized constraints. It does not prove a
-    global minimum.
-    Finite differences estimate derivatives from nearby values. Complex-step mode uses a small
-    imaginary perturbation.
+    Run the bounded solver and reevaluate the objective at its proposed design. Inequality residuals
+    are negated for SciPy's nonnegative-feasible inequality convention. The result is a proposal:
+    it can violate constraints even when its cost is finite, and a failed solve keeps its design.
+    Family workflows qualify it; direct callers must check bounds, constraints, and
+    ``result.output.success``.
+
+    SLSQP solves a sequence of local quadratic approximations with linearized constraints.
+    It finds a local minimum, not a certified global minimum. Finite differences estimate
+    derivatives from nearby values; complex-step mode uses a small imaginary perturbation.
 
     Parameters
     ----------
     objective : ScalarObjective
-        Function or object that can be called evaluating the scalar objective or its row-aligned
-        values.
+        Scalar objective for one design vector.
     initial_design : FloatArray
-        Initial continuous design vector. Its entries correspond to the supplied variable bounds.
-    lower_bounds : FloatArray
-        One lower limit or an array that broadcasts to the data shape.
-    upper_bounds : FloatArray
-        One upper limit or an array that broadcasts to the data shape.
+        Start vector in bound order.
+    lower_bounds, upper_bounds : FloatArray
+        Equal-length bound vectors.
     constraint : InequalityConstraint | None
-        Function or object that can be called returning residuals that are feasible at or below zero
-        for one design.
+        Residual vector that is feasible at or below zero, or ``None``.
     options : mapping or None
-        SLSQP controls: maxiter (positive integer), ftol, eps, finite_diff_rel_step
-        (positive finite values) and disp (Boolean). Unknown settings raise.
+        SLSQP controls: ``maxiter`` (positive integer), ``ftol``, ``eps``, ``finite_diff_rel_step``
+        (positive finite values), and ``disp`` (Boolean). Unknown settings raise.
     tolerance : float or None
-        Positive finite SciPy stopping tolerance; None retains solver defaults.
+        Positive finite SciPy stopping tolerance; ``None`` keeps the solver default.
     jacobian : callable, {"2-point", "3-point", "cs"}, or None
-        Objective derivative function or object that can be called or finite-difference mode. None
-        retains
-        SLSQP defaults; complex-step requires a complex-compatible objective.
+        Objective derivative function or finite-difference mode; ``None`` keeps the SLSQP default.
+        Complex-step mode requires a complex-compatible objective.
 
     Returns
     -------
     OptimizationResult
-        Proposed design, reevaluated objective, and the SciPy solver trace.
-        A failed solve can still return a finite design and cost. The adapter
-        does not replace infeasible proposals with an unavailable design.
+        Proposed design, reevaluated objective, and the SciPy result as output.
 
     Raises
     ------
     ValueError
-        Bounds, initial design or solver controls violate their input and result rules.
+        Bounds, start design, or solver controls violate their input rules.
     """
-
     lower = as_vector(lower_bounds, name="lower_bounds")
     upper = as_vector(upper_bounds, name="upper_bounds", size=lower.size)
     initial = as_vector(initial_design, name="initial_design", size=lower.size)
@@ -242,18 +165,7 @@ def scipy_bounded_optimizer(
     if constraint is not None:
 
         def scipy_constraint(design: FloatArray) -> FloatArray:
-            """Convert nonpositive toolbox constraints to SciPy's convention.
-
-            Parameters
-            ----------
-            design : FloatArray
-                One candidate design vector.
-
-            Returns
-            -------
-            FloatArray
-                Negated constraint vector for SciPy's nonnegative-feasibility convention.
-            """
+            """Return negated residuals, which SciPy treats as feasible at or above zero."""
             return np.asarray(-constraint(design), dtype=np.float64)
 
         scipy_constraints = ({"type": "ineq", "fun": scipy_constraint},)
@@ -272,50 +184,137 @@ def scipy_bounded_optimizer(
     return OptimizationResult(design, cost, result)
 
 
-def _validate_optimizer_candidate(
-    result: OptimizationResult,
+def _constraint_values(value: object, *, inequality_tolerance: float = 0.0) -> FloatArray:
+    """Return family constraint residuals that are feasible at or below zero.
+
+    Flatten an inequality array, or an ``(inequality, equality)`` tuple into the inequality
+    residuals followed by ``abs(equality) - 1e-8``. Subtract ``inequality_tolerance`` from the
+    inequality residuals. Final family qualification uses ``1e-8``; common-design searches keep the
+    strict default. Compare the returned residuals with zero and add no further tolerance, so each
+    allowance applies once.
+    """
+    if not np.isfinite(inequality_tolerance) or inequality_tolerance < 0.0:
+        raise ValueError("inequality_tolerance must be finite and nonnegative")
+    if isinstance(value, tuple):
+        if len(value) != 2:
+            raise ValueError("constraint tuple must contain inequality and equality values")
+        inequality = as_float_array(value[0], name="constraint inequality").reshape(-1)
+        equality = as_float_array(value[1], name="constraint equality").reshape(-1)
+        result = np.concatenate((inequality - inequality_tolerance, np.abs(equality) - 1e-8))
+    else:
+        result = (
+            as_float_array(value, name="constraint_function").reshape(-1) - inequality_tolerance
+        )
+    if np.any(np.isnan(result)):
+        raise ValueError("constraint_function must not contain NaN")
+    return result
+
+
+def _finite_solver_objective(
+    objective: ScalarObjective,
+    *,
+    allow_inactive_score: bool = False,
+) -> ScalarObjective:
+    """Return the objective with finite placeholders for explicit infinite signals.
+
+    Positive infinity becomes one. With ``allow_inactive_score``, negative infinity (an inactive
+    common-design score) becomes minus one; otherwise it raises. NaN and nonscalar values raise.
+    The placeholders guide numerical work only; callers qualify the raw values afterward.
+    """
+
+    def evaluate(design: FloatArray) -> float:
+        """Return a finite solver value while keeping malformed results diagnostic."""
+        value = as_float_array(objective(design), name="optimizer objective")
+        if value.ndim or np.isnan(value):
+            raise ValueError("optimizer objective must be scalar and must not contain NaN")
+        if np.isposinf(value):
+            return 1.0
+        if np.isneginf(value):
+            if allow_inactive_score:
+                return -1.0
+            raise ValueError("ordinary optimizer objective must not be negative infinity")
+        return float(value)
+
+    return evaluate
+
+
+def _finite_solver_constraint(
+    constraint: InequalityConstraint | None,
+) -> InequalityConstraint | None:
+    """Return finite residual placeholders plus one rejection channel, or ``None``.
+
+    :func:`designopt.core.evaluation.finite_solver_residuals` replaces infinite residuals. The
+    appended final channel is ``+1`` when any raw residual is positive infinity and ``-1``
+    otherwise, so explicit rejection stays visible independently of other residual magnitudes.
+    """
+    if constraint is None:
+        return None
+
+    def evaluate(design: FloatArray) -> FloatArray:
+        """Keep raw positive infinity rejected while presenting finite solver residuals."""
+        raw = as_float_array(constraint(design), name="optimizer constraint").reshape(-1)
+        finite = finite_solver_residuals(raw[None, :])[0]
+        return np.append(finite, 1.0 if np.any(np.isposinf(raw)) else -1.0)
+
+    return evaluate
+
+
+def _solve_bounded_subproblem(
+    optimizer: BoundedOptimizer | Callable[..., OptimizationResult],
+    optimizer_options: Mapping[str, object] | None,
+    objective: ScalarObjective,
+    initial_design: FloatArray,
     lower_bounds: FloatArray,
     upper_bounds: FloatArray,
-    constraint: Callable[[FloatArray], FloatArray] | None,
-    *,
-    constraint_tolerance: float = 1e-8,
+    constraint: InequalityConstraint | None,
 ) -> OptimizationResult:
-    """Accept a finite, in-bounds family optimizer candidate satisfying its constraints.
+    """Solve one bounded family subproblem and return only a qualified design.
 
-    Require a finite design and cost, matching width, tolerated bounds, and satisfied residuals. An
-    invalid proposal becomes an unavailable design with infinite cost while its solver output
-    remains available for diagnosis.
+    Steps:
 
-    Parameters
-    ----------
-    result : OptimizationResult
-        Solver proposal; an unavailable design is retained unchanged.
-    lower_bounds, upper_bounds : FloatArray
-        Subproblem bounds. Designs may exceed a bound by at most ``1e-10``.
-    constraint : callable or None
-        Optional nonpositive residuals.
-    constraint_tolerance : float, default=1e-8
-        Residual acceptance allowance. Use zero for residuals whose inequality
-        and equality tolerances have already been applied.
+    1. Call the optimizer with finite solver placeholders and the expanded option mapping.
+    2. Accept the proposal only if its width matches, its reported cost and coordinates are finite,
+       it lies within the bounds up to ``1e-10``, and its raw residuals are at most zero.
+       A rejected proposal becomes an unavailable design with infinite cost.
+    3. Recompute the cost of an accepted design with the raw objective. A cost that is not finite
+       also makes the design unavailable.
+    4. If the start design satisfies the constraints and has a finite, lower raw cost, keep it.
 
-    Returns
-    -------
-    OptimizationResult
-        The accepted proposal, or an unavailable design with infinite cost and
-        the original implementation-specific solver output. Wrong design width raises ValueError.
+    The solver output is kept in every case for diagnosis. ``constraint`` must already contain
+    every tolerance, so this routine compares its residuals with zero.
+
+    Raises
+    ------
+    ValueError
+        The optimizer proposes a design with the wrong width.
     """
-    if not np.isfinite(constraint_tolerance) or constraint_tolerance < 0.0:
-        raise ValueError("constraint_tolerance must be finite and nonnegative")
-    if result.design is None:
-        return result
-    design = result.design
-    if design.size != lower_bounds.size:
-        raise ValueError("optimizer design width does not match the subproblem")
-    feasible = bool(
-        np.isfinite(result.cost)
-        and np.all(np.isfinite(design))
-        and np.all(design >= lower_bounds - 1e-10)
-        and np.all(design <= upper_bounds + 1e-10)
-        and (constraint is None or np.all(constraint(design) <= constraint_tolerance))
+    configurable_optimizer = cast(Callable[..., OptimizationResult], optimizer)
+    proposal = configurable_optimizer(
+        _finite_solver_objective(objective),
+        initial_design,
+        lower_bounds,
+        upper_bounds,
+        _finite_solver_constraint(constraint),
+        **dict(optimizer_options or {}),
     )
-    return result if feasible else OptimizationResult(None, np.inf, result.output)
+    result = OptimizationResult(None, np.inf, proposal.output)
+    design = proposal.design
+    if design is not None:
+        if design.size != lower_bounds.size:
+            raise ValueError("optimizer design width does not match the subproblem")
+        accepted = bool(
+            np.isfinite(proposal.cost)
+            and np.all(np.isfinite(design))
+            and np.all(design >= lower_bounds - 1e-10)
+            and np.all(design <= upper_bounds + 1e-10)
+            and (constraint is None or np.all(constraint(design) <= 0.0))
+        )
+        if accepted:
+            value = objective(design)
+            if np.isfinite(value):
+                result = OptimizationResult(design, value, proposal.output)
+    if constraint is None or np.all(constraint(initial_design) <= 0):
+        initial_cost = objective(initial_design)
+        if np.isfinite(initial_cost) and (result.design is None or initial_cost < result.cost):
+            result = OptimizationResult(initial_design, initial_cost, proposal.output)
+    return result

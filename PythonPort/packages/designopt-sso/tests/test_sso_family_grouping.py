@@ -319,7 +319,9 @@ def test_disjoint_sampling_proposals_do_not_certify_empty_common_region() -> Non
     bounds = common_bounds(regions)
     assert bounds is not None
     np.testing.assert_allclose(bounds, [[0], [1]], atol=1e-12)
-    result = find_common_design(regions, known_designs=[[0.5]], check_score_optimization=False)
+    result = find_common_design(
+        regions, CommonDesignOptions(known_designs=[[0.5]], check_score_optimization=False)
+    )
     assert result.feasible
     assert not result.certified_infeasible
     np.testing.assert_allclose(result.design, [0.5], atol=1e-12)
@@ -332,9 +334,9 @@ def test_family_and_region_query_protocols_accept_concrete_boxes() -> None:
     assert not isinstance(region, FamilyRegionQuery)
     assert find_common_design(
         [region],
-        known_designs=[[0.1]],
-        check_existing_samples=False,
-        check_score_optimization=False,
+        CommonDesignOptions(
+            known_designs=[[0.1]], check_existing_samples=False, check_score_optimization=False
+        ),
     ).feasible
 
 
@@ -351,8 +353,7 @@ def test_common_design_uses_active_samples_and_can_stop_before_optimization() ->
 
     result = find_common_design(
         regions,
-        stop_when_existing_feasible=True,
-        score_optimizer=unexpected_optimizer,
+        CommonDesignOptions(stop_when_existing_feasible=True, score_optimizer=unexpected_optimizer),
     )
     assert result.feasible
     np.testing.assert_allclose(result.design, [0.75])
@@ -386,11 +387,13 @@ def test_common_design_binds_optimizer_score_and_constraint_options() -> None:
 
     result = find_common_design(
         regions,
-        score_optimizer=optimizer,
-        score_optimizer_options={"marker": 17},
-        constraint_function=lambda design, *, limit: design - limit,
-        constraint_options={"limit": 1.0},
-        use_variant_score=False,
+        CommonDesignOptions(
+            score_optimizer=optimizer,
+            score_optimizer_options={"marker": 17},
+            constraint_function=lambda design, *, limit: design - limit,
+            constraint_options={"limit": 1.0},
+            use_variant_score=False,
+        ),
     )
     assert result.feasible
     assert observed_markers == {17}
@@ -404,7 +407,7 @@ def test_common_design_retains_existing_samples_when_score_optimization_is_disab
         analytical_interval_region(np.array([0.0]), np.array([3.0]), 0.0, 0.5, np.array([[0.25]])),
         analytical_interval_region(np.array([0.0]), np.array([3.0]), 2.5, 3.0, np.empty((0, 1))),
     )
-    result = find_common_design(regions, check_score_optimization=False)
+    result = find_common_design(regions, CommonDesignOptions(check_score_optimization=False))
     assert not result.feasible
     np.testing.assert_allclose(result.design, [0.25])
 
@@ -414,19 +417,23 @@ def test_existing_designs_obey_score_and_constraints_without_optimization() -> N
     region = AnalyticalRegion(Box([0.0], [1.0]))
     result = find_common_design(
         [region],
-        known_designs=np.array([[0.25], [0.75]]),
-        score_function=lambda x: x[:, 0] - 0.9,
-        constraint_function=lambda x: np.array([0.5 - x[0]]),
-        check_score_optimization=False,
-        stop_when_existing_feasible=True,
+        CommonDesignOptions(
+            known_designs=np.array([[0.25], [0.75]]),
+            score_function=lambda x: x[:, 0] - 0.9,
+            constraint_function=lambda x: np.array([0.5 - x[0]]),
+            check_score_optimization=False,
+            stop_when_existing_feasible=True,
+        ),
     )
     assert result.feasible
     np.testing.assert_allclose(result.design, [0.75], atol=1e-12)
     rejected = find_common_design(
         [region],
-        known_designs=np.array([[0.25]]),
-        score_function=lambda x: np.ones(len(x)),
-        check_score_optimization=False,
+        CommonDesignOptions(
+            known_designs=np.array([[0.25]]),
+            score_function=lambda x: np.ones(len(x)),
+            check_score_optimization=False,
+        ),
     )
     assert not rejected.feasible
 
@@ -448,9 +455,11 @@ def test_failed_refinement_preserves_feasible_incumbent(proposal: list[float]) -
 
     result = find_common_design(
         [region],
-        known_designs=np.array([[0.5]]),
-        constraint_function=lambda x: np.array([abs(x[0] - 0.5) - 0.1]),
-        score_optimizer=optimizer,
+        CommonDesignOptions(
+            known_designs=np.array([[0.5]]),
+            constraint_function=lambda x: np.array([abs(x[0] - 0.5) - 0.1]),
+            score_optimizer=optimizer,
+        ),
     )
     assert result.feasible
     np.testing.assert_allclose(result.design, [0.5], atol=1e-12)
@@ -460,9 +469,11 @@ def test_common_design_rejects_infinite_score_and_retains_known_witness() -> Non
     """A finite solver placeholder cannot replace the valid x=.5 witness with rejected x=.9."""
     result = find_common_design(
         [AnalyticalRegion(Box([0], [1]))],
-        known_designs=[[0.5]],
-        score_function=lambda x: np.where(x[:, 0] > 0.8, np.inf, -x[:, 0]),
-        score_optimizer=_propose_invalid,
+        CommonDesignOptions(
+            known_designs=[[0.5]],
+            score_function=lambda x: np.where(x[:, 0] > 0.8, np.inf, -x[:, 0]),
+            score_optimizer=_propose_invalid,
+        ),
     )
     assert result.feasible
     np.testing.assert_allclose(result.design, [0.5], atol=1e-12)
@@ -473,10 +484,12 @@ def test_common_design_preserves_inactive_and_rejected_constraint_signals() -> N
     """An inactive requirement stays satisfied while a positive-infinity requirement rejects .9."""
     result = find_common_design(
         [AnalyticalRegion(Box([0], [1]))],
-        known_designs=[[0.5]],
-        score_function=lambda x: -x[:, 0],
-        constraint_function=lambda x: np.array([-np.inf, np.inf if x[0] > 0.8 else -1.0]),
-        score_optimizer=_propose_invalid,
+        CommonDesignOptions(
+            known_designs=[[0.5]],
+            score_function=lambda x: -x[:, 0],
+            constraint_function=lambda x: np.array([-np.inf, np.inf if x[0] > 0.8 else -1.0]),
+            score_optimizer=_propose_invalid,
+        ),
     )
     assert result.feasible
     np.testing.assert_allclose(result.design, [0.5], atol=1e-12)
@@ -486,9 +499,11 @@ def test_custom_common_score_cannot_hide_physical_membership_rejection() -> None
     """A custom negative score cannot certify x=.9 outside the physically valid interval."""
     result = find_common_design(
         [PhysicalInterval()],
-        known_designs=[[0.5]],
-        score_function=lambda x: -x[:, 0],
-        score_optimizer=_propose_invalid,
+        CommonDesignOptions(
+            known_designs=[[0.5]],
+            score_function=lambda x: -x[:, 0],
+            score_optimizer=_propose_invalid,
+        ),
     )
     assert result.feasible
     np.testing.assert_allclose(result.design, [0.5], atol=1e-12)
@@ -501,10 +516,12 @@ def test_common_design_without_valid_witness_reports_rejected_score(
     """An all-rejected score batch remains an unresolved search miss with raw infinite evidence."""
     result = find_common_design(
         [AnalyticalRegion(Box([0], [1]))],
-        score_function=lambda x: np.full(len(x), np.inf),
-        score_optimizer=None if default_optimizer else _propose_invalid,
-        maximum_iterations=1,
-        rng=np.random.default_rng(14),
+        CommonDesignOptions(
+            score_function=lambda x: np.full(len(x), np.inf),
+            score_optimizer=None if default_optimizer else _propose_invalid,
+            maximum_iterations=1,
+            rng=np.random.default_rng(14),
+        ),
     )
     assert not result.feasible
     assert result.search_miss
@@ -522,9 +539,7 @@ def test_common_design_nan_remains_a_callback_error(channel: str) -> None:
     with pytest.raises(ValueError, match="NaN"):
         find_common_design(
             [AnalyticalRegion(Box([0], [1]))],
-            known_designs=[[0.5]],
-            check_score_optimization=False,
-            **options,
+            CommonDesignOptions(known_designs=[[0.5]], check_score_optimization=False, **options),
         )
 
 
@@ -553,9 +568,11 @@ def test_score_optimizer_receives_finite_placeholders_for_engineering_signals() 
 
     find_common_design(
         [AnalyticalRegion(Box([0], [1]))],
-        score_function=lambda x: x[:, 0] ** 2,
-        constraint_function=lambda x: np.array([-np.inf, np.inf, -3.0]),
-        score_optimizer=recorder,
+        CommonDesignOptions(
+            score_function=lambda x: x[:, 0] ** 2,
+            constraint_function=lambda x: np.array([-np.inf, np.inf, -3.0]),
+            score_optimizer=recorder,
+        ),
     )
     residuals = np.asarray(received["constraint"])
     assert np.all(np.isfinite(residuals))
@@ -581,13 +598,15 @@ def test_common_design_stops_keep_the_configured_iteration_budget(stop: str) -> 
 
     result = find_common_design(
         (BoundingBoxRegion(Box([0.0], [1.0])),),
-        known_designs=[[0.25], [0.5], [0.75]],
-        check_existing_samples=False,
-        check_score_optimization=False,
-        maximum_iterations=7,
-        maximum_evaluations=1 if stop == "row-cap" else 3,
-        cancellation=(lambda: bool(scored_rows)) if stop == "cancellation" else None,
-        score_function=score,
+        CommonDesignOptions(
+            known_designs=[[0.25], [0.5], [0.75]],
+            check_existing_samples=False,
+            check_score_optimization=False,
+            maximum_iterations=7,
+            maximum_evaluations=1 if stop == "row-cap" else 3,
+            cancellation=(lambda: bool(scored_rows)) if stop == "cancellation" else None,
+            score_function=score,
+        ),
     )
     assert result.budget == 7
     assert result.evaluations == 1
@@ -600,9 +619,11 @@ def test_common_design_score_budget_returns_a_search_miss_without_a_certificate(
     """Default optimization cannot exceed the total controlled score-row allowance."""
     result = find_common_design(
         [BoundingBoxRegion(Box([0], [1]))],
-        score_function=lambda points: np.ones(points.shape[0]),
-        maximum_evaluations=3,
-        rng=np.random.default_rng(7),
+        CommonDesignOptions(
+            score_function=lambda points: np.ones(points.shape[0]),
+            maximum_evaluations=3,
+            rng=np.random.default_rng(7),
+        ),
     )
     assert result.evaluations == 3
     assert result.search_miss
@@ -619,12 +640,15 @@ def test_common_design_budget_retains_a_verified_feasible_incumbent() -> None:
         objective(np.array([0.25]))
         raise AssertionError("bounded objective must stop before the second score")
 
-    result = CommonDesignOptions(
-        score_function=lambda points: points[:, 0] - 1,
-        constraint_function=lambda point: np.array([0.5 - point[0]]),
-        score_optimizer=optimizer,
-        maximum_evaluations=1,
-    ).bind()([BoundingBoxRegion(Box([0], [1]))])
+    result = find_common_design(
+        [BoundingBoxRegion(Box([0], [1]))],
+        CommonDesignOptions(
+            score_function=lambda points: points[:, 0] - 1,
+            constraint_function=lambda point: np.array([0.5 - point[0]]),
+            score_optimizer=optimizer,
+            maximum_evaluations=1,
+        ),
+    )
     assert result.feasible
     assert result.evaluations == 1
     np.testing.assert_allclose(result.design, [0.75], atol=1e-12)
@@ -632,10 +656,13 @@ def test_common_design_budget_retains_a_verified_feasible_incumbent() -> None:
 
 def test_common_design_cancellation_stops_before_scoring_known_rows() -> None:
     """Cancellation returns an unresolved result even when known rows are supplied."""
-    result = CommonDesignOptions(
-        known_designs=np.array([[0.5]]),
-        cancellation=lambda: True,
-    ).bind()([BoundingBoxRegion(Box([0], [1]))])
+    result = find_common_design(
+        [BoundingBoxRegion(Box([0], [1]))],
+        CommonDesignOptions(
+            known_designs=np.array([[0.5]]),
+            cancellation=lambda: True,
+        ),
+    )
     assert result.search_miss
     assert result.evaluations == 0
     assert result.design is None
@@ -652,9 +679,39 @@ def test_scaled_constraints_share_the_explicit_penalty_normalization() -> None:
             maximum_iterations=20,
             rng=np.random.default_rng(13),
         )
-        result = settings.bind()([AnalyticalRegion(Box([0], [1]))])
+        result = find_common_design([AnalyticalRegion(Box([0], [1]))], settings)
         assert result.feasible
         assert result.score == pytest.approx(-0.5, abs=0.002)
+
+
+@pytest.mark.parametrize("maximum_iterations", [0, -1, True, 2.0])
+def test_common_design_options_reject_an_invalid_iteration_limit(
+    maximum_iterations: object,
+) -> None:
+    """The options record rejects a generation limit that is not a positive integer."""
+    with pytest.raises(ValueError, match="maximum_iterations"):
+        CommonDesignOptions(maximum_iterations=maximum_iterations)  # type: ignore[arg-type]
+
+
+def test_common_design_search_takes_only_an_options_record() -> None:
+    """A mapping is not a search configuration."""
+    with pytest.raises(TypeError, match="options"):
+        find_common_design(_family_fixture(), {"known_designs": [[0.1]]})  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "workflow",
+    [
+        clique_compatible_groups,
+        exhaustive_score_compatible_groups,
+        worst_incompatible_score_groups,
+        validate_component_commonality,
+    ],
+)
+def test_grouping_common_design_accepts_only_options_or_a_finder(workflow: Callable) -> None:
+    """A value that is neither options nor a finder function is rejected before any search."""
+    with pytest.raises(TypeError, match="common_design"):
+        workflow(_family_fixture(), common_design=3)
 
 
 def test_interval_commonality_and_grouping() -> None:
@@ -795,13 +852,13 @@ def test_component_commonality_limits_precede_search() -> None:
     with pytest.raises(OverflowError, match="100-item limit"):
         score_compatible_groups(
             regions,
-            common_design_finder=finder,
+            common_design=finder,
             maximum_patterns=100,
         )
     with pytest.raises(OverflowError, match="100-item limit"):
         validate_component_commonality(
             regions,
-            common_design_finder=finder,
+            common_design=finder,
             maximum_patterns=100,
         )
     assert finder_calls == 0
@@ -843,7 +900,7 @@ def test_commonality_validation_prunes_failed_supersets_exactly() -> None:
     )
     result = validate_component_commonality(
         regions,
-        common_design_options=CommonDesignOptions(
+        common_design=CommonDesignOptions(
             known_designs=np.array([[0.5], [1.0], [2.5], [0.75]]),
             check_existing_samples=False,
             stop_when_existing_feasible=True,
@@ -884,7 +941,7 @@ def test_unknown_singletons_do_not_prune_feasible_common_pairs() -> None:
             len(regions) > 1, np.array([0.5]) if len(regions) > 1 else None, 0, 0
         )
 
-    result = validate_component_commonality([region, region], common_design_finder=finder)
+    result = validate_component_commonality([region, region], common_design=finder)
     assert any(np.all(pattern) for pattern in result.patterns)
 
 
@@ -900,10 +957,10 @@ def test_inconclusive_commonality_miss_remains_retryable() -> None:
             state["found"], np.array([0.5]) if state["found"] else None, -1, 0
         )
 
-    first = validate_component_commonality(regions, common_design_finder=finder, cache=cache)
+    first = validate_component_commonality(regions, common_design=finder, cache=cache)
     assert first.patterns.shape[0] == 0
     state["found"] = True
-    second = validate_component_commonality(regions, common_design_finder=finder, cache=cache)
+    second = validate_component_commonality(regions, common_design=finder, cache=cache)
     np.testing.assert_array_equal(second.patterns, [[True]])
 
 
@@ -911,7 +968,7 @@ def test_commonality_cache_accepts_raw_inactive_scores_for_valid_membership() ->
     """A verified witness with an inactive score remains usable in commonality qualification."""
     result = validate_component_commonality(
         [AnalyticalRegion(Box([0], [1]))],
-        common_design_options=CommonDesignOptions(
+        common_design=CommonDesignOptions(
             known_designs=[[0.5]],
             score_function=lambda x: np.full(len(x), -np.inf),
             check_score_optimization=False,
@@ -935,12 +992,12 @@ def test_public_cache_obeys_changed_constraint_policy(workflow: Callable) -> Non
     regions = [AnalyticalRegion(Box([0], [1])), AnalyticalRegion(Box([0], [1]))]
     cache = SearchCache()
     first = CommonDesignOptions(score_optimizer=_return_constraint_point)
-    workflow(regions, common_design_options=first, cache=cache)
+    workflow(regions, common_design=first, cache=cache)
     second = CommonDesignOptions(
         score_optimizer=_return_constraint_point,
         constraint_function=lambda x: np.array([0.9 - x[0]]),
     )
-    result = workflow(regions, common_design_options=second, cache=cache)
+    result = workflow(regions, common_design=second, cache=cache)
     designs = np.asarray(result.designs)
     assert designs.size > 0
     assert np.all(designs >= 0.9)
@@ -989,7 +1046,7 @@ def test_empty_regions_do_not_receive_fabricated_feasible_covers(
     with pytest.raises(ValueError, match="common_design"):
         group(
             [region],
-            common_design_finder=lambda regions: CommonDesignResult(False, None, np.inf, 0),
+            common_design=lambda regions: CommonDesignResult(False, None, np.inf, 0),
         )
 
 
@@ -1012,7 +1069,7 @@ def test_canonical_group_labels_keep_witnesses_with_their_variants(group: object
             sampler=lambda low, high, n, rng: np.array([[0.1], [0.8], [0.85]]),
         )
     else:
-        result = group(regions, common_design_finder=_intersection_finder)
+        result = group(regions, common_design=_intersection_finder)
     assert result.complete
     for variant, label in enumerate(result.assignment.groups):
         witness = result.designs[label]
@@ -1078,7 +1135,7 @@ def test_clique_accepts_complete_common_design_options() -> None:
     )
     result = clique_compatible_groups(
         regions,
-        common_design_options=CommonDesignOptions(
+        common_design=CommonDesignOptions(
             known_designs=np.array([[0.5]]),
             check_existing_samples=False,
             stop_when_existing_feasible=True,
@@ -1107,7 +1164,7 @@ def test_unresolved_singletons_raise_for_each_clique_method() -> None:
         with pytest.raises(ValueError, match="common_design"):
             clique_compatible_groups(
                 (region, region),
-                common_design_finder=infeasible_finder,
+                common_design=infeasible_finder,
                 options=CliqueSearchOptions(method=method),
             )
 
@@ -1133,7 +1190,7 @@ def test_clique_search_falls_back_after_unresolved_triple_search() -> None:
             np.array([1.0]),
         )
 
-    result = clique_compatible_groups(regions, common_design_finder=finder)
+    result = clique_compatible_groups(regions, common_design=finder)
     assert result.assignment.number_of_groups == 2
     assert result.assignment.groups == (0, 0, 1)
     assert len(result.designs) == 2
@@ -1164,7 +1221,7 @@ def test_witnessed_pairs_guide_a_two_group_cover(method: str) -> None:
     result = clique_compatible_groups(
         regions,
         options=CliqueSearchOptions(method=method),
-        common_design_options=CommonDesignOptions(
+        common_design=CommonDesignOptions(
             check_score_optimization=False, stop_when_existing_feasible=True
         ),
     )
@@ -1184,10 +1241,12 @@ def test_unresolved_pairs_remain_eligible_for_a_joint_witness(method: str) -> No
         """Miss pair searches and verify the literal midpoint for other group sizes."""
         if len(selected) == 2:
             return CommonDesignResult(False, None, np.inf, 0)
-        return find_common_design(selected, known_designs=[[0.5]], check_score_optimization=False)
+        return find_common_design(
+            selected, CommonDesignOptions(known_designs=[[0.5]], check_score_optimization=False)
+        )
 
     result = clique_compatible_groups(
-        regions, common_design_finder=finder, options=CliqueSearchOptions(method=method)
+        regions, common_design=finder, options=CliqueSearchOptions(method=method)
     )
     assert result.assignment.number_of_groups == 1
     assert result.complete
@@ -1210,7 +1269,7 @@ def test_clique_fallback_counts_completed_passes_including_cached_queries(
     available, finder = singleton_witness_problem
     regions = available[:number_variants]
     first = clique_compatible_groups(
-        regions, common_design_finder=finder, options=CliqueSearchOptions(method=method)
+        regions, common_design=finder, options=CliqueSearchOptions(method=method)
     )
     assert first.complete
     assert first.assignment.groups == tuple(range(number_variants))
@@ -1219,7 +1278,7 @@ def test_clique_fallback_counts_completed_passes_including_cached_queries(
         assert region.classify(first.designs[first.assignment.groups[index]][None, :]).is_inside[0]
     repeated = clique_compatible_groups(
         regions,
-        common_design_finder=finder,
+        common_design=finder,
         cache=first.cache,
         options=CliqueSearchOptions(method=method),
     )
@@ -1239,7 +1298,7 @@ def test_clique_interrupted_before_singleton_query_does_not_count_fallback(
     regions, finder = singleton_witness_problem
     result = clique_compatible_groups(
         regions,
-        common_design_finder=finder,
+        common_design=finder,
         options=CliqueSearchOptions(
             method=method,
             maximum_common_design_evaluations=0 if stop == "query-cap" else None,
@@ -1289,7 +1348,7 @@ def test_clique_interrupted_at_singleton_admission_does_not_count_fallback(
 
     result = clique_compatible_groups(
         regions,
-        common_design_finder=finder,
+        common_design=finder,
         options=CliqueSearchOptions(
             method=method,
             maximum_common_design_evaluations=1 if stop == "query-cap" else None,
@@ -1312,7 +1371,7 @@ def test_clique_search_caps_actual_finder_work_and_reports_unresolved_variants()
 
     result = clique_compatible_groups(
         _family_fixture(),
-        common_design_finder=finder,
+        common_design=finder,
         options=CliqueSearchOptions(maximum_common_design_evaluations=1),
     )
     assert len(observed) <= 1
@@ -1551,7 +1610,7 @@ def test_score_heuristic_removes_worst_and_forwards_options() -> None:
     )
     result = worst_incompatible_score_groups(
         regions,
-        common_design_options=options,
+        common_design=options,
     )
     assert result.assignment.groups == (0, 0, 1)
     np.testing.assert_allclose(result.designs, [[0.75], [2.5]])
@@ -1587,7 +1646,7 @@ def test_score_grouping_exposes_inner_common_design_options() -> None:
     )
     result = score_compatible_groups(
         regions,
-        common_design_options=CommonDesignOptions(
+        common_design=CommonDesignOptions(
             known_designs=np.array([[0.5], [2.5]]),
             check_existing_samples=False,
             check_score_optimization=False,

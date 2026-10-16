@@ -1,8 +1,9 @@
-"""Store family-search results, diagnostics, and reusable answers.
+"""Store product-family results, search diagnostics, and reusable answers.
 
-Results distinguish feasible designs, proven infeasibility, and unresolved search misses.
-Caches retain only reusable conclusions for a fixed problem. Problem changes invalidate previous
-answers.
+Every family operation returns one of these records. A common-design result distinguishes three
+outcomes: a verified feasible design, a proof of infeasibility, and an unresolved search miss.
+The search cache keeps only conclusive answers for one fixed problem. It discards them when the
+problem or the search policy changes.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -15,60 +16,14 @@ from dataclasses import dataclass, field, fields, is_dataclass, replace
 from enum import Enum
 
 import numpy as np
+from numpy.typing import NDArray
 
 from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_vector
-from designopt.sso.family.assignment_models import AssignmentScheme
+from designopt.sso.family.assignments import AssignmentScheme
 
 type FamilyCostFunction = Callable[[FloatArray, AssignmentScheme], float]
 type VariantConstraint = Callable[..., object]
 type PatternKey = tuple[int, ...]
-
-
-def _configuration_key(value: object) -> object:
-    """Snapshot configuration contents without abbreviated array rendering.
-
-    Encode complete array values, data types, and shapes rather than shortened display text.
-    Preserve scalar and container types, including nested mapping keys. A policy can distinguish
-    equal numerical values such as True and 1 or different container types. Independent snapshots
-    let the cache detect those configuration changes before reusing feasibility evidence.
-
-    Configured function identity is retained by the cache owner; configured function-internal state
-    requires an explicit cache reset after changes.
-
-    Parameters
-    ----------
-    value : object
-        Scalar, array, container, dataclass, or configured callable to identify.
-
-    Returns
-    -------
-    object
-        Type-preserving content snapshot for supported data, or the configured callable's identity.
-    """
-    if isinstance(value, np.ndarray):
-        contents = (
-            tuple(_configuration_key(item) for item in value.flat)
-            if value.dtype.hasobject
-            else value.tobytes()
-        )
-        return type(value), value.dtype.str, value.shape, contents
-    if isinstance(value, Mapping):
-        return type(value), tuple(
-            (_configuration_key(key), _configuration_key(item)) for key, item in value.items()
-        )
-    if is_dataclass(value) and not isinstance(value, type):
-        return type(value), tuple(
-            (item.name, _configuration_key(getattr(value, item.name))) for item in fields(value)
-        )
-    if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
-        return type(value), tuple(_configuration_key(item) for item in value)
-    if isinstance(value, Set):
-        return type(value), frozenset(_configuration_key(item) for item in value)
-    if isinstance(value, np.generic):
-        return type(value), value.dtype.str, value.tobytes()
-    if isinstance(value, float):
-        return type(value), value.hex()
-    return type(value), id(value) if callable(value) else value
 
 
 class SearchOutcome(Enum):
@@ -88,36 +43,32 @@ class SearchOutcome(Enum):
 class CommonDesignResult(ImmutableArrayRecord):
     """Result of seeking one design shared by a product-variant subset.
 
-    The design, score, bounds, and outcome describe one common-design search. A bounding-box
-    intersection supplies outer bounds, while explicit membership and constraints determine witness
-    feasibility.
+    A witness is one design verified inside every requested region. The bounds are the
+    intersection of the region bounding boxes: an outer envelope, not a proof of membership.
 
     Attributes
     ----------
     feasible : bool
-        ``True`` when ``design`` satisfies the shared-region, score, and
-        configured constraint checks for all requested members.
+        ``True`` when ``design`` passed the region membership, score, and constraint checks of
+        every requested member.
     design : FloatArray | None
-        Candidate or optimized design vector.
+        Witness, or the best evaluated proposal for diagnosis, or ``None``.
     score : float
         Aggregate ranking score at the returned design.
     evaluations : int
-        Number of scored design rows evaluated during this common-design search.
-    lower_bounds : FloatArray | None
-        Intersection lower bounds in design-variable order. ``None`` means unavailable.
-    upper_bounds : FloatArray | None
-        Intersection upper bounds in design-variable order. ``None`` means unavailable.
+        Number of scored design rows evaluated during this search.
+    lower_bounds, upper_bounds : FloatArray | None
+        Bounding-box intersection in design-variable order. ``None`` means unavailable.
     outcome : SearchOutcome | None
-        Search outcome. If ``None``, infer ``FEASIBLE`` for a feasible result and ``SEARCH_MISS``
-        otherwise.
-        An inferred search miss does not prune groups that contain these members.
+        Search outcome. ``None`` infers ``FEASIBLE`` for a feasible result and ``SEARCH_MISS``
+        otherwise. An inferred search miss does not prune groups that contain these members.
     reason : str | None
         Optional stable diagnostic reason for the outcome.
     budget : int | None
-        Optional reported search-iteration setting. ``find_common_design`` stores its
-        ``maximum_iterations`` argument, even when ``score_optimizer_options['maxiter']`` overrides
-        the default solver's generation limit. It is not necessarily the effective solver cap.
-        Score-row limits and cancellation keep this meaning. ``reason`` identifies those stops.
+        Reported search-iteration setting. :func:`find_common_design` stores its
+        ``maximum_iterations`` option, even when ``score_optimizer_options['maxiter']`` overrides
+        the solver's generation limit. Score-row limits and cancellation keep this value;
+        ``reason`` identifies those stops.
     certificate : object | None
         Optional proof or diagnostic object for certified infeasibility.
 
@@ -141,11 +92,7 @@ class CommonDesignResult(ImmutableArrayRecord):
     certificate: object | None = None
 
     def __post_init__(self) -> None:
-        """Validate outcome consistency and normalize the returned design and bounds.
-
-        Require a design for a feasible outcome and require both bound vectors together. Copy array
-        fields through the read-only record base so caller changes cannot change stored evidence.
-        """
+        """Check outcome consistency, then store read-only copies of the design and bounds."""
         if self.evaluations < 0:
             raise ValueError("evaluations must be nonnegative")
         if self.budget is not None and (
@@ -185,26 +132,12 @@ class CommonDesignResult(ImmutableArrayRecord):
 
     @property
     def certified_infeasible(self) -> bool:
-        """Return whether this result carries an infeasibility proof.
-
-        Returns
-        -------
-        bool
-            ``True`` only for a proof-backed infeasibility outcome.
-        """
-
+        """Return whether this result carries an infeasibility proof."""
         return self.outcome is SearchOutcome.CERTIFIED_INFEASIBLE
 
     @property
     def search_miss(self) -> bool:
-        """Return whether bounded search ended without a conclusive result.
-
-        Returns
-        -------
-        bool
-            ``True`` for the unresolved SEARCH_MISS outcome.
-        """
-
+        """Return whether the bounded search ended without a conclusive result."""
         return self.outcome is SearchOutcome.SEARCH_MISS
 
 
@@ -212,17 +145,17 @@ class CommonDesignResult(ImmutableArrayRecord):
 class OptimizationResult(ImmutableArrayRecord):
     """One continuous bounded-optimization result.
 
-    An unavailable design carries infinite cost so it cannot outrank a finite feasible candidate.
-    Solver output remains implementation-specific diagnostic data.
+    An unavailable design carries infinite cost, so it cannot outrank a finite feasible candidate.
+    Solver output stays the caller's object and is not inspected.
 
     Attributes
     ----------
     design : FloatArray | None
-        Candidate or optimized design vector.
+        Candidate or optimized design vector, or ``None`` when unavailable.
     cost : float
-        Finite minimized objective value, or an optimizer-specific failure cost.
+        Objective value at ``design``; positive infinity when ``design`` is ``None``.
     output : object | None
-        Optional raw output returned by the underlying optimizer or metaheuristic.
+        Optional raw output of the underlying optimizer or metaheuristic.
 
     Raises
     ------
@@ -232,17 +165,10 @@ class OptimizationResult(ImmutableArrayRecord):
 
     design: FloatArray | None
     cost: float
-    output: object | None = field(
-        default=None,
-        metadata={"immutable": "opaque"},
-    )
+    output: object | None = field(default=None, metadata={"immutable": "opaque"})
 
     def __post_init__(self) -> None:
-        """Normalize the design and reject a cost containing NaN.
-
-        If the design is unavailable, set cost to infinity. Read-only array storage keeps retained
-        results independent of caller-owned design arrays.
-        """
+        """Store a read-only design copy and set the cost of a missing design to infinity."""
         design = None if self.design is None else as_vector(self.design, name="design")
         if np.isnan(self.cost):
             raise ValueError("optimization cost must not be NaN")
@@ -254,40 +180,35 @@ class OptimizationResult(ImmutableArrayRecord):
 
 @dataclass(slots=True)
 class SearchDiagnostics:
-    """Auditable counters accumulated by a product-family search cache.
+    """Operation counters accumulated by a product-family search cache.
 
-    Keep operation counts separate from retained answers. A diagnostics snapshot copies scalar state
-    so later searches do not change a completed result's counters.
+    A diagnostics snapshot copies the counters, so later searches do not change a completed
+    result's values.
 
     Attributes
     ----------
     assignment_evaluations : int
-        Number of assignment subproblems evaluated after excluding cache hits.
+        Assignment subproblems evaluated, excluding cache hits.
     common_design_evaluations : int
-        Number of common-design feasibility searches performed.
+        Common-design searches performed.
     design_point_evaluations : int
-        Scored design rows in common-design searches.
-        Random grouping instead counts row-region classification cells.
+        Scored design rows in common-design searches. Random grouping instead counts row-region
+        classification cells.
     cache_hits : int
-        Number of reusable cached answers found during the search.
+        Conclusive cached answers found.
     failed_superset_prunes : int
-        Number of superset queries rejected by a cached infeasible-subset proof.
+        Superset queries rejected by a cached infeasibility proof.
     backtracking_steps : int
-        Number of search steps that returned to an earlier partial group.
+        Search steps that returned to an earlier partial group.
     singleton_fallbacks : int
-        Number of clique-selection passes that completed a singleton query while multiple variants
-        remained. Count each pass once, including cached queries. A lone remaining variant does not
-        count as a fallback.
+        Clique-selection passes that completed a singleton query while several variants remained.
+        Each pass counts once, including cached queries. A lone remaining variant does not count.
     cache_entries : int
-        Number of retained answers in the search cache.
-    requested_method : str | None
-        Search method requested by the caller.
-    selected_method : str | None
-        Search method selected for this problem size.
-    number_product_variants : int | None
-        Product-variant count used by the search, or ``None`` before it is known.
-    number_component_variants : int | None
-        Component-variant count used by the search, or ``None`` before it is known.
+        Answers retained in the search cache.
+    requested_method, selected_method : str | None
+        Search method requested by the caller and selected for this problem size.
+    number_product_variants, number_component_variants : int | None
+        Variant counts used by the search, or ``None`` before they are known.
     elapsed_seconds : float | None
         Wall-clock elapsed time in seconds, or ``None`` before completion.
     """
@@ -307,44 +228,31 @@ class SearchDiagnostics:
     elapsed_seconds: float | None = None
 
     def snapshot(self) -> SearchDiagnostics:
-        """Return an independent diagnostics value for a completed result.
-
-        Returns
-        -------
-        SearchDiagnostics
-            Independent snapshot of the current search counters.
-        """
-
+        """Return an independent copy of the current counters."""
         return replace(self)
 
 
 @dataclass(slots=True)
 class SearchCache:
-    """Reusable common-pattern and assignment-subproblem cache.
+    """Reusable common-design and assignment-subproblem answers for one fixed problem.
 
-    A cache belongs to one fixed ordered collection of product variants.
-    Certified-infeasible pattern keys are retained in minimal form, allowing
-    any later superset to be rejected without another geometric search.
-    Bounded search misses are not reusable proof and are never cached here.
-    A cache stores verified answers for later reuse. Keys identify variant groups or assignment
-    subproblems.
-    Changing the problem requires discarding old answers because their feasibility and cost may no
-    longer apply.
-
-    Looking up a completed solve by its canonical input key is memoization. Stored subset proofs
-    also support pruning supersets. Results remain reusable only while their problem and policy
-    remain unchanged.
+    Looking up a completed solve by its canonical input key is memoization. Keys are sorted
+    variant-index tuples for common designs and canonical assignment labels for subproblems.
+    A certified-infeasible group is also kept in minimal form: adding regions cannot enlarge an
+    intersection, so every superset of a failed group is infeasible too. Bounded search misses are
+    not proofs and are never stored. When the problem or its search policy changes, the old
+    answers no longer apply, so binding a different problem discards them (cache invalidation).
 
     Attributes
     ----------
     common_designs : MutableMapping[PatternKey, CommonDesignResult]
-        Cached common-design results keyed by their product-variant member tuples.
+        Conclusive common-design results keyed by sorted member tuples.
     subproblem_optimizations : MutableMapping[PatternKey, OptimizationResult]
-        Cached continuous optimization results keyed by the assignment or subproblem.
+        Continuous assignment results keyed by canonical assignment labels.
     failed_patterns : set[PatternKey]
-        Minimal member-index subsets with certified infeasibility.
+        Minimal member subsets with certified infeasibility.
     diagnostics : SearchDiagnostics
-        Search operation counts and stopping details.
+        Accumulated operation counts.
     """
 
     common_designs: MutableMapping[PatternKey, CommonDesignResult] = field(default_factory=dict)
@@ -359,22 +267,32 @@ class SearchCache:
         default_factory=dict, init=False, repr=False
     )
 
-    def bind_problem(self, problem: tuple[object, ...]) -> None:
-        """Invalidate retained answers when the solver problem or policy changes.
+    def __post_init__(self) -> None:
+        """Record proofs found in supplied common-design results and count supplied entries."""
+        for members, result in self.common_designs.items():
+            key = _pattern_key(members)
+            if result.certified_infeasible:
+                self.failed_patterns.add(key)
+        self.diagnostics.cache_entries = len(self.common_designs) + len(
+            self.subproblem_optimizations
+        )
 
-        Successful answers are final only for the same problem and solver
-        budget. Call ``reset`` after changing state captured by a configured function.
-        Configured function objects themselves remain caller-owned.
+    def bind_problem(self, problem: tuple[object, ...], owners: tuple[object, ...] = ()) -> None:
+        """Discard retained answers when the problem or search policy changes.
 
         Parameters
         ----------
         problem : tuple
-            Owned problem and policy snapshots supplied by the workflow.
-            This method stores the key; the workflow creates its independent snapshots.
+            Value snapshot of the geometry and policy. Configured functions enter it by identity.
+        owners : tuple
+            Objects whose identities the snapshot uses. The cache keeps references to them, so
+            their identities cannot be reused by new objects while the snapshot is bound.
+            Call :meth:`reset` after changing state inside a configured function.
         """
         if self._problem is not None and self._problem != problem:
             self.reset()
         self._problem = problem
+        self._problem_owners = owners
 
     def reset(self) -> None:
         """Discard cached solutions and proofs while preserving diagnostics."""
@@ -386,75 +304,48 @@ class SearchCache:
         self._problem = None
         self._problem_owners = ()
 
-    def __post_init__(self) -> None:
-        """Initialize proof keys and the count of retained cache entries.
-
-        Read certified-infeasible outcomes from supplied common-design results. Record their
-        normalized member keys so later superset queries can reuse the proofs.
-        """
-        for members, result in self.common_designs.items():
-            key = _pattern_key(members)
-            if result.certified_infeasible:
-                self.failed_patterns.add(key)
-        self.diagnostics.cache_entries = len(self.common_designs) + len(
-            self.subproblem_optimizations
-        )
-
     def get_common_design(self, members: tuple[int, ...]) -> CommonDesignResult | None:
-        """Return a cached common-design result and record a hit.
-
-        Normalize subset order before lookup. Ignore search misses because they are unresolved
-        rather than reusable conclusions. Count a hit only when a conclusive stored result exists.
-
-        Finding a stored answer for this input key is a cache hit. An absent conclusive answer is a
-        cache miss.
+        """Return a conclusive cached common-design result and count the hit.
 
         Parameters
         ----------
         members : tuple[int, ...]
-            Product-variant indices identifying the queried common-design group.
+            Product-variant indices of the queried group, in any order.
 
         Returns
         -------
         CommonDesignResult | None
-            Cached result for the canonical member tuple, or ``None`` on a miss.
+            Cached result, or ``None`` when no conclusive answer is stored.
 
         Raises
         ------
         ValueError
             Member indices are empty, negative, or duplicated.
         """
-
         key = _pattern_key(members)
         if key not in self.common_designs or self.common_designs[key].search_miss:
             return None
         self.diagnostics.cache_hits += 1
         return self.common_designs[key]
 
-    def store_common_design(
-        self,
-        members: tuple[int, ...],
-        result: CommonDesignResult,
-    ) -> None:
-        """Store a common-design result and maintain minimal failed patterns.
+    def store_common_design(self, members: tuple[int, ...], result: CommonDesignResult) -> None:
+        """Store a conclusive common-design result and keep failed patterns minimal.
 
-        Do not store search misses. For certified infeasibility, keep only minimal failed subsets.
-        Any group containing one of those subsets also has an empty intersection.
+        Search misses are not stored. A certified-infeasible group is added to the failed patterns
+        unless a stored subset already proves it; stored supersets of it are dropped.
 
         Parameters
         ----------
         members : tuple[int, ...]
-            Product-variant indices identifying the queried common-design group.
+            Product-variant indices of the queried group.
         result : CommonDesignResult
-            Shared design, feasibility, score, evaluation count, and optional
-            intersection bounds to cache under the canonical member tuple.
+            Result to cache under the sorted member tuple.
 
         Raises
         ------
         ValueError
             A conclusive result uses empty, negative, or duplicated member indices.
         """
-
         if result.search_miss:
             return
         key = _pattern_key(members)
@@ -473,27 +364,23 @@ class SearchCache:
         self.failed_patterns.add(key)
 
     def is_failed_superset(self, members: tuple[int, ...]) -> bool:
-        """Return whether *members* contains a known infeasible pattern.
-
-        Test whether a stored infeasible subset is contained in the requested members. Intersection
-        can only shrink when regions are added, so that subset proof applies to the superset.
+        """Return whether ``members`` contains a known infeasible pattern, and count the prune.
 
         Parameters
         ----------
         members : tuple[int, ...]
-            Product-variant indices identifying the queried common-design group.
+            Product-variant indices of the queried group.
 
         Returns
         -------
         bool
-            ``True`` when ``members`` contains a cached infeasible subset.
+            ``True`` when a cached infeasibility proof covers the group.
 
         Raises
         ------
         ValueError
             Member indices are empty, negative, or duplicated.
         """
-
         key_set = set(_pattern_key(members))
         pruned = any(set(failed).issubset(key_set) for failed in self.failed_patterns)
         if pruned:
@@ -503,18 +390,17 @@ class SearchCache:
     def bind_subproblem_configuration(
         self, assignment: AssignmentScheme, configuration: tuple[object, ...]
     ) -> None:
-        """Invalidate one assignment answer when its prepared input snapshot changes.
+        """Discard one assignment answer when its prepared bounds or start design change.
 
-        Bounds and starting designs can differ between assignments in one
-        workflow. Keep these snapshots separate from the global geometry and
-        solver policy. Other assignment answers remain reusable.
+        Prepared inputs can differ between assignments of one workflow. Other assignment answers
+        stay reusable.
 
         Parameters
         ----------
         assignment : AssignmentScheme
-            Canonical assignment whose prepared inputs are being selected.
+            Canonical assignment whose prepared inputs are selected.
         configuration : tuple
-            Owned value snapshot of its bounds and starting design.
+            Value snapshot of its bounds and starting design.
         """
         key = assignment.groups
         if (
@@ -527,11 +413,9 @@ class SearchCache:
         self._subproblem_configurations[key] = configuration
 
     def get_subproblem(self, assignment: AssignmentScheme) -> OptimizationResult | None:
-        """Return a cached assignment optimization and record a hit.
+        """Return a cached assignment optimization and count the hit, or ``None``.
 
-        Use canonical assignment labels as the key. Equivalent groupings therefore reuse the same
-        continuous optimization answer. The workflow binds prepared inputs
-        before this lookup. Direct lookup preserves the retained answer.
+        Canonical labels are the key, so equivalent groupings share one answer.
 
         Parameters
         ----------
@@ -543,32 +427,22 @@ class SearchCache:
         OptimizationResult | None
             Cached continuous result, or ``None`` when the scheme is absent.
         """
-
         key = assignment.groups
         if key not in self.subproblem_optimizations:
             return None
         self.diagnostics.cache_hits += 1
         return self.subproblem_optimizations[key]
 
-    def store_subproblem(
-        self,
-        assignment: AssignmentScheme,
-        result: OptimizationResult,
-    ) -> None:
-        """Store one assignment subproblem result.
-
-        Store the answer under canonical assignment labels and increment the entry count only for a
-        new key. The surrounding workflow validates proposals before reuse.
+    def store_subproblem(self, assignment: AssignmentScheme, result: OptimizationResult) -> None:
+        """Store one assignment subproblem result under its canonical labels.
 
         Parameters
         ----------
         assignment : AssignmentScheme
-            Canonical scheme used as the cache key.
+            Canonical scheme used as the key.
         result : OptimizationResult
-            Optimized continuous design, objective cost, and optional solver
-            output to cache for the canonical assignment.
+            Qualified continuous result to cache.
         """
-
         is_new = assignment.groups not in self.subproblem_optimizations
         self.subproblem_optimizations[assignment.groups] = result
         if is_new:
@@ -577,17 +451,14 @@ class SearchCache:
 
 @dataclass(frozen=True, slots=True)
 class FamilyOptimizationCandidate:
-    """An assignment scheme and its continuous optimization result.
-
-    Associate a discrete assignment with its continuous shared-component design. Comparing
-    optimization.cost ranks the evaluated assignment candidates.
+    """An assignment scheme and the continuous optimization of its shared designs.
 
     Attributes
     ----------
     assignment : AssignmentScheme
-        Canonical scheme associated with ``optimization``.
+        Canonical scheme.
     optimization : OptimizationResult
-        Continuous-design optimization result for this assignment candidate.
+        Qualified continuous result for this assignment.
     """
 
     assignment: AssignmentScheme
@@ -596,22 +467,21 @@ class FamilyOptimizationCandidate:
 
 @dataclass(frozen=True, slots=True)
 class ExhaustiveFamilyResult:
-    """Evaluated exhaustive candidates and the associated diagnostics snapshot.
+    """Evaluated exhaustive candidates and a diagnostics snapshot.
 
-    Retain evaluated candidates in processing order and report whether all requested work completed.
     A budget or cancellation stop can leave a useful partial candidate set.
 
     Attributes
     ----------
     candidates : tuple[FamilyOptimizationCandidate, ...]
-        Assignment optimization candidates in evaluation order.
+        Assignment candidates in evaluation order.
     diagnostics : SearchDiagnostics
-        Search operation counts and stopping details.
+        Operation counts.
     complete : bool
-        Whether every requested discrete assignment was processed. This does not certify global
-        continuous optimality. Bounded common-design searches can still miss feasible assignments.
+        Whether every requested assignment was processed. This does not certify a global
+        continuous optimum: a bounded common-design search can miss a feasible assignment.
     stop_reason : str | None
-        Stable cancellation/budget reason, or None after complete execution.
+        ``"cancelled"`` or ``"budget-exhausted"`` after a stop, ``None`` after complete execution.
     """
 
     candidates: tuple[FamilyOptimizationCandidate, ...]
@@ -621,23 +491,13 @@ class ExhaustiveFamilyResult:
 
     @property
     def best(self) -> FamilyOptimizationCandidate:
-        """Lowest-cost candidate, with enumeration order breaking ties.
-
-        Ignore candidates without a design or finite cost. Return the minimum-cost remaining
-        candidate, preserving processing order for ties. Raise ValueError if no eligible candidate
-        exists.
-
-        Returns
-        -------
-        FamilyOptimizationCandidate
-            Lowest-cost eligible assignment candidate.
+        """Return the lowest-cost candidate with a design; enumeration order breaks ties.
 
         Raises
         ------
         ValueError
-            No candidate has both an available design and finite cost.
+            No candidate has both an available design and a finite cost.
         """
-
         if not self.candidates:
             raise ValueError("an empty exhaustive result has no best candidate")
         valid = [
@@ -655,56 +515,40 @@ class ExhaustiveFamilyResult:
 class BoxExhaustiveResult:
     """Independent exhaustive assignment results for every box component.
 
-    Keep one exhaustive candidate result per selected component. Independent component order matches
-    the caller's coordinate selections.
-
     Attributes
     ----------
     components : tuple[ExhaustiveFamilyResult, ...]
-        Exhaustive assignment candidates and diagnostics for each requested
-        box component, in ``component_indices`` order.
+        One result per requested component, in ``component_indices`` order.
     """
 
     components: tuple[ExhaustiveFamilyResult, ...]
 
     @property
     def best_by_component(self) -> tuple[FamilyOptimizationCandidate, ...]:
-        """Return the best assignment for each component.
-
-        Read the best candidate from each component result in input order. If a component has no
-        eligible candidate, its best-property error is propagated.
-
-        Returns
-        -------
-        tuple[FamilyOptimizationCandidate, ...]
-            Best eligible assignment candidate for each component.
+        """Return the best candidate of each component.
 
         Raises
         ------
         ValueError
             A component has no candidate with an available design and finite cost.
         """
-
         return tuple(component.best for component in self.components)
 
 
 @dataclass(frozen=True, slots=True)
 class MetaheuristicFamilyResult:
-    """Selected nested assignment optimization and outer-solver metadata.
-
-    Store the selected assignment optimization with the outer solver output and shared cache. The
-    two result layers distinguish discrete assignment search from continuous design optimization.
+    """Selected assignment optimization and the outer-solver output.
 
     Attributes
     ----------
     candidate : FamilyOptimizationCandidate
         Selected assignment and its continuous optimization result.
     metaheuristic_output : object | None
-        Optional raw output returned by the assignment metaheuristic.
+        Raw output of the assignment metaheuristic.
     cache : SearchCache
-        Search cache shared across compatible subproblems.
+        Cache holding the common-design and subproblem answers of this run.
     diagnostics : SearchDiagnostics
-        Search operation counts and stopping details.
+        Operation counts.
     """
 
     candidate: FamilyOptimizationCandidate
@@ -712,41 +556,147 @@ class MetaheuristicFamilyResult:
     cache: SearchCache
     diagnostics: SearchDiagnostics
 
+
+@dataclass(frozen=True, slots=True, eq=False)
+class CliqueGroupingResult(ImmutableArrayRecord):
+    """Cover of product variants by verified sharing groups, with its search evidence.
+
+    Each design is a verified witness shared by all variants in its group. Bounds describe outer
+    envelopes. Partial results map covered entries to original variants and list unresolved
+    variants separately.
+
+    Attributes
+    ----------
+    assignment : AssignmentScheme
+        Restricted-growth group label for every covered variant.
+    designs : tuple[FloatArray, ...]
+        One witness per canonical group: ``designs[g]`` belongs to every variant ``v`` with
+        ``assignment.groups[v] == g``.
+    bounds : tuple[tuple[FloatArray, FloatArray], ...]
+        One outer envelope per canonical group. Envelope membership alone does not certify
+        membership in a nonconvex region.
+    cache : SearchCache
+        Cache used by the search.
+    diagnostics : SearchDiagnostics
+        Independent counter snapshot.
+    variant_indices : tuple[int, ...] or None
+        Original variant index of each assignment entry. ``None`` maps all entries in input order.
+    unresolved_variants : tuple[int, ...]
+        Supplied variants without a verified group witness.
+    termination_reason : str
+        ``"complete"``, ``"cancelled"``, or the name of the exhausted operation budget.
+    pattern_checks, common_design_searches : int
+        Subset queries (including cache hits) and actual finder calls of a clique search.
+
+    Raises
+    ------
+    ValueError
+        Variant indices overlap or do not align with assignments, designs, and bounds.
+    """
+
+    assignment: AssignmentScheme
+    designs: tuple[FloatArray, ...]
+    bounds: tuple[tuple[FloatArray, FloatArray], ...]
+    cache: SearchCache = field(metadata={"immutable": "opaque"})
+    diagnostics: SearchDiagnostics
+    variant_indices: tuple[int, ...] | None = None
+    unresolved_variants: tuple[int, ...] = ()
+    termination_reason: str = "complete"
+    pattern_checks: int = 0
+    common_design_searches: int = 0
+
+    def __post_init__(self) -> None:
+        """Check group evidence and map a partial cover explicitly to its variants."""
+        indices = (
+            tuple(range(len(self.assignment.groups)))
+            if self.variant_indices is None
+            else tuple(self.variant_indices)
+        )
+        if len(indices) != len(self.assignment.groups) or len(set(indices)) != len(indices):
+            raise ValueError("variant_indices must map every assigned variant once")
+        if set(indices) & set(self.unresolved_variants):
+            raise ValueError("assigned and unresolved variants must be disjoint")
+        if len(self.designs) != self.assignment.number_of_groups or len(self.bounds) != len(
+            self.designs
+        ):
+            raise ValueError("group witnesses and bounds must align with assignment labels")
+        object.__setattr__(self, "variant_indices", indices)
+        ImmutableArrayRecord.__post_init__(self)
+
     @property
-    def subproblem_optimization_cache(
-        self,
-    ) -> MutableMapping[PatternKey, OptimizationResult]:
-        """Return the independently reusable continuous-subproblem cache.
+    def complete(self) -> bool:
+        """Return whether every supplied variant has a verified witness (true for no variants)."""
+        return not self.unresolved_variants
 
-        Returns
-        -------
-        MutableMapping[PatternKey, OptimizationResult]
-            Changeable continuous-result cache keyed by canonical assignment labels.
-        """
 
-        return self.cache.subproblem_optimizations
+@dataclass(frozen=True, slots=True, eq=False)
+class CommonalityValidationResult(ImmutableArrayRecord):
+    """Feasible and certified-infeasible partial commonality patterns.
 
-    @property
-    def partial_commonality_pattern_cache(
-        self,
-    ) -> MutableMapping[PatternKey, CommonDesignResult]:
-        """Return the independently reusable common-design feasibility cache.
+    Each feasible pattern row has a witness and outer intersection bounds in the same row.
+    Failed rows list only subsets with an infeasibility proof. A search miss appears in neither
+    array.
 
-        Returns
-        -------
-        MutableMapping[PatternKey, CommonDesignResult]
-            Changeable common-design cache keyed by sorted region-index tuples.
-        """
+    Attributes
+    ----------
+    patterns : NDArray[np.bool_]
+        Feasible pattern rows with one column per variant.
+    designs : FloatArray
+        One witness per feasible row, shape ``(n_patterns, n_variables)``.
+    lower_bounds, upper_bounds : FloatArray
+        Outer intersection bounds of each feasible row.
+    failed_patterns : NDArray[np.bool_]
+        Certified-infeasible pattern rows. Rows skipped through an earlier subset proof need not
+        appear.
+    cache : SearchCache
+        Cache used by the search.
+    """
 
-        return self.cache.common_designs
+    patterns: NDArray[np.bool_]
+    designs: FloatArray
+    lower_bounds: FloatArray
+    upper_bounds: FloatArray
+    failed_patterns: NDArray[np.bool_]
+    cache: SearchCache = field(metadata={"immutable": "opaque"})
+
+
+def _configuration_key(value: object) -> object:
+    """Return a type-preserving value snapshot of a configuration for cache keys.
+
+    Encode complete array contents, data types, and shapes, and keep scalar and container types.
+    The snapshot therefore distinguishes ``True`` from ``1`` and a list from a tuple, which a
+    policy can treat differently. A configured function enters by identity; the cache owner keeps
+    a reference to it. Other objects, such as a random generator, enter as themselves and compare
+    by identity.
+    """
+    if isinstance(value, np.ndarray):
+        contents = (
+            tuple(_configuration_key(item) for item in value.flat)
+            if value.dtype.hasobject
+            else value.tobytes()
+        )
+        return type(value), value.dtype.str, value.shape, contents
+    if isinstance(value, Mapping):
+        return type(value), tuple(
+            (_configuration_key(key), _configuration_key(item)) for key, item in value.items()
+        )
+    if is_dataclass(value) and not isinstance(value, type):
+        return type(value), tuple(
+            (item.name, _configuration_key(getattr(value, item.name))) for item in fields(value)
+        )
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+        return type(value), tuple(_configuration_key(item) for item in value)
+    if isinstance(value, Set):
+        return type(value), frozenset(_configuration_key(item) for item in value)
+    if isinstance(value, np.generic):
+        return type(value), value.dtype.str, value.tobytes()
+    if isinstance(value, float):
+        return type(value), value.hex()
+    return type(value), id(value) if callable(value) else value
 
 
 def _pattern_key(members: tuple[int, ...]) -> PatternKey:
-    """Return a sorted tuple of unique nonnegative variant indices.
-
-    Reject empty, duplicate, or negative member collections. Sorting gives the same subset one cache
-    key regardless of query order.
-    """
+    """Return sorted unique nonnegative member indices; reject empty or duplicated members."""
     key = tuple(sorted(members))
     if not key or key[0] < 0 or len(set(key)) != len(key):
         raise ValueError("pattern members must be unique nonnegative indices")

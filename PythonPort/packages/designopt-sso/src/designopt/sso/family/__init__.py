@@ -1,9 +1,9 @@
-"""Group product variants that can share one verified component design.
+"""Design product families whose variants share verified component designs.
 
-Accept built-in Python bounded regions through RegionQuery. Family adapters can instead expose
-FamilyRegionQuery bounds and contains queries.
-A witness is a design that belongs to every variant region in its assignment group.
-For three variants::
+A product family is a set of product variants. An assignment gives each variant a group label;
+the variants of one group share one component design. A shared design must lie in the solution
+space (region) of every member, so each accepted group needs a witness: one design verified
+inside every member region. For three variants::
 
     from designopt.core.geometry import Box
     from designopt.sso.regions import BoundingBoxRegion
@@ -17,38 +17,46 @@ For three variants::
         witness = result.designs[group]
         assert regions[variant].classify(witness[None, :]).is_inside[0]
 
-Each result design belongs to every variant in its group. Its bounds are an outer envelope.
-For nonconvex regions, arbitrary points inside that envelope can lie outside the shared
-intersection.
-Partial covers use variant_indices to map covered entries to the original variants and list
-unresolved_variants separately.
+Modules, by concept:
 
-A clique is a graph subset whose members are all pairwise connected.
-Pairwise compatibility selects candidate groups; a common-design witness verifies the complete
-group's geometric intersection.
-With default thresholds, automatic selection uses repeat search for at most eight variants.
-For nine through thirty variants, it uses depth-level search. For larger inputs, it uses pure
-backtracking.
-Repeat search tests remaining compatible subsets from largest to smallest.
-Depth-level search retains the greedy clique's seed while testing its subsets.
-Pure backtracking repeatedly removes the greedy clique's last member.
-These repeatable strategies do not guarantee a globally minimum cover.
-Pattern-query and finder-call budgets count separate operations. Cooperative cancellation stops work
-at the next operation boundary.
-A cover groups every product variant into a verified sharing group.
-Backtracking returns to an earlier partial group to try another membership choice.
-Pattern budgets limit subset queries; finder budgets limit actual common-design searches.
+- :mod:`.assignments`: count, enumerate, restrict, filter, and pack assignments.
+- :mod:`.common_design`: find a witness for a variant subset; region capabilities.
+- :mod:`.grouping`: cover all variants with witnessed groups.
+- :mod:`.component_optimization`: optimize assignments and their shared continuous designs.
+- :mod:`.assignment_genetic`: the integer genetic algorithm over assignments.
+- :mod:`.boxes`: exact sharing and optimization when every solution space is a box.
+- :mod:`.search_adapters`: continuous solvers and qualification of their proposals.
+- :mod:`.search_state`: result records, search outcomes, and the reusable search cache.
+
+A common-design search ends with one of three outcomes: a verified witness, a proof of
+infeasibility, or a search miss, which proves nothing. Only a proof prunes larger groups.
+Group bounds are outer envelopes; for nonconvex regions, points inside an envelope can lie outside
+the shared intersection. None of the grouping or optimization methods guarantees a minimum cover
+or a global optimum.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
-from designopt.sso.family.assignment_enumeration import (
+from designopt.sso.family.assignment_genetic import (
+    AssignmentGeneticOptions,
+    AssignmentGeneticOutput,
+    AssignmentMetaheuristic,
+    AssignmentMetaheuristicResult,
+    genetic_assignment_metaheuristic,
+)
+from designopt.sso.family.assignments import (
     DEFAULT_MAXIMUM_PATTERNS,
     DEFAULT_MAXIMUM_SCHEMES,
+    AssignmentScheme,
+    AssignmentVectorization,
+    BellNumberResult,
+    ComponentAssignmentSchemes,
+    ComponentAssignmentVectorization,
     all_assignment_schemes,
     all_binary_vectors,
     all_commonality_patterns,
+    assignment_schemes_from_commonality,
     bell_number,
     canonicalize_assignment,
     canonicalize_assignment_with_arrays,
@@ -59,23 +67,6 @@ from designopt.sso.family.assignment_enumeration import (
     iter_commonality_patterns,
     restricted_assignment_schemes,
     stirling_numbers,
-)
-from designopt.sso.family.assignment_filtering import assignment_schemes_from_commonality
-from designopt.sso.family.assignment_genetic import (
-    AssignmentGeneticOptions,
-    AssignmentGeneticOutput,
-    AssignmentMetaheuristic,
-    AssignmentMetaheuristicResult,
-    genetic_assignment_metaheuristic,
-)
-from designopt.sso.family.assignment_models import (
-    AssignmentScheme,
-    AssignmentVectorization,
-    BellNumberResult,
-    ComponentAssignmentSchemes,
-    ComponentAssignmentVectorization,
-)
-from designopt.sso.family.assignment_vectorization import (
     vectors_for_assignment_scheme,
     vectors_for_assignment_schemes,
 )
@@ -89,49 +80,42 @@ from designopt.sso.family.boxes import (
     interval_commonality,
     optimize_box_product_family_exhaustive,
 )
-from designopt.sso.family.component_feasibility import (
+from designopt.sso.family.common_design import (
+    CandidateRegion,
     CommonDesignFinder,
     CommonDesignOptions,
     ConstraintPenaltyPolicy,
+    FamilyRegionQuery,
+    ScoredFamilyRegionQuery,
+    all_inclusive_bounds,
+    common_bounds,
     component_cumulative_score,
     find_common_design,
-)
-from designopt.sso.family.component_grouping import (
-    CliqueSearchOptions,
-    CliqueSelectionMethod,
-    GroupingSampler,
-    RandomGroupingOptions,
-    clique_compatible_groups,
-    greedy_compatible_groups,
-    random_compatible_groups,
-    uniform_grouping_sampler,
 )
 from designopt.sso.family.component_optimization import (
     component_product_family_constraints,
     optimize_component_product_family_exhaustive,
     optimize_component_product_family_metaheuristic,
 )
-from designopt.sso.family.component_regions import (
-    CandidateRegion,
-    FamilyRegionQuery,
-    ScoredFamilyRegionQuery,
-    all_inclusive_bounds,
-    common_bounds,
-)
-from designopt.sso.family.component_results import (
-    CliqueGroupingResult,
-    CommonalityValidationResult,
-)
-from designopt.sso.family.component_scoring import (
+from designopt.sso.family.grouping import (
+    CliqueSearchOptions,
+    CliqueSelectionMethod,
+    GroupingSampler,
+    RandomGroupingOptions,
     ScoreGroupingMethod,
+    clique_compatible_groups,
     exhaustive_score_compatible_groups,
+    random_compatible_groups,
     score_compatible_groups,
+    uniform_grouping_sampler,
     validate_component_commonality,
     worst_incompatible_score_groups,
 )
 from designopt.sso.family.search_adapters import BoundedOptimizer, scipy_bounded_optimizer
 from designopt.sso.family.search_state import (
     BoxExhaustiveResult,
+    CliqueGroupingResult,
+    CommonalityValidationResult,
     CommonDesignResult,
     ExhaustiveFamilyResult,
     FamilyOptimizationCandidate,
@@ -197,7 +181,6 @@ __all__: list[str] = [
     "exhaustive_score_compatible_groups",
     "find_common_design",
     "genetic_assignment_metaheuristic",
-    "greedy_compatible_groups",
     "group_boxes",
     "group_intervals",
     "increase_binary_cardinality",
