@@ -705,8 +705,9 @@ class SsoTerminationReason(StrEnum):
     could not preserve representable geometry. Safe available work is retained.
     This reason differs from ``work-limit``, which reports an exhausted work budget.
     An unavailable trimming search cannot certify convergence.
-    An incomplete trim does not stop a run. A run that then reaches its iteration limit
-    reports ``work-limit`` or ``geometry-unavailable`` instead of ``iteration-limit``.
+    An incomplete trim does not stop a run. A run that then reaches its iteration limit or
+    its evaluation limit reports ``work-limit`` or ``geometry-unavailable`` instead of
+    ``iteration-limit`` or ``evaluation-limit``.
     ``invalid-consolidation-sample`` means a consolidation sample had no row usable for
     trimming. If no sampled design was acceptable in any iteration, a warning also asks the
     caller to check the initial design; an infeasible initial design typically causes this.
@@ -771,7 +772,8 @@ class ComponentOptimizationResult(SsoOptimizationResult):
         boundary work preserves the region and its available measure estimate.
     trimming_geometry_evidence : tuple[GeometryEvidence, ...]
         Trimming and leanness failures retained across all executed iterations.
-        Arithmetic-unavailable proposals stop further iterations after safe available work.
+        An unavailable proposal leaves its trim incomplete. The run keeps the safe regions
+        and continues.
     """
 
     candidate_regions: tuple[object, ...]

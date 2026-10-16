@@ -1245,6 +1245,60 @@ def test_component_geometry_unavailable_preserves_evidence_and_reports_truthfull
         assert np.all(region.classify(region.bounds.interpolate([[0.2], [0.8]])).is_inside)
 
 
+@pytest.mark.parametrize(("exploration_iterations", "evaluation_cap"), [(1, None), (1, 2), (2, 2)])
+def test_component_unavailable_trim_takes_precedence_over_the_evaluation_limit(
+    exploration_iterations: int, evaluation_cap: int | None
+) -> None:
+    """An unavailable trim proposal leaves the only funded trim incomplete.
+
+    One two-row batch uses a two-row evaluation cap. The cap therefore ends the run at the
+    end of a one-iteration schedule, or before a second iteration. The unavailable trim
+    takes precedence over the iteration or evaluation limit.
+    """
+
+    @dataclass(frozen=True, slots=True, eq=False)
+    class UnavailableRegion(PlanarRegion):
+        """Inject a region that cannot represent a requested trimming proposal."""
+
+        def propose_trimming(
+            self,
+            samples: object,
+            remove_index: int,
+            is_keep: object,
+        ) -> Never:
+            """Report arithmetic unavailability through the region's public exception."""
+            del samples, remove_index, is_keep
+            raise GeometryUnavailableError(
+                "controlled proposal arithmetic", status="arithmetic-unavailable"
+            )
+
+    def deficit(samples: FloatArray) -> DesignEvaluation:
+        """Accept designs below 0.5."""
+        return DesignEvaluation(samples - 0.5, np.empty((len(samples), 0)))
+
+    result = optimize_components(
+        deficit,
+        (UnavailableRegion(Box([0.0], [1.0])),),
+        Box([0.0], [1.0]),
+        ComponentLayout(([0],), 1),
+        options=ComponentSsoOptions(
+            number_samples=2,
+            maximum_exploration_iterations=exploration_iterations,
+            maximum_consolidation_iterations=0,
+            maximum_function_evaluations=evaluation_cap,
+            candidate_sampler=_fixed_candidate_sampler(np.array([[0.2], [0.8]])),
+            use_padding=False,
+            use_shape_samples_exploration=False,
+            use_shape_samples_consolidation=False,
+            apply_leanness=LeannessPolicy.NEVER,
+        ),
+        rng=np.random.default_rng(0),
+    )
+    assert len(result.iterations) == 1
+    assert result.iterations[0].trimming_search_complete is False
+    assert result.termination_reason is SsoTerminationReason.GEOMETRY_UNAVAILABLE
+
+
 @pytest.mark.parametrize("case", ["trim", "rollback", "satisfied-purity"])
 def test_component_progress_measure_matches_the_accepted_iteration_state(
     case: str, caplog: pytest.LogCaptureFixture

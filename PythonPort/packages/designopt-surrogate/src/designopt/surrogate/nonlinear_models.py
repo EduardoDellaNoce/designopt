@@ -23,6 +23,7 @@ from designopt.core.arrays import FloatArray
 from designopt.surrogate.model_protocols import (
     FitFailureKind,
     Prediction,
+    _appended_training_matrices,
     _matrix,
     _OptimizerConvergenceError,
     _real_numeric_array,
@@ -355,18 +356,16 @@ class NonlinearSurrogate:
         -------
         Self
             This refitted nonlinear surrogate.
+
+        Raises
+        ------
+        ValueError
+            If shapes disagree or no new row is finite in every column.
         """
-        if self.design_samples is None or self.measures is None:
-            return self.fit(design_samples, measures)
-        x = _real_numeric_array(design_samples, "design_samples")
-        y = _real_numeric_array(measures, "measures")
-        if y.ndim == 1:
-            y = y[:, None]
-        if x.ndim != 2 or y.ndim != 2 or x.shape[0] != y.shape[0]:
-            raise ValueError("new data must be sample-major matrices with matching rows")
-        if x.shape[1] != self.design_samples.shape[1] or y.shape[1] != self.measures.shape[1]:
-            raise ValueError("new data dimensions must match the fitted data")
-        return self.fit(np.vstack((self.design_samples, x)), np.vstack((self.measures, y)))
+        x, y = _appended_training_matrices(
+            design_samples, measures, self.design_samples, self.measures
+        )
+        return self.fit(x, y)
 
     def predict(self, design_samples: FloatArray) -> Prediction:
         """Evaluate each fitted nonlinear or fallback response model.

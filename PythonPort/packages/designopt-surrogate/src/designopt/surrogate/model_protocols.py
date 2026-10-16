@@ -81,7 +81,12 @@ def _training_matrices(
     design_samples: FloatArray,
     measures: FloatArray,
 ) -> tuple[FloatArray, FloatArray]:
-    """Filter paired design/measure matrices to rows finite in every column."""
+    """Filter paired design/measure matrices to rows finite in every column.
+
+    Raise ``ValueError`` when the arrays are not paired sample-major matrices or no row is finite.
+    Every model family applies this rule to each update batch, so an update cannot
+    report success without adding a finite row.
+    """
     x = _real_numeric_array(design_samples, "design_samples")
     y = _real_numeric_array(measures, "measures")
     if y.ndim == 1:
@@ -500,6 +505,11 @@ class SurrogateModel(UpdatingModel, Protocol):
         -------
         Self
             The refitted model instance.
+
+        Notes
+        -----
+        New rows with NaN or infinite values may be discarded. Built-in models raise
+        ``ValueError`` when no new row is finite, because such an update adds no data.
         """
         ...
 

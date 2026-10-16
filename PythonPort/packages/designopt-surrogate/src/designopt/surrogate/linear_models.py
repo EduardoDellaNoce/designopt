@@ -16,7 +16,12 @@ from typing import Self
 import numpy as np
 
 from designopt.core.arrays import FloatArray
-from designopt.surrogate.model_protocols import Prediction, _matrix, _real_numeric_array
+from designopt.surrogate.model_protocols import (
+    Prediction,
+    _matrix,
+    _real_numeric_array,
+    _training_matrices,
+)
 
 
 @dataclass(slots=True)
@@ -164,13 +169,24 @@ class LinearSurrogate:
         -------
         Self
             This refitted model.
+
+        Raises
+        ------
+        ValueError
+            If shapes disagree, no new row is finite in every column, or the weights
+            are invalid.
+
+        Notes
+        -----
+        The combined data keep the new rows as supplied, so the weights stay aligned
+        with them. :meth:`fit` then removes rows with NaN or infinite values.
         """
         x = _real_numeric_array(design_samples, "design_samples")
         y = _real_numeric_array(measures, "measures")
         if y.ndim == 1:
             y = y[:, None]
-        if x.ndim != 2 or y.ndim != 2 or x.shape[0] != y.shape[0]:
-            raise ValueError("training data must be sample-major matrices with matching rows")
+        # Apply the shared training-row rule to the new batch: an update must add a finite row.
+        _training_matrices(x, y)
         if self.design_samples is not None and self.measures is not None:
             if x.shape[1] != self.design_samples.shape[1] or y.shape[1] != self.measures.shape[1]:
                 raise ValueError("new data dimensions must match the fitted data")

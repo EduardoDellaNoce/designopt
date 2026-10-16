@@ -601,11 +601,15 @@ def test_disabled_adaptation_supports_purity_endpoint_and_zero_geometry_toleranc
         BoxSsoOptions(maximum_purity_for_adaptation=1)
 
 
-def test_box_run_continues_after_an_incomplete_trim_and_reports_work_limit() -> None:
+@pytest.mark.parametrize(("exploration_iterations", "evaluation_cap"), [(2, None), (2, 4), (3, 4)])
+def test_box_run_continues_after_an_incomplete_trim_and_reports_work_limit(
+    exploration_iterations: int, evaluation_cap: int | None
+) -> None:
     """A one-pass cap leaves the first trim incomplete; the second trim completes.
 
-    The run uses both scheduled iterations and reports the incomplete trim
-    instead of the iteration limit.
+    Two-row batches use a four-row evaluation cap in two iterations. The cap therefore
+    ends the run at the end of a two-iteration schedule, or before a third iteration.
+    The incomplete trim takes precedence over the iteration or evaluation limit.
     """
 
     def evaluator(samples: np.ndarray) -> DesignEvaluation:
@@ -614,8 +618,9 @@ def test_box_run_continues_after_an_incomplete_trim_and_reports_work_limit() -> 
 
     options = BoxSsoOptions(
         number_samples=2,
-        maximum_exploration_iterations=2,
+        maximum_exploration_iterations=exploration_iterations,
         maximum_consolidation_iterations=0,
+        maximum_function_evaluations=evaluation_cap,
         maximum_trimming_passes=1,
         trimming_passes="full",
         adaptive_growth=False,

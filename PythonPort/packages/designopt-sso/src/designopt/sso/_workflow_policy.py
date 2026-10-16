@@ -237,12 +237,31 @@ def _reconcile_termination(
     total_evaluations: int,
     exploration_iterations: int,
     consolidation_iterations: int,
+    *,
+    incomplete_trim_reason: SsoTerminationReason | None,
 ) -> SsoTerminationReason:
-    """Classify budget exhaustion without overriding more specific outcomes.
+    """Classify a stop at a general limit without overriding more specific outcomes.
 
-    Convergence, invalid samples, and incomplete work keep their observed
-    precedence. Logical evaluation budgets admit whole scheduled batches.
+    ``reason`` is the reason observed when the iteration loops end.
+    ``incomplete_trim_reason`` is ``WORK_LIMIT`` or ``GEOMETRY_UNAVAILABLE`` when any
+    trimming search was incomplete, and ``None`` otherwise.
+    An incomplete trim does not stop a run. If the run then stops at its iteration limit
+    or its evaluation limit, the incomplete-trim reason replaces that limit.
+    Otherwise, a run that completes its iteration schedule reports ``EVALUATION_LIMIT``
+    when the next scheduled batch does not fit the remaining evaluation budget.
+    Convergence, invalid samples, and work or geometry stops inside the loop keep their reason.
+
+    An iteration or evaluation limit states only that the run used its schedule or budget.
+    An incomplete-trim reason also states that a trimming search stopped before it
+    finished, so a complete search could have changed the returned geometry.
+    The specific reason therefore takes precedence over both general limits.
+    Logical evaluation budgets admit whole scheduled batches.
     """
+    if incomplete_trim_reason is not None and reason in (
+        SsoTerminationReason.ITERATION_LIMIT,
+        SsoTerminationReason.EVALUATION_LIMIT,
+    ):
+        return incomplete_trim_reason
     if (
         reason is not SsoTerminationReason.ITERATION_LIMIT
         or options.maximum_function_evaluations is None

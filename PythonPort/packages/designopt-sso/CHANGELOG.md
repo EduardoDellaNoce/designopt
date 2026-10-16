@@ -279,6 +279,12 @@
 - Behavior change: an incomplete trim no longer stops a component run; the search continues, as box runs already did.
   When a box or component run then reaches its iteration limit, it reports `work-limit` (or `geometry-unavailable`)
   instead of `iteration-limit`. Before, box runs reported `iteration-limit` once a later trim completed.
+- Behavior change: the `maximum_function_evaluations` limit no longer hides an incomplete trim in box and component runs.
+  A run with an incomplete trim that then reaches this limit reports `work-limit` (or `geometry-unavailable`) instead of
+  `evaluation-limit`. This holds when the budget ends at the last scheduled iteration and when it stops the schedule
+  early. Before, these runs reported `evaluation-limit`, although an iteration record showed
+  `trimming_search_complete=False`. Specific outcomes take precedence over a general evaluation limit.
+  Runs without an incomplete trim are unchanged.
 
 - Correct corner geometry and vectorization help. Explain stable trimming ties, family array layouts, solver-option precedence, and growth clipping.
 - Label gray projection points as physically infeasible or model rejected. Model rejection does not establish physical infeasibility.

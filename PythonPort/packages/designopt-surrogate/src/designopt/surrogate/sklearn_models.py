@@ -31,6 +31,7 @@ from designopt.surrogate.model_protocols import (
     Prediction,
     _measure_selection_indices,
     _real_numeric_array,
+    _training_matrices,
     validate_prediction_batch,
 )
 
@@ -328,6 +329,17 @@ class SklearnRegressorSurrogate:
         -------
         Self
             This refitted adapter.
+
+        Raises
+        ------
+        ValueError
+            If shapes disagree, no new row is finite in every column, or the weights
+            or metadata are invalid.
+
+        Notes
+        -----
+        The combined data keep the new rows as supplied, so weights and row metadata
+        stay aligned with them. :meth:`fit` then removes rows with NaN or infinite values.
         """
         if self.design_samples is None or self.measures is None:
             return self.fit(
@@ -337,8 +349,8 @@ class SklearnRegressorSurrogate:
         y = _real_numeric_array(measures, "measures")
         if y.ndim == 1:
             y = y[:, None]
-        if x.ndim != 2 or y.ndim != 2 or x.shape[0] != y.shape[0]:
-            raise ValueError("new data must be sample-major matrices with matching rows")
+        # Apply the shared training-row rule to the new batch: an update must add a finite row.
+        _training_matrices(x, y)
         if x.shape[1] != self.design_samples.shape[1] or y.shape[1] != self.measures.shape[1]:
             raise ValueError("new data dimensions must match the fitted data")
         new_weights = observation_weights(sample_weight, x.shape[0])

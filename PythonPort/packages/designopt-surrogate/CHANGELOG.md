@@ -31,6 +31,13 @@
   The mean of a constant column is no longer set to that constant. So a constant residual can now give a
   mean absolute deviation and residual standard deviation of rounding size, such as 1.4e-17 for five residuals of 0.1.
   Before, both were exactly zero.
+- Behavior change: `LinearSurrogate.update`, `NonlinearSurrogate.update`, and `SklearnRegressorSurrogate.update` raise
+  `ValueError` ("no finite training samples are available") when no new row is finite in every design and measure
+  column. Before, they refit the unchanged training data and returned normally, so the update appeared to succeed.
+  `PolynomialSurrogate`, `CascadeForwardSurrogate`, and `GaussianProcessSurrogate` already raised this error.
+  Update batches with mismatched rows in `NonlinearSurrogate`, or in a fitted `SklearnRegressorSurrogate`, now report
+  "training data must be sample-major matrices with matching rows", as the other families do.
+  Updates with at least one finite new row are unchanged. Learning workflows pass finite measures and are unchanged.
 - Behavior change: Acquisition queries request latent uncertainty only through the optional method
   `predict_latent(design_samples)`. `GaussianProcessSurrogate` provides it, and it equals
   `predict(design_samples, uncertainty_kind="latent")`. Active learning, the acquisition samplers, the candidate

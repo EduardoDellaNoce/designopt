@@ -162,7 +162,8 @@ def _unavailable_trim(regions: Sequence[CandidateRegion], status: str) -> Compon
     """Return an incomplete no-cut trim that keeps the last accepted component regions.
 
     Use this result when a trimmed region cannot be measured.
-    The orchestrator then keeps regions that already have a measure, and stops with ``status``.
+    The orchestrator then keeps regions that already have a measure and continues the run.
+    ``status`` selects the incomplete-trim termination reason.
     """
     return ComponentTrimResult(
         tuple(regions),
@@ -854,7 +855,7 @@ def optimize_components(
                     )
                 except GeometryUnavailableError as error:
                     # A trimmed region could not be measured. Keep the last accepted
-                    # regions; the incomplete search then stops with a truthful reason.
+                    # regions and continue; the run reports the incomplete trim.
                     trim, order_time = _unavailable_trim(regions, error.status), 0.0
                 trim_time = max(perf_counter() - start - order_time, 0.0)
                 after_regions, after_measure = trim.regions, trim.component_measure
@@ -1128,20 +1129,16 @@ def optimize_components(
         if any(value is None for value in final_values)
         else np.asarray(final_values, dtype=float)
     )
+    # An incomplete trim does not stop the search. A run that then reaches its
+    # iteration or evaluation limit reports the incomplete trim instead of that limit.
     termination_reason = _reconcile_termination(
         termination_reason,
         config,
         total_evaluations,
         exploration_iterations,
         consolidation_iterations,
+        incomplete_trim_reason=incomplete_trim_reason,
     )
-    # An incomplete trim does not stop the search. If the run then reaches its
-    # iteration limit, report the incomplete trim instead of that limit.
-    if (
-        incomplete_trim_reason is not None
-        and termination_reason is SsoTerminationReason.ITERATION_LIMIT
-    ):
-        termination_reason = incomplete_trim_reason
     if (
         termination_reason is SsoTerminationReason.INVALID_SAMPLE
         and all(record.number_acceptable_designs == 0 for record in records)

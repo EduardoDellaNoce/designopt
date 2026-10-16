@@ -99,11 +99,28 @@ def test_update_appends_only_finite_new_rows(factory: Callable[[], SurrogateMode
     assert_allclose(model.measures, [[1.0, 3.0], [3.0, 5.0], [5.0, 7.0]], atol=1e-12)
 
 
-def test_polynomial_update_requires_a_finite_new_observation() -> None:
+@pytest.mark.parametrize(
+    "factory",
+    [
+        pytest.param(linear_model, id="linear"),
+        pytest.param(affine_polynomial, id="polynomial"),
+        pytest.param(NonlinearSurrogate, id="nonlinear"),
+        pytest.param(
+            lambda: cascade_forward_network_surrogate(
+                hidden_layer_sizes=(2,), maximum_iterations=20, random_state=0
+            ),
+            id="cascade",
+        ),
+        pytest.param(GaussianProcessSurrogate, id="gaussian-process"),
+        pytest.param(lambda: SklearnRegressorSurrogate(LinearRegression()), id="sklearn"),
+    ],
+)
+def test_update_requires_a_finite_new_observation(factory: Callable[[], SurrogateModel]) -> None:
     """Existing data does not turn an entirely invalid new batch into a successful update."""
-    model = PolynomialSurrogate(degree=1).fit(np.array([[0.0], [1.0]]), np.array([1.0, 3.0]))
+    x = np.array([[0.0], [1.0], [2.0]])
+    model = factory().fit(x, np.column_stack((1 + 2 * x[:, 0], 3 + 2 * x[:, 0])))
     with pytest.raises(ValueError, match="finite"):
-        model.update(np.array([[np.nan]]), np.array([1.0]))
+        model.update(np.array([[np.nan]]), np.array([[1.0, 2.0]]))
 
 
 @pytest.mark.parametrize("factory", AFFINE_FAMILIES)
