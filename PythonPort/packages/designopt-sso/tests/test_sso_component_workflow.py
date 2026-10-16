@@ -13,7 +13,7 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from typing import Never
 
@@ -423,6 +423,75 @@ def test_component_run_stops_with_work_limit_when_a_region_cannot_be_measured() 
     assert not result.iterations[-1].trimming_search_complete
     assert result.final_component_measure is not None
     np.testing.assert_allclose(result.final_component_measure, [0.0, 0.0], atol=1e-12)
+
+
+def test_unavailable_hull_refit_leaves_the_trim_incomplete_and_keeps_the_region() -> None:
+    """Removing the rejected row (0, 0.9) leaves the thin triangle as the new inside evidence.
+
+    Its normalized refit fails the facet consistency check, so no removal is available.
+    The run keeps the zero-growth box hull, of area 3 * 0.5 = 1.5, with all four rows inside.
+    """
+    rows = np.array([[-1.0, 0.7], [0.0, 0.7001], [1.0, 0.7], [0.0, 0.9]])
+    result = optimize_components(
+        MappingEvaluator(lambda designs: designs[:, 1:2], performance_upper=np.array([0.8])),
+        Box([-1.5, 0.5], [1.5, 1.0]),
+        Box([-2.0, -1.5], [2.0, 1.5]),
+        ComponentLayout(([0, 1],), 2),
+        options=ComponentSsoOptions(
+            candidate_factories=partial(ConvexHullRegion, normalize_variables=True),
+            candidate_sampler=_fixed_candidate_sampler(rows),
+            number_samples=4,
+            maximum_exploration_iterations=1,
+            maximum_consolidation_iterations=0,
+            growth_rate=0.0,
+            adaptive_growth=False,
+            use_padding=False,
+            use_shape_samples_exploration=False,
+        ),
+        rng=np.random.default_rng(1),
+    )
+    assert result.termination_reason is SsoTerminationReason.GEOMETRY_UNAVAILABLE
+    assert result.iterations[-1].trimming_search_complete is False
+    assert {item.status for item in result.trimming_geometry_evidence} == {"hull-consistency"}
+    region = result.candidate_regions[0]
+    assert region.measure == pytest.approx(1.5, rel=1e-12)
+    assert np.all(region.classify(rows).is_inside)
+
+
+def test_growth_that_cannot_refit_a_hull_stops_with_the_supplied_region() -> None:
+    """A plain fit of the thin triangle passes the facet consistency check.
+
+    Zero growth refits the same vertices in unit coordinates, where the check fails.
+    The run therefore stops before it evaluates a design.
+    """
+    domain = Box([-2.0, -1.5], [2.0, 1.5])
+    plain = ConvexHullRegion.fit(domain, [[-1.0, 0.7], [0.0, 0.7001], [1.0, 0.7]], [True] * 3)
+    region = replace(plain, normalize_variables=True)
+    evaluated: list[int] = []
+
+    def model(designs: FloatArray) -> FloatArray:
+        """Record each evaluated batch."""
+        evaluated.append(len(designs))
+        return designs[:, 1:2]
+
+    result = optimize_components(
+        MappingEvaluator(model, performance_upper=np.array([0.8])),
+        (region,),
+        domain,
+        ComponentLayout(([0, 1],), 2),
+        options=ComponentSsoOptions(
+            number_samples=4,
+            maximum_exploration_iterations=1,
+            maximum_consolidation_iterations=0,
+            growth_rate=0.0,
+            adaptive_growth=False,
+        ),
+        rng=np.random.default_rng(1),
+    )
+    assert result.termination_reason is SsoTerminationReason.GEOMETRY_UNAVAILABLE
+    assert evaluated == []
+    assert result.iterations == ()
+    assert result.candidate_regions == (region,)
 
 
 def test_previous_evaluations_are_reused_without_reevaluation() -> None:

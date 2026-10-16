@@ -77,6 +77,20 @@ def _local_facet_projections(
     return projections, tolerances
 
 
+class HullConsistencyError(ValueError):
+    """Report hull facets that disagree with their points by more than the rounding allowance.
+
+    :class:`ConvexPolytope` raises this error when an equation does not pass through its facet
+    vertices, or when a point lies outside a facet. :func:`convex_hull` also raises it when Qhull
+    stops with an error.
+
+    Qhull computes facets in floating-point arithmetic. For a nearly degenerate point set, its
+    rounding error can exceed the allowance of the checks. A caller that computes the hull from
+    its own points can therefore report the hull as unavailable. A caller that supplies the
+    equations has supplied invalid hull data. The error is a ``ValueError``.
+    """
+
+
 @dataclass(frozen=True, slots=True, eq=False)
 class ConvexPolytope(ImmutableArrayRecord):
     """Store a full-dimensional convex hull and its outward facet equations.
@@ -98,10 +112,13 @@ class ConvexPolytope(ImmutableArrayRecord):
 
     Raises
     ------
-    ValueError
+    HullConsistencyError
         If an equation does not pass through its facet vertices within the allowance below,
         or a point lies outside a facet by more than ten floating-point spacings of its local
         projection scale.
+    ValueError
+        If the arrays do not describe facets of the point dimension, a normal is zero, or the
+        measure is negative or not finite.
 
     Notes
     -----
@@ -143,12 +160,12 @@ class ConvexPolytope(ImmutableArrayRecord):
         )
         tolerance = 64.0 * np.finfo(float).eps * np.maximum(scale, np.abs(equations[:, -1, None]))
         if np.any(np.abs(residuals) > tolerance):
-            raise ValueError("equations must agree with their facet vertices")
+            raise HullConsistencyError("equations must agree with their facet vertices")
         projection, tolerance = _local_facet_projections(
             points, references[:, 0], normals, np.ptp(points, axis=0)
         )
         if np.any(projection > tolerance):
-            raise ValueError("equations must orient every hull point inward")
+            raise HullConsistencyError("equations must orient every hull point inward")
         if not np.isfinite(self.measure) or self.measure < 0.0:
             raise ValueError("measure must be nonnegative and finite")
         object.__setattr__(self, "points", points)
@@ -293,8 +310,12 @@ def convex_hull(points: object) -> ConvexPolytope:
     Raises
     ------
     ValueError
-        If points are empty, confined to an affine space with fewer independent directions
-        than coordinate columns, or Qhull cannot construct a nondegenerate hull.
+        If points are empty or confined to an affine space with fewer independent directions
+        than coordinate columns.
+    HullConsistencyError
+        If Qhull cannot construct a nondegenerate hull, or its facets fail the
+        :class:`ConvexPolytope` checks. Rounding in the facet computation causes both failures
+        for points that pass the rank test.
     """
 
     samples = as_samples(points)
@@ -316,7 +337,7 @@ def convex_hull(points: object) -> ConvexPolytope:
     try:
         hull = ScipyConvexHull(local_samples)
     except QhullError as error:
-        raise ValueError("unable to construct a nondegenerate convex hull") from error
+        raise HullConsistencyError("unable to construct a nondegenerate convex hull") from error
     equations = np.asarray(hull.equations, dtype=np.float64).copy()
     equations[:, -1] -= equations[:, :-1] @ local_origin
     return ConvexPolytope(

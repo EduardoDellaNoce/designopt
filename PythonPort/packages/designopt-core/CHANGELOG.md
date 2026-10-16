@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Behavior change: `ConvexPolytope` and `convex_hull` raise the new `HullConsistencyError`, a `ValueError`, when a
+  facet equation does not pass through its facet vertices or a point lies outside a facet. `convex_hull` also raises
+  it when Qhull fails. Before, both raised a plain `ValueError` with the same message. A caller that computes a hull
+  from its own points can now report this rounding failure as unavailable geometry instead of invalid input.
+  The checks and their allowances are unchanged, so every hull that they accepted before is unchanged.
 - The README now holds the core method explanations and contracts from the removed `docs/core-numerics.md`,
   `docs/contracts.md`, and `docs/api/core.md`: deficit conversion and scoring with a worked example, the
   normalization-factor order, the conversion and scoring policies, `evaluate_samples` output shapes, the mapping

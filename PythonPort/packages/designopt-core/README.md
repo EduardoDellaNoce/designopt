@@ -202,6 +202,10 @@ It does not require the explicit quadratic-form matrix.
 The section "Supported numeric domain" states the radius and `quadratic_form` signals outside the domain.
 A convex-hull facet is a boundary face.
 Facet construction requires points that span every coordinate direction.
+`ConvexPolytope` checks that each facet equation passes through its facet vertices and keeps every hull point inside,
+within a rounding allowance. Equations that fail a check raise `HullConsistencyError`, a `ValueError`.
+`convex_hull` also raises it when Qhull fails. For nearly degenerate points, Qhull rounding can exceed the allowance.
+A caller that computes a hull from its own points can therefore report this error as unavailable geometry.
 Linear-programming (LP) membership also supports segments, planes, and single-point hulls.
 The LP method tests whether nonnegative weights that sum to one can express each query as a convex combination.
 LP membership scores are `-1` for feasible, `1` for infeasible, and `NaN` for another solver status.

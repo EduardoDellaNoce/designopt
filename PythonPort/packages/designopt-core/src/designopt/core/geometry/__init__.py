@@ -14,6 +14,7 @@ from __future__ import annotations
 from designopt.core.geometry.box import Box, bounding_boxes, grow_box, points_in_box
 from designopt.core.geometry.convex_hull import (
     ConvexPolytope,
+    HullConsistencyError,
     compute_convex_hull,
     convex_hull,
     find_convex_hull_facet_normal_inside,
@@ -34,6 +35,7 @@ __all__: list[str] = [
     "Box",
     "ConvexPolytope",
     "Ellipsoid",
+    "HullConsistencyError",
     "bounding_boxes",
     "circle_2d",
     "compute_convex_hull",

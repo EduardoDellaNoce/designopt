@@ -292,6 +292,23 @@ def test_subnormal_normalized_hull_reports_unrepresentable_physical_facets() -> 
     assert caught.value.status == "arithmetic-unavailable"
 
 
+def test_thin_normalized_hull_reports_facets_that_disagree_with_its_evidence() -> None:
+    """The unit coordinate (y + 1.5) / 3 rounds by up to 5.6e-17.
+
+    The slanted facets of this thin triangle have a projection scale near 1e-4. Their allowance
+    of ten floating-point spacings is therefore near 1.4e-19. The rounding of the stored vertices
+    against the transformed facets exceeds this allowance about 800 times.
+    """
+    with pytest.raises(GeometryUnavailableError) as caught:
+        ConvexHullRegion.fit(
+            Box([-2.0, -1.5], [2.0, 1.5]),
+            [[-1.0, 0.7], [0.0, 0.7001], [1.0, 0.7]],
+            [True, True, True],
+            normalize_variables=True,
+        )
+    assert caught.value.status == "hull-consistency"
+
+
 @pytest.mark.parametrize("width", [1.0, 1e-20])
 @pytest.mark.parametrize("normalize_direction", [False, True])
 def test_square_hull_growth_preserves_direction_after_unit_change(

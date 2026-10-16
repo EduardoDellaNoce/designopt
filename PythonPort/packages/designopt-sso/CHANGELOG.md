@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- Behavior change: a component run no longer crashes when a convex-hull fit fails its facet consistency check.
+  - `ConvexHullRegion.fit` raises `GeometryUnavailableError` with the new status `hull-consistency` when Qhull fails,
+    or when the facets disagree with the inside evidence by more than the rounding allowance of the core
+    `ConvexPolytope` check. Before, the core `ValueError` escaped from trimming and growth.
+  - Component trimming records such a refit as an unavailable proposal and keeps the safe regions. A run that then
+    reaches its iteration limit reports `geometry-unavailable`.
+  - A grown region that cannot be constructed stops the run before sampling. The run keeps the last accepted regions
+    and reports `geometry-unavailable`, or `work-limit` for a budget status. This also applies to the planar growth
+    arithmetic error, which escaped before.
+  - The rounding allowance is unchanged, because it also decides default hull membership. A normalized fit fails it
+    most often: unit coordinates round by up to about 1e-16, and a thin hull has a much smaller allowance. For
+    example, the triangle (-1, 0.7), (0, 0.7001), (1, 0.7) in [-2, 2] x [-1.5, 1.5] exceeds it about 800 times.
+  - Example: `optimize_components` with `partial(ConvexHullRegion, normalize_variables=True)` and
+    `partial(PlanarRegion, growth_direction_type="away-from-center")` on a two-component four-variable problem,
+    40 samples, 6 iterations, and seed 19 raised `ValueError: equations must orient every hull point inward` in its
+    fourth iteration. It now completes six iterations and reports `geometry-unavailable` with `hull-consistency`
+    evidence.
+  - Evidence: a probe recorded 26,764 fixed-seed outputs of every public route of `designopt.sso.regions`, before and
+    after the change. All outputs except the run above are bit-identical. Default box and component runs
+    (`x0**2 <= 1` and `x1**2 <= 0.25` on [-2, 2] x [-1, 1], seeds 19 and 7) are bit-identical.
 - The Box X-Ray engine keeps one copy of each result and decides freshness in one place. Results are unchanged.
   - Each `ProjectionEvaluation` of a session carries its normalized deficits and the evaluator metadata in
     `evaluator_output`. Before, a parallel `evaluation_data` tuple held them, and every reader joined it by index.

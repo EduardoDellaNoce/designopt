@@ -19,7 +19,13 @@ from itertools import product
 import numpy as np
 
 from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, as_float_array
-from designopt.core.geometry import Box, ConvexPolytope, convex_hull, grow_box
+from designopt.core.geometry import (
+    Box,
+    ConvexPolytope,
+    HullConsistencyError,
+    convex_hull,
+    grow_box,
+)
 
 from .._geometry_policy import GeometryUnavailableError
 from ._planar_geometry import unit_directions
@@ -222,9 +228,12 @@ class ConvexHullRegion(ImmutableArrayRecord):
         Raises
         ------
         GeometryUnavailableError
-            With ``normalize_variables=True``, a physical facet coefficient or the
-            physical volume is outside the floating-point range. Its status is
-            ``arithmetic-unavailable``.
+            Status ``arithmetic-unavailable``: with ``normalize_variables=True``, a physical
+            facet coefficient or the physical volume is outside the floating-point range.
+            Status ``hull-consistency``: Qhull fails, or the facets disagree with the inside
+            evidence by more than the rounding allowance of
+            :class:`~designopt.core.geometry.ConvexPolytope`. The check applies in the fit
+            coordinates and in the stored physical coordinates.
 
         Notes
         -----
@@ -239,6 +248,12 @@ class ConvexHullRegion(ImmutableArrayRecord):
         A coefficient that loses its nonzero direction or a volume that is not finite
         or underflows to zero raises the error above. The fit never rescales the
         planes, so an explicit absolute facet tolerance keeps its meaning.
+
+        Qhull computes the facets in floating-point arithmetic. For nearly degenerate
+        evidence, its rounding error can exceed the allowance of the consistency check.
+        A normalized fit adds the rounding of the unit coordinates and of the transformed
+        coefficients. The same allowance decides default membership, so the fit does not
+        relax it. It reports the hull as unavailable instead of as invalid evidence.
         """
         points = _points(samples, bounds.dimension)
         labels = _binary_labels(is_inside, points.shape[0])
@@ -250,48 +265,57 @@ class ConvexHullRegion(ImmutableArrayRecord):
         if selected.shape[0] <= bounds.dimension:
             raise ValueError("a full-dimensional convex hull needs at least dimension + 1 points")
         hull_points = bounds.unit_coordinates(selected) if normalize_variables else selected
-        hull = convex_hull(hull_points)
-        equations = hull.equations
-        volume = hull.measure
-        if normalize_variables:
-            scale = np.where(bounds.lengths > 0, bounds.lengths, 1.0)
-            with np.errstate(over="ignore", under="ignore", invalid="ignore"):
-                normal = equations[:, :-1] / scale
-                physical_equations = np.column_stack(
-                    (normal, equations[:, -1] - normal @ bounds.lower)
-                )
-                # Multiply the plain side lengths so the check below reports an overflowing
-                # volume as unavailable. Box.measure would raise ValueError instead.
-                volume = hull.measure * float(np.prod(bounds.lengths))
-            # A facet coefficient that underflows to zero would change membership.
-            if (
-                not np.all(np.isfinite(physical_equations))
-                or np.any((equations[:, :-1] != 0.0) & (normal == 0.0))
-                or not np.isfinite(volume)
-                or (hull.measure > 0.0 and volume == 0.0)
-            ):
-                raise GeometryUnavailableError(
-                    "physical hull facet arithmetic is outside the floating-point range",
-                    status="arithmetic-unavailable",
-                )
-            equations = physical_equations
-        hull_vertices = np.unique(hull.facets)
-        shape = np.zeros(points.shape[0], dtype=bool)
-        shape[np.flatnonzero(labels)[hull_vertices]] = True
-        return cls(
-            bounds,
-            selected[hull_vertices],
-            equations,
-            volume,
-            RegionDefinition(points, labels, shape),
-            sampling_box_slack,
-            normalize_variables,
-            normalize_growth_direction,
-            classification_tolerance=classification_tolerance,
-            trimming_options=PlanarTrimmingOptions()
-            if trimming_options is None
-            else trimming_options,
-        )
+        # The facets must agree with the points within a rounding allowance. convex_hull checks
+        # this in the fit coordinates, and the constructor checks the stored physical facets.
+        # A failure means that floating-point Qhull facets are unavailable for valid evidence.
+        try:
+            hull = convex_hull(hull_points)
+            equations = hull.equations
+            volume = hull.measure
+            if normalize_variables:
+                scale = np.where(bounds.lengths > 0, bounds.lengths, 1.0)
+                with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+                    normal = equations[:, :-1] / scale
+                    physical_equations = np.column_stack(
+                        (normal, equations[:, -1] - normal @ bounds.lower)
+                    )
+                    # Multiply the plain side lengths so the check below reports an overflowing
+                    # volume as unavailable. Box.measure would raise ValueError instead.
+                    volume = hull.measure * float(np.prod(bounds.lengths))
+                # A facet coefficient that underflows to zero would change membership.
+                if (
+                    not np.all(np.isfinite(physical_equations))
+                    or np.any((equations[:, :-1] != 0.0) & (normal == 0.0))
+                    or not np.isfinite(volume)
+                    or (hull.measure > 0.0 and volume == 0.0)
+                ):
+                    raise GeometryUnavailableError(
+                        "physical hull facet arithmetic is outside the floating-point range",
+                        status="arithmetic-unavailable",
+                    )
+                equations = physical_equations
+            hull_vertices = np.unique(hull.facets)
+            shape = np.zeros(points.shape[0], dtype=bool)
+            shape[np.flatnonzero(labels)[hull_vertices]] = True
+            return cls(
+                bounds,
+                selected[hull_vertices],
+                equations,
+                volume,
+                RegionDefinition(points, labels, shape),
+                sampling_box_slack,
+                normalize_variables,
+                normalize_growth_direction,
+                classification_tolerance=classification_tolerance,
+                trimming_options=PlanarTrimmingOptions()
+                if trimming_options is None
+                else trimming_options,
+            )
+        except HullConsistencyError as error:
+            raise GeometryUnavailableError(
+                "hull facets disagree with the inside evidence beyond the rounding allowance",
+                status="hull-consistency",
+            ) from error
 
     @property
     def sampling_box(self) -> Box:
@@ -538,7 +562,7 @@ class ConvexHullRegion(ImmutableArrayRecord):
         TrimmingGeometryUnavailableError
             Remaining inside evidence cannot span a full-dimensional hull.
         GeometryUnavailableError
-            Physical facet coefficients cannot be represented reliably.
+            The refit hull is unavailable. :meth:`fit` states the statuses.
 
         Notes
         -----
@@ -577,6 +601,11 @@ class ConvexHullRegion(ImmutableArrayRecord):
         -------
         ConvexHullRegion
             New read-only region expanded within its design bounds.
+
+        Raises
+        ------
+        GeometryUnavailableError
+            The refit hull is unavailable. :meth:`fit` states the statuses.
 
         Notes
         -----

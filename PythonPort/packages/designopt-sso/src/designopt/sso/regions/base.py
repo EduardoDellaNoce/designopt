@@ -704,6 +704,11 @@ class CandidateRegion(RegionQuery, Protocol):
         -------
         Self
             New read-only region expanded within its design bounds.
+
+        Raises
+        ------
+        GeometryUnavailableError
+            The grown geometry cannot be constructed or represented.
         """
         ...
 

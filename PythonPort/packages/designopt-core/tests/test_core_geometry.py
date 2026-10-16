@@ -19,7 +19,9 @@ from numpy.testing import assert_allclose, assert_array_equal
 
 from designopt.core.geometry import (
     Box,
+    ConvexPolytope,
     Ellipsoid,
+    HullConsistencyError,
     bounding_boxes,
     circle_2d,
     compute_convex_hull,
@@ -112,6 +114,25 @@ def test_convex_hull_with_a_vertex_at_the_coordinate_origin() -> None:
     hull = convex_hull(points)
     assert hull.measure == pytest.approx(0.04, abs=1e-14)
     assert_array_equal(hull.classify(points)[0], [True, True, True])
+
+
+@pytest.mark.parametrize(
+    "equations",
+    [
+        [[0.0, -1.0, 0.0], [1.0, 1.0, -2.0], [-1.0, 0.0, 0.0]],
+        [[0.0, -1.0, 0.0], [1.0, 1.0, -1.0], [-1.0, 0.0, 0.0]],
+    ],
+    ids=["facet-misses-its-vertices", "point-outside-a-facet"],
+)
+def test_polytope_reports_facets_that_disagree_with_their_points(equations: object) -> None:
+    """The triangle (0, 0), (1, 0), (0, 1) has the facets y >= 0, x + y <= 1, and x >= 0.
+
+    The offset -2 gives the facet vertices (1, 0) and (0, 1) the residual -1 instead of 0.
+    The extra point (2, 2) has x + y = 4, so it lies outside the facet x + y <= 1.
+    """
+    points = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [2.0, 2.0]]
+    with pytest.raises(HullConsistencyError, match="equations"):
+        ConvexPolytope(points, [[0, 1], [1, 2], [2, 0]], equations, 0.5)
 
 
 def test_convex_hull_classification_is_translation_scale_and_rotation_invariant() -> None:

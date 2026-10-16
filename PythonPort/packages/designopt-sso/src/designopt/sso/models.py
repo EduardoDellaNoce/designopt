@@ -701,7 +701,7 @@ class SsoOptimizationResult(ImmutableArrayRecord):
 class SsoTerminationReason(StrEnum):
     """Reason a stochastic search stopped; this is not a feasibility proof.
 
-    ``geometry-unavailable`` means requested trimming or leanness arithmetic
+    ``geometry-unavailable`` means requested growth, trimming, or leanness arithmetic
     could not preserve representable geometry. Safe available work is retained.
     This reason differs from ``work-limit``, which reports an exhausted work budget.
     An unavailable trimming search cannot certify convergence.
@@ -760,7 +760,7 @@ class ComponentOptimizationResult(SsoOptimizationResult):
         Chronological read-only optimization iteration records.
     termination_reason : SsoTerminationReason
         Observed stopping condition, separate from sampled feasibility.
-        ``GEOMETRY_UNAVAILABLE`` retains safe regions when proposal arithmetic
+        ``GEOMETRY_UNAVAILABLE`` retains safe regions when grown or trimmed geometry
         is unavailable. It cannot certify convergence or imply an exhausted work budget.
     final_measure : float | None
         Product measure of returned regions after final leanness, when known.

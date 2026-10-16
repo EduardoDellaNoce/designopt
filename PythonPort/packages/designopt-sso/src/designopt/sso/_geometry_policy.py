@@ -19,8 +19,8 @@ class GeometryUnavailableError(ValueError):
     message : str
         Description of the unavailable operation.
     status : str
-        ``work-limit``, ``arithmetic-unavailable``, or ``membership-tolerance``.
-        Invalid user inputs use ordinary validation errors instead.
+        ``work-limit``, ``arithmetic-unavailable``, ``membership-tolerance``, or
+        ``hull-consistency``. Invalid user inputs use ordinary validation errors instead.
     """
 
     def __init__(self, message: str, *, status: str) -> None:
@@ -39,7 +39,8 @@ class GeometryEvidence:
     complete : bool
         Whether the change was calculated and can support convergence.
     status : str
-        ``complete``, ``work-limit``, ``arithmetic-unavailable``, or ``membership-tolerance``.
+        ``complete``, ``work-limit``, ``arithmetic-unavailable``, ``membership-tolerance``, or
+        ``hull-consistency``.
     """
 
     change: float | None

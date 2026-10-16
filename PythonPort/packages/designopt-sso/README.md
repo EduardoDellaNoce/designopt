@@ -284,6 +284,12 @@ Argument validation errors remain errors in both methods.
 Fitted hulls store physical facet equations, even when `normalize_variables=True` fits in unit-domain coordinates.
 The fit divides each unit-domain coefficient by its domain width and multiplies the unit volume by the domain measure.
 It does not rescale the result, because a rescaled equation would change an explicit absolute facet tolerance.
+Qhull computes the facets in floating-point arithmetic. The facets must agree with the hull points within the rounding
+allowance of the core `ConvexPolytope` check, in the fit coordinates and in the stored physical coordinates.
+For nearly degenerate inside evidence, the rounding error can exceed this allowance. A normalized fit adds the rounding
+of its coordinate transformation. The same allowance decides default membership, so the fit does not relax it.
+`ConvexHullRegion.fit` then raises `GeometryUnavailableError` with `hull-consistency` status: the evidence is valid,
+but its hull is unavailable. Component trimming records such a refit as an unavailable proposal.
 
 Corner redundancy proofs check cell interiors and boundary faces in an anchor partition.
 Membership is constant within each partition piece, so one representative suffices for each piece.
@@ -488,9 +494,12 @@ A custom `growth_adaptation` receives clipped purity, target purity, dimension, 
 Unpacking it yields the box and measure.
 `ComponentTrimResult` reports the corresponding component search data.
 `trimming_geometry_evidence` retains proposal or application failures that prevent a complete trimming search.
-Arithmetic or uncertifiable membership yields `GEOMETRY_UNAVAILABLE`; exclusively budget-limited evidence yields `WORK_LIMIT`.
+Evidence with any status except `work-limit` yields `GEOMETRY_UNAVAILABLE`.
+Exclusively budget-limited evidence yields `WORK_LIMIT`.
 The unavailable cut could still improve the region, so `GEOMETRY_UNAVAILABLE` cannot certify convergence.
 The optimizer retains its safe current regions and does not label an incomplete trimming search converged.
+A component run stops before sampling when it cannot construct or measure a grown region.
+It keeps the last accepted regions and reports `work-limit` for a budget status and `geometry-unavailable` otherwise.
 Iteration records retain these values when available.
 Caller-supplied functions may omit search-work data as `None`.
 The returned geometry determines residual exclusions, independently of missing diagnostics from a caller-supplied function.

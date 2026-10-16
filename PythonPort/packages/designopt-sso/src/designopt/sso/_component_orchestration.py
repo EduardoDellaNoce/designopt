@@ -651,7 +651,19 @@ def optimize_components(
                     )
                     adapt_time = perf_counter() - start
                 start = perf_counter()
-                before_regions = tuple(region.expanded(rate) for region in regions)
+                # A grown region can be unavailable, for example when a hull refit fails its
+                # consistency check. Stop with the last accepted regions, as for a grown
+                # measure that cannot be estimated below.
+                try:
+                    before_regions = tuple(region.expanded(rate) for region in regions)
+                except GeometryUnavailableError as error:
+                    termination_reason = (
+                        SsoTerminationReason.WORK_LIMIT
+                        if error.status == "work-limit"
+                        else SsoTerminationReason.GEOMETRY_UNAVAILABLE
+                    )
+                    trimming_stopped = True
+                    break
                 grow_time = perf_counter() - start
             else:
                 before_regions = regions
