@@ -2,6 +2,51 @@
 
 ## Unreleased
 
+- Planar detailed redundancy checks reuse their proofs. Results are unchanged.
+  - The check keeps a cut only with a non-redundancy witness: a point of the bounds that satisfies every other cut
+    and violates this cut. The minimizer of the redundancy linear program is such a witness.
+  - A `PlanarRegion` from `updated` keeps the witnesses of its last check as private state. The next check keeps a
+    cut directly when its witness still satisfies every other cut, new cuts included. It solves linear programs only
+    for new cuts and for cuts whose witness a new cut excludes.
+  - In exact arithmetic, a witness keeps exactly the cuts that the linear programs keep. The witness check accepts the
+    other cuts within the membership rounding allowance, so a decision can differ only when a linear-program minimum
+    lies within rounding of the redundancy threshold.
+  - Evidence: two probes with seed 19 and otherwise default options. Case (a): `x0**2 <= 1` and `x1**2 <= 0.25` on
+    [-2, 2] x [-1, 1], one two-variable planar component, 10 iterations. Case (b): `x0**2 + x1**2 + x2**2 <= 1` on
+    [-2, 2]^3, one three-variable component, 100 samples, 10 iterations. Redundancy linear programs fall from 28,862 to
+    11,142 in (a) and from 118,199 to 28,255 in (b). Run time falls from 142 s to 108 s in (a) and from 420 s to
+    270 s in (b). All run times in these entries come from concurrent runs of every variant on one shared machine.
+    Every result signal and final region of (a), (b), and the 40-iteration default run of (a) is bit-identical. The
+    27,355 outputs of the region route probe and the default box and component runs (seeds 19 and 7) are identical.
+- Behavior change: `prune_planar_cuts` takes `witnesses` and returns the pair `(cuts, witnesses)`. Each returned witness
+  is a design point that proves its cut necessary, or `None`. A supplied witness is checked again before use, so an
+  invalid point costs one linear program but cannot keep a redundant cut. Callers unpack the pair.
+- Behavior change: component trimming ranks each proposed cut on a trial copy and then applies the selected cut again.
+  - `TrimmableCandidateRegion.apply_trimming` takes the keyword `trial`. A planar trial copy skips the detailed
+    redundancy check. The box, hull, and corner regions ignore `trial`. A custom region must accept the keyword.
+  - A trial copy can keep cuts that are redundant within 1e-10. Such a cut changes membership at most within that
+    tolerance, so the selected cut can differ from a search with checked copies only in near-degenerate cases.
+  - A pass reports the membership and the cut diagnostics of the applied region, not of the trial copy.
+  - Leanness trimming keeps the full check in its trials, because a trial can become the applied region. Its trials
+    took less than 0.1 s per iteration in the probes.
+  - Evidence, with witness reuse in both variants: redundancy linear programs fall from 11,142 to 187 in (a) and from
+    28,255 to 477 in (b). Proposal-box linear programs rise from 14,560 to 14,780 and from 39,042 to 39,684. Run time
+    falls from 108 s to 79 s in (a) and from 270 s to 200 s in (b). All recorded results above stay bit-identical.
+    The proposal-box linear programs of the trial copies now take most of the remaining trimming time.
+- Behavior change: the default `PlanarRegion.check_redundancy_cadence` is 5 instead of 1, so the detailed redundancy
+  check runs at every fifth update. `CornerRemovalRegion` keeps its default 10.
+  - Between checks, a planar region can keep cuts that later cuts made redundant. Their anchors still join the
+    evidence, and growth moves them, so results change from the second iteration on.
+  - After witness reuse and trial copies, the detailed checks are a small part of the work: 187 of 14,967 linear
+    programs in (a). Cadence 5 removes 81 of them in (a) and 139 in (b). The run time does not improve within the
+    measurement noise: 79 s and 81 s in (a), 200 s and 204 s in (b).
+  - Measure, precision, and recall with cadence 1 and then 5. Precision and recall compare the region with the
+    analytic solution space at 200,000 uniform points. (a): 1.7937, 0.9963, 0.8991 and 1.7941, 0.9962, 0.8993.
+    (b): 3.4087, 0.9788, 0.8043 and 3.4062, 0.9788, 0.8043. The 40-iteration default run of (a): 1.7769, 0.9981,
+    0.8956 in 408 s and 1.8362, 0.9989, 0.9196 in 385 s. Each case uses one seed, so these values show the size of
+    the change, not a general quality ranking.
+  - Default box runs and default component runs with one variable per component are unchanged. In one variable,
+    parallel pruning leaves at most two opposing cuts, and the detailed check removes neither of them.
 - Behavior change: remove `ComponentSsoOptions.maximum_shape_samples` and `ShapeSamplingControls.maximum_shape_samples`
   (default 100,000). This shape-row cap was a memory guard without a documented need. Shape rows grow linearly with
   the boundary evidence rows of the current regions, and the sample and iteration budgets bound those rows.

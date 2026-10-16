@@ -181,12 +181,17 @@ def prune_planar_cuts(
     redundancy_tolerance: float = 1e-10,
     detailed: bool = True,
     digit_rounding: int | None = None,
-) -> tuple[PlanarCut, ...]:
+    witnesses: Sequence[FloatArray | None] | None = None,
+) -> tuple[tuple[PlanarCut, ...], tuple[FloatArray | None, ...]]:
     """Remove duplicate, dominated, and geometrically redundant half-spaces.
 
     Parallel half-spaces are reduced analytically. When ``detailed`` is true,
-    a bounded linear program checks whether each remaining half-space can be
-    violated while satisfying every other one.
+    each remaining half-space must show that it is needed: some point of the
+    bounds satisfies every other remaining half-space and violates this one.
+    A point with this property is a non-redundancy witness. A supplied witness
+    that still has the property keeps its cut directly. Otherwise a bounded
+    linear program searches for a witness. If no witness exists, the half-space
+    is redundant and is removed.
 
     Parameters
     ----------
@@ -206,11 +211,22 @@ def prune_planar_cuts(
         Number of decimal places used to compare normalized directions.
         When supplied, rounded equality replaces ``parallel_tolerance``.
         None uses the direction-difference tolerance.
+    witnesses : sequence of FloatArray or None, optional
+        One entry per cut: a design point with shape ``(dimension,)`` from an earlier
+        detailed check, or None. Each supplied point is checked again before use, so an
+        invalid point costs one linear program but cannot keep a redundant cut.
+        None, the default, supplies no witnesses.
 
     Returns
     -------
-    tuple of PlanarCut
+    cuts : tuple of PlanarCut
         Nonzero, nondominated cuts in stable input-derived order.
+    witnesses : tuple of FloatArray or None
+        One entry per returned cut. After a detailed check, an array is a design point that
+        satisfies every other returned cut and violates its own cut by more than
+        ``redundancy_tolerance``. None means that no witness is known: the check failed or
+        had no other cut to compare. Without a detailed check, the supplied entries are
+        returned unchecked.
 
     Notes
     -----
@@ -218,7 +234,17 @@ def prune_planar_cuts(
     Parallel and decimal-rounding tolerances can treat nearby directions as equal.
     Detailed checks minimize each retained projection over the other bounded half-spaces.
     A successful minimum above its threshold establishes redundancy within the configured tolerance.
-    Failed solves retain the cut.
+    A minimum below it keeps the cut, and its minimizer becomes the witness. Failed solves retain
+    the cut without a witness.
+
+    A witness stays valid while new cuts leave it on their retained side. Removing cuts never
+    invalidates it. A region that adds one cut at a time therefore solves a linear program
+    only for the new cut and for cuts whose witness the new cut excludes. A witness bounds the
+    linear-program minimum from above, so in exact arithmetic it keeps exactly the cuts that
+    the linear programs keep. The check accepts other cuts within the rounding allowance of the
+    projection, ``10 * eps`` times the magnitude of its terms, as planar membership does. A
+    decision can therefore differ from a new linear program only when the minimum lies within
+    rounding of the redundancy threshold.
     """
 
     if (
@@ -227,16 +253,19 @@ def prune_planar_cuts(
         or redundancy_tolerance < 0
     ):
         raise ValueError("redundancy tolerances must be nonnegative")
-    # Each retained entry holds a cut, its unit direction, and its unit-box threshold.
-    retained: list[tuple[PlanarCut, FloatArray, float]] = []
+    supplied = (None,) * len(cuts) if witnesses is None else tuple(witnesses)
+    if len(supplied) != len(cuts):
+        raise ValueError("witnesses must have one entry per cut")
+    # Each retained entry holds a cut, its unit direction, its unit-box threshold, and its witness.
+    retained: list[tuple[PlanarCut, FloatArray, float, FloatArray | None]] = []
     active = np.flatnonzero(bounds.lower < bounds.upper)
-    for cut in cuts:
+    for cut, witness in zip(cuts, supplied, strict=True):
         matrix, values, empty = normalized_halfspaces(
             (cut,), bounds, bounds.lower, active, 0.0, bounds
         )
         if empty:
             # This cut alone excludes the entire bounded domain.
-            return (cut,)
+            return (cut,), (None,)
         if not matrix.shape[0]:
             continue
         norm = np.linalg.norm(matrix[0])
@@ -245,7 +274,7 @@ def prune_planar_cuts(
         parallel_index = next(
             (
                 index
-                for index, (_, other_unit, _) in enumerate(retained)
+                for index, (_, other_unit, _, _) in enumerate(retained)
                 if (
                     np.array_equal(
                         np.round(unit, digit_rounding),
@@ -258,29 +287,54 @@ def prune_planar_cuts(
             None,
         )
         if parallel_index is None:
-            retained.append((cut, unit, threshold))
+            retained.append((cut, unit, threshold, witness))
         elif threshold > retained[parallel_index][2] + redundancy_tolerance:
-            retained[parallel_index] = (cut, unit, threshold)
+            retained[parallel_index] = (cut, unit, threshold, witness)
     if not detailed or len(retained) <= 1:
-        return tuple(cut for cut, _, _ in retained)
+        return tuple(item[0] for item in retained), tuple(item[3] for item in retained)
 
+    # Rows encode ``rows @ unit_point >= thresholds`` with ``point = lower + widths * unit_point``.
+    widths = bounds.upper - bounds.lower
+    rows = np.stack([item[1] for item in retained])
+    thresholds = np.asarray([item[2] for item in retained])
+    # Rounding allowance per unit of term magnitude, as in planar membership.
+    allowance = 10.0 * np.finfo(float).eps
     keep = np.ones(len(retained), dtype=bool)
-    for index, (_, unit, threshold) in enumerate(retained):
-        other_indices = [other for other in range(len(retained)) if other != index and keep[other]]
-        if not other_indices:
+    proofs = [item[3] for item in retained]
+    for index, (_, unit, threshold, witness) in enumerate(retained):
+        others = keep.copy()
+        others[index] = False
+        if witness is not None:
+            # Clipping maps the supplied point into the bounds; the checks apply to that point.
+            point = np.clip((witness - bounds.lower)[active] / widths[active], 0.0, 1.0)
+            other_rows, other_thresholds = rows[others], thresholds[others]
+            rounding = allowance * (np.abs(other_rows) @ point + np.abs(other_thresholds))
+            satisfies_others = np.all(other_rows @ point - other_thresholds >= -rounding)
+            if satisfies_others and float(unit @ point) < threshold - redundancy_tolerance:
+                continue
+        proofs[index] = None
+        if not np.any(others):
             continue
-        a_ub = -np.stack([retained[other][1] for other in other_indices])
-        b_ub = -np.asarray([retained[other][2] for other in other_indices])
         result = linprog(
             unit,
-            A_ub=a_ub,
-            b_ub=b_ub,
+            A_ub=-rows[others],
+            b_ub=-thresholds[others],
             bounds=[(0.0, 1.0)] * active.size,
             method="highs",
         )
-        if result.success and float(result.fun) >= threshold - redundancy_tolerance:
+        if not result.success:
+            continue
+        if float(result.fun) >= threshold - redundancy_tolerance:
             keep[index] = False
-    return tuple(cut for (cut, _, _), kept in zip(retained, keep, strict=True) if kept)
+        else:
+            proof = bounds.lower.copy()
+            proof[active] += widths[active] * np.clip(result.x, 0.0, 1.0)
+            proof.setflags(write=False)
+            proofs[index] = proof
+    return (
+        tuple(item[0] for item, kept in zip(retained, keep, strict=True) if kept),
+        tuple(proof for proof, kept in zip(proofs, keep, strict=True) if kept),
+    )
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -328,7 +382,11 @@ class PlanarRegion(ImmutableArrayRecord):
         prior samples and cut anchors.
     check_redundancy_cadence : int
         Number of update-time pruning events between detailed redundancy
-        checks; the counter resets after each detailed-check opportunity.
+        checks, default five; the counter resets after each detailed-check opportunity.
+        Between checks, the region can keep cuts that later cuts made redundant. Such a cut
+        changes membership at most within the redundancy tolerance. Its anchor still joins later
+        evidence, and growth moves it with the other cuts, so the cadence can change later
+        iterations. One checks after every update.
     perform_detailed_redundancy_check : bool
         If true, run bounded half-space redundancy pruning after the
         cheap cut checks when growth or cadence permits it.
@@ -350,6 +408,17 @@ class PlanarRegion(ImmutableArrayRecord):
         Number of completed growth or update checks since the detailed-check cadence restarted.
     trimming_options : PlanarTrimmingOptions
         Read-only validated removal-proposal settings owned by this region.
+
+    Notes
+    -----
+    A region made by :meth:`updated` or :meth:`expanded` also keeps the non-redundancy
+    witnesses that its last redundancy pruning returned, one per cut or none at all
+    (see :func:`prune_planar_cuts`). This private state is set once when the region is made
+    and is not compared. The next update passes the witnesses back, so a detailed check
+    solves linear programs only for new cuts and for cuts whose witness a new cut excludes.
+    Each witness is checked again before use, so in exact arithmetic the state changes only
+    the run time, not the results.
+    ``dataclasses.replace`` and the other construction routes start without witnesses.
     """
 
     bounds: Box
@@ -363,7 +432,7 @@ class PlanarRegion(ImmutableArrayRecord):
     check_redundant_trimming_update: bool = True
     check_duplicate_points_growth: bool = False
     check_duplicate_points_update: bool = True
-    check_redundancy_cadence: int = 1
+    check_redundancy_cadence: int = 5
     perform_detailed_redundancy_check: bool = True
     measure_estimation_factor: int = 10
     redundancy_digit_rounding_tolerance: int = 10
@@ -381,6 +450,9 @@ class PlanarRegion(ImmutableArrayRecord):
         metadata={"immutable": "opaque"},
     )
     _sampling_cache: Box | None = field(default=None, init=False, repr=False, compare=False)
+    _redundancy_witnesses: tuple[FloatArray | None, ...] = field(
+        default=(), init=False, repr=False, compare=False
+    )
 
     def __post_init__(self) -> None:
         """Validate constructor fields, normalize their values, and copy changeable data."""
@@ -757,10 +829,13 @@ class PlanarRegion(ImmutableArrayRecord):
         That separate pass uses bounded half-space linear programs with default
         parallel and redundancy tolerances of 1e-10 and no decimal rounding.
         Finite sample evidence does not certify a cut as redundant.
+        The detailed check reuses the non-redundancy witnesses of this region (see the class
+        notes), so a new cut usually costs one or a few linear programs instead of one per cut.
         The merged evidence keeps only the coordinate extrema of the earlier evidence (see
         :func:`_extreme_evidence`), then adds the new samples and all cut anchors.
         """
         combined = self.cuts + tuple(cuts)
+        witnesses = (self._redundancy_witnesses or (None,) * len(self.cuts)) + (None,) * len(cuts)
         new_points = (
             np.empty((0, self.bounds.dimension), dtype=float)
             if definition is None
@@ -780,21 +855,26 @@ class PlanarRegion(ImmutableArrayRecord):
         check_count = self.redundancy_check_count
         should_prune = prune_redundant and self.check_redundant_trimming_update
         if should_prune:
-            combined = prune_planar_cuts(
+            combined, witnesses = prune_planar_cuts(
                 combined,
                 self.bounds,
                 parallel_tolerance=parallel_tolerance,
                 redundancy_tolerance=redundancy_tolerance,
                 detailed=False,
                 digit_rounding=self.redundancy_digit_rounding_tolerance,
+                witnesses=witnesses,
             )
             check_count += 1
             run_detailed = check_count >= self.check_redundancy_cadence
             if run_detailed:
                 check_count = 0
                 if detailed_redundancy and self.perform_detailed_redundancy_check:
-                    combined = prune_planar_cuts(combined, self.bounds, detailed=True)
-        return _with_geometric_labels(self, evidence, combined, self.sampling_box, check_count)
+                    combined, witnesses = prune_planar_cuts(
+                        combined, self.bounds, detailed=True, witnesses=witnesses
+                    )
+        region = _with_geometric_labels(self, evidence, combined, self.sampling_box, check_count)
+        object.__setattr__(region, "_redundancy_witnesses", witnesses)
+        return region
 
     def initialize_from_box(self, initial_box: Box) -> PlanarRegion:
         """Initialize a separate region from a bounded local proposal box.
@@ -839,7 +919,12 @@ class PlanarRegion(ImmutableArrayRecord):
         )
 
     def apply_trimming(
-        self, samples: object, is_inside: object, information: Sequence[object]
+        self,
+        samples: object,
+        is_inside: object,
+        information: Sequence[object],
+        *,
+        trial: bool = False,
     ) -> PlanarRegion:
         """Apply selected object-owned proposals to a separate region.
 
@@ -852,6 +937,10 @@ class PlanarRegion(ImmutableArrayRecord):
             the returned geometric labels.
         information : sequence of object
             Geometry data returned by this region's previous proposal operation.
+        trial : bool, default=False
+            If true, skip the detailed redundancy linear programs (see :meth:`updated`).
+            Component trimming ranks each proposal on such a trial copy and then applies the
+            selected proposal again with ``trial=False``.
 
         Returns
         -------
@@ -862,11 +951,19 @@ class PlanarRegion(ImmutableArrayRecord):
         -----
         Selected half-spaces intersect the existing region. Membership is recomputed from geometry,
         because finite row labels cannot define membership between samples.
+        A trial copy can keep cuts that the detailed check would remove as redundant within its
+        tolerance of 1e-10. Such a cut changes membership at most within that tolerance, so the
+        trial and the checked region rank the proposal alike except in near-degenerate cases.
         """
         if not all(isinstance(item, PlanarCut) for item in information):
             raise TypeError("information must contain PlanarCut payloads")
         cuts = tuple(item for item in information if isinstance(item, PlanarCut))
-        return self.update_candidate_space(samples, is_inside, cuts)
+        # The same steps as update_candidate_space, with the trial choice passed to updated.
+        points = _points(samples, self.bounds.dimension)
+        if is_inside is not None:
+            _binary_labels(is_inside, points.shape[0])
+        definition = RegionDefinition(points, np.ones(points.shape[0], dtype=bool))
+        return self.updated(cuts, definition, detailed_redundancy=not trial)
 
     def expanded(self, growth_rate: float) -> PlanarRegion:
         """Move cuts and evidence outward within the read-only design bounds.
@@ -932,15 +1029,17 @@ class PlanarRegion(ImmutableArrayRecord):
             for anchor, cut in zip(moved_anchors, retained, strict=True)
         )
         grown = tuple(cut for cut in moved_cuts if cut_restricts_box(cut, self.bounds))
+        # Moved cuts are new half-spaces, so earlier witnesses do not apply to them.
+        witnesses: tuple[FloatArray | None, ...] = ()
         if self.check_redundant_trimming_growth:
-            grown = prune_planar_cuts(
+            grown, witnesses = prune_planar_cuts(
                 grown,
                 self.bounds,
                 detailed=False,
                 digit_rounding=self.redundancy_digit_rounding_tolerance,
             )
             if self.perform_detailed_redundancy_check:
-                grown = prune_planar_cuts(grown, self.bounds, detailed=True)
+                grown, witnesses = prune_planar_cuts(grown, self.bounds, detailed=True)
         sample_unit = self.bounds.unit_coordinates(self.definition.samples)
         unit = (
             unit_directions(sample_unit - center_unit)
@@ -957,9 +1056,11 @@ class PlanarRegion(ImmutableArrayRecord):
         )
         if self.check_duplicate_points_growth:
             evidence = np.unique(evidence, axis=0)
-        return _with_geometric_labels(
+        region = _with_geometric_labels(
             self, evidence, grown, grown_envelope, self.redundancy_check_count
         )
+        object.__setattr__(region, "_redundancy_witnesses", witnesses)
+        return region
 
     def convex_hull(
         self,

@@ -221,7 +221,9 @@ The `CandidateRegion` protocol provides `bounds`, `sampling_box`, `measure`, `de
 `definition` is the retained evidence: samples and their membership labels.
 Component SSO also requires the `TrimmableCandidateRegion` methods `initialize_from_box`, `propose_trimming`, and `apply_trimming`.
 `propose_trimming(samples, remove_index, is_keep)` returns a Boolean removal mask with one row per sample and one column per proposal.
-Each column has an opaque description. The optimizer ranks the proposals and passes the inside mask and selected descriptions to `apply_trimming`.
+Each column has an opaque description. The optimizer applies each proposal to a trial copy with `apply_trimming(samples, is_inside, descriptions, trial=True)` and ranks the copies.
+It then applies the selected proposal again with `trial=False`.
+A trial copy can skip work that changes membership at most within the region's own tolerance. Planar regions skip their detailed redundancy check; the other built-in regions ignore `trial`.
 A custom region implements these methods to choose its own geometry.
 Component SSO checks these capabilities before any evaluator work.
 
@@ -295,7 +297,9 @@ Corner redundancy proofs check cell interiors and boundary faces in an anchor pa
 Membership is constant within each partition piece, so one representative suffices for each piece.
 If `redundancy_maximum_cells` is insufficient, the detailed proof retains every cut presented to it.
 `redundancy_batch_size` controls the number of representatives processed together.
-Planar detailed pruning instead uses one bounded linear program per cut, so it has no batch-size control.
+Planar detailed pruning instead keeps a cut only with a non-redundancy witness: a point of the bounds that satisfies every other cut and violates this one.
+A bounded linear program finds such a witness or shows that none exists, so planar pruning has no batch-size control.
+`prune_planar_cuts` returns the witnesses, and a planar region keeps them. A later check solves linear programs only for new cuts and for cuts whose witness a new cut excludes.
 Finite evidence alone cannot certify either kind of geometric redundancy.
 Corner `detach_tolerance` is a separate optional anchor-alignment operation.
 Positive values can change geometry; the default zero disables alignment.
@@ -361,10 +365,14 @@ Ascending and descending score orders preserve input order when scores are equal
 Positive-infinity requirement-rejection scores sort after finite scores ascending and before them descending.
 NaN and negative-infinity ordinary ranking scores remain invalid.
 
-Planar component trimming applies each proposed cut to a separate region copy before it ranks the cut.
+Planar component trimming applies each proposed cut to a separate trial copy of the region before it ranks the cut.
 Let a component have d variables and m cuts.
-With the default `check_redundancy_cadence=1`, each copy solves one bounded linear program per cut for the detailed redundancy check.
-It solves 2d more linear programs for its proposal box.
+A trial copy skips the detailed redundancy check, so it can keep cuts that are redundant within 1e-10.
+Such cuts change membership at most within that tolerance, so the ranking matches fully checked copies except in near-degenerate cases.
+Each trial copy solves 2d bounded linear programs for its proposal box.
+The selected cut is then applied again, with the detailed check that `check_redundancy_cadence` schedules.
+The default `check_redundancy_cadence=5` runs that check at every fifth update.
+The check reuses the stored witnesses, so it usually solves linear programs only for the new cut and the cuts whose witness it excludes.
 An exact ranking tie computes a geometry key, which examines up to `comb(m + 2d, d)` plane intersections.
 Trimming time therefore grows with the rejected rows, the proposals for each row, and the retained cuts.
 A one-variable component keeps at most two cuts after parallel pruning, and its proposal box needs no linear program.

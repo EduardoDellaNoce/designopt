@@ -770,7 +770,12 @@ class TrimmableCandidateRegion(CandidateRegion, Protocol):
         ...
 
     def apply_trimming(
-        self, samples: object, is_inside: object, information: Sequence[object]
+        self,
+        samples: object,
+        is_inside: object,
+        information: Sequence[object],
+        *,
+        trial: bool = False,
     ) -> Self:
         """Return an updated region from labels and selected proposal descriptions.
 
@@ -782,6 +787,10 @@ class TrimmableCandidateRegion(CandidateRegion, Protocol):
             Membership labels after applying selected removal masks.
         information : sequence of object
             Selected descriptions returned by this region's proposal method.
+        trial : bool, default=False
+            If true, the result only ranks this proposal. The region can then skip work that
+            changes membership at most within its own redundancy tolerance. Component trimming
+            applies the selected proposal again with ``trial=False``.
 
         Returns
         -------
@@ -792,6 +801,8 @@ class TrimmableCandidateRegion(CandidateRegion, Protocol):
         -----
         Each representation interprets its own descriptions. Box and hull regions refit labels.
         Planar and corner regions add cuts and recompute geometric membership.
+        Of the built-in regions, only planar regions have a cheaper trial form: they skip the
+        detailed redundancy check.
         Unavailable geometry raises an error instead of producing a false empty result.
         """
         ...

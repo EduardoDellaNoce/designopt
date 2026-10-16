@@ -12,6 +12,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import pickle
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -107,7 +108,7 @@ def test_planar_and_corner_regions() -> None:
 
 def test_candidate_cut_redundancy_pruning() -> None:
     one_dimensional = Box(np.array([0.0]), np.array([1.0]))
-    planar = prune_planar_cuts(
+    planar, _ = prune_planar_cuts(
         (
             PlanarCut(np.array([0.2]), np.array([1.0]), np.ones(1)),
             PlanarCut(np.array([0.4]), np.array([1.0]), np.ones(1)),
@@ -299,7 +300,7 @@ def test_redundancy_pruning_preserves_lower_dimensional_geometry() -> None:
         PlanarCut(np.array([0.5, 0.0]), np.array([1.0, 0.0]), np.ones(2)),
         PlanarCut(np.array([0.0, 0.5]), np.array([0.0, 1.0]), np.ones(2)),
     )
-    reduced = prune_planar_cuts(cuts, bounds)
+    reduced, _ = prune_planar_cuts(cuts, bounds)
     points = np.array([[0.25, 0.25], [0.5, 0.5], [0.75, 0.75], [0.75, 0.5]])
     labels = np.all(
         np.column_stack([points @ cut.direction >= cut.threshold - 1e-12 for cut in reduced]),
@@ -385,7 +386,7 @@ def test_redundant_cut_preserves_analytic_interval(width: float) -> None:
     vertices, _, length = region.convex_hull()
     np.testing.assert_allclose(vertices, [[0], [width]], rtol=1e-12, atol=width * 1e-12)
     assert length == pytest.approx(width, rel=1e-12)
-    assert prune_planar_cuts((cut,), region.bounds) == ()
+    assert prune_planar_cuts((cut,), region.bounds) == ((), ())
 
 
 def test_fixed_slice_keeps_small_free_interval_and_plane_tolerance() -> None:
@@ -489,12 +490,98 @@ def test_planar_update_prunes_with_the_exact_half_space_proof() -> None:
     )
 
 
+def _cut_square() -> tuple[Box, tuple[PlanarCut, ...], PlanarCut]:
+    """Return [0, 1]^2, the square [0.2, 0.8]^2 without its corner x + y > 1.4, and a new cut.
+
+    The cuts are x >= 0.2, x <= 0.8, y >= 0.2, y <= 0.8, and x + y <= 1.4. The new cut
+    y <= 0.55 + 0.25 x keeps y <= 0.75 on the square, so it makes y <= 0.8 redundant. The
+    corner cut still removes the segment from (0.68, 0.72) to (0.8, 0.6).
+    """
+    ones = np.ones(2)
+    square = (
+        PlanarCut([0.2, 0.5], [1.0, 0.0], ones),
+        PlanarCut([0.8, 0.5], [-1.0, 0.0], ones),
+        PlanarCut([0.5, 0.2], [0.0, 1.0], ones),
+        PlanarCut([0.5, 0.8], [0.0, -1.0], ones),
+        PlanarCut([0.7, 0.7], [-1.0, -1.0], ones),
+    )
+    return Box([0.0, 0.0], [1.0, 1.0]), square, PlanarCut([0.0, 0.55], [0.25, -1.0], ones)
+
+
+def _grid(bounds: Box, count: int) -> np.ndarray:
+    """Return a ``count`` by ``count`` grid of rows over two-variable bounds."""
+    unit = np.stack(np.meshgrid(*[np.linspace(0.0, 1.0, count)] * 2), axis=-1).reshape(-1, 2)
+    return bounds.interpolate(unit)
+
+
+def test_stored_redundancy_witnesses_keep_the_cuts_of_a_full_check() -> None:
+    """An update that reuses witnesses removes only y <= 0.8, as a check without them does."""
+    bounds, square, new = _cut_square()
+    region = PlanarRegion(bounds, check_redundancy_cadence=1).generated(_grid(bounds, 6), square)
+    checked = region.updated(())
+    assert len(checked.cuts) == 5
+    expected = (*square[:3], square[4], new)
+    for updated in (checked.updated((new,)), replace(checked).updated((new,))):
+        assert len(updated.cuts) == len(expected)
+        assert all(kept is cut for kept, cut in zip(updated.cuts, expected, strict=True))
+
+
+def test_pruning_witnesses_prove_each_kept_cut_necessary() -> None:
+    """Each witness lies on the kept side of the other cuts and outside its own cut.
+
+    The violation of its own cut is the linear-program minimum: 0.2 for each square side,
+    0.15 for x + y <= 1.4 at (0.8, 0.75), and 0.4 for the new cut at (0.2, 1.0).
+    """
+    bounds, square, new = _cut_square()
+    cuts, witnesses = prune_planar_cuts((*square, new), bounds)
+    assert len(cuts) == 5
+    points = np.stack([witness for witness in witnesses if witness is not None])
+    assert points.shape == (5, 2)
+    projections = np.array(
+        [[point @ cut.direction - cut.threshold for cut in cuts] for point in points]
+    )
+    np.testing.assert_allclose(np.diag(projections), [-0.2, -0.2, -0.2, -0.15, -0.4], atol=1e-9)
+    assert np.all(projections[~np.eye(5, dtype=bool)] >= -1e-12)
+    assert np.all((points >= 0.0) & (points <= 1.0))
+
+
+@pytest.mark.parametrize("point", [[0.5, 0.95], [0.5, 0.5], [0.5, 5.0]])
+def test_supplied_witness_cannot_keep_a_redundant_cut(point: list[float]) -> None:
+    """The new cut excludes the point, y <= 0.8 keeps it, or it lies outside the bounds.
+
+    None of these points proves that y <= 0.8 is needed, so pruning still removes that cut.
+    """
+    bounds, square, new = _cut_square()
+    supplied = [None, None, None, np.array(point), None, None]
+    cuts, _ = prune_planar_cuts((*square, new), bounds, witnesses=supplied)
+    assert len(cuts) == 5
+    assert not any(cut is square[3] for cut in cuts)
+
+
+def test_planar_trial_copy_skips_the_redundancy_proof_but_keeps_membership() -> None:
+    """A trial copy keeps the redundant y <= 0.8; the full update removes it.
+
+    A redundant cut excludes no point, so both regions classify every row and estimate the
+    measure alike.
+    """
+    bounds, square, new = _cut_square()
+    grid = _grid(bounds, 11)
+    region = PlanarRegion(bounds, check_redundancy_cadence=1).generated(grid, square)
+    labels = np.ones(grid.shape[0], dtype=bool)
+    trial = region.apply_trimming(grid, labels, (new,), trial=True)
+    full = region.apply_trimming(grid, labels, (new,))
+    assert any(cut is square[3] for cut in trial.cuts)
+    assert not any(cut is square[3] for cut in full.cuts)
+    np.testing.assert_array_equal(trial.classify(grid).is_inside, full.classify(grid).is_inside)
+    assert trial.measure == pytest.approx(full.measure, rel=1e-12)
+
+
 @pytest.mark.parametrize("factor", [1e-200, 1.0, 1e200])
 def test_planar_pruning_preserves_rescaled_half_space(factor: float) -> None:
     """Any finite nonzero normal represents the same analytic half-space."""
     bounds = Box([0, 0], [1, 1])
     cut = PlanarCut([0.5, 0], [factor, 0], [1, 1])
-    reduced = prune_planar_cuts([cut], bounds)
+    reduced, _ = prune_planar_cuts([cut], bounds)
     assert len(reduced) > 0
     unit = reduced[0].inward_normal / np.max(np.abs(reduced[0].inward_normal))
     labels = np.array([[0.25, 0.5], [0.5, 0.5], [0.75, 0.5]]) @ unit >= reduced[0].anchor @ unit

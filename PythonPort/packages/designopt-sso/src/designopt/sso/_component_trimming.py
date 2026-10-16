@@ -1015,6 +1015,7 @@ def _apply_region_trimming(
     information: Sequence[object],
     *,
     work: _TrimWork | None = None,
+    trial: bool = False,
 ) -> CandidateRegion | None:
     """Apply a proposal and optionally record unavailable individual-trial geometry.
 
@@ -1028,6 +1029,8 @@ def _apply_region_trimming(
         Geometry descriptions from the region's proposal operation.
     work : _TrimWork or None
         Optional owner of unavailable individual-trial evidence.
+    trial : bool, default=False
+        Request a copy that only ranks the proposal (see ``apply_trimming``).
 
     Returns
     -------
@@ -1038,7 +1041,9 @@ def _apply_region_trimming(
     can preserve geometry without omitting an individual proposal from ranking.
     """
     try:
-        return cast(TrimmableCandidateRegion, region).apply_trimming(points, labels, information)
+        return cast(TrimmableCandidateRegion, region).apply_trimming(
+            points, labels, information, trial=trial
+        )
     except (TrimmingGeometryUnavailableError, GeometryUnavailableError) as error:
         if work is not None:
             status = (
@@ -1124,6 +1129,49 @@ def _prefer_geometry(
     return preferred
 
 
+def _cut_diagnostic(
+    component: int,
+    cut: object,
+    region: CandidateRegion,
+    component_inside: BoolArray,
+    combined_inside: BoolArray,
+    viable: BoolArray,
+    exclude: BoolArray,
+    current: Sequence[CandidateRegion],
+) -> CutDiagnostics:
+    """Count the rows that a component cut keeps and removes, and measure the result.
+
+    ``component_inside`` is the component membership with the cut, and ``combined_inside``
+    the joint membership of all components before it. ``region`` replaces component
+    ``component`` of ``current`` in the product measure. ``viable`` and ``exclude`` mark the
+    protected rows and the rejected rows of the pass.
+    """
+    inside = combined_inside & component_inside
+    excluded_inside = int(np.count_nonzero(inside & exclude))
+    region_measure = _numeric_region_measure(region)
+    total_measure = float(
+        np.prod(
+            [
+                region_measure if index == component else _numeric_region_measure(item)
+                for index, item in enumerate(current)
+            ]
+        )
+    )
+    return CutDiagnostics(
+        component,
+        cut,
+        int(np.count_nonzero(inside & viable)),
+        excluded_inside,
+        int(np.count_nonzero(~inside & exclude)),
+        int(np.count_nonzero(inside)) - excluded_inside,
+        region_measure,
+        total_measure,
+        int(np.count_nonzero(component_inside & viable)),
+        int(np.count_nonzero(~component_inside & exclude)),
+        int(np.count_nonzero(component_inside & ~exclude)),
+    )
+
+
 def _component_trim_pass(
     points: FloatArray,
     viable: BoolArray,
@@ -1171,6 +1219,11 @@ def _component_trim_pass(
     At each rejected row, choose the best available safe cut before continuing.
     This is greedy selection; it does not search every combination of cuts.
     Region-owned proposals retain each component's mathematical membership rule.
+    Each proposal is ranked on a trial copy, ``apply_trimming(..., trial=True)``. The selected cut
+    is then applied again in full; the kept membership and diagnostics describe that region.
+    Planar trial copies skip the detailed redundancy check, which removes most linear programs
+    from the search. They can keep cuts that are redundant within 1e-10, so a ranking can differ
+    from a fully checked copy only in near-degenerate cases.
     Unavailable proposals retain safe work and prevent a completion certificate.
     Candidate counters remain available when detailed cut history is disabled.
     """
@@ -1184,6 +1237,7 @@ def _component_trim_pass(
     for remove_index in column:
         if not combined_inside[remove_index]:
             continue
+        # Each entry holds a trial region, its component, cut, diagnostics, and trial labels.
         component_proposals: list[
             tuple[CandidateRegion, int, object, CutDiagnostics, BoolArray]
         ] = []
@@ -1213,11 +1267,14 @@ def _component_trim_pass(
             proposal_region: CandidateRegion | None = None
             proposal_cut: object | None = None
             proposal_diagnostic: CutDiagnostics | None = None
-            proposal_inside: BoolArray | None = None
+            proposal_labels: BoolArray | None = None
             for candidate_index, cut in enumerate(payloads):
                 work.completed += 1
                 labels = inside_component[:, component] & ~removal_masks[:, candidate_index]
-                proposal = _apply_region_trimming(region, local, labels, (cut,), work=work)
+                # A trial copy only ranks this cut; the selected cut is applied again below.
+                proposal = _apply_region_trimming(
+                    region, local, labels, (cut,), work=work, trial=True
+                )
                 if proposal is None:
                     continue
                 component_inside = (
@@ -1227,34 +1284,15 @@ def _component_trim_pass(
                     continue
                 if anchor is not None and not component_inside[anchor]:
                     continue
-                inside = combined_inside & component_inside
-                viable_kept = int(np.count_nonzero(inside & viable))
-                excluded_inside = int(np.count_nonzero(inside & exclude))
-                excluded_removed = int(np.count_nonzero(~inside & exclude))
-                nonexcluded_inside = int(np.count_nonzero(inside)) - excluded_inside
-                proposal_measure = _numeric_region_measure(proposal)
-                total_measure = float(
-                    np.prod(
-                        [
-                            proposal_measure
-                            if index == component
-                            else _numeric_region_measure(item)
-                            for index, item in enumerate(current)
-                        ]
-                    )
-                )
-                diagnostic = CutDiagnostics(
+                diagnostic = _cut_diagnostic(
                     component,
                     cut,
-                    viable_kept,
-                    excluded_inside,
-                    excluded_removed,
-                    nonexcluded_inside,
-                    proposal_measure,
-                    total_measure,
-                    int(np.count_nonzero(component_inside & viable)),
-                    int(np.count_nonzero(~component_inside & exclude)),
-                    int(np.count_nonzero(component_inside & ~exclude)),
+                    proposal,
+                    component_inside,
+                    combined_inside,
+                    viable,
+                    exclude,
+                    current,
                 )
                 ranking = _strategy_ranking(cut_cost, diagnostic, "cut_cost")
                 if (
@@ -1281,11 +1319,11 @@ def _component_trim_pass(
                     proposal_region = proposal
                     proposal_cut = cut
                     proposal_diagnostic = diagnostic
-                    proposal_inside = component_inside
+                    proposal_labels = labels
             if (
                 proposal_region is not None
                 and proposal_diagnostic is not None
-                and proposal_inside is not None
+                and proposal_labels is not None
             ):
                 component_proposals.append(
                     (
@@ -1293,7 +1331,7 @@ def _component_trim_pass(
                         component,
                         proposal_cut,
                         proposal_diagnostic,
-                        proposal_inside,
+                        proposal_labels,
                     )
                 )
         if component_proposals:
@@ -1316,14 +1354,29 @@ def _component_trim_pass(
                     )
                 ):
                     chosen, chosen_ranking = item, ranking
-            (
-                proposal_region,
+            _, proposal_component, proposal_cut, _, proposal_labels = chosen
+            # Apply the selected cut without the trial shortcuts. The membership and the
+            # diagnostics then describe the region that the pass keeps.
+            local = points[:, layout.indices[proposal_component]]
+            applied = _apply_region_trimming(
+                current[proposal_component], local, proposal_labels, (proposal_cut,), work=work
+            )
+            if applied is None:
+                continue
+            proposal_inside = (
+                inside_component[:, proposal_component] & applied.classify(local).is_inside
+            )
+            diagnostic = _cut_diagnostic(
                 proposal_component,
                 proposal_cut,
-                diagnostic,
+                applied,
                 proposal_inside,
-            ) = chosen
-            current[proposal_component] = proposal_region
+                combined_inside,
+                viable,
+                exclude,
+                current,
+            )
+            current[proposal_component] = applied
             inside_component[:, proposal_component] = proposal_inside
             combined_inside &= proposal_inside
             selected_cuts[proposal_component] = proposal_cut

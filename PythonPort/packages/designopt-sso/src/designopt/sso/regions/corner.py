@@ -852,7 +852,12 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         )
 
     def apply_trimming(
-        self, samples: object, is_inside: object, information: Sequence[object]
+        self,
+        samples: object,
+        is_inside: object,
+        information: Sequence[object],
+        *,
+        trial: bool = False,
     ) -> CornerRemovalRegion:
         """Apply selected object-owned proposals to a separate region.
 
@@ -865,6 +870,9 @@ class CornerRemovalRegion(ImmutableArrayRecord):
             the returned geometric labels.
         information : sequence of object
             Geometry data returned by this region's previous proposal operation.
+        trial : bool, default=False
+            Accepted for the :class:`TrimmableCandidateRegion` contract. Corner trials keep
+            the detailed redundancy check, so the result does not depend on it.
 
         Returns
         -------

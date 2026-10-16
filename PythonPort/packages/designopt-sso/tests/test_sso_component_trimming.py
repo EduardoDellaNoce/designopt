@@ -367,12 +367,17 @@ class _IntervalRegion:
         return np.column_stack([points[:, 0] > cut.upper for cut in information]), information
 
     def apply_trimming(
-        self, samples: object, is_inside: object, information: Sequence[object]
+        self,
+        samples: object,
+        is_inside: object,
+        information: Sequence[object],
+        *,
+        trial: bool = False,
     ) -> _IntervalRegion:
         """Apply custom proposal descriptions without changing either the best result so far or
         trials.
         """
-        del samples, is_inside
+        del samples, is_inside, trial
         limits = [cut.upper for cut in information if isinstance(cut, _UpperLimit)]
         return replace(self, upper=min([self.upper, *limits]))
 
@@ -592,12 +597,17 @@ class _UnavailableTrialRegion(PlanarRegion):
     """Controlled region with available proposal masks and unavailable individual trials."""
 
     def apply_trimming(
-        self, samples: object, is_inside: object, information: Sequence[object]
+        self,
+        samples: object,
+        is_inside: object,
+        information: Sequence[object],
+        *,
+        trial: bool = False,
     ) -> PlanarRegion:
         """Refresh evidence normally, but reject a requested trial's geometry."""
         if information:
             raise TrimmingGeometryUnavailableError("controlled individual trial geometry")
-        return super().apply_trimming(samples, is_inside, information)
+        return super().apply_trimming(samples, is_inside, information, trial=trial)
 
 
 def test_unavailable_individual_trials_do_not_certify_complete_trim_or_leanness() -> None:
@@ -637,12 +647,17 @@ class _UnavailableStatusRegion(PlanarRegion):
         return PlanarRegion.propose_trimming(self, samples, remove_index, is_keep)
 
     def apply_trimming(
-        self, samples: object, is_inside: object, information: Sequence[object]
+        self,
+        samples: object,
+        is_inside: object,
+        information: Sequence[object],
+        *,
+        trial: bool = False,
     ) -> PlanarRegion:
         """Refresh normally, and report the selected cause for an individual trial."""
         if information and self.unavailable_stage == "trial":
             raise GeometryUnavailableError("controlled trial", status=self.unavailable_status)
-        return PlanarRegion.apply_trimming(self, samples, is_inside, information)
+        return PlanarRegion.apply_trimming(self, samples, is_inside, information, trial=trial)
 
 
 @pytest.mark.parametrize("stage", ["proposal", "trial"])
@@ -792,10 +807,10 @@ class _MembershipChangingRefreshRegion(PlanarRegion):
     """Candidate whose update with empty supporting data changes an observed membership."""
 
     def apply_trimming(
-        self, samples: object, is_inside: object, information: object
+        self, samples: object, is_inside: object, information: object, *, trial: bool = False
     ) -> PlanarRegion:
         """Return geometry that drops a previously inside row."""
-        del samples, is_inside, information
+        del samples, is_inside, information, trial
         return self.initialize_from_box(Box([0.6], [1.0]))
 
 
@@ -898,6 +913,35 @@ def test_kept_samples_survive_across_multiple_components() -> None:
     inside = _inside(trimmed, layout, points)
     assert np.all(inside[is_keep])
     np.testing.assert_array_equal(inside, np.array([True, True, True, False]))
+
+
+def test_default_planar_trimming_keeps_viable_rows_and_reports_the_applied_region() -> None:
+    """Trim the rows of a 7 x 7 grid on [-1, 1]^2 outside the disc of radius 0.6.
+
+    A default two-variable planar component ranks cuts on trial copies and applies each selected
+    cut again. Every viable row must stay inside, the residual count must match the rejected rows
+    still inside, and the last cut diagnostic must measure the returned region.
+    """
+    bounds = Box([-1.0, -1.0], [1.0, 1.0])
+    unit = np.stack(np.meshgrid(*[np.linspace(0.0, 1.0, 7)] * 2), axis=-1).reshape(-1, 2)
+    points = bounds.interpolate(unit)
+    viable = np.linalg.norm(points, axis=1) <= 0.6
+    layout = ComponentLayout((np.array([0, 1]),), 2)
+    result = trim_components(
+        points,
+        viable,
+        np.flatnonzero(~viable),
+        (PlanarRegion(bounds).initialize_from_box(bounds),),
+        layout,
+        passes=TrimmingPasses.SINGLE,
+    )
+    inside = _inside(result.regions, layout, points)
+    assert np.all(inside[viable])
+    assert result.residual_exclusions == np.count_nonzero(inside & ~viable)
+    assert result.residual_exclusions < np.count_nonzero(~viable)
+    assert result.diagnostics[-1].component_measure == pytest.approx(
+        result.component_measure[0], rel=1e-12
+    )
 
 
 def test_empty_order_retains_observed_geometry_and_ingests_evidence() -> None:

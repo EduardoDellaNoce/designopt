@@ -539,7 +539,12 @@ class ConvexHullRegion(ImmutableArrayRecord):
         )
 
     def apply_trimming(
-        self, samples: object, is_inside: object, information: Sequence[object]
+        self,
+        samples: object,
+        is_inside: object,
+        information: Sequence[object],
+        *,
+        trial: bool = False,
     ) -> ConvexHullRegion:
         """Refit the hull from labels after selected proposal removals.
 
@@ -551,6 +556,9 @@ class ConvexHullRegion(ImmutableArrayRecord):
             Membership labels after the selected removals.
         information : sequence of object
             Accepted but unused proposal descriptions. The supplied labels determine the refit.
+        trial : bool, default=False
+            Accepted for the :class:`TrimmableCandidateRegion` contract. A hull fit has no
+            cheaper trial form, so the result does not depend on it.
 
         Returns
         -------
