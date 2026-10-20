@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field, replace
-from itertools import islice, product
+from itertools import product
 
 import numpy as np
 
@@ -168,13 +168,17 @@ def _classify_corner_geometry(
 
     inside = bounds.classify(points)[0]
     for cut in cuts:
-        directional = np.where(
-            cut.corner_direction,
-            points - cut.anchor,
-            cut.anchor - points,
-        )
-        inside &= ~np.all(directional > 0, axis=1)
+        inside &= ~_corner_removal(cut, points)
     return inside
+
+
+def _corner_removal(cut: CornerCut, points: FloatArray) -> BoolArray:
+    """Return the rows of ``points`` inside the open orthant that ``cut`` removes.
+
+    A row is removed only when every directed difference from the anchor is positive.
+    """
+    directional = np.where(cut.corner_direction, points - cut.anchor, cut.anchor - points)
+    return np.all(directional > 0, axis=1)
 
 
 def _corner_partition_axes(
@@ -260,27 +264,42 @@ def _detailed_corner_prune(
     -------
     tuple of CornerCut
         Cuts remaining after sequential proofs. Insufficient work returns every input cut.
+
+    Notes
+    -----
+    Every representative lies in the bounds. A cut is redundant when each representative that
+    it removes is also removed by another retained cut. The proof classifies every
+    representative against every cut once, in batches of ``batch_size``, and counts the
+    retained cuts that remove each representative. The cuts are then tested in input order.
+    A redundant cut leaves the retained set, so its removals leave the counts. This is the
+    same sequential decision as testing each cut against the others separately. Memory holds
+    one Boolean per representative and cut.
     """
     maximum_cells = _positive_integer(maximum_cells, "maximum_cells")
-    selected = list(cuts)
+    selected = tuple(cuts)
     axes = _corner_partition_axes(bounds, selected)
     count = int(np.prod([axis.size for axis in axes], dtype=object))
     if count > maximum_cells:
-        return tuple(selected)
-    for cut in tuple(selected):
-        others = [other for other in selected if other is not cut]
-        redundant = True
-        iterator = product(*axes)
-        while batch := list(islice(iterator, batch_size)):
-            points = np.asarray(batch)
-            without = _classify_corner_geometry(others, bounds, points)
-            with_cut = _classify_corner_geometry((cut,), bounds, points)
-            if np.any(without & ~with_cut):
-                redundant = False
-                break
-        if redundant:
-            selected.remove(cut)
-    return tuple(selected)
+        return selected
+    # removed[i, j] is true when cut j removes representative i.
+    # Representative i is the grid point with flat index i in C order over ``axes``.
+    removed = np.empty((count, len(selected)), dtype=bool)
+    shape = tuple(axis.size for axis in axes)
+    for start in range(0, count, batch_size):
+        rows = np.arange(start, min(start + batch_size, count))
+        points = np.column_stack(
+            [axis[index] for axis, index in zip(axes, np.unravel_index(rows, shape), strict=True)]
+        )
+        for column, cut in enumerate(selected):
+            removed[rows, column] = _corner_removal(cut, points)
+    # Number of retained cuts that remove each representative.
+    coverage = np.count_nonzero(removed, axis=1)
+    keep = np.ones(len(selected), dtype=bool)
+    for column in range(len(selected)):
+        if np.all(coverage[removed[:, column]] >= 2):
+            keep[column] = False
+            coverage -= removed[:, column]
+    return tuple(cut for cut, kept in zip(selected, keep, strict=True) if kept)
 
 
 def _detach_corner_cuts(

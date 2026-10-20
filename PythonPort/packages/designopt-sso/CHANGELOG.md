@@ -36,6 +36,14 @@
     corner two-iteration runs are
     bit-identical to ranking on trial copies. In the first planar iteration, all 12,960 trial memberships equal
     their masks.
+- The detailed corner redundancy proof classifies each partition representative against each cut once, in
+  batches of `redundancy_batch_size`. It counts the retained cuts that remove each representative and tests the cuts
+  in the same order. Results are unchanged. Memory holds one Boolean per representative and cut, at most
+  `redundancy_maximum_cells` times the cut count.
+  - Before, the proof classified every representative against all other cuts again for each cut.
+  - Evidence: 400 seeded random cut sets in one to three dimensions return the same cuts (1,025 removals), in
+    18.8 s instead of 223.8 s. Corner movable-node probe, 10+1 iterations: 18.3 s instead of 36.1 s in total, and
+    2.7 s instead of 20.0 s for the applied cuts.
 - Behavior change: `designopt-sso` requires Matplotlib 3.11 or later (`matplotlib>=3.11,<4`) instead of 3.8.
   Matplotlib before 3.11 cannot draw a three-dimensional polygon collection, such as a surface, with
   `facecolor="none"`.
