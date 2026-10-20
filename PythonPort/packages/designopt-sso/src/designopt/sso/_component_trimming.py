@@ -94,6 +94,10 @@ class CutDiagnostics(ImmutableArrayRecord):
 
     Counts refer to the evaluated sample.  ``component_measure`` is local to
     the proposed region; ``total_measure`` is the product across components.
+    Component trimming ranks a proposal with exact masks without building its region.
+    Its measures then come from a function that builds and measures the region on first
+    use. This is lazy evaluation: the default rankings read only counts, so they never pay
+    for the region. Retained cut histories hold measured values.
 
     Attributes
     ----------
@@ -109,13 +113,17 @@ class CutDiagnostics(ImmutableArrayRecord):
         Number of excluded samples removed by the cut.
     nonexcluded_inside : int
         Number of nonexcluded samples remaining inside.
-    component_measure : float
-        Geometric measure of the proposed component region after this cut.
-    total_measure : float
-        Product of the component-region measures after the cut.
+    measures : tuple of float or callable
+        ``(component_measure, total_measure)``, or a function without arguments that
+        returns them. The first read of either measure calls the function once and keeps
+        its values. The function can raise ``TrimmingGeometryUnavailableError``.
     component_viable_inside, component_excluded_removed, component_nonexcluded_inside : int
         Corresponding local counts using only the proposed component's
         membership. Other components do not restrict these local counts.
+    component_measure : float
+        Read-only geometric measure of the proposed component region after this cut.
+    total_measure : float
+        Read-only product of the component-region measures after the cut.
     """
 
     component_index: int
@@ -124,11 +132,26 @@ class CutDiagnostics(ImmutableArrayRecord):
     excluded_inside: int
     excluded_removed: int
     nonexcluded_inside: int
-    component_measure: float
-    total_measure: float
+    measures: tuple[float, float] | Callable[[], tuple[float, float]]
     component_viable_inside: int = 0
     component_excluded_removed: int = 0
     component_nonexcluded_inside: int = 0
+
+    @property
+    def component_measure(self) -> float:
+        """Return the geometric measure of the proposed component region."""
+        return self._measured()[0]
+
+    @property
+    def total_measure(self) -> float:
+        """Return the product of the component-region measures after the cut."""
+        return self._measured()[1]
+
+    def _measured(self) -> tuple[float, float]:
+        """Return the two measures; replace a measuring function by its values."""
+        if callable(self.measures):
+            object.__setattr__(self, "measures", tuple(self.measures()))
+        return cast(tuple[float, float], self.measures)
 
 
 class CutCostStrategy(Protocol):
@@ -1039,6 +1062,33 @@ def _refresh_region_evidence(
 
 
 @dataclass(slots=True)
+class _TrialRegion:
+    """Build the trial copy of one proposal once, when it is first needed.
+
+    Calling the object returns the trial region, or None when its geometry is unavailable.
+    The first call applies the proposal with ``trial=True`` and records an unavailable
+    reason in ``work``; later calls reuse that result.
+    """
+
+    region: CandidateRegion
+    local: FloatArray
+    labels: BoolArray
+    cut: object
+    work: _TrimWork
+    built: bool = False
+    result: CandidateRegion | None = None
+
+    def __call__(self) -> CandidateRegion | None:
+        """Return the trial region of the proposal, building it on the first call."""
+        if not self.built:
+            self.result = _apply_region_trimming(
+                self.region, self.local, self.labels, (self.cut,), work=self.work, trial=True
+            )
+            self.built = True
+        return self.result
+
+
+@dataclass(slots=True)
 class _TrimWork:
     """Keep candidate-work counters independently from optional cut history."""
 
@@ -1049,25 +1099,10 @@ class _TrimWork:
     trimming_unavailable: list[GeometryEvidence] = field(default_factory=list)
 
 
-def _cut_diagnostic(
-    component: int,
-    cut: object,
-    region: CandidateRegion,
-    component_inside: BoolArray,
-    combined_inside: BoolArray,
-    viable: BoolArray,
-    exclude: BoolArray,
-    current: Sequence[CandidateRegion],
-) -> CutDiagnostics:
-    """Count the rows that a component cut keeps and removes, and measure the result.
-
-    ``component_inside`` is the component membership with the cut, and ``combined_inside``
-    the joint membership of all components before it. ``region`` replaces component
-    ``component`` of ``current`` in the product measure. ``viable`` and ``exclude`` mark the
-    protected rows and the rejected rows of the pass.
-    """
-    inside = combined_inside & component_inside
-    excluded_inside = int(np.count_nonzero(inside & exclude))
+def _product_measures(
+    component: int, region: CandidateRegion, current: Sequence[CandidateRegion]
+) -> tuple[float, float]:
+    """Return the measure of ``region`` and the product measure with it replacing ``component``."""
     region_measure = _numeric_region_measure(region)
     total_measure = float(
         np.prod(
@@ -1077,6 +1112,27 @@ def _cut_diagnostic(
             ]
         )
     )
+    return region_measure, total_measure
+
+
+def _cut_diagnostic(
+    component: int,
+    cut: object,
+    measures: tuple[float, float] | Callable[[], tuple[float, float]],
+    component_inside: BoolArray,
+    combined_inside: BoolArray,
+    viable: BoolArray,
+    exclude: BoolArray,
+) -> CutDiagnostics:
+    """Count the rows that a component cut keeps and removes.
+
+    ``component_inside`` is the component membership with the cut, and ``combined_inside``
+    the joint membership of all components before it. ``measures`` holds the region measures
+    or a function that computes them (see :class:`CutDiagnostics`). ``viable`` and ``exclude``
+    mark the protected rows and the rejected rows of the pass.
+    """
+    inside = combined_inside & component_inside
+    excluded_inside = int(np.count_nonzero(inside & exclude))
     return CutDiagnostics(
         component,
         cut,
@@ -1084,12 +1140,44 @@ def _cut_diagnostic(
         excluded_inside,
         int(np.count_nonzero(~inside & exclude)),
         int(np.count_nonzero(inside)) - excluded_inside,
-        region_measure,
-        total_measure,
+        measures,
         int(np.count_nonzero(component_inside & viable)),
         int(np.count_nonzero(~component_inside & exclude)),
         int(np.count_nonzero(component_inside & ~exclude)),
     )
+
+
+def _measure_on_demand(
+    trial: _TrialRegion, component: int, regions: Sequence[CandidateRegion]
+) -> Callable[[], tuple[float, float]]:
+    """Return a function that builds the trial region of a proposal and measures it.
+
+    The function raises ``TrimmingGeometryUnavailableError`` when the trial geometry is
+    unavailable. ``regions`` holds the component regions before the proposal.
+    """
+
+    def measures() -> tuple[float, float]:
+        """Build the trial region on first use and return its product measures."""
+        region = trial()
+        if region is None:
+            raise TrimmingGeometryUnavailableError("trial geometry of a proposal is unavailable")
+        return _product_measures(component, region, regions)
+
+    return measures
+
+
+def _proposal_ranking(
+    strategy: CutCostStrategy | ComponentChoiceStrategy, diagnostic: CutDiagnostics, name: str
+) -> tuple[float, ...] | None:
+    """Rank a proposal, or return None if a measure it reads has unavailable trial geometry.
+
+    The trial application records the unavailable reason in the shared work (see
+    ``_apply_region_trimming``), so the proposal leaves the search as an unavailable trial does.
+    """
+    try:
+        return _strategy_ranking(strategy, diagnostic, name)
+    except TrimmingGeometryUnavailableError:
+        return None
 
 
 def _component_trim_pass(
@@ -1143,8 +1231,16 @@ def _component_trim_pass(
     sample consequences, so this first-tie rule needs no geometric reconstruction. The proposal
     order is deterministic for given inputs, so the choice is repeatable.
     Region-owned proposals retain each component's mathematical membership rule.
-    Each proposal is ranked on a trial copy, ``apply_trimming(..., trial=True)``. The selected cut
-    is then applied again in full; the kept membership and diagnostics describe that region.
+    A region with exact proposal masks (``exact_proposal_masks``, true for planar regions and for
+    corner regions without anchor detachment) removes from the current members exactly the rows
+    of a proposal's mask. Its proposals are ranked on their masks, without a trial region.
+    Other regions can refit their geometry, so each proposal is ranked on a trial copy,
+    ``apply_trimming(..., trial=True)``. In both cases the selected cut is then applied in full;
+    the kept membership and diagnostics describe that applied region. A mask and the applied
+    membership can differ only for a row within rounding of the new boundary.
+    A cut's region measures are computed only when a ranking reads them (see
+    :class:`CutDiagnostics`). The default rankings use only counts, so mask ranking builds no
+    region. A ranking that reads a measure builds the trial copy of that proposal.
     Planar trial copies skip the detailed redundancy check, which removes most linear programs
     from the search. They can keep cuts that are redundant within 1e-10, so a ranking can differ
     from a fully checked copy only in near-degenerate cases.
@@ -1161,12 +1257,12 @@ def _component_trim_pass(
     for remove_index in column:
         if not combined_inside[remove_index]:
             continue
-        # Each entry holds a trial region, its component, cut, diagnostics, and trial labels.
-        component_proposals: list[
-            tuple[CandidateRegion, int, object, CutDiagnostics, BoolArray]
-        ] = []
+        # Each entry holds a component, its best cut, diagnostics, and labels.
+        component_proposals: list[tuple[int, object, CutDiagnostics, BoolArray]] = []
+        regions_before = tuple(current)
         for component, (region, indices) in enumerate(zip(current, layout.indices, strict=True)):
             local = points[:, indices]
+            exact_masks = bool(getattr(region, "exact_proposal_masks", False))
             try:
                 removal_masks, payloads = _region_removal_proposals(
                     region,
@@ -1188,68 +1284,66 @@ def _component_trim_pass(
                 continue
             work.proposed += len(payloads)
             proposal_best: tuple[float, ...] | None = None
-            proposal_region: CandidateRegion | None = None
             proposal_cut: object | None = None
             proposal_diagnostic: CutDiagnostics | None = None
             proposal_labels: BoolArray | None = None
             for candidate_index, cut in enumerate(payloads):
                 work.completed += 1
                 labels = inside_component[:, component] & ~removal_masks[:, candidate_index]
-                # A trial copy only ranks this cut; the selected cut is applied again below.
-                proposal = _apply_region_trimming(
-                    region, local, labels, (cut,), work=work, trial=True
-                )
-                if proposal is None:
-                    continue
-                component_inside = (
-                    inside_component[:, component] & proposal.classify(local).is_inside
-                )
-                if component_inside[remove_index]:
-                    continue
+                trial = _TrialRegion(region, local, labels, cut, work)
+                if exact_masks:
+                    # The mask gives the trial membership; the region is built only on demand.
+                    component_inside = labels
+                else:
+                    proposal = trial()
+                    if proposal is None:
+                        continue
+                    component_inside = (
+                        inside_component[:, component] & proposal.classify(local).is_inside
+                    )
+                    if component_inside[remove_index]:
+                        continue
                 if anchor is not None and not component_inside[anchor]:
                     continue
                 diagnostic = _cut_diagnostic(
                     component,
                     cut,
-                    proposal,
+                    _measure_on_demand(trial, component, regions_before),
                     component_inside,
                     combined_inside,
                     viable,
                     exclude,
-                    current,
                 )
-                ranking = _strategy_ranking(cut_cost, diagnostic, "cut_cost")
+                ranking = _proposal_ranking(cut_cost, diagnostic, "cut_cost")
+                if ranking is None:
+                    continue
                 # An exact tie keeps the earlier proposal (first-tie rule, see Notes).
                 if proposal_best is None or ranking > proposal_best:
                     proposal_best = ranking
-                    proposal_region = proposal
                     proposal_cut = cut
                     proposal_diagnostic = diagnostic
                     proposal_labels = labels
-            if (
-                proposal_region is not None
-                and proposal_diagnostic is not None
-                and proposal_labels is not None
-            ):
+            if proposal_diagnostic is not None and proposal_labels is not None:
                 component_proposals.append(
-                    (
-                        proposal_region,
-                        component,
-                        proposal_cut,
-                        proposal_diagnostic,
-                        proposal_labels,
-                    )
+                    (component, proposal_cut, proposal_diagnostic, proposal_labels)
                 )
-        if component_proposals:
-            chosen = component_proposals[0]
-            chosen_ranking = _strategy_ranking(component_choice, chosen[3], "component_choice")
-            for item in component_proposals[1:]:
-                ranking = _strategy_ranking(component_choice, item[3], "component_choice")
-                if ranking > chosen_ranking:
-                    chosen, chosen_ranking = item, ranking
-            _, proposal_component, proposal_cut, _, proposal_labels = chosen
+        ranked = [
+            (ranking, item)
+            for item in component_proposals
+            if (ranking := _proposal_ranking(component_choice, item[2], "component_choice"))
+            is not None
+        ]
+        while ranked:
+            # An exact tie keeps the earlier component (first-tie rule, see Notes).
+            best = 0
+            for index in range(1, len(ranked)):
+                if ranked[index][0] > ranked[best][0]:
+                    best = index
+            proposal_component, proposal_cut, _, proposal_labels = ranked.pop(best)[1]
             # Apply the selected cut without the trial shortcuts. The membership and the
-            # diagnostics then describe the region that the pass keeps.
+            # diagnostics then describe the region that the pass keeps. If its geometry is
+            # unavailable, the reason is recorded and the next-ranked component competes,
+            # as it does when an unavailable trial leaves the ranking.
             local = points[:, layout.indices[proposal_component]]
             applied = _apply_region_trimming(
                 current[proposal_component], local, proposal_labels, (proposal_cut,), work=work
@@ -1259,23 +1353,25 @@ def _component_trim_pass(
             proposal_inside = (
                 inside_component[:, proposal_component] & applied.classify(local).is_inside
             )
-            diagnostic = _cut_diagnostic(
-                proposal_component,
-                proposal_cut,
-                applied,
-                proposal_inside,
-                combined_inside,
-                viable,
-                exclude,
-                current,
-            )
+            work.diagnostics_generated += 1
+            if work.retain_diagnostics:
+                # A retained history holds measured values, not functions.
+                selected_diagnostics.append(
+                    _cut_diagnostic(
+                        proposal_component,
+                        proposal_cut,
+                        _product_measures(proposal_component, applied, current),
+                        proposal_inside,
+                        combined_inside,
+                        viable,
+                        exclude,
+                    )
+                )
             current[proposal_component] = applied
             inside_component[:, proposal_component] = proposal_inside
             combined_inside &= proposal_inside
             selected_cuts[proposal_component] = proposal_cut
-            work.diagnostics_generated += 1
-            if work.retain_diagnostics:
-                selected_diagnostics.append(diagnostic)
+            break
     ranking = (
         int(np.count_nonzero(combined_inside & viable)),
         int(np.count_nonzero(~combined_inside & exclude)),
@@ -1758,15 +1854,6 @@ def _leanness_diagnostics(
     regions: Sequence[CandidateRegion],
 ) -> CutDiagnostics:
     """Describe one applied leanness cut with the shared cut-diagnostics fields."""
-    proposal_measure = _numeric_region_measure(proposal)
-    total_measure = float(
-        np.prod(
-            [
-                proposal_measure if index == component else _numeric_region_measure(item)
-                for index, item in enumerate(regions)
-            ]
-        )
-    )
     excluded_inside = int(np.count_nonzero(inside & ~keep))
     return CutDiagnostics(
         component,
@@ -1775,6 +1862,5 @@ def _leanness_diagnostics(
         excluded_inside,
         int(np.count_nonzero(~inside & ~keep)),
         int(np.count_nonzero(inside)) - excluded_inside,
-        proposal_measure,
-        total_measure,
+        _product_measures(component, proposal, regions),
     )

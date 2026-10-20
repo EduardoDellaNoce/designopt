@@ -701,6 +701,13 @@ class TrimmableCandidateRegion(CandidateRegion, Protocol):
     returns a separate read-only region while retaining object configuration.
     Component factories must additionally produce a supported built-in shape or
     implement GeometryComparable; capability validation precedes evaluator work.
+
+    An optional Boolean attribute ``exact_proposal_masks`` states that applying a proposal
+    removes from the current members exactly the rows of its mask, and that proposals do not
+    depend on the cuts already applied. Component trimming then ranks proposals on their masks
+    without building trial regions. A region without the attribute, or with False, is ranked
+    on trial copies; a region that refits its geometry, such as a box or a hull, can remove
+    other rows too.
     """
 
     def initialize_from_box(self, initial_box: Box) -> Self:

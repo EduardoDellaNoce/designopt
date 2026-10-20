@@ -806,8 +806,7 @@ def test_option_facade_applies_payloads_to_default_callbacks() -> None:
             excluded_inside=1,
             excluded_removed=3,
             nonexcluded_inside=2,
-            component_measure=0.5,
-            total_measure=0.5,
+            measures=(0.5, 0.5),
             component_excluded_removed=3,
             component_viable_inside=2,
         )

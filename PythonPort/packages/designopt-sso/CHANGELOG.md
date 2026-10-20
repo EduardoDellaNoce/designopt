@@ -2,17 +2,40 @@
 
 ## Unreleased
 
-- Scientific change (owner request): exact ranking ties in box and component trimming keep the first tied choice
-  again. A component tie keeps the first tied proposal of a region, the first tied component in layout order, and the
-  incumbent pass. A box tie keeps the box that the search found first.
+- Scientific change (owner request): exact ranking ties in box and component trimming keep the
+  first tied choice again. A component tie keeps the first tied proposal of a region, the first tied component in
+  layout order, and the incumbent pass. A box tie keeps the box that the search found first.
   - Before, a geometry key of each tied trial region decided the tie. For a planar region, the key enumerated the
     plane intersections and ran Qhull. The default cut ranking uses only sample counts, so exact ties are common.
   - Equal rankings mean equal observed sample consequences, so the first-tie rule needs no geometric reconstruction.
     The proposal and pass orders are deterministic, so seeded runs still repeat. Results of runs with tied rankings
     change once.
-  - Interface: remove `geometry_key`, the `GeometryComparable.geometry_key` hook, `ComponentTrimmingControls.geometry_work`,
-    `ComponentTrimResult.geometry_tie_evidence`, and `ComponentIterationRecord.geometry_tie_evidence`.
-    `ComponentSsoOptions.geometry_work` still limits the convergence geometry comparisons.
+  - Interface: remove `geometry_key`, the `GeometryComparable.geometry_key` hook,
+    `ComponentTrimmingControls.geometry_work`, `ComponentTrimResult.geometry_tie_evidence`, and
+    `ComponentIterationRecord.geometry_tie_evidence`. `ComponentSsoOptions.geometry_work` still limits the
+    convergence geometry comparisons.
+  - In Python the key was not the main trimming cost: 371 keys took 0.9 s of 348 s of trimming in the first two
+    iterations of the movable-node probe below. The trial regions of the next entry took the rest.
+- Behavior change: component trimming ranks planar proposals, and corner proposals with `detach_tolerance=0`, on
+  their removal masks. It no longer builds a trial region for each such proposal.
+  - Applying such a proposal removes from the current members exactly the rows of its mask, and the proposals do
+    not depend on the cuts already applied. The new region property `exact_proposal_masks` states this; a custom
+    region can declare it. A mask and the applied membership can differ only for a row within rounding of the new
+    boundary. The pass keeps the membership of the applied region, so its signals stay truthful.
+  - Box and hull regions refit their geometry, so their proposals are still ranked on trial copies.
+  - `CutDiagnostics` takes `measures`: the pair `(component_measure, total_measure)` or a function that returns it.
+    The two measures are read-only properties, computed on first read. The default rankings read only counts, so they
+    build no trial region and compute no Monte Carlo measure. A ranking that reads a measure gets the same value as
+    before, from the trial copy of that proposal. Retained cut histories hold measured values.
+  - If the selected cut cannot be applied, the reason is recorded and the next-ranked component competes. Before, an
+    unavailable trial left the ranking, so a peer component won in the same way.
+  - Evidence: the movable-node component problem (`36-DoF-3D`, 100 samples, growth 0.004, reduced passes,
+    leanness never, seed 4), with its displacement requirement. Planar, first two iterations: trimming took
+    164 s and 184 s per iteration before, 1.4 s and 1.6 s after. Planar 10+1 iterations: 25.1 s in total, 17.8 s
+    trimming. Planar 40+1: 119 s and 82.9 s. Final regions, evidence rows, and iteration measures of the planar and
+    corner two-iteration runs are
+    bit-identical to ranking on trial copies. In the first planar iteration, all 12,960 trial memberships equal
+    their masks.
 - Behavior change: `designopt-sso` requires Matplotlib 3.11 or later (`matplotlib>=3.11,<4`) instead of 3.8.
   Matplotlib before 3.11 cannot draw a three-dimensional polygon collection, such as a surface, with
   `facecolor="none"`.

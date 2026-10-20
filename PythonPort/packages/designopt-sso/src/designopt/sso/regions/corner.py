@@ -822,6 +822,18 @@ class CornerRemovalRegion(ImmutableArrayRecord):
             self, cuts=(), definition=None, sampling_bounds=initial_box, redundancy_check_count=0
         )
 
+    @property
+    def exact_proposal_masks(self) -> bool:
+        """Return whether applying a corner proposal removes exactly the rows of its mask.
+
+        True when ``detach_tolerance`` is zero. A corner trial adds one removed orthant to the
+        current cuts, and current members already lie outside the earlier orthants. The mask
+        marks the rows inside the new orthant, and the proposals use only the samples and the
+        trimming options, not the cuts. A positive ``detach_tolerance`` moves the anchors of
+        earlier cuts, which can change the membership of other rows.
+        """
+        return self.detach_tolerance == 0
+
     def propose_trimming(
         self, samples: object, remove_index: int, is_keep: object
     ) -> tuple[BoolArray, tuple[object, ...]]:

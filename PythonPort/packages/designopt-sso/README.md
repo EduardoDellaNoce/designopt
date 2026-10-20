@@ -363,17 +363,23 @@ Ascending and descending score orders preserve input order when scores are equal
 Positive-infinity requirement-rejection scores sort after finite scores ascending and before them descending.
 NaN and negative-infinity ordinary ranking scores remain invalid.
 
-Planar component trimming applies each proposed cut to a separate trial copy of the region before it ranks the cut.
+Planar regions, and corner regions with `detach_tolerance=0`, have exact proposal masks (`exact_proposal_masks`).
+Applying such a proposal removes from the current members exactly the rows of its mask, and the proposals do not depend on the cuts already applied.
+Component trimming therefore ranks these proposals on their masks and applies only the selected cut.
+A mask and the applied membership can differ only for a row within rounding of the new boundary; the pass keeps the applied membership.
+If the selected cut cannot be applied, the next-ranked component competes.
+Box and hull regions refit their geometry to the kept rows, so component trimming applies each of their proposals to a separate trial copy before it ranks the proposal.
+A cut's region measures (`CutDiagnostics.component_measure` and `total_measure`) are computed only when a ranking reads them.
+The default rankings use only sample counts, so mask ranking builds no trial region and computes no Monte Carlo measure.
+A ranking that reads a measure builds the trial copy of that proposal.
 Let a component have d variables and m cuts.
-A trial copy skips the detailed redundancy check, so it can keep cuts that are redundant within 1e-10.
+A planar trial copy skips the detailed redundancy check, so it can keep cuts that are redundant within 1e-10.
 Such cuts change membership at most within that tolerance, so the ranking matches fully checked copies except in near-degenerate cases.
-Each trial copy solves 2d bounded linear programs for its proposal box.
-The selected cut is then applied again, with the detailed check that `check_redundancy_cadence` schedules.
+Each planar trial copy solves 2d bounded linear programs for its proposal box.
+The selected cut is applied with the detailed check that `check_redundancy_cadence` schedules.
 The default `check_redundancy_cadence=5` runs that check at every fifth update.
 The check reuses the stored witnesses, so it usually solves linear programs only for the new cut and the cuts whose witness it excludes.
-Trimming time therefore grows with the rejected rows, the proposals for each row, and the retained cuts.
-A one-variable component keeps at most two cuts after parallel pruning, and its proposal box needs no linear program.
-For this reason, a default run with one two-variable planar component is much slower than a run with one component per variable.
+Trimming time grows with the rejected rows, the proposals for each row, and the retained cuts.
 
 Consolidation accepts a sufficiently pure candidate before trimming.
 Useful shape rows support intermediate construction.

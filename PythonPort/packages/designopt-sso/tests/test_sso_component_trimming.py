@@ -133,7 +133,7 @@ def test_omitted_cut_history_keeps_the_generated_diagnostic_count() -> None:
 def test_component_chooser_uses_final_counts_independently_of_cut_history() -> None:
     """Repeated overlapping diagnostics cannot outweigh the best final population."""
     region = (PlanarRegion(Box([0], [1])),)
-    diagnostic = CutDiagnostics(0, None, 2, 0, 1, 2, 1, 1)
+    diagnostic = CutDiagnostics(0, None, 2, 0, 1, 2, (1.0, 1.0))
     incumbent = ComponentTrimResult(
         region, np.array([1.0]), (None,), final_viable_inside=3, final_nonexcluded_inside=3
     )
@@ -158,6 +158,23 @@ def test_component_chooser_uses_final_counts_independently_of_cut_history() -> N
     no_cut = trim_components([[0.2], [0.5]], [True, False], [], region, ComponentLayout(([0],), 1))
     assert no_cut.final_viable_inside == 1
     assert no_cut.final_nonexcluded_inside == 2
+
+
+def test_cut_diagnostics_call_a_measuring_function_once_on_first_read() -> None:
+    """A ranking that reads no measure leaves the function uncalled."""
+    calls: list[None] = []
+
+    def measures() -> tuple[float, float]:
+        """Return a component measure and a product measure."""
+        calls.append(None)
+        return (0.25, 0.5)
+
+    diagnostic = CutDiagnostics(0, None, 1, 0, 1, 1, measures)
+    assert calls == []
+    assert diagnostic.total_measure == 0.5
+    assert diagnostic.component_measure == 0.25
+    assert diagnostic.total_measure == 0.5
+    assert len(calls) == 1
 
 
 def test_component_trim_result_survives_pickle_round_trip() -> None:

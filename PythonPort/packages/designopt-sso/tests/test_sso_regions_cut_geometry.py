@@ -480,6 +480,42 @@ def test_planar_growth_uses_the_accepted_signed_direction(normalization: float) 
     np.testing.assert_allclose(grown.cuts[0].anchor, [expected], atol=1e-12)
 
 
+@pytest.mark.parametrize("region_type", [PlanarRegion, CornerRemovalRegion])
+def test_applied_proposal_removes_exactly_the_rows_of_its_mask(
+    region_type: type[PlanarRegion] | type[CornerRemovalRegion],
+) -> None:
+    """Each trial keeps exactly the current members outside its proposal mask.
+
+    The region already holds one cut, so the current members pass an earlier cut. Continuous
+    random rows lie off every boundary, so rounding decides no label.
+    """
+    rng = np.random.default_rng(5)
+    points = rng.random((60, 3))
+    keep = np.sum((points - 0.5) ** 2, axis=1) < 0.12
+    region = region_type(Box(np.zeros(3), np.ones(3))).generated(points)
+    inside = region.classify(points).is_inside
+    first = int(np.flatnonzero(~keep & inside)[0])
+    rows = np.flatnonzero(inside)
+    masks, cuts = region.propose_trimming(
+        points[rows], int(np.flatnonzero(rows == first)[0]), keep[rows]
+    )
+    removal = np.zeros(points.shape[0], dtype=bool)
+    removal[rows] = masks[:, 0]
+    region = region.apply_trimming(points, inside & ~removal, cuts[:1])
+    inside = region.classify(points).is_inside
+    assert region.exact_proposal_masks
+    rows = np.flatnonzero(inside)
+    target = int(np.flatnonzero(~keep[rows])[0])
+    masks, cuts = region.propose_trimming(points[rows], target, keep[rows])
+    assert len(cuts) > 1
+    for column, cut in enumerate(cuts):
+        removal = np.zeros(points.shape[0], dtype=bool)
+        removal[rows] = masks[:, column]
+        labels = inside & ~removal
+        trial = region.apply_trimming(points, labels, (cut,), trial=True)
+        np.testing.assert_array_equal(inside & trial.classify(points).is_inside, labels)
+
+
 def test_planar_update_prunes_with_the_exact_half_space_proof() -> None:
     """Of x >= 0.4 and x >= 0.2, the proof keeps x >= 0.4, not a finite-evidence choice."""
     domain = Box([0.0], [1.0])

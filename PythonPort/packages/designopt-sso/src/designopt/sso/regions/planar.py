@@ -894,6 +894,19 @@ class PlanarRegion(ImmutableArrayRecord):
             self, cuts=(), definition=None, sampling_bounds=initial_box, redundancy_check_count=0
         )
 
+    @property
+    def exact_proposal_masks(self) -> bool:
+        """Return true: applying a planar proposal removes the rows of its mask.
+
+        A planar trial adds one half-space to the current cuts. Current members already pass
+        the earlier cuts, and the mask marks the rows on the removed side of the new plane.
+        The proposals use only the samples and the trimming options, not the cuts. Component
+        trimming therefore ranks planar proposals on their masks and builds only the selected
+        region. A mask and the applied membership can differ only for a row within rounding
+        of the new plane or of the proposal box; the pass keeps the applied membership.
+        """
+        return True
+
     def propose_trimming(
         self, samples: object, remove_index: int, is_keep: object
     ) -> tuple[BoolArray, tuple[object, ...]]:
