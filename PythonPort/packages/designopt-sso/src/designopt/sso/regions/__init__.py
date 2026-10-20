@@ -44,7 +44,6 @@ from .geometry import (
     geometry_change,
     geometry_change_evidence,
     geometry_is_subset,
-    geometry_key,
     validate_geometry_comparable,
 )
 from .layout import ComponentLayout
@@ -93,7 +92,6 @@ __all__ = [
     "geometry_change",
     "geometry_change_evidence",
     "geometry_is_subset",
-    "geometry_key",
     "prune_corner_cuts",
     "prune_planar_cuts",
     "sample_all_feasible",

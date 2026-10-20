@@ -223,7 +223,6 @@ def _trim_with_options(
         passes=options.trimming_passes,
         controls=ComponentTrimmingControls(
             maximum_passes=options.maximum_trimming_passes,
-            geometry_work=options.geometry_work,
             retain_diagnostics=options.save_trimming_diagnostics,
         ),
     )
@@ -334,7 +333,6 @@ def _component_iteration_record(
         number_shape_samples_used=shape_samples.shape[0],
         trimming_search_complete=(trimming_result.search_complete if trimming_result else None),
         geometry_evidence=geometry_evidence,
-        geometry_tie_evidence=(trimming_result.geometry_tie_evidence if trimming_result else ()),
         trimming_geometry_evidence=(
             trimming_result.trimming_geometry_evidence if trimming_result else ()
         ),
@@ -885,7 +883,6 @@ def optimize_components(
                         rng=generator,
                     )
                     lean_work = _TrimWork(
-                        config.geometry_work,
                         config.save_trimming_diagnostics,
                         proposed=trim.candidates_proposed,
                         completed=trim.candidates_completed,
@@ -923,8 +920,6 @@ def optimize_components(
                         candidates_proposed=lean_work.proposed,
                         candidates_completed=lean_work.completed,
                         diagnostics_generated=lean_work.diagnostics_generated,
-                        geometry_tie_evidence=trim.geometry_tie_evidence
-                        + tuple(lean_work.geometry_ties),
                         trimming_geometry_evidence=trim.trimming_geometry_evidence
                         + tuple(lean_work.trimming_unavailable),
                     )
@@ -1080,7 +1075,6 @@ def optimize_components(
         )
         last_record = records[-1]
         final_lean_work = _TrimWork(
-            config.geometry_work,
             config.save_trimming_diagnostics,
             proposed=last_record.trimming_candidates_proposed,
             completed=last_record.trimming_candidates_completed,
@@ -1108,8 +1102,6 @@ def optimize_components(
             trimming_candidates_completed=final_lean_work.completed,
             trimming_diagnostics_generated=final_lean_work.diagnostics_generated,
             trimming_diagnostics=last_record.trimming_diagnostics + final_lean_diagnostics,
-            geometry_tie_evidence=last_record.geometry_tie_evidence
-            + tuple(final_lean_work.geometry_ties),
             trimming_geometry_evidence=last_record.trimming_geometry_evidence
             + tuple(final_lean_work.trimming_unavailable),
             trimming_search_complete=(

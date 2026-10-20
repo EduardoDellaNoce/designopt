@@ -1,4 +1,4 @@
-"""Compare candidate geometry and construct repeatable keys for ties.
+"""Compare candidate geometry in normalized coordinates.
 
 Coordinates are normalized to their declared design domains. Convex comparisons use boundary
 vertices and bounded optimization.
@@ -18,7 +18,7 @@ import numpy as np
 from scipy.optimize import linprog
 from scipy.spatial import ConvexHull, QhullError
 
-from designopt.core.arrays import FloatArray, as_float_array
+from designopt.core.arrays import FloatArray
 
 from .._geometry_policy import GeometryEvidence as GeometryEvidence
 from .._geometry_policy import GeometryUnavailableError as GeometryUnavailableError
@@ -43,7 +43,7 @@ def validate_geometry_comparable(region: CandidateRegion) -> None:
     Raises
     ------
     TypeError
-        A custom region lacks a canonical key, change or containment hook.
+        A custom region lacks a change or containment hook.
 
     Notes
     -----
@@ -364,87 +364,6 @@ def _convex_vertices(region: CandidateRegion, maximum_cells: int) -> FloatArray:
                     ) from error
                 normalized = normalized[hull.vertices]
     return _sorted_rows(normalized)
-
-
-def geometry_key(
-    region: CandidateRegion,
-    *,
-    policy: GeometryWorkPolicy = _DEFAULT_GEOMETRY_WORK,
-    maximum_cells: int | None = None,
-) -> tuple[float, ...]:
-    """Return the geometry tie key in normalized declared-variable order.
-
-    Each lower endpoint immediately precedes its upper endpoint in declared
-    variable order, followed by sorted convex boundary vertices or canonical
-    merged rectilinear faces. Built-in boundary coordinates are rounded to
-    twelve decimal places in normalized domain coordinates. Smaller keys win exact
-    objective ties. Redundant cuts and evidence rows do not change the key.
-    Explicit positive membership tolerance on cut or fitted-hull geometry raises
-    GeometryUnavailableError. Nominal vertices cannot certify its accepted set.
-
-    Parameters
-    ----------
-    region : CandidateRegion
-        Built-in candidate or custom region with a ``geometry_key`` hook.
-    policy : GeometryWorkPolicy
-        Reconstruction limits forwarded to custom hooks.
-    maximum_cells : int or None
-        Optional positive override for this operation's reconstruction cap.
-
-    Returns
-    -------
-    tuple of float
-        Canonical endpoints and boundary coordinates. Completed empty built-in geometry uses
-        infinite endpoints. Custom keys must be finite and include at least both endpoint vectors.
-
-    Raises
-    ------
-    GeometryUnavailableError
-        Reconstruction or membership-policy certification is unavailable.
-    ValueError
-        Inputs, a custom key, or the region representation are invalid.
-    """
-    policy = _work_policy(policy, maximum_cells)
-    maximum_cells = policy.maximum_cells
-    custom_key = getattr(region, "geometry_key", None)
-    if callable(custom_key):
-        values = as_float_array(custom_key(policy=policy), name="geometry_key")
-        if (
-            values.ndim != 1
-            or values.size < 2 * region.bounds.dimension
-            or np.any(~np.isfinite(values))
-        ):
-            raise ValueError(
-                "geometry_key must return finite endpoints and canonical geometry values"
-            )
-        return tuple(float(value) for value in values)
-    geometry = (
-        _corner_faces(region, maximum_cells)
-        if isinstance(region, CornerRemovalRegion)
-        else _convex_vertices(region, maximum_cells)
-    )
-    if isinstance(region, CornerRemovalRegion) and geometry.size:
-        # Expand each face row to its lower and upper corner in declared-variable order.
-        dimension = region.bounds.dimension
-        face_lows = np.empty((geometry.shape[0], dimension))
-        face_highs = np.empty((geometry.shape[0], dimension))
-        for axis in range(dimension):
-            other = [d for d in range(dimension) if d != axis]
-            rows = geometry[:, 0] == axis
-            face_lows[rows, axis] = face_highs[rows, axis] = geometry[rows, 1]
-            face_lows[np.ix_(rows, other)] = geometry[rows, 2 : dimension + 1]
-            face_highs[np.ix_(rows, other)] = geometry[rows, dimension + 1 :]
-        endpoints = np.r_[np.min(face_lows, axis=0), np.max(face_highs, axis=0)]
-    else:
-        endpoints = (
-            np.r_[np.min(geometry, axis=0), np.max(geometry, axis=0)]
-            if geometry.size
-            else np.full(2 * region.bounds.dimension, np.inf)
-        )
-    endpoints = endpoints.reshape(2, region.bounds.dimension).T.ravel()
-    return tuple(
-        float(value) for value in np.round(np.concatenate((endpoints, geometry.ravel())), 12)
-    )
 
 
 def _directed_convex_distance(source: FloatArray, target: FloatArray) -> float:

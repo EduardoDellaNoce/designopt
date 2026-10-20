@@ -327,10 +327,11 @@ class _IntervalRegion:
 
     bounds: Box
     upper: float = 1.0
+    limits: tuple[float, ...] = (0.45, 0.7)
 
     @property
     def sampling_box(self) -> Box:
-        """Return the active interval used by samplers and geometry ranking."""
+        """Return the active interval used by samplers."""
         return Box(self.bounds.lower, [self.upper])
 
     @property
@@ -360,10 +361,10 @@ class _IntervalRegion:
     def propose_trimming(
         self, samples: object, remove_index: int, is_keep: object
     ) -> tuple[np.ndarray, tuple[_UpperLimit, ...]]:
-        """Offer two read-only upper limits for a currently inside target row."""
+        """Offer the configured upper limits, in order, for a currently inside target row."""
         del remove_index, is_keep
         points = np.asarray(samples, dtype=float)
-        information = (_UpperLimit(0.45), _UpperLimit(0.7))
+        information = tuple(_UpperLimit(limit) for limit in self.limits)
         return np.column_stack([points[:, 0] > cut.upper for cut in information]), information
 
     def apply_trimming(
@@ -381,10 +382,9 @@ class _IntervalRegion:
         limits = [cut.upper for cut in information if isinstance(cut, _UpperLimit)]
         return replace(self, upper=min([self.upper, *limits]))
 
-    def geometry_key(self, *, policy: GeometryWorkPolicy) -> tuple[float, ...]:
-        """Normalize the interval endpoints with a one-cell analytic proof."""
-        del policy
-        return (0.0, float((self.upper - self.bounds.lower[0]) / self.bounds.lengths[0]))
+    def _normalized_upper(self) -> float:
+        """Return the upper endpoint in domain-width units."""
+        return float((self.upper - self.bounds.lower[0]) / self.bounds.lengths[0])
 
     def geometry_change(self, current: RegionQuery, *, policy: GeometryWorkPolicy) -> float:
         """Return the analytic normalized displacement of the upper endpoint."""
@@ -392,7 +392,8 @@ class _IntervalRegion:
             self.bounds.as_array(), current.bounds.as_array()
         ):
             raise ValueError("interval geometry domains must match")
-        return abs(self.geometry_key(policy=policy)[1] - current.geometry_key(policy=policy)[1])
+        del policy
+        return abs(self._normalized_upper() - current._normalized_upper())
 
     def is_geometry_subset_of(self, container: RegionQuery, *, policy: GeometryWorkPolicy) -> bool:
         """Prove interval containment from its analytic endpoint ordering."""
@@ -400,7 +401,78 @@ class _IntervalRegion:
             self.bounds.as_array(), container.bounds.as_array()
         ):
             return False
-        return self.geometry_key(policy=policy)[1] <= container.geometry_key(policy=policy)[1]
+        del policy
+        return self._normalized_upper() <= container._normalized_upper()
+
+
+@dataclass(frozen=True)
+class _BelowTargetInterval(_IntervalRegion):
+    """Interval that proposes one upper limit 0.05 below the target row."""
+
+    def propose_trimming(
+        self, samples: object, remove_index: int, is_keep: object
+    ) -> tuple[np.ndarray, tuple[_UpperLimit, ...]]:
+        """Offer one limit that removes the target and every larger row."""
+        del is_keep
+        points = np.asarray(samples, dtype=float)
+        limit = _UpperLimit(float(points[remove_index, 0]) - 0.05)
+        return (points[:, 0] > limit.upper)[:, None], (limit,)
+
+
+def test_exact_cut_tie_keeps_the_first_proposal() -> None:
+    """Limits 0.7 and 0.45 both remove 0.8 and keep 0.2, so every count ties.
+
+    The first proposal, 0.7, wins although 0.45 has the smaller endpoint.
+    """
+    result = trim_components(
+        np.array([[0.2], [0.8]]),
+        [True, False],
+        [1],
+        (_IntervalRegion(Box([0.0], [1.0]), limits=(0.7, 0.45)),),
+        ComponentLayout((np.array([0]),), 1),
+        passes=TrimmingPasses.SINGLE,
+    )
+    assert result.cuts == (_UpperLimit(0.7),)
+
+
+def test_exact_component_tie_keeps_the_first_component() -> None:
+    """Each component removes only the target row, so both component rankings tie.
+
+    Component 0 owns variable 1. It wins although component 1 would keep the smaller
+    normalized endpoint of the first variable.
+    """
+    bounds = Box([0.0], [1.0])
+    result = trim_components(
+        np.array([[0.2, 0.2], [0.8, 0.8]]),
+        [True, False],
+        [1],
+        (_IntervalRegion(bounds, limits=(0.7,)), _IntervalRegion(bounds, limits=(0.45,))),
+        ComponentLayout((np.array([1]), np.array([0])), 2),
+        passes=TrimmingPasses.SINGLE,
+    )
+    assert result.cuts == (_UpperLimit(0.7), None)
+
+
+def test_exact_pass_tie_keeps_the_first_pass() -> None:
+    """Both orders keep the viable row and remove both rejected rows.
+
+    Order (2, 1) first removes (0.9, 0.3) with component 1 at 0.3 - 0.05 = 0.25; order
+    (1, 2) first removes (0.3, 0.9) with component 0 at 0.25. The pass rankings tie, so the
+    first pass wins although the second has the smaller endpoint of the first variable.
+    """
+    bounds = Box([0.0], [1.0])
+    result = trim_components(
+        np.array([[0.2, 0.2], [0.3, 0.9], [0.9, 0.3]]),
+        [True, False, False],
+        np.array([[2, 1], [1, 2]]),
+        (_BelowTargetInterval(bounds), _BelowTargetInterval(bounds)),
+        ComponentLayout((np.array([0]), np.array([1])), 2),
+        passes=TrimmingPasses.SINGLE,
+    )
+    assert result.cuts[0] is None
+    assert isinstance(result.cuts[1], _UpperLimit)
+    assert result.cuts[1].upper == pytest.approx(0.25, abs=1e-12)
+    assert result.residual_exclusions == 0
 
 
 def test_custom_payload_trials_remain_independent_and_rank_by_observed_retention() -> None:
@@ -568,28 +640,6 @@ def _defined(box: Box, cuts: tuple[PlanarCut, ...] = ()) -> PlanarRegion:
         cuts=cuts,
         sampling_bounds=box,
         definition=RegionDefinition(box.as_array(), np.ones(2, dtype=bool)),
-    )
-
-
-def test_trimming_tie_keeps_usable_candidate_and_records_work_limit() -> None:
-    """An unavailable canonical key does not discard equally ranked valid cuts."""
-    points = np.array([[0.25, 0.25], [0.75, 0.75]])
-    result = trim_components(
-        points,
-        [True, False],
-        [1],
-        (_defined(Box([0, 0], [1, 1])),),
-        ComponentLayout(([0, 1],), 2),
-        cut_cost=lambda diagnostic: (float(diagnostic.viable_inside),),
-        controls=ComponentTrimmingControls(
-            geometry_work=GeometryWorkPolicy(1), retain_diagnostics=False
-        ),
-    )
-    assert result.regions[0].classify(points[:1]).is_inside[0]
-    assert result.residual_exclusions == 0
-    assert result.search_complete
-    assert any(
-        item.status == "work-limit" and not item.complete for item in result.geometry_tie_evidence
     )
 
 

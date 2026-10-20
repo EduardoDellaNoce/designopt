@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Scientific change (owner request): exact ranking ties in box and component trimming keep the first tied choice
+  again. A component tie keeps the first tied proposal of a region, the first tied component in layout order, and the
+  incumbent pass. A box tie keeps the box that the search found first.
+  - Before, a geometry key of each tied trial region decided the tie. For a planar region, the key enumerated the
+    plane intersections and ran Qhull. The default cut ranking uses only sample counts, so exact ties are common.
+  - Equal rankings mean equal observed sample consequences, so the first-tie rule needs no geometric reconstruction.
+    The proposal and pass orders are deterministic, so seeded runs still repeat. Results of runs with tied rankings
+    change once.
+  - Interface: remove `geometry_key`, the `GeometryComparable.geometry_key` hook, `ComponentTrimmingControls.geometry_work`,
+    `ComponentTrimResult.geometry_tie_evidence`, and `ComponentIterationRecord.geometry_tie_evidence`.
+    `ComponentSsoOptions.geometry_work` still limits the convergence geometry comparisons.
 - Behavior change: `designopt-sso` requires Matplotlib 3.11 or later (`matplotlib>=3.11,<4`) instead of 3.8.
   Matplotlib before 3.11 cannot draw a three-dimensional polygon collection, such as a surface, with
   `facecolor="none"`.

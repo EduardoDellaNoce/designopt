@@ -544,31 +544,9 @@ class GeometryComparable(Protocol):
     """Custom geometry hooks used by bounded component optimization.
 
     Hooks accept a scoped ``policy`` keyword, honor its applicable work limits,
-    and raise when a proof cannot be completed. Keys represent geometry rather
-    than evidence; change is a finite nonnegative normalized distance; subset
-    returns a Boolean result supported by a containment proof.
+    and raise when a proof cannot be completed. Change is a finite nonnegative
+    normalized distance; subset returns a Boolean result supported by a containment proof.
     """
-
-    def geometry_key(self, *, policy: GeometryWorkPolicy) -> Sequence[float]:
-        """Return a canonical normalized key, beginning with interleaved bounds.
-
-        Parameters
-        ----------
-        policy : GeometryWorkPolicy
-            Applicable reconstruction and comparison work limits.
-
-        Returns
-        -------
-        sequence of float
-            Finite canonical geometry values with at least ``2 * bounds.dimension`` entries.
-            Equivalent redundant descriptions must have the same key.
-
-        Raises
-        ------
-        GeometryUnavailableError
-            The key cannot be established within the applicable limits.
-        """
-        ...
 
     def geometry_change(self, current: RegionQuery, *, policy: GeometryWorkPolicy) -> float:
         """Return normalized geometric change against the matching domain.

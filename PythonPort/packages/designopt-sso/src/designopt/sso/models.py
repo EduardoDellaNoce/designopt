@@ -633,8 +633,6 @@ class ComponentIterationRecord(SsoIterationRecord):
     geometry_evidence : tuple[GeometryEvidence, ...]
         Boundary comparisons in component order. Empty means not processed.
         Unavailable changes are ``None`` and cannot certify convergence.
-    geometry_tie_evidence : tuple[GeometryEvidence, ...]
-        Reasons exact ranking ties could not use a canonical geometry key.
     trimming_geometry_evidence : tuple[GeometryEvidence, ...]
         Reasons trimming or leanness could not represent requested geometry.
         Nonempty evidence makes the trimming search incomplete.
@@ -662,7 +660,6 @@ class ComponentIterationRecord(SsoIterationRecord):
     trimming_candidates_completed: int = 0
     trimming_diagnostics_generated: int = 0
     geometry_evidence: tuple[GeometryEvidence, ...] = ()
-    geometry_tie_evidence: tuple[GeometryEvidence, ...] = ()
     trimming_geometry_evidence: tuple[GeometryEvidence, ...] = ()
 
 

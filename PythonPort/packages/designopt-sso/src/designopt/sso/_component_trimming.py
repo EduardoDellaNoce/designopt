@@ -22,7 +22,7 @@ import numpy as np
 from designopt.core.arrays import ImmutableArrayRecord
 
 from ._component_regions import _numeric_region_measure, _require_trimming_capabilities
-from ._geometry_policy import GeometryEvidence, GeometryUnavailableError, GeometryWorkPolicy
+from ._geometry_policy import GeometryEvidence, GeometryUnavailableError
 from ._sample_contracts import _trim_inputs
 from .models import BoolArray, FloatArray, TrimmingPasses
 from .regions import (
@@ -30,7 +30,6 @@ from .regions import (
     ComponentLayout,
 )
 from .regions.base import TrimmableCandidateRegion, TrimmingGeometryUnavailableError
-from .regions.geometry import geometry_key
 
 type SelectionCriterion = str | Callable[..., object]
 
@@ -68,9 +67,6 @@ class ComponentTrimResult(ImmutableArrayRecord):
     diagnostics_generated : int
         Selected-cut diagnostics across examined passes, also when the history
         is not retained.
-    geometry_tie_evidence : tuple[GeometryEvidence, ...]
-        Unavailable canonical geometry comparisons during exact ranking ties.
-        Such ties retain the first candidate with the same primary ranking.
     trimming_geometry_evidence : tuple[GeometryEvidence, ...]
         Unavailable proposal or individual-trial geometry during the search. Each
         reason has change=None and complete=False. Available proposals remain
@@ -89,7 +85,6 @@ class ComponentTrimResult(ImmutableArrayRecord):
     candidates_proposed: int = 0
     candidates_completed: int = 0
     diagnostics_generated: int = 0
-    geometry_tie_evidence: tuple[GeometryEvidence, ...] = ()
     trimming_geometry_evidence: tuple[GeometryEvidence, ...] = ()
 
 
@@ -181,8 +176,6 @@ class ComponentTrimmingControls:
     maximum_passes : int or None, default=None
         Positive cap on evaluated order/anchor passes. A capped search keeps its best
         candidate and reports ``search_complete=False``. ``None`` sets no cap.
-    geometry_work : GeometryWorkPolicy, default=GeometryWorkPolicy()
-        Cell limit for canonical geometric tie comparisons.
     retain_diagnostics : bool, default=True
         Retain the selected cut history. Memory grows with the number of selected
         cuts. Final populations and work counters are available when history is omitted.
@@ -192,12 +185,10 @@ class ComponentTrimmingControls:
     ValueError
         If ``maximum_passes`` is not a positive integer or ``None``.
     TypeError
-        If ``geometry_work`` is not a ``GeometryWorkPolicy`` or ``retain_diagnostics`` is
-        not a bool.
+        If ``retain_diagnostics`` is not a bool.
     """
 
     maximum_passes: int | None = None
-    geometry_work: GeometryWorkPolicy = field(default_factory=GeometryWorkPolicy)
     retain_diagnostics: bool = True
 
     def __post_init__(self) -> None:
@@ -208,8 +199,6 @@ class ComponentTrimmingControls:
             or self.maximum_passes < 1
         ):
             raise ValueError("maximum_passes must be a positive integer or None")
-        if not isinstance(self.geometry_work, GeometryWorkPolicy):
-            raise TypeError("geometry_work must be GeometryWorkPolicy")
         if not isinstance(self.retain_diagnostics, bool):
             raise TypeError("retain_diagnostics must be bool")
 
@@ -425,39 +414,6 @@ def _strategy_ranking(
     if not ranking or any(not np.isfinite(value) for value in ranking):
         raise ValueError(f"{name} must return a nonempty finite tuple")
     return ranking
-
-
-type _RegionKeys = dict[int, tuple[CandidateRegion, tuple[float, ...]]]
-
-
-def _product_geometry_key(
-    regions: Sequence[CandidateRegion],
-    layout: ComponentLayout,
-    work: _TrimWork,
-) -> tuple[tuple[float, ...], _RegionKeys]:
-    """Return the canonical product tie key and the key of each component region.
-
-    The product key has endpoints in declared-variable order. The second value maps
-    ``id(region)`` to the region and its :func:`geometry_key` result. A region found in
-    ``work.incumbent_keys`` reuses its stored key instead of rebuilding its geometry.
-    """
-    lower, upper = np.empty(layout.dimension), np.empty(layout.dimension)
-    geometry: list[float] = []
-    region_keys: _RegionKeys = {}
-    for region, indices in zip(regions, layout.indices, strict=True):
-        stored = work.incumbent_keys.get(id(region))
-        key = (
-            stored[1]
-            if stored is not None and stored[0] is region
-            else geometry_key(region, policy=work.geometry)
-        )
-        region_keys[id(region)] = (region, key)
-        width = indices.size
-        endpoints = np.asarray(key[: 2 * width]).reshape(width, 2)
-        lower[indices], upper[indices] = endpoints[:, 0], endpoints[:, 1]
-        geometry.extend(key[2 * width :])
-        geometry.append(-1.0)
-    return tuple(np.r_[np.column_stack((lower, upper)).ravel(), geometry]), region_keys
 
 
 def _candidate_selection(
@@ -1084,49 +1040,13 @@ def _refresh_region_evidence(
 
 @dataclass(slots=True)
 class _TrimWork:
-    """Keep candidate-work counters independently from optional cut history.
+    """Keep candidate-work counters independently from optional cut history."""
 
-    ``incumbent_keys`` holds the region keys of the last geometry-tie winner, by ``id``.
-    Each entry keeps its region alive, so an ``id`` cannot refer to a different object.
-    """
-
-    geometry: GeometryWorkPolicy
     retain_diagnostics: bool
     proposed: int = 0
     completed: int = 0
     diagnostics_generated: int = 0
-    geometry_ties: list[GeometryEvidence] = field(default_factory=list)
     trimming_unavailable: list[GeometryEvidence] = field(default_factory=list)
-    incumbent_keys: _RegionKeys = field(default_factory=dict)
-
-
-def _prefer_geometry(
-    candidate: Sequence[CandidateRegion],
-    incumbent: Sequence[CandidateRegion],
-    layout: ComponentLayout,
-    work: _TrimWork,
-) -> bool:
-    """Resolve an exact primary-ranking tie, retaining unavailable evidence.
-
-    Complete canonical keys select the smaller key. If the geometry-cell budget
-    or arithmetic prevents either key, retain the first equally ranked candidate.
-    Record each unavailable reason once to keep diagnostics bounded.
-
-    The winner usually meets the next tied candidate, and tied products often share
-    unchanged component regions. Therefore the winner's region keys are stored in
-    ``work.incumbent_keys`` and reused. Candidate regions are read-only, so a stored key
-    stays valid for its object. Only the winner's regions are kept, which bounds the memory.
-    """
-    try:
-        candidate_key, candidate_regions = _product_geometry_key(candidate, layout, work)
-        incumbent_key, incumbent_regions = _product_geometry_key(incumbent, layout, work)
-    except GeometryUnavailableError as error:
-        if not any(item.status == error.status for item in work.geometry_ties):
-            work.geometry_ties.append(GeometryEvidence(None, False, error.status))
-        return False
-    preferred = candidate_key < incumbent_key
-    work.incumbent_keys = candidate_regions if preferred else incumbent_regions
-    return preferred
 
 
 def _cut_diagnostic(
@@ -1218,6 +1138,10 @@ def _component_trim_pass(
     -----
     At each rejected row, choose the best available safe cut before continuing.
     This is greedy selection; it does not search every combination of cuts.
+    An exact ranking tie keeps the first tied proposal of a component, in the region's proposal
+    order, and the first tied component in layout order. Equal rankings mean equal observed
+    sample consequences, so this first-tie rule needs no geometric reconstruction. The proposal
+    order is deterministic for given inputs, so the choice is repeatable.
     Region-owned proposals retain each component's mathematical membership rule.
     Each proposal is ranked on a trial copy, ``apply_trimming(..., trial=True)``. The selected cut
     is then applied again in full; the kept membership and diagnostics describe that region.
@@ -1295,26 +1219,8 @@ def _component_trim_pass(
                     current,
                 )
                 ranking = _strategy_ranking(cut_cost, diagnostic, "cut_cost")
-                if (
-                    proposal_best is None
-                    or ranking > proposal_best
-                    or (
-                        ranking == proposal_best
-                        and proposal_region is not None
-                        and _prefer_geometry(
-                            tuple(
-                                proposal if i == component else region
-                                for i, region in enumerate(current)
-                            ),
-                            tuple(
-                                proposal_region if i == component else region
-                                for i, region in enumerate(current)
-                            ),
-                            layout,
-                            work,
-                        )
-                    )
-                ):
+                # An exact tie keeps the earlier proposal (first-tie rule, see Notes).
+                if proposal_best is None or ranking > proposal_best:
                     proposal_best = ranking
                     proposal_region = proposal
                     proposal_cut = cut
@@ -1339,20 +1245,7 @@ def _component_trim_pass(
             chosen_ranking = _strategy_ranking(component_choice, chosen[3], "component_choice")
             for item in component_proposals[1:]:
                 ranking = _strategy_ranking(component_choice, item[3], "component_choice")
-                if ranking > chosen_ranking or (
-                    ranking == chosen_ranking
-                    and _prefer_geometry(
-                        tuple(
-                            item[0] if i == item[1] else region for i, region in enumerate(current)
-                        ),
-                        tuple(
-                            chosen[0] if i == chosen[1] else region
-                            for i, region in enumerate(current)
-                        ),
-                        layout,
-                        work,
-                    )
-                ):
+                if ranking > chosen_ranking:
                     chosen, chosen_ranking = item, ranking
             _, proposal_component, proposal_cut, _, proposal_labels = chosen
             # Apply the selected cut without the trial shortcuts. The membership and the
@@ -1395,7 +1288,6 @@ def _component_trim_pass(
         tuple(selected_diagnostics),
         final_viable_inside=int(np.count_nonzero(combined_inside & viable)),
         final_nonexcluded_inside=int(np.count_nonzero(combined_inside & ~exclude)),
-        geometry_tie_evidence=tuple(work.geometry_ties),
         trimming_geometry_evidence=tuple(work.trimming_unavailable),
     )
     return candidate, ranking, combined_inside
@@ -1443,7 +1335,7 @@ def trim_components(
         selection.
         ``incumbent`` is ``None`` before the first selection. The return must be Boolean.
         ``None`` uses full-product viable retention, excluded removal, then nonexcluded retention in
-        that order.
+        that order. An exact tie keeps the incumbent, the pass found first.
     passes : TrimmingPasses, default=TrimmingPasses.REDUCED
         SINGLE tries all supplied orders without an anchor. FULL then repeats those orders for every
         viable anchor.
@@ -1451,7 +1343,7 @@ def trim_components(
         including the unanchored group.
         This result need not be the globally selected best pass.
     controls : ComponentTrimmingControls, default=ComponentTrimmingControls()
-        Pass cap, geometric tie-comparison work limit, and cut-history retention.
+        Pass cap and cut-history retention.
         A pass cap keeps the best candidate of a partial search and reports
         ``search_complete=False``.
 
@@ -1484,7 +1376,7 @@ def trim_components(
         raise TypeError("controls must be ComponentTrimmingControls")
     maximum_passes = controls.maximum_passes
     points, viable, removal = _trim_inputs(samples, is_viable, order, layout.dimension, "is_viable")
-    work = _TrimWork(controls.geometry_work, controls.retain_diagnostics)
+    work = _TrimWork(controls.retain_diagnostics)
     if removal.ndim == 1:
         removal = removal[:, None]
     if isinstance(passes, str):
@@ -1555,14 +1447,9 @@ def trim_components(
             if ranking > anchor_best_score:
                 anchor_best_score = ranking
                 anchor_best_inside = combined_inside
+            # An exact tie keeps the incumbent pass (first-tie rule).
             replace_best = (
-                (
-                    ranking > best_score
-                    or (
-                        ranking == best_score
-                        and _prefer_geometry(candidate_result.regions, best_regions, layout, work)
-                    )
-                )
+                ranking > best_score
                 if optimal_choice is None
                 else optimal_choice(best_result, candidate_result)
             )
@@ -1611,7 +1498,6 @@ def trim_components(
         work.proposed,
         work.completed,
         work.diagnostics_generated,
-        tuple(work.geometry_ties),
         tuple(work.trimming_unavailable),
     )
 
@@ -1706,7 +1592,7 @@ def component_trimming_leanness(
         cannot report incomplete geometry evidence in its returned value.
     """
 
-    work = _TrimWork(GeometryWorkPolicy(), False)
+    work = _TrimWork(False)
     result, _ = _component_leanness_pass(
         samples,
         is_keep,
@@ -1754,7 +1640,7 @@ def _component_leanness_pass(
         )
     )
     points, keep, removal = _trim_inputs(samples, is_keep, order, layout.dimension, "is_keep")
-    work = work or _TrimWork(GeometryWorkPolicy(), collect_diagnostics)
+    work = work or _TrimWork(collect_diagnostics)
     if removal.ndim == 2:
         removal = removal[:, 0] if removal.shape[1] else removal.reshape(0)
     if removal.ndim != 1:

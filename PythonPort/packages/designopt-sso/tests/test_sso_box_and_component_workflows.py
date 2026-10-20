@@ -25,7 +25,6 @@ from designopt.sso import (
     ComponentSsoOptions,
     ComponentTrimmingControls,
     DesignEvaluation,
-    GeometryWorkPolicy,
     LeannessPolicy,
     MappingEvaluator,
     ModelWorkPolicy,
@@ -335,7 +334,7 @@ def test_wrapped_builtin_trimmer_gives_the_plain_capped_result(
 
 @pytest.mark.parametrize("component", [False, True])
 def test_custom_trimmer_receives_the_configured_controls(component: bool) -> None:
-    """A custom trimmer receives the configured pass cap, geometry limit, and retention choice."""
+    """A custom trimmer receives the configured pass cap and retention choice."""
     received: list[object] = []
     points = np.array([[0.2], [0.8]])
 
@@ -368,16 +367,11 @@ def test_custom_trimmer_receives_the_configured_controls(component: bool) -> Non
                 **common,
                 candidate_sampler=_fixed_candidate_sampler(points),
                 use_shape_samples_exploration=False,
-                geometry_work=GeometryWorkPolicy(maximum_cells=77),
                 save_trimming_diagnostics=True,
                 trimmer=component_trimmer,
             ),
         )
-        expected: object = ComponentTrimmingControls(
-            maximum_passes=3,
-            geometry_work=GeometryWorkPolicy(maximum_cells=77),
-            retain_diagnostics=True,
-        )
+        expected: object = ComponentTrimmingControls(maximum_passes=3, retain_diagnostics=True)
     else:
 
         def box_trimmer(*args: object, controls: object, **kwargs: object) -> object:

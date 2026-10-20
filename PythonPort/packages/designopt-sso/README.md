@@ -354,13 +354,11 @@ These joint counts explain why a locally attractive cut may lose to another comp
 Vector selector costs from custom criteria are minimized, and each must be one finite value per active candidate.
 If every candidate is ineligible, selection ranks all candidates in their existing order, so the returned index does not certify eligibility.
 
-For an exact ranking tie, compare normalized geometry in declared variable order.
-The comparison key starts with interleaved lower and upper endpoints.
-It then uses sorted distinct convex vertices or merged exposed faces aligned with coordinate axes.
-Equivalent redundant descriptions produce the same key. Separators distinguish component boundary descriptions.
-If a geometry limit or unavailable hull arithmetic prevents resolving an exact ranking tie, retain the first equally ranked candidate.
-`ComponentTrimResult.geometry_tie_evidence` records the unavailable comparison reason.
-Box trimming maximizes its configured finite measure and uses the same endpoint rule for exact measure ties.
+An exact ranking tie keeps the first tied choice: the first proposal in the region's proposal order, the first component in layout order, and the incumbent pass.
+Equal rankings mean equal observed sample consequences, so this first-tie rule needs no geometric reconstruction.
+The proposal and pass orders are deterministic for given inputs, so the choice is repeatable.
+Box trimming maximizes its configured finite measure, then prefers fewer retained requested exclusions and more viable rows.
+A remaining box tie keeps the box that the search found first.
 Ascending and descending score orders preserve input order when scores are equal.
 Positive-infinity requirement-rejection scores sort after finite scores ascending and before them descending.
 NaN and negative-infinity ordinary ranking scores remain invalid.
@@ -373,7 +371,6 @@ Each trial copy solves 2d bounded linear programs for its proposal box.
 The selected cut is then applied again, with the detailed check that `check_redundancy_cadence` schedules.
 The default `check_redundancy_cadence=5` runs that check at every fifth update.
 The check reuses the stored witnesses, so it usually solves linear programs only for the new cut and the cuts whose witness it excludes.
-An exact ranking tie computes a geometry key, which examines up to `comb(m + 2d, d)` plane intersections.
 Trimming time therefore grows with the rejected rows, the proposals for each row, and the retained cuts.
 A one-variable component keeps at most two cuts after parallel pruning, and its proposal box needs no linear program.
 For this reason, a default run with one two-variable planar component is much slower than a run with one component per variable.
@@ -449,7 +446,7 @@ See the [geometry_change source documentation](src/designopt/sso/regions/geometr
 Stored fitted-hull vertices require no enumeration under that cap.
 Its optional `maximum_linear_programs` limits convex comparisons. It defaults to `None`, which preserves the full comparison.
 Pass the policy as `ComponentSsoOptions.geometry_work`.
-Custom component regions supply the `GeometryComparable` methods `geometry_key(*, policy)`, `geometry_change(other, *, policy)`, and `is_geometry_subset_of(other, *, policy)`.
+Custom component regions supply the `GeometryComparable` methods `geometry_change(other, *, policy)` and `is_geometry_subset_of(other, *, policy)`.
 Explicit positive configured membership tolerance on fitted hulls or cut planar regions makes nominal-boundary comparison unavailable.
 Its status is `membership-tolerance`; default and explicit zero tolerance retain nominal geometry comparisons.
 The nominal boundary cannot certify the larger set accepted by a positive tolerance.
@@ -886,9 +883,9 @@ Outside the domain, a local check raises an error and never changes a membership
   [Results and unavailable data](#results-and-unavailable-data) states the resulting termination reason.
 - A normalized `ConvexHullRegion.fit` raises `GeometryUnavailableError` with `arithmetic-unavailable` status
   when a physical facet coefficient or the volume is not finite, or when either underflows to zero.
-- Geometry keys, changes, and containment checks raise `GeometryUnavailableError` with `arithmetic-unavailable`
+- Geometry changes and containment checks raise `GeometryUnavailableError` with `arithmetic-unavailable`
   status when Qhull cannot build the hull of nearly flat convex vertices.
-  `geometry_change_evidence` and exact ranking ties record this status instead of a result.
+  `geometry_change_evidence` records this status instead of a result.
 - `sample_set_hit_and_run` with the default chord locator raises `ValueError` when a proposal box side length
   is not finite.
 

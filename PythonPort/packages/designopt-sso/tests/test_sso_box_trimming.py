@@ -176,11 +176,27 @@ def test_zero_volume_keeps_larger_viable_group_after_excluding_interior_rejectio
     assert result.residual_exclusions == 0
 
 
-def test_box_exact_measure_tie_uses_canonical_geometry() -> None:
-    """A tied objective selects the same geometry under reversed removal orders."""
-    samples = [[0.5], [0.2], [0.1], [0.9]]
+def test_box_exact_tie_keeps_the_first_cut() -> None:
+    """Both cuts remove the target and keep one viable row, and the measure is constant.
+
+    The search tests the lower bound first, so the first-tie rule keeps the lower cut at
+    0.5 * 0.5 + 0.5 * 0.8 = 0.65, although the upper cut has the smaller endpoints.
+    """
     result = trim_box(
-        samples,
+        [[0.5], [0.2], [0.8]],
+        [False, True, True],
+        [0],
+        Box([0], [1]),
+        measure=lambda box, fraction: 1.0,
+        passes="single",
+    )
+    np.testing.assert_allclose(result.candidate_box.as_array(), [[0.65], [1.0]], atol=1e-12)
+
+
+def test_box_measure_tie_prefers_more_viable_rows() -> None:
+    """Under a constant measure, the upper cut keeps two viable rows and the lower cut one."""
+    result = trim_box(
+        [[0.5], [0.2], [0.1], [0.9]],
         [False, True, True, True],
         [0],
         Box([0], [1]),
@@ -189,18 +205,23 @@ def test_box_exact_measure_tie_uses_canonical_geometry() -> None:
     )
     np.testing.assert_allclose(result.candidate_box.as_array(), [[0], [0.35]], atol=1e-12)
 
-    # Both excluded rows precede the same kept anchors in opposite orders.
-    tied = [[0.5], [0.6], [0.2], [0.1], [0.9]]
-    for order in ([[0, 1], [1, 0]], [[1, 0], [0, 1]]):
-        counterpart = trim_box(
-            tied,
-            [False, False, True, True, True],
-            order,
-            Box([0], [1]),
-            measure=lambda box, fraction: 1.0,
-            passes="single",
-        )
-        np.testing.assert_allclose(counterpart.candidate_box.as_array(), [[0], [0.35]], atol=1e-12)
+
+@pytest.mark.parametrize(("order", "upper"), [([[0, 1], [1, 0]], 0.35), ([[1, 0], [0, 1]], 0.4)])
+def test_box_exact_pass_tie_keeps_the_first_order(order: list[list[int]], upper: float) -> None:
+    """Both orders keep the same two viable rows and remove both rejected rows.
+
+    Removing 0.5 first cuts at 0.5 * 0.5 + 0.5 * 0.2 = 0.35; removing 0.6 first cuts at 0.4.
+    The constant measure and the counts tie, so the pass of the first order column wins.
+    """
+    result = trim_box(
+        [[0.5], [0.6], [0.2], [0.1], [0.9]],
+        [False, False, True, True, True],
+        order,
+        Box([0], [1]),
+        measure=lambda box, fraction: 1.0,
+        passes="single",
+    )
+    np.testing.assert_allclose(result.candidate_box.as_array(), [[0], [upper]], atol=1e-12)
 
 
 def test_default_candidate_box_matches_explicit_bounding_box() -> None:

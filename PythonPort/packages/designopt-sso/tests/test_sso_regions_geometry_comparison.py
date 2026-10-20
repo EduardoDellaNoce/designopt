@@ -1,8 +1,7 @@
-"""Test geometric keys, changes, and containment of candidate regions.
+"""Test geometric changes and containment of candidate regions.
 
-A geometry key is a canonical description of the set that a region represents. Geometry change
-measures how far two regions differ in normalized coordinates. Containment checks whether one set
-lies inside another. A work policy limits the proof work for these comparisons.
+Geometry change measures how far two regions differ in normalized coordinates. Containment checks
+whether one set lies inside another. A work policy limits the proof work for these comparisons.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -30,7 +29,6 @@ from designopt.sso.regions import (
     GeometryWorkPolicy,
     geometry_change,
     geometry_is_subset,
-    geometry_key,
 )
 from designopt.sso.regions.geometry import (
     GeometryUnavailableError,
@@ -107,38 +105,35 @@ def test_component_exploration_convergence_is_origin_independent() -> None:
     assert translated_change == pytest.approx(0.125, abs=1e-10)
 
 
-def test_geometry_ties_ignore_redundant_descriptions() -> None:
-    """Equivalent cut sets have the same canonical key and zero change."""
+def test_geometry_change_ignores_redundant_descriptions() -> None:
+    """Equivalent cut sets have zero change."""
     domain = Box([0, 0], [1, 1])
     cut = PlanarCut([0.2, 0], [1, 0], [1, 1])
     first = PlanarRegion(domain).generated([[0, 0], [1, 1]], [cut])
     second = first.generated([[0, 0], [1, 1]], [cut, PlanarCut([0.1, 0], [2, 0], [1, 1])])
-    assert geometry_key(first) == geometry_key(second)
     assert geometry_change(first, second) == pytest.approx(0.0, abs=1e-10)
 
 
-def test_canonical_key_ignores_reordered_redundant_cuts() -> None:
-    """Equivalent clipped half-spaces have the same canonical geometric key."""
+def test_geometry_change_ignores_reordered_redundant_cuts() -> None:
+    """Equivalent clipped half-spaces have zero change in a tiny domain."""
     box = Box([0, 0], [1e-9, 1e-9])
     active = PlanarCut([5e-10, 0], [1, 0], [1e-9, 1e-9])
     redundant = PlanarCut([-1e-9, -1e-9], [1, 1], [1e-9, 1e-9])
-    np.testing.assert_allclose(
-        geometry_key(_defined(box, (active, redundant))),
-        geometry_key(_defined(box, (redundant, active, active))),
-        atol=1e-12,
+    change = geometry_change(
+        _defined(box, (active, redundant)), _defined(box, (redundant, active, active))
     )
+    assert change == pytest.approx(0.0, abs=1e-12)
 
 
 def test_undefined_hull_geometry_uses_its_explicit_seed_envelope() -> None:
     """Uninitialized hull and bounded-box seeds represent the same set."""
     domain, seed = Box([0, 0], [1, 1]), Box([0.2, 0.3], [0.4, 0.6])
     hull, bounded = ConvexHullRegion(domain, sampling_bounds=seed), BoundingBoxRegion(domain, seed)
-    assert geometry_key(hull) == geometry_key(bounded)
     assert geometry_change(hull, bounded) == pytest.approx(0.0, abs=1e-12)
 
 
-def test_corner_canonical_faces_ignore_redundant_grid_partition() -> None:
-    """Dominated corner cuts do not change the exposed region boundary key."""
+def test_corner_change_ignores_redundant_grid_partition() -> None:
+    """Dominated corner cuts do not change the exposed region boundary."""
     domain = Box([0, 0], [1, 1])
     first = CornerRemovalRegion(domain).generated(
         [[0, 0], [1, 1]], [CornerCut([0.4, 0.4], np.array([True, True]))]
@@ -150,48 +145,26 @@ def test_corner_canonical_faces_ignore_redundant_grid_partition() -> None:
             CornerCut([0.7, 0.7], np.array([True, True])),
         ],
     )
-    assert geometry_key(first) == geometry_key(second)
     assert geometry_change(first, second) == pytest.approx(0.0, abs=1e-12)
 
 
-def test_corner_key_merges_l_shaped_faces_in_coordinate_order() -> None:
-    """A cube without one octant has twelve merged faces, three of them L-shaped pairs."""
-    region = CornerRemovalRegion(
-        Box(np.zeros(3), np.full(3, 2.0)),
-        cuts=(CornerCut([1.0, 1.0, 1.0], np.array([True, True, True])),),
-    )
-    # Face rows: axis, plane, lower and upper limits of the other two axes (unit coordinates).
-    # Each L-shaped outer face first merges along its first in-plane coordinate.
-    faces = [
-        [axis, plane, *limits]
-        for axis in (0.0, 1.0, 2.0)
-        for plane, limits in (
-            (0.0, [0.0, 0.0, 1.0, 1.0]),
-            (0.5, [0.5, 0.5, 1.0, 1.0]),
-            (1.0, [0.0, 0.0, 1.0, 0.5]),
-            (1.0, [0.0, 0.5, 0.5, 1.0]),
-        )
-    ]
-    expected = (0.0, 1.0, 0.0, 1.0, 0.0, 1.0, *np.ravel(faces))
-    assert geometry_key(region) == pytest.approx(expected, abs=1e-12)
-
-
-def test_corner_key_ignores_redundant_partition_in_three_dimensions() -> None:
-    """A dominated cut refines the face partition, but the merged key is unchanged."""
+def test_corner_change_ignores_redundant_partition_in_three_dimensions() -> None:
+    """A dominated cut refines the face partition, but the merged faces are unchanged."""
     domain = Box(np.zeros(3), np.full(3, 2.0))
     corner = CornerCut([1.0, 1.0, 1.0], np.array([True, True, True]))
     dominated = CornerCut([1.5, 1.5, 1.5], np.array([True, True, True]))
     coarse = CornerRemovalRegion(domain, cuts=(corner,))
     refined = CornerRemovalRegion(domain, cuts=(dominated, corner))
-    assert geometry_key(refined) == geometry_key(coarse)
+    assert geometry_change(refined, coarse) == pytest.approx(0.0, abs=1e-12)
 
 
-def test_empty_corner_geometry_has_a_deterministic_key() -> None:
+def test_empty_corner_geometry_has_zero_change() -> None:
     """An empty region can participate in a geometry comparison."""
     empty = CornerRemovalRegion(
         Box([0, 0], [1, 1]), cuts=(CornerCut([-1, -1], np.array([True, True])),)
     )
-    assert geometry_key(empty) == geometry_key(empty.generated([[0, 0], [1, 1]], empty.cuts))
+    generated = empty.generated([[0, 0], [1, 1]], empty.cuts)
+    assert geometry_change(empty, generated) == pytest.approx(0.0, abs=1e-12)
     assert geometry_change(empty, empty) == pytest.approx(0.0, abs=1e-12)
 
 
@@ -200,7 +173,6 @@ def test_corner_geometry_distinguishes_boundary_sets_from_empty_sets() -> None:
     bounds = Box([0], [1])
     point = CornerRemovalRegion(bounds, (CornerCut([0.5], [False]), CornerCut([0.5], [True])))
     empty = CornerRemovalRegion(bounds, (CornerCut([0.6], [False]), CornerCut([0.4], [True])))
-    assert geometry_key(point) != geometry_key(empty)
     assert geometry_change(point, empty) > 0
     assert not geometry_is_subset(point, empty)
 
@@ -257,27 +229,22 @@ def test_configured_membership_tolerance_cannot_certify_nominal_geometry(kind: s
     assert evidence.status == "membership-tolerance"
     with pytest.raises(GeometryUnavailableError, match="configured membership tolerance"):
         geometry_is_subset(proposed, strict)
-    with pytest.raises(GeometryUnavailableError, match="configured membership tolerance"):
-        geometry_key(proposed)
     assert geometry_is_subset(strict, replace(strict))
     assert geometry_change(strict, replace(strict)) == pytest.approx(0.0, abs=1e-12)
 
 
 def test_geometry_work_cap_preflights_boundary_construction() -> None:
-    """Small explicit limits reject corner grids and box vertices before construction."""
+    """A small explicit limit rejects a corner grid before construction."""
     domain = Box([0, 0], [1, 1])
     region = CornerRemovalRegion(domain, cuts=(CornerCut([0.5, 0.5], [True, True]),))
     with pytest.raises(ValueError, match="maximum_cells"):
-        geometry_key(region, maximum_cells=3)
-    with pytest.raises(ValueError, match="maximum_cells"):
-        geometry_key(BoundingBoxRegion(domain), maximum_cells=3)
+        geometry_change(region, region, maximum_cells=3)
 
 
-def test_shared_geometry_policy_controls_key_distance_and_containment() -> None:
+def test_shared_geometry_policy_controls_distance_and_containment() -> None:
     """Every built-in comparison uses the caller's scoped proof capacity."""
     region = CornerRemovalRegion(Box([0, 0], [1, 1]), (CornerCut([0.5, 0.5], [True, True]),))
     for operation in (
-        lambda: geometry_key(region, policy=GeometryWorkPolicy(1)),
         lambda: geometry_change(region, region, policy=GeometryWorkPolicy(1)),
         lambda: geometry_is_subset(region, region, policy=GeometryWorkPolicy(1)),
     ):
@@ -327,9 +294,6 @@ def test_qhull_failure_on_flat_hull_vertices_reports_unavailable_arithmetic() ->
         ],
         volume=delta / 2.0,
     )
-    with pytest.raises(GeometryUnavailableError) as caught:
-        geometry_key(region)
-    assert caught.value.status == "arithmetic-unavailable"
     evidence = geometry_change_evidence(region, region)
     assert evidence.change is None
     assert not evidence.complete
@@ -344,26 +308,24 @@ def test_custom_geometry_capability_receives_the_effective_override() -> None:
 
         bounds = Box([0], [1])
 
-        def geometry_key(self, *, policy: GeometryWorkPolicy) -> tuple[float, ...]:
-            """Return canonical endpoints only if the proof fits the scoped cap."""
+        def _prove(self, policy: GeometryWorkPolicy) -> None:
+            """Complete the three-cell proof only if it fits the scoped cap."""
             if policy.maximum_cells < 3:
                 raise ValueError("maximum_cells")
-            return (0.0, 1.0)
 
         def geometry_change(self, other: object, *, policy: GeometryWorkPolicy) -> float:
-            """Use the same bounded proof to establish unchanged geometry."""
-            self.geometry_key(policy=policy)
+            """Use the bounded proof to establish unchanged geometry."""
+            self._prove(policy)
             return 0.0
 
         def is_geometry_subset_of(self, other: object, *, policy: GeometryWorkPolicy) -> bool:
-            """Use the same bounded proof to establish containment."""
-            self.geometry_key(policy=policy)
+            """Use the bounded proof to establish containment."""
+            self._prove(policy)
             return True
 
     region = Geometry()
     validate_geometry_comparable(region)
     for operation in (
-        lambda: geometry_key(region, maximum_cells=2),
         lambda: geometry_change(region, region, maximum_cells=2),
         lambda: geometry_is_subset(region, region, maximum_cells=2),
     ):

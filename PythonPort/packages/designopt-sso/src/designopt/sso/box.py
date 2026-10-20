@@ -133,11 +133,6 @@ def _measure_value(measure: BoxMeasure, box: Box, fraction: float) -> float:
     return float(raw)
 
 
-def _box_geometry_key(box: Box, domain: Box) -> tuple[float, ...]:
-    """Compare normalized endpoints in declared-variable order on exact ties."""
-    return tuple(np.round(domain.unit_coordinates(box.as_array()).T.ravel(), 12))
-
-
 def box_measure_volume(box: Box, fraction_useful: float = 1.0, *, weight: object = 1.0) -> float:
     """Return the usefulness-weighted generalized volume of a box.
     A hyperrectangle is a box in any number of dimensions.
@@ -331,31 +326,27 @@ def _candidate_statistics(
 
 
 def _is_better_box_trim(
-    candidate: Box,
     measure_candidate: float,
     viable_candidate: int,
     excluded_candidate: int,
-    current: Box | None,
     measure_current: float,
     viable_current: int,
     excluded_current: int,
-    domain: Box,
 ) -> bool:
-    """Rank objective ties by exclusion progress, viable retention, and geometry.
+    """Rank a box by measure, then fewer retained requested exclusions, then more viable rows.
 
-    Finite objectives retain their priority. The public measure contract rejects infinite values.
+    The search starts with a current measure of ``-inf``. The public measure contract accepts
+    only finite values, so the first allowed candidate always replaces that start.
     Volume cannot distinguish cuts when a domain coordinate is fixed. Sample counts then retain
     useful evidence and distinguish a completed exclusion from an unchanged boundary.
+    An exact tie keeps the current box, which the search found first. This first-tie rule needs
+    no geometric comparison; the search order is deterministic, so the choice is repeatable.
     """
     if measure_candidate != measure_current:
         return measure_candidate > measure_current
     if excluded_candidate != excluded_current:
         return excluded_candidate < excluded_current
-    if viable_candidate != viable_current:
-        return viable_candidate > viable_current
-    return current is None or _box_geometry_key(candidate, domain) < _box_geometry_key(
-        current, domain
-    )
+    return viable_candidate > viable_current
 
 
 def trim_box(
@@ -374,7 +365,8 @@ def trim_box(
     Each requested order is tried, optionally with viable samples as anchors.
     The candidate with greatest finite measured objective is selected; exact
     ties retain fewer requested exclusions, then preserve more viable samples.
-    Remaining ties use normalized box endpoints in declared variable order.
+    A remaining tie keeps the box that the search found first: the first cut in
+    variable and lower-then-upper order, and the first pass in order and anchor order.
     A fixed coordinate makes volume zero, so sample counts distinguish these cuts.
     Greedy trimming chooses a cut for the current rejected sample, then processes the next sample.
     A viable anchor is a sample whose coordinates restrict cuts to protect that sample.
@@ -532,15 +524,12 @@ def trim_box(
                         )
                         excluded_count = int(np.count_nonzero(candidate_mask & requested))
                         if _is_better_box_trim(
-                            candidate,
                             value,
                             viable_count,
                             excluded_count,
-                            candidate_best,
                             candidate_measure,
                             candidate_viable_count,
                             candidate_excluded_count,
-                            initial,
                         ):
                             candidate_best = candidate
                             candidate_inside = candidate_mask
@@ -554,15 +543,12 @@ def trim_box(
             value, viable_count = _candidate_statistics(current, inside, viable, measure)
             excluded_count = int(np.count_nonzero(inside & requested))
             if _is_better_box_trim(
-                current,
                 value,
                 viable_count,
                 excluded_count,
-                best_box,
                 best_measure,
                 best_viable_count,
                 best_excluded_count,
-                initial,
             ):
                 best_box, best_measure = current, value
                 best_viable_count = viable_count
