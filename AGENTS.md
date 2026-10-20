@@ -48,8 +48,9 @@ Make every report and question self-contained, with enough context for the user 
 
 # Reports
 
-When you consider writing a report (when making a plan, or after an audit, or after long-running work, among others), write that as html in the ./agent-doc folder. Make it dark mode friendly and easy to navigate and parse.
+When you consider writing a report (when making a plan, or after an audit, or after long-running work, among others), write that as html in the `.agent-doc` folder. Make it dark mode friendly and easy to navigate and parse.
 Make sure no file with the same name is present. The naming scheme is `YYYY-MM-DD_descriptive-name.html`. 
+Do not read files in `.agent-doc` you (or a subagent) did not write yourself, unless the user explicitly says otherwise.
 
 # Tests
 
