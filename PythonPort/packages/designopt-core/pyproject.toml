@@ -15,7 +15,7 @@ dependencies = [
     "numpy>=1.26,<3",
     "scipy>=1.12,<2",
     "matplotlib>=3.11,<4",
-    "pillow>=10.1,<13",
+    "pillow>=10.1,<14",
 ]
 
 [project.optional-dependencies]

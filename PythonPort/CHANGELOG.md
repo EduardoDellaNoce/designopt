@@ -119,6 +119,10 @@
     sdist test collection install only this group beside the declared dependencies, instead of the 58-package `dev`
     group, so an undeclared import of a development tool fails there. `matrix` and the dependency-range sessions no
     longer install `packaging`.
+- Dependency lock: `uv.lock` now uses certifi 2026.10.19, Pillow 13.0.0, and virtualenv 21.14.12. The earlier
+  versions (certifi 2026.7.22, Pillow 12.3.0, virtualenv 21.14.1) had published security advisories, which made the
+  security stage of `run_pre_release_checks.py --release-support` fail. designopt-core now allows Pillow 13
+  (`pillow>=10.1,<14`).
 - Packaging: the umbrella extras `io`, `colors`, and `all` are removed. They selected nothing, because the umbrella
   already requires `designopt-core[all]`. `examples` depends on plain `designopt`. The unused `build` pin is removed
   from the `dev` group. The six component projects set `[tool.hatch.build] ignore-vcs = true`, so a `.gitignore` rule

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Dependencies: the Pillow requirement is now `pillow>=10.1,<14`, so Pillow 13 is allowed. The workspace lock
+  uses Pillow 13.0.0, because Pillow 12.3.0 has published security advisories (fixed in 13.0.0). The lower
+  bound is unchanged.
 - New function: `designopt.core.validation.validate_integer(value, name, *, minimum=None)` checks one integer
   control, such as a count, a work limit, or a seed, and returns it as a built-in `int`. A Python or NumPy integer is
   valid. A Boolean, a float (also a whole-number float such as `3.0`), text, or `None` raises `TypeError`. An integer
