@@ -14,7 +14,7 @@ The benchmark studies use more advanced methods than the small examples.
 | --- | --- | --- |
 | [solution_space_sphere.py](solution_space_sphere.py) | How can we find ranges of variables whose combinations lie inside a sphere? | Box bounds and an independent validation fraction. Start here after tutorials 01–02. |
 | [point_optimization.py](point_optimization.py) | How do we find a minimum of an analytical function, with or without constraints? | A Rosenbrock solution, pattern-search and sequential least squares programming (SLSQP) phase results, and a mixed-integer genetic-algorithm result. See tutorial 06 first. |
-| [inspect_optimization_decisions.py](inspect_optimization_decisions.py) | Inspect decisions in trust-region, curvature, simplex, population, multiplier, and least-squares methods. | Known solutions and selected decisions from seven method histories. Read tutorial 06 first. Limited-memory Broyden-Fletcher-Goldfarb-Shanno (L-BFGS) stores curvature pairs; covariance matrix adaptation evolution strategy (CMA-ES) adapts a population's sampling distribution. |
+| [inspect_optimization_decisions.py](inspect_optimization_decisions.py) | Inspect decisions in trust-region, curvature, simplex, population, Bayesian, multiplier, and least-squares methods. | Known solutions and selected decisions from nine method histories. Read tutorial 06 first. Limited-memory Broyden-Fletcher-Goldfarb-Shanno (L-BFGS) stores curvature pairs; covariance matrix adaptation evolution strategy (CMA-ES) adapts a population's sampling distribution. `run(figure_folder=...)` also saves the differential-evolution stage view and the Bayesian frames. |
 | [geometric_models.py](geometric_models.py) | How do ellipse scores and distances turn coordinates into requirement measures? | Scores for two overlapping ellipses and distances to the origin. Distance bounds can define spheres or hollow spheres. |
 | [product_family_design.py](product_family_design.py) | When can several products share a component value? | Heuristic and optimal sharing assignments, a common design, and cost for three abstract feasible intervals. Shared interval intersections determine compatible values. The cost combines variant count and squared design magnitude. |
 | [data_to_model_to_solution_space.py](data_to_model_to_solution_space.py) | Can we learn from noisy measurements and use the learned model to find acceptable designs? | Cross-validation metrics, box bounds, and validation against the noise-free synthetic system; the returned result also retains the feasible seed. Read tutorials 02–03 first. |
@@ -99,26 +99,17 @@ Their defaults and `plot_benchmark` return unmanaged figures for saving or embed
 An unmanaged figure has no window controller and cannot display itself with `figure.show()`.
 Read the function docstrings, their help text, for other plotting entry points.
 
-`compute_benchmark_statistics` evaluates complete one- and two-dimensional grids in bounded batches.
-The two-dimensional setting remains levels per axis: `n_levels_2d=100` requests 10,000 evaluations.
-`batch_size` limits rows sent to the reference function together. It does not remove grid combinations.
-Higher-dimensional samples use a private NumPy random generator. Batch partitions preserve its sampled sequence.
-`maximum_projection_points` optionally limits retained designs, outputs, and labels across the full sample range.
-All evaluated rows still contribute to response statistics and good counts.
-`number_samples_requested`, `number_evaluations`, and `number_good` distinguish total work from retained plotting rows.
-Exact median calculation temporarily retains every output value. Its memory grows with row count and output width.
+`compute_benchmark_statistics` evaluates a complete one- or two-dimensional grid, or random designs in higher dimensions, in one call.
+The two-dimensional setting is levels per axis: `n_levels_2d=100` requests 10,000 evaluations.
+A grid with two or more levels per axis includes both bounds.
+Higher-dimensional samples use a private NumPy random generator.
+The result keeps every evaluated design, output, and label. The default sizes evaluate at most 20,000 rows.
 Reported minima are observed sample minima, not certified continuous minima.
 
-Omitting the retention limit preserves the complete plot data.
-Complete two-dimensional grids support surface plots. Bounded subsets support classification projections instead.
+Complete two-dimensional grids with at least two levels per axis support surface plots.
 By default, plot helpers return caller-owned, unmanaged `Figure` objects. These defaults open no windows and create no global pyplot figures.
 Save them with `figure.savefig(...)`. Release rendering data with `figure.clear()` after use.
 Automated tasks should keep these figures headless.
-Run the export and reload check separately from unit tests:
-
-```shell
-python -m examples.tests.run_benchmark_export_checks --save-directory ../artifacts/python-corrections/benchmark-export
-```
 
 ```python
 from examples.simple_examples.visualize_benchmark_functions import (
@@ -126,11 +117,7 @@ from examples.simple_examples.visualize_benchmark_functions import (
     plot_benchmark,
 )
 
-statistics = compute_benchmark_statistics(
-    "Booth",
-    batch_size=500,
-    maximum_projection_points=2000,
-)
+statistics = compute_benchmark_statistics("Booth", n_levels_2d=50)
 figures = plot_benchmark("Booth", statistics=statistics)
 try:
     for index, figure in enumerate(figures):

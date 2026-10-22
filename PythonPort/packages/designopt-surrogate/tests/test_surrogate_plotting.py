@@ -10,7 +10,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import matplotlib.pyplot as plt
@@ -28,6 +28,7 @@ from scipy.spatial import ConvexHull
 from designopt.core.arrays import FloatArray
 from designopt.core.geometry import Box
 from designopt.surrogate import (
+    ActiveLearningSnapshotPolicy,
     CandidateMode,
     CandidateRequest,
     CandidateSelection,
@@ -37,31 +38,24 @@ from designopt.surrogate import (
     SnapshotMode,
     TopDownActiveLearningResult,
     cross_validate,
+    train_svm_classifier,
+    train_top_down,
+)
+from designopt.surrogate.boundary_plotting import plot_surrogate_boundary
+from designopt.surrogate.classifier_plotting import (
     plot_classifier_decision_boundary_2d,
     plot_classifier_decision_boundary_3d,
     plot_classifier_training_data_2d,
     plot_classifier_training_data_3d,
+)
+from designopt.surrogate.plotting import (
     plot_cross_validation_predictions,
     plot_data_scatter_full,
-    plot_surrogate_boundary,
     plot_surrogate_sections,
     plot_top_down_iteration_progress,
-    train_svm_classifier,
-    train_top_down,
 )
 from designopt.surrogate.plotting_geometry import _marching_tetrahedra
 from designopt.surrogate.top_down import TopDownIteration
-
-
-@pytest.fixture(autouse=True)
-def close_new_figures() -> Iterator[None]:
-    """Close every pyplot figure that a test creates, after success or failure."""
-    existing = set(plt.get_fignums())
-    try:
-        yield
-    finally:
-        for number in set(plt.get_fignums()) - existing:
-            plt.close(number)
 
 
 def assert_surface_projects_to_polygon(
@@ -234,12 +228,15 @@ def single_iteration_result(dimension: int) -> TopDownActiveLearningResult:
     )
 
 
-def multi_output_result(dimension: int) -> TopDownActiveLearningResult:
-    """Build a three-round result with outputs s and 2s, where s is the coordinate sum."""
+def multi_output_result(dimension: int, rounds: int = 3) -> TopDownActiveLearningResult:
+    """Build a result with outputs s and 2s, where s is the coordinate sum.
+
+    Every one of the ``rounds`` records keeps a model snapshot.
+    """
     train = np.vstack((np.zeros(dimension), np.ones(dimension)))
     selected = np.full((1, dimension), 0.5)
     selected_total = np.sum(selected, axis=1)
-    models = tuple(ScaledSumModel(train) for _ in range(3))
+    models = tuple(ScaledSumModel(train) for _ in range(rounds))
     iterations = tuple(
         TopDownIteration(
             iteration=index,
@@ -729,9 +726,12 @@ def test_two_dimensional_progress_plot_renders_multi_output_histories() -> None:
 
 
 def test_three_dimensional_progress_plot_renders_multi_output_histories() -> None:
-    """Every response figure pairs one output's limits; both outputs appear among figures."""
+    """Every response figure pairs one output's limits; both outputs appear among figures.
+
+    One retained snapshot gives one figure per output, which keeps the isosurface work small.
+    """
     figures = plot_top_down_iteration_progress(
-        multi_output_result(3),
+        multi_output_result(3, rounds=1),
         interpolation_points=6,
         isosurface_points=5,
         lower_boundary_options={"gid": "lower-limit"},
@@ -776,7 +776,7 @@ def test_two_dimensional_progress_contour_uses_the_explicit_plot_domain(
         lower_limits=np.array([0.5]),
         upper_limits=np.array([0.6]),
         iterations=1,
-        save_models=True,
+        snapshot_policy=ActiveLearningSnapshotPolicy(SnapshotMode.FULL_MODELS),
         limit_strategy=lambda request: CandidateSelection(np.array([[0.4, 0.4]]), np.array([0.0])),
     )
     figures = plot_top_down_iteration_progress(result, plot_domain=domain, interpolation_points=5)
@@ -804,7 +804,7 @@ def test_top_down_progress_plot_renders_model_boundaries_and_sample_sets() -> No
         iterations=1,
         limit_strategy=strategy,
         individual_limit_cadence=2,
-        save_models=True,
+        snapshot_policy=ActiveLearningSnapshotPolicy(SnapshotMode.FULL_MODELS),
     )
     figures = plot_top_down_iteration_progress(
         result,
@@ -846,5 +846,5 @@ def test_top_down_progress_plot_requires_explicit_model_snapshots() -> None:
     assert result.iterations[0].model_before_update is None
     assert result.iterations[0].model_parameters_before_update is None
     assert result.snapshot_policy.mode is SnapshotMode.METRICS_ONLY
-    with pytest.raises(ValueError, match="save_models=True"):
+    with pytest.raises(ValueError, match="snapshot_policy"):
         plot_top_down_iteration_progress(result, interpolation_points=8)

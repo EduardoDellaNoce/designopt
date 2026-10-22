@@ -38,10 +38,12 @@ def test_surrogate_mapping_retains_prediction_details_through_mapping_evaluator(
     assert surrogate_output.physical_feasibility_output is None
 
 
-def test_fast_forward_evaluator_marks_an_extrapolated_good_prediction_bad() -> None:
+def test_fast_forward_evaluator_rejects_an_extrapolated_good_prediction() -> None:
     """Predictions 2 and -2 against the upper limit 4 give raw deficits -0.5 and -1.5.
 
-    The design -1 lies outside the training range [0, 2], so its range requirement is violated.
+    The design -1 lies outside the training range [0, 2]. Range rejection keeps its raw deficit
+    in the metadata and gives the row the rejection deficit +inf, so the good prediction is
+    not trusted.
     """
     evaluation = FastForwardEvaluator(
         performance_model=_doubling_model(),
@@ -50,6 +52,4 @@ def test_fast_forward_evaluator_marks_an_extrapolated_good_prediction_bad() -> N
     ).evaluate(np.array([[1.0], [-1.0]]))
     assert_allclose(evaluation.metadata.raw_performance_deficit, [[-0.5], [-1.5]], atol=1e-12)
     assert_array_equal(evaluation.metadata.performance_prediction_range_valid, [True, False])
-    assert_allclose(evaluation.performance_deficit[:, 0], [-0.5, -1.5], atol=1e-12)
-    assert np.isneginf(evaluation.performance_deficit[0, 1])
-    assert evaluation.performance_deficit[1, 1] > 0.0
+    assert_allclose(evaluation.performance_deficit, [[-0.5], [np.inf]], atol=1e-12)

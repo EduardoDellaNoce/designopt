@@ -13,6 +13,7 @@ from designopt.core.evaluation import (
     DeficitScoringPolicy,
     DesignEvaluation,
     DesignEvaluator,
+    EvaluationResponse,
     RequirementSpace,
     coerce_evaluation,
     deficit_to_label_score,
@@ -33,12 +34,12 @@ from designopt.core.mapping import (
     FixedVariableMapping,
     FunctionalDesignBatch,
     FunctionalDesignMapping,
+    MappingResponse,
     MappingResult,
     SurrogateMapping,
     SurrogateMappingOutput,
     coerce_mapping_result,
 )
-from designopt.core.numdiff import DerivativePolicy
 
 __all__: list[str] = [
     "BottomUpMapping",
@@ -48,14 +49,15 @@ __all__: list[str] = [
     "ContinuousVariableMapping",
     "DeficitConversionPolicy",
     "DeficitScoringPolicy",
-    "DerivativePolicy",
     "DesignEvaluation",
     "DesignEvaluator",
+    "EvaluationResponse",
     "FixedVariableDesignData",
     "FixedVariableMapping",
     "FunctionalDesignBatch",
     "FunctionalDesignMapping",
     "InputLimits",
+    "MappingResponse",
     "MappingResult",
     "RequirementSpace",
     "SurrogateMapping",

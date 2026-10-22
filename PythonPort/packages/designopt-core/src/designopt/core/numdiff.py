@@ -32,6 +32,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from designopt.core.arrays import (
+    BoolArray,
     FloatArray,
     ImmutableArrayRecord,
     as_float_array,
@@ -41,50 +42,6 @@ from designopt.core.arrays import (
 
 BatchedFunction = Callable[[FloatArray], object]
 FunctionEvaluationAdapter = Callable[[BatchedFunction, FloatArray], object]
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class DerivativePolicy:
-    """Store positive relative finite-difference steps for point-based numerical algorithms.
-
-    Scale each step by ``max(1, abs(coordinate))`` so perturbations remain meaningful near zero
-    and at large coordinates.
-
-    Parameters
-    ----------
-    gradient_relative_step, jacobian_relative_step : float, optional
-        Positive finite relative steps, defaulting to ``sqrt(float64 epsilon)``. Point
-        differentiation multiplies each by ``max(1, abs(coordinate))``.
-    hessian_relative_step : float, optional
-        Positive finite relative step, defaulting to ``cbrt(float64 epsilon)``.
-
-    Notes
-    -----
-    This policy carries point-algorithm controls through iterations and final verification.
-    Batched :func:`gradient` and :func:`hessian` retain their separate absolute steps and rules
-    for arbitrary evaluation offsets, called stencils.
-
-    Raises
-    ------
-    ValueError
-        If a step is Boolean, nonreal, NaN, infinite, nonpositive, or nonscalar.
-    """
-
-    gradient_relative_step: float = float(np.sqrt(np.finfo(np.float64).eps))
-    jacobian_relative_step: float = float(np.sqrt(np.finfo(np.float64).eps))
-    hessian_relative_step: float = float(np.cbrt(np.finfo(np.float64).eps))
-
-    def __post_init__(self) -> None:
-        """Validate all three relative steps before calling a supplied numerical function."""
-
-        for name in ("gradient_relative_step", "jacobian_relative_step", "hessian_relative_step"):
-            value = getattr(self, name)
-            if isinstance(value, (bool, np.bool_)):
-                raise ValueError(f"{name} must be a positive finite real scalar")
-            array = as_float_array(value, name=name, ndim=0)
-            if not np.isfinite(array) or array <= 0.0:
-                raise ValueError(f"{name} must be a positive finite real scalar")
-            object.__setattr__(self, name, float(array))
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -125,11 +82,10 @@ def finite_difference_coefficients(
     derivative_order: int,
     conditioning_threshold: float = 1e-12,
 ) -> FloatArray:
-    """Calculate derivative weights for integer-valued evaluation offsets, called a
-    finite-difference stencil.
+    """Calculate finite-difference weights for a set of integer evaluation offsets.
 
-    Solve polynomial moment equations so the weights reproduce derivatives up to the stencil's
-    polynomial degree.
+    The set of offsets is a finite-difference stencil. Solve polynomial moment equations so
+    the weights reproduce derivatives up to the stencil's polynomial degree.
 
     A condition number measures how strongly small input changes can affect the solution. A
     small reciprocal condition number means high sensitivity, called ill-conditioning. This
@@ -154,9 +110,20 @@ def finite_difference_coefficients(
     ------
     ValueError
         If offsets, derivative order, or threshold are invalid.
+
+    Warns
+    -----
     RuntimeWarning
-        Emitted when the stencil Vandermonde matrix (powers of the evaluation offsets) has a
-        reciprocal condition number below ``conditioning_threshold``.
+        When the stencil Vandermonde matrix (powers of the evaluation offsets) has a
+        reciprocal condition number below ``conditioning_threshold``. The weights are still
+        returned.
+
+    Notes
+    -----
+    For ``n`` offsets ``p_j`` and derivative order ``m``, the weights ``w_j`` solve
+    ``sum_j w_j * p_j**k = m!`` for ``k = m`` and ``0`` for every other ``k`` in
+    ``0, ..., n - 1``. The weighted sum ``sum_j w_j * f(x + p_j * h) / h**m`` then equals
+    the m-th derivative for every polynomial of degree below ``n``.
     """
 
     points = as_vector(sampled_points, name="sampled_points")
@@ -337,10 +304,18 @@ def gradient(
 
     Raises
     ------
+    TypeError
+        If ``use_relative_step_size`` or ``retain_evaluation_trace`` is not Boolean.
     ValueError
         If an input is invalid or the run leaves the supported numeric domain: a step that
         collapses or rounds materially, a step ``h`` that is not a normal float64 number, or
         a derivative that is not finite. The module docstring states the domain.
+
+    Warns
+    -----
+    RuntimeWarning
+        When the stencil weights are ill-conditioned; see
+        :func:`finite_difference_coefficients`.
 
     Notes
     -----
@@ -478,10 +453,18 @@ def hessian(
 
     Raises
     ------
+    TypeError
+        If ``use_relative_step_size`` or ``retain_evaluation_trace`` is not Boolean.
     ValueError
         If an input is invalid or the run leaves the supported numeric domain: a step that
         collapses or rounds materially, a step ``h`` whose square is not a normal float64
         number, or a derivative that is not finite. The module docstring states the domain.
+
+    Warns
+    -----
+    RuntimeWarning
+        When the stencil weights are ill-conditioned; see
+        :func:`finite_difference_coefficients`.
 
     Notes
     -----
@@ -490,6 +473,18 @@ def hessian(
     offsets are unrepresentable or materially rounded, raise ``ValueError`` before evaluating
     the supplied function. Diagonal entries divide by ``h**2`` and mixed entries by
     ``h_i*h_j``.
+
+    An offset is left out of the evaluation set only when both of its weights are numerically
+    zero: each weight is at most ten floating-point spacings of the largest weight of the same
+    derivative order. The comparison uses each order's own largest weight, so equivalent
+    stencils such as ``(-1, 0, 1)`` with step ``h`` and ``(-s, 0, s)`` with step ``h/s``
+    evaluate the same points. The weights of derivative order ``m`` solve moment equations:
+    for every degree ``k`` below the stencil size, the weighted sum of ``offset**k`` equals
+    the m-th derivative of ``x**k`` at zero, which is ``m!`` for ``k = m`` and zero
+    otherwise. This property is polynomial exactness. A small weight at a far offset can
+    still matter, because a moment multiplies it by ``offset**k``. If leaving out the small
+    weights changes a moment by more than rounding error, every offset is evaluated with the
+    solved weights instead. The stencil then keeps its full polynomial exactness.
     """
 
     samples = as_samples(design_sample)
@@ -498,14 +493,23 @@ def hessian(
     first_all = finite_difference_coefficients(stencil, 1)
     second_all = finite_difference_coefficients(stencil, 2)
     steps = _step_sizes(samples, step_size, use_relative_step_size, stencil, first_all)
-    first_scale = max(float(np.max(np.abs(first_all))), 1.0)
-    second_scale = max(float(np.max(np.abs(second_all))), 1.0)
-    inactive = (np.abs(first_all) <= 10.0 * np.spacing(first_scale)) & (
-        np.abs(second_all) <= 10.0 * np.spacing(second_scale)
+    # Omit an offset from the evaluation set only when both of its weights are rounding noise.
+    # Each weight vector is compared with its own largest weight, as in gradient().
+    first_scale = float(np.max(np.abs(first_all)))
+    second_scale = float(np.max(np.abs(second_all)))
+    keep = (np.abs(first_all) > 10.0 * np.spacing(first_scale)) | (
+        np.abs(second_all) > 10.0 * np.spacing(second_scale)
     )
-    active_points = stencil[~inactive]
-    first = first_all[~inactive]
-    second = second_all[~inactive]
+    # A small weight at a far offset can still carry a moment equation, because the moment
+    # multiplies it by offset**k. Keep the full solved stencil when omission breaks a moment.
+    if not (
+        _omission_keeps_moments(stencil, first_all, keep)
+        and _omission_keeps_moments(stencil, second_all, keep)
+    ):
+        keep = np.ones(stencil.size, dtype=np.bool_)
+    active_points = stencil[keep]
+    first = first_all[keep]
+    second = second_all[keep]
     base_indices = np.flatnonzero(active_points == 0.0)
     has_base = base_indices.size > 0
     if has_base:
@@ -665,6 +669,8 @@ def gradient_from_function_values(
 
     Raises
     ------
+    TypeError
+        If ``is_base_point_included`` is not Boolean.
     ValueError
         If an input is invalid or the run leaves the supported numeric domain: a step that is
         not a normal float64 number, or a derivative that is not finite. The module docstring
@@ -673,9 +679,9 @@ def gradient_from_function_values(
     Notes
     -----
     Blocks must use the same ordering returned in :class:`DerivativeResult`: optional base point
-    first, followed by perturbations grouped by dimension.
-    Retain the literal contribution of every supplied weight, including a small nonzero sum.
-    Extended-precision products reduce cancellation error. Divide each weighted sum by its step.
+    first, followed by perturbations grouped by dimension. Retain the literal
+    contribution of every supplied weight, including a small nonzero sum. Extended-precision
+    products reduce cancellation error. Divide each weighted sum by its step.
     """
 
     values = as_float_array(function_values, name="function_values")
@@ -821,6 +827,44 @@ def _weighted_derivative(
         return np.asarray((coefficients @ values) / divisor, dtype=np.float64)
 
 
+def _omission_keeps_moments(points: FloatArray, weights: FloatArray, keep: BoolArray) -> bool:
+    """Check that leaving out the unkept stencil weights preserves every moment equation.
+
+    A moment of degree ``k`` is ``sum_j weights[j] * points[j]**k``. The solved weights give
+    each moment of degree ``0`` to ``n - 1`` its exact value, where ``n`` is the stencil size.
+    This property is polynomial exactness.
+
+    Parameters
+    ----------
+    points : numpy.ndarray
+        Integer-valued stencil offsets with shape ``(n,)``.
+    weights : numpy.ndarray
+        Solved derivative weights for ``points``, with shape ``(n,)``.
+    keep : numpy.ndarray of bool
+        True for each offset that stays in the evaluation set.
+
+    Returns
+    -------
+    bool
+        True when, for each degree ``k < n``, the left-out terms change the moment by at most
+        ``10 * n * eps`` times the absolute term sum ``sum_j |weights[j]| * |points[j]|**k``.
+        Here ``eps`` is the float64 machine epsilon, about 2.2e-16.
+
+    Notes
+    -----
+    Leaving out weight ``j`` changes moment ``k`` by exactly ``weights[j] * points[j]**k``.
+    A left-out weight is at most ten floating-point spacings of the largest weight, and one
+    spacing is at most ``eps`` times the value. The degree-zero change is therefore always
+    within the allowance. A higher degree fails the check only when ``|points[j]|**k``
+    enlarges a small weight to the size of the other terms. Polynomial exactness then needs
+    that weight.
+    """
+    powers = np.vstack([points**degree for degree in range(points.size)])
+    change = np.abs(powers[:, ~keep] @ weights[~keep])
+    term_sum = np.abs(powers) @ np.abs(weights)
+    return bool(np.all(change <= 10.0 * points.size * np.finfo(np.float64).eps * term_sum))
+
+
 def _check_step_products(steps: FloatArray, order: int, name: str) -> None:
     """Reject steps whose product ``h**order`` is not a normal float64 number.
 
@@ -963,8 +1007,7 @@ def _step_sizes(
 
 
 def _function_outputs(value: object, n_sample: int) -> tuple[FloatArray, ...]:
-    """Convert independent supplied function output channels to finite matrices with one sample per
-    row.
+    """Convert each supplied function output group to a finite matrix with one row per point.
 
     Parameters
     ----------
@@ -1023,8 +1066,7 @@ def _validate_controls(use_relative: bool, retain_trace: bool) -> None:
 def _validate_perturbations(
     samples: FloatArray, steps: FloatArray, relative_points: FloatArray
 ) -> None:
-    """Reject perturbations that collapse, overflow, or change materially during floating-point
-    addition.
+    """Reject perturbations that collapse, overflow, or round materially when added to a point.
 
     Parameters
     ----------

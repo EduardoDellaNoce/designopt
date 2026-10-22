@@ -14,6 +14,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord
 from designopt.core.geometry import Box, grow_box
@@ -165,6 +166,18 @@ class BoundingBoxRegion(ImmutableArrayRecord):
         )
 
     @property
+    def membership_box(self) -> Box:
+        """Return the box outside which :meth:`classify` accepts no point.
+
+        Returns
+        -------
+        Box
+            The fitted ``box``, or the outer ``bounds`` before fitting. Classification is the
+            exact inclusive test of this box, so the box is also the region itself.
+        """
+        return self.bounds if self.box is None else self.box
+
+    @property
     def measure(self) -> float | None:
         """Return candidate hypervolume, or ``None`` before generation.
 
@@ -192,8 +205,8 @@ class BoundingBoxRegion(ImmutableArrayRecord):
     def fit(
         cls,
         bounds: Box,
-        samples: object,
-        is_inside: object,
+        samples: ArrayLike,
+        is_inside: ArrayLike,
         *,
         sampling_box_slack: float = 0.0,
         trimming_options: PlanarTrimmingOptions | None = None,
@@ -207,9 +220,9 @@ class BoundingBoxRegion(ImmutableArrayRecord):
         ----------
         bounds : Box
             Lower and upper design bounds.
-        samples : object
+        samples : array_like
             Values with samples on the first axis.
-        is_inside : object
+        is_inside : array_like
             Boolean membership label for each sample row.
         sampling_box_slack : float
             Fraction in [0, 1], default zero. Zero uses the fitted box; one uses
@@ -248,16 +261,16 @@ class BoundingBoxRegion(ImmutableArrayRecord):
 
     def generated(
         self,
-        samples: object,
-        is_inside: object | None = None,
+        samples: ArrayLike,
+        is_inside: ArrayLike | None = None,
     ) -> BoundingBoxRegion:
         """Replace the definition from labeled samples, preserving options.
 
         Parameters
         ----------
-        samples : object
+        samples : array_like
             Values with samples on the first axis.
-        is_inside : object | None
+        is_inside : array_like or None
             One Boolean membership label per sample row. If ``None``, label every supplied sample as
             inside.
 
@@ -278,8 +291,8 @@ class BoundingBoxRegion(ImmutableArrayRecord):
 
     def update_candidate_space(
         self,
-        samples: object,
-        is_inside: object | None = None,
+        samples: ArrayLike,
+        is_inside: ArrayLike | None = None,
         trimming_information: object | None = None,
     ) -> BoundingBoxRegion:
         """Merge labeled evidence, letting new labels override repeated rows.
@@ -290,9 +303,9 @@ class BoundingBoxRegion(ImmutableArrayRecord):
 
         Parameters
         ----------
-        samples : object
+        samples : array_like
             Values with samples on the first axis.
-        is_inside : object | None
+        is_inside : array_like or None
             One Boolean membership label per sample row. If ``None``, label every supplied sample as
             inside.
         trimming_information : object | None
@@ -308,12 +321,12 @@ class BoundingBoxRegion(ImmutableArrayRecord):
         points, labels = _merge_labeled_evidence(self, samples, is_inside)
         return self.generated(points, labels)
 
-    def classify(self, samples: object) -> RegionClassification:
+    def classify(self, samples: ArrayLike) -> RegionClassification:
         """Classify points against the fitted box, inclusively.
 
         Parameters
         ----------
-        samples : object
+        samples : array_like
             Values with samples on the first axis.
 
         Returns
@@ -344,17 +357,17 @@ class BoundingBoxRegion(ImmutableArrayRecord):
         return self.generated(initial_box.as_array())
 
     def propose_trimming(
-        self, samples: object, remove_index: int, is_keep: object
+        self, samples: ArrayLike, remove_index: int, is_keep: ArrayLike
     ) -> tuple[BoolArray, tuple[object, ...]]:
         """Propose removals using this region's validated trimming options.
 
         Parameters
         ----------
-        samples : object
+        samples : array_like
             All sample rows currently inside this component, in local coordinates.
         remove_index : int
             Zero-based rejected-row index within samples.
-        is_keep : object
+        is_keep : array_like
             Binary mask selecting retained data from the supplied rows.
 
         Returns
@@ -376,8 +389,8 @@ class BoundingBoxRegion(ImmutableArrayRecord):
 
     def apply_trimming(
         self,
-        samples: object,
-        is_inside: object,
+        samples: ArrayLike,
+        is_inside: ArrayLike,
         information: Sequence[object],
         *,
         trial: bool = False,
@@ -386,9 +399,9 @@ class BoundingBoxRegion(ImmutableArrayRecord):
 
         Parameters
         ----------
-        samples : object
+        samples : array_like
             Local component rows used to refresh definition evidence.
-        is_inside : object
+        is_inside : array_like
             Membership labels after the selected removals.
         information : sequence of object
             Accepted but unused proposal descriptions. The supplied labels determine the refit.

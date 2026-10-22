@@ -1,27 +1,19 @@
-"""Minimize a bounded scalar objective with genetic selection, crossover,
-mutation, and survivor selection.
+"""Minimize a bounded scalar with genetic selection, crossover, mutation, and survivor selection.
 
-Preserve valid initial population rows and sample missing rows.
-An initial matrix with shape (0, n_variables) requests a fully generated population.
-Return the best observed design, initial/final populations, counts, stopping
-evidence, and generation history.
-Default operators are normalized_fitness, roulette_wheel_selection,
-heuristic_crossover, and uniform_mutation.
-Project crossover offspring and mutated candidates to the design domain.
-Evaluate only candidate rows selected for crossover or mutation.
-The mutation callback receives the selected matrix on every generation,
-including an empty matrix when no row is selected.
+Preserve valid initial population rows and sample missing rows. An initial matrix with shape (0,
+n_variables) requests a fully generated population. Return the best observed design, initial/final
+populations, counts, stopping evidence, and generation history. Default operators are
+normalized_fitness, roulette_wheel_selection, heuristic_crossover, and uniform_mutation. Project
+crossover offspring and mutated candidates to the design domain. Evaluate only candidate rows
+selected for crossover or mutation. The mutation callback receives the selected matrix on every
+generation, including an empty matrix when no row is selected.
 
-Fitness converts minimization objectives into selection weights.
-Selection produces parent pairs, crossover combines parents, and mutation
-changes selected coordinates.
-A trial replaces its corresponding member if its objective improves or the
-member exceeds maximum_population_age.
-Track the best design separately so an age replacement cannot lose the reported
-incumbent (best candidate so far).
-The default criterion compares the current population's objective range.
-Small population spread can occur before the relevant region is explored and
-does not certify global optimality.
+Fitness converts minimization objectives into selection weights. Selection produces parent pairs,
+crossover combines parents, and mutation changes selected coordinates. A trial replaces its
+corresponding member if its objective improves or the member exceeds maximum_population_age. Track
+the best design separately so an age replacement cannot lose the reported incumbent (best candidate
+so far). The default criterion compares the current population's objective range. Small population
+spread can occur before the relevant region is explored and does not certify global optimality.
 
 GeneticIteration separates parent fitness and indices, crossover offspring,
 mutated candidates, and final survivors.
@@ -40,7 +32,7 @@ Examples
 ... )
 >>> from designopt.point import genetic_algorithm, GeneticAlgorithmOptions
 >>> result = genetic_algorithm(problem, options=GeneticAlgorithmOptions(
-...     population_size=4, max_iterations=3, generator=np.random.default_rng(7),
+...     population_size=4, max_iterations=3, rng=7,
 ... ))
 >>> bool(result.objective_value <= 0.25 + 1e-12)
 True
@@ -54,34 +46,34 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 import numpy as np
 from numpy.random import Generator
+from numpy.typing import ArrayLike
 
-from designopt.core.arrays import ImmutableArrayRecord
+from designopt.core.arrays import (
+    BoolArray,
+    FloatArray,
+    ImmutableArrayRecord,
+    IntArray,
+    as_float_array,
+)
+from designopt.core.validation import validate_integer
 from designopt.point._accounting import account_evaluations
 from designopt.point.evaluation import ObjectiveEvaluator
-from designopt.point.methods._population import (
+from designopt.point.methods.population import (
     IndexArray,
     PopulationConvergence,
     PopulationSampler,
-    _generator,
     _initialize_population,
     _population_has_converged,
     _population_result,
 )
-from designopt.point.options import PopulationOptions, _validate_integer
-from designopt.point.problem import (
-    BoolArray,
-    FloatArray,
-    IntArray,
-    OptimizationProblem,
-    _as_real_array,
-    _as_real_scalar,
-    _normalize_real_fields,
-)
+from designopt.point.options import PopulationOptions
+from designopt.point.problem import OptimizationProblem, _as_real_scalar, _normalize_real_fields
 from designopt.point.results import (
     OptimizationStatus,
     PopulationIteration,
@@ -94,15 +86,11 @@ from designopt.point.results import (
 class GeneticAlgorithmOptions(PopulationOptions):
     """Configure genetic variation and population replacement age.
 
-    Default crossover_rate=1 applies crossover to every selected pair, and
-    mutation_rate=0.5 selects individual rows for mutation.
-    maximum_population_age=10 allows forced replacement after the member age
-    exceeds ten.
-    Inherited PopulationOptions supplies 40 members, 100 generations,
-    population_tolerance=1e-5, evaluation policy, generator, and retention
-    controls.
-    Rates choose attempted variation; objective and age comparisons decide which
-    candidates survive.
+    Default crossover_rate=1 applies crossover to every selected pair, and mutation_rate=0.5 selects
+    individual rows for mutation. maximum_population_age=10 allows forced replacement after the
+    member age exceeds ten. Inherited PopulationOptions supplies 40 members, 100 generations,
+    population_tolerance=1e-5, evaluation policy, random generator ``rng``, and retention controls.
+    Rates choose attempted variation; objective and age comparisons decide which candidates survive.
 
     Attributes
     ----------
@@ -113,7 +101,7 @@ class GeneticAlgorithmOptions(PopulationOptions):
         Per-individual probability of random mutation applied to offspring.
     maximum_population_age : int
         Number of consecutive generations an individual may survive before
-        it is forced out of the population.
+        it is forced out of the population. A nonnegative integer.
     """
 
     crossover_rate: float = 1.0
@@ -138,7 +126,7 @@ class GeneticAlgorithmOptions(PopulationOptions):
             raise ValueError("crossover_rate must lie in [0, 1].")
         if not 0.0 <= self.mutation_rate <= 1.0:
             raise ValueError("mutation_rate must lie in [0, 1].")
-        _validate_integer(self.maximum_population_age, "maximum_population_age", 0)
+        validate_integer(self.maximum_population_age, "maximum_population_age", minimum=0)
         ImmutableArrayRecord.__post_init__(self)
 
 
@@ -201,20 +189,17 @@ CrossoverFunction = Callable[..., tuple[FloatArray, FloatArray]]
 MutationFunction = Callable[..., FloatArray]
 
 
-def normalized_fitness(objectives: object, *, exponent: float = 1.0) -> FloatArray:
+def normalized_fitness(objectives: ArrayLike, *, exponent: float = 1.0) -> FloatArray:
     """Convert minimization objectives to nonnegative normalized selection weights.
 
-    Flatten objective values and require a nonempty finite array and positive
-    finite exponent.
-    Rescale values before subtracting their extrema to reduce overflow risk.
-    Map the best objective to one, the worst to zero, and a constant population to
-    all ones.
-    Raise normalized weights to exponent; larger exponents favor lower objectives
-    more strongly.
+    Flatten objective values and require a nonempty finite array and positive finite exponent.
+    Rescale values before subtracting their extrema to reduce overflow risk. Map the best objective
+    to one, the worst to zero, and a constant population to all ones. Raise normalized weights to
+    exponent; larger exponents favor lower objectives more strongly.
 
     Parameters
     ----------
-    objectives : object
+    objectives : array_like
         Finite objective values, flattened to one value per individual.
     exponent : float
         Finite positive power applied to the normalized fitness values. Values above
@@ -229,7 +214,7 @@ def normalized_fitness(objectives: object, *, exponent: float = 1.0) -> FloatArr
         population maps entirely to one.
     """
 
-    values = _as_real_array(objectives, name="objectives").reshape(-1)
+    values = as_float_array(objectives, name="objectives").reshape(-1)
     exponent = _as_real_scalar(exponent, name="exponent")
     if not np.all(np.isfinite(values)) or values.size == 0:
         raise ValueError("objectives must contain finite values.")
@@ -246,29 +231,29 @@ def normalized_fitness(objectives: object, *, exponent: float = 1.0) -> FloatArr
 
 def roulette_wheel_selection(
     fitness: FloatArray,
-    generator: Generator,
+    rng: Generator,
     *,
     number_of_couples: int | float | None = None,
 ) -> IndexArray:
     """Draw fitness-weighted parent pairs with distinct members within each pair.
 
-    Require finite nonnegative vector weights with a positive sum and a NumPy
-    random Generator.
-    Use half the population size, rounded down, when number_of_couples is omitted.
-    Otherwise, round its finite nonnegative scalar down to an integer count.
-    Draw the first member from all weights, then exclude it from the second draw.
-    If remaining weights sum to zero, sample the other members uniformly.
-    Different pairs can repeat the same members.
-    Rescale by the largest weight before normalization to prevent sum overflow.
-    Common positive weight scaling therefore preserves selection probabilities.
+    Require finite nonnegative vector weights with a positive sum and a NumPy random Generator. Use
+    half the population size, rounded down, when number_of_couples is omitted. Otherwise, round its
+    finite nonnegative scalar down to an integer count. Draw the first member from all weights, then
+    exclude it from the second draw. If remaining weights sum to zero, sample the other members
+    uniformly. Different pairs can repeat the same members. Rescale by the largest weight before
+    normalization to prevent sum overflow. Common positive weight scaling therefore preserves
+    selection probabilities.
 
     Parameters
     ----------
     fitness : FloatArray
         One-dimensional, finite, nonnegative selection weights, one per
         individual. At least one weight must be positive.
-    generator : Generator
-        NumPy Generator supplying parent-selection draws; an integer seed is not accepted here.
+    rng : Generator
+        NumPy Generator of the run, supplying parent-selection draws. An integer seed is not
+        accepted here: the algorithm calls the operator once per generation, and a seed would
+        repeat the same draws in every generation.
     number_of_couples : int | float | None
         Finite nonnegative count rounded down to complete parent pairs.
         If omitted, use half the population size rounded down.
@@ -288,7 +273,7 @@ def roulette_wheel_selection(
         or not is_vector
     ):
         raise ValueError("fitness must be a finite real numeric vector.")
-    values = _as_real_array(raw_values, name="fitness").reshape(-1)
+    values = as_float_array(raw_values, name="fitness").reshape(-1)
     if not np.all(np.isfinite(values)):
         raise ValueError("fitness must be a finite real numeric vector.")
     if np.any(values < 0.0):
@@ -305,7 +290,7 @@ def roulette_wheel_selection(
         raise ValueError("at least two individuals are required to form a pair.")
 
     probabilities = scaled_fitness / total_fitness
-    first_parents = generator.choice(values.size, size=couples, replace=True, p=probabilities)
+    first_parents = rng.choice(values.size, size=couples, replace=True, p=probabilities)
     pairs = np.empty((couples, 2), dtype=np.int64)
     pairs[:, 0] = first_parents
     for row, first_parent in enumerate(first_parents):
@@ -316,7 +301,7 @@ def roulette_wheel_selection(
             second_probabilities = np.ones(values.size, dtype=np.float64)
             second_probabilities[first_parent] = 0.0
             second_total = float(np.sum(second_probabilities))
-        pairs[row, 1] = generator.choice(
+        pairs[row, 1] = rng.choice(
             values.size,
             p=second_probabilities / second_total,
         )
@@ -326,20 +311,17 @@ def roulette_wheel_selection(
 def heuristic_crossover(
     parent_one: FloatArray,
     parent_two: FloatArray,
-    generator: Generator,
+    rng: Generator,
     *,
     fitness_one: FloatArray,
     fitness_two: FloatArray,
 ) -> tuple[FloatArray, FloatArray]:
-    """Copy the fitter parent and extrapolate a second child away from the worse
-    parent.
+    """Copy the fitter parent and extrapolate a second child away from the worse parent.
 
-    Require equal finite paired parent matrices and one finite fitness value per
-    parent row.
-    On equal fitness, select parent_two as the better parent.
-    Draw one uniform extrapolation factor per pair.
-    The extrapolated child can leave the parental box; the optimizer separately
-    projects its candidate designs.
+    Require equal finite paired parent matrices and one finite fitness value per parent row. On
+    equal fitness, select parent_two as the better parent. Draw one uniform extrapolation factor per
+    pair. The extrapolated child can leave the parental box; the optimizer separately projects its
+    candidate designs.
 
     Parameters
     ----------
@@ -347,8 +329,8 @@ def heuristic_crossover(
         First parent matrix, shape ``(n_pairs, n_variables)``.
     parent_two : FloatArray
         Second parent matrix with the same shape and pair ordering.
-    generator : Generator
-        NumPy Generator supplying extrapolation factors.
+    rng : Generator
+        NumPy Generator of the run, supplying extrapolation factors.
     fitness_one : FloatArray
         Fitness vector for the first parents, shape ``(n_pairs,)``.
     fitness_two : FloatArray
@@ -362,8 +344,8 @@ def heuristic_crossover(
     """
 
     parent_one, parent_two = _paired_parents(parent_one, parent_two)
-    first_fitness = _as_real_array(fitness_one, name="fitness_one")
-    second_fitness = _as_real_array(fitness_two, name="fitness_two")
+    first_fitness = as_float_array(fitness_one, name="fitness_one")
+    second_fitness = as_float_array(fitness_two, name="fitness_two")
     if (
         first_fitness.shape != (parent_one.shape[0],)
         or second_fitness.shape != first_fitness.shape
@@ -376,21 +358,20 @@ def heuristic_crossover(
     two_better = second_fitness[:, None] >= first_fitness[:, None]
     better = np.where(two_better, parent_two, parent_one)
     worse = np.where(two_better, parent_one, parent_two)
-    factor = generator.random((parent_one.shape[0], 1))
+    factor = rng.random((parent_one.shape[0], 1))
     child_one = better.copy()
     child_two = better + factor * (better - worse)
     return child_one, child_two
 
 
 def uniform_mutation(
-    parents: FloatArray, lower: FloatArray, upper: FloatArray, generator: Generator
+    parents: FloatArray, lower: FloatArray, upper: FloatArray, rng: Generator
 ) -> FloatArray:
     """Replace one selected coordinate per parent row with a uniform bounded value.
 
-    Copy the parent matrix and use the supplied NumPy Generator for coordinate and
-    value draws.
-    Return the same shape and row order; return an empty parent matrix unchanged.
-    Uniform resampling explores a coordinate without using objective derivatives.
+    Copy the parent matrix and use the supplied NumPy Generator for coordinate and value draws.
+    Return the same shape and row order; return an empty parent matrix unchanged. Uniform resampling
+    explores a coordinate without using objective derivatives.
 
     Parameters
     ----------
@@ -400,8 +381,8 @@ def uniform_mutation(
         Per-variable lower bounds.
     upper : FloatArray
         Per-variable upper bounds.
-    generator : Generator
-        NumPy Generator supplying coordinate and bounded-value draws.
+    rng : Generator
+        NumPy Generator of the run, supplying coordinate and bounded-value draws.
 
     Returns
     -------
@@ -411,14 +392,14 @@ def uniform_mutation(
         between its corresponding bounds.
     """
 
-    children = _as_real_array(parents, name="parents").copy()
-    lower = _as_real_array(lower, name="lower")
-    upper = _as_real_array(upper, name="upper")
+    children = as_float_array(parents, name="parents").copy()
+    lower = as_float_array(lower, name="lower")
+    upper = as_float_array(upper, name="upper")
     if children.shape[0] == 0:
         return children
-    indices = generator.integers(0, children.shape[1], size=children.shape[0])
+    indices = rng.integers(0, children.shape[1], size=children.shape[0])
     rows = np.arange(children.shape[0])
-    children[rows, indices] = generator.uniform(lower[indices], upper[indices])
+    children[rows, indices] = rng.uniform(lower[indices], upper[indices])
     return children
 
 
@@ -440,17 +421,13 @@ def genetic_algorithm(
     convergence_function: PopulationConvergence | None = None,
     convergence_options: Mapping[str, object] | None = None,
 ) -> PopulationOptimizationResult:
-    """Minimize a bounded scalar with configurable genetic operators and retained
-    global-best evidence.
+    """Minimize a bounded scalar with configurable genetic operators and global-best evidence.
 
-    Use valid initial rows, sample only missing population rows, and project
-    designs to the problem domain.
-    Run fitness, parent selection, crossover, mutation, and age/objective survivor
-    comparisons each generation.
-    Call mutation_function with the selected matrix even when no row is selected.
-    Return the best observed design, initial/final populations, counts, status, and
-    generation history.
-    Population-spread convergence measures agreement among current observations
+    Use valid initial rows, sample only missing population rows, and project designs to the problem
+    domain. Run fitness, parent selection, crossover, mutation, and age/objective survivor
+    comparisons each generation. Call mutation_function with the selected matrix even when no row is
+    selected. Return the best observed design, initial/final populations, counts, status, and
+    generation history. Population-spread convergence measures agreement among current observations
     rather than global optimality.
 
     Parameters
@@ -459,22 +436,22 @@ def genetic_algorithm(
         Problem containing the objective, constraints, bounds, and initial design.
     options : GeneticAlgorithmOptions | None
         Population and generation budgets, convergence tolerance, operator rates,
-        age limit, evaluation policy, and generator. If omitted, use
+        age limit, evaluation policy, and random generator ``rng``. If omitted, use
         :class:`GeneticAlgorithmOptions` defaults.
     fitness_function : FitnessFunction
         Callback that converts the current objective vector into one fitness
         value per individual. It receives ``fitness_options`` as keywords.
     selection_function : SelectionFunction
-        Callback that receives the fitness vector, random generator, and
+        Callback that receives the fitness vector, the run's random generator ``rng``, and
         ``selection_options`` and returns zero-based (first index is 0) parent-index pairs.
     crossover_function : CrossoverFunction
-        Callback called as ``crossover_function(parent_one, parent_two, generator,
+        Callback called as ``crossover_function(parent_one, parent_two, rng,
         fitness_one=..., fitness_two=..., **crossover_options)``. It returns two child
         matrices. ``fitness_one`` and ``fitness_two`` hold one parent fitness value per
         pair. A callback that ignores them must still accept them.
     mutation_function : MutationFunction
         Callback that receives selected offspring, the variable bounds, the
-        random generator, and ``mutation_options`` and returns mutated designs.
+        run's random generator ``rng``, and ``mutation_options`` and returns mutated designs.
     fitness_options : Mapping[str, object] | None
         Dictionary-like named arguments forwarded to ``fitness_function``; omitted means no
         extra arguments.
@@ -488,7 +465,7 @@ def genetic_algorithm(
         Dictionary-like named arguments forwarded to ``mutation_function``; omitted means no
         extra arguments.
     sampling_function : PopulationSampler | None
-        Optional ``(problem, missing_count, generator, sampling_options) -> samples``
+        Optional ``(problem, missing_count, rng, sampling_options) -> samples``
         callback. Keep supplied initial rows and request only missing rows.
         Return finite real samples with shape ``(missing_count, n_variables)``.
         The method projects all initial designs to box and integer restrictions.
@@ -516,7 +493,9 @@ def genetic_algorithm(
     """
 
     options = GeneticAlgorithmOptions() if options is None else options
-    generator = _generator(options.generator)
+    # Convert the rng control once and keep the state before the first draw for replay.
+    generator = np.random.default_rng(options.rng)
+    initial_rng_state = copy.deepcopy(generator.bit_generator.state)
     fitness_arguments = _callback_arguments(fitness_options, "fitness_options")
     selection_arguments = _callback_arguments(selection_options, "selection_options")
     crossover_arguments = _callback_arguments(crossover_options, "crossover_options")
@@ -532,8 +511,7 @@ def genetic_algorithm(
         {} if sampling_options is None else sampling_options,
     )
     initial_population = population.copy()
-    values, initial_evaluations = evaluator.evaluate(population)
-    evaluations = list(initial_evaluations)
+    values = evaluator.values(population)
     initial_values = values.copy()
     ages = np.ones(options.population_size, dtype=np.int64)
     best_index = int(np.argmin(values))
@@ -548,12 +526,12 @@ def genetic_algorithm(
         previous_values = values.copy()
         previous_best_point = best_point.copy()
         previous_best_objective_value = best_objective_value
-        fitness = _as_real_array(
+        fitness = as_float_array(
             fitness_function(values, **fitness_arguments), name="fitness_function"
         )
         if fitness.shape != (options.population_size,) or not np.all(np.isfinite(fitness)):
             raise ValueError("fitness_function must return one finite value per population row.")
-        raw_parent_indices = _as_real_array(
+        raw_parent_indices = as_float_array(
             selection_function(fitness, generator, **selection_arguments), name="selection_function"
         )
         if (
@@ -585,7 +563,7 @@ def genetic_algorithm(
             child_rows = np.flatnonzero(np.repeat(perform, 2))
             combined = np.empty((2 * np.count_nonzero(perform), population.shape[1]))
             for rows, child in ((slice(0, None, 2), child_one), (slice(1, None, 2), child_two)):
-                child = _as_real_array(child, name="crossover_function")
+                child = as_float_array(child, name="crossover_function")
                 if child.shape != (selected.shape[0], population.shape[1]) or not np.all(
                     np.isfinite(child)
                 ):
@@ -601,7 +579,7 @@ def genetic_algorithm(
         mutation_factors = generator.random((options.population_size,))
         mutate = mutation_factors < options.mutation_rate
         mutated = offspring.copy()
-        mutation = _as_real_array(
+        mutation = as_float_array(
             mutation_function(
                 offspring[mutate],
                 problem.bounds.lower,
@@ -619,19 +597,13 @@ def genetic_algorithm(
         mutated = problem.project(mutated)
         changed |= mutate
         candidate_values = values.copy()
-        candidate_records = list(evaluations)
         if np.any(changed):
-            new_values, new_records = evaluator.evaluate(mutated[changed])
-            candidate_values[changed] = new_values
-            for index, record in zip(np.flatnonzero(changed), new_records, strict=True):
-                candidate_records[int(index)] = record
+            candidate_values[changed] = evaluator.values(mutated[changed])
         ages += 1
         use_new = (candidate_values < values) | (ages > options.maximum_population_age)
         population[use_new] = mutated[use_new]
         values[use_new] = candidate_values[use_new]
         ages[use_new] = 1
-        for index in np.flatnonzero(use_new):
-            evaluations[int(index)] = candidate_records[int(index)]
         generation_best = int(np.argmin(values))
         if values[generation_best] < best_objective_value:
             best_objective_value = float(values[generation_best])
@@ -689,21 +661,20 @@ def genetic_algorithm(
         initial_values,
         population,
         values,
+        initial_rng_state,
     )
 
 
-def inverse_fitness(objectives: object) -> FloatArray:
+def inverse_fitness(objectives: ArrayLike) -> FloatArray:
     """Return the reciprocal of each flattened objective value.
 
-    Use NumPy division directly without positivity, finiteness, or zero guards.
-    Zero objectives can give infinity and negative objectives can give negative
-    fitness.
-    Weighted selection requires suitable positive objectives; this transform does
-    not enforce that requirement.
+    Use NumPy division directly without positivity, finiteness, or zero guards. Zero objectives can
+    give infinity and negative objectives can give negative fitness. Weighted selection requires
+    suitable positive objectives; this transform does not enforce that requirement.
 
     Parameters
     ----------
-    objectives : object
+    objectives : array_like
         Objective values flattened to one value per individual.
 
     Returns
@@ -713,25 +684,23 @@ def inverse_fitness(objectives: object) -> FloatArray:
         division semantics apply to zero and signed objective values.
     """
 
-    values = _as_real_array(objectives, name="objectives").reshape(-1)
+    values = as_float_array(objectives, name="objectives").reshape(-1)
     return 1.0 / values
 
 
 def arithmetic_crossover(
     parent_one: FloatArray,
     parent_two: FloatArray,
-    generator: Generator,
+    rng: Generator,
     *,
     fitness_one: FloatArray | None = None,
     fitness_two: FloatArray | None = None,
 ) -> tuple[FloatArray, FloatArray]:
     """Return two complementary convex parent averages per pair.
 
-    Require matching finite paired parent matrices and draw one uniform factor per
-    pair.
-    Ignore the optional fitness arrays.
-    Each offspring stays in the coordinate box containing its two parents because
-    its weights sum to one.
+    Require matching finite paired parent matrices and draw one uniform factor per pair. Ignore the
+    optional fitness arrays. Each offspring stays in the coordinate box containing its two parents
+    because its weights sum to one.
 
     A convex average uses nonnegative weights that sum to one.
     This keeps each coordinate between the corresponding parental values. Each factor has one
@@ -744,7 +713,7 @@ def arithmetic_crossover(
         First parent matrix, shape ``(n_pairs, n_variables)``.
     parent_two : FloatArray
         Second parent matrix with the same shape and pair ordering.
-    generator : Generator
+    rng : Generator
         NumPy Generator supplying one convex weight per pair.
     fitness_one : FloatArray | None
         Unused first-parent fitness array, accepted for the crossover interface.
@@ -760,7 +729,7 @@ def arithmetic_crossover(
 
     del fitness_one, fitness_two
     parent_one, parent_two = _paired_parents(parent_one, parent_two)
-    factor = generator.random((parent_one.shape[0], 1))
+    factor = rng.random((parent_one.shape[0], 1))
     return (
         factor * parent_one + (1.0 - factor) * parent_two,
         factor * parent_two + (1.0 - factor) * parent_one,
@@ -770,7 +739,7 @@ def arithmetic_crossover(
 def variable_exchange_crossover(
     parent_one: FloatArray,
     parent_two: FloatArray,
-    generator: Generator,
+    rng: Generator,
     *,
     fitness_one: FloatArray | None = None,
     fitness_two: FloatArray | None = None,
@@ -789,7 +758,7 @@ def variable_exchange_crossover(
         First parent matrix, shape ``(n_pairs, n_variables)``.
     parent_two : FloatArray
         Second parent matrix with the same shape and pair ordering.
-    generator : Generator
+    rng : Generator
         NumPy Generator supplying coordinate-source decisions.
     fitness_one : FloatArray | None
         Unused first-parent fitness array, accepted for the crossover interface.
@@ -805,12 +774,12 @@ def variable_exchange_crossover(
 
     del fitness_one, fitness_two
     parent_one, parent_two = _paired_parents(parent_one, parent_two)
-    use_one = generator.random(parent_one.shape) < 0.5
+    use_one = rng.random(parent_one.shape) < 0.5
     return np.where(use_one, parent_one, parent_two), np.where(use_one, parent_two, parent_one)
 
 
 def boundary_mutation(
-    parents: FloatArray, lower: FloatArray, upper: FloatArray, generator: Generator
+    parents: FloatArray, lower: FloatArray, upper: FloatArray, rng: Generator
 ) -> FloatArray:
     """Move one random coordinate per parent row to its lower or upper bound.
 
@@ -826,7 +795,7 @@ def boundary_mutation(
         Per-variable lower bounds.
     upper : FloatArray
         Per-variable upper bounds.
-    generator : Generator
+    rng : Generator
         NumPy Generator supplying coordinate and endpoint decisions.
 
     Returns
@@ -840,9 +809,9 @@ def boundary_mutation(
     children = parents.copy()
     if children.shape[0] == 0:
         return children
-    indices = generator.integers(0, children.shape[1], size=children.shape[0])
+    indices = rng.integers(0, children.shape[1], size=children.shape[0])
     rows = np.arange(children.shape[0])
-    select_upper = generator.random(children.shape[0]) < 0.5
+    select_upper = rng.random(children.shape[0]) < 0.5
     children[rows, indices] = np.where(select_upper, upper[indices], lower[indices])
     return children
 
@@ -852,6 +821,21 @@ def _number_of_couples(value: int | float) -> int:
 
     Require a finite real scalar, reject boolean values, and allow zero.
     Fractional counts specify no partial pair.
+
+    Parameters
+    ----------
+    value : int | float
+        Requested number of couples, a finite nonnegative real scalar.
+
+    Returns
+    -------
+    int
+        ``floor(value)``, a nonnegative integer.
+
+    Raises
+    ------
+    ValueError
+        The value is boolean, complex, nonnumeric, not finite, or negative.
     """
     if (
         isinstance(value, bool)
@@ -864,14 +848,29 @@ def _number_of_couples(value: int | float) -> int:
     return int(np.floor(value))
 
 
-def _paired_parents(parent_one: object, parent_two: object) -> tuple[FloatArray, FloatArray]:
+def _paired_parents(parent_one: ArrayLike, parent_two: ArrayLike) -> tuple[FloatArray, FloatArray]:
     """Return validated matching finite parent-row matrices.
 
     Require two-dimensional parent_one and the same shape for parent_two.
     Reject implicit broadcasting so every row identifies exactly one paired couple.
+
+    Parameters
+    ----------
+    parent_one, parent_two : ArrayLike
+        Parent design rows, shape (n_couples, n_variables); row i of each forms couple i.
+
+    Returns
+    -------
+    tuple[FloatArray, FloatArray]
+        The two finite parent matrices, shape (n_couples, n_variables).
+
+    Raises
+    ------
+    ValueError
+        A matrix is not two-dimensional, the shapes differ, or a value is not finite.
     """
-    first = _as_real_array(parent_one, name="parent_one")
-    second = _as_real_array(parent_two, name="parent_two")
+    first = as_float_array(parent_one, name="parent_one")
+    second = as_float_array(parent_two, name="parent_two")
     if (
         first.ndim != 2
         or second.shape != first.shape

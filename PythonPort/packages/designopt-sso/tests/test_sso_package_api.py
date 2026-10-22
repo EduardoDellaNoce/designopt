@@ -1,7 +1,10 @@
-"""Test the lazily loaded public interface of the designopt.sso package.
+"""Check that the designopt.sso package root imports first in a fresh Python process.
 
-Public names load their owning modules when a caller requests them. This is lazy loading.
-The numerical results do not depend on that loading order.
+A fresh process starts without earlier package imports. It exposes import cycles and missing
+dependencies that the import order of one test session can hide.
+The root imports every listed name directly, which is an eager import. Plots live in
+designopt.sso.plotting and designopt.sso.batch_plotting, and X-Ray lives in designopt.sso.xray.
+Importing the root therefore must not load Matplotlib.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -9,31 +12,23 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+import subprocess
+import sys
+
 import pytest
-from numpy.testing import assert_allclose
 
-import designopt.sso as sso
-
-
-def test_public_box_measure_uses_the_requested_numerical_export() -> None:
-    """A two-by-three box has volume six through the package's public exports."""
-    box = sso.Box([0.0, 0.0], [2.0, 3.0])
-    assert_allclose(sso.box_measure_volume(box), 6.0, rtol=1e-12)
+pytestmark = pytest.mark.slow
 
 
-def test_public_schema_rejects_an_unavailable_validity_column() -> None:
-    """The public schema validates its final-column role without model work."""
-    with pytest.raises(ValueError, match="performance"):
-        sso.EvaluationSchema(performance_width=1, performance_validity_column=1)
-
-
-def test_interactive_discovery_lists_requested_capabilities() -> None:
-    """Completion can discover numerical and plotting names before requesting values."""
-    assert {"Box", "EvaluationSchema"}.issubset(dir(sso))
-
-
-def test_unknown_public_export_reports_the_requested_name() -> None:
-    """An unavailable capability raises AttributeError with its stable name token."""
-    name = "unavailable_export"
-    with pytest.raises(AttributeError, match="unavailable_export"):
-        getattr(sso, name)
+def test_sso_root_imports_every_listed_name_without_loading_matplotlib() -> None:
+    """A fresh import binds every name in __all__ and leaves Matplotlib unloaded."""
+    code = (
+        "import sys; import designopt.sso as package; "
+        "missing = [name for name in package.__all__ if not hasattr(package, name)]; "
+        "assert not missing, missing; "
+        "assert 'matplotlib' not in sys.modules, 'importing designopt.sso loaded matplotlib'"
+    )
+    completed = subprocess.run(
+        [sys.executable, "-c", code], check=False, capture_output=True, text=True, timeout=120
+    )
+    assert completed.returncode == 0, completed.stdout + completed.stderr

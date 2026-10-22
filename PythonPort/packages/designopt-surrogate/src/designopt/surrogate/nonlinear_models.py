@@ -40,12 +40,18 @@ def quadratic_response(parameters: FloatArray, design_samples: FloatArray) -> Fl
     parameters : ndarray of shape (1 + 2 * n_dimensions,)
         Intercept followed by linear and elementwise-square coefficients.
     design_samples : ndarray of shape (n_samples, n_dimensions)
-        Query designs.
+        Finite query designs, one row per design.
 
     Returns
     -------
     ndarray of shape (n_samples,)
         Scalar quadratic response for each design.
+
+    Raises
+    ------
+    ValueError
+        If the designs are not finite or ``parameters`` does not have
+        ``1 + 2 * n_dimensions`` entries.
 
     Notes
     -----
@@ -71,7 +77,7 @@ class NonlinearSurrogate:
     """Fit a separate nonlinear least-squares model to each output.
 
     The default model is the intercept-plus-linear-plus-quadratic
-    response.  A failed nonlinear fit can either raise or use a transparent
+    response. A failed nonlinear fit can either raise or use a transparent
     linear least-squares fallback for that output. Only numerical arithmetic
     failures or explicit optimizer nonconvergence permit fallback; malformed
     callback outputs, configuration errors, and other callback exceptions
@@ -101,6 +107,11 @@ class NonlinearSurrogate:
         ``"cauchy"``, ``"arctan"``, or a callable loss changes the fitting objective.
         ``f_scale`` sets the residual scale for nondefault losses, in response units.
         Loss functions and method restrictions follow SciPy's contract; see References.
+        An unknown option name, or a ``ftol``, ``xtol``, ``gtol``, or ``f_scale`` that is
+        not positive and finite, raises ``ValueError`` at construction. SciPy accepts such
+        values silently. With the default optimizer, an invalid ``method``, ``tr_solver``, or
+        ``loss`` raises SciPy's own ``ValueError`` when :meth:`fit` runs; it never triggers
+        the fallback. A custom ``optimizer`` receives the options unchanged.
     fit_failure_action : {"fallback", "error"}, default="fallback"
         Use an intercept-plus-linear ordinary least-squares fallback after permitted
         numerical failure or optimizer nonconvergence, or raise the failure.
@@ -111,8 +122,33 @@ class NonlinearSurrogate:
         Optional optimizer replacing :func:`scipy.optimize.least_squares`.
         Receive ``optimizer(residual, initial, **least_squares_options)`` once per output.
         The residual callback returns prediction minus observation for each training row.
-        Return a result with ``success``, a finite parameter vector ``x``, and failure ``message``.
-        None uses SciPy's optimizer.
+        Return a result with ``success``, a finite parameter vector ``x`` with the shape of
+        ``initial``, and failure ``message``. A vector of another shape, or a complex or
+        nonnumeric vector, raises ValueError under either ``fit_failure_action`` and
+        whatever ``success`` reports. None uses SciPy's optimizer.
+
+    Attributes
+    ----------
+    design_samples, measures : ndarray or None
+        Accepted finite training data, one row per sample. None before fitting.
+    parameters : tuple of ndarray
+        One fitted parameter vector per output. A fallback output holds the
+        ``1 + n_dimensions`` linear coefficients instead.
+    used_fallback : tuple of bool
+        One entry per output. True when that output uses the linear fallback.
+    fit_failures : tuple of str or None
+        One entry per output. The failure that caused the fallback, or None.
+    fit_failure_kinds : tuple of {"convergence", "numerical", None}
+        Machine-readable kind of each ``fit_failures`` entry.
+
+    Raises
+    ------
+    TypeError
+        If ``model_function`` is not callable, or ``least_squares_options`` is not a
+        mapping with string keys.
+    ValueError
+        If ``fit_failure_action`` or a checked option value is invalid, or an option name
+        is unknown.
 
     Notes
     -----
@@ -128,8 +164,8 @@ class NonlinearSurrogate:
     the influence of large residuals; custom losses follow their supplied definitions.
     They can change the fitted parameters and prediction quality.
     The intercept is a constant response term.
-    A fallback is the alternative linear fit used only when the configured numerical-
-    failure policy permits it.
+    A fallback is the alternative linear fit used only when the configured
+    numerical-failure policy permits it.
 
     References
     ----------
@@ -168,18 +204,8 @@ class NonlinearSurrogate:
         if unknown:
             raise ValueError(f"unsupported least_squares_options: {sorted(unknown)}")
         options = self.least_squares_options
-        for name, accepted in (
-            ("method", {"trf", "dogbox", "lm"}),
-            ("tr_solver", {None, "exact", "lsmr"}),
-        ):
-            if name in options and options[name] not in accepted:
-                raise ValueError(f"least_squares_options {name} is invalid")
-        if (
-            "loss" in options
-            and not callable(options["loss"])
-            and options["loss"] not in {"linear", "soft_l1", "huber", "cauchy", "arctan"}
-        ):
-            raise ValueError("least_squares_options loss is invalid")
+        # SciPy itself rejects an invalid method, tr_solver, or loss when the fit calls it.
+        # It accepts any tolerance and f_scale value, so check those here.
         for name in ("ftol", "xtol", "gtol", "f_scale"):
             value = options.get(name)
             if value is not None and (
@@ -199,8 +225,34 @@ class NonlinearSurrogate:
     ) -> FloatArray:
         """Choose the explicit or inferred nonlinear-fit parameter seed for one output.
 
+        Parameters
+        ----------
+        x : ndarray of shape (n_samples, n_dimensions)
+            Accepted finite training designs.
+        y : ndarray of shape (n_samples,)
+            Accepted finite responses of this output.
+        index : int
+            Zero-based output index.
+        measure_count : int
+            Number of outputs.
+
+        Returns
+        -------
+        ndarray of shape (n_parameters,)
+            Starting parameters. The caller checks that they are nonempty and finite.
+
+        Raises
+        ------
+        ValueError
+            If a custom model has no initial parameters, or an initial-parameter sequence
+            does not hold one entry per output.
+
+        Notes
+        -----
         A parameter seed is the starting parameter vector used by the optimizer, not a
-        random-generator seed.
+        random-generator seed. The inferred seed for the default quadratic model is the
+        intercept-plus-linear least-squares fit followed by the small square-term value
+        described in the class Notes.
         """
         if self.initial_parameters is None:
             if self.model_function is not quadratic_response:
@@ -233,13 +285,22 @@ class NonlinearSurrogate:
         Raises
         ------
         ValueError
-            If training shapes or initial parameters are invalid.
+            If training shapes or initial parameters are invalid, or if the optimizer
+            returns a parameter vector whose shape differs from the initial parameters.
+        ArithmeticError
+            If a numerical failure occurs while ``fit_failure_action`` is ``"error"``.
+        RuntimeError
+            If the optimizer does not converge, or returns non-finite parameters, while
+            ``fit_failure_action`` is ``"error"``.
 
         Notes
         -----
         Fit a parameter vector separately for each output. Numerical arithmetic failures
         or completed optimizer nonconvergence can use the configured linear fallback.
         Validate callback outputs before committing any replacement fitted state.
+        A parameter vector of another shape does not describe the model that the initial
+        parameters describe. Installing it would replace the prior fit with parameters
+        that ``model_function`` can reject at prediction, so the fit raises first.
 
         The default loss minimizes squared prediction errors. Nondefault losses
         change this objective according to ``least_squares_options``.
@@ -291,6 +352,11 @@ class NonlinearSurrogate:
                     ndarray of shape (n_samples,)
                         Prediction minus target at each training design.
 
+                    Raises
+                    ------
+                    ValueError
+                        If ``model_function`` does not return one finite prediction per row.
+
                     Notes
                     -----
                     Each difference between a prediction and its target is a residual.
@@ -312,11 +378,19 @@ class NonlinearSurrogate:
                     initial,
                     **dict(self.least_squares_options),
                 )
-                if not result.success or np.any(~np.isfinite(result.x)):
+                fitted = _real_numeric_array(result.x, "x")
+                # A wrong-width result is a callback defect, not a numerical failure.
+                # Check it before the success flag, so neither policy falls back on it,
+                # and raise before commit, so the prior fit stays usable.
+                if fitted.shape != initial.shape:
+                    raise ValueError(
+                        "optimizer returned a parameter vector whose shape differs from "
+                        "the initial parameters"
+                    )
+                if not result.success or np.any(~np.isfinite(fitted)):
                     raise _OptimizerConvergenceError(
                         f"nonlinear optimizer did not converge: {result.message}"
                     )
-                fitted = _real_numeric_array(result.x, "x")
                 used_fallback = False
                 failure = None
                 failure_kind = None
@@ -373,7 +447,7 @@ class NonlinearSurrogate:
         Parameters
         ----------
         design_samples : ndarray of shape (n_samples, n_dimensions)
-            Sample-major (one row per sample) query designs.
+            Finite sample-major (one row per sample) query designs.
 
         Returns
         -------
@@ -384,6 +458,9 @@ class NonlinearSurrogate:
         ------
         RuntimeError
             If the surrogate has not been fitted.
+        ValueError
+            If the queries are not finite, their width differs from the fitted width, or
+            ``model_function`` returns invalid predictions.
         """
         if self.design_samples is None or not self.parameters:
             raise RuntimeError("the surrogate has not been fitted")

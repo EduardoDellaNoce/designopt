@@ -31,14 +31,39 @@ def _retain_figure(
 ) -> None:
     """Retain, optionally save, and optionally close one figure.
 
-    ``save_options`` may carry a ``"formats"`` entry (an iterable of format
-    suffixes, or a single suffix string) requesting more than one saved
-    file per figure. It defaults
-    to ``("png",)`` and is not forwarded to :meth:`Figure.savefig`.
-    An iterable is a collection whose entries Python can read one at a time.
+    ``save_options`` may carry a ``"formats"`` entry (an iterable of format suffixes, or a
+    single suffix string) requesting more than one saved file per figure. It defaults to
+    ``save_print_figure``. It defaults to ``("png",)`` and is not forwarded to
+    :meth:`Figure.savefig`. An iterable is a collection whose entries Python can read one at a
+    time.
 
     Closing the figure releases its graphical resources. This is resource cleanup; only close when
     the caller requests it.
+
+    A save never replaces an existing file: an occupied name receives the suffix ``_1``,
+    ``_2``, and so on. Path parts ``.`` and ``..`` and characters that Windows forbids in file
+    names become ``_``.
+
+    Parameters
+    ----------
+    figures : list[Figure]
+        Figures returned to the caller; ``figure`` is appended once.
+    figure : Figure
+        Figure to retain and save.
+    save_folder : Path | None
+        Export root, or ``None`` to save nothing.
+    relative_name : str
+        File name without suffix, relative to ``save_folder``; ``/`` separates folders.
+    close_after_saving : bool
+        If True, close the figure through pyplot after saving.
+    save_options : PlotOptions
+        Keywords for :meth:`Figure.savefig`, plus the optional ``"formats"`` entry.
+
+    Raises
+    ------
+    ValueError
+        If no format is given, a format is not supported by the figure canvas, or the output
+        path resolves outside ``save_folder``.
     """
     if not any(item is figure for item in figures):
         figures.append(figure)

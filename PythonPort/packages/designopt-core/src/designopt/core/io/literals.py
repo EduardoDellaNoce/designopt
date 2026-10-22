@@ -26,30 +26,24 @@ _SPECIAL_PATTERN = re.compile(r"^[+-]?(?:inf(?:inity)?|nan)$", re.IGNORECASE)
 def parse_spreadsheet_value(
     raw_value: object,
     *,
-    maximum_text_length: int = 1_000_000,
-    maximum_nesting_depth: int = 32,
-    maximum_elements: int = 100_000,
     limits: InputLimits | None = None,
 ) -> SpreadsheetValue | object:
     """Parse numbers, strings, numeric matrices, and cell arrays from spreadsheet text.
-    text.
 
-    A grammar specifies accepted text forms, such as numbers inside square brackets. This
-    restricted grammar treats input as data. It never evaluates expressions or executes code.
+    A grammar specifies accepted text
+    forms, such as numbers inside square brackets. This restricted grammar treats input as
+    data. It never evaluates expressions or executes code.
 
     Parameters
     ----------
     raw_value : object
         Text, numeric scalar, Boolean, or NumPy array read from a cell.
-    maximum_text_length : int, default=1_000_000
-        Maximum number of characters accepted from one text cell.
-    maximum_nesting_depth : int, default=32
-        Maximum nested cell-array depth.
-    maximum_elements : int, default=100_000
-        Maximum scalar elements produced or accepted from one cell.
     limits : InputLimits | None, optional
-        Input limits whose string-length, literal-depth, and literal-element fields further
-        tighten the explicit parser limits.
+        Input limits for one cell. ``maximum_string_length`` bounds the characters of a text
+        cell, ``maximum_literal_depth`` bounds the nested cell-array depth, and
+        ``maximum_literal_elements`` bounds the scalar elements that the cell produces or
+        holds. ``None`` uses ``InputLimits()``: 1,000,000 characters, depth 32, and 100,000
+        elements.
 
     Returns
     -------
@@ -61,42 +55,45 @@ def parse_spreadsheet_value(
     Raises
     ------
     TypeError
-        If the input, explicit integer limits, or ``limits`` has an unsupported type.
+        If the input or ``limits`` has an unsupported type.
     ValueError
         If a bracketed literal is malformed, has unequal row lengths, or contains
         unsupported elements, or exceeds a text, depth, or element limit.
 
     Notes
     -----
-    The parser never calls ``eval``. Numeric matrices use whitespace or commas between columns
-    and semicolons between rows. Cell arrays use commas and semicolons at top-level nesting
-    depth. ``maximum_elements`` counts scalar values, not containers or bytes held in memory.
-    Empty nested containers therefore consume text/depth limits but no scalar-element allowance;
-    these limits are not a peak-memory guarantee.
+    The parser never calls ``eval``. Text is tested in this order, after surrounding white
+    space is removed:
+
+    - empty text gives ``""``;
+    - ``true`` and ``false``, in any letter case, give Booleans;
+    - an optionally signed decimal number with an optional ``e``, ``E``, ``d``, or ``D``
+      exponent, or an optionally signed ``inf``, ``infinity``, or ``nan`` in any letter case,
+      gives a ``float``;
+    - text enclosed in matching single or double quotes gives the text inside, with each
+      doubled quote reduced to one quote;
+    - ``[...]`` gives a ``float64`` matrix, and ``[]`` gives shape ``(0, 0)``;
+    - ``{...}`` gives a list of row lists, and ``{}`` gives an empty list;
+    - any other text is returned unchanged, without the white-space removal.
+
+    Numeric matrices use whitespace or commas between columns and semicolons between rows.
+    Cell arrays use commas and semicolons at top-level nesting depth. The element limit counts
+    scalar values, not containers or bytes held in memory. Empty nested containers therefore
+    consume text/depth limits but no scalar-element allowance; these limits are not a
+    peak-memory guarantee.
     """
 
-    if limits is not None:
-        if not isinstance(limits, InputLimits):
-            raise TypeError("limits must be InputLimits or None")
-        maximum_text_length = min(maximum_text_length, limits.maximum_string_length)
-        maximum_nesting_depth = min(maximum_nesting_depth, limits.maximum_literal_depth)
-        maximum_elements = min(maximum_elements, limits.maximum_literal_elements)
-    for name, value in (
-        ("maximum_text_length", maximum_text_length),
-        ("maximum_nesting_depth", maximum_nesting_depth),
-        ("maximum_elements", maximum_elements),
-    ):
-        if isinstance(value, bool) or not isinstance(value, int):
-            raise TypeError(f"{name} must be a positive integer")
-        if value <= 0:
-            raise ValueError(f"{name} must be a positive integer")
+    if limits is None:
+        limits = InputLimits()
+    elif not isinstance(limits, InputLimits):
+        raise TypeError("limits must be InputLimits or None")
     state = [0]
     return _parse_spreadsheet_value(
         raw_value,
         depth=0,
-        maximum_text_length=maximum_text_length,
-        maximum_nesting_depth=maximum_nesting_depth,
-        maximum_elements=maximum_elements,
+        maximum_text_length=limits.maximum_string_length,
+        maximum_nesting_depth=limits.maximum_literal_depth,
+        maximum_elements=limits.maximum_literal_elements,
         state=state,
     )
 
@@ -197,16 +194,40 @@ def _parse_spreadsheet_value(
 
 
 def _consume_elements(state: list[int], count: int, maximum_elements: int) -> None:
-    """Count parsed elements and reject a total above the shared limit."""
+    """Count parsed elements and reject a total above the shared limit.
+
+    Parameters
+    ----------
+    state : list of int
+        One shared accumulated element count, increased in place.
+    count : int
+        Number of scalar elements just parsed.
+    maximum_elements : int
+        Largest accepted total for the whole literal.
+
+    Raises
+    ------
+    ValueError
+        If the new total exceeds ``maximum_elements``.
+    """
     state[0] += count
     if state[0] > maximum_elements:
         raise ValueError(f"spreadsheet literal contains more than {maximum_elements:,} elements")
 
 
 def _numeric_scalar(text: str) -> float | None:
-    """Parse a decimal, exponent, infinity, or NaN token, a piece of numeric text.
+    """Parse one numeric token: a decimal, exponent, infinity, or NaN text.
 
-    If the token is unsupported, return ``None``.
+    Parameters
+    ----------
+    text : str
+        Candidate token without surrounding white space.
+
+    Returns
+    -------
+    float or None
+        The parsed value, or None when the token is not numeric. A ``d`` or ``D`` exponent
+        marker, as in Fortran-style ``1d3``, is read as ``e``.
     """
     if not (_NUMBER_PATTERN.fullmatch(text) or _SPECIAL_PATTERN.fullmatch(text)):
         return None
@@ -398,8 +419,19 @@ def _split_top_level(text: str, separator: str) -> list[str]:
 
 
 def _is_quoted(text: str) -> bool:
-    """Check whether quotes enclose all text, with doubled quotes representing literal quote
-    characters.
+    """Check whether one pair of matching quotes encloses all of the text.
+
+    Parameters
+    ----------
+    text : str
+        Candidate text without surrounding white space.
+
+    Returns
+    -------
+    bool
+        True when the text starts and ends with the same single or double quote and every
+        inner occurrence of that quote is doubled. A doubled quote represents one literal
+        quote character.
     """
     if len(text) < 2 or text[0] not in {"'", '"'} or text[-1] != text[0]:
         return False

@@ -18,20 +18,18 @@ import numpy as np
 import pytest
 from numpy.typing import NDArray
 
-from designopt.core import DesignEvaluation
+from designopt.core import DesignEvaluation, deficit_to_label_score
+from designopt.core.arrays import FloatArray
 from designopt.sso import (
     CompensationEvaluationOutput,
     CompensationEvaluator,
     CompensationOptimizationStep,
     CompensationScoring,
-    EvaluationSchema,
     ModelWorkLimitError,
     ModelWorkPolicy,
     MultiFidelityEvaluator,
-    deficit_to_label_score,
     scipy_compensation_optimizer,
 )
-from designopt.sso.models import FloatArray
 
 
 class CircleEvaluator:
@@ -896,7 +894,6 @@ def test_compensation_orders_and_optimizes_b_space() -> None:
     )
     assert len(calls) == 2
     assert isinstance(result.metadata, CompensationEvaluationOutput)
-    assert isinstance(result.metadata, CompensationEvaluationOutput)
     assert result.metadata.samples[0].optimizer_outputs == ("ok",)
     np.testing.assert_array_equal(np.sort(result.metadata.a_space_path_order), [0, 1])
     assert result.metadata.b_space_optimal.shape == (2, 1)
@@ -904,7 +901,6 @@ def test_compensation_orders_and_optimizes_b_space() -> None:
     assert result.metadata.performance_score_optimal.shape == (2,)
     assert result.metadata.number_initial_evaluations.shape == (2,)
     assert len(result.metadata.base_evaluator_output_optimal) == 2
-    assert evaluator.precomputed_optimal_sample is not None
     assert evaluator.precomputed_optimal_sample is not None
     assert evaluator.precomputed_optimal_sample.shape == (1, 2)
 
@@ -1137,60 +1133,6 @@ def test_compensation_retention_controls_absent_and_empty_metadata() -> None:
     assert one_field.metadata.optimization_method_output is None
     assert one_field.metadata.base_evaluator_output_optimal is None
     assert one_field.metadata.number_initial_evaluations is None
-
-
-@pytest.mark.parametrize("widths", [(2, 1), (1, 2)])
-def test_compensation_base_declaration_controls_empty_and_nonempty_widths(
-    widths: tuple[int, int],
-) -> None:
-    """An empty query preserves base declarations; actual candidates must match those widths."""
-
-    class DeclaredEvaluator:
-        """Declare one incorrect group while returning one requirement in each group."""
-
-        def get_channel_schema(self) -> EvaluationSchema:
-            """Return the test-supplied response layout without evaluating the model."""
-            return EvaluationSchema(*widths)
-
-        def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
-            """Return two satisfied single-requirement response groups."""
-            return DesignEvaluation(-np.ones((len(samples), 1)), -np.ones((len(samples), 1)))
-
-    evaluator = _compensation(DeclaredEvaluator())
-    empty = evaluator.evaluate(np.empty((0, 1)))
-    assert empty.performance_deficit.shape == (0, widths[0])
-    assert empty.physical_feasibility_deficit.shape == (0, widths[1])
-    with pytest.raises(ValueError, match="schema"):
-        evaluator.evaluate(np.array([[0.5]]))
-
-
-def test_compensation_preserves_base_validity_roles_and_raw_fidelity_alignment() -> None:
-    """Compensation declarations retain a base final role for both requirement groups."""
-
-    class DeclaredEvaluator:
-        """Return a fixed margin and range-validity requirement for each design."""
-
-        def get_channel_schema(self) -> EvaluationSchema:
-            """Declare one raw requirement and a final validity role per response group."""
-            return EvaluationSchema(2, 2, 1, 1)
-
-        def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
-            """Return satisfied rows within the declared requirement layout."""
-            deficits = np.tile([-2.0, -np.inf], (len(samples), 1))
-            return DesignEvaluation(deficits, deficits)
-
-    evaluator = _compensation(DeclaredEvaluator())
-    high = _compensation(DeclaredEvaluator())
-    composite = MultiFidelityEvaluator(
-        evaluator, high, lambda samples, *unused: np.zeros(len(samples), dtype=bool)
-    )
-    result = composite.evaluate(np.array([[0.5]]))
-    np.testing.assert_allclose(result.metadata.raw_performance_deficit, [[-2.0]], atol=1e-12)
-    np.testing.assert_allclose(
-        result.metadata.raw_physical_feasibility_deficit, [[-2.0]], atol=1e-12
-    )
-    assert result.metadata.performance_validity_column == 1
-    assert result.metadata.physical_validity_column == 1
 
 
 def test_path_ordering_rejects_all_starts_above_the_configured_cap() -> None:

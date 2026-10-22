@@ -523,9 +523,9 @@ def test_svm_resume_selects_novel_ranked_rows_before_batch_truncation() -> None:
     assert result.stop_reason == "evaluation_budget"
 
 
-@pytest.mark.parametrize("known", [[[np.nan]], [[np.inf]], [[0.2, 0.3]]])
+@pytest.mark.parametrize("known", [[[np.inf]], [[0.2, 0.3]]])
 def test_invalid_initial_evaluation_ledger_fails_before_physical_evaluation(known: object) -> None:
-    """Ledger coordinates must be finite and dimensionally compatible."""
+    """Ledger coordinates must be finite (infinity fails) and match the design width."""
     with pytest.raises(ValueError, match="initial_evaluation_ledger"):
         train_svm_active(
             forbidden,

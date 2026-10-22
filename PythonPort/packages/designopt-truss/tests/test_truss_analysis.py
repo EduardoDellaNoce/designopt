@@ -63,11 +63,68 @@ def _sensitive_model(independent_bars: int) -> TrussModel:
     return TrussModel(positions, connectivity, 1.0, 1.0, np.zeros((len(positions), 2)), supports)
 
 
+def _braced_lattice(columns: int, rows: int, *, pin_and_roller: bool) -> TrussModel:
+    """Return a unit-spaced lattice braced by one diagonal per cell, with E*A = 1.
+
+    A downward unit load acts at the last node. ``pin_and_roller`` pins the first node and
+    fixes the vertical displacement of the last node of the bottom row. Otherwise, every node
+    of the left column is fixed.
+    """
+    positions = np.array([(x, y) for y in range(rows) for x in range(columns)], dtype=np.float64)
+    connectivity = []
+    for y in range(rows):
+        for x in range(columns):
+            node = y * columns + x
+            if x + 1 < columns:
+                connectivity.append((node, node + 1))
+            if y + 1 < rows:
+                connectivity.append((node, node + columns))
+            if x + 1 < columns and y + 1 < rows:
+                connectivity.append((node, node + columns + 1))
+    supports = np.zeros(positions.shape, dtype=np.bool_)
+    if pin_and_roller:
+        supports[0] = True
+        supports[columns - 1, 1] = True
+    else:
+        supports[positions[:, 0] == 0.0] = True
+    forces = np.zeros(positions.shape)
+    forces[-1, 1] = -1.0
+    return TrussModel(positions, connectivity, 1.0, 1.0, forces, supports)
+
+
+def _dense_displacements(model: TrussModel) -> np.ndarray:
+    """Assemble the stiffness matrix densely and solve K_ff u_f = f_f with numpy.linalg.solve.
+
+    Use for models with zero prescribed displacements, so the free equations need no
+    prescribed-displacement term.
+    """
+    positions = model.node_positions
+    dimension = positions.shape[1]
+    stiffness = np.zeros((positions.size, positions.size))
+    for element, (start, end) in enumerate(model.connectivity):
+        difference = positions[end] - positions[start]
+        length = np.linalg.norm(difference)
+        projection = np.concatenate((-difference, difference)) / length
+        coordinates = np.concatenate(
+            (start * dimension + np.arange(dimension), end * dimension + np.arange(dimension))
+        )
+        axial_stiffness = model.young_moduli[element] * model.cross_section_areas[element] / length
+        stiffness[np.ix_(coordinates, coordinates)] += axial_stiffness * np.outer(
+            projection, projection
+        )
+    free = np.isnan(model.prescribed_displacements.reshape(-1))
+    displacements = np.zeros(positions.size)
+    displacements[free] = np.linalg.solve(
+        stiffness[np.ix_(free, free)], model.node_forces.reshape(-1)[free]
+    )
+    return displacements.reshape(positions.shape)
+
+
 def test_one_bar_gives_analytic_extension_forces_strain_and_stress() -> None:
-    """Verify tensile displacement, force signs, strain, and stress for one supported bar.
+    """Verify tensile displacement, axial force, strain, and stress for one supported bar.
 
     Axial stiffness E*A/L is 100, so force ten gives extension 0.1.
-    Equal-and-opposite end forces give tensile stress five and strain 0.05.
+    The bar carries tension ten, which gives tensile stress five and strain 0.05.
     """
     model = TrussModel(
         node_positions=np.array([[0.0], [2.0]]),
@@ -80,7 +137,7 @@ def test_one_bar_gives_analytic_extension_forces_strain_and_stress() -> None:
     result = analyze_truss(model)
     assert_allclose(result.displacements, [[0.0], [0.1]])
     assert_allclose(result.reactions, [[-10.0], [0.0]])
-    assert_allclose(result.axial_forces, [[-10.0, 10.0]])
+    assert_allclose(result.axial_force, [10.0])
     assert_allclose(result.strain, [0.05])
     assert_allclose(result.stress, [5.0])
 
@@ -89,7 +146,7 @@ def test_prescribed_extension_gives_analytic_reactions_strain_and_stress() -> No
     """Verify support forces and geometric strain for prescribed bar extension.
 
     Unit length and extension 0.1 give strain 0.1. Modulus ten gives stress one.
-    Area two gives equal-and-opposite reaction forces of magnitude two.
+    Area two gives tension two and equal-and-opposite reaction forces of magnitude two.
     """
     model = TrussModel(
         node_positions=np.array([[0.0], [1.0]]),
@@ -104,7 +161,7 @@ def test_prescribed_extension_gives_analytic_reactions_strain_and_stress() -> No
     assert_allclose(
         truss_strain(model.node_positions, result.displacements, model.connectivity), [0.1]
     )
-    assert_allclose(truss_stress(result.axial_forces, 2.0), [1.0])
+    assert_allclose(truss_stress(result.axial_force, 2.0), [1.0])
 
 
 def test_large_chain_with_element_properties() -> None:
@@ -137,17 +194,16 @@ def test_large_chain_with_element_properties() -> None:
     assert_allclose(result.displacements, expected_displacement, rtol=1e-10)
     assert_allclose(result.reactions[0, 0], -1.0, atol=1e-10)
     assert_allclose(result.reactions[1:], np.zeros((n_node - 1, 1)), atol=1e-10)
-    assert_allclose(
-        result.axial_forces,
-        np.tile([-1.0, 1.0], (n_node - 1, 1)),
-        atol=1e-10,
-    )
+    assert_allclose(result.axial_force, np.ones(n_node - 1), atol=1e-10)
 
 
 def test_inclined_two_dimensional_bar() -> None:
     """Verify two-dimensional displacement indexing matches the analytic inclined-bar solution.
 
-    Each degree of freedom (DOF) corresponds to one nodal coordinate.
+    Each degree of freedom (DOF) corresponds to one nodal coordinate. The bar from (0, 0) to
+    (1, 1) has unit modulus and area, and only x is free at its end. A unit x load needs axial
+    tension sqrt(2) along the bar. Projecting the axial stiffness onto x halves it, so x moves
+    2*sqrt(2). With unit modulus, the linear strain equals the stress sqrt(2).
     """
     model = TrussModel(
         node_positions=np.array([[0.0, 0.0], [1.0, 1.0]]),
@@ -162,7 +218,9 @@ def test_inclined_two_dimensional_bar() -> None:
 
     assert_allclose(result.displacements, [[0.0, 0.0], [2 * np.sqrt(2), 0.0]], atol=1e-12)
     assert_allclose(result.reactions, [[-1.0, -1.0], [0.0, 1.0]], atol=1e-12)
-    assert_allclose(result.axial_forces, [[-np.sqrt(2), np.sqrt(2)]], atol=1e-12)
+    assert_allclose(result.axial_force, [np.sqrt(2)], atol=1e-12)
+    assert_allclose(result.stress, [np.sqrt(2)], atol=1e-12)
+    assert_allclose(result.strain, [np.sqrt(2)], atol=1e-12)
 
 
 def test_reaction_includes_load_applied_to_fixed_degree() -> None:
@@ -254,7 +312,7 @@ def test_short_element_at_large_coordinate_offset_is_resolvable() -> None:
         atol=1e-15,
     )
     assert_allclose(result.reactions, [[-1.0], [0.0]], atol=1e-12)
-    assert_allclose(result.axial_forces, [[-1.0, 1.0]], atol=1e-12)
+    assert_allclose(result.axial_force, [1.0], atol=1e-12)
     assert np.isfinite(result.displacements).all()
 
 
@@ -268,8 +326,33 @@ def test_equilibrium_acceptance_uses_the_applied_force_scale(load: float) -> Non
     model = TrussModel([[0.0], [1.0]], [[0, 1]], 1.0, 10.0, [[0.0], [load]], [[True], [False]])
     result = analyze_truss(model)
     assert_allclose(result.displacements[1], [0.1 * load], rtol=1e-12, atol=0.0)
-    assert_allclose(result.axial_forces, [[-load, load]], rtol=1e-12, atol=0.0)
+    assert_allclose(result.axial_force, [load], rtol=1e-12, atol=0.0)
     assert result.equilibrium_backward_error <= 1e-10
+
+
+@pytest.mark.parametrize(
+    "columns,rows,pin_and_roller",
+    [(3, 3, False), (3, 2, True)],
+    ids=["fixed-left-3x3", "pin-roller-3x2"],
+)
+def test_rigid_braced_lattices_are_accepted_and_match_a_dense_solve(
+    columns: int, rows: int, pin_and_roller: bool
+) -> None:
+    """Verify valid rigid lattices with nearly unloaded bars are accepted and accurate.
+
+    Both lattices are rigid, and their one-norm stiffness condition numbers are below 200.
+    Several of their bars carry almost no force. The terms of such a bar force cancel, so
+    rounding error is large relative to the force itself. A correct solve must still pass the
+    componentwise equilibrium checks, and its displacements must agree with an independent
+    dense numpy.linalg.solve. Mechanisms stay rejected (see the mechanism tests below).
+    """
+    model = _braced_lattice(columns, rows, pin_and_roller=pin_and_roller)
+    result = analyze_truss(model)
+    reference = _dense_displacements(model)
+    assert_allclose(
+        result.displacements, reference, rtol=0.0, atol=1e-12 * np.max(np.abs(reference))
+    )
+    assert result.equilibrium_backward_error <= 1e-12
 
 
 def test_zero_length_element_is_rejected() -> None:
@@ -604,12 +687,9 @@ def test_geometric_strain_remains_distinct_from_linear_constitutive_strain() -> 
     )
 
 
-def test_stress_uses_first_local_force_and_element_area() -> None:
-    """Verify stress uses the negative first local endpoint force divided by element area."""
-    element_axial_force = [[-20.0, 20.0], [15.0, -15.0]]
-    cross_section_areas = [4.0, 3.0]
-
-    stress = truss_stress(element_axial_force, cross_section_areas)
+def test_stress_divides_tension_positive_axial_force_by_element_area() -> None:
+    """Verify tension 20 on area 4 gives stress 5 and compression 15 on area 3 gives -5."""
+    stress = truss_stress([20.0, -15.0], [4.0, 3.0])
 
     assert_allclose(stress, [5.0, -5.0])
 
@@ -627,18 +707,18 @@ def test_strain_rejects_dimension_and_connectivity_errors() -> None:
 
 
 def test_stress_rejects_dimension_and_area_errors() -> None:
-    """Verify stress calculation rejects incorrect force width and invalid element areas."""
-    element_axial_force = [[-20.0, 20.0], [15.0, -15.0]]
+    """Verify stress calculation rejects a force matrix and invalid element areas."""
+    axial_force = [20.0, -15.0]
 
     with pytest.raises(ValueError, match="cross_section_areas"):
-        truss_stress(element_axial_force, [2.0, 3.0, 4.0])
+        truss_stress(axial_force, [2.0, 3.0, 4.0])
     with pytest.raises(ValueError, match="cross_section_areas"):
-        truss_stress(element_axial_force, [2.0, 0.0])
-    with pytest.raises(ValueError, match="element_axial_force"):
-        truss_stress([[-20.0], [15.0]], [2.0, 3.0])
+        truss_stress(axial_force, [2.0, 0.0])
+    with pytest.raises(ValueError, match="axial_force"):
+        truss_stress([[-20.0, 20.0], [15.0, -15.0]], [2.0, 3.0])
 
 
 def test_stress_that_is_not_finite_raises_value_error() -> None:
     """Force 1e308 on area 1e-308 gives a stress outside the floating-point range."""
     with pytest.raises(ValueError, match="stress"):
-        truss_stress([[-1e308, 1e308]], 1e-308)
+        truss_stress([1e308], 1e-308)

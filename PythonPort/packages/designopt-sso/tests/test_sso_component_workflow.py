@@ -20,9 +20,11 @@ from typing import Never
 import numpy as np
 import pytest
 
+from designopt.core import DesignEvaluation
+from designopt.core.arrays import FloatArray
+from designopt.core.geometry import Box
 from designopt.sso import (
     BoundingBoxRegion,
-    Box,
     CandidateRegion,
     ComponentLayout,
     ComponentOptimizationResult,
@@ -31,7 +33,6 @@ from designopt.sso import (
     ConvexHullRegion,
     CornerRemovalRegion,
     CornerTrimmingOptions,
-    DesignEvaluation,
     GeometryWorkPolicy,
     LeannessPolicy,
     MappingEvaluator,
@@ -49,7 +50,7 @@ from designopt.sso import (
 from designopt.sso.batch import (
     sso_stochastic_options,
 )
-from designopt.sso.models import FloatArray, SsoTerminationReason
+from designopt.sso.models import SsoTerminationReason
 from designopt.sso.regions import GeometryUnavailableError
 from designopt.sso.regions.base import TrimmingGeometryUnavailableError
 
@@ -273,9 +274,9 @@ def test_all_good_component_seeds_expand_and_clip(
             adaptive_growth=False,
             apply_leanness=LeannessPolicy.NEVER,
             use_shape_samples_exploration=False,
-            save_samples=True,
-            random_state=7,
+            save_evaluated_samples=True,
         ),
+        rng=7,
     )
     region = result.candidate_regions[0]
     assert np.all(region.sampling_box.lower < 0.4)
@@ -322,7 +323,7 @@ def test_component_optimizer_runs() -> None:
         use_shape_samples_exploration=False,
         use_shape_samples_consolidation=False,
         candidate_sampler=candidate_samples,
-        save_samples=True,
+        save_evaluated_samples=True,
         save_evaluation=True,
         apply_leanness=LeannessPolicy.NEVER,
     )
@@ -1017,14 +1018,23 @@ def test_component_report_includes_padding_proposals_on_purity_shortcut() -> Non
 
 
 @pytest.mark.parametrize("mode", ["partial", "configured"])
-def test_sampler_proposals_cannot_exceed_maximum_sampler_evaluations(mode: str) -> None:
-    """Rejection work stops at the configured three-proposal cap."""
+def test_sampler_exhaustion_ends_the_run_with_work_limit_and_keeps_completed_records(
+    mode: str,
+) -> None:
+    """A sampler that uses its three-proposal cap stops the run, not the caller.
+
+    The first consolidation iteration accepts its one proposal and completes. In the second,
+    every proposal lies outside the triangular region, so the sampler stops after the cap of
+    three proposals. The run returns work-limit with the completed record, and its sampler
+    total also charges the three attempted proposals of the stopped iteration.
+    """
     generated = []
 
-    def rejected(box: Box, count: int, rng: np.random.Generator) -> FloatArray:
-        """Generate controlled in-box proposals beyond a triangular region."""
+    def inside_then_rejected(box: Box, count: int, rng: np.random.Generator) -> FloatArray:
+        """Propose an inside row on the first call and rows beyond the cut afterwards."""
         del rng
-        rows = box.interpolate(np.full((count, box.dimension), 0.9))
+        coordinate = 0.1 if not generated else 0.9
+        rows = box.interpolate(np.full((count, box.dimension), coordinate))
         generated.append(rows)
         return rows
 
@@ -1032,33 +1042,38 @@ def test_sampler_proposals_cannot_exceed_maximum_sampler_evaluations(mode: str) 
     region = PlanarRegion(domain, cuts=(PlanarCut([0.5, 0.5], [-1, -1], [1, 1]),))
     options = dict(
         maximum_exploration_iterations=0,
-        maximum_consolidation_iterations=1,
+        maximum_consolidation_iterations=2,
         number_samples=1,
         use_padding=False,
+        use_shape_samples_consolidation=False,
         apply_leanness=LeannessPolicy.NEVER,
         maximum_sampler_evaluations=3,
     )
     if mode == "partial":
         config = ComponentSsoOptions(
             **options,
-            candidate_sampler=partial(sample_individual_feasible, sampler=rejected),
+            candidate_sampler=partial(sample_individual_feasible, sampler=inside_then_rejected),
         )
     else:
         config = sso_stochastic_options(
             "component",
             options,
-            candidate_space_sampling_options={"sampler": rejected},
+            candidate_space_sampling_options={"sampler": inside_then_rejected},
         )
-    with pytest.raises(RuntimeError, match="sampling limit"):
-        optimize_components(
-            accepted,
-            (region,),
-            domain,
-            ComponentLayout(([0, 1],), 2),
-            options=config,
-            rng=np.random.default_rng(2),
-        )
-    assert sum(len(rows) for rows in generated) == 3
+    result = optimize_components(
+        accepted,
+        (region,),
+        domain,
+        ComponentLayout(([0, 1],), 2),
+        options=config,
+        rng=np.random.default_rng(2),
+    )
+    assert result.termination_reason is SsoTerminationReason.WORK_LIMIT
+    assert len(result.iterations) == 1
+    assert result.iterations[0].sampler_proposals == 1
+    assert sum(len(rows) for rows in generated) == 4
+    assert result.sampler_proposals == 4
+    assert result.model_work.total_rows == 1
 
 
 def _wrapped_individual_sampler(wrapping: str) -> object:

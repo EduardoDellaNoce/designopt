@@ -48,8 +48,8 @@ def test_compensation_sweep_accounts_for_every_sample_in_each_mode() -> None:
     assert {mode.mode_name for mode in result.mode_results} == {"ModeA", "ModeB"}
     for mode in result.mode_results:
         assert mode.n_samples == 12
-        assert mode.good_feasible_count + mode.bad_infeasible_count == mode.n_samples
-        assert 0.0 <= mode.feasible_fraction <= 1.0
+        assert mode.satisfying_count + mode.returned_violating_count == mode.n_samples
+        assert 0.0 <= mode.satisfying_fraction <= 1.0
 
 
 def test_compensation_sweep_is_deterministic_given_the_same_seed() -> None:
@@ -197,7 +197,7 @@ def test_compensation_progress_precedes_physical_evaluation_and_keeps_imported_c
         benchmark_keys=("ProgressFixture",), n_points_per_run=2, n_runs=2, progress=report
     )
     assert observed_modes == {"ModeA", "ModeB"}
-    assert all(mode.good_feasible_count == mode.n_samples for mode in live[0].mode_results)
+    assert all(mode.satisfying_count == mode.n_samples for mode in live[0].mode_results)
     progress_required = False
     quiet = run_compensation_sweep(
         benchmark_keys=("ProgressFixture",), n_points_per_run=2, n_runs=2

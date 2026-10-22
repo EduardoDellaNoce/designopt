@@ -1,6 +1,7 @@
 """Check fixed-step Runge--Kutta integration of ordinary differential equations (ODEs).
 
-Analytic solutions of constant, exponential, and oscillator equations give the expected states.
+Analytic solutions of time-dependent, exponential, and oscillator equations give the expected
+states.
 Each interval holds its left-endpoint external input through all stages.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
@@ -16,13 +17,35 @@ from numpy.testing import assert_allclose
 from designopt.core.integrate import RungeKuttaMethod, integrate_runge_kutta
 
 
-@pytest.mark.parametrize("method", list(RungeKuttaMethod))
-def test_each_method_recovers_a_constant_derivative_solution(method: RungeKuttaMethod) -> None:
-    """A unit derivative advances each state by the elapsed time."""
+@pytest.mark.parametrize(
+    ("method", "tolerance"),
+    [
+        (RungeKuttaMethod.FORWARD_EULER, 0.16),
+        (RungeKuttaMethod.HEUN, 6e-4),
+        (RungeKuttaMethod.MIDPOINT, 2e-3),
+        (RungeKuttaMethod.THIRD_ORDER, 2e-5),
+        (RungeKuttaMethod.FOURTH_ORDER, 5e-8),
+        (RungeKuttaMethod.THREE_EIGHTHS, 2e-7),
+        (RungeKuttaMethod.DORMAND_PRINCE_5_FIXED, 4e-11),
+    ],
+    ids=lambda value: value.name if isinstance(value, RungeKuttaMethod) else None,
+)
+def test_each_method_reaches_its_accuracy_on_a_time_dependent_equation(
+    method: RungeKuttaMethod, tolerance: float
+) -> None:
+    """The equation y' = t*y from y(0) = (1, -2) has the solution y(0) * exp(t**2 / 2).
+
+    The derivative depends on time, so each stage must use its own stage time. On twenty equal
+    intervals of [0, 1], each tolerance is 1.5 to 2 times the error of the correct tableau, so
+    it reflects the order of the method. If every stage used the interval start time, each
+    method with two or more stages would have an error of about 0.08, above its tolerance.
+    """
+    times = np.linspace(0.0, 1.0, 21)
     result = integrate_runge_kutta(
-        lambda state, _time: np.ones_like(state), [0.0, 0.2, 1.0], [1.0, -1.0], method=method
+        lambda state, time: time * state, times, [1.0, -2.0], method=method
     )
-    assert_allclose(result.states, [[1.0, -1.0], [1.2, -0.8], [2.0, 0.0]], atol=1e-14)
+    exact = np.exp(times**2 / 2.0)[:, None] * np.array([1.0, -2.0])
+    assert_allclose(result.states, exact, rtol=0.0, atol=tolerance)
 
 
 def test_rk4_exponential_and_auxiliary_output() -> None:

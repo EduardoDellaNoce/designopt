@@ -14,8 +14,8 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
+from designopt.core.geometry import Box
 from designopt.sso import (
-    Box,
     BoxSsoOptions,
     ComponentSsoOptions,
     OptimizationPhase,
@@ -252,8 +252,8 @@ def test_optimizer_trace_can_be_postprocessed() -> None:
             maximum_exploration_iterations=1,
             maximum_consolidation_iterations=1,
             number_samples=4,
-            random_state=7,
         ),
+        rng=7,
     )
     metrics = postprocess_box(result)
     np.testing.assert_array_equal(metrics.cumulative_evaluations, [4, 8])

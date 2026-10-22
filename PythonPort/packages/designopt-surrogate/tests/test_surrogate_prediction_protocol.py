@@ -10,7 +10,6 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from collections.abc import Callable
-from types import ModuleType
 from typing import Literal
 
 import numpy as np
@@ -31,7 +30,6 @@ from designopt.surrogate import (
     svm_regression_surrogate,
     validate_prediction_batch,
 )
-from designopt.surrogate import models as model_exports
 from designopt.surrogate.model_protocols import MeasureSelection
 
 
@@ -107,29 +105,16 @@ def acquired_prediction(model: object) -> Prediction:
     return received[0]
 
 
-@pytest.mark.parametrize("api", [surrogate, model_exports])
-def test_public_import_routes_fit_and_select_linear_outputs(api: ModuleType) -> None:
-    """Both public import routes fit 2x + 1 and 3 - x and select the second output."""
-    model = api.LinearSurrogate().fit(
+def test_public_import_routes_fit_and_select_linear_outputs() -> None:
+    """The package root fits 2x + 1 and 3 - x and selects the second output."""
+    model = surrogate.LinearSurrogate().fit(
         np.array([[0.0], [1.0], [2.0]]), np.array([[1.0, 3.0], [3.0, 2.0], [5.0, 1.0]])
     )
-    full = api.predict_measures(model, np.array([[0.5], [1.5]]))
-    selected = api.select_prediction(model.predict(np.array([[3.0]])), 1)
+    full = surrogate.predict_measures(model, np.array([[0.5], [1.5]]))
+    selected = surrogate.select_prediction(model.predict(np.array([[3.0]])), 1)
     assert_allclose(full.mean, [[2.0, 2.5], [4.0, 1.5]], atol=1e-12)
     assert full.standard_deviation is None
     assert_allclose(selected.mean, [[0.0]], atol=1e-12)
-
-
-def test_interactive_discovery_lists_prediction_and_plotting_capabilities() -> None:
-    """Completion exposes useful names without requesting their values."""
-    assert {"Prediction", "LinearSurrogate", "plot_surrogate_sections"}.issubset(dir(surrogate))
-
-
-def test_unknown_public_export_reports_the_requested_name() -> None:
-    """An unavailable capability raises AttributeError with its stable name token."""
-    name = "unavailable_export"
-    with pytest.raises(AttributeError, match="unavailable_export"):
-        getattr(surrogate, name)
 
 
 def test_prediction_equality_compares_values_and_uncertainty_kind() -> None:

@@ -16,17 +16,12 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
+from numpy.typing import ArrayLike
 
-from designopt.core.arrays import ImmutableArrayRecord
+from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
+from designopt.core.validation import validate_integer
 from designopt.point.differentiation import finite_difference_jacobian
-from designopt.point.options import _validate_integer
-from designopt.point.problem import (
-    FloatArray,
-    OptimizationProblem,
-    _as_real_array,
-    _normalize_real_fields,
-    as_points,
-)
+from designopt.point.problem import OptimizationProblem, _normalize_real_fields, as_points
 from designopt.point.results import EvaluationCounts, OptimizationResult, StopCallback
 
 type ResidualFunction = Callable[[FloatArray], FloatArray]
@@ -38,9 +33,8 @@ class LeastSquaresProblem(ImmutableArrayRecord):
     """Unconstrained residual minimization with one finite starting design.
 
     Store one finite starting design and residual callbacks for unconstrained continuous
-    optimization.
-    The methods minimize half the squared residual norm rather than treating residual columns as
-    separate objectives.
+    optimization. The methods minimize half the squared residual norm rather than treating residual
+    columns as separate objectives.
 
     The evaluator invokes the supplied residual function or object through function-call syntax.
     Such an object is callable; the evaluator invokes it as a callback.
@@ -84,17 +78,16 @@ class LeastSquaresProblem(ImmutableArrayRecord):
         object.__setattr__(self, "initial_design", points[0])
         ImmutableArrayRecord.__post_init__(self)
 
-    def evaluate_residuals(self, points: object) -> FloatArray:
+    def evaluate_residuals(self, points: ArrayLike) -> FloatArray:
         """Evaluate finite residuals with one sample per row, rejecting ambiguous shapes.
 
         Normalize inputs to design rows and return finite residual rows with at least one residual
-        column.
-        For one sample, accept a residual vector and convert it to one row.
-        Row alignment keeps each residual vector attached to its evaluated design.
+        column. For one sample, accept a residual vector and convert it to one row. Row alignment
+        keeps each residual vector attached to its evaluated design.
 
         Parameters
         ----------
-        points : object
+        points : array_like
             Finite design rows with the same coordinate count as the initial design.
 
         Returns
@@ -108,7 +101,7 @@ class LeastSquaresProblem(ImmutableArrayRecord):
             Design or residual shapes, real values, or finite values violate the contract.
         """
         samples = as_points(points, dimension=self.initial_design.size)
-        values = _as_real_array(self.residual(samples.copy()), name="residual")
+        values = as_float_array(self.residual(samples.copy()), name="residual")
         if values.ndim == 1 and samples.shape[0] == 1:
             values = values.reshape(1, -1)
         if values.ndim != 2 or values.shape[0] != samples.shape[0] or values.shape[1] == 0:
@@ -180,7 +173,9 @@ class LeastSquaresOptions(ImmutableArrayRecord):
     stagnation with a nonstationary gradient is a failure. ``jacobian_step``
     controls relative finite differences. ``max_iterations`` counts attempted
     steps (including rejected ones). ``history_stride`` retains first, latest,
-    and stride-aligned records; ``stop_callback`` observes every attempt.
+    and stride-aligned records; ``history_limit`` (None or positive) keeps only the most recent
+    retained records; ``stop_callback`` observes every attempt. Counts and ``n_iterations``
+    include every attempt.
 
     Here, J is the residual Jacobian and r is the residual vector.
     The infinity norm is the largest absolute component.
@@ -192,6 +187,7 @@ class LeastSquaresOptions(ImmutableArrayRecord):
     step_tolerance: float = 1e-12
     jacobian_step: float = np.cbrt(np.finfo(np.float64).eps)
     history_stride: int = 1
+    history_limit: int | None = None
     stop_callback: StopCallback | None = None
 
     def __post_init__(self) -> None:
@@ -201,8 +197,10 @@ class LeastSquaresOptions(ImmutableArrayRecord):
         Gradient tolerance certifies stationarity; step tolerance only identifies stalled movement.
         """
         _normalize_real_fields(self)
-        _validate_integer(self.max_iterations, "max_iterations", 0)
-        _validate_integer(self.history_stride, "history_stride", 1)
+        validate_integer(self.max_iterations, "max_iterations", minimum=0)
+        validate_integer(self.history_stride, "history_stride", minimum=1)
+        if self.history_limit is not None:
+            validate_integer(self.history_limit, "history_limit", minimum=1)
         for name in ("gradient_tolerance", "step_tolerance"):
             value = getattr(self, name)
             if not np.isfinite(value) or value < 0.0:
@@ -248,6 +246,21 @@ class _LeastSquaresEvaluator:
 
         Return the current residual vector and increase the residual evaluation count.
         Reject width changes because the solver linearizes a fixed residual system.
+
+        Parameters
+        ----------
+        point : FloatArray
+            Design vector, shape (n_variables,).
+
+        Returns
+        -------
+        FloatArray
+            Finite residual vector, shape (n_residuals,). The first call fixes n_residuals.
+
+        Raises
+        ------
+        ValueError
+            The residual count differs from the first call, or the problem rejects the output.
         """
         self.residual_evaluations += 1
         value = np.asarray(self.problem.evaluate_residuals(point)[0], dtype=np.float64)
@@ -260,8 +273,25 @@ class _LeastSquaresEvaluator:
         """Evaluate or approximate the residual derivative with outputs in rows.
 
         Use the analytic callback when supplied; otherwise approximate residual derivatives with
-        finite differences.
-        Require one Jacobian row per residual and one column per design coordinate.
+        finite differences. Require one Jacobian row per residual and one column per design
+        coordinate. Each call adds one to the Jacobian count; numerical probes also add to the
+        residual count.
+
+        Parameters
+        ----------
+        point : FloatArray
+            Design vector, shape (n_variables,). With an analytic Jacobian, a residual must
+            already be evaluated, so the residual count is known.
+
+        Returns
+        -------
+        FloatArray
+            Finite Jacobian copy, shape (n_residuals, n_variables).
+
+        Raises
+        ------
+        ValueError
+            The Jacobian has another shape or holds NaN or infinity.
         """
         self.jacobian_evaluations += 1
         if self.problem.jacobian is None:
@@ -269,7 +299,7 @@ class _LeastSquaresEvaluator:
                 self.residual, point, relative_step=self.relative_step
             )
         else:
-            value = _as_real_array(self.problem.jacobian(point.copy()), name="jacobian")
+            value = as_float_array(self.problem.jacobian(point.copy()), name="jacobian")
         if value.shape != (self.residual_count, point.size) or not np.all(np.isfinite(value)):
             raise ValueError("jacobian must be finite with shape (n_residuals, n_variables).")
         return value.copy()
@@ -278,8 +308,13 @@ class _LeastSquaresEvaluator:
         """Expose sample and batch counts under the common result convention.
 
         Report residual design evaluations as objective rows and batches, with Jacobian calls as
-        gradient work.
-        One-point residual probes make row and batch counts equal.
+        gradient work. One-point residual probes make row and batch counts equal.
+
+        Returns
+        -------
+        EvaluationCounts
+            Nonnegative objective rows and batches (residual evaluations) and gradient work
+            (Jacobian calls). Constraint counts are zero, because the problem has no constraints.
         """
         return EvaluationCounts(
             objective=self.residual_evaluations,
@@ -294,6 +329,21 @@ def _residual_cost(residual: FloatArray) -> float:
     Return half the residual inner product when it is finite.
     Reject overflow because an infinite squared norm cannot provide a valid finite least-squares
     objective.
+
+    Parameters
+    ----------
+    residual : FloatArray
+        Finite residual vector, shape (n_residuals,).
+
+    Returns
+    -------
+    float
+        Cost ``0.5 * residual @ residual``, finite and nonnegative.
+
+    Raises
+    ------
+    ValueError
+        The squared norm overflows the float64 range.
     """
     with np.errstate(over="ignore"):
         cost = 0.5 * float(residual @ residual)

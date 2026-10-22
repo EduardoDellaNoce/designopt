@@ -38,7 +38,9 @@ class AnalyticalRegion(ImmutableArrayRecord):
     are inside. The optional sampling box also constrains membership when
     ``consider_sampling_box`` is true.
     If this option is false, the score alone determines membership, including outside ``bounds``.
-    Declared bounds then guide proposals rather than imposing a membership condition.
+    Declared bounds then guide proposals rather than imposing a membership condition, and the
+    region has no membership box (see :class:`RegionQuery`). A product-family search then needs
+    another region with a membership box to bound its search box.
 
     This class cannot update or expand its geometry. Do not use it in component solution space
     optimization (SSO).
@@ -104,6 +106,19 @@ class AnalyticalRegion(ImmutableArrayRecord):
         """
 
         return self.bounds if self.sampling_bounds is None else self.sampling_bounds
+
+    @property
+    def membership_box(self) -> Box | None:
+        """Return the box outside which :meth:`classify` accepts no point, if one exists.
+
+        Returns
+        -------
+        Box | None
+            :attr:`sampling_box` when ``consider_sampling_box`` is true, because classification
+            then requires it. ``None`` otherwise: the score alone decides membership, so the
+            region can accept points outside every box, also outside ``bounds``.
+        """
+        return self.sampling_box if self.consider_sampling_box else None
 
     @property
     def measure(self) -> None:

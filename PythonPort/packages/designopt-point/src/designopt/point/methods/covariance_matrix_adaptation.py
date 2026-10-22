@@ -1,42 +1,27 @@
-"""Search a finite box with positive-weight covariance matrix adaptation evolution
-strategy (CMA-ES).
+"""Search a finite box with covariance matrix adaptation evolution strategy (CMA-ES).
 
-Accept one continuous initial design, finite bounds, and no general
-constraints.
-Return the best evaluated design, actual row counts, and retained
-population/distribution records.
-Normalize free coordinates to [0, 1] and remove fixed coordinates from the
-sampling distribution.
-Mirror each proposed coordinate repeatedly at the box faces.
-Start a generation only when the entire population fits the remaining
-evaluation budget.
-Require both small normalized sampling scale and small objective spread for
-convergence.
-These checks do not certify stationarity or a global optimum.
+Accept one continuous initial design, finite bounds, and no general constraints. Return the best
+evaluated design, actual row counts, and retained population/distribution records. Normalize free
+coordinates to [0, 1] and remove fixed coordinates from the sampling distribution. Mirror each
+proposed coordinate repeatedly at the box faces. Start a generation only when the entire population
+fits the remaining evaluation budget. Require both small normalized sampling scale and small
+objective spread for convergence. These checks do not certify stationarity or a global optimum.
 Stationarity requires no first-order objective decrease in a feasible direction.
 
-Sample m + sigma*C**(1/2)*z from a Gaussian distribution and rank its observed
-objectives.
-Recombine the best half with positive logarithmic weights.
-Cumulative step-size adaptation (CSA) uses whitened mean steps to update sigma.
-A second evolution path supplies the rank-one covariance update.
-A rank-mu update adds covariance information from selected repaired steps.
-Learning rates use the free dimension and effective parent count.
-Floor covariance eigenvalues relative to the largest so whitening remains
-defined.
-Mirroring changes the Gaussian distribution and classical CMA-ES invariance
-near bounds.
-This variant has no active negative weights, automatic restarts, or elitist
-parent selection.
-The reported best observation remains available even when later populations are
+Sample m + sigma*C**(1/2)*z from a Gaussian distribution and rank its observed objectives. Recombine
+the best half with positive logarithmic weights. Cumulative step-size adaptation (CSA) uses whitened
+mean steps to update sigma. A second evolution path supplies the rank-one covariance update. A
+rank-mu update adds covariance information from selected repaired steps. Learning rates use the free
+dimension and effective parent count. Floor covariance eigenvalues relative to the largest so
+whitening remains defined. Mirroring changes the Gaussian distribution and classical CMA-ES
+invariance near bounds. This variant has no active negative weights, automatic restarts, or elitist
+parent selection. The reported best observation remains available even when later populations are
 worse.
 
 Whitening multiplies a step by the inverse covariance square root to remove its current directional
-scaling.
-An evolution path is a weighted accumulation of successive mean steps.
-The rank-one update uses one path outer product; the rank-mu update sums selected step outer
-products.
-Elitist parent selection would keep earlier parents in the next selection pool.
+scaling. An evolution path is a weighted accumulation of successive mean steps. The rank-one update
+uses one path outer product; the rank-mu update sums selected step outer products. Elitist parent
+selection would keep earlier parents in the next selection pool.
 
 Examples
 --------
@@ -46,7 +31,7 @@ Examples
 ...     objective=lambda points: np.sum((points - 0.3)**2, axis=1),
 ...     initial_design=[0.8, 0.8], lower=[0.0, 0.0], upper=[1.0, 1.0])
 >>> result = covariance_matrix_adaptation(problem,
-...     options=CovarianceMatrixAdaptationOptions(generator=np.random.default_rng(5)))
+...     options=CovarianceMatrixAdaptationOptions(rng=5))
 >>> bool(result.objective_value < 1e-8)
 True
 >>> result.history[0].covariance.flags.writeable
@@ -58,21 +43,18 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass, field
 
 import numpy as np
-from numpy.random import Generator, default_rng
+from numpy.random import Generator
 
-from designopt.core.arrays import ImmutableArrayRecord
+from designopt.core.arrays import FloatArray, ImmutableArrayRecord, IntArray
+from designopt.core.validation import validate_integer
 from designopt.point._accounting import account_evaluations
 from designopt.point.evaluation import EvaluationOptions, ObjectiveEvaluator
-from designopt.point.options import _validate_integer
-from designopt.point.problem import (
-    FloatArray,
-    IntArray,
-    OptimizationProblem,
-    _normalize_real_fields,
-)
+from designopt.point.options import _validate_rng
+from designopt.point.problem import OptimizationProblem, _normalize_real_fields
 from designopt.point.results import (
     EvaluationCounts,
     OptimizationStatus,
@@ -85,25 +67,21 @@ from designopt.point.results import (
 
 @dataclass(frozen=True, slots=True, eq=False)
 class CovarianceMatrixAdaptationOptions(ImmutableArrayRecord):
-    """Configure covariance matrix adaptation evolution strategy (CMA-ES) search and
-    retention.
+    """Configure covariance matrix adaptation evolution strategy (CMA-ES) search and retention.
 
-    Default to 300 generations, 100000 objective rows, and initial_step_size=0.2 in
-    normalized coordinates.
-    population_size=None uses 4 + floor(3*log(d)) for d free variables; explicit
-    sizes require at least four.
-    point_tolerance=1e-7 bounds sigma times the largest covariance standard
-    deviation.
-    objective_tolerance=1e-10 bounds offspring objective spread; require both
-    checks for convergence.
-    max_evaluations includes the initial design, and each generation must fit
-    completely in the remaining budget.
-    history_stride retains the first, latest, and stride-aligned generations.
-    stop_callback still receives every completed generation.
-    generator requires a NumPy Generator; evaluation configures objective
-    scalarization.
-    These sampling-spread checks measure a contracted search distribution rather
-    than checking whether any feasible first-order objective decrease remains.
+    Default to 300 generations, 100000 objective rows, and initial_step_size=0.2 in normalized
+    coordinates. population_size=None uses 4 + floor(3*log(d)) for d free variables; explicit sizes
+    require at least four. point_tolerance=1e-7 bounds sigma times the largest covariance standard
+    deviation. objective_tolerance=1e-10 bounds offspring objective spread; require both checks for
+    convergence. max_evaluations includes the initial design, and each generation must fit
+    completely in the remaining budget. history_stride retains the first, latest, and stride-aligned
+    generations. history_limit (None or positive) keeps only the most recent retained generations.
+    stop_callback still receives every completed generation. rng is the random generator of the
+    normal draws: a NumPy Generator, a nonnegative integer seed, or None for fresh operating-system
+    entropy. The solver converts it with ``numpy.random.default_rng`` and records the state before
+    the first draw in ``initial_rng_state`` of the result. evaluation configures objective
+    scalarization. These sampling-spread checks measure a contracted search distribution rather than
+    checking whether any feasible first-order objective decrease remains.
     """
 
     max_iterations: int = 300
@@ -113,15 +91,16 @@ class CovarianceMatrixAdaptationOptions(ImmutableArrayRecord):
     point_tolerance: float = 1e-7
     objective_tolerance: float = 1e-10
     history_stride: int = 1
+    history_limit: int | None = None
     evaluation: EvaluationOptions = field(default_factory=EvaluationOptions)
-    generator: Generator | None = None
+    rng: Generator | int | None = None
     stop_callback: StopCallback | None = None
 
     def __post_init__(self) -> None:
         """Validate sampling controls and freeze the configuration before objective work.
 
         Require a positive initial scale and nonnegative spread tolerances.
-        Validate row and generation budgets, callbacks, and generator types.
+        Validate row and generation budgets, callbacks, and the random generator control.
         These controls keep the sampling distribution and stopping comparisons defined.
 
         Raises
@@ -130,11 +109,13 @@ class CovarianceMatrixAdaptationOptions(ImmutableArrayRecord):
             A sampling control has an unsupported type or value.
         """
         _normalize_real_fields(self)
-        _validate_integer(self.max_iterations, "max_iterations", 0)
-        _validate_integer(self.max_evaluations, "max_evaluations", 1)
-        _validate_integer(self.history_stride, "history_stride", 1)
+        validate_integer(self.max_iterations, "max_iterations", minimum=0)
+        validate_integer(self.max_evaluations, "max_evaluations", minimum=1)
+        validate_integer(self.history_stride, "history_stride", minimum=1)
+        if self.history_limit is not None:
+            validate_integer(self.history_limit, "history_limit", minimum=1)
         if self.population_size is not None:
-            _validate_integer(self.population_size, "population_size", 4)
+            validate_integer(self.population_size, "population_size", minimum=4)
         if not np.isfinite(self.initial_step_size) or self.initial_step_size <= 0.0:
             raise ValueError("initial_step_size must be finite and positive.")
         for name in ("point_tolerance", "objective_tolerance"):
@@ -142,8 +123,7 @@ class CovarianceMatrixAdaptationOptions(ImmutableArrayRecord):
                 raise ValueError(f"{name} must be finite and nonnegative.")
         if not isinstance(self.evaluation, EvaluationOptions):
             raise TypeError("evaluation must be EvaluationOptions.")
-        if self.generator is not None and not isinstance(self.generator, Generator):
-            raise TypeError("generator must be a numpy.random.Generator.")
+        _validate_rng(self.rng)
         if self.stop_callback is not None and not callable(self.stop_callback):
             raise TypeError("stop_callback must be callable.")
         ImmutableArrayRecord.__post_init__(self)
@@ -151,17 +131,13 @@ class CovarianceMatrixAdaptationOptions(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class CovarianceMatrixAdaptationIteration(PopulationIteration):
-    """Record one repaired population and the sampling distribution before and after
-    its update.
+    """Record one repaired population and the sampling distribution before and after its update.
 
-    population contains evaluated physical designs, and point is the best
-    observation over the complete run.
-    starting_mean and mean use physical coordinates.
-    Covariance matrices, evolution paths, and step sizes use normalized coordinates
-    selected by free_indices.
-    starting_covariance and starting_step_size generated this population;
-    covariance and step_size define the next distribution.
-    selected_indices and positive recombination_weights describe the update inputs.
+    population contains evaluated physical designs, and point is the best observation over the
+    complete run. starting_mean and mean use physical coordinates. Covariance matrices, evolution
+    paths, and step sizes use normalized coordinates selected by free_indices. starting_covariance
+    and starting_step_size generated this population; covariance and step_size define the next
+    distribution. selected_indices and positive recombination_weights describe the update inputs.
     The distribution mean need not be an evaluated design.
     """
 
@@ -184,17 +160,14 @@ def covariance_matrix_adaptation(
     *,
     options: CovarianceMatrixAdaptationOptions | None = None,
 ) -> PopulationOptimizationResult:
-    """Minimize a finite-box objective with covariance matrix adaptation evolution
-    strategy (CMA-ES).
+    """Minimize over a finite box with covariance matrix adaptation evolution strategy (CMA-ES).
 
-    Use positive parent weights and repeatedly mirrored Gaussian offspring.
-    Exclude fixed coordinates and require no general constraints.
-    Return the best evaluated design and read-only distribution/population records.
-    The initial population contains only the evaluated initial mean.
-    The final population is the last offspring batch or that initial row when no
-    generation ran.
-    Covariance and step-size adaptation model promising search directions from
-    selected population displacements.
+    Use positive parent weights and repeatedly mirrored Gaussian offspring. Exclude fixed
+    coordinates and require no general constraints. Return the best evaluated design and read-only
+    distribution/population records. The initial population contains only the evaluated initial
+    mean. The final population is the last offspring batch or that initial row when no generation
+    ran. Covariance and step-size adaptation model promising search directions from selected
+    population displacements.
 
     Covariance describes directional spread and correlation in the sampled designs.
     Evolution paths accumulate successive mean changes to guide covariance and step-size updates.
@@ -220,15 +193,17 @@ def covariance_matrix_adaptation(
     problem.require_continuous("covariance_matrix_adaptation")
     if problem.initial_design.shape[0] != 1:
         raise ValueError("covariance_matrix_adaptation requires exactly one initial design.")
-    if problem.constraints is not None:
-        raise ValueError("covariance_matrix_adaptation does not support nonlinear constraints.")
+    if problem.has_constraints:
+        raise ValueError("covariance_matrix_adaptation does not support constraints.")
     lower, width = problem.bounds.lower, problem.bounds.width
     if not np.all(np.isfinite(lower)) or not np.all(np.isfinite(width)):
         raise ValueError("covariance_matrix_adaptation requires finite bounds and widths.")
     free = np.flatnonzero(width > 0.0)
     dimension = len(free)
     initial_point = problem.initial_design[0].copy()
-    generator = default_rng() if options.generator is None else options.generator
+    # Convert the rng control once and keep the state before the first draw for replay.
+    generator = np.random.default_rng(options.rng)
+    initial_rng_state = copy.deepcopy(generator.bit_generator.state)
     evaluator = ObjectiveEvaluator(problem, options.evaluation)
     initial_values = evaluator.values(initial_point)
     initial_value = float(initial_values[0])
@@ -351,7 +326,7 @@ def covariance_matrix_adaptation(
                     recombination_weights=weights,
                 )
             )
-            _retain_history(history, options.history_stride)
+            _retain_history(history, options.history_stride, options.history_limit)
             completed = iteration
             if options.stop_callback is not None and options.stop_callback(history[-1]):
                 status, message = OptimizationStatus.STOPPED, "Stopped by callback."
@@ -388,4 +363,5 @@ def covariance_matrix_adaptation(
         initial_population_objectives=initial_values,
         final_population=population,
         final_population_objectives=values,
+        initial_rng_state=initial_rng_state,
     )

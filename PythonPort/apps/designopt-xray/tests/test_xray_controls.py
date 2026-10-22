@@ -26,11 +26,7 @@ from xray_domains import (
     zero_measure_domain,
 )
 
-from designopt.sso import (
-    QuantityOfInterest,
-    XRayDomain,
-    XRaySession,
-)
+from designopt.sso.xray import QuantityOfInterest, XRayDomain, XRaySession
 from designopt.xray import XRayRenderPolicy, create_xray_gui
 
 
@@ -42,7 +38,6 @@ def test_controller_widgets_attach_to_its_owned_figure(tmp_path: Path) -> None:
         for slider, variable in zip(controller.sliders, controller.domain.variables, strict=True):
             assert slider.ax.figure is controller.figure
             assert_allclose(slider.val, [variable.box_lower, variable.box_upper], atol=1e-12)
-        assert controller.view.draggable_vertical_lines[0]
     finally:
         controller.close()
 
@@ -212,16 +207,9 @@ def test_render_failure_preserves_valid_drag_controls_and_recovers() -> None:
         controller.domain.configure({"plot_options_good": {"invalid_artist_option": 1}})
         controller.refresh(evaluate=False)
         assert controller.last_error is not None
-        assert {0, 1} <= controller.view.draggable_vertical_lines.keys()
-        for index in (0, 1):
-            lines = controller.view.draggable_vertical_lines[index]
-            assert lines
-            assert all(line.axes in controller.axes.values() for line in lines)
-        assert controller.view.draggable_horizontal_lines[2]
         controller.domain.configure({"plot_options_good": {}})
         controller.refresh()
         assert controller.ready
-        assert {0, 1} <= controller.view.draggable_vertical_lines.keys()
         axes = controller.axes[(0, 1)]
         canvas = controller.figure.canvas
         canvas.draw()
@@ -313,21 +301,28 @@ def test_paired_limit_failure_preserves_prior_interval() -> None:
         controller.close()
 
 
-@pytest.mark.parametrize("index", [-1, 99, True, 0.5])
 @pytest.mark.parametrize(
-    "method,args",
+    ("method", "index", "args"),
     [
-        ("set_solution_box", (0.1, 0.9)),
-        ("set_design_space", (-1, 2)),
-        ("set_qoi_limits", (-1, 2)),
-        ("set_qoi_active", (False,)),
-        ("set_parameter", (0.9,)),
+        ("set_parameter", -1, (0.9,)),
+        ("set_parameter", 99, (0.9,)),
+        ("set_parameter", True, (0.9,)),
+        ("set_parameter", 0.5, (0.9,)),
+        ("set_solution_box", 99, (0.1, 0.9)),
+        ("set_design_space", 99, (-1, 2)),
+        ("set_qoi_limits", 99, (-1, 2)),
+        ("set_qoi_active", 99, (False,)),
     ],
 )
 def test_public_record_setters_reject_invalid_indices_without_changing_state(
-    index: object, method: str, args: tuple[object, ...]
+    method: str, index: object, args: tuple[object, ...]
 ) -> None:
-    """Negative indexing, Boolean indexing, and invalid records cannot change another record."""
+    """Invalid record indices raise and change no record.
+
+    One setter shows the four index rules: a negative index (Python would read -1 as the last
+    record), an index beyond the records, a Boolean, and a fraction. Every other setter
+    rejects one index beyond its records, which shows that each setter checks its index.
+    """
     controller = create_xray_gui(
         parameter_domain(), show=False, render_policy=XRayRenderPolicy(render_dpi=40)
     )

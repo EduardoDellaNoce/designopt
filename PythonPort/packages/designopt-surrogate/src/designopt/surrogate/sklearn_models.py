@@ -16,7 +16,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from inspect import signature
 from typing import Any, Literal, Self, cast
@@ -24,7 +24,6 @@ from typing import Any, Literal, Self, cast
 import numpy as np
 
 from designopt.core.arrays import FloatArray
-from designopt.surrogate.cascade_models import CascadeForwardSurrogate
 from designopt.surrogate.fitting import FitMetadataPolicy, observation_weights
 from designopt.surrogate.model_protocols import (
     MeasureSelection,
@@ -37,7 +36,26 @@ from designopt.surrogate.model_protocols import (
 
 
 def _supports_return_std(model: object) -> bool:
-    """Inspect the effective estimator for an explicit ``return_std`` parameter."""
+    """Inspect the effective estimator for an explicit ``return_std`` parameter.
+
+    Parameters
+    ----------
+    model : object
+        Fitted estimator, search wrapper, or pipeline.
+
+    Returns
+    -------
+    bool
+        True when the effective estimator's ``predict`` names a ``return_std``
+        parameter. False when it does not, or when its signature cannot be read.
+
+    Notes
+    -----
+    Follow ``best_estimator_`` of a fitted search and ``_final_estimator`` of a pipeline
+    until neither exists, then read the ``predict`` signature. The adapter reports
+    standard deviations only when this check is True for every selected output, so an
+    estimator without uncertainty never receives a made-up deviation.
+    """
 
     candidate: Any = model
     visited: set[int] = set()
@@ -59,8 +77,25 @@ def _supports_return_std(model: object) -> bool:
 class _AdaptiveStepwiseRegressor:
     """Sequential linear selector that also supports one-dimensional data.
 
+    Parameters
+    ----------
+    number_features : int, float, or {"auto"}, default="auto"
+        Number or fraction of features to keep.
+    direction : {"forward", "backward"}, default="forward"
+        Sequential selection direction.
+    tolerance : float or None, default=None
+        Score-improvement tolerance for ``number_features="auto"``.
+    cross_validation : int, default=5
+        Fold count of the selector.
+    selector_options : dict or None, default=None
+        Extra ``SequentialFeatureSelector`` options.
+
+    Notes
+    -----
     Sequential selection adds or removes one predictor at a time using validation
-    performance.
+    performance. With one input column, or when ``number_features`` asks for every
+    column, the estimator fits plain linear regression on every column, because no
+    selection remains to make.
     """
 
     _estimator_type = "regressor"
@@ -86,9 +121,8 @@ class _AdaptiveStepwiseRegressor:
         Parameters
         ----------
         deep : bool, default=True
-            Accepted for estimator application programming interface (API) compatibility; this
-            estimator has no
-            nested parameters requiring expansion.
+            Accepted for estimator application programming interface (API)
+            compatibility; this estimator has no nested parameters requiring expansion.
 
         Returns
         -------
@@ -133,6 +167,13 @@ class _AdaptiveStepwiseRegressor:
     def _more_tags(self) -> dict[str, bool]:
         """Declare the target-array requirement through the scikit-learn tag interface.
 
+        Returns
+        -------
+        dict of str to bool
+            ``{"requires_y": True}``.
+
+        Notes
+        -----
         Estimator tags describe requirements and supported capabilities for scikit-learn
         checks.
         """
@@ -193,6 +234,11 @@ class _AdaptiveStepwiseRegressor:
         -------
         ndarray of shape (n_samples,)
             Predicted scalar target for each design.
+
+        Raises
+        ------
+        RuntimeError
+            If the estimator has not been fitted.
         """
 
         if self.model_ is None:
@@ -203,6 +249,19 @@ class _AdaptiveStepwiseRegressor:
 @dataclass(slots=True)
 class SklearnRegressorSurrogate:
     """Wrap one cloned scikit-learn regressor per output measure.
+
+    Parameters
+    ----------
+    estimator : scikit-learn regressor
+        Unfitted template estimator, pipeline, or search wrapper. Each fit clones it
+        once per output.
+
+    Attributes
+    ----------
+    design_samples, measures : ndarray or None
+        Accepted finite training data, one row per sample. None before fitting.
+    fitted_models : tuple
+        Fitted per-output estimators.
 
     Notes
     -----
@@ -265,15 +324,19 @@ class SklearnRegressorSurrogate:
         Self
             This fitted multi-output adapter.
 
+        Raises
+        ------
+        ValueError
+            If the data are not paired real matrices, no row is finite, or the weights
+            or metadata are invalid.
+
         Notes
         -----
         Cloning creates a new unfitted estimator with the same settings. Metadata is
-        additional fitting data or controls.
+        additional fitting data or controls. Estimator errors propagate unchanged.
         """
-        try:
-            from sklearn.base import clone
-        except ImportError as error:  # pragma: no cover - incomplete dependency installation
-            raise ImportError("install scikit-learn to use sklearn models") from error
+        from sklearn.base import clone
+
         x = _real_numeric_array(design_samples, "design_samples")
         y = _real_numeric_array(measures, "measures")
         if y.ndim == 1:
@@ -395,7 +458,18 @@ class SklearnRegressorSurrogate:
         -------
         Prediction
             Mean matrix of shape ``(n_samples, n_selected_measures)`` and standard
-            deviations when every selected estimator supports ``return_std``.
+            deviations when every selected estimator supports ``return_std``. Otherwise
+            the standard deviation is None (unavailable).
+
+        Raises
+        ------
+        RuntimeError
+            If the adapter has not been fitted.
+        ValueError
+            If the queries are not a finite matrix of the fitted width, ``measure_index``
+            is invalid, or an estimator returns a malformed or non-finite prediction.
+        IndexError
+            If ``measure_index`` names an unavailable output.
         """
         if not self._models:
             raise RuntimeError("the surrogate has not been fitted")
@@ -445,6 +519,15 @@ class SklearnRegressorSurrogate:
         Prediction
             Mean matrix of shape ``(n_samples, n_selected_measures)`` and standard
             deviations when every selected estimator supports ``return_std``.
+
+        Raises
+        ------
+        RuntimeError
+            If the adapter has not been fitted.
+        ValueError
+            If the queries or ``measure_index`` are invalid, as in :meth:`predict`.
+        IndexError
+            If ``measure_index`` names an unavailable output.
         """
         return self.predict(design_samples, measure_index=measure_index)
 
@@ -462,8 +545,8 @@ def hyperparameter_search_surrogate(
     pipeline parameter, so ``{"alpha": [...]}`` works for the standardized
     kernel-ridge factory without exposing scikit-learn's generated step name.
     Search diagnostics remain available on each entry of
-    :attr:`SklearnRegressorSurrogate.fitted_models` through ``cv_results_``
-    and ``best_params_``.
+    :attr:`SklearnRegressorSurrogate.fitted_models` through ``cv_results_`` and
+    ``best_params_``.
 
     Parameters
     ----------
@@ -476,12 +559,20 @@ def hyperparameter_search_surrogate(
         Exhaustive grid search or randomized search strategy.
     search_options : mapping, optional
         Options forwarded to ``GridSearchCV`` or ``RandomizedSearchCV``.
-        Random search supplies ``n_iter=20`` and ``random_state=0`` unless overridden.
+        Both searches supply ``error_score="raise"`` unless overridden.
+        Random search also supplies ``n_iter=20`` and ``random_state=0`` unless overridden.
 
     Returns
     -------
     SklearnRegressorSurrogate
         Unfitted multi-output adapter whose cloned estimators perform search.
+        A candidate setting whose fit fails stops the fit of this adapter with that error.
+
+    Raises
+    ------
+    ValueError
+        If ``parameter_space`` is empty, a name does not identify exactly one estimator
+        parameter, or ``method`` is neither ``"grid"`` nor ``"random"``.
 
     Notes
     -----
@@ -492,6 +583,10 @@ def hyperparameter_search_surrogate(
     explore more configurations at added fitting cost. This can improve selection,
     but it does not guarantee a better fit or an exhaustive search.
     The zero random seed reproduces configuration choices for the same inputs.
+    scikit-learn's own default ``error_score=nan`` records a failed candidate fit as a
+    warning and keeps searching. The search then returns a fitted model even when a
+    configured setting is invalid. Raising makes an invalid configuration visible.
+    Pass ``error_score=numpy.nan`` in ``search_options`` to skip failing settings instead.
 
     Hyperparameters are estimator settings chosen before fitting, such as penalty
     strengths.
@@ -500,10 +595,8 @@ def hyperparameter_search_surrogate(
     A mapping stores parameter names as keys and candidate values as ordered sequences.
     """
 
-    try:
-        from sklearn.model_selection import GridSearchCV, RandomizedSearchCV
-    except ImportError as error:  # pragma: no cover - incomplete dependency installation
-        raise ImportError("install scikit-learn to use hyperparameter search") from error
+    from sklearn.model_selection import GridSearchCV, RandomizedSearchCV
+
     if not parameter_space:
         raise ValueError("parameter_space must contain at least one parameter")
     available = cast(Any, estimator).get_params(deep=True)
@@ -520,6 +613,8 @@ def hyperparameter_search_surrogate(
             resolved_name = matches[0]
         normalized[resolved_name] = values
     options = {} if search_options is None else dict(search_options)
+    # A failing candidate fit must not become a warning and a "successful" model.
+    options.setdefault("error_score", "raise")
     if method == "grid":
         search = GridSearchCV(estimator, normalized, **options)
     elif method == "random":
@@ -537,7 +632,30 @@ def _surrogate_with_optional_search(
     search_method: Literal["grid", "random"],
     search_options: Mapping[str, object] | None,
 ) -> SklearnRegressorSurrogate:
-    """Return a direct estimator adapter or its cross-validated search wrapper."""
+    """Return a direct estimator adapter or its cross-validated search wrapper.
+
+    Parameters
+    ----------
+    estimator : object
+        Unfitted scikit-learn estimator or pipeline.
+    parameter_space : mapping or None
+        Search candidates. None disables the search.
+    search_method : {"grid", "random"}
+        Search strategy used with ``parameter_space``.
+    search_options : mapping or None
+        Options for the search object.
+
+    Returns
+    -------
+    SklearnRegressorSurrogate
+        Unfitted adapter around ``estimator`` or around its search wrapper.
+
+    Raises
+    ------
+    ValueError
+        If the search configuration is invalid; see
+        :func:`hyperparameter_search_surrogate`.
+    """
 
     if parameter_space is None:
         return SklearnRegressorSurrogate(estimator)
@@ -565,7 +683,8 @@ def regression_tree_surrogate(
     search_method : {"grid", "random"}, default="random"
         Cross-validation search strategy used with ``parameter_space``.
     search_options : mapping, optional
-        Options forwarded to the selected scikit-learn search object.
+        Options forwarded to the selected scikit-learn search object. They override the
+        defaults of :func:`hyperparameter_search_surrogate`, such as ``error_score="raise"``.
     **estimator_options : object
         Options forwarded to ``DecisionTreeRegressor``.
 
@@ -573,6 +692,12 @@ def regression_tree_surrogate(
     -------
     SklearnRegressorSurrogate
         Unfitted adapter around a decision-tree template.
+
+    Raises
+    ------
+    ValueError
+        If a supplied search configuration is invalid; see
+        :func:`hyperparameter_search_surrogate`.
 
     Notes
     -----
@@ -582,10 +707,8 @@ def regression_tree_surrogate(
     settings using groups withheld from fitting.
     """
 
-    try:
-        from sklearn.tree import DecisionTreeRegressor
-    except ImportError as error:  # pragma: no cover - incomplete dependency installation
-        raise ImportError("install scikit-learn to use regression trees") from error
+    from sklearn.tree import DecisionTreeRegressor
+
     return _surrogate_with_optional_search(
         DecisionTreeRegressor(**estimator_options),
         parameter_space,
@@ -610,7 +733,8 @@ def ensemble_tree_surrogate(
     search_method : {"grid", "random"}, default="random"
         Cross-validation search strategy used with ``parameter_space``.
     search_options : mapping, optional
-        Options forwarded to the selected scikit-learn search object.
+        Options forwarded to the selected scikit-learn search object. They override the
+        defaults of :func:`hyperparameter_search_surrogate`, such as ``error_score="raise"``.
     **estimator_options : object
         Options forwarded to ``RandomForestRegressor``; overrides the default
         ``n_estimators=100`` and ``random_state=0`` when supplied.
@@ -619,6 +743,12 @@ def ensemble_tree_surrogate(
     -------
     SklearnRegressorSurrogate
         Unfitted adapter around a random-forest template.
+
+    Raises
+    ------
+    ValueError
+        If a supplied search configuration is invalid; see
+        :func:`hyperparameter_search_surrogate`.
 
     Notes
     -----
@@ -630,10 +760,8 @@ def ensemble_tree_surrogate(
     but do not guarantee lower error. The zero random seed reproduces choices for the same inputs.
     """
 
-    try:
-        from sklearn.ensemble import RandomForestRegressor
-    except ImportError as error:  # pragma: no cover - incomplete dependency installation
-        raise ImportError("install scikit-learn to use tree ensembles") from error
+    from sklearn.ensemble import RandomForestRegressor
+
     options = {"n_estimators": 100, "random_state": 0, **estimator_options}
     return _surrogate_with_optional_search(
         RandomForestRegressor(**options),
@@ -659,7 +787,8 @@ def kernel_surrogate(
     search_method : {"grid", "random"}, default="random"
         Cross-validation search strategy used with ``parameter_space``.
     search_options : mapping, optional
-        Options forwarded to the selected scikit-learn search object.
+        Options forwarded to the selected scikit-learn search object. They override the
+        defaults of :func:`hyperparameter_search_surrogate`, such as ``error_score="raise"``.
     **estimator_options : object
         Options forwarded to ``KernelRidge``; ``kernel="rbf"`` is the default.
 
@@ -667,6 +796,12 @@ def kernel_surrogate(
     -------
     SklearnRegressorSurrogate
         Unfitted standardized kernel-ridge adapter.
+
+    Raises
+    ------
+    ValueError
+        If a supplied search configuration is invalid; see
+        :func:`hyperparameter_search_surrogate`.
 
     Notes
     -----
@@ -681,12 +816,10 @@ def kernel_surrogate(
     settings using observations withheld from fitting.
     """
 
-    try:
-        from sklearn.kernel_ridge import KernelRidge
-        from sklearn.pipeline import make_pipeline
-        from sklearn.preprocessing import StandardScaler
-    except ImportError as error:  # pragma: no cover - incomplete dependency installation
-        raise ImportError("install scikit-learn to use kernel models") from error
+    from sklearn.kernel_ridge import KernelRidge
+    from sklearn.pipeline import make_pipeline
+    from sklearn.preprocessing import StandardScaler
+
     options = {"kernel": "rbf", **estimator_options}
     return _surrogate_with_optional_search(
         make_pipeline(StandardScaler(), KernelRidge(**options)),
@@ -712,7 +845,8 @@ def svm_regression_surrogate(
     search_method : {"grid", "random"}, default="random"
         Cross-validation search strategy used with ``parameter_space``.
     search_options : mapping, optional
-        Options forwarded to the selected scikit-learn search object.
+        Options forwarded to the selected scikit-learn search object. They override the
+        defaults of :func:`hyperparameter_search_surrogate`, such as ``error_score="raise"``.
     **estimator_options : object
         Options forwarded to ``SVR``; ``kernel="rbf"`` is the default.
 
@@ -720,6 +854,12 @@ def svm_regression_surrogate(
     -------
     SklearnRegressorSurrogate
         Unfitted standardized support-vector adapter.
+
+    Raises
+    ------
+    ValueError
+        If a supplied search configuration is invalid; see
+        :func:`hyperparameter_search_surrogate`.
 
     Notes
     -----
@@ -732,12 +872,10 @@ def svm_regression_surrogate(
     settings using observations withheld from fitting.
     """
 
-    try:
-        from sklearn.pipeline import make_pipeline
-        from sklearn.preprocessing import StandardScaler
-        from sklearn.svm import SVR
-    except ImportError as error:  # pragma: no cover - incomplete dependency installation
-        raise ImportError("install scikit-learn to use SVM regression") from error
+    from sklearn.pipeline import make_pipeline
+    from sklearn.preprocessing import StandardScaler
+    from sklearn.svm import SVR
+
     options = {"kernel": "rbf", **estimator_options}
     return _surrogate_with_optional_search(
         make_pipeline(StandardScaler(), SVR(**options)),
@@ -763,7 +901,8 @@ def neural_network_surrogate(
     search_method : {"grid", "random"}, default="random"
         Cross-validation search strategy used with ``parameter_space``.
     search_options : mapping, optional
-        Options forwarded to the selected scikit-learn search object.
+        Options forwarded to the selected scikit-learn search object. They override the
+        defaults of :func:`hyperparameter_search_surrogate`, such as ``error_score="raise"``.
     **estimator_options : object
         Options forwarded to ``MLPRegressor``. Wrapper defaults are
         ``hidden_layer_sizes=(100,)``, ``max_iter=1000``, and ``random_state=0``.
@@ -773,6 +912,12 @@ def neural_network_surrogate(
     -------
     SklearnRegressorSurrogate
         Unfitted standardized multilayer-perceptron adapter.
+
+    Raises
+    ------
+    ValueError
+        If a supplied search configuration is invalid; see
+        :func:`hyperparameter_search_surrogate`.
 
     Notes
     -----
@@ -789,12 +934,10 @@ def neural_network_surrogate(
     The zero random seed reproduces initial random choices for the same inputs.
     """
 
-    try:
-        from sklearn.neural_network import MLPRegressor
-        from sklearn.pipeline import make_pipeline
-        from sklearn.preprocessing import StandardScaler
-    except ImportError as error:  # pragma: no cover - incomplete dependency installation
-        raise ImportError("install scikit-learn to use neural networks") from error
+    from sklearn.neural_network import MLPRegressor
+    from sklearn.pipeline import make_pipeline
+    from sklearn.preprocessing import StandardScaler
+
     options = {"hidden_layer_sizes": (100,), "max_iter": 1_000, "random_state": 0}
     options.update(estimator_options)
     return _surrogate_with_optional_search(
@@ -833,6 +976,11 @@ def stepwise_linear_surrogate(
     SklearnRegressorSurrogate
         Unfitted standardized stepwise-linear adapter.
 
+    Raises
+    ------
+    ValueError
+        If ``cross_validation`` is not an integer of at least two.
+
     Notes
     -----
     Add or remove predictors sequentially according to cross-validation improvement. Fit
@@ -843,11 +991,9 @@ def stepwise_linear_surrogate(
     A validation fold is withheld from fitting and used to compare selection choices.
     """
 
-    try:
-        from sklearn.pipeline import make_pipeline
-        from sklearn.preprocessing import StandardScaler
-    except ImportError as error:  # pragma: no cover - incomplete dependency installation
-        raise ImportError("install scikit-learn to use stepwise regression") from error
+    from sklearn.pipeline import make_pipeline
+    from sklearn.preprocessing import StandardScaler
+
     if (
         isinstance(cross_validation, bool)
         or not isinstance(cross_validation, int)
@@ -862,82 +1008,3 @@ def stepwise_linear_surrogate(
         selector_options=selector_options,
     )
     return SklearnRegressorSurrogate(make_pipeline(StandardScaler(), estimator))
-
-
-def cascade_forward_network_surrogate(
-    *,
-    hidden_layer_sizes: tuple[int, ...] = (10,),
-    activation: Literal["tanh", "logistic", "relu", "identity"] = "tanh",
-    standardize_inputs: bool = True,
-    standardize_outputs: bool = True,
-    l2_regularization: float = 1e-6,
-    maximum_iterations: int = 500,
-    tolerance: float = 1e-8,
-    initial_weight_scale: float = 0.1,
-    random_state: int | None = 0,
-    optimizer: Callable[..., object] | None = None,
-    optimizer_options: Mapping[str, object] | None = None,
-    nonconvergence: Literal["use_result", "error"] = "use_result",
-) -> CascadeForwardSurrogate:
-    """Create the SciPy-based built-in cascade-forward regressor.
-
-    Parameters
-    ----------
-    hidden_layer_sizes : tuple[int, ...], default=(10,)
-        Positive hidden-unit counts for successive cascade layers.
-    activation : {"tanh", "logistic", "relu", "identity"}, default="tanh"
-        Hidden-layer activation.
-    standardize_inputs, standardize_outputs : bool, default=True
-        Whether to standardize training inputs and outputs.
-    l2_regularization : float, default=1e-6
-        Nonnegative weight-decay coefficient.
-    maximum_iterations : int, default=500
-        Positive limited-memory Broyden-Fletcher-Goldfarb-Shanno optimization with bounds (L-BFGS-B)
-        iteration limit.
-    tolerance : float, default=1e-8
-        Positive optimizer function and gradient tolerance.
-    initial_weight_scale : float, default=0.1
-        Positive scale for random initial weights.
-    optimizer : callable, optional
-        SciPy-compatible minimizer injected into the built-in model.
-    optimizer_options : mapping, optional
-        Scoped minimizer options overriding maxiter, ftol and gtol defaults.
-    random_state : int or None, default=0
-        Seed controlling deterministic (reproducible for the same inputs) weight initialization.
-    nonconvergence : {"use_result", "error"}, default="use_result"
-        Keep finite weights when L-BFGS-B stops at its iteration or evaluation limit,
-        and record the stop in ``fit_failures``, or raise instead.
-
-    Returns
-    -------
-    CascadeForwardSurrogate
-        Configured, unfitted built-in network.
-
-    Notes
-    -----
-    Cascade-forward connections carry original inputs and earlier hidden outputs
-    directly to each later layer.
-    Activations are unit outputs after the configured hidden function. Standardization
-    uses training-column means and standard deviations.
-    Weight decay adds a squared-weight penalty to the fitting loss, called L2
-    regularization. A gradient contains derivatives of that loss.
-    A random seed sets the initial generator state for reproducible weight
-    initialization.
-    A mapping stores option names and their values. The optimizer is a function supplied
-    by the caller.
-    """
-
-    return CascadeForwardSurrogate(
-        hidden_layer_sizes=hidden_layer_sizes,
-        activation=activation,
-        standardize_inputs=standardize_inputs,
-        standardize_outputs=standardize_outputs,
-        l2_regularization=l2_regularization,
-        maximum_iterations=maximum_iterations,
-        tolerance=tolerance,
-        initial_weight_scale=initial_weight_scale,
-        random_state=random_state,
-        optimizer=optimizer,
-        optimizer_options=dict(optimizer_options or {}),
-        nonconvergence=nonconvergence,
-    )

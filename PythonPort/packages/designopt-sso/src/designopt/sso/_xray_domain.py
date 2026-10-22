@@ -24,13 +24,16 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, fields, replace
 from itertools import combinations
 from numbers import Real
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from designopt.core import CallableMapping
-from designopt.core.arrays import as_float_array, snapshot_value
+from designopt.core.arrays import FloatArray, as_float_array, snapshot_value
 from designopt.core.configuration import clone_configuration
+from designopt.core.geometry import Box
+from designopt.core.validation import validate_integer
 
 from ._xray_types import (
     DesignParameter,
@@ -44,34 +47,7 @@ from ._xray_types import (
     _validated_evaluator,
 )
 from .evaluation import MappingEvaluator, MeasureDeficitOptions
-from .models import Box, BoxSsoOptions, FloatArray
-
-_OPTION_ALIASES = {
-    "systemevaluation": "evaluator",
-    "monitor": "monitor",
-    "optimizationoptions": "optimization_options",
-    "maximumnumberofplotsperrow": "maximum_number_of_plots_per_row",
-    "samplingmethod": "sampling_method",
-    "samplingoptions": "sampling_options",
-    "numberofsamplesperplot": "number_samples_per_plot",
-    "markercolorscriterion": "marker_colors_criterion",
-    "plotoptionsgood": "plot_options_good",
-    "plotoptionsbad": "plot_options_bad",
-    "plotoptionsphysicallyinfeasible": "plot_options_physically_infeasible",
-    "plotoptionsintervals": "plot_options_intervals",
-    "plotoptionsbox": "plot_options_box",
-    "axislabelsoptions": "axis_labels_options",
-    "legendoptions": "legend_options",
-    "draggablelinescolor": "draggable_lines_color",
-    "draggablelineoptions": "draggable_line_options",
-    "patchrelativewidth": "patch_relative_width",
-    "patchalpha": "patch_alpha",
-    "patchoptions": "patch_options",
-    "performancedeficitoptions": "performance_deficit_options",
-    "physicaldeficitoptions": "physical_deficit_options",
-    "physicallower": "physical_lower",
-    "physicalupper": "physical_upper",
-}
+from .models import BoxSsoOptions
 
 # Assignments to these fields change the computation inputs and increment the revision.
 _COMPUTATION_FIELDS = frozenset(
@@ -92,23 +68,52 @@ _COMPUTATION_FIELDS = frozenset(
     }
 )
 
+# Options that ``_validated_option`` checks and normalizes, in validation order. Every
+# assignment to one of these names after construction passes through that check. These
+# are also the only names that ``configure`` accepts.
+_VALIDATED_OPTIONS = (
+    "evaluator",
+    "monitor",
+    "optimization_options",
+    "maximum_number_of_plots_per_row",
+    "sampling_method",
+    "sampling_options",
+    "number_samples_per_plot",
+    "marker_colors_criterion",
+    "plot_options_good",
+    "plot_options_bad",
+    "plot_options_physically_infeasible",
+    "plot_options_intervals",
+    "plot_options_box",
+    "axis_labels_options",
+    "legend_options",
+    "draggable_lines_color",
+    "draggable_line_options",
+    "patch_relative_width",
+    "patch_alpha",
+    "patch_options",
+    "performance_deficit_options",
+    "physical_deficit_options",
+    "physical_lower",
+    "physical_upper",
+)
+
+# The Matplotlib object that draws each plotting option group. A scatter collection and a
+# line take different marker keywords, so the target selects the marker option names.
+_PLOT_OPTION_TARGETS: dict[str, Literal["scatter", "line", "other"]] = {
+    "plot_options_good": "scatter",
+    "plot_options_bad": "scatter",
+    "plot_options_physically_infeasible": "scatter",
+    "plot_options_intervals": "line",
+    "plot_options_box": "line",
+    "draggable_line_options": "line",
+    "axis_labels_options": "other",
+    "legend_options": "other",
+    "patch_options": "other",
+}
+
 # The automatic projection sample count when number_samples_per_plot is None.
 _DEFAULT_SAMPLES_PER_PLOT = 3_000
-
-
-def _option_name(name: str) -> str:
-    """Return the field name for a Python field name or a workbook option name.
-
-    A workbook option name matches after removing every character except lowercase letters and
-    digits. Unknown and non-settable names raise ``ValueError``.
-    """
-    if name in _OPTION_ALIASES.values():
-        return name
-    normalized = re.sub(r"[^a-z0-9]", "", name.casefold())
-    try:
-        return _OPTION_ALIASES[normalized]
-    except KeyError as error:
-        raise ValueError(f"unknown or non-settable Box X-Ray option {name!r}") from error
 
 
 @dataclass(slots=True)
@@ -151,18 +156,25 @@ class XRayDomain:
     number_samples_per_plot : int | None
         Samples of each projection. ``None`` uses 3,000.
     marker_colors_criterion : object | None
-        Requirement that colors a bad sample in the application: ``"worst"``,
-        ``"random"``, or ``None`` for one common color.
+        Rule that selects the violated requirement whose color marks a bad projection
+        sample. ``"worst"`` selects the largest active deficit. ``"random"`` draws one
+        violated active requirement from the sampling generator. ``None`` computes with
+        ``"worst"``, and the application draws every bad sample in one common color.
+        The session applies the rule when it evaluates projections, so a later change
+        takes effect at the next evaluation.
     plot_options_good, plot_options_bad, plot_options_physically_infeasible : PlotOptions
-        Matplotlib options of the three sample classes.
+        Matplotlib ``scatter`` options of the sample classes. Model-rejected samples use
+        ``plot_options_bad``. The option ``MarkerSize`` is a marker diameter in points; a
+        scatter marker size is an area, so these groups store ``s = MarkerSize**2``.
     plot_options_intervals, plot_options_box : PlotOptions
-        Matplotlib options of the solution interval and box lines.
+        Matplotlib line options of the solution interval and box lines. The option
+        ``MarkerSize`` keeps its diameter as the line keyword ``markersize``.
     axis_labels_options, legend_options : PlotOptions
         Matplotlib options of the axis labels and the legends.
     draggable_lines_color : object
         Matplotlib color of the draggable bound lines.
     draggable_line_options : PlotOptions
-        Matplotlib options of the draggable bound lines.
+        Matplotlib line options of the draggable bound lines.
     patch_relative_width : float
         Half-width of the selection patch around a bound line, as a fraction of the axis
         span. It is also the hit tolerance of a bound drag.
@@ -171,7 +183,8 @@ class XRayDomain:
     patch_options : PlotOptions
         Additional Matplotlib options of the selection patches.
     resource_limits : XRayResourceLimits
-        Input and work limits. Use a raised policy only for a reviewed trusted workload.
+        Domain-size, computation, export, and workbook-structure limits. Raise a limit
+        only for a workload whose size you know.
     performance_deficit_options, physical_deficit_options : MeasureDeficitOptions
         Conversion of raw measures into normalized deficits. An ``evaluate`` method owns
         its own conversion and ignores these options.
@@ -186,6 +199,9 @@ class XRayDomain:
     session compares to decide whether a result is current. A collaborator can declare its
     own inputs with ``configuration_snapshot``. Undeclared state inside a callable stays
     unverifiable.
+
+    A direct assignment to an option field, such as ``domain.patch_alpha = 0.5``, applies
+    the same value checks as ``configure``. A rejected value raises and changes nothing.
     """
 
     evaluator: Evaluator | None = None
@@ -217,8 +233,8 @@ class XRayDomain:
         default_factory=MeasureDeficitOptions
     )
     physical_deficit_options: MeasureDeficitOptions = field(default_factory=MeasureDeficitOptions)
-    physical_lower: object = -np.inf
-    physical_upper: object = 0.0
+    physical_lower: ArrayLike = -np.inf
+    physical_upper: ArrayLike = 0.0
 
     _revision: int = field(default=0, init=False, repr=False)
     _identity: str = field(default_factory=lambda: uuid.uuid4().hex, init=False, repr=False)
@@ -229,11 +245,11 @@ class XRayDomain:
         Notes
         -----
         Each assignment below passes through ``__setattr__``, so construction counts as
-        revisions of the new domain. The final work plan checks the resource limits.
+        revisions of the new domain. Assigning each option its own value runs the option
+        check of ``__setattr__``. The final work plan checks the resource limits.
         """
         if not isinstance(self.resource_limits, XRayResourceLimits):
             raise TypeError("resource_limits must be XRayResourceLimits")
-        self.evaluator = _validated_evaluator(self.evaluator)
         self.variables = _records(
             self.variables, DesignVariable, _variable_from_mapping, "design-variable"
         )
@@ -247,61 +263,46 @@ class XRayDomain:
             self.parameters, DesignParameter, _parameter_from_mapping, "design-parameter"
         )
         self.desired_pairs = _normalize_pairs(self.desired_pairs, self.variables)
-        for option in (
-            "monitor",
-            "optimization_options",
-            "maximum_number_of_plots_per_row",
-            "sampling_method",
-            "sampling_options",
-            "number_samples_per_plot",
-            "marker_colors_criterion",
-            "plot_options_good",
-            "plot_options_bad",
-            "plot_options_physically_infeasible",
-            "plot_options_intervals",
-            "plot_options_box",
-            "axis_labels_options",
-            "legend_options",
-            "draggable_lines_color",
-            "draggable_line_options",
-            "patch_relative_width",
-            "patch_alpha",
-            "patch_options",
-            "performance_deficit_options",
-            "physical_deficit_options",
-            "physical_lower",
-            "physical_upper",
-        ):
-            setattr(self, option, self._validated_option(option, getattr(self, option)))
+        for option in _VALIDATED_OPTIONS:
+            setattr(self, option, getattr(self, option))
         self.plan_workload()
         _validate_physical_limits(self.physical_lower, self.physical_upper)
 
     def __setattr__(self, name: str, value: object) -> None:
-        """Store a field and increment the revision when a computation input changes.
+        """Validate an option value, store the field, and count computation-input revisions.
+
+        Parameters
+        ----------
+        name : str
+            Field name.
+        value : object
+            Proposed field value.
+
+        Raises
+        ------
+        TypeError, ValueError
+            If ``name`` is an option field and ``_validated_option`` rejects ``value``.
+            The field then keeps its previous value.
 
         Notes
         -----
-        Option mappings and physical limits are normalized on every assignment. A
-        quantity replacement that changes only display metadata (labels, colors, texts)
+        After construction, every option in ``_VALIDATED_OPTIONS`` passes through
+        ``_validated_option``, the check that ``configure`` uses. A direct assignment therefore
+        cannot store a value that ``configure`` rejects. During the generated ``__init__``,
+        the check waits: it reads ``resource_limits``, which is not assigned yet, and
+        ``__post_init__`` then checks every option. ``_identity`` is the last field that
+        ``__init__`` assigns, so its presence marks a constructed domain.
+
+        A quantity replacement that changes only display metadata (labels, colors, texts)
         keeps the revision, because it does not change any deficit.
         """
+        if name in _VALIDATED_OPTIONS and hasattr(self, "_identity"):
+            value = self._validated_option(name, value)
         semantic_change = True
         if name == "quantities_of_interest" and hasattr(self, name):
             semantic_change = _requirement_key(self.quantities_of_interest) != _requirement_key(
                 cast(tuple[QuantityOfInterest, ...], value)
             )
-        if name in {"sampling_options", "optimization_options"}:
-            if name != "optimization_options" or (
-                value is not None and not isinstance(value, BoxSsoOptions)
-            ):
-                value = self._validated_option(name, value)
-        elif name in {
-            "physical_lower",
-            "physical_upper",
-            "performance_deficit_options",
-            "physical_deficit_options",
-        }:
-            value = self._validated_option(name, value)
         object.__setattr__(self, name, value)
         if name in _COMPUTATION_FIELDS and hasattr(self, "_revision") and semantic_change:
             object.__setattr__(self, "_revision", self._revision + 1)
@@ -355,6 +356,16 @@ class XRayDomain:
 
     def snapshot(self) -> XRayDomain:
         """Return a copy with the same identity and revision for isolated computation.
+
+        A projection or optimization computes on the copy, for example in a GUI worker thread,
+        so later edits of this domain do not change a running computation. The shared identity
+        and revision let the caller check whether the result still describes the current
+        domain (freshness).
+
+        Returns
+        -------
+        XRayDomain
+            Copy of this domain with the same ``identity`` and ``revision``.
 
         Notes
         -----
@@ -421,15 +432,25 @@ class XRayDomain:
         **kwargs : object
             Further option values. They replace entries of ``options`` with the same field.
 
+        Raises
+        ------
+        ValueError
+            If a name is not a settable option field, or a value is out of its range.
+        TypeError
+            If a value has the wrong type.
+
         Notes
         -----
         Every value, the resulting sample plan, and the physical interval are validated
-        before the first assignment, so a rejected call changes nothing.
+        before the first assignment, so a rejected call changes nothing. Workbook option
+        names, such as ``NumberOfSamplesPerPlot``, are rejected here. Only the workbook
+        reader translates them, because the workbook stores its options under those names.
         """
         proposed: dict[str, object] = {}
         for source in (() if options is None else options.items(), kwargs.items()):
-            for raw_name, value in source:
-                name = _option_name(raw_name)
+            for name, value in source:
+                if name not in _VALIDATED_OPTIONS:
+                    raise ValueError(f"unknown or non-settable Box X-Ray option {name!r}")
                 proposed[name] = self._validated_option(name, value)
         if "number_samples_per_plot" in proposed:
             configured_count = proposed["number_samples_per_plot"]
@@ -520,30 +541,63 @@ class XRayDomain:
         self.plan_workload(pairs=normalized)
         self.desired_pairs = normalized
 
-    def set_solution_box(self, box: Box | object) -> None:
+    def set_solution_box(self, box: Box | ArrayLike) -> None:
         """Replace all solution-box bounds with a box inside the design space.
 
         Parameters
         ----------
-        box : Box | object
+        box : Box | array_like
             A ``Box`` or a two-row array with the lower bounds first.
         """
         self.variables = self._solution_variables(box)
 
-    def with_solution_box(self, box: Box | object) -> XRayDomain:
+    def with_solution_box(self, box: Box | ArrayLike) -> XRayDomain:
         """Return a new domain with the requested solution box; this domain is unchanged.
 
         The new domain has its own identity.
+
+        Parameters
+        ----------
+        box : Box | array_like
+            A ``Box`` or a two-row array with the lower bounds first. Its dimension equals the
+            number of variables, and its bounds lie inside the design space.
+
+        Returns
+        -------
+        XRayDomain
+            New domain whose variables carry the requested solution-box bounds.
+
+        Raises
+        ------
+        ValueError
+            If the box dimension differs from the domain or a bound lies outside the design
+            space.
         """
         output = replace(self)
         output.set_solution_box(box)
         return output
 
-    def _solution_variables(self, box: Box | object) -> tuple[DesignVariable, ...]:
+    def _solution_variables(self, box: Box | ArrayLike) -> tuple[DesignVariable, ...]:
         """Return the variable records of a proposed solution box.
 
         Reject a dimension mismatch or a bound outside the design space. The caller stores
         the complete tuple, so a rejection changes nothing.
+
+        Parameters
+        ----------
+        box : Box | array_like
+            A ``Box`` or a two-row array with finite ordered bounds, lower bounds first.
+
+        Returns
+        -------
+        tuple[DesignVariable, ...]
+            Variable records in domain order with ``box_lower`` and ``box_upper`` replaced.
+
+        Raises
+        ------
+        ValueError
+            If the box dimension differs from the domain or a bound lies outside the design
+            space.
         """
         candidate = box if isinstance(box, Box) else _box_from_array(box)
         if candidate.dimension != len(self.variables):
@@ -582,7 +636,7 @@ class XRayDomain:
         if self.evaluator is None:
             raise RuntimeError("Box X-Ray requires a configured system evaluator")
         if hasattr(self.evaluator, "evaluate"):
-            from ._xray_evaluator import QoiMaskEvaluator
+            from ._projection import QoiMaskEvaluator
 
             active = np.asarray([item.active for item in self.quantities_of_interest], dtype=bool)
             return QoiMaskEvaluator(cast(Any, self.evaluator), active)
@@ -635,8 +689,11 @@ class XRayDomain:
 
         Raises
         ------
+        TypeError
+            If ``number_samples`` is neither an integer nor a real scalar.
         ValueError
-            If a count or an estimate exceeds the resource limits.
+            If ``number_samples`` is not a positive whole number, or a count or an estimate
+            exceeds the resource limits.
 
         Notes
         -----
@@ -701,8 +758,30 @@ class XRayDomain:
     def _validated_option(self, name: str, value: object) -> object:
         """Return one option value after its type, range, and sample-count checks.
 
-        Mapping options become read-only copies with Matplotlib keyword names. Names without
-        a rule return their value unchanged.
+        Parameters
+        ----------
+        name : str
+            Option field name.
+        value : object
+            Proposed option value.
+
+        Returns
+        -------
+        object
+            The normalized value. Mapping options become read-only copies with the Matplotlib
+            keyword names of their drawing target. Names without a rule return their value
+            unchanged.
+
+        Raises
+        ------
+        TypeError, ValueError
+            If the value has the wrong type or lies outside its documented range.
+
+        Notes
+        -----
+        The check is idempotent: a value that it returned passes it again unchanged. A
+        constructed domain therefore checks every option assignment, including the
+        assignments that ``configure`` makes after its own check.
         """
         if name == "evaluator":
             return _validated_evaluator(value)
@@ -744,18 +823,10 @@ class XRayDomain:
         if name == "sampling_options":
             options = _name_value_mapping(value, name)
             return snapshot_value({_python_keyword(key): item for key, item in options.items()})
-        if name in {
-            "plot_options_good",
-            "plot_options_bad",
-            "plot_options_physically_infeasible",
-            "plot_options_intervals",
-            "plot_options_box",
-            "axis_labels_options",
-            "legend_options",
-            "draggable_line_options",
-            "patch_options",
-        }:
-            return snapshot_value(_matplotlib_options(_name_value_mapping(value, name)))
+        if name in _PLOT_OPTION_TARGETS:
+            return snapshot_value(
+                _matplotlib_options(_name_value_mapping(value, name), _PLOT_OPTION_TARGETS[name])
+            )
         if name == "patch_relative_width":
             number = _finite_float(value, name)
             if number <= 0:
@@ -778,6 +849,11 @@ class XRayDomain:
 
         The workbook reader validates ``other`` first. Ordinary assignments keep this
         identity and count the changed inputs as revisions.
+
+        Parameters
+        ----------
+        other : XRayDomain
+            Validated domain whose constructor fields are copied.
         """
         for item in fields(self):
             if item.init:
@@ -795,6 +871,16 @@ def _validate_physical_limits(lower: object, upper: object) -> None:
     """Require broadcast-compatible physical limits with no lower limit above its upper limit.
 
     Equal limits define an inclusive interval of zero width.
+
+    Parameters
+    ----------
+    lower, upper : object
+        Scalar or per-quantity physical limits; infinities mean unbounded sides.
+
+    Raises
+    ------
+    ValueError
+        If the shapes cannot broadcast or a lower limit exceeds its upper limit.
     """
     try:
         lower_array, upper_array = np.broadcast_arrays(
@@ -816,6 +902,27 @@ def _records[R: (DesignVariable, QuantityOfInterest, DesignParameter)](
 
     Existing records are kept; a mapping becomes a validated record. A repeated name
     raises ``ValueError``; ``kind`` names the record type in that message.
+
+    Parameters
+    ----------
+    values : Sequence[R | Mapping[str, object]]
+        Records or field mappings.
+    record_type : type[R]
+        Record class.
+    from_mapping : Callable[[Mapping[str, object]], R]
+        Builder of one record from a mapping.
+    kind : str
+        Record kind used in the error message.
+
+    Returns
+    -------
+    tuple[R, ...]
+        Records in input order.
+
+    Raises
+    ------
+    ValueError
+        If two records share a name, or a mapping is invalid.
     """
     result = tuple(
         value if isinstance(value, record_type) else from_mapping(cast(Mapping[str, object], value))
@@ -836,6 +943,27 @@ def _normalize_pairs(
     Accept index pairs, name pairs, or mappings with a ``DesignVariableName`` pair. ``None``
     or an empty input selects every two-variable combination. A pair needs two distinct
     in-range variables; a repeated ordered pair is rejected.
+
+    Parameters
+    ----------
+    raw_pairs : object | None
+        Sequence or array of pairs, or ``None``.
+    variables : tuple[DesignVariable, ...]
+        Domain variables that names and indices refer to.
+
+    Returns
+    -------
+    tuple[tuple[int, int], ...]
+        Zero-based index pairs. The default is every pair ``(i, j)`` with ``i < j`` in
+        increasing order.
+
+    Raises
+    ------
+    TypeError
+        If the input or an entry has an unsupported type.
+    ValueError
+        If a pair does not hold exactly two entries, names an unknown variable, uses an
+        out-of-range or repeated index, or repeats an ordered pair.
     """
     if raw_pairs is None:
         return tuple(combinations(range(len(variables)), 2))
@@ -897,7 +1025,24 @@ def _mapping_value(mapping: Mapping[str, object], *names: str, default: object =
 
 
 def _variable_from_mapping(value: Mapping[str, object]) -> DesignVariable:
-    """Build a design variable from Python or workbook field names; all bounds are required."""
+    """Build a design variable from Python or workbook field names; all bounds are required.
+
+    Parameters
+    ----------
+    value : Mapping[str, object]
+        Fields such as ``lower`` or ``DesignSpaceLowerBound``; names are compared without
+        case or punctuation.
+
+    Returns
+    -------
+    DesignVariable
+        Validated variable with finite design-space and solution-box bounds.
+
+    Raises
+    ------
+    ValueError
+        If a bound is missing, not finite, or not real, or the record rejects the bounds.
+    """
     return DesignVariable(
         _text(_mapping_value(value, "name", "VariableName")),
         _finite_float(_mapping_value(value, "lower", "DesignSpaceLowerBound"), "lower"),
@@ -915,6 +1060,24 @@ def _quantity_from_mapping(value: Mapping[str, object]) -> QuantityOfInterest:
 
     Omitted limits are unbounded, an omitted flag is active, and the omitted color and text
     take the record defaults. The active flag must be Boolean.
+
+    Parameters
+    ----------
+    value : Mapping[str, object]
+        Fields such as ``lower`` or ``LowerLimit``; names are compared without case or
+        punctuation.
+
+    Returns
+    -------
+    QuantityOfInterest
+        Validated quantity. A limit can be infinite but not NaN.
+
+    Raises
+    ------
+    TypeError
+        If the active flag is not Boolean.
+    ValueError
+        If a limit is NaN or not real, or the record rejects a field.
     """
     color = np.asarray(
         _mapping_value(value, "violation_color", "ColorWhenViolated", default=(1, 0, 0)),
@@ -937,7 +1100,24 @@ def _quantity_from_mapping(value: Mapping[str, object]) -> QuantityOfInterest:
 
 
 def _parameter_from_mapping(value: Mapping[str, object]) -> DesignParameter:
-    """Build a constant parameter from Python or workbook field names."""
+    """Build a constant parameter from Python or workbook field names.
+
+    Parameters
+    ----------
+    value : Mapping[str, object]
+        Fields such as ``value`` and ``VariableName``; names are compared without case or
+        punctuation.
+
+    Returns
+    -------
+    DesignParameter
+        Parameter with a finite value.
+
+    Raises
+    ------
+    ValueError
+        If the value is missing, not real, or not finite, or the record rejects a field.
+    """
     return DesignParameter(
         _text(_mapping_value(value, "name", "VariableName")),
         _finite_float(_mapping_value(value, "value"), "value"),
@@ -947,8 +1127,24 @@ def _parameter_from_mapping(value: Mapping[str, object]) -> DesignParameter:
     )
 
 
-def _box_from_array(value: object) -> Box:
-    """Build a Box from a 2-by-dimension array with the lower bounds in row 0."""
+def _box_from_array(value: ArrayLike) -> Box:
+    """Build a Box from a 2-by-dimension array with the lower bounds in row 0.
+
+    Parameters
+    ----------
+    value : ArrayLike
+        Two-row bound array.
+
+    Returns
+    -------
+    Box
+        Box with finite ordered bounds.
+
+    Raises
+    ------
+    ValueError
+        If the array is not two-row or ``Box`` rejects the bounds.
+    """
     array = np.asarray(value, dtype=float)
     if array.ndim != 2 or array.shape[0] != 2:
         raise ValueError("box bounds must be a 2-by-dimension array")
@@ -958,30 +1154,87 @@ def _box_from_array(value: object) -> Box:
 def _positive_integer(value: object, name: str) -> int:
     """Return a positive integer from an integer or an integer-valued real scalar.
 
-    Boolean values, nonpositive values, and fractional values raise ``ValueError``.
+    Workbook cells store every number as a float, so ``5000.0`` is a
+    valid count here. A whole-number real becomes the equal ``int``; every other value goes
+    to :func:`designopt.core.validation.validate_integer` with a minimum of one.
+
+    Parameters
+    ----------
+    value : object
+        Candidate count: a Python or NumPy integer, or a real scalar with a whole-number value.
+    name : str
+        Option name used in the error messages.
+
+    Returns
+    -------
+    int
+        Positive count, at least one.
+
+    Raises
+    ------
+    TypeError
+        If ``value`` is a Boolean or is neither an integer nor a real scalar.
+    ValueError
+        If ``value`` is a fractional or nonfinite real, or a count below one.
+
+    Notes
+    -----
+    The float test comes first so a fractional count such as ``2.5`` is a wrong value of an
+    accepted kind, not a wrong type. The core rule then decides every integer.
     """
-    if isinstance(value, bool):
-        raise ValueError(f"{name} must be a positive integer")
-    if isinstance(value, (int, np.integer)):
-        integer = int(value)
-        if integer >= 1:
-            return integer
-    elif isinstance(value, Real):
+    if not isinstance(value, (bool, int, np.integer)) and isinstance(value, Real):
         number = float(value)
-        if number.is_integer() and number >= 1:
-            return int(number)
-    raise ValueError(f"{name} must be a positive integer")
+        if not number.is_integer():
+            raise ValueError(f"{name} must be a positive integer; received {number}")
+        value = int(number)
+    return validate_integer(value, name, minimum=1)
 
 
 def _finite_float(value: object, name: str) -> float:
-    """Return a finite real scalar as a float; Booleans, NaN, and infinity are rejected."""
+    """Return a finite real scalar as a float; Booleans, NaN, and infinity are rejected.
+
+    Parameters
+    ----------
+    value : object
+        Real scalar candidate.
+    name : str
+        Field name used in the error message.
+
+    Returns
+    -------
+    float
+        The finite value.
+
+    Raises
+    ------
+    ValueError
+        If ``value`` is not a finite real scalar.
+    """
     if isinstance(value, bool) or not isinstance(value, Real) or not np.isfinite(float(value)):
         raise ValueError(f"{name} must be a finite real scalar")
     return float(value)
 
 
 def _real_float(value: object, name: str) -> float:
-    """Return a real scalar as a float; infinity is accepted as an unbounded limit, NaN is not."""
+    """Return a real scalar as a float; infinity is accepted as an unbounded limit, NaN is not.
+
+    Parameters
+    ----------
+    value : object
+        Real scalar candidate.
+    name : str
+        Field name used in the error message.
+
+    Returns
+    -------
+    float
+        The value in ``[-inf, inf]``.
+
+    Raises
+    ------
+    ValueError
+        If ``value`` is a Boolean, not real, or NaN.
+    """
     if isinstance(value, bool) or not isinstance(value, Real) or np.isnan(float(value)):
         raise ValueError(f"{name} must be a non-NaN real scalar")
     return float(value)
@@ -1003,6 +1256,23 @@ def _name_value_mapping(value: object, name: str) -> Mapping[str, object]:
 
     Accept a mapping, a sequence of two-element name-value rows, or an alternating
     name-value sequence. A later duplicate name replaces an earlier one.
+
+    Parameters
+    ----------
+    value : object
+        Options in one of the accepted forms.
+    name : str
+        Option name used in the error message.
+
+    Returns
+    -------
+    Mapping[str, object]
+        Read-only snapshot of the options with text keys.
+
+    Raises
+    ------
+    TypeError
+        If ``value`` has none of the accepted forms.
     """
     if isinstance(value, Mapping):
         pairs: list[tuple[object, object]] = list(value.items())
@@ -1034,7 +1304,8 @@ def _python_keyword(name: str) -> str:
     return re.sub(r"_+", "_", text).casefold()
 
 
-# Workbook plotting names whose Matplotlib keyword differs from the plain conversion.
+# CamelCase plotting names whose Matplotlib keyword differs from the plain conversion, for every
+# drawing target.
 _MATPLOTLIB_OPTION_ALIASES = {
     "fontsize": "fontsize",
     "fontweight": "fontweight",
@@ -1046,24 +1317,81 @@ _MATPLOTLIB_OPTION_ALIASES = {
     "linestyle": "linestyle",
     "linewidth": "linewidth",
     "marker": "marker",
-    "markersize": "s",
-    "markerfacecolor": "facecolors",
-    "markeredgecolor": "edgecolors",
     "alpha": "alpha",
     "label": "label",
 }
 
+# Marker color names of a scatter collection, which colors whole markers.
+_SCATTER_MARKER_ALIASES = {
+    "markerfacecolor": "facecolors",
+    "markeredgecolor": "edgecolors",
+}
 
-def _matplotlib_options(options: Mapping[str, object]) -> dict[str, object]:
-    """Return plotting options with Matplotlib keyword names and unchanged values.
+# Marker names of a line, which keeps their meanings.
+_LINE_MARKER_ALIASES = {
+    "markersize": "markersize",
+    "markerfacecolor": "markerfacecolor",
+    "markeredgecolor": "markeredgecolor",
+}
 
-    A known workbook plotting name uses its alias, such as ``MarkerSize`` to ``s``. Other names use
-    the plain lowercase-with-underscores conversion.
+
+def _matplotlib_options(
+    options: Mapping[str, object],
+    target: Literal["scatter", "line", "other"],
+) -> dict[str, object]:
+    """Return plotting options with the Matplotlib keyword names of one drawing target.
+
+    Parameters
+    ----------
+    options : Mapping[str, object]
+        Option values keyed by CamelCase or Python names.
+    target : {"scatter", "line", "other"}
+        Matplotlib object that draws the option group: ``Axes.scatter`` for the sample
+        classes, ``Line2D`` for bound and box lines, and ``"other"`` for text, legends, and
+        patches.
+
+    Returns
+    -------
+    dict[str, object]
+        Options with Matplotlib keyword names. Values are unchanged, except the scatter
+        marker size.
+
+    Raises
+    ------
+    ValueError
+        If a scatter group has a ``MarkerSize`` that is not a positive finite real scalar.
+
+    Notes
+    -----
+    A name matches after removing every character except lowercase letters and digits.
+    Known CamelCase names use their alias, such as ``LineWidth`` to ``linewidth``. Other names
+    use the plain lowercase-with-underscores conversion.
+
+    The option ``MarkerSize`` is a marker diameter in points. A line takes the same diameter as
+    ``markersize``. A scatter collection has no diameter keyword: its ``s`` is the marker
+    area in points squared, so a scatter group stores ``s = MarkerSize**2``. For the same
+    reason the scatter marker colors are ``facecolors`` and ``edgecolors``, while a line
+    uses ``markerfacecolor`` and ``markeredgecolor``. Other targets have no marker
+    aliases, so Matplotlib rejects a marker option there when it draws.
     """
-    return {
-        _MATPLOTLIB_OPTION_ALIASES.get(
-            re.sub(r"[^a-z0-9]", "", name.casefold()),
-            _python_keyword(name),
-        ): value
-        for name, value in options.items()
-    }
+    marker_aliases = (
+        _SCATTER_MARKER_ALIASES
+        if target == "scatter"
+        else _LINE_MARKER_ALIASES
+        if target == "line"
+        else {}
+    )
+    output: dict[str, object] = {}
+    for name, value in options.items():
+        key = re.sub(r"[^a-z0-9]", "", name.casefold())
+        if target == "scatter" and key == "markersize":
+            diameter = _finite_float(value, "MarkerSize")
+            if diameter <= 0.0:
+                raise ValueError("MarkerSize must be a positive finite real scalar")
+            output["s"] = diameter**2
+            continue
+        keyword = marker_aliases.get(
+            key, _MATPLOTLIB_OPTION_ALIASES.get(key, _python_keyword(name))
+        )
+        output[keyword] = value
+    return output

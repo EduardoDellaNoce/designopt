@@ -1,9 +1,8 @@
 """Evaluate bead travel time and simplified vehicle crash responses.
 
 Use the physical models of the bead-slide, two-variable crash, and five-variable crash problems.
-Running the module solves a bead's fastest-descent curve and prints its parameters and
-formula-based
-and numerical travel times.
+Running the module solves a bead's fastest-descent curve and prints
+its parameters and formula-based and numerical travel times.
 The adjacent xray_session.py example also uses the crash functions.
 Importing the module performs no simulation and creates no figures.
 
@@ -38,20 +37,16 @@ type Curve = Callable[[FloatArray], FloatArray]
 class BrachistochroneSolution(ImmutableArrayRecord):
     """Store cycloid parameters for a frictionless bead's fastest descent between two points.
 
-    This path is the brachistochrone. Its start is the origin, and its endpoint lies
-    below the
-    origin.
-    A cycloid is the curve traced by a point on a circle as that circle rolls along a
-    straight line.
+    This path is the brachistochrone.
+    Its start is the origin, and its endpoint lies below the origin.
+    A cycloid is the curve traced by a point on a circle as that circle rolls along a straight line.
 
     Attributes
     ----------
     radius : float
-        Radius of the generating circle, in the same length unit as the
-        endpoint distances.
+        Radius of the generating circle, in the same length unit as the endpoint distances.
     terminal_angle : float
-        Cycloid parameter at the endpoint, in radians and between zero and
-        ``2*pi``.
+        Cycloid parameter at the endpoint, in radians and between zero and ``2*pi``.
     horizontal_distance : float
         Positive horizontal displacement from the origin to the endpoint.
     vertical_distance : float
@@ -96,8 +91,7 @@ class BrachistochroneSolution(ImmutableArrayRecord):
         Raises
         ------
         ValueError
-            If any requested position lies outside the solved horizontal
-            interval.
+            If any requested position lies outside the solved horizontal interval.
 
         Notes
         -----
@@ -198,12 +192,10 @@ def solve_brachistochrone(
 ) -> BrachistochroneSolution:
     """Find the frictionless bead's fastest-descent path to a lower endpoint.
 
-    Return the radius and terminal angle of the cycloid joining the specified positive
-    horizontal
-    and downward distances.
-    The path assumes constant gravity and no friction. A bracketed angle solve selects
-    the physical
-    solution without an initial guess.
+    Return the radius and terminal angle of the cycloid joining
+    the specified positive horizontal and downward distances.
+    The path assumes constant gravity and no friction.
+    A bracketed angle solve selects the physical solution without an initial guess.
 
     Parameters
     ----------
@@ -231,10 +223,8 @@ def solve_brachistochrone(
     ``x = r(theta - sin(theta))`` and ``y = r(1 - cos(theta))``. A bracketed
     scalar solve on the physical angle interval avoids initial-guess dependence.
 
-    A bracket identifies an angle interval containing a sign change of the scalar
-    residual.
-    A residual is the difference between the predicted endpoint relationship and its
-    required value.
+    A bracket identifies an angle interval containing a sign change of the scalar residual.
+    A residual is the difference between the predicted endpoint relationship and its required value.
     """
 
     distances = _vector([horizontal_distance, vertical_distance], size=2, name="endpoint distances")
@@ -246,13 +236,11 @@ def solve_brachistochrone(
     def residual(angle: float) -> float:
         """Return the scaled cycloid angle residual without the artificial zero-angle root.
 
-        Divide the endpoint factors by angle squared. Near zero, use series expansions
-        to avoid
-        cancellation.
+        Divide the endpoint factors by angle squared.
+        Near zero, use series expansions to avoid cancellation.
 
         Cancellation loses significant digits when nearly equal terms are subtracted.
-        A series expansion evaluates the small-angle relationship using powers of the
-        angle.
+        A series expansion evaluates the small-angle relationship using powers of the angle.
 
         Parameters
         ----------
@@ -304,9 +292,8 @@ def bead_slide_time(
 
     Sample more closely near the launch point, where the bead starts at rest.
     Integrate time exactly along each straight segment under ``9.80 m/s²`` gravity.
-    Conservation of energy sets speed from the loss of height, including the integrable
-    launch
-    singularity.
+    Conservation of energy sets speed from the loss of
+    height, including the integrable launch singularity.
 
     Parameters
     ----------
@@ -323,8 +310,7 @@ def bead_slide_time(
     Returns
     -------
     ndarray of shape (n_curves,)
-        Estimated descent time for every curve, in seconds when lengths are in
-        metres.
+        Estimated descent time for every curve, in seconds when lengths are in metres.
 
     Raises
     ------
@@ -384,8 +370,7 @@ def car_crash_2d(designs: object, system_parameters: object) -> FloatArray:
     Parameters
     ----------
     designs : array_like of shape (n_samples, 2)
-        Finite, nonnegative compression forces ``[F1, F2]`` for each design, normally in
-        newtons.
+        Finite, nonnegative compression forces ``[F1, F2]`` for each design, normally in newtons.
     system_parameters : array_like of shape (4,)
         Shared ``[mass, d1, d2, initial_speed]``, normally in kilograms,
         metres, metres, and metres per second. Mass and both critical displacements must be
@@ -588,9 +573,8 @@ def _samples(
 ) -> FloatArray:
     """Convert input to a finite design matrix and check its column count.
 
-    Each row represents one design. Use the shared sample validator before checking this
-    model's
-    required width.
+    Each row represents one design.
+    Use the shared sample validator before checking this model's required width.
 
     Parameters
     ----------

@@ -29,7 +29,8 @@ def logging_level(value: int | str | None) -> int | None:
     Raises
     ------
     ValueError
-        If ``logging_level`` is not a numeric severity or a recognized name.
+        If ``value`` is not a numeric severity, a recognized level name, ``"off"``,
+        or None.
 
     Notes
     -----
@@ -70,11 +71,34 @@ class ProgressLog:
     level: int | None
 
     def report(self, message: str, *arguments: object) -> None:
-        """Write one progress record at the selected severity."""
+        """Write one progress record at the selected severity.
+
+        Parameters
+        ----------
+        message : str
+            Message text in ``logging`` percent-format style.
+        *arguments : object
+            Values substituted into ``message`` by the logger, only when the record is
+            displayed.
+        """
         if self.level is not None:
             self.logger.log(self.level, message, *arguments)
 
     def warning(self, message: str, *arguments: object) -> None:
-        """Write one warning record unless progress records are disabled."""
+        """Write one warning record unless progress records are disabled.
+
+        Parameters
+        ----------
+        message : str
+            Message text in ``logging`` percent-format style.
+        *arguments : object
+            Values substituted into ``message`` by the logger, only when the record is
+            displayed.
+
+        Notes
+        -----
+        The record uses the ``WARNING`` severity, independent of the selected progress
+        severity. A disabled log (``level`` is None) writes no warnings either.
+        """
         if self.level is not None:
             self.logger.warning(message, *arguments)

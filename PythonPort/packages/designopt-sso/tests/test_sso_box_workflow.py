@@ -17,18 +17,22 @@ from collections.abc import Callable
 import numpy as np
 import pytest
 
+from designopt.core import DesignEvaluation
+from designopt.core.geometry import Box
 from designopt.sso import (
-    Box,
     BoxSsoOptions,
     BoxTrimmingControls,
-    DesignEvaluation,
     LeannessPolicy,
+    MappingEvaluator,
+    SsoTerminationReason,
     TrimmingOrderMode,
+    growth_rate_adaptation_linear,
+    growth_rate_adaptation_volume,
+    growth_rate_adaptation_volume_conservative,
     optimize_box,
     postprocess_box,
     trimming_order,
 )
-from designopt.sso.models import SsoTerminationReason
 
 
 def _good(points: np.ndarray) -> DesignEvaluation:
@@ -108,10 +112,10 @@ def test_box_optimizer_reproducible_and_typed() -> None:
         maximum_exploration_iterations=2,
         maximum_consolidation_iterations=1,
         number_samples=200,
-        save_samples=True,
+        save_evaluated_samples=True,
         save_evaluation=True,
-        save_labels=True,
-        save_spaces=True,
+        save_is_good_performance=True,
+        save_candidate_box_after_trim=True,
         apply_leanness=LeannessPolicy.NEVER,
     )
     first = optimize_box(
@@ -136,7 +140,7 @@ def test_box_optimizer_reproducible_and_typed() -> None:
         assert record.evaluated_samples is not None
         assert record.evaluated_samples.shape[0] > 0
         assert record.evaluated_samples.shape == (record.number_evaluated_samples, domain.dimension)
-        assert record.evaluation is not None and record.labels is not None
+        assert record.evaluation is not None and record.is_good_performance is not None
         assert record.box_after_trim is not None
         # The circle evaluator gives each retained row the analytic deficit |x|**2 - 0.5.
         expected_deficit = np.sum(record.evaluated_samples**2, axis=1) - 0.5
@@ -146,13 +150,37 @@ def test_box_optimizer_reproducible_and_typed() -> None:
             rtol=0,
             atol=1e-12,
         )
-        np.testing.assert_array_equal(record.labels.is_good_performance, expected_deficit <= 0)
+        np.testing.assert_array_equal(record.is_good_performance, expected_deficit <= 0)
         kept_inside, _ = record.box_after_trim.classify(
             record.evaluated_samples[expected_deficit <= 0]
         )
         assert np.all(kept_inside)
     metrics = postprocess_box(first)
     assert metrics.evaluations.shape == (3,)
+
+
+def test_box_run_with_default_options_approaches_the_exact_solution_box() -> None:
+    """The seeded default run finds the box x0**2 <= 1, x1**2 <= 0.25 within five percent.
+
+    The two independent requirements are satisfied exactly on [-1, 1] x [-0.5, 0.5], whose
+    side lengths are 2 and 1. Sampled trimming places each bound between a kept and a
+    rejected row, so the run can only approach these bounds.
+    """
+    evaluator = MappingEvaluator(
+        lambda designs: np.column_stack((designs[:, 0] ** 2, designs[:, 1] ** 2)),
+        performance_upper=np.array([1.0, 0.25]),
+    )
+    result = optimize_box(
+        evaluator,
+        np.array([0.0, 0.0]),
+        Box(np.array([-2.0, -1.0]), np.array([2.0, 1.0])),
+        options=BoxSsoOptions(),
+        rng=np.random.default_rng(19),
+    )
+    np.testing.assert_allclose(result.candidate_box.lengths, [2.0, 1.0], rtol=0.05)
+    np.testing.assert_allclose(
+        result.candidate_box.as_array(), [[-1.0, -0.5], [1.0, 0.5]], rtol=0, atol=0.05
+    )
 
 
 def test_box_rejects_outside_samples_before_evaluator() -> None:
@@ -319,6 +347,50 @@ def test_custom_growth_factor_is_clipped_to_the_configured_range(
     )
     assert result.iterations[0].purity == pytest.approx(0.5, abs=1e-12)
     assert result.iterations[1].growth_rate == pytest.approx(expected, abs=1e-12)
+
+
+@pytest.mark.parametrize(
+    ("policy", "expected_factor"),
+    [
+        # Linear: p / t.
+        (growth_rate_adaptation_linear, 0.75 / 0.7),
+        # Volume: ((p * (1 - t)) / (t * (1 - p))) ** (1 / e) with e = 4 / 3.
+        (growth_rate_adaptation_volume, ((0.75 * 0.3) / (0.7 * 0.25)) ** 0.75),
+        # Conservative volume: ((1 - t) / (1 - p)) ** (1 / e).
+        (growth_rate_adaptation_volume_conservative, (0.3 / 0.25) ** 0.75),
+    ],
+    ids=["linear", "volume", "volume-conservative"],
+)
+def test_each_built_in_growth_policy_sets_the_second_exploration_rate(
+    policy: Callable[[float, float, int, float], float], expected_factor: float
+) -> None:
+    """Each built-in policy works as ``growth_adaptation`` and gives the hand-calculated rate.
+
+    The initial box [1, 2]**2 grows by 0.125 of the domain width 4 to [0.5, 2.5]**2.
+    Its measure is Vg = 4; the prior measure is Vp = 1. Three of the four controlled rows
+    have x0 <= 2, so purity is p = 0.75; the default target is t = 0.7. The acceptable fraction
+    of added volume is a = (Vg * p - Vp) / (Vg - Vp) = 2 / 3. In d = 2 dimensions with the
+    minimum exponent m = 1, the exponent is e = d - (d - m) * a = 4 / 3. The second rate is
+    0.125 times the policy factor; every factor and rate lies inside the default clip ranges.
+    """
+    result = optimize_box(
+        lambda samples: DesignEvaluation(samples[:, :1] - 2.0, np.empty((len(samples), 0))),
+        Box([1.0, 1.0], [2.0, 2.0]),
+        Box([0.0, 0.0], [4.0, 4.0]),
+        options=BoxSsoOptions(
+            number_samples=4,
+            growth_rate=0.125,
+            maximum_exploration_iterations=2,
+            maximum_consolidation_iterations=0,
+            growth_adaptation=policy,
+            apply_leanness=LeannessPolicy.NEVER,
+            sampler=lambda box, count, rng: box.interpolate(
+                np.array([[0.0, 0.0], [0.25, 1.0], [0.5, 0.5], [1.0, 1.0]])
+            ),
+        ),
+    )
+    assert result.iterations[0].purity == pytest.approx(0.75, abs=1e-12)
+    assert result.iterations[1].growth_rate == pytest.approx(0.125 * expected_factor, abs=1e-12)
 
 
 def test_budget_does_not_evaluate_a_partial_final_batch() -> None:
@@ -665,6 +737,37 @@ def test_debug_logging_reports_label_evaluation_counts(caplog: pytest.LogCapture
     messages = "\n".join(record.getMessage() for record in caplog.records)
     counts = dict(re.findall(r"\b(samples|physically_feasible|acceptable)\s*=\s*(\d+)", messages))
     assert counts == {"samples": "4", "physically_feasible": "4", "acceptable": "4"}
+
+
+def test_box_run_at_standard_info_severity_reports_progress_for_each_iteration(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """``logging_level=logging.INFO`` writes one INFO progress record per iteration.
+
+    ``logging.INFO`` is the standard severity 20. The logger admits DEBUG records here, so only
+    the option threshold excludes the DEBUG label-count records. The grown box [-0.3, 0.3] lies
+    inside the disk of squared radius 0.5, so both iterations sample acceptable designs.
+    """
+
+    options = BoxSsoOptions(
+        number_samples=4,
+        maximum_exploration_iterations=1,
+        maximum_consolidation_iterations=1,
+        adaptive_growth=False,
+        logging_level=logging.INFO,
+    )
+    with caplog.at_level(logging.DEBUG, logger="designopt.sso.box"):
+        result = optimize_box(
+            CircleEvaluator(),
+            Box(np.array([-0.1]), np.array([0.1])),
+            Box(np.array([-1.0]), np.array([1.0])),
+            options=options,
+            rng=np.random.default_rng(8),
+        )
+    records = [record for record in caplog.records if record.name == "designopt.sso.box"]
+    progress = [record for record in records if "purity=" in record.getMessage()]
+    assert len(progress) == len(result.iterations) == 2
+    assert [record.levelno for record in records] == [logging.INFO, logging.INFO]
 
 
 def test_box_consolidation_warns_and_preserves_candidate_box(

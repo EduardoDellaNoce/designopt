@@ -5,6 +5,15 @@ without calling ``show``.
 Iteration times use seconds. Normalized measures and ratios have no units.
 Case ``reference_id`` values select the reference and test cases for comparisons.
 
+Notes
+-----
+The comparison and sensitivity views are unmanaged ``matplotlib.figure.Figure`` objects:
+pyplot does not register them, so a large batch does not fill the pyplot figure list, and
+Python frees each one when the caller drops it. They need no closing. The per-run views of
+``plot_batch_box_metrics`` and ``plot_batch_component_metrics`` come from
+``plot_box_metrics`` and ``plot_component_metrics``, which create pyplot figures for
+interactive display. Their ``close_after_saving`` option closes only those per-run figures.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -22,10 +31,10 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.figure import Figure
 
+from ._component_orchestration import postprocess_components
 from ._figure_export import _retain_figure
 from .batch import BatchCase
 from .box import postprocess_box
-from .component import postprocess_components
 from .models import (
     BoxOptimizationResult,
     BoxRunMetrics,
@@ -57,7 +66,22 @@ def _plot_options(
 
 
 def _require_lengths(cases: Sequence[BatchCase], metrics: Sequence[object]) -> None:
-    """Require a nonempty, one-to-one case/metric pairing."""
+    """Require a nonempty, one-to-one case/metric pairing.
+
+    Parameters
+    ----------
+    cases : Sequence[BatchCase]
+        Batch cases with IDs that are unique without regard to case.
+    metrics : Sequence[object]
+        Metrics or results, one per case.
+
+    Raises
+    ------
+    ValueError
+        If there are no cases, the lengths differ, or two IDs differ only in letter case.
+    TypeError
+        If an entry of ``cases`` is not a ``BatchCase``.
+    """
     if not cases:
         raise ValueError("at least one batch case is required")
     if len(cases) != len(metrics):
@@ -70,7 +94,26 @@ def _require_lengths(cases: Sequence[BatchCase], metrics: Sequence[object]) -> N
 
 def _export_component(name: str) -> str:
     """Encode one logical identifier as a portable, distinct filename component.
+
     A filename component is one name between directory separators.
+
+    Percent-encoding keeps ASCII letters, digits, ``-``, ``_``, and ``~``, and encodes
+    every other character, also ``.``, so the name cannot climb directories. A Windows
+    reserved device name gets the prefix ``%52``. An encoded name longer than 180 characters
+    keeps its first 100 characters and appends a SHA-256 hash of the identifier, so long
+    identifiers stay distinct in practice. An empty identifier gives ``%45``. Letter case is
+    kept, so identifiers that differ only in case can share one directory on a file system
+    that ignores case.
+
+    Parameters
+    ----------
+    name : str
+        Case ID or option name.
+
+    Returns
+    -------
+    str
+        Filename component that is safe on Windows and POSIX file systems.
     """
     encoded = quote(name, safe="-_").replace(".", "%2E")
     if not encoded:
@@ -91,7 +134,23 @@ def _export_component(name: str) -> str:
 
 
 def _preflight_export_paths(cases: Sequence[BatchCase], folder: Path | None) -> None:
-    """Check every encoded export directory against the original trusted root."""
+    """Check every encoded export directory against the original trusted root.
+
+    The check runs before any figure is created, so a rejected destination leaves no
+    partial export.
+
+    Parameters
+    ----------
+    cases : Sequence[BatchCase]
+        Batch cases whose IDs and option names form the export directories.
+    folder : Path | None
+        Export root, or ``None`` when nothing is saved.
+
+    Raises
+    ------
+    ValueError
+        If an export directory resolves outside ``folder``.
+    """
     if folder is None:
         return
     names = tuple(dict.fromkeys(name for case in cases for name in case.options))
@@ -108,14 +167,44 @@ def _preflight_export_paths(cases: Sequence[BatchCase], folder: Path | None) -> 
 
 
 def _last(values: np.ndarray, name: str) -> float:
-    """Return the last element of a required nonempty metric series."""
+    """Return the last element of a required nonempty metric series.
+
+    Parameters
+    ----------
+    values : numpy.ndarray
+        Metric series.
+    name : str
+        Series name used in the error message.
+
+    Returns
+    -------
+    float
+        Final value of the series.
+
+    Raises
+    ------
+    ValueError
+        If the series is empty.
+    """
     if values.size == 0:
         raise ValueError(f"cannot plot batch results with empty {name}")
     return float(values[-1])
 
 
 def _same_value(left: object, right: object) -> bool:
-    """Compare scalar or array option values, treating aligned NaNs as equal."""
+    """Compare scalar or array option values, treating aligned NaNs as equal.
+
+    Parameters
+    ----------
+    left, right : object
+        Option values.
+
+    Returns
+    -------
+    bool
+        True when the values have the same shape and elements, NaN matching NaN. Values that
+        NumPy cannot compare fall back to ``==``.
+    """
     try:
         return bool(np.array_equal(cast(Any, left), cast(Any, right), equal_nan=True))
     except TypeError:
@@ -123,7 +212,18 @@ def _same_value(left: object, right: object) -> bool:
 
 
 def _numeric_scalar(value: object) -> float | None:
-    """Return a finite numeric scalar, or ``None`` when unsupported."""
+    """Return a finite numeric scalar, or ``None`` when unsupported.
+
+    Parameters
+    ----------
+    value : object
+        Option value.
+
+    Returns
+    -------
+    float | None
+        The value for a finite real number that is not a Boolean; otherwise ``None``.
+    """
     if isinstance(value, bool) or not isinstance(value, Real):
         return None
     result = float(value)
@@ -131,7 +231,23 @@ def _numeric_scalar(value: object) -> float | None:
 
 
 def _required_numeric(value: object) -> float:
-    """Return a finite numeric option value or raise ``TypeError``."""
+    """Return a finite numeric option value or raise ``TypeError``.
+
+    Parameters
+    ----------
+    value : object
+        Option value.
+
+    Returns
+    -------
+    float
+        The finite real value.
+
+    Raises
+    ------
+    TypeError
+        If ``value`` is a Boolean or not a finite real number.
+    """
     result = _numeric_scalar(value)
     if result is None:
         raise TypeError("expected a finite real option value")
@@ -145,113 +261,135 @@ def _sensitivity_figures(
     measure_label: str,
     *,
     save_folder: Path | None,
-    close_after_saving: bool,
     save_options: PlotOptions,
     all_options: PlotOptions,
     individual_options: PlotOptions,
 ) -> list[Figure]:
-    """Create option-sensitivity figures grouped by reference case."""
+    """Create unmanaged option-sensitivity figures grouped by reference case.
+
+    For each reference case and each numeric option, the ``All`` figures plot the reference
+    and every derived case with a numeric value of that option. The ``Individual`` figures
+    keep only derived cases that differ from the reference in that option alone, so they
+    show the effect of one option without the effects of the others. Each group plots the
+    final measure, the total evaluations, and the final purity against the option value.
+
+    Parameters
+    ----------
+    cases : Sequence[BatchCase]
+        Batch cases; ``reference_id`` links a derived case to its reference.
+    metrics : Sequence[BoxRunMetrics]
+        Metrics aligned with ``cases``.
+    measure : Callable[[BoxRunMetrics], float]
+        Final measure of one run.
+    measure_label : str
+        Axis label of the measure.
+    save_folder : Path | None
+        Export root, or ``None``.
+    save_options : PlotOptions
+        Save options, as in :func:`designopt.sso._figure_export._retain_figure`.
+    all_options, individual_options : PlotOptions
+        Line properties of the ``All`` and ``Individual`` figures.
+
+    Returns
+    -------
+    list[Figure]
+        Unmanaged figures in creation order.
+
+    Raises
+    ------
+    ValueError
+        If a required metric series is empty or a save fails a check.
+    """
     figures: list[Figure] = []
-    try:
-        option_names = tuple(dict.fromkeys(name for case in cases for name in case.options))
-        by_id = {case.id.casefold(): index for index, case in enumerate(cases)}
-        reference_ids = tuple(dict.fromkeys(case.reference_id.casefold() for case in cases))
-        for reference_id in reference_ids:
-            reference_index = by_id.get(reference_id)
-            if reference_index is None:
+    option_names = tuple(dict.fromkeys(name for case in cases for name in case.options))
+    by_id = {case.id.casefold(): index for index, case in enumerate(cases)}
+    reference_ids = tuple(dict.fromkeys(case.reference_id.casefold() for case in cases))
+    for reference_id in reference_ids:
+        reference_index = by_id.get(reference_id)
+        if reference_index is None:
+            continue
+        reference = cases[reference_index]
+        derived = [
+            index
+            for index, case in enumerate(cases)
+            if case.reference_id.casefold() == reference_id and index != reference_index
+        ]
+        for option_name in option_names:
+            if _numeric_scalar(reference.options.get(option_name)) is None:
                 continue
-            reference = cases[reference_index]
-            derived = [
+            related = [reference_index, *derived]
+            related = [
                 index
-                for index, case in enumerate(cases)
-                if case.reference_id.casefold() == reference_id and index != reference_index
+                for index in related
+                if _numeric_scalar(cases[index].options.get(option_name)) is not None
             ]
-            for option_name in option_names:
-                if _numeric_scalar(reference.options.get(option_name)) is None:
-                    continue
-                related = [reference_index, *derived]
-                related = [
-                    index
-                    for index in related
-                    if _numeric_scalar(cases[index].options.get(option_name)) is not None
-                ]
-                if not related:
-                    continue
-                related.sort(key=lambda index: _required_numeric(cases[index].options[option_name]))
+            if not related:
+                continue
+            related.sort(key=lambda index: _required_numeric(cases[index].options[option_name]))
 
-                other_names = tuple(name for name in option_names if name != option_name)
-                individual = [reference_index]
-                individual.extend(
-                    index
-                    for index in derived
-                    if not _same_value(
-                        cases[index].options.get(option_name),
-                        reference.options.get(option_name),
-                    )
-                    and all(
-                        (name in cases[index].options) == (name in reference.options)
-                        and _same_value(cases[index].options.get(name), reference.options.get(name))
-                        for name in other_names
-                    )
+            other_names = tuple(name for name in option_names if name != option_name)
+            individual = [reference_index]
+            individual.extend(
+                index
+                for index in derived
+                if not _same_value(
+                    cases[index].options.get(option_name),
+                    reference.options.get(option_name),
                 )
-                individual = [
-                    index
-                    for index in individual
-                    if _numeric_scalar(cases[index].options.get(option_name)) is not None
-                ]
-                individual.sort(
-                    key=lambda index: _required_numeric(cases[index].options[option_name])
+                and all(
+                    (name in cases[index].options) == (name in reference.options)
+                    and _same_value(cases[index].options.get(name), reference.options.get(name))
+                    for name in other_names
                 )
+            )
+            individual = [
+                index
+                for index in individual
+                if _numeric_scalar(cases[index].options.get(option_name)) is not None
+            ]
+            individual.sort(key=lambda index: _required_numeric(cases[index].options[option_name]))
 
-                for suffix, selected, style in (
-                    ("All", related, all_options),
-                    ("Individual", individual, individual_options),
-                ):
-                    x = np.asarray(
+            for suffix, selected, style in (
+                ("All", related, all_options),
+                ("Individual", individual, individual_options),
+            ):
+                x = np.asarray(
+                    [_required_numeric(cases[index].options[option_name]) for index in selected],
+                    dtype=float,
+                )
+                series = (
+                    ("Measure", measure_label, [measure(metrics[index]) for index in selected]),
+                    (
+                        "TotalEvaluations",
+                        "total function evaluations",
                         [
-                            _required_numeric(cases[index].options[option_name])
+                            _last(metrics[index].cumulative_evaluations, "evaluations")
                             for index in selected
                         ],
-                        dtype=float,
+                    ),
+                    (
+                        "Purity",
+                        "purity",
+                        [_last(metrics[index].purity, "purity") for index in selected],
+                    ),
+                )
+                for metric_name, ylabel, values in series:
+                    figure = Figure()
+                    figures.append(figure)
+                    axes = figure.subplots()
+                    axes.plot(x, values, **style)
+                    axes.set(xlabel=option_name, ylabel=ylabel, title=reference.id)
+                    axes.grid(visible=True, which="both", alpha=0.25)
+                    _retain_figure(
+                        figures,
+                        figure,
+                        save_folder,
+                        f"OptionSensitivity/{_export_component(option_name)}/{_export_component(reference.id)}/"
+                        f"Sensitivity{suffix}{metric_name}",
+                        False,
+                        save_options,
                     )
-                    series = (
-                        ("Measure", measure_label, [measure(metrics[index]) for index in selected]),
-                        (
-                            "TotalEvaluations",
-                            "total function evaluations",
-                            [
-                                _last(metrics[index].cumulative_evaluations, "evaluations")
-                                for index in selected
-                            ],
-                        ),
-                        (
-                            "Purity",
-                            "purity",
-                            [_last(metrics[index].purity, "purity") for index in selected],
-                        ),
-                    )
-                    for metric_name, ylabel, values in series:
-                        figure = Figure()
-                        figures.append(figure)
-                        axes = figure.subplots()
-                        axes.plot(x, values, **style)
-                        axes.set(xlabel=option_name, ylabel=ylabel, title=reference.id)
-                        axes.grid(visible=True, which="both", alpha=0.25)
-                        _retain_figure(
-                            figures,
-                            figure,
-                            save_folder,
-                            f"OptionSensitivity/{_export_component(option_name)}/{_export_component(reference.id)}/"
-                            f"Sensitivity{suffix}{metric_name}",
-                            close_after_saving,
-                            save_options,
-                        )
-        return figures
-
-    except BaseException:
-        for figure in figures:
-            plt.close(figure)
-        raise
+    return figures
 
 
 def _comparison_figures(
@@ -264,104 +402,125 @@ def _comparison_figures(
     collated_options: PlotOptions,
     scatter_options: PlotOptions,
     save_folder: Path | None,
-    close_after_saving: bool,
     save_options: PlotOptions,
 ) -> list[Figure]:
-    """Create reference/test comparison figures for aligned batch metrics."""
+    """Create unmanaged reference/test comparison figures for aligned batch metrics.
+
+    The figures plot the measure against purity and against total evaluations, the final
+    purity and measure of each run, and one three-dimensional history.
+
+    Parameters
+    ----------
+    cases : Sequence[BatchCase]
+        Batch cases.
+    metrics : Sequence[BoxRunMetrics]
+        Metrics aligned with ``cases``.
+    measure : Callable[[BoxRunMetrics], numpy.ndarray]
+        Measure series of one run.
+    measure_label : str
+        Axis label of the measure.
+    prefix_metrics : Sequence[tuple[str, BoxRunMetrics]], optional
+        Labeled extra runs drawn before the cases.
+    collated_options, scatter_options : PlotOptions
+        Line properties of the history and final-value figures.
+    save_folder : Path | None
+        Export root, or ``None``.
+    save_options : PlotOptions
+        Save options, as in :func:`designopt.sso._figure_export._retain_figure`.
+
+    Returns
+    -------
+    list[Figure]
+        Unmanaged figures in creation order.
+    """
     figures: list[Figure] = []
-    try:
-        labelled = [
-            *prefix_metrics,
-            *((f"solution {case.id}", item) for case, item in zip(cases, metrics, strict=True)),
-        ]
+    labelled = [
+        *prefix_metrics,
+        *((f"solution {case.id}", item) for case, item in zip(cases, metrics, strict=True)),
+    ]
 
-        figure = Figure()
-        figures.append(figure)
-        axes = figure.subplots()
-        for label, item in labelled:
-            axes.plot(item.purity, measure(item), label=label, **collated_options)
-        axes.set(xlabel="purity", ylabel=measure_label)
-        axes.grid(visible=True, which="both", alpha=0.25)
-        axes.legend()
-        _retain_figure(
-            figures,
-            figure,
-            save_folder,
-            "PerformanceComparison-Purity-Measure",
-            close_after_saving,
-            save_options,
-        )
+    figure = Figure()
+    figures.append(figure)
+    axes = figure.subplots()
+    for label, item in labelled:
+        axes.plot(item.purity, measure(item), label=label, **collated_options)
+    axes.set(xlabel="purity", ylabel=measure_label)
+    axes.grid(visible=True, which="both", alpha=0.25)
+    axes.legend()
+    _retain_figure(
+        figures,
+        figure,
+        save_folder,
+        "PerformanceComparison-Purity-Measure",
+        False,
+        save_options,
+    )
 
-        figure = Figure()
-        figures.append(figure)
-        axes = figure.subplots()
-        for label, item in labelled:
-            axes.plot(item.cumulative_evaluations, measure(item), label=label, **collated_options)
-        axes.set(xlabel="total function evaluations", ylabel=measure_label)
-        axes.grid(visible=True, which="both", alpha=0.25)
-        axes.legend()
-        _retain_figure(
-            figures,
-            figure,
-            save_folder,
-            "PerformanceComparison-TotalEvaluations-Measure",
-            close_after_saving,
-            save_options,
-        )
+    figure = Figure()
+    figures.append(figure)
+    axes = figure.subplots()
+    for label, item in labelled:
+        axes.plot(item.cumulative_evaluations, measure(item), label=label, **collated_options)
+    axes.set(xlabel="total function evaluations", ylabel=measure_label)
+    axes.grid(visible=True, which="both", alpha=0.25)
+    axes.legend()
+    _retain_figure(
+        figures,
+        figure,
+        save_folder,
+        "PerformanceComparison-TotalEvaluations-Measure",
+        False,
+        save_options,
+    )
 
-        figure = Figure()
-        figures.append(figure)
-        axes = figure.subplots()
-        for label, item in labelled:
-            axes.plot(
-                _last(item.purity, "purity"),
-                _last(measure(item), "measure"),
-                label=label,
-                **scatter_options,
-            )
-        axes.set(xlabel="purity", ylabel=measure_label)
-        axes.grid(visible=True, which="both", alpha=0.25)
-        axes.legend(loc="lower left")
-        _retain_figure(
-            figures,
-            figure,
-            save_folder,
-            "PerformanceComparisonFinal-Purity-Measure",
-            close_after_saving,
-            save_options,
+    figure = Figure()
+    figures.append(figure)
+    axes = figure.subplots()
+    for label, item in labelled:
+        axes.plot(
+            _last(item.purity, "purity"),
+            _last(measure(item), "measure"),
+            label=label,
+            **scatter_options,
         )
+    axes.set(xlabel="purity", ylabel=measure_label)
+    axes.grid(visible=True, which="both", alpha=0.25)
+    axes.legend(loc="lower left")
+    _retain_figure(
+        figures,
+        figure,
+        save_folder,
+        "PerformanceComparisonFinal-Purity-Measure",
+        False,
+        save_options,
+    )
 
-        figure = Figure()
-        figures.append(figure)
-        axes_3d = figure.add_subplot(projection="3d")
-        for label, item in labelled:
-            axes_3d.plot(
-                item.cumulative_evaluations,
-                item.purity,
-                measure(item),
-                label=label,
-                **collated_options,
-            )
-        axes_3d.set(
-            xlabel="total function evaluations",
-            ylabel="purity",
-            zlabel=measure_label,
+    figure = Figure()
+    figures.append(figure)
+    axes_3d = figure.add_subplot(projection="3d")
+    for label, item in labelled:
+        axes_3d.plot(
+            item.cumulative_evaluations,
+            item.purity,
+            measure(item),
+            label=label,
+            **collated_options,
         )
-        axes_3d.legend()
-        _retain_figure(
-            figures,
-            figure,
-            save_folder,
-            "PerformanceComparison-TotalEvaluations-Purity-Measure",
-            close_after_saving,
-            save_options,
-        )
-        return figures
-
-    except BaseException:
-        for figure in figures:
-            plt.close(figure)
-        raise
+    axes_3d.set(
+        xlabel="total function evaluations",
+        ylabel="purity",
+        zlabel=measure_label,
+    )
+    axes_3d.legend()
+    _retain_figure(
+        figures,
+        figure,
+        save_folder,
+        "PerformanceComparison-TotalEvaluations-Purity-Measure",
+        False,
+        save_options,
+    )
+    return figures
 
 
 def plot_batch_box_metrics(
@@ -389,7 +548,8 @@ def plot_batch_box_metrics(
         Trusted output root; case IDs and option names are encoded as portable
         components below this root. ``None`` disables saving.
     close_after_saving : bool
-        Close the figures after saving succeeds.
+        Close the per-run metric figures, which pyplot manages, after saving succeeds.
+        The comparison and sensitivity figures are unmanaged and need no closing; see Notes.
     save_options : PlotOptions | None
         Keyword options forwarded to the figure save operation. A
         ``"formats"`` entry (iterable of suffixes, or one suffix) saves
@@ -413,6 +573,10 @@ def plot_batch_box_metrics(
 
     Notes
     -----
+    The per-run figures are pyplot figures, so ``plt.show`` displays them; a failure
+    closes the ones that this call created. The collated, scatter, and sensitivity
+    figures are unmanaged ``Figure`` objects that pyplot does not register.
+
     Sensitivity plots group cases by an existing reference case. Only finite
     numeric option values are plotted. All includes related cases even when
     other options change. Individual includes the reference and cases changing
@@ -459,7 +623,6 @@ def plot_batch_box_metrics(
                 collated_options=collated,
                 scatter_options=scatter,
                 save_folder=folder,
-                close_after_saving=close_after_saving,
                 save_options=save_style,
             )
         )
@@ -470,7 +633,6 @@ def plot_batch_box_metrics(
                 measure=lambda item: _last(item.measure_before_trim, "measure"),
                 measure_label="measure",
                 save_folder=folder,
-                close_after_saving=close_after_saving,
                 save_options=save_style,
                 all_options=_plot_options(
                     sensitivity_all_options,
@@ -518,7 +680,8 @@ def plot_batch_component_metrics(
         Trusted output root; case IDs and option names are encoded as portable
         components below this root. ``None`` disables saving.
     close_after_saving : bool
-        Close the figures after saving succeeds.
+        Close the per-run metric figures, which pyplot manages, after saving succeeds.
+        The comparison and sensitivity figures are unmanaged and need no closing; see Notes.
     save_options : PlotOptions | None
         Keyword options forwarded to the figure save operation. A
         ``"formats"`` entry (iterable of suffixes, or one suffix) saves
@@ -551,6 +714,10 @@ def plot_batch_component_metrics(
 
     Notes
     -----
+    The per-run figures are pyplot figures, so ``plt.show`` displays them; a failure
+    closes the ones that this call created. The collated, scatter, and sensitivity
+    figures are unmanaged ``Figure`` objects that pyplot does not register.
+
     Sensitivity plots group cases by an existing reference case. Only finite
     numeric option values are plotted. All includes related cases even when
     other options change. Individual includes the reference and cases changing
@@ -623,7 +790,6 @@ def plot_batch_component_metrics(
                 collated_options=collated,
                 scatter_options=scatter,
                 save_folder=folder,
-                close_after_saving=close_after_saving,
                 save_options=save_style,
             )
         )
@@ -634,7 +800,6 @@ def plot_batch_component_metrics(
                 measure=lambda item: _last(item.measure_before_trim, "measure") / normalization,
                 measure_label=measure_label,
                 save_folder=folder,
-                close_after_saving=close_after_saving,
                 save_options=save_style,
                 all_options=_plot_options(
                     sensitivity_all_options,
@@ -666,6 +831,29 @@ def _series_styles(
 
     A shared marker or line-style string is explicitly repeated for every series. This is
     replication. Supplied per-series sequences must already have the required length.
+
+    Parameters
+    ----------
+    count : int
+        Number of series.
+    labels : Sequence[str] | None
+        Legend labels, or ``None`` for ``"1"``, ``"2"``, and so on.
+    colors : Sequence[object] | None
+        One color per series, or ``None`` for the axes color cycle.
+    markers, line_styles : Sequence[str] | str | None
+        Shared or per-series markers and line styles; ``None`` selects ``"."`` and ``"-"``.
+    common : PlotOptions
+        Line properties shared by every series.
+
+    Returns
+    -------
+    tuple[dict[str, Any], ...]
+        One line-property mapping per series.
+
+    Raises
+    ------
+    ValueError
+        If a per-series sequence has the wrong length.
     """
     shown_labels = (
         tuple(str(index + 1) for index in range(count)) if labels is None else tuple(labels)
@@ -710,7 +898,6 @@ def plot_sso_comparison_box_component_metrics(
     component_results: Sequence[ComponentMetricsInput],
     *,
     save_folder: str | Path | None = None,
-    close_after_saving: bool = False,
     save_options: PlotOptions | None = None,
     box_labels: Sequence[str] | None = None,
     component_labels: Sequence[str] | None = None,
@@ -735,8 +922,6 @@ def plot_sso_comparison_box_component_metrics(
     save_folder : str | Path | None
         Trusted output root; case IDs and option names are encoded as portable
         components below this root. ``None`` disables saving.
-    close_after_saving : bool
-        Close the figures after saving succeeds.
     save_options : PlotOptions | None
         Keyword options forwarded to the figure save operation. A
         ``"formats"`` entry (iterable of suffixes, or one suffix) saves
@@ -769,6 +954,12 @@ def plot_sso_comparison_box_component_metrics(
     -------
     tuple[Figure, ...]
         Comparison figures in metric-order, each containing box and component series.
+
+    Notes
+    -----
+    Every figure is an unmanaged ``matplotlib.figure.Figure``. Pyplot does not register
+    it, so it needs no closing and ``plt.show`` does not display it. Save it with
+    ``save_folder`` or with ``Figure.savefig``.
     """
 
     boxes = tuple(_box_metrics(item) for item in box_results)
@@ -824,81 +1015,76 @@ def plot_sso_comparison_box_component_metrics(
             figure,
             folder,
             name,
-            close_after_saving,
+            False,
             save_style,
         )
 
-    try:
-        iteration_views: tuple[tuple[str, str, Callable[[BoxRunMetrics], np.ndarray]], ...] = (
-            ("Measure", "measure", lambda item: item.measure_before_trim),
-            ("NormalizedMeasure", "normalized measure", lambda item: item.normalized_measure),
-            ("GrowthRate", "growth rate", lambda item: item.growth_rate),
-            ("NumberSamples", "number of sampled points", lambda item: item.evaluations),
-            ("TotalTime", "total elapsed time", lambda item: item.cumulative_time),
-        )
-        for name, ylabel, values in iteration_views:
-            figure = Figure()
-            figures.append(figure)
-            axes = figure.subplots()
-            for item, style in series:
-                axes.plot(np.arange(1, values(item).size + 1), values(item), **style)
-            axes.set(xlabel="iteration", ylabel=ylabel)
-            finish(figure, axes, name)
-
-        figure = Figure()
-        figures.append(figure)
-        left = figure.subplots()
-        right = left.twinx()
-        for item, style in series:
-            ratio = np.divide(
-                item.measure_before_trim[1:],
-                item.measure_before_trim[:-1],
-                out=np.full(max(0, item.measure_before_trim.size - 1), np.nan),
-                where=item.measure_before_trim[:-1] != 0,
-            )
-            left.plot(np.arange(2, item.measure_before_trim.size + 1), ratio, **style)
-            purity_style = {**style, "linestyle": ":", "label": f"{style['label']} purity"}
-            right.plot(np.arange(1, item.purity.size + 1), item.purity, **purity_style)
-        left.set(xlabel="iteration", ylabel="measure ratio")
-        right.set_ylabel("purity")
-        left.grid(visible=True, which="both", alpha=0.25)
-        handles = (*left.get_lines(), *right.get_lines())
-        left.legend(handles=handles)
-        _retain_figure(
-            figures,
-            figure,
-            folder,
-            "MeasureRatioPurity",
-            close_after_saving,
-            save_style,
-        )
-
+    iteration_views: tuple[tuple[str, str, Callable[[BoxRunMetrics], np.ndarray]], ...] = (
+        ("Measure", "measure", lambda item: item.measure_before_trim),
+        ("NormalizedMeasure", "normalized measure", lambda item: item.normalized_measure),
+        ("GrowthRate", "growth rate", lambda item: item.growth_rate),
+        ("NumberSamples", "number of sampled points", lambda item: item.evaluations),
+        ("TotalTime", "total elapsed time", lambda item: item.cumulative_time),
+    )
+    for name, ylabel, values in iteration_views:
         figure = Figure()
         figures.append(figure)
         axes = figure.subplots()
         for item, style in series:
-            axes.plot(item.purity, item.normalized_measure, **style)
-        axes.set(xlabel="purity", ylabel="normalized measure")
-        finish(figure, axes, "PurityNormalizedMeasure")
+            axes.plot(np.arange(1, values(item).size + 1), values(item), **style)
+        axes.set(xlabel="iteration", ylabel=ylabel)
+        finish(figure, axes, name)
 
-        figure = Figure()
-        figures.append(figure)
-        axes_3d = figure.add_subplot(projection="3d")
-        for item, style in series:
-            axes_3d.plot(
-                item.cumulative_evaluations,
-                item.purity,
-                item.normalized_measure,
-                **style,
-            )
-        axes_3d.set(
-            xlabel="total function evaluations",
-            ylabel="purity",
-            zlabel="normalized measure",
+    figure = Figure()
+    figures.append(figure)
+    left = figure.subplots()
+    right = left.twinx()
+    for item, style in series:
+        ratio = np.divide(
+            item.measure_before_trim[1:],
+            item.measure_before_trim[:-1],
+            out=np.full(max(0, item.measure_before_trim.size - 1), np.nan),
+            where=item.measure_before_trim[:-1] != 0,
         )
-        finish(figure, axes_3d, "EvaluationsPurityNormalizedMeasure")
-        return tuple(figures)
-    except BaseException:
-        for figure in figures:
-            plt.close(figure)
-        raise
+        left.plot(np.arange(2, item.measure_before_trim.size + 1), ratio, **style)
+        purity_style = {**style, "linestyle": ":", "label": f"{style['label']} purity"}
+        right.plot(np.arange(1, item.purity.size + 1), item.purity, **purity_style)
+    left.set(xlabel="iteration", ylabel="measure ratio")
+    right.set_ylabel("purity")
+    left.grid(visible=True, which="both", alpha=0.25)
+    handles = (*left.get_lines(), *right.get_lines())
+    left.legend(handles=handles)
+    _retain_figure(
+        figures,
+        figure,
+        folder,
+        "MeasureRatioPurity",
+        False,
+        save_style,
+    )
+
+    figure = Figure()
+    figures.append(figure)
+    axes = figure.subplots()
+    for item, style in series:
+        axes.plot(item.purity, item.normalized_measure, **style)
+    axes.set(xlabel="purity", ylabel="normalized measure")
+    finish(figure, axes, "PurityNormalizedMeasure")
+
+    figure = Figure()
+    figures.append(figure)
+    axes_3d = figure.add_subplot(projection="3d")
+    for item, style in series:
+        axes_3d.plot(
+            item.cumulative_evaluations,
+            item.purity,
+            item.normalized_measure,
+            **style,
+        )
+    axes_3d.set(
+        xlabel="total function evaluations",
+        ylabel="purity",
+        zlabel="normalized measure",
+    )
+    finish(figure, axes_3d, "EvaluationsPurityNormalizedMeasure")
+    return tuple(figures)

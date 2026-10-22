@@ -77,11 +77,14 @@ def plot_truss_deformation(
     node_displacements : array_like, optional
         Displacements matching ``node_positions``. Omission plots no deformed copy.
     cross_section_areas : array_like, default=1.0
-        Nonnegative scalar or one value per element used for linewidth scaling.
+        Finite nonnegative scalar or one value per element used for linewidth scaling.
     deformation_scale : float, default=1.0
         Finite multiplier applied to displacements.
-    minimum_linewidth, maximum_linewidth : float, optional
-        Nonnegative linewidth mapping bounds.
+    minimum_linewidth : float or None, default=None
+        Finite nonnegative width, in points, of the smallest area. None or NaN maps zero area
+        to zero width.
+    maximum_linewidth : float, default=1.0
+        Finite nonnegative width, in points, of the largest area.
     truss_options, undeformed_options, deformed_options : mapping, optional
         Shared and geometry-specific collection/marker options.
     show_bar_numbers : bool, default=False
@@ -182,9 +185,12 @@ def plot_truss_element_response(
     element_response : array_like
         One finite scalar per element used for mapping values onto a color scale.
     cross_section_areas : array_like, default=1.0
-        Scalar or per-element values used for linewidths.
-    minimum_linewidth, maximum_linewidth : float, optional
-        Nonnegative linewidth scaling bounds.
+        Finite nonnegative scalar or per-element values used for linewidths.
+    minimum_linewidth : float or None, default=None
+        Finite nonnegative width, in points, of the smallest area. None or NaN maps zero area
+        to zero width.
+    maximum_linewidth : float, default=1.0
+        Finite nonnegative width, in points, of the largest area.
     plot_options : mapping, optional
         Dictionary-like Matplotlib line-group and marker options.
     show_colorbar : bool, default=True
@@ -242,7 +248,28 @@ def plot_truss_element_response(
 
 
 def _geometry(node_positions: object, connectivity: object) -> tuple[FloatArray, IntArray]:
-    """Validate 2-D or 3-D node coordinates and nonempty connectivity starting at index zero."""
+    """Validate 2-D or 3-D node coordinates and nonempty connectivity starting at index zero.
+
+    Parameters
+    ----------
+    node_positions : array_like of shape (n_nodes, 2 or 3)
+        Finite node coordinates.
+    connectivity : array_like of shape (n_elements, 2)
+        Node index pairs. Index zero is the first node. An element can join a node to itself.
+
+    Returns
+    -------
+    positions : ndarray of shape (n_nodes, 2 or 3)
+        Validated ``float64`` coordinates.
+    indices : ndarray of int64, shape (n_elements, 2)
+        Validated node indices, with at least one element.
+
+    Raises
+    ------
+    ValueError
+        If the coordinates are not finite or do not have two or three columns, or the
+        connectivity is invalid or empty.
+    """
     positions = as_samples(node_positions, name="node_positions")
     if positions.shape[1] not in (2, 3):
         raise ValueError("node_positions must have two or three columns")
@@ -253,7 +280,11 @@ def _geometry(node_positions: object, connectivity: object) -> tuple[FloatArray,
 
 
 def _validate_axes_dimension(axes: Axes, dimension: int) -> None:
-    """Require ordinary axes for 2-D coordinates and ``Axes3D`` for 3-D coordinates."""
+    """Require ordinary axes for 2-D coordinates and ``Axes3D`` for 3-D coordinates.
+
+    ``axes`` is the destination and ``dimension`` is the number of coordinate columns, two or
+    three. Raise ValueError when the axes type does not match the dimension.
+    """
     if dimension == 3 and not isinstance(axes, Axes3D):
         raise ValueError("three-dimensional node_positions require three-dimensional axes")
     if dimension == 2 and isinstance(axes, Axes3D):
@@ -269,9 +300,36 @@ def _line_widths(
 ) -> FloatArray:
     """Map scalar or per-element nonnegative areas linearly to display line widths.
 
+    Parameters
+    ----------
+    cross_section_areas : float or array_like
+        Finite nonnegative scalar, or one value per element.
+    number_elements : int
+        Number of elements.
+    minimum_linewidth : float or None
+        Finite nonnegative width of the smallest area. None or NaN selects a map through
+        zero area at zero width.
+    maximum_linewidth : float
+        Finite nonnegative width of the largest area.
+
+    Returns
+    -------
+    ndarray of shape (number_elements,)
+        Line widths in points.
+
+    Raises
+    ------
+    ValueError
+        If an area or ``maximum_linewidth`` is not finite or is negative, a supplied
+        ``minimum_linewidth`` is infinite or negative, or the area count is neither one nor
+        ``number_elements``.
+
+    Notes
+    -----
     With ``minimum_linewidth`` None or NaN, the map passes through zero area at zero width and
-    the largest area at ``maximum_linewidth``. An explicit minimum maps the smallest area to that
-    width instead. Equal areas use ``maximum_linewidth``, which avoids a zero area range.
+    the largest area at ``maximum_linewidth``. An explicit minimum maps the smallest area to
+    that width instead. Equal areas use ``maximum_linewidth``, which avoids a division by a
+    zero area range.
     """
     areas = as_float_array(cross_section_areas, name="cross_section_areas").reshape(-1)
     if areas.size == 1:
@@ -297,7 +355,11 @@ def _line_widths(
 
 
 def _merge_options(*option_groups: ArtistOptions | None) -> dict[str, object]:
-    """Merge option mappings in increasing precedence and replace aliases by canonical names."""
+    """Merge option mappings in increasing precedence and replace aliases by canonical names.
+
+    Later mappings override earlier ones; None entries are skipped. Return a new dictionary
+    keyed by canonical option names, such as ``linewidths`` for ``lw``.
+    """
     merged: dict[str, object] = {}
     for options in option_groups:
         for name, value in (options or {}).items():
@@ -313,10 +375,34 @@ def _build_layer(
 ) -> tuple[TrussLineCollection, MarkerPlan]:
     """Create one element line collection and its endpoint-marker plan without drawing them.
 
-    ``segments`` has shape ``(n_elements, 2, dimension)``. Matplotlib validates the collection
-    options at construction. ``scalar_values`` maps element colors through the collection's
-    colormap and norm. The marker plan is None when no visible marker is requested; otherwise it
-    holds the selected endpoint indices and the scatter options.
+    Parameters
+    ----------
+    segments : ndarray of shape (n_elements, 2, dimension)
+        Start and end coordinates of each element, with ``dimension`` two or three.
+    options : dict[str, object]
+        Canonical collection and marker options from :func:`_merge_options`.
+    scalar_values : ndarray of shape (n_elements,), optional
+        Finite response of each element. When supplied, element colors follow the
+        collection's colormap and norm.
+
+    Returns
+    -------
+    collection : LineCollection or Line3DCollection
+        Element collection, not yet added to any axes.
+    markers : tuple[ndarray, dict[str, Any]] or None
+        Selected endpoint indices and scatter options, or None when no visible marker is
+        requested.
+
+    Raises
+    ------
+    ValueError
+        If ``markersize`` is not finite or is negative, or ``markevery`` is invalid.
+        Matplotlib also validates the collection options at construction.
+
+    Notes
+    -----
+    Without an explicit marker face color, each endpoint marker repeats its element's color:
+    the response color with ``scalar_values``, otherwise the collection edge color.
     """
     collection_options = {
         name: value for name, value in options.items() if name not in _MARKER_OPTION_NAMES
@@ -361,9 +447,25 @@ def _build_layer(
 def _marker_indices(number_endpoints: int, markevery: object) -> IntArray:
     """Resolve a Matplotlib-style ``markevery`` value to endpoint indices.
 
-    Endpoints are ordered element by element, start node first. None selects every endpoint; a
-    positive integer is a stride; a Boolean array is a mask with one value per endpoint; other
-    arrays hold integer endpoint indices.
+    Parameters
+    ----------
+    number_endpoints : int
+        Number of element endpoints, ``2 * n_elements``. Endpoints are ordered element by
+        element, start node first.
+    markevery : None, int, or array_like
+        None selects every endpoint. A positive integer is a stride. A Boolean array is a
+        mask with one value per endpoint. Other arrays hold whole-number endpoint indices.
+
+    Returns
+    -------
+    ndarray of int64
+        Selected endpoint indices in ``[0, number_endpoints)``.
+
+    Raises
+    ------
+    ValueError
+        If the stride is not positive, the mask has the wrong size, or an index is not a
+        whole number inside the endpoint range.
     """
     if markevery is None:
         return np.arange(number_endpoints, dtype=np.int64)
@@ -390,7 +492,11 @@ def _marker_indices(number_endpoints: int, markevery: object) -> IntArray:
 def _draw_layer(
     axes: Axes, segments: FloatArray, collection: TrussLineCollection, markers: MarkerPlan
 ) -> None:
-    """Add a built line collection and its planned endpoint markers to ``axes``."""
+    """Add a built line collection and its planned endpoint markers to ``axes``.
+
+    ``segments`` are the element coordinates of the collection, and ``markers`` is the plan
+    from :func:`_build_layer`. A None plan draws no markers.
+    """
     if isinstance(collection, Line3DCollection):
         cast(Axes3D, axes).add_collection3d(collection)
     else:
@@ -402,14 +508,21 @@ def _draw_layer(
 
 
 def _add_bar_numbers(axes: Axes, segments: FloatArray, options: ArtistOptions | None) -> None:
-    """Label one-based element numbers at segment midpoints; text is centered by default."""
+    """Label one-based element numbers at segment midpoints; text is centered by default.
+
+    ``segments`` has shape ``(n_elements, 2, dimension)``. ``options`` holds keyword arguments
+    for ``axes.text`` and overrides the centered alignment.
+    """
     text_options = cast(dict[str, Any], {"horizontalalignment": "center", **(options or {})})
     for element_number, midpoint in enumerate(np.mean(segments, axis=1), start=1):
         cast(Any, axes).text(*midpoint, str(element_number), **text_options)
 
 
 def _autoscale(axes: Axes, positions: FloatArray) -> None:
-    """Extend 2-D or 3-D axes limits to include every supplied position."""
+    """Extend 2-D or 3-D axes limits to include every supplied position.
+
+    ``positions`` has shape ``(n_points, 2 or 3)`` and matches the axes dimension.
+    """
     if positions.shape[1] == 2:
         axes.update_datalim(positions)
         axes.autoscale_view()

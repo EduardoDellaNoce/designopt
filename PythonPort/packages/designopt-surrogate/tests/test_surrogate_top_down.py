@@ -10,16 +10,19 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+import functools
+import logging
 from collections.abc import Callable, Mapping
 
 import numpy as np
 import pytest
-from numpy.testing import assert_allclose
+from numpy.testing import assert_allclose, assert_array_equal
 
 from designopt.core import MappingResult
 from designopt.core.arrays import FloatArray
 from designopt.core.geometry import Box
 from designopt.surrogate import (
+    ActiveLearningSnapshotPolicy,
     CandidateMode,
     CandidateRequest,
     CandidateSelection,
@@ -28,8 +31,10 @@ from designopt.surrogate import (
     LimitCandidateStrategy,
     LinearSurrogate,
     Prediction,
+    SnapshotMode,
     TopDownActiveLearningResult,
     gaussian_misclassification_probability,
+    sample_limit_random,
     train_top_down,
     train_top_down_mapping,
 )
@@ -207,6 +212,74 @@ def test_top_down_matches_individual_limit_and_supplemental_exploration_cadence(
     } <= requested_regions
     # The update adds 10 times the iteration number: 2 + 10 * 2 = 22.
     assert [record.acquisition_parameters for record in result.iterations] == [2, 22]
+
+
+def test_top_down_skips_rounds_without_a_scheduled_request() -> None:
+    """With limit sampling off and exploration every third round, only rounds 3 and 6 run.
+
+    Rounds 1, 2, 4, 5, and 7 request no proposal. They make no record and do not count as
+    rounds without progress, so the run completes its iterations. Round 6 is the last
+    round that requests proposals, so it keeps the final checkpoint.
+    """
+    designs = iter([0.1, 0.3, 0.6, 0.9])
+
+    def explore(request: CandidateRequest) -> CandidateSelection:
+        """Return the next novel design for each of the two exploration requests."""
+        return CandidateSelection(np.array([[next(designs)]]))
+
+    result = train_top_down(
+        CoordinateSurrogate,
+        response,
+        np.array([[0.5]]),
+        UNIT_BOX,
+        upper_limits=0.5,
+        iterations=7,
+        individual_limit_cadence=None,
+        pure_exploration_cadence=3,
+        exploration_strategy=explore,
+        snapshot_policy=ActiveLearningSnapshotPolicy(SnapshotMode.CHECKPOINTS, cadence=10),
+    )
+    assert [record.iteration for record in result.iterations] == [3, 6]
+    assert result.stop_reason == "iterations_completed"
+    assert result.completed_rounds == 2
+    assert result.evaluated_rows == 5
+    assert result.final_checkpoint is not None
+    assert result.final_checkpoint.iteration == 6
+
+
+def test_top_down_reports_the_progress_of_each_requesting_round() -> None:
+    """Round 2 requests exploration and reports its start and end; round 1 reports nothing.
+
+    With limit sampling off and exploration every second round, only round 2 requests
+    designs. It evaluates the novel design 0.25, so one round completes.
+    """
+    messages: list[str] = []
+
+    class Handler(logging.Handler):
+        """Keep the formatted message of every record."""
+
+        def emit(self, record: logging.LogRecord) -> None:
+            messages.append(record.getMessage())
+
+    logger = logging.Logger("top-down-progress", level=logging.DEBUG)
+    logger.addHandler(Handler())
+    train_top_down(
+        CoordinateSurrogate,
+        response,
+        np.array([[0.5]]),
+        UNIT_BOX,
+        upper_limits=0.5,
+        iterations=2,
+        individual_limit_cadence=None,
+        pure_exploration_cadence=2,
+        exploration_strategy=lambda request: CandidateSelection(np.array([[0.25]])),
+        logger=logger,
+    )
+    assert messages == [
+        "Starting iteration 2...",
+        "Done with iteration 2!",
+        "Completed 1 rounds; iterations_completed",
+    ]
 
 
 def test_top_down_rejects_custom_outside_candidates_before_evaluation() -> None:
@@ -544,9 +617,13 @@ def test_top_down_initializer_requires_requested_rows(count: int) -> None:
         )
 
 
-@pytest.mark.parametrize("value", [1.5, True, None])
+@pytest.mark.parametrize("value", [True, 1.5, -1])
 def test_top_down_iterations_are_rejected_before_initial_sampling(value: object) -> None:
-    """The mapping facade rejects invalid iterations before sampling or evaluation."""
+    """The mapping facade rejects an invalid iteration count before sampling or evaluation.
+
+    Each value checks one rule: a Boolean is not a count, a count must be an integer,
+    and a count cannot be negative.
+    """
     with pytest.raises(ValueError, match="iterations"):
         train_top_down_mapping(
             forbidden,
@@ -666,6 +743,8 @@ def test_top_down_mapping_facade_initializes_forwards_options_and_traces_mapping
         acquisition_parameters: object,
         *,
         rng: np.random.Generator | None,
+        evaluation_ledger: FloatArray | None,
+        allow_repeated_evaluations: bool,
         common_token: int,
         limit_token: int,
     ) -> FloatArray:
@@ -718,7 +797,10 @@ def test_top_down_mapping_facade_initializes_forwards_options_and_traces_mapping
 def test_point_prediction_route_with_its_default_model_fits_the_limit_contour() -> None:
     """The response x**2 + y**2 equals the upper limit 0.5 on the circle of radius sqrt(0.5).
 
-    The default cascade network stops at its iteration limit on this route.
+    The route uses its default model, a cascade-forward network with 10 hidden units, and
+    its default 10 initial designs and 30 rounds. With these defaults, the contour error of
+    seeds 0 to 5 stays below 0.04 at both the minimum and the locked dependency versions.
+    A smaller network or fewer rounds missed the tolerance for some seeds at the minimum versions.
     The tolerance is 10% of the limit band width.
     """
 
@@ -774,6 +856,8 @@ def test_top_down_mapping_forwards_acquisition_update_options() -> None:
         acquisition_parameters: object,
         *,
         rng: np.random.Generator | None,
+        evaluation_ledger: FloatArray | None,
+        allow_repeated_evaluations: bool,
     ) -> FloatArray:
         return np.array([[float(acquisition_parameters) / 100.0]])  # type: ignore[arg-type]
 
@@ -861,6 +945,8 @@ def test_top_down_mapping_deduplicates_all_sampling_batches() -> None:
         acquisition_parameters: object,
         *,
         rng: np.random.Generator | None,
+        evaluation_ledger: FloatArray | None,
+        allow_repeated_evaluations: bool,
     ) -> FloatArray:
         if lower_limit is None:
             return np.array([[0.75], [0.5], [0.75]])
@@ -875,6 +961,8 @@ def test_top_down_mapping_deduplicates_all_sampling_batches() -> None:
         acquisition_parameters: object,
         *,
         rng: np.random.Generator | None,
+        evaluation_ledger: FloatArray | None,
+        allow_repeated_evaluations: bool,
     ) -> FloatArray:
         if lower_limit is None:
             return np.array([[0.9], [0.6]])
@@ -912,3 +1000,75 @@ def test_top_down_mapping_deduplicates_all_sampling_batches() -> None:
     assert_allclose(record.selected_measures, record.selected_designs, atol=1e-12)
     assert_allclose(record.performance, record.selected_designs, atol=1e-12)
     assert_allclose(record.physical_feasibility, 1.0 - record.selected_designs, atol=1e-12)
+
+
+def test_top_down_mapping_records_regional_fallback_without_acquisition() -> None:
+    """An unreachable exploration region records its fallback and no acquisition value.
+
+    The coordinate model predicts y = x. The training designs 0.2 and 0.6, grown by 0.1 of
+    the unit width, bound the candidate pool to [0.1, 0.7]. The interval [0, 1] holds every
+    candidate. No candidate predicts y > 1 or y < 0, so both exterior requests fall back to
+    the candidate nearest their region. The random sampler ranks by distance and computes
+    no acquisition value, so the round stores NaN for every evaluated design.
+    """
+    result = train_top_down_mapping(
+        RecordingMapping(),
+        np.array([0.0]),
+        np.array([1.0]),
+        0.0,
+        1.0,
+        model_type="point-prediction",
+        model_factory=CoordinateSurrogate,
+        number_initial_evaluations=2,
+        iterations=1,
+        individual_limit_cadence=None,
+        pure_exploration_cadence=1,
+        acquisition_parameters_initial=20,
+        initial_sampling_function=lambda box, count, rng: np.array([[0.2], [0.6]]),
+        logging_level="off",
+        rng=np.random.default_rng(0),
+    )
+    record = result.iterations[0]
+    interval, above, below = record.candidate_selections
+    assert interval.used_region_fallback is False
+    assert_array_equal(interval.is_in_requested_region, [True])
+    for exterior in (above, below):
+        assert exterior.used_region_fallback is True
+        assert_array_equal(exterior.is_in_requested_region, [False])
+        assert exterior.acquisition is None
+    assert record.acquisition.shape == (3,)
+    assert np.all(np.isnan(record.acquisition))
+
+
+def test_top_down_mapping_passes_the_ledger_to_a_wrapped_maintained_sampler() -> None:
+    """A partial-wrapped random limit sampler still removes the known design 0.4.
+
+    The pool holds the known design 0.4 and the novel design 0.6. For the limits [0, 0.45],
+    their boundary distances divided by the span 0.45 are 0.11 and 0.33. Neither meets the
+    maximum cutoff 0.1, so the sampler keeps the candidate nearest the boundary. Without
+    the evaluation ledger that is the known design, and the round would evaluate nothing.
+    With the ledger the sampler removes 0.4 first and selects 0.6.
+    """
+    mapping = RecordingMapping()
+    result = train_top_down_mapping(
+        mapping,
+        np.array([0.0]),
+        np.array([1.0]),
+        0.0,
+        0.45,
+        model_type="point-prediction",
+        model_factory=CoordinateSurrogate,
+        number_initial_evaluations=1,
+        iterations=2,
+        individual_limit_cadence=np.inf,
+        acquisition_parameters_initial=2,
+        initial_sampling_function=lambda box, count, rng: np.array([[0.4]]),
+        sampling_limits_function=functools.partial(
+            sample_limit_random,
+            sampling_function=lambda box, count, rng: np.array([[0.4], [0.6]]),
+            region_growth_rate=1.0,
+        ),
+        logging_level="off",
+    )
+    assert_allclose(result.iterations[0].selected_designs, [[0.6]], atol=1e-12)
+    assert_allclose(np.concatenate(mapping.calls), [[0.4], [0.6]], atol=1e-12)

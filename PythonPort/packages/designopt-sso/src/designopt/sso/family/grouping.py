@@ -44,11 +44,9 @@ from designopt.sso.family.assignments import (
     increase_binary_cardinality,
 )
 from designopt.sso.family.common_design import (
-    CandidateRegion,
     CommonDesignFinder,
     CommonDesignOptions,
     GroupingLimitReachedError,
-    _region_bounds,
     _region_classification,
     _SubsetSearch,
     _validate_regions,
@@ -62,6 +60,7 @@ from designopt.sso.family.search_state import (
     CommonDesignResult,
     SearchCache,
 )
+from designopt.sso.regions import RegionQuery
 
 type GroupingSampler = Callable[..., FloatArray]
 
@@ -140,7 +139,24 @@ class CliqueSearchOptions:
             raise ValueError("repeat-search threshold must not exceed depth-level threshold")
 
     def resolve(self, number_variants: int) -> CliqueSelectionMethod:
-        """Return the explicit method that AUTO selects for ``number_variants`` variants."""
+        """Return the explicit method that AUTO selects for ``number_variants`` variants.
+
+        Small problems use the exhaustive repeat search, medium problems the depth-level
+        search, and large problems pure backtracking, because the number of subsets tested
+        grows fastest for the most thorough method.
+
+        Parameters
+        ----------
+        number_variants : int
+            Nonnegative number of product variants.
+
+        Returns
+        -------
+        CliqueSelectionMethod
+            ``method`` when it is not AUTO. Otherwise REPEAT_SEARCH up to
+            ``auto_repeat_search_maximum_variants``, DEPTH_LEVEL up to
+            ``auto_depth_level_maximum_variants``, and PURE_BACKTRACKING above.
+        """
         if self.method is not CliqueSelectionMethod.AUTO:
             return self.method
         if number_variants <= self.auto_repeat_search_maximum_variants:
@@ -228,11 +244,11 @@ def uniform_grouping_sampler(
 
 
 def clique_compatible_groups(
-    regions: Sequence[CandidateRegion],
+    regions: Sequence[RegionQuery],
     *,
     common_design: CommonDesignOptions | CommonDesignFinder | None = None,
     cache: SearchCache | None = None,
-    rng: np.random.Generator | None = None,
+    rng: np.random.Generator | int | None = None,
     options: CliqueSearchOptions | None = None,
 ) -> CliqueGroupingResult:
     """Cover variants with verified cliques of a pairwise compatibility graph.
@@ -251,14 +267,15 @@ def clique_compatible_groups(
 
     Parameters
     ----------
-    regions : Sequence[CandidateRegion]
+    regions : Sequence[RegionQuery]
         One region per product variant.
     common_design : CommonDesignOptions | CommonDesignFinder | None
         Common-design search: ``None`` for the default seeded by ``rng``, options, or a finder.
     cache : SearchCache | None
         Cache of conclusive answers; a new cache when ``None``.
-    rng : np.random.Generator | None
+    rng : numpy.random.Generator | int | None
         Generator of the default search; unused for options or a finder.
+        An integer seed creates a new generator through ``numpy.random.default_rng``.
     options : CliqueSearchOptions | None
         Method, automatic thresholds, caps, and cancellation.
 
@@ -356,7 +373,26 @@ def _repeat_search_clique(
     remaining: tuple[int, ...],
     compatibility: NDArray[np.uint8],
 ) -> tuple[tuple[int, ...], CommonDesignResult]:
-    """Return the first verified subset among pairwise-eligible subsets, largest first."""
+    """Return the first verified subset among pairwise-eligible subsets, largest first.
+
+    Parameters
+    ----------
+    search : _SubsetSearch
+        Subset search state.
+    remaining : tuple[int, ...]
+        Nonempty sorted indices of the variants not yet grouped.
+    compatibility : NDArray[np.uint8], shape (n_variants, n_variants)
+        Pair evidence: 2 for a witnessed pair, 1 for an unresolved pair (a search miss), and 0
+        for a certified-infeasible pair.
+
+    Returns
+    -------
+    tuple[tuple[int, ...], CommonDesignResult]
+        The first subset with a witnessed common design, in order of decreasing size and then
+        combination order, and its result. A larger subset can still be feasible: a search
+        miss (``SEARCH_MISS``) skips it but does not prove it infeasible. If no subset is
+        witnessed, the first remaining variant alone with its unresolved result.
+    """
     diagnostics = search.cache.diagnostics
     singleton_checked = False
     for size in range(len(remaining), 0, -1):
@@ -385,6 +421,18 @@ def _greedy_clique(
     Add a candidate only if it connects to every member. Prefer more witnessed links to current
     members, then witnessed and eligible degree. Unresolved edges stay eligible, because a search
     miss cannot exclude a pair.
+
+    Parameters
+    ----------
+    remaining : tuple[int, ...]
+        Nonempty indices of the variants not yet grouped.
+    compatibility : NDArray[np.uint8], shape (n_variants, n_variants)
+        Pair evidence: 2 witnessed, 1 unresolved, 0 certified infeasible.
+
+    Returns
+    -------
+    tuple[int, ...]
+        Clique members in the order they were added; the first member is the seed.
     """
     witnessed_degrees = {
         index: int(np.sum(compatibility[index, list(remaining)] == 2)) for index in remaining
@@ -422,7 +470,23 @@ def _pure_backtracking_clique(
     remaining: tuple[int, ...],
     compatibility: NDArray[np.uint8],
 ) -> tuple[tuple[int, ...], CommonDesignResult]:
-    """Test the greedy clique, then remove its last-added member until a witness exists."""
+    """Test the greedy clique, then remove its last-added member until a witness exists.
+
+    Parameters
+    ----------
+    search : _SubsetSearch
+        Subset search state.
+    remaining : tuple[int, ...]
+        Nonempty sorted indices of the variants not yet grouped.
+    compatibility : NDArray[np.uint8], shape (n_variants, n_variants)
+        Pair evidence: 2 witnessed, 1 unresolved, 0 certified infeasible.
+
+    Returns
+    -------
+    tuple[tuple[int, ...], CommonDesignResult]
+        The first feasible prefix of the greedy clique and its result, or the first
+        remaining variant alone with its unresolved result.
+    """
     diagnostics = search.cache.diagnostics
     clique = _greedy_clique(remaining, compatibility)
     while clique:
@@ -441,7 +505,23 @@ def _depth_level_clique(
     remaining: tuple[int, ...],
     compatibility: NDArray[np.uint8],
 ) -> tuple[tuple[int, ...], CommonDesignResult]:
-    """Test the subsets of the greedy clique that keep its seed, largest first."""
+    """Test the subsets of the greedy clique that keep its seed, largest first.
+
+    Parameters
+    ----------
+    search : _SubsetSearch
+        Subset search state.
+    remaining : tuple[int, ...]
+        Nonempty sorted indices of the variants not yet grouped.
+    compatibility : NDArray[np.uint8], shape (n_variants, n_variants)
+        Pair evidence: 2 witnessed, 1 unresolved, 0 certified infeasible.
+
+    Returns
+    -------
+    tuple[tuple[int, ...], CommonDesignResult]
+        The first feasible seed subset and its result, or the seed alone with its unresolved
+        result.
+    """
     diagnostics = search.cache.diagnostics
     clique = _greedy_clique(remaining, compatibility)
     seed = clique[0]
@@ -461,17 +541,31 @@ def _depth_level_clique(
 def _unresolved_singleton(
     search: _SubsetSearch, variant: int
 ) -> tuple[tuple[int, ...], CommonDesignResult]:
-    """Return a singleton without a witness: its cached conclusive answer, or a search miss."""
+    """Return a singleton without a witness: its cached conclusive answer, or a search miss.
+
+    Parameters
+    ----------
+    search : _SubsetSearch
+        Subset search state.
+    variant : int
+        Zero-based variant index.
+
+    Returns
+    -------
+    tuple[tuple[int, ...], CommonDesignResult]
+        ``(variant,)`` and its cached result, or an infeasible search-miss result with
+        infinite score when nothing is cached. The caller marks the variant unresolved.
+    """
     singleton = (variant,)
     cached = search.cache.get_common_design(singleton)
     return singleton, CommonDesignResult(False, None, np.inf, 0) if cached is None else cached
 
 
 def random_compatible_groups(
-    regions: Sequence[CandidateRegion],
+    regions: Sequence[RegionQuery],
     *,
     options: RandomGroupingOptions | None = None,
-    rng: np.random.Generator | None = None,
+    rng: np.random.Generator | int | None = None,
     sampler: GroupingSampler = uniform_grouping_sampler,
     sampler_options: Mapping[str, object] | None = None,
 ) -> CliqueGroupingResult:
@@ -479,23 +573,28 @@ def random_compatible_groups(
 
     Steps:
 
-    1. Sample designs in the envelope of the remaining regions and classify them.
+    1. Sample designs in the envelope of the remaining regions' proposal boxes (see
+       :func:`all_inclusive_bounds`) and classify them.
     2. Among the rows inside the most regions, choose the most frequent membership pattern. Break
        ties by the smallest worst member score, then by membership of the earliest variant.
     3. Take that pattern's row with the smallest worst member score as the group witness. The first
        row breaks an equal-score tie. Remove the members and repeat.
 
     An attempt in which no sample lies in any region is repeated. A sample miss does not prove an
-    empty intersection.
+    empty intersection. The proposal boxes, usually ``sampling_box``, keep the envelope close to
+    the regions: small regions in a large shared domain still receive samples. Region membership
+    decides every witness, so a region that accepts designs outside its proposal box can only
+    receive fewer samples.
 
     Parameters
     ----------
-    regions : Sequence[CandidateRegion]
+    regions : Sequence[RegionQuery]
         One region per product variant.
     options : RandomGroupingOptions | None
         Samples per attempt, attempts, classification cap, and cancellation.
-    rng : np.random.Generator | None
+    rng : numpy.random.Generator | int | None
         Generator passed to the sampler. ``None`` creates an unseeded generator.
+        An integer seed creates a new generator through ``numpy.random.default_rng``.
     sampler : GroupingSampler
         Function ``sampler(lower, upper, number_samples, rng, **sampler_options)`` that returns
         exactly ``number_samples`` finite design rows inside the bounds.
@@ -505,15 +604,17 @@ def random_compatible_groups(
     Returns
     -------
     CliqueGroupingResult
-        Cover with witnesses and bounds and diagnostics. ``design_point_evaluations`` counts
-        row-region classification cells. A cap or cancellation returns a partial cover.
+        Cover with witnesses, membership-box bounds, and diagnostics.
+        ``design_point_evaluations`` counts row-region classification cells. A cap or
+        cancellation returns a partial cover.
 
     Raises
     ------
     TypeError
         A region lacks the required capabilities.
     ValueError
-        Region data or the sampler batch is invalid.
+        Region data or the sampler batch is invalid, no member of a found group has a
+        membership box, or a region accepts its witness outside its own membership box.
     RuntimeError
         No sample lies in a remaining region after all attempts.
     """
@@ -524,7 +625,7 @@ def random_compatible_groups(
         )
     _validate_regions(regions)
     settings = options or RandomGroupingOptions()
-    generator = np.random.default_rng() if rng is None else rng
+    generator = np.random.default_rng(rng)
     remaining = list(range(len(regions)))
     groups = np.full(len(regions), -1, dtype=np.int64)
     designs: list[FloatArray] = []
@@ -629,9 +730,11 @@ def random_compatible_groups(
             if termination != "complete":
                 break
             raise RuntimeError("random grouping did not find a sample in any remaining region")
+        # Every member accepts the witness, so it lies in every member's membership box. An empty
+        # intersection means that a region broke its own membership-box rule.
         selected_bounds = common_bounds([regions[index] for index in selected_members])
         if selected_bounds is None:
-            raise RuntimeError("selected random group has no common bounding region")
+            raise ValueError("a region accepted the selected witness outside its membership_box")
         groups[list(selected_members)] = len(designs)
         designs.append(selected_design)
         bounds.append(selected_bounds)
@@ -648,12 +751,12 @@ def random_compatible_groups(
 
 
 def score_compatible_groups(
-    regions: Sequence[CandidateRegion],
+    regions: Sequence[RegionQuery],
     *,
     method: ScoreGroupingMethod = ScoreGroupingMethod.EXHAUSTIVE,
     common_design: CommonDesignOptions | CommonDesignFinder | None = None,
     cache: SearchCache | None = None,
-    rng: np.random.Generator | None = None,
+    rng: np.random.Generator | int | None = None,
     maximum_patterns: int | None = DEFAULT_MAXIMUM_PATTERNS,
 ) -> CliqueGroupingResult:
     """Group variants with a score-guided method; exhaustive subset search is the default.
@@ -663,7 +766,7 @@ def score_compatible_groups(
 
     Parameters
     ----------
-    regions : Sequence[CandidateRegion]
+    regions : Sequence[RegionQuery]
         One region per product variant.
     method : ScoreGroupingMethod
         Grouping algorithm.
@@ -671,8 +774,9 @@ def score_compatible_groups(
         Common-design search: ``None`` for the default seeded by ``rng``, options, or a finder.
     cache : SearchCache | None
         Cache of conclusive answers; a new cache when ``None``.
-    rng : np.random.Generator | None
+    rng : numpy.random.Generator | int | None
         Generator of the default search; unused for options or a finder.
+        An integer seed creates a new generator through ``numpy.random.default_rng``.
     maximum_patterns : int | None, default=100000
         Subset-query bound of the exhaustive method. The removal method validates it only.
 
@@ -684,7 +788,8 @@ def score_compatible_groups(
     Raises
     ------
     TypeError
-        A region or ``common_design`` lacks the required capability.
+        A region or ``common_design`` lacks the required capability, or maximum_patterns is
+        neither an integer nor None.
     ValueError
         The method, region data, or a claimed witness is invalid.
     OverflowError
@@ -709,11 +814,11 @@ def score_compatible_groups(
 
 
 def exhaustive_score_compatible_groups(
-    regions: Sequence[CandidateRegion],
+    regions: Sequence[RegionQuery],
     *,
     common_design: CommonDesignOptions | CommonDesignFinder | None = None,
     cache: SearchCache | None = None,
-    rng: np.random.Generator | None = None,
+    rng: np.random.Generator | int | None = None,
     maximum_patterns: int | None = DEFAULT_MAXIMUM_PATTERNS,
 ) -> CliqueGroupingResult:
     """Repeatedly accept the largest remaining subset that has a verified witness.
@@ -724,14 +829,15 @@ def exhaustive_score_compatible_groups(
 
     Parameters
     ----------
-    regions : Sequence[CandidateRegion]
+    regions : Sequence[RegionQuery]
         One region per product variant.
     common_design : CommonDesignOptions | CommonDesignFinder | None
         Common-design search: ``None`` for the default seeded by ``rng``, options, or a finder.
     cache : SearchCache | None
         Cache of conclusive answers; a new cache when ``None``.
-    rng : np.random.Generator | None
+    rng : numpy.random.Generator | int | None
         Generator of the default search; unused for options or a finder.
+        An integer seed creates a new generator through ``numpy.random.default_rng``.
     maximum_patterns : int | None, default=100000
         Cap on ``2**(n + 1) - n - 2``, an upper bound of the subset queries of all passes for
         ``n`` variants. It is checked before any search. ``None`` removes it.
@@ -744,7 +850,8 @@ def exhaustive_score_compatible_groups(
     Raises
     ------
     TypeError
-        A region or ``common_design`` lacks the required capability.
+        A region or ``common_design`` lacks the required capability, or maximum_patterns is
+        neither an integer nor None.
     ValueError
         Region data or a claimed witness is invalid, or a variant has no singleton witness.
     OverflowError
@@ -793,17 +900,18 @@ def exhaustive_score_compatible_groups(
 
 
 def worst_incompatible_score_groups(
-    regions: Sequence[CandidateRegion],
+    regions: Sequence[RegionQuery],
     *,
     common_design: CommonDesignOptions | CommonDesignFinder | None = None,
     cache: SearchCache | None = None,
-    rng: np.random.Generator | None = None,
+    rng: np.random.Generator | int | None = None,
 ) -> CliqueGroupingResult:
     """Run the score heuristic: drop the worst-scoring variant until a witness exists.
 
     Every pass first searches all remaining variants. After a miss, score each member at the
-    returned design, or at the midpoint of the members' all-inclusive envelope when no design is
-    available. Remove the member with the largest score (the first one on a tie) and search again.
+    returned design, or at the midpoint of the envelope of the members' proposal boxes (see
+    :func:`all_inclusive_bounds`) when no design is available. Remove the member with the largest
+    score (the first one on a tie) and search again.
     Accept the first witnessed group, remove its members, and repeat.
 
     The envelope midpoint can lie outside every region; it only ranks members. Direct comparison
@@ -813,14 +921,15 @@ def worst_incompatible_score_groups(
 
     Parameters
     ----------
-    regions : Sequence[CandidateRegion]
+    regions : Sequence[RegionQuery]
         One region per product variant.
     common_design : CommonDesignOptions | CommonDesignFinder | None
         Common-design search: ``None`` for the default seeded by ``rng``, options, or a finder.
     cache : SearchCache | None
         Cache of conclusive answers; a new cache when ``None``.
-    rng : np.random.Generator | None
+    rng : numpy.random.Generator | int | None
         Generator of the default search; unused for options or a finder.
+        An integer seed creates a new generator through ``numpy.random.default_rng``.
 
     Returns
     -------
@@ -877,11 +986,11 @@ def worst_incompatible_score_groups(
 
 
 def validate_component_commonality(
-    regions: Sequence[CandidateRegion],
+    regions: Sequence[RegionQuery],
     *,
     common_design: CommonDesignOptions | CommonDesignFinder | None = None,
     cache: SearchCache | None = None,
-    rng: np.random.Generator | None = None,
+    rng: np.random.Generator | int | None = None,
     maximum_patterns: int | None = DEFAULT_MAXIMUM_PATTERNS,
 ) -> CommonalityValidationResult:
     """Test commonality patterns level by level, from singletons upward, with subset pruning.
@@ -893,14 +1002,15 @@ def validate_component_commonality(
 
     Parameters
     ----------
-    regions : Sequence[CandidateRegion]
+    regions : Sequence[RegionQuery]
         One region per product variant.
     common_design : CommonDesignOptions | CommonDesignFinder | None
         Common-design search: ``None`` for the default seeded by ``rng``, options, or a finder.
     cache : SearchCache | None
         Cache of conclusive answers; a new cache when ``None``.
-    rng : np.random.Generator | None
+    rng : numpy.random.Generator | int | None
         Generator of the default search; unused for options or a finder.
+        An integer seed creates a new generator through ``numpy.random.default_rng``.
     maximum_patterns : int | None, default=100000
         Cap on the ``2**n - 1`` possible patterns, checked before pruning. ``None`` removes it.
 
@@ -912,7 +1022,8 @@ def validate_component_commonality(
     Raises
     ------
     TypeError
-        A region or ``common_design`` lacks the required capability.
+        A region or ``common_design`` lacks the required capability, or maximum_patterns is
+        neither an integer nor None.
     ValueError
         Region data or a claimed witness is invalid.
     OverflowError
@@ -933,7 +1044,7 @@ def validate_component_commonality(
             empty_patterns, empty_values, empty_values, empty_values, empty_patterns, search.cache
         )
     search.bind_cache(search.problem_key())
-    dimension = _region_bounds(regions[0])[0].size
+    dimension = regions[0].bounds.dimension
     valid_patterns: list[NDArray[np.bool_]] = []
     failed_patterns: list[NDArray[np.bool_]] = []
     designs: list[FloatArray] = []
@@ -982,6 +1093,25 @@ def _canonical_group_evidence(
 
     Group indices follow discovery order; canonical labels follow the first variant of each group.
     ``groups`` lists the labels of the covered variants in variant order.
+
+    Parameters
+    ----------
+    groups : NDArray[np.int64], shape (n_covered,)
+        Discovery-order group index of each covered variant.
+    designs : list[FloatArray]
+        Witness design of each discovered group.
+    bounds : list[tuple[FloatArray, FloatArray]]
+        Membership-box intersection of each discovered group.
+
+    Returns
+    -------
+    tuple[AssignmentScheme, tuple[FloatArray, ...], tuple[tuple[FloatArray, FloatArray], ...]]
+        Canonical assignment, and the witnesses and bounds in canonical group order.
+
+    Raises
+    ------
+    ValueError
+        If a group index has no witness or the witness and bound counts differ.
     """
     order = tuple(dict.fromkeys(groups.tolist()))
     if any(group < 0 or group >= len(designs) for group in order) or len(designs) != len(bounds):

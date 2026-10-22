@@ -1,6 +1,7 @@
 """Count objective and constraint callback rows and batches for each solver call.
 
 Include nested solver work and enforce optional callback row limits.
+A rejected batch raises ``EvaluationBudgetExceededError`` from ``designopt.point.results``.
 Count user callback work at its call boundary; coefficient arithmetic does not invoke a user
 model. A callback is a supplied callable that the solver invokes. A callable is a function or
 object that supports function-call syntax.
@@ -14,69 +15,26 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import replace
 from functools import wraps
-from typing import TYPE_CHECKING, Any, Concatenate, cast
+from time import perf_counter
+from typing import Concatenate, cast
 
 import numpy as np
 
-if TYPE_CHECKING:
-    from designopt.point.results import MultiobjectiveOptimizationResult
+from designopt.core.arrays import BoolArray, FloatArray, as_float_array
+from designopt.point.evaluation import EvaluationOptions
 from designopt.point.problem import (
-    FloatArray,
     NonlinearConstraints,
     OptimizationProblem,
-    _as_real_array,
-    _CombinedConstraints,
     as_points,
     normalize_constraint_matrix,
 )
-from designopt.point.results import OptimizationResult, OptimizationStatus
-
-
-class EvaluationBudgetExceededError(RuntimeError):
-    """Report a callback batch rejected before exceeding its hard row cap.
-
-    Retain completed counts and the best captured feasible scalar-objective candidate when a new
-    batch exceeds its limit.
-    Reserve an entire batch before invoking the callback, so rejected rows do not contribute model
-    work.
-
-    The evaluation budget is a maximum number of design rows sent to each callback kind.
-    An incumbent is the best feasible design captured so far.
-
-    Attributes
-    ----------
-    channel : str
-        Callback kind, ``objective`` or ``constraints``, whose next batch exceeded its row limit.
-    requested_rows : int
-        Number of rows in the rejected batch; none of these rows were invoked.
-    rows, batches : dict[str, int]
-        Actual boundary work already invoked by this accounted solver call.
-    status : OptimizationStatus
-        Always MAX_EVALUATIONS, a run termination rather than invalid callback data.
-    incumbent_point : FloatArray | None
-        Best captured feasible scalar-objective point, or None when unavailable.
-    incumbent_objective : float | None
-        Raw objective at that point, before any solver merit transformation.
-    """
-
-    def __init__(
-        self,
-        channel: str,
-        requested_rows: int,
-        rows: dict[str, int],
-        batches: dict[str, int],
-        incumbent: tuple[FloatArray, float] | None = None,
-    ) -> None:
-        """Capture nonconverged run evidence without invoking another model row."""
-        self.channel = channel
-        self.requested_rows = requested_rows
-        self.rows = rows.copy()
-        self.batches = batches.copy()
-        self.status = OptimizationStatus.MAX_EVALUATIONS
-        self.success = False
-        self.incumbent_point = None if incumbent is None else incumbent[0].copy()
-        self.incumbent_objective = None if incumbent is None else incumbent[1]
-        super().__init__(f"evaluation_budget exceeded for {channel}.")
+from designopt.point.results import (
+    BayesianOptimizationResult,
+    EvaluationBudgetExceededError,
+    MultiobjectiveOptimizationResult,
+    OptimizationResult,
+    OptimizationStatus,
+)
 
 
 def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationResult](
@@ -103,8 +61,33 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
     run. A converged status never comes from best-feasible selection, so the two statuses agree.
     Result subclasses also keep useful_completion consistent with verified feasibility.
 
-    Save the effective scalarization and constraint merit for later landscape plots.
-    Those later plot callbacks occur after the invocation and do not increase its completed counts.
+    Save the effective scalarization and constraint-merit policy in ``evaluation_options``:
+    the ``evaluation`` field of the solver options, or the default policy when the options have
+    none. A result keeps a policy that a nested solver already saved.
+    ``OptimizationResult.merit_function`` rebuilds the merit from this policy for later landscape
+    plots. Those later plot callbacks occur after the invocation and do not increase its completed
+    counts.
+
+    Measure the wall-clock time of the whole invocation with ``time.perf_counter``, from the
+    solver call to the end of the final feasibility check, and save it in ``elapsed_seconds``.
+    A nested solver has its own boundary, so its result keeps its own time.
+
+    Return the caller's problem in ``problem`` when the solver returned the counted problem, so a
+    later call of the result's callbacks is not counted and cannot exceed the budget. The
+    sub-results that a ``solve`` workflow retains get the caller's callbacks when the workflow
+    returns; see ``workflow_wrappers._with_caller_callbacks``.
+
+    Parameters
+    ----------
+    solver : Callable
+        Point solver called as ``solver(problem, *args, **kwargs)``. It returns a scalar
+        ``OptimizationResult`` or a ``MultiobjectiveOptimizationResult``.
+
+    Returns
+    -------
+    Callable
+        Solver with the same parameters. Its result reports the counted rows and batches,
+        the final feasibility verdict, the saved evaluation policy, and the elapsed time.
     """
 
     @wraps(solver)
@@ -113,11 +96,33 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
 
         Keep counters and matched objective/constraint evidence local to this invocation.
         Nested solvers call these wrapped callbacks, so their model work also reaches this boundary.
+
+        Parameters
+        ----------
+        problem : OptimizationProblem
+            Caller's problem. The solver receives a copy with counted callbacks and a projected
+            initial design.
+        *args, **kwargs
+            Remaining solver arguments, passed unchanged. The ``options`` keyword supplies the
+            saved evaluation policy when it has an ``evaluation`` field.
+
+        Returns
+        -------
+        R
+            Solver result with nonnegative row and batch counts and ``elapsed_seconds`` >= 0.
+            Its ``problem`` is the caller's problem when the solver returned the counted copy. A
+            scalar result also carries the final feasibility verdict and the saved evaluation
+            policy.
+
+        Raises
+        ------
+        EvaluationBudgetExceededError
+            A callback batch would exceed its row limit in ``problem.evaluation_budget``.
         """
         rows = {"objective": 0, "constraints": 0}
         batches = {"objective": 0, "constraints": 0}
         incumbent: tuple[FloatArray, float] | None = None
-        verified_evidence: tuple[FloatArray, np.ndarray[Any, np.dtype[np.bool_]]] | None = None
+        verified_evidence: tuple[FloatArray, BoolArray] | None = None
         last_objective: tuple[FloatArray, object] | None = None
         last_constraints: dict[str, tuple[FloatArray, object]] = {}
 
@@ -133,18 +138,17 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
                 return
             points, raw = last_objective
             try:
-                values = _as_real_array(raw, name="objective")
+                values = as_float_array(raw, name="objective")
                 if values.size != points.shape[0] or values.ndim > 2:
                     return
                 values = values.reshape(-1)
                 if not np.all(np.isfinite(values)):
                     return
                 feasible = problem.domain_contains(points)
+                if problem.linear_constraints is not None:
+                    # Linear rows need no callback evidence; coefficient arithmetic checks them.
+                    feasible &= problem.linear_constraints.evaluate(points).feasible()
                 source = problem.constraints
-                if source is not None and isinstance(source.combined, _CombinedConstraints):
-                    linear = source.combined.linear.evaluate(points)
-                    feasible &= linear.feasible()
-                    source = source.combined.nonlinear
                 if source is not None:
                     channels = (
                         ("combined",)
@@ -190,6 +194,21 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
 
             Keep the output unchanged. Share this invocation's counters and latest observations.
             Separate constraint channels must match objective rows before they certify feasibility.
+
+            Parameters
+            ----------
+            callback : Callable
+                User objective or nonlinear constraint callback that takes design rows.
+            kind : str
+                Counter and budget field: ``"objective"`` or ``"constraints"``.
+            channel : str
+                Evidence slot of a constraint callback: ``"combined"``, ``"inequality"``, or
+                ``"equality"``. Objective callbacks use the default ``"objective"``.
+
+            Returns
+            -------
+            Callable
+                Counted callback with the same input and output.
             """
 
             @wraps(callback)
@@ -198,6 +217,24 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
 
                 Reject a batch before invocation when its rows exceed the remaining limit.
                 Record work at the callback boundary so rejected batches spend no model rows.
+                With an evaluation budget, keep the latest design rows and output of this channel,
+                so a budget stop can report the best feasible design seen so far (the incumbent).
+
+                Parameters
+                ----------
+                points : object
+                    One design vector or design rows, shape (n_samples, n_variables).
+
+                Returns
+                -------
+                T
+                    Callback output, unchanged.
+
+                Raises
+                ------
+                EvaluationBudgetExceededError
+                    The rows of this batch would exceed the row limit of ``kind``. The batch is
+                    not invoked and not counted.
                 """
                 nonlocal last_objective
                 sample_count = as_points(points).shape[0]
@@ -222,18 +259,29 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
             return evaluate
 
         def constraints(source: NonlinearConstraints | None) -> NonlinearConstraints | None:
-            """Instrument user residual callbacks while retaining structured linear arithmetic.
+            """Instrument the nonlinear residual callbacks of one constraint source.
 
-            Rebuild separate or combined sources with this invocation's accounting wrappers.
-            Linear matrix operations need no user callback and therefore add no callback rows.
+            Rebuild separate or combined callbacks with this invocation's accounting wrappers.
+            The linear constraints of the problem stay unchanged: their matrix operations need no
+            user callback and therefore add no callback rows.
+
+            Parameters
+            ----------
+            source : NonlinearConstraints | None
+                Nonlinear constraint source of the problem, or None when the problem has none.
+
+            Returns
+            -------
+            NonlinearConstraints | None
+                Copy of ``source`` whose callbacks count into the ``constraints`` channel, or None.
             """
             if source is None:
                 return None
-            combined = source.combined
-            if isinstance(combined, _CombinedConstraints):
-                combined = replace(combined, nonlinear=constraints(combined.nonlinear))
-            elif combined is not None:
-                combined = wrap(combined, "constraints", "combined")
+            combined = (
+                None
+                if source.combined is None
+                else wrap(source.combined, "constraints", "combined")
+            )
             return replace(
                 source,
                 inequality=None
@@ -251,12 +299,9 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
             objective=wrap(problem.objective, "objective"),
             constraints=constraints(problem.constraints),
         )
+        started = perf_counter()
         result = solver(instrumented, *args, **kwargs)
         if isinstance(result, OptimizationResult):
-            from designopt.point.evaluation import EvaluationOptions, ObjectiveEvaluator
-            from designopt.point.methods.bayesian_optimization import BayesianOptimizationResult
-            from designopt.point.results import OptimizationStatus
-
             feasible = bool(problem.domain_contains(result.point)[0])
             captured_feasibility: bool | None = None
             if isinstance(result, BayesianOptimizationResult):
@@ -276,22 +321,14 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
                     captured_feasibility = True
             if captured_feasibility is not None:
                 feasible = feasible and captured_feasibility
-            elif instrumented.constraints is not None:
+            elif instrumented.has_constraints:
                 feasible = feasible and bool(
-                    instrumented.constraints.evaluate(result.point).feasible()[0]
+                    instrumented.evaluate_constraints(result.point).feasible()[0]
                 )
+            # Save the evaluation policy of the solver options, or the default policy when the
+            # options define none. A result rebuilds its merit from this policy and its problem.
             controls = kwargs.get("options")
             evaluation = getattr(controls, "evaluation", EvaluationOptions())
-            merit_evaluator = ObjectiveEvaluator(problem, evaluation)
-
-            def merit(points: object) -> FloatArray:
-                """Reevaluate the saved scalarization and constraint merit for plots.
-
-                Apply the saved evaluation policy to later plot samples.
-                These plot evaluations occur after the solve and do not change completed solver
-                counts.
-                """
-                return merit_evaluator.values(points)
 
             # This decorator owns the final feasibility verdict for every point method.
             # INFEASIBLE replaces only a converged status; budget and stop statuses stay.
@@ -307,16 +344,15 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
                 message="The final design violates constraints."
                 if becomes_infeasible
                 else result.message,
-                merit_function=result.merit_function or merit,
-                evaluation_options=result.evaluation_options or evaluation,
+                evaluation_options=evaluation
+                if result.evaluation_options is None
+                else result.evaluation_options,
             )
-            if hasattr(result, "useful_completion"):
-                # Some result subclasses add useful completion evidence.
-                # Update that evidence only when the returned result exposes it.
-                completion_fields: dict[str, Any] = {
-                    "useful_completion": bool(result.useful_completion) and feasible
-                }
-                result = replace(result, **completion_fields)
+            if isinstance(result, BayesianOptimizationResult):
+                # A Bayesian result adds useful-completion evidence; it requires feasibility too.
+                result = replace(
+                    result, useful_completion=bool(result.useful_completion) and feasible
+                )
         return replace(
             result,
             problem=problem if result.problem is instrumented else result.problem,
@@ -327,6 +363,7 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
                 objective_batches=batches["objective"],
                 constraint_batches=batches["constraints"],
             ),
+            elapsed_seconds=perf_counter() - started,
         )
 
     return cast(Callable[Concatenate[OptimizationProblem, P], R], counted)

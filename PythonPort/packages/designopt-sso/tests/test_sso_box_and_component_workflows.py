@@ -16,21 +16,21 @@ from functools import partial
 import numpy as np
 import pytest
 
-from designopt.core import DeficitScoringPolicy
+from designopt.core import DeficitScoringPolicy, DesignEvaluation, RequirementSpace
+from designopt.core.geometry import Box
 from designopt.sso import (
-    Box,
     BoxSsoOptions,
     BoxTrimmingControls,
     ComponentLayout,
     ComponentSsoOptions,
     ComponentTrimmingControls,
-    DesignEvaluation,
+    ComponentTrimResult,
     LeannessPolicy,
     MappingEvaluator,
     ModelWorkPolicy,
+    MultiFidelityEvaluator,
     OptimizationPhase,
     PlanarRegion,
-    RequirementSpace,
     SamplingControls,
     SamplingResult,
     TrimmingPasses,
@@ -39,7 +39,6 @@ from designopt.sso import (
     trim_box,
     trim_components,
 )
-from designopt.sso.component import ComponentTrimResult
 from designopt.sso.models import SsoIterationRecord, SsoTerminationReason
 
 
@@ -90,7 +89,7 @@ def test_workflow_retained_scores_use_the_same_scoring_policy(component: bool) -
         maximum_exploration_iterations=1,
         maximum_consolidation_iterations=0,
         save_design_score=True,
-        save_labels=True,
+        save_is_good_performance=True,
         apply_leanness=LeannessPolicy.NEVER,
         adaptive_growth=False,
         performance_scoring=DeficitScoringPolicy(score_bad="max"),
@@ -117,12 +116,11 @@ def test_workflow_retained_scores_use_the_same_scoring_policy(component: bool) -
         )
     record = result.iterations[0]
     np.testing.assert_allclose(record.design_score, [4, 3, -1], atol=1e-12, rtol=0)
-    np.testing.assert_array_equal(record.labels.is_good_performance, [False, False, True])
+    np.testing.assert_array_equal(record.is_good_performance, [False, False, True])
 
 
 _RETENTION_EXPECTATIONS = [
     ({}, set()),
-    ({"save_samples": True}, {"evaluated_samples"}),
     ({"save_evaluated_samples": True}, {"evaluated_samples"}),
     ({"save_design_score": True}, {"design_score"}),
     ({"save_is_good_performance": True}, {"is_good_performance"}),
@@ -131,17 +129,6 @@ _RETENTION_EXPECTATIONS = [
     ({"save_is_useful": True}, {"is_useful"}),
     ({"save_evaluation_output": True}, {"evaluation_output"}),
     ({"save_evaluation": True}, {"evaluation", "evaluation_output"}),
-    (
-        {"save_labels": True},
-        {
-            "labels",
-            "design_score",
-            "is_good_performance",
-            "is_physically_feasible",
-            "is_acceptable",
-            "is_useful",
-        },
-    ),
 ]
 
 
@@ -150,7 +137,7 @@ _RETENTION_EXPECTATIONS = [
 def test_retention_flags_select_only_requested_observations(
     component: bool, flags: dict[str, bool], retained: set[str]
 ) -> None:
-    """Grouped and individual controls retain the requested observations and leave others None.
+    """Each retention control keeps its requested observation and leaves the others None.
 
     The rows 0.2 and 0.8 have performance deficits -0.3 and 0.3 against the limit 0.5.
     """
@@ -201,7 +188,6 @@ def test_retention_flags_select_only_requested_observations(
     for name in (
         "evaluated_samples",
         "evaluation",
-        "labels",
         "evaluation_output",
         "design_score",
         "is_good_performance",
@@ -214,8 +200,6 @@ def test_retention_flags_select_only_requested_observations(
             assert value is None
         elif name == "evaluation":
             np.testing.assert_allclose(value.performance_deficit, [[-0.3], [0.3]], atol=1e-12)
-        elif name == "labels":
-            np.testing.assert_array_equal(value.is_acceptable, [True, False])
         elif name == "evaluation_output":
             np.testing.assert_array_equal(value["cost"], [2, 3])
         elif name in {"evaluated_samples", "design_score"}:
@@ -419,6 +403,128 @@ def test_workflow_model_budget_spans_iterations_and_keeps_compact_work(component
     assert result.termination_reason is SsoTerminationReason.WORK_LIMIT
 
 
+def _useful_below(samples: np.ndarray) -> DesignEvaluation:
+    """Accept every row; rows with x0 above 0.6 are physically infeasible, so not useful."""
+    return DesignEvaluation(-np.ones((len(samples), 1)), samples[:, :1] - 0.6)
+
+
+def _end_only_run(component: bool, iterations: int, model_work: ModelWorkPolicy) -> Box:
+    """Run an END_ONLY consolidation search on [0, 1] and return the box of its result."""
+    common = dict(
+        maximum_exploration_iterations=0,
+        maximum_consolidation_iterations=iterations,
+        number_samples=8,
+        apply_leanness=LeannessPolicy.END_ONLY,
+        model_work=model_work,
+    )
+    domain = Box([0.0], [1.0])
+    if component:
+        result = optimize_components(
+            _useful_below,
+            domain,
+            domain,
+            ComponentLayout(([0],), 1),
+            options=ComponentSsoOptions(**common, use_padding=False),
+            rng=3,
+        )
+        return result.candidate_regions[0].sampling_box
+    return optimize_box(
+        _useful_below, domain, domain, options=BoxSsoOptions(**common), rng=3
+    ).candidate_box
+
+
+@pytest.mark.parametrize("component", [False, True])
+def test_end_only_leanness_applies_after_a_model_work_stop(component: bool) -> None:
+    """A run stopped by its model-row cap still removes geometry that no useful row supports.
+
+    The cap of 8 rows admits one 8-row consolidation iteration, then stops the run with
+    work-limit. The final leanness must then give the geometry of an uncapped run with that
+    one completed iteration. Without leanness, the box would keep its infeasible part above
+    x0 = 0.6.
+    """
+    capped = _end_only_run(component, 3, ModelWorkPolicy(8))
+    uncapped = _end_only_run(component, 1, ModelWorkPolicy())
+    np.testing.assert_allclose(capped.as_array(), uncapped.as_array(), rtol=0, atol=1e-12)
+    assert capped.upper[0] < 1.0
+
+
+def test_evaluator_model_work_cap_limits_each_call_inside_a_run() -> None:
+    """An evaluator cap of 8 rows limits each 4-row call, not the 12-row run.
+
+    Each call reports its own 4 rows, and the run reports all 12 rows.
+    """
+    evaluator = MultiFidelityEvaluator(
+        _constant,
+        _constant,
+        lambda samples, evaluation: np.zeros(len(samples), dtype=bool),
+        model_work=ModelWorkPolicy(8),
+    )
+    domain = Box([0.0], [1.0])
+    result = optimize_box(
+        evaluator,
+        domain,
+        domain,
+        options=BoxSsoOptions(
+            maximum_exploration_iterations=0,
+            maximum_consolidation_iterations=3,
+            number_samples=4,
+            save_evaluation_output=True,
+        ),
+        rng=1,
+    )
+    assert result.termination_reason is SsoTerminationReason.ITERATION_LIMIT
+    assert result.model_work.total_rows == 12
+    assert [record.evaluation_output.model_work.total_rows for record in result.iterations] == [
+        4,
+        4,
+        4,
+    ]
+
+
+def test_nested_optimizer_keeps_its_own_cap_and_counts_in_the_enclosing_call() -> None:
+    """A capped run inside an evaluator call stops at its own cap and reports its own rows.
+
+    The inner run allows 4 model rows: two 2-row consolidation iterations, then work-limit.
+    The enclosing multifidelity call counts the same 4 rows in its own summary.
+    """
+    inner_results = []
+
+    class InnerRunEvaluator:
+        """Run one capped box optimization for each call; return satisfied deficits."""
+
+        model_work_is_composite = True
+
+        def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
+            """Run the inner optimizer, then report every row as satisfied."""
+            domain = Box([0.0], [1.0])
+            inner_results.append(
+                optimize_box(
+                    _constant,
+                    domain,
+                    domain,
+                    options=BoxSsoOptions(
+                        maximum_exploration_iterations=0,
+                        maximum_consolidation_iterations=3,
+                        number_samples=2,
+                        model_work=ModelWorkPolicy(4),
+                    ),
+                    rng=1,
+                )
+            )
+            return DesignEvaluation(-np.ones((len(samples), 1)), np.empty((len(samples), 0)))
+
+    output = MultiFidelityEvaluator(
+        InnerRunEvaluator(),
+        _constant,
+        lambda samples, evaluation: np.zeros(len(samples), dtype=bool),
+    ).evaluate(np.zeros((1, 1)))
+    (inner,) = inner_results
+    assert inner.termination_reason is SsoTerminationReason.WORK_LIMIT
+    assert inner.model_work.total_rows == 4
+    assert len(inner.iterations) == 2
+    assert output.metadata.model_work.total_rows == 4
+
+
 @pytest.mark.parametrize("component", [False, True])
 def test_total_and_phase_budgets_count_actual_evaluated_rows(component: bool) -> None:
     """Explicit iteration limits cannot override total or additional phase caps."""
@@ -438,7 +544,6 @@ def test_total_and_phase_budgets_count_actual_evaluated_rows(component: bool) ->
         maximum_exploration_evaluations=3,
         maximum_consolidation_evaluations=6,
         apply_leanness=LeannessPolicy.NEVER,
-        random_state=2,
     )
     if component:
         result = optimize_components(
@@ -449,10 +554,11 @@ def test_total_and_phase_budgets_count_actual_evaluated_rows(component: bool) ->
             options=ComponentSsoOptions(
                 **kwargs, use_shape_samples_exploration=False, use_shape_samples_consolidation=False
             ),
+            rng=2,
         )
     else:
         result = optimize_box(
-            counting, Box([0], [1]), Box([0], [1]), options=BoxSsoOptions(**kwargs)
+            counting, Box([0], [1]), Box([0], [1]), options=BoxSsoOptions(**kwargs), rng=2
         )
     assert evaluated_rows == 9
     assert sum(item.number_evaluated_samples for item in result.iterations) == 9

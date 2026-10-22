@@ -7,7 +7,7 @@ This module also provides mapping, surrogate, multi-fidelity, and compensation a
 A deficit at or below zero satisfies its requirement. A positive deficit indicates a violation.
 An empty matrix with shape ``(n_samples, 0)`` confirms that no requirements of that type exist.
 ``None`` indicates optional metadata or data that was not retained.
-An adapter translates one model interface into the evaluator input and result rules.
+An adapter translates one model interface into the evaluator interface.
 A surrogate is a fitted approximation to an expensive model.
 Multi-fidelity evaluation combines approximate and detailed models to reduce detailed model work.
 
@@ -29,32 +29,39 @@ from designopt.core import (
     BottomUpMapping,
     CallableMapping,
     DeficitScoringPolicy,
+    DesignEvaluation,
     DesignEvaluator,
     MappingResult,
+    RequirementSpace,
     SurrogateMapping,
     coerce_evaluation,
     coerce_mapping_result,
+    measure_to_deficit,
+    requirement_space_labels,
 )
-from designopt.core import deficit_to_label_score as deficit_to_label_score
-from designopt.core import measure_to_deficit as measure_to_deficit
-from designopt.core import requirement_space_labels as requirement_space_labels
-from designopt.core.arrays import ImmutableArrayRecord, as_float_array, as_samples
+from designopt.core.arrays import (
+    BoolArray,
+    FloatArray,
+    ImmutableArrayRecord,
+    IntArray,
+    as_float_array,
+    as_samples,
+)
 from designopt.core.configuration import clone_configuration
 from designopt.core.evaluation import ScoreFunction, ScoreOptions, finite_solver_residuals
 from designopt.core.geometry import Box
 from designopt.core.mapping import Predictor
 from designopt.core.regions import prepare_distance_metric
 
-from ._work import ModelWorkPolicy, ModelWorkSummary, _model_work_operation, _ModelWorkBudget
-from .evaluation_schema import EvaluationSchema, combine_schemas, evaluator_schema, observed_schema
-from .models import (
-    BoolArray,
-    DesignEvaluation,
-    DesignLabels,
-    FloatArray,
-    IntArray,
-    RequirementSpace,
+from .model_work import (
+    ModelWorkPolicy,
+    ModelWorkSummary,
+    WorkChannel,
+    _charge_model_rows,
+    _model_work_operation,
+    _ModelWorkLedger,
 )
+from .models import DesignLabels
 
 
 @runtime_checkable
@@ -62,8 +69,10 @@ class CompositeDesignEvaluator(DesignEvaluator, Protocol):
     """Advertise logical aggregation with separately counted rows evaluated by the underlying model.
 
     Implementations set ``model_work_is_composite=True`` and route every actual
-    model call through :func:`evaluate`. An operation-wide ``ModelWorkPolicy``
-    then rejects calls before underlying model evaluation, including nested composite adapters.
+    model call through :func:`evaluate`. The leaf calls then count the model rows, and the
+    composite call itself counts none. A ``ModelWorkPolicy`` of the composite evaluator or of
+    an enclosing operation rejects a leaf call before its model runs, also through nested
+    composite adapters.
     """
 
     model_work_is_composite: ClassVar[bool]
@@ -74,8 +83,6 @@ def evaluate(
     samples: FloatArray,
     *,
     model_work: ModelWorkPolicy | None = None,
-    _work_budget: _ModelWorkBudget | None = None,
-    _channel: str = "base",
 ) -> DesignEvaluation:
     """Evaluate samples through an evaluator object or ordinary function or callable object.
 
@@ -89,8 +96,9 @@ def evaluate(
     samples : numpy.ndarray, shape (n_samples, n_variables)
         Designs to evaluate.
     model_work : ModelWorkPolicy, optional
-        Actual underlying-model row cap for this operation, shared by nested
-        composite calls. Ordinary evaluators charge their requested rows.
+        Actual underlying-model row cap for this call, including the rows of nested
+        composite calls. ``None`` adds no cap of its own. An ordinary evaluator counts its
+        requested rows; a composite evaluator counts the rows of its leaf calls.
 
     Returns
     -------
@@ -103,17 +111,57 @@ def evaluate(
     TypeError
         If the evaluator result has none of the forms that ``coerce_evaluation`` accepts.
     ModelWorkLimitError
-        If an underlying-model batch would exceed the actual-work cap. Its summary
-        reports prior attempted model rows; rejected rows do not consume work.
+        If an underlying-model batch would exceed this call's cap or the cap of an enclosing
+        operation. Its summary reports the rows that the limited operation completed before
+        the batch; rejected rows do not consume work.
+
+    Notes
+    -----
+    An operation is an optimizer run, a composite evaluator call, or a call of this function
+    with ``model_work``. Every model row counts in each enclosing operation, so an
+    operation's ``model_work`` summary includes the rows of the operations inside it. Each
+    cap limits only the rows of its own operation.
     """
 
     samples = as_samples(samples)
-    if model_work is not None and not isinstance(model_work, ModelWorkPolicy):
+    if model_work is None:
+        return _evaluate_rows(evaluator, samples, "base")
+    if not isinstance(model_work, ModelWorkPolicy):
         raise TypeError("model_work must be ModelWorkPolicy or None")
-    with _model_work_operation(model_work or ModelWorkPolicy(), _work_budget) as budget:
-        if not getattr(evaluator, "model_work_is_composite", False):
-            budget.charge(samples.shape[0], _channel)
-        raw = evaluator.evaluate(samples) if hasattr(evaluator, "evaluate") else evaluator(samples)
+    with _model_work_operation(model_work):
+        return _evaluate_rows(evaluator, samples, "base")
+
+
+def _evaluate_rows(
+    evaluator: DesignEvaluator | Callable[[FloatArray], object],
+    samples: FloatArray,
+    channel: WorkChannel,
+) -> DesignEvaluation:
+    """Count the model rows of one batch in the active operations, then evaluate the batch.
+
+    Parameters
+    ----------
+    evaluator : DesignEvaluator or callable
+        Evaluator object or function, as in :func:`evaluate`.
+    samples : FloatArray
+        Validated finite design matrix with one sample per row.
+    channel : {"low", "high", "base"}
+        Row category for an ordinary evaluator: low fidelity, high fidelity, or ordinary.
+        A composite evaluator counts the rows of its own leaf calls instead.
+
+    Returns
+    -------
+    DesignEvaluation
+        Deficits with one row per sample, converted by :func:`designopt.core.coerce_evaluation`.
+
+    Raises
+    ------
+    ModelWorkLimitError
+        If the batch would exceed the cap of an active operation. The model is not called.
+    """
+    if not getattr(evaluator, "model_work_is_composite", False):
+        _charge_model_rows(samples.shape[0], channel)
+    raw = evaluator.evaluate(samples) if hasattr(evaluator, "evaluate") else evaluator(samples)
     return coerce_evaluation(raw, samples.shape[0])
 
 
@@ -131,17 +179,23 @@ def label_evaluation(
     evaluation : DesignEvaluation
         Performance and physical-feasibility deficit matrices.
     requirement_space : RequirementSpace, default=RequirementSpace.OMEGA_2
-        Rule combining good performance and physical feasibility into
-        acceptable and useful masks.
+        Rule combining good performance and physical feasibility into acceptable and useful
+        masks.
     performance_scoring, physical_scoring : DeficitScoringPolicy, optional
-        Performance and physical-deficit weights and scoring functions and configured function
-        options. Omission selects current
-        defaults; custom rank signs do not change Boolean satisfaction.
+        Performance and physical-deficit weights, scoring functions, and configured function
+        options. Omission selects the default policy. Custom rank signs do not change Boolean
+        satisfaction.
 
     Returns
     -------
     DesignLabels
         One-dimensional arrays aligned with evaluation rows.
+
+    Raises
+    ------
+    TypeError
+        If ``performance_scoring`` or ``physical_scoring`` is neither a
+        ``DeficitScoringPolicy`` nor ``None``.
     """
 
     for name, policy in (
@@ -383,11 +437,22 @@ class MappingEvaluator(ImmutableArrayRecord):
         )
 
     def _mapping_response(self, samples: FloatArray) -> MappingResult:
-        """Invoke a mapping object or adapt an ordinary function or object that can be called.
+        """Call the mapping object, or adapt a plain function through ``CallableMapping``.
 
         Convert a ``response`` result with :func:`designopt.core.coerce_mapping_result`, the
         same conversion that :class:`~designopt.core.CallableMapping` applies to a function
         result. Both mapping forms therefore accept the same result forms.
+
+        Parameters
+        ----------
+        samples : FloatArray, shape (n_samples, n_variables)
+            Validated finite designs, one sample per row.
+
+        Returns
+        -------
+        MappingResult
+            Performance and physical measures with ``n_samples`` rows, and the mapping
+            metadata.
         """
         if hasattr(self.mapping, "response"):
             return coerce_mapping_result(self.mapping.response(samples), samples.shape[0])
@@ -400,8 +465,27 @@ def _measure_deficit(
     upper: object,
     options: MeasureDeficitOptions,
 ) -> tuple[FloatArray, FloatArray]:
-    """Convert measures and preserve explicit model rejection independently of active limits."""
-    deficit, factor = measure_to_deficit(
+    """Convert measures and preserve explicit model rejection independently of active limits.
+
+    A mapping returns ``+inf`` to reject a design, so ``reject_positive_infinity=True`` gives
+    every ``+inf`` measure a ``+inf`` deficit, also in columns without an active upper limit.
+
+    Parameters
+    ----------
+    measure : numpy.ndarray
+        Real measure matrix without NaN, with one design per row.
+    lower, upper : array_like
+        Scalar or per-measure limits accepted by :func:`designopt.core.measure_to_deficit`.
+    options : MeasureDeficitOptions
+        Normalization factor, weights, and observed-normalization switch for this group.
+
+    Returns
+    -------
+    deficit, normalization_factor : numpy.ndarray
+        Weighted signed deficits with the shape of ``measure``, and the factor used for each
+        measure column.
+    """
+    return measure_to_deficit(
         measure,
         lower,
         upper,
@@ -410,22 +494,25 @@ def _measure_deficit(
         weight_lower_limit=options.weight_lower_limit,
         weight_upper_limit=options.weight_upper_limit,
         normalize_with_measure=options.normalize_with_measure,
+        reject_positive_infinity=True,
     )
-    deficit[measure == np.inf] = np.inf
-    return deficit, factor
 
 
 @dataclass(frozen=True, slots=True, eq=False)
 class FastForwardEvaluationOutput(MappingEvaluationOutput):
-    """Raw predictions and explicit range-validity evidence.
+    """Raw predicted deficits and the prediction-range evidence of a fast-forward evaluation.
 
-    Raw deficits retain the declared model requirement column layout. When range
-    rejection is enabled, the returned effective deficits have one additional
-    model-validity requirement in each modeled response group.
+    When range rejection is enabled, an out-of-range row has ``+inf`` in every deficit column
+    of its response group. The raw deficits keep the predicted margins of that row.
     Performance and physical feasibility form separate groups, each supplied by its own model.
-    Each group receives one validity column, regardless of how many quantity columns its model
-    returns. ``None`` masks mean range
-    validity was not checked; a false mask identifies an untrusted prediction.
+
+    Attributes
+    ----------
+    raw_performance_deficit, raw_physical_feasibility_deficit : FloatArray
+        Deficits before range rejection, with the same shape as the returned deficits.
+    performance_prediction_range_valid, physical_prediction_range_valid : BoolArray or None
+        One entry per row: true inside the trusted prediction box. ``None`` means that the
+        range of that group was not checked.
     """
 
     raw_performance_deficit: FloatArray
@@ -433,40 +520,25 @@ class FastForwardEvaluationOutput(MappingEvaluationOutput):
     performance_prediction_range_valid: BoolArray | None
     physical_prediction_range_valid: BoolArray | None
 
-    @property
-    def performance_validity_column(self) -> int | None:
-        """Identify the explicit validity requirement in effective performance."""
-        return (
-            None
-            if self.performance_prediction_range_valid is None
-            else self.raw_performance_deficit.shape[1]
-        )
-
-    @property
-    def physical_validity_column(self) -> int | None:
-        """Identify the explicit validity requirement in effective physical deficits."""
-        return (
-            None
-            if self.physical_prediction_range_valid is None
-            else self.raw_physical_feasibility_deficit.shape[1]
-        )
-
 
 @dataclass(frozen=True, slots=True, eq=False)
 class FastForwardEvaluator(ImmutableArrayRecord):
     """Evaluate independent fast-forward surrogate models.
 
     Unlike :class:`MappingEvaluator`, this adapter accepts default *deficits*
-    when a model is absent.  It can also mark predictions outside the bounding
-    box of requirement-satisfying training designs as bad.
+    when a model is absent.  It can also reject predictions outside the bounding
+    box of requirement-satisfying training designs.
     A surrogate is a fitted approximation used to predict model quantities.
     The trusted prediction box encloses training designs that satisfy the configured requirements.
     Performance and physical models have separate boxes. The box screens prediction range; it does
     not certify accuracy.
     An axis-aligned box can contain interiors unsupported by training evidence and exclude useful
     extrapolation.
-    The validity requirement records that screening policy; it does not prove the predicted
-    quantities are accurate.
+    With range rejection, an out-of-range row gets ``+inf`` in every deficit column of that
+    response group. ``+inf`` is the evaluator rejection signal: the row has no usable estimate,
+    so labels treat it as model rejected, and :class:`MultiFidelityEvaluator` sends it to high
+    fidelity. The rejection records the screening policy; it does not prove that the predicted
+    quantities are inaccurate. The output metadata keeps the raw predicted deficits.
 
     Attributes
     ----------
@@ -491,8 +563,8 @@ class FastForwardEvaluator(ImmutableArrayRecord):
     physical_default_deficit : object | None
         Deficit row repeated when no physical model is supplied.
     treat_designs_outside_prediction_range_as_bad : bool
-        Whether each response group with a supplied model appends one model-validity requirement.
-        Performance and physical-feasibility groups each receive at most one such column.
+        Whether each response group with a supplied model rejects out-of-range rows with
+        ``+inf`` in every deficit column of that group. The default is False.
     empty_prediction_range_policy : {"error", "reject_all"}, default="error"
         Fail when no training row satisfies the configured limits, or explicitly
         classify every prediction as outside the trusted range.
@@ -536,46 +608,6 @@ class FastForwardEvaluator(ImmutableArrayRecord):
                 object.__setattr__(self, name, as_float_array(value, name=name))
         ImmutableArrayRecord.__post_init__(self)
 
-    def get_channel_schema(self) -> EvaluationSchema:
-        """Declare known surrogate widths and range roles without prediction work.
-
-        Use stored training-measure columns for supplied models. Use configured
-        default deficit widths for absent models. Unavailable model widths remain
-        ``None``. Range rejection appends a final validity role to each known
-        modeled group.
-
-        Returns
-        -------
-        EvaluationSchema
-            Known effective widths and zero-based appended validity roles.
-        """
-        widths: list[int | None] = []
-        roles: list[int | None] = []
-        for model, default in (
-            (self.performance_model, self.performance_default_deficit),
-            (self.physical_model, self.physical_default_deficit),
-        ):
-            width: int | None = None
-            if model is None:
-                width = 0 if default is None else int(np.asarray(default).size)
-            else:
-                measures = getattr(model, "measures", None)
-                if measures is not None:
-                    training = np.asarray(measures)
-                    if training.ndim == 2:
-                        width = training.shape[1]
-            role = None
-            if (
-                width is not None
-                and model is not None
-                and self.treat_designs_outside_prediction_range_as_bad
-            ):
-                role = width
-                width += 1
-            widths.append(width)
-            roles.append(role)
-        return EvaluationSchema(widths[0], widths[1], roles[0], roles[1])
-
     def evaluate(self, samples: FloatArray) -> DesignEvaluation:
         """Predict and convert a design array with one sample per row to deficits.
 
@@ -587,10 +619,10 @@ class FastForwardEvaluator(ImmutableArrayRecord):
         Returns
         -------
         DesignEvaluation
-            Surrogate deficits. Range checking adds one validity column per supplied model,
-            separately for performance and physical feasibility. Configured defaults replace absent
-            models;
-            absent defaults produce zero-column deficit matrices.
+            Surrogate deficits with one column per predicted quantity. With range checking,
+            each out-of-range row has ``+inf`` in every column of the checked group.
+            Configured defaults replace absent models; absent defaults produce zero-column
+            deficit matrices. The metadata is a :class:`FastForwardEvaluationOutput`.
 
         Raises
         ------
@@ -646,7 +678,8 @@ class FastForwardEvaluator(ImmutableArrayRecord):
                     self.empty_prediction_range_policy,
                 )
                 performance_valid = ~outside
-                performance = np.column_stack((performance, np.where(outside, 1.0, -np.inf)))
+                # An out-of-range row is rejected in every requirement of its group.
+                performance[outside, :] = np.inf
             if self.physical_model is not None:
                 outside = _outside_prediction_range(
                     self.physical_model,
@@ -657,9 +690,9 @@ class FastForwardEvaluator(ImmutableArrayRecord):
                     self.empty_prediction_range_policy,
                 )
                 physical_valid = ~outside
-                physical = np.column_stack((physical, np.where(outside, 1.0, -np.inf)))
+                physical[outside, :] = np.inf
         metadata = cast(MappingEvaluationOutput, base.metadata)
-        result = DesignEvaluation(
+        return DesignEvaluation(
             performance,
             physical,
             FastForwardEvaluationOutput(
@@ -674,12 +707,34 @@ class FastForwardEvaluator(ImmutableArrayRecord):
                 physical_valid,
             ),
         )
-        observed_schema(result, self.get_channel_schema())
-        return result
 
 
 def _repeat_deficit_default(value: object | None, n_sample: int, name: str) -> FloatArray:
-    """Repeat one configured deficit row for every requested sample."""
+    """Repeat one configured deficit row for every requested sample.
+
+    A fast-forward evaluator uses this row when the response group has no model. NaN and
+    ``+inf`` are rejected: a configured default is a known deficit, not a model rejection.
+
+    Parameters
+    ----------
+    value : array_like or None
+        Default deficits, one per quantity. ``None`` or an empty array means the group has
+        no quantities.
+    n_sample : int
+        Nonnegative number of sample rows.
+    name : str
+        Option name used in the error message.
+
+    Returns
+    -------
+    FloatArray, shape (n_sample, n_quantities)
+        The default row repeated once per sample, or an ``(n_sample, 0)`` matrix.
+
+    Raises
+    ------
+    ValueError
+        If the row contains NaN or positive infinity.
+    """
     if value is None or np.asarray(value).size == 0:
         return np.empty((n_sample, 0), dtype=float)
     row = np.asarray(value, dtype=float).reshape(1, -1)
@@ -696,7 +751,38 @@ def _outside_prediction_range(
     upper: object,
     empty_policy: Literal["error", "reject_all"] = "error",
 ) -> BoolArray:
-    """Mark predictions outside the satisfying-training-design bounding box."""
+    """Mark predictions outside the satisfying-training-design bounding box.
+
+    A training row satisfies the requirements when every one of its measures lies inside
+    ``[lower, upper]``. The trusted box is the smallest axis-aligned box that contains those
+    rows. A sample outside that box in any coordinate is outside the prediction range.
+
+    Parameters
+    ----------
+    model : object
+        Fitted predictor with ``design_samples`` (training designs, one row per design) and
+        ``measures`` (training measures, one row per design).
+    samples : FloatArray, shape (n_samples, n_variables)
+        Designs to check.
+    prediction_width : int
+        Number of predicted quantities. It must equal the number of training measure columns.
+    lower, upper : array_like
+        Scalar or per-quantity measure limits.
+    empty_policy : {"error", "reject_all"}, default="error"
+        Action when no training row satisfies the limits: raise, or mark every sample
+        outside the range.
+
+    Returns
+    -------
+    BoolArray, shape (n_samples,)
+        True for a sample outside the trusted box.
+
+    Raises
+    ------
+    ValueError
+        If the model has no training rows or measures, they are misaligned or not finite, or
+        no training row satisfies the limits and ``empty_policy`` is ``"error"``.
+    """
     train_samples = getattr(model, "design_samples", None)
     train_measures = getattr(model, "measures", None)
     if train_samples is None or train_measures is None:
@@ -731,31 +817,26 @@ def _outside_prediction_range(
 
 @dataclass(frozen=True, slots=True, eq=False)
 class MultiFidelityOutput(ImmutableArrayRecord):
-    """Decision mask and retained low- and high-fidelity metadata.
-
-    ``high_output`` is ``None`` when no sample was selected for high fidelity.
+    """Selection mask, retained low- and high-fidelity metadata, and the model work of one call.
 
     Attributes
     ----------
     is_uncertain : BoolArray
-        One Boolean state or one Boolean classification per sample row.
+        One entry per sample row: true for rows that high fidelity evaluated. It combines the
+        decision mask with the rows that have a ``+inf`` low-fidelity deficit.
     low_output : object | None
-        Raw auxiliary output returned by the low-fidelity evaluator.
+        Raw auxiliary output returned by the low-fidelity evaluator for every row.
     high_output : object | None
-        Raw auxiliary output returned for high-fidelity rows.
-    raw_performance_deficit, raw_physical_feasibility_deficit : FloatArray or None
-        Combined ordinary requirement deficits without appended validity columns.
-        The evaluator preserves these rows through nested compositions.
+        Raw auxiliary output returned for high-fidelity rows. ``None`` when no row was selected.
+    model_work : ModelWorkSummary
+        Actual low- and high-fidelity model rows of this ``evaluate()`` call only. An enclosing
+        operation, such as an optimizer run, also counts these rows in its own summary.
     """
 
     is_uncertain: BoolArray
     low_output: object | None
     high_output: object | None
-    performance_validity_column: int | None = None
-    physical_validity_column: int | None = None
     model_work: ModelWorkSummary = field(default_factory=ModelWorkSummary)
-    raw_performance_deficit: FloatArray | None = None
-    raw_physical_feasibility_deficit: FloatArray | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -774,59 +855,40 @@ class MultiFidelityEvaluator:
     Low fidelity uses an approximate model; high fidelity uses a more detailed model.
     The selection mask contains true for rows that require high-fidelity replacement.
     A callable object provides a __call__ method so it accepts inputs like a function.
-    Optional schema declarations establish requirement meanings before row selection.
-    High-only declared validity columns appear as neutral ``-Inf`` in low-only rows.
-    Known empty batches retain widths without model or decision work. Unknown child
-    widths remain unavailable until actual responses establish them.
+
+    Every row with a ``+inf`` low-fidelity deficit, in either response group, also goes to
+    high fidelity, whatever the decision returns. ``+inf`` is the rejection signal of an
+    evaluator: the row has no usable low-fidelity estimate, for example outside the trusted
+    range of a :class:`FastForwardEvaluator`. Such a row gives no evidence about the system,
+    so the high-fidelity model decides it. This rule can add high-fidelity
+    model rows beyond the rows that the decision selects.
 
     Attributes
     ----------
     low_fidelity : DesignEvaluator
         Evaluator applied to every input row.
     high_fidelity : DesignEvaluator
-        Evaluator applied only to rows selected by ``decision``.
+        Evaluator applied only to the selected rows. It must return the same number of
+        columns as ``low_fidelity`` in each response group.
     decision : Callable[[FloatArray, DesignEvaluation], BoolArray]
         Function or callable object called as ``decision(samples, low_evaluation)``. It returns
-        the high-fidelity selection mask aligned with input rows.
-    low_schema, high_schema : EvaluationSchema or None
-        Optional declarations for opaque child evaluators. Otherwise, query an
-        optional child ``get_channel_schema()`` method without model work.
+        the high-fidelity selection mask aligned with input rows. An empty batch does not call it.
+    model_work : ModelWorkPolicy, default=ModelWorkPolicy()
+        Cap on the actual low- and high-fidelity model rows of each ``evaluate()`` call. Each
+        call starts its own count, also inside an optimizer run; the run's own
+        ``model_work`` option limits the whole run. The default sets no cap.
     """
 
     low_fidelity: DesignEvaluator
     high_fidelity: DesignEvaluator
     decision: Callable[[FloatArray, DesignEvaluation], BoolArray]
     model_work: ModelWorkPolicy = field(default_factory=ModelWorkPolicy)
-    low_schema: EvaluationSchema | None = None
-    high_schema: EvaluationSchema | None = None
     model_work_is_composite: ClassVar[bool] = True
 
     def __post_init__(self) -> None:
         """Validate operation settings separately from supplied functions and objects."""
         if not isinstance(self.model_work, ModelWorkPolicy):
             raise TypeError("model_work must be ModelWorkPolicy")
-        for declaration in (self.low_schema, self.high_schema):
-            if declaration is not None and not isinstance(declaration, EvaluationSchema):
-                raise TypeError("child schemas must be EvaluationSchema or None")
-
-    def get_channel_schema(self) -> EvaluationSchema:
-        """Reconcile child declarations without invoking their models.
-
-        Returns
-        -------
-        EvaluationSchema
-            Common widths and validity roles. A group remains unknown if either
-            child does not declare its width.
-
-        Raises
-        ------
-        ValueError
-            If known child raw requirement counts differ.
-        """
-        return combine_schemas(
-            evaluator_schema(self.low_fidelity, self.low_schema),
-            evaluator_schema(self.high_fidelity, self.high_schema),
-        )
 
     def evaluate(self, samples: FloatArray) -> DesignEvaluation:
         """Evaluate all rows cheaply and selected uncertain rows accurately.
@@ -834,188 +896,62 @@ class MultiFidelityEvaluator:
         Parameters
         ----------
         samples : FloatArray
-            Values with samples on the first axis.
+            Finite design matrix with one sample per row.
 
         Returns
         -------
         DesignEvaluation
-            Combined low- and high-fidelity deficits aligned with ``samples``.
-        """
-        with _model_work_operation(self.model_work) as budget:
-            result = self._evaluate(samples)
-            return replace(
-                result,
-                metadata=replace(
-                    cast(MultiFidelityOutput, result.metadata), model_work=budget.summary()
-                ),
-            )
+            Combined low- and high-fidelity deficits aligned with ``samples``. The metadata is
+            a :class:`MultiFidelityOutput` with the model rows of this call.
 
-    def _evaluate(self, samples: FloatArray) -> DesignEvaluation:
-        """Combine approximate-model and detailed-model outputs within the enclosing model-work
-        operation.
+        Raises
+        ------
+        TypeError
+            If the decision does not return a Boolean mask.
+        ValueError
+            If the mask has the wrong shape, or the two evaluators return different numbers of
+            columns in a response group.
+        ModelWorkLimitError
+            If a model batch would exceed ``model_work`` or the cap of an enclosing operation.
         """
         samples = as_samples(samples)
-        low_declaration = evaluator_schema(self.low_fidelity, self.low_schema)
-        high_declaration = evaluator_schema(self.high_fidelity, self.high_schema)
-        combine_schemas(low_declaration, high_declaration)
-        if (
-            samples.shape[0] == 0
-            and low_declaration.performance_width is not None
-            and low_declaration.physical_width is not None
-        ):
-            low = DesignEvaluation(
-                np.empty((0, low_declaration.performance_width)),
-                np.empty((0, low_declaration.physical_width)),
+        with _model_work_operation(self.model_work) as ledger:
+            low = _evaluate_rows(self.low_fidelity, samples, "low")
+            performance = low.performance_deficit.copy()
+            physical = low.physical_feasibility_deficit.copy()
+            if samples.shape[0] == 0:
+                uncertain = np.zeros(0, dtype=bool)
+            else:
+                uncertain = np.asarray(self.decision(samples, low))
+                if uncertain.dtype != np.bool_:
+                    raise TypeError("multi-fidelity decision must return a Boolean mask")
+                if uncertain.shape != (samples.shape[0],):
+                    raise ValueError("multi-fidelity decision must return shape (n_samples,)")
+            # A low-fidelity rejection is not an estimate, so high fidelity decides the row.
+            uncertain = (
+                uncertain
+                | np.any(performance == np.inf, axis=1)
+                | np.any(physical == np.inf, axis=1)
             )
-        else:
-            low = evaluate(self.low_fidelity, samples, _channel="low")
-        low_layout = observed_schema(low, low_declaration)
-        performance = low.performance_deficit.copy()
-        physical = low.physical_feasibility_deficit.copy()
-        performance_validity = low_layout.performance_validity_column
-        physical_validity = low_layout.physical_validity_column
-        if high_declaration.performance_width is not None:
-            performance, _, performance_validity = _align_validity_requirement(
+            high_output: object | None = None
+            if np.any(uncertain):
+                high = _evaluate_rows(self.high_fidelity, samples[uncertain], "high")
+                for name, low_values, high_values in (
+                    ("performance", performance, high.performance_deficit),
+                    ("physical-feasibility", physical, high.physical_feasibility_deficit),
+                ):
+                    if high_values.shape[1] != low_values.shape[1]:
+                        raise ValueError(
+                            f"high- and low-fidelity {name} deficits must have equal widths"
+                        )
+                performance[uncertain] = high.performance_deficit
+                physical[uncertain] = high.physical_feasibility_deficit
+                high_output = high.metadata
+            return DesignEvaluation(
                 performance,
-                np.empty((0, high_declaration.performance_width)),
-                performance_validity,
-                high_declaration.performance_validity_column,
-                "performance",
-            )
-        if high_declaration.physical_width is not None:
-            physical, _, physical_validity = _align_validity_requirement(
                 physical,
-                np.empty((0, high_declaration.physical_width)),
-                physical_validity,
-                high_declaration.physical_validity_column,
-                "physical",
+                MultiFidelityOutput(uncertain, low.metadata, high_output, ledger.summary()),
             )
-        decision_evaluation = DesignEvaluation(performance, physical, low.metadata)
-        selected = (
-            np.zeros(0, dtype=bool)
-            if samples.shape[0] == 0
-            else self.decision(samples, decision_evaluation)
-        )
-        uncertain = np.asarray(selected)
-        if uncertain.dtype != np.bool_:
-            raise TypeError("multi-fidelity decision must return a Boolean mask")
-        if uncertain.shape != (samples.shape[0],):
-            raise ValueError("multi-fidelity decision must return shape (n_samples,)")
-        raw_performance = _multifidelity_raw_evidence(low, low_layout, "performance")
-        raw_physical = _multifidelity_raw_evidence(low, low_layout, "physical")
-        high_output: object | None = None
-        if np.any(uncertain):
-            high = evaluate(self.high_fidelity, samples[uncertain], _channel="high")
-            high_layout = observed_schema(high, high_declaration)
-            performance, high_performance, performance_validity = _align_validity_requirement(
-                performance,
-                high.performance_deficit,
-                performance_validity,
-                high_layout.performance_validity_column,
-                "performance",
-            )
-            physical, high_physical, physical_validity = _align_validity_requirement(
-                physical,
-                high.physical_feasibility_deficit,
-                physical_validity,
-                high_layout.physical_validity_column,
-                "physical",
-            )
-            performance[uncertain] = high_performance
-            physical[uncertain] = high_physical
-            raw_performance[uncertain] = _multifidelity_raw_evidence(
-                high, high_layout, "performance"
-            )
-            raw_physical[uncertain] = _multifidelity_raw_evidence(high, high_layout, "physical")
-            high_output = high.metadata
-        return DesignEvaluation(
-            performance,
-            physical,
-            MultiFidelityOutput(
-                uncertain,
-                low.metadata,
-                high_output,
-                performance_validity,
-                physical_validity,
-                raw_performance_deficit=raw_performance,
-                raw_physical_feasibility_deficit=raw_physical,
-            ),
-        )
-
-
-def _multifidelity_raw_evidence(
-    evaluation: DesignEvaluation, schema: EvaluationSchema, name: str
-) -> FloatArray:
-    """Resolve row-aligned ordinary deficits without a final validity requirement.
-
-    Parameters
-    ----------
-    evaluation : DesignEvaluation
-        Original child result and metadata.
-    schema : EvaluationSchema
-        Observed child widths and validated final validity roles.
-    name : {"performance", "physical"}
-        Response group whose raw evidence is needed.
-
-    Returns
-    -------
-    FloatArray
-        Independent ordinary deficit matrix with one row per child sample.
-
-    Raises
-    ------
-    ValueError
-        If declared raw evidence has contradictory rows or ordinary widths.
-    """
-    values = (
-        evaluation.performance_deficit
-        if name == "performance"
-        else evaluation.physical_feasibility_deficit
-    )
-    role = getattr(schema, f"{name}_validity_column")
-    columns = values.shape[1] - int(role is not None)
-    field = (
-        "raw_performance_deficit" if name == "performance" else "raw_physical_feasibility_deficit"
-    )
-    metadata = evaluation.metadata
-    raw = metadata.get(field) if isinstance(metadata, Mapping) else getattr(metadata, field, None)
-    result = (
-        values[:, :columns].copy()
-        if raw is None
-        else as_samples(raw, name=field, finite=False).copy()
-    )
-    if result.shape != (values.shape[0], columns) or np.any(np.isnan(result)):
-        raise ValueError(f"{name} raw evidence must match child rows and ordinary widths")
-    return result
-
-
-def _align_validity_requirement(
-    low: FloatArray,
-    high: FloatArray,
-    low_validity: int | None,
-    high_validity: int | None,
-    name: str,
-) -> tuple[FloatArray, FloatArray, int | None]:
-    """Align the explicitly tagged final validity column for one response group.
-
-    The caller applies this function separately to performance and physical-feasibility deficits.
-    Require matching ordinary requirement widths. If one result lacks the tagged validity column,
-    append a neutral negative-infinity column.
-    This keeps requirements aligned when detailed results replace approximate model rows."""
-    for values, column in ((low, low_validity), (high, high_validity)):
-        if column is not None and column != values.shape[1] - 1:
-            raise ValueError(f"{name} model-validity requirement must be the final column")
-    low_width = low.shape[1] - int(low_validity is not None)
-    high_width = high.shape[1] - int(high_validity is not None)
-    if low_width != high_width:
-        raise ValueError(f"high- and low-fidelity {name} schemas differ")
-    if low_validity is not None or high_validity is not None:
-        if low_validity is None:
-            low = np.column_stack((low, np.full(low.shape[0], -np.inf)))
-        if high_validity is None:
-            high = np.column_stack((high, np.full(high.shape[0], -np.inf)))
-        return low, high, low_width
-    return low, high, None
 
 
 def score_threshold_decision(
@@ -1068,9 +1004,9 @@ def score_threshold_decision(
     performance_deficit_weight, physical_deficit_weight : array-like, optional
         Positive finite scalar or per-column weights.
     performance_scoring, physical_scoring : DeficitScoringPolicy, optional
-        Separate performance and physical-deficit scoring functions and options. Cannot be combined
-        with the standalone
-        weight for the same deficit array. Threshold precedence stays unchanged.
+        Separate performance and physical-deficit scoring functions and options. Cannot be
+        combined with the standalone weight for the same deficit array. Threshold precedence
+        stays unchanged.
     performance_calibration_status, physical_calibration_status : str or None
         Explicit evidence status from calibration. ``ObservedErrors`` requires
         its supplied score interval. ``None`` preserves ordinary threshold behavior.
@@ -1086,6 +1022,8 @@ def score_threshold_decision(
 
     Raises
     ------
+    TypeError
+        If a scoring policy is neither a ``DeficitScoringPolicy`` nor ``None``.
     ValueError
         If thresholds are malformed, bounds are reversed, weights are invalid,
         or a threshold is enabled for a zero-column deficit family.
@@ -1155,7 +1093,33 @@ def _score_threshold_bounds(
     upper_override: float | None,
     name: str,
 ) -> tuple[float, float]:
-    """Resolve symmetric/pair thresholds and explicit bound overrides."""
+    """Resolve symmetric/pair thresholds and explicit bound overrides.
+
+    A scalar ``t`` gives the band ``[-t, t]``; a pair gives ``[pair[0], pair[1]]``. An
+    explicit side override then replaces that side.
+    Without a threshold, the band starts as ``[-inf, inf]``.
+
+    Parameters
+    ----------
+    threshold : float | tuple[float, float] | None
+        Nonnegative half-width, ordered lower/upper pair, or ``None``.
+    lower_override, upper_override : float | None
+        Real side bounds without NaN; either infinity is allowed. ``None`` keeps the side
+        from ``threshold``.
+    name : str
+        Response group name used in error messages.
+
+    Returns
+    -------
+    tuple[float, float]
+        Inclusive score band ``(lower, upper)`` with ``lower <= upper``.
+
+    Raises
+    ------
+    ValueError
+        If a threshold is NaN, a scalar is negative, the threshold has more than two values,
+        or the resolved lower bound exceeds the upper bound.
+    """
     lower = -np.inf
     upper = np.inf
     if threshold is not None:
@@ -1180,7 +1144,25 @@ def _score_threshold_bounds(
 
 
 def _finite_or_infinite_scalar(value: object, name: str) -> float:
-    """Coerce a real scalar while allowing either signed infinity."""
+    """Coerce a real scalar while allowing either signed infinity.
+
+    Parameters
+    ----------
+    value : object
+        Real scalar candidate.
+    name : str
+        Option name used in the error message.
+
+    Returns
+    -------
+    float
+        The value in ``[-inf, inf]``.
+
+    Raises
+    ------
+    ValueError
+        If ``value`` is not a scalar or is NaN.
+    """
     array = np.asarray(value, dtype=np.float64)
     if array.ndim != 0 or np.isnan(array):
         raise ValueError(f"{name} must be a real scalar without NaN")
@@ -1188,7 +1170,22 @@ def _finite_or_infinite_scalar(value: object, name: str) -> float:
 
 
 def _validate_deficit_weight(weight: object, width: int, name: str) -> None:
-    """Validate positive finite scalar or per-deficit weights."""
+    """Validate positive finite scalar or per-deficit weights.
+
+    Parameters
+    ----------
+    weight : object
+        One weight for every deficit column, or one weight per column.
+    width : int
+        Number of deficit columns.
+    name : str
+        Response group name used in the error message.
+
+    Raises
+    ------
+    ValueError
+        If a weight is not finite or not positive, or the count is neither one nor ``width``.
+    """
     values = np.asarray(weight, dtype=np.float64).reshape(-1)
     if values.size not in {1, width} or np.any(~np.isfinite(values)) or np.any(values <= 0.0):
         raise ValueError(
@@ -1200,9 +1197,9 @@ def _validate_deficit_weight(weight: object, width: int, name: str) -> None:
 class CompensationScoring(ImmutableArrayRecord):
     """One scoring policy for compensation objectives and candidate rankings.
 
-    Good/bad configured functions follow the core scorer input and result rules. Positive physical
-    weights scale solver constraints. Satisfaction always uses the deficits
-    themselves, independently of an arbitrary custom score sign.
+    Good/bad configured functions follow the core scorer interface. Positive physical weights
+    scale solver constraints. Satisfaction always uses the deficits themselves, independently
+    of an arbitrary custom score sign.
     """
 
     performance_weight: object = 1.0
@@ -1213,7 +1210,23 @@ class CompensationScoring(ImmutableArrayRecord):
     score_bad_options: ScoreOptions = None
 
     def score(self, evaluation: DesignEvaluation) -> float:
-        """Return a candidate score, or positive infinity for rejection in either group."""
+        """Return a candidate score, or positive infinity for rejection in either group.
+
+        The score aggregates the performance deficits with the configured weights and
+        good/bad functions. Physical weights do not enter the score; they scale the solver
+        constraints.
+
+        Parameters
+        ----------
+        evaluation : DesignEvaluation
+            Evaluation of one candidate design (one row).
+
+        Returns
+        -------
+        float
+            Aggregate performance score of the row, or positive infinity when any deficit of
+            either group is positive infinity (model rejection).
+        """
         policy = DeficitScoringPolicy(
             self.performance_weight,
             score_good=self.score_good,
@@ -1238,7 +1251,8 @@ class CompensationOptimizationStep(ImmutableArrayRecord):
     evaluation : DesignEvaluation
         Aligned performance and physical-feasibility deficits.
     score : float
-        One ranking score or one score per row.
+        Ranking score of ``design`` under the evaluator's :class:`CompensationScoring`.
+        Positive infinity marks a model-rejected design.
     optimizer_output : object | None
         Optional solver-specific optimization result data.
     """
@@ -1251,6 +1265,7 @@ class CompensationOptimizationStep(ImmutableArrayRecord):
 
 class CompensationOptimizer(Protocol):
     """Required interface for bounded B-space optimizers used by compensation evaluation.
+
     A space contains caller-fixed variables. B space contains variables adjusted to compensate for
     each A design.
 
@@ -1273,6 +1288,27 @@ class CompensationOptimizer(Protocol):
 
         The compensation evaluator always passes its ``scoring`` policy and ``noisy_repeats``
         setting, followed by ``optimizer_options``.
+
+        Parameters
+        ----------
+        evaluate_b_space : callable
+            Function that evaluates one B-space vector and returns a one-row evaluation.
+        initial_design : FloatArray, shape (n_b,)
+            Start vector inside the bounds.
+        lower_bound, upper_bound : FloatArray, shape (n_b,)
+            Finite componentwise bounds with ``lower_bound <= upper_bound``.
+        scoring : CompensationScoring
+            Scoring policy that ranks candidates.
+        noisy_repeats : bool
+            True when repeated evaluations of one point can differ, so results must not be
+            reused.
+        **options : object
+            The evaluator's ``optimizer_options``.
+
+        Returns
+        -------
+        CompensationOptimizationStep
+            Returned design inside the bounds, its evaluation, and its score.
         """
         ...
 
@@ -1431,6 +1467,7 @@ def scipy_compensation_optimizer(
     noisy_repeats: bool = False,
 ) -> CompensationOptimizationStep:
     """Minimize performance deficit score over bounded B-space variables.
+
     A space contains fixed inputs; B space contains the variables optimized for each fixed input.
     Sequential Least Squares Programming (SLSQP) solves local quadratic approximations with
     linearized constraints.
@@ -1440,10 +1477,11 @@ def scipy_compensation_optimizer(
     evaluate_b_space : callable
         Evaluates one B-space vector and returns a single-row evaluation.
     initial_design : numpy.ndarray, shape (n_b,)
-        Initial B-space design.
+        Initial B-space design inside the bounds.
     lower_bound, upper_bound : numpy.ndarray, shape (n_b,)
-        Componentwise bounds.
-    method : str, default="Sequential Least Squares Programming (SLSQP)"
+        Finite componentwise bounds with ``lower_bound <= upper_bound``. Equal entries fix a
+        coordinate.
+    method : str, default="SLSQP"
         SciPy minimization method.  ``SLSQP`` supports the generated physical
         feasibility constraints.
     minimize_options : mapping, optional
@@ -1476,8 +1514,9 @@ def scipy_compensation_optimizer(
     for each fixed A design.
     Its owned evidence is also bypassed for noisy repeats.
 
-    Sequential Least Squares Programming solves local quadratic models with linearized constraints.
-    Its final candidate does not certify a global optimum.
+    A model-rejected candidate gives the finite objective placeholder 1.0, because SciPy
+    needs finite objective values; the rejection inequality excludes that candidate.
+    The final solver candidate does not certify a global optimum.
     Inspect the raw solver outcome and actual deficits together.
     """
 
@@ -1519,7 +1558,8 @@ def scipy_compensation_optimizer(
         Returns
         -------
         float
-            Aggregate performance-deficit score cached for the candidate.
+            Aggregate performance-deficit score cached for the candidate, or the finite
+            placeholder 1.0 for a model-rejected candidate.
         """
         result, score = evaluated(value)
         return 1.0 if np.any(result.model_rejected) else score
@@ -1534,7 +1574,23 @@ def scipy_compensation_optimizer(
         )
 
         def physical_constraint(value: FloatArray) -> FloatArray:
-            """Supply finite neutral residuals for inactive physical requirements."""
+            """Return SciPy inequality values (feasible at or above zero) for physical deficits.
+
+            Negative infinity (an inactive requirement) becomes the satisfied value +1 times
+            its weight, positive infinity becomes -1 times its weight, and finite deficits
+            are negated after weighting.
+
+            Parameters
+            ----------
+            value : FloatArray, shape (n_b,)
+                B-space candidate vector supplied by SciPy.
+
+            Returns
+            -------
+            FloatArray, shape (n_physical,)
+                Finite weighted values ``-residual``; each is nonnegative when its
+                requirement is satisfied.
+            """
             deficit = evaluated(np.asarray(value, dtype=float))[0].physical_feasibility_deficit
             return np.asarray(
                 -finite_solver_residuals(deficit, physical_weight)[0], dtype=np.float64
@@ -1548,7 +1604,18 @@ def scipy_compensation_optimizer(
         )
 
     def rejection_constraint(value: FloatArray) -> float:
-        """Reject known model failures with a permanent, unweighted SciPy inequality."""
+        """Reject known model failures with a permanent, unweighted SciPy inequality.
+
+        Parameters
+        ----------
+        value : FloatArray, shape (n_b,)
+            B-space candidate vector supplied by SciPy.
+
+        Returns
+        -------
+        float
+            -1.0 (violated) for a model-rejected candidate, otherwise 1.0 (satisfied).
+        """
         result, _ = evaluated(value)
         return -1.0 if np.any(result.model_rejected) else 1.0
 
@@ -1580,6 +1647,7 @@ def _minimum_distance_path(
     degenerate_distance_policy: str = "error",
 ) -> tuple[np.ndarray, FloatArray]:
     """Choose a nearest-neighbour path with the smallest maximum segment.
+
     The greedy path repeatedly visits the nearest remaining point.
     Its quadratic work grows with the square of the number of points per tested start.
     A pseudoinverse supplies an inverse-like matrix when ordinary covariance inversion is
@@ -1609,6 +1677,14 @@ def _minimum_distance_path(
         Zero-based visit order.
     distance : numpy.ndarray, shape (n_samples,)
         Segment length entering each row; the first entry is zero.
+
+    Raises
+    ------
+    ValueError
+        For nonempty ``samples``: if ``maximum_initial_points`` is not a positive integer,
+        ``number_initial_points`` is neither a positive integer nor ``None``, the number of
+        start rows exceeds ``maximum_initial_points``, or
+        :func:`designopt.core.regions.prepare_distance_metric` rejects the metric options.
     """
 
     number_samples = samples.shape[0]
@@ -1688,8 +1764,7 @@ class CompensationEvaluator:
     entries are supplied by callers (A space), false entries are optimized (B
     space). Bounds may cover full design space or B space only. In the latter
     case A-space bounds are unavailable. Fixed B coordinates are permitted.
-    Evaluation
-    accepts A-space rows by default, or full-space rows when
+    Evaluation accepts A-space rows by default, or full-space rows when
     ``accept_full_space_sample`` is enabled, and always returns one deficit row
     per input row in original order.
 
@@ -1847,12 +1922,12 @@ class CompensationEvaluator:
         explicitly permits unbounded retention. Repeatable mode deduplicates.
     requirement_widths : tuple[int, int] or None
         Declared performance/physical column counts, validated against each
-        result. An optional base ``get_channel_schema()`` supplies otherwise
-        unknown widths and final validity roles. Empty batches preserve declared
-        or previously observed widths without base-model work.
+        result. Empty batches return the declared widths, or the widths of an earlier
+        call, without base-model work.
     model_work : ModelWorkPolicy
-        Operation-total actual base rows across initial/solver/verification
-        trials. The policy is independent of optional output retention.
+        Cap on the actual base-model rows of each ``evaluate()`` call, across initial,
+        solver, and verification trials. Each call starts its own count, also inside an
+        optimizer run. The policy is independent of optional output retention.
     _a_indices : np.ndarray
         Derived zero-based full-design columns belonging to A space.
     _b_indices : np.ndarray
@@ -2162,47 +2237,50 @@ class CompensationEvaluator:
         )
 
     def _full_design(self, a_space: FloatArray, b_space: FloatArray) -> FloatArray:
-        """Interleave A- and B-space vectors into one full design vector."""
+        """Interleave A- and B-space vectors into one full design vector.
+
+        Parameters
+        ----------
+        a_space : FloatArray, shape (n_a,)
+            Caller-fixed coordinates in increasing A-column order.
+        b_space : FloatArray, shape (n_b,)
+            Compensation coordinates in increasing B-column order.
+
+        Returns
+        -------
+        FloatArray, shape (n_variables,)
+            Full design vector in ``a_space_mask`` column order.
+        """
         design = np.empty(self.a_space_mask.size, dtype=float)
         design[self._a_indices] = a_space
         design[self._b_indices] = b_space
         return design
 
-    def get_channel_schema(self) -> EvaluationSchema:
-        """Declare compensation widths and preserve known base validity roles.
+    def _evaluate_pair(self, a_space: FloatArray, b_space: FloatArray) -> DesignEvaluation:
+        """Evaluate one assembled A/B pair as a single-row design batch.
+
+        Require the declared ``requirement_widths``, or else the widths of the first
+        evaluated pair, so every candidate ranks the same requirements.
+
+        Parameters
+        ----------
+        a_space : FloatArray, shape (n_a,)
+            Caller-fixed coordinates.
+        b_space : FloatArray, shape (n_b,)
+            Compensation coordinates.
 
         Returns
         -------
-        EvaluationSchema
-            Explicit requirement widths, known base widths, or previously observed
-            widths, in that order. Unknown groups remain ``None``.
+        DesignEvaluation
+            One-row evaluation of the assembled full design.
 
-        Notes
-        -----
-        Querying the base declaration performs no model evaluation. Validity roles
-        describe the same retained deficit columns as the base evaluator.
+        Raises
+        ------
+        ValueError
+            If the deficit widths differ from the declared or first observed widths.
         """
-        base = evaluator_schema(self.base_evaluator, None)
-        widths: list[int | None] = []
-        roles: list[int | None] = []
-        for index, name in enumerate(("performance", "physical")):
-            base_width = getattr(base, f"{name}_width")
-            width = (
-                self.requirement_widths[index]
-                if self.requirement_widths is not None
-                else base_width
-            )
-            if width is None and self._observed_requirement_widths is not None:
-                width = self._observed_requirement_widths[index]
-            widths.append(width)
-            roles.append(getattr(base, f"{name}_validity_column") if width == base_width else None)
-        return EvaluationSchema(widths[0], widths[1], roles[0], roles[1])
-
-    def _evaluate_pair(self, a_space: FloatArray, b_space: FloatArray) -> DesignEvaluation:
-        """Evaluate one assembled A/B pair as a single-row design batch."""
         full = self._full_design(a_space, b_space)[None, :]
         result = evaluate(self.base_evaluator, full)
-        observed_schema(result, self.get_channel_schema())
         widths = (result.performance_deficit.shape[1], result.physical_feasibility_deficit.shape[1])
         expected = self.requirement_widths or self._observed_requirement_widths
         if expected is not None and widths != expected:
@@ -2211,8 +2289,18 @@ class CompensationEvaluator:
         return result
 
     def _validate_b_design(self, design: FloatArray) -> None:
-        """Reject compensation designs with NaN values, infinite values, or coordinates outside the
-        domain.
+        """Reject a compensation design that is not finite or lies outside the B-space bounds.
+
+        Parameters
+        ----------
+        design : FloatArray, shape (n_b,)
+            Compensation design returned by an optimizer or a start source.
+
+        Raises
+        ------
+        ValueError
+            If a coordinate is NaN, infinite, or outside ``[b_space_lower_bound,
+            b_space_upper_bound]``.
         """
         if (
             not np.all(np.isfinite(design))
@@ -2223,12 +2311,35 @@ class CompensationEvaluator:
 
     @staticmethod
     def _satisfying(evaluation: DesignEvaluation) -> bool:
-        """Return performance satisfaction independently of custom score sign."""
+        """Return performance satisfaction independently of custom score sign.
+
+        Parameters
+        ----------
+        evaluation : DesignEvaluation
+            One-row evaluation.
+
+        Returns
+        -------
+        bool
+            True when every performance deficit is at or below zero.
+        """
         return bool(np.all(evaluation.performance_deficit <= 0))
 
     @staticmethod
     def _feasible(evaluation: DesignEvaluation) -> bool:
-        """Require a usable model result and satisfied physical constraints for one row."""
+        """Require a usable model result and satisfied physical constraints for one row.
+
+        Parameters
+        ----------
+        evaluation : DesignEvaluation
+            One-row evaluation.
+
+        Returns
+        -------
+        bool
+            True when no deficit is positive infinity (no model rejection) and every physical
+            feasibility deficit is at or below zero.
+        """
         return bool(
             not np.any(evaluation.model_rejected)
             and np.all(evaluation.physical_feasibility_deficit <= 0)
@@ -2268,28 +2379,28 @@ class CompensationEvaluator:
         ------
         ValueError
             If sample dimensionality is invalid, no initial B-space design can
-            be constructed, or a caller-supplied optimizer violates its shape
-            input and result rules.
+            be constructed, or a caller-supplied optimizer returns a design of the wrong
+            shape.
         """
-        with _model_work_operation(self.model_work) as budget:
-            result = self._evaluate(samples, budget)
+        with _model_work_operation(self.model_work) as ledger:
+            result = self._evaluate(samples, ledger)
             return replace(
                 result,
                 metadata=replace(
-                    cast(CompensationEvaluationOutput, result.metadata), model_work=budget.summary()
+                    cast(CompensationEvaluationOutput, result.metadata), model_work=ledger.summary()
                 ),
             )
 
-    def _evaluate(self, samples: FloatArray, budget: _ModelWorkBudget) -> DesignEvaluation:
+    def _evaluate(self, samples: FloatArray, ledger: _ModelWorkLedger) -> DesignEvaluation:
         """Evaluate aligned compensation rows and attribute actual nested model work.
 
         Parameters
         ----------
         samples : FloatArray
             A-space or explicitly enabled full-design rows.
-        budget : _ModelWorkBudget
-            Shared operation counter. Its change around each base query includes
-            every leaf model in a composed evaluator. Cached evidence adds no work.
+        ledger : _ModelWorkLedger
+            Row counters of this ``evaluate()`` call. Their change around each base query
+            includes every leaf model in a composed evaluator. Cached evidence adds no work.
 
         Returns
         -------
@@ -2314,10 +2425,9 @@ class CompensationEvaluator:
         ):
             raise ValueError("A-space samples must lie within full-design bounds")
         if a_samples.shape[0] == 0:
-            schema = self.get_channel_schema()
-            if schema.performance_width is None or schema.physical_width is None:
+            widths = self.requirement_widths or self._observed_requirement_widths
+            if widths is None:
                 raise ValueError("empty compensation evaluation requires requirement_widths")
-            widths = (schema.performance_width, schema.physical_width)
             return DesignEvaluation(
                 np.empty((0, widths[0])),
                 np.empty((0, widths[1])),
@@ -2445,7 +2555,32 @@ class CompensationEvaluator:
                 row_index: int = int(original_index),
                 owned_cache: dict[tuple[float, ...], DesignEvaluation] = evaluation_cache,
             ) -> DesignEvaluation:
-                """Count every actual base row at the owned model boundary."""
+                """Evaluate one B design at the current A design and count the model rows.
+
+                An identical B design reuses its stored evaluation (memoization) unless
+                ``noisy_repeats`` is True. Only actual base-evaluator rows are counted.
+
+                Parameters
+                ----------
+                b_design : FloatArray, shape (n_b,)
+                    Finite B-space design inside the B-space bounds.
+                a_design : FloatArray, shape (n_a,)
+                    Current fixed A design, bound when the function is created.
+                row_index : int
+                    Zero-based input row whose evaluation count receives the model rows.
+                owned_cache : dict[tuple[float, ...], DesignEvaluation]
+                    Evaluations of this A row keyed by B-design values.
+
+                Returns
+                -------
+                DesignEvaluation
+                    One-row evaluation of the assembled design.
+
+                Raises
+                ------
+                ValueError
+                    If ``b_design`` is not one finite vector inside the B-space bounds.
+                """
                 point = np.asarray(b_design, dtype=float)
                 if point.shape != (self._b_indices.size,):
                     raise ValueError("compensation evaluation requires one B-space vector")
@@ -2453,9 +2588,9 @@ class CompensationEvaluator:
                 key = tuple(float(value) for value in point)
                 if not self.noisy_repeats and key in owned_cache:
                     return owned_cache[key]
-                before_work = budget.summary().total_rows
+                before_work = ledger.summary().total_rows
                 result = self._evaluate_pair(a_design, point)
-                evaluation_counts[row_index] += budget.summary().total_rows - before_work
+                evaluation_counts[row_index] += ledger.summary().total_rows - before_work
                 if not self.noisy_repeats:
                     owned_cache[key] = result
                 return result
@@ -2518,7 +2653,14 @@ class CompensationEvaluator:
                         if self.verify_optimizer_evaluation
                         else coerce_evaluation(optimized.evaluation, 1)
                     )
-                    observed_schema(normalized, self.get_channel_schema())
+                    expected = self.requirement_widths or self._observed_requirement_widths
+                    if expected is not None and expected != (
+                        normalized.performance_deficit.shape[1],
+                        normalized.physical_feasibility_deficit.shape[1],
+                    ):
+                        raise ValueError(
+                            "compensation optimizer deficits differ from requirement_widths"
+                        )
                     optimized = CompensationOptimizationStep(
                         optimized.design,
                         normalized,

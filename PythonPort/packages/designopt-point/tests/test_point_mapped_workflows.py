@@ -24,6 +24,7 @@ from designopt.point import (
     optimize_performance_score,
     optimize_quantities_of_interest,
 )
+from designopt.point.adapters import ScipyMinimizeOptions
 from designopt.point.problem import OptimizationProblem
 from designopt.point.results import EvaluationCounts, OptimizationResult, OptimizationStatus
 
@@ -563,7 +564,8 @@ def test_performance_score_uses_physical_deficits_as_constraints() -> None:
     )
     assert_allclose(result.design, np.array([0.5]))
     assert result.objective == pytest.approx(-1.5, abs=5e-8)
-    assert result.optimization.success
+    # A completed explicit sweep is a budget stop: a usable feasible design, not a success.
+    assert result.optimization.feasible and not result.optimization.success
     assert_allclose(
         result.optimization.evaluated_constraints.inequality[:, 0],
         [-0.75, -0.25, 0.25],
@@ -799,7 +801,7 @@ def test_performance_workflow_keeps_inactive_physical_evidence(inactive_only: bo
         [1.0],
         physical_feasibility_weight=2.0,
         response_retention="all",
-        options={"maxiter": 50, "ftol": 1e-10},
+        options=ScipyMinimizeOptions(scipy_options={"maxiter": 50, "ftol": 1e-10}),
     )
     assert result.optimization.success
     np.testing.assert_allclose(result.design, [1.0 if inactive_only else 0.5], atol=1e-6)

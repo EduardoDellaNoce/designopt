@@ -45,7 +45,7 @@ def test_standalone_logger_preserves_scalar_and_sample_major_values() -> None:
     np.testing.assert_allclose(vectorized.history.objectives, [[2.0], [4.0]], atol=1e-12)
 
 
-@pytest.mark.parametrize("history_limit", [None, 1])
+@pytest.mark.parametrize("history_limit", [None, 1, 0])
 def test_objective_logger_retains_actual_rows_and_resets_for_reuse(
     history_limit: int | None,
 ) -> None:
@@ -57,15 +57,16 @@ def test_objective_logger_retains_actual_rows_and_resets_for_reuse(
     Parameters
     ----------
     history_limit : int or None
-        Retain one call, or retain every call when None.
+        Retain one call, no call, or every call when None.
     """
     logger = ObjectiveLogger(lambda points: np.sum(points**2, axis=1), history_limit=history_limit)
     logger(np.array([[1.0], [2.0]]))
     logger(np.array([[3.0]]))
-    expected_samples = [[1], [2], [3]] if history_limit is None else [[3]]
-    expected_objectives = [[1], [4], [9]] if history_limit is None else [[9]]
-    np.testing.assert_allclose(logger.history.samples, expected_samples, atol=1e-12)
-    np.testing.assert_allclose(logger.history.objectives, expected_objectives, atol=1e-12)
+    retained = {None: [1.0, 2.0, 3.0], 1: [3.0], 0: []}[history_limit]
+    np.testing.assert_allclose(logger.history.samples.reshape(-1), retained, atol=1e-12)
+    np.testing.assert_allclose(
+        logger.history.objectives.reshape(-1), np.square(retained), atol=1e-12
+    )
     assert logger.history.number_of_evaluations == 3
     assert logger.history.truncated is (history_limit is not None)
     logger.reset()
@@ -74,10 +75,13 @@ def test_objective_logger_retains_actual_rows_and_resets_for_reuse(
     assert logger.history.inputs == ()
     assert logger.history.objectives.size == 0
     logger(np.array([[4.0]]))
-    np.testing.assert_allclose(logger.history.samples, [[4]], atol=1e-12)
-    np.testing.assert_allclose(logger.history.objectives, [[16]], atol=1e-12)
+    retained = [] if history_limit == 0 else [4.0]
+    np.testing.assert_allclose(logger.history.samples.reshape(-1), retained, atol=1e-12)
+    np.testing.assert_allclose(
+        logger.history.objectives.reshape(-1), np.square(retained), atol=1e-12
+    )
     assert logger.history.number_of_evaluations == 1
-    assert not logger.history.truncated
+    assert logger.history.truncated is (history_limit == 0)
 
 
 def test_constraint_logger_bounds_calls_preserves_actual_rows_and_reset() -> None:

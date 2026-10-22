@@ -10,12 +10,8 @@ from __future__ import annotations
 
 import numpy as np
 
-from designopt.sso import (
-    CompensationEvaluationOutput,
-    CompensationEvaluator,
-    DesignEvaluation,
-    MappingEvaluator,
-)
+from designopt.core import DesignEvaluation
+from designopt.sso import CompensationEvaluationOutput, CompensationEvaluator, MappingEvaluator
 
 
 def run() -> DesignEvaluation:
@@ -24,8 +20,7 @@ def run() -> DesignEvaluation:
     Search ``b`` within ``[0, 1]`` for each fixed ``a``.
     Accept squared error ``(a + b - 1)**2 <= 0.01`` around the target ``a + b = 1``.
     Compensation seeks a satisfying candidate within this band.
-    A-space is the fixed early-variable space. B-space is the optimized later-variable
-    space.
+    A-space is the fixed early-variable space. B-space is the optimized later-variable space.
     Append optimized full designs to the reuse set for subsequent evaluations.
 
     Returns
@@ -43,6 +38,8 @@ def run() -> DesignEvaluation:
     Satisfaction therefore does not require exact equality.
     A nonnegative ``performance_upper`` sets the squared-error limit.
     Its square root sets the band's half-width.
+    The analytic reference is the exact compensation ``b = 1 - a``. Every ``b`` in
+    ``[max(0, 0.9 - a), min(1, 1.1 - a)]`` satisfies the requirement.
     """
 
     base_evaluator = MappingEvaluator(
@@ -73,3 +70,8 @@ if __name__ == "__main__":
     print(np.vstack(optima))
     print("Performance deficits:")
     print(evaluation.performance_deficit)
+    # Independent check: recompute the squared error of each fixed a with its returned b.
+    a_values = np.array([0.0, 0.25, 0.75, 1.0])
+    b_values = np.vstack(optima)[:, 0]
+    print("Exact compensations b = 1 - a:", 1.0 - a_values)
+    print("Recomputed squared errors (a + b - 1)**2:", (a_values + b_values - 1.0) ** 2)

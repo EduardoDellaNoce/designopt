@@ -286,6 +286,44 @@ def test_explicit_generators_reproduce_roulette_selection() -> None:
     assert np.all(first[:, 0] != first[:, 1])
 
 
+@pytest.mark.parametrize(
+    ("solver", "controls"),
+    [
+        (differential_evolution, DifferentialEvolutionOptions),
+        (genetic_algorithm, GeneticAlgorithmOptions),
+    ],
+    ids=["differential-evolution", "genetic-algorithm"],
+)
+def test_recorded_initial_rng_state_replays_a_seeded_population_run(
+    solver: Callable[..., OptimizationResult],
+    controls: type[PopulationOptions],
+) -> None:
+    """A generator restored from the recorded initial state returns the same design.
+
+    The result copies the bit-generator state before the first random draw. A new generator of
+    the recorded type with that state draws the same numbers, so the replayed run returns the
+    same design and objective.
+    """
+    problem = OptimizationProblem.from_bounds(
+        objective=lambda points: np.sum((points - 0.25) ** 2, axis=1),
+        initial_design=np.empty((0, 2)),
+        lower=[-1.0, -1.0],
+        upper=[1.0, 1.0],
+    )
+    seeded = solver(problem, options=controls(population_size=8, max_iterations=10, rng=11))
+    state = seeded.initial_rng_state
+    assert state is not None
+    bit_generator = getattr(np.random, state["bit_generator"])()
+    bit_generator.state = dict(state)
+    replay = solver(
+        problem,
+        options=controls(population_size=8, max_iterations=10, rng=Generator(bit_generator)),
+    )
+    assert_array_equal(replay.point, seeded.point)
+    assert replay.objective_value == seeded.objective_value
+    assert replay.initial_rng_state == state
+
+
 @pytest.mark.parametrize("scale", [1e-300, 1.0, 1e308])
 def test_roulette_preserves_weight_ratios_and_distinct_parents(scale: float) -> None:
     """Weights in ratio 2:2:1 give first-parent probability 0.4 and distinct second parents."""
@@ -321,7 +359,7 @@ def test_default_crossover_preserves_the_fitter_parent() -> None:
             population_size=4,
             crossover_rate=1.0,
             mutation_rate=0.0,
-            generator=default_rng(31),
+            rng=default_rng(31),
         ),
         sampling_function=_fixed_sampler,
         selection_function=_fixed_selection,
@@ -393,7 +431,7 @@ def test_callback_option_mappings_bind_all_four_operator_payloads() -> None:
             population_size=4,
             crossover_rate=1.0,
             mutation_rate=1.0,
-            generator=default_rng(32),
+            rng=default_rng(32),
         ),
         fitness_function=fitness_callback,
         fitness_options={"exponent": 2.0},
@@ -440,7 +478,7 @@ def test_custom_crossover_with_the_documented_signature_sets_offspring() -> None
             population_size=4,
             crossover_rate=1.0,
             mutation_rate=0.0,
-            generator=default_rng(33),
+            rng=default_rng(33),
         ),
         selection_function=_fixed_selection,
         crossover_function=constant_crossover,
@@ -490,7 +528,7 @@ def test_zero_variation_rates_skip_empty_objective_evaluations() -> None:
             population_size=4,
             crossover_rate=0.0,
             mutation_rate=0.0,
-            generator=default_rng(34),
+            rng=default_rng(34),
         ),
         sampling_function=_fixed_sampler,
         convergence_function=_never_converged,
@@ -513,7 +551,7 @@ def test_genetic_algorithm_accepts_large_injected_fitness_weights() -> None:
     result = genetic_algorithm(
         problem,
         options=GeneticAlgorithmOptions(
-            population_size=4, max_iterations=1, generator=np.random.default_rng(10)
+            population_size=4, max_iterations=1, rng=np.random.default_rng(10)
         ),
         fitness_function=lambda values: np.full(values.shape, 1e308),
     )
@@ -618,7 +656,7 @@ def test_population_infeasibility_diagnostic_reports_the_termination_cause() -> 
             constraints=NonlinearConstraints(inequality=lambda points: np.ones(points.shape[0]))
         ),
         options=GeneticAlgorithmOptions(
-            population_size=4, max_iterations=1, generator=np.random.default_rng(2)
+            population_size=4, max_iterations=1, rng=np.random.default_rng(2)
         ),
         convergence_function=lambda *args: True,
     )
@@ -638,7 +676,7 @@ def test_genetic_survivor_updates_keep_bounded_populations_and_paired_objectives
         options=GeneticAlgorithmOptions(
             max_iterations=2,
             population_size=6,
-            generator=default_rng(10),
+            rng=default_rng(10),
         ),
     )
     assert result.n_iterations == 2
@@ -676,14 +714,12 @@ def test_population_history_retains_bounded_designs_and_paired_objectives() -> N
         differential_evolution(
             _shifted_bowl(),
             options=DifferentialEvolutionOptions(
-                max_iterations=2, population_size=5, generator=default_rng(20)
+                max_iterations=2, population_size=5, rng=default_rng(20)
             ),
         ),
         particle_swarm(
             _shifted_bowl(),
-            options=ParticleSwarmOptions(
-                max_iterations=2, population_size=5, generator=default_rng(30)
-            ),
+            options=ParticleSwarmOptions(max_iterations=2, population_size=5, rng=default_rng(30)),
         ),
     )
     for result in results:
@@ -709,7 +745,7 @@ def test_population_families_improve_or_retain_initial_best() -> None:
         options=DifferentialEvolutionOptions(
             max_iterations=4,
             population_size=7,
-            generator=default_rng(20),
+            rng=default_rng(20),
         ),
     )
     swarm_result = particle_swarm(
@@ -717,7 +753,7 @@ def test_population_families_improve_or_retain_initial_best() -> None:
         options=ParticleSwarmOptions(
             max_iterations=4,
             population_size=7,
-            generator=default_rng(30),
+            rng=default_rng(30),
         ),
     )
     for result in (de_result, swarm_result):
@@ -742,6 +778,36 @@ def test_population_families_improve_or_retain_initial_best() -> None:
         assert de_iteration.accepted.dtype == np.bool_
     if isinstance(swarm_iteration, ParticleSwarmIteration):
         assert swarm_iteration.improved.dtype == np.bool_
+
+
+@pytest.mark.parametrize(
+    ("solver", "controls"),
+    [
+        (differential_evolution, DifferentialEvolutionOptions),
+        (genetic_algorithm, GeneticAlgorithmOptions),
+        (particle_swarm, ParticleSwarmOptions),
+    ],
+    ids=["differential_evolution", "genetic_algorithm", "particle_swarm"],
+)
+def test_population_methods_reach_the_sphere_minimum(
+    solver: Callable[..., OptimizationResult], controls: type[PopulationOptions]
+) -> None:
+    """A seeded search finds the minimum (0.25, -0.5) of the shifted sphere on [-2, 2]**2.
+
+    The start population is random, so the analytic minimum is not a supplied row.
+    The tolerance is generous: a population search approaches the minimum only stochastically.
+    """
+    center = np.array([0.25, -0.5])
+    problem = OptimizationProblem.from_bounds(
+        lambda points: np.sum((points - center) ** 2, axis=1),
+        np.empty((0, 2)),
+        np.array([-2.0, -2.0]),
+        np.array([2.0, 2.0]),
+    )
+    options = controls(population_size=20, max_iterations=200, rng=default_rng(1))
+    result = solver(problem, options=options)
+    assert_allclose(result.point, center, atol=5e-2)
+    assert result.objective_value < 2.5e-3
 
 
 @pytest.mark.parametrize("logged", [False, True])
@@ -770,7 +836,7 @@ def test_genetic_algorithm_keeps_declared_integer_coordinates(logged: bool) -> N
             "genetic-algorithm",
             log_evaluations=True,
             options=GeneticAlgorithmOptions(
-                max_iterations=1, population_size=4, generator=default_rng(45)
+                max_iterations=1, population_size=4, rng=default_rng(45)
             ),
         )
         assert isinstance(result.objective_log, ObjectiveLog)
@@ -780,7 +846,7 @@ def test_genetic_algorithm_keeps_declared_integer_coordinates(logged: bool) -> N
         result = genetic_algorithm(
             problem,
             options=GeneticAlgorithmOptions(
-                max_iterations=2, population_size=6, generator=default_rng(14)
+                max_iterations=2, population_size=6, rng=default_rng(14)
             ),
         )
     assert observed
@@ -869,7 +935,7 @@ def test_population_sampler_and_convergence_callbacks_receive_payloads() -> None
         options=DifferentialEvolutionOptions(
             max_iterations=3,
             population_size=4,
-            generator=default_rng(7),
+            rng=default_rng(7),
         ),
         sampling_function=sampler,
         sampling_options={"phase": "initial"},
@@ -902,7 +968,7 @@ def test_custom_convergence_criterion_reads_population_state_and_stops_the_run()
     result = differential_evolution(
         problem,
         options=DifferentialEvolutionOptions(
-            max_iterations=10, population_size=4, generator=default_rng(11)
+            max_iterations=10, population_size=4, rng=default_rng(11)
         ),
         convergence_function=stop_at_second_generation,
     )
@@ -979,7 +1045,7 @@ def test_de_zero_crossover_skips_trial_evaluation_and_reproduces_trace() -> None
             max_iterations=1,
             population_size=4,
             crossover_probability=0.0,
-            generator=default_rng(31),
+            rng=default_rng(31),
         ),
     )
     assert calls
@@ -992,7 +1058,7 @@ def test_de_zero_crossover_skips_trial_evaluation_and_reproduces_trace() -> None
             max_iterations=1,
             population_size=4,
             crossover_probability=0.0,
-            generator=default_rng(31),
+            rng=default_rng(31),
         ),
     )
     assert_allclose(first.final_population, second.final_population)
@@ -1010,7 +1076,7 @@ def test_particle_swarm_velocity_shapes_are_applied_and_validated() -> None:
             max_iterations=1,
             population_size=4,
             velocity_bounds=value,
-            generator=default_rng(41),
+            rng=default_rng(41),
         )
         problem = OptimizationProblem.from_bounds(
             lambda points: np.sum(points**2, axis=1),

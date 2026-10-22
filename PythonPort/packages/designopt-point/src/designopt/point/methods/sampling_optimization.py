@@ -1,16 +1,12 @@
-"""Evaluate supplied or generated designs and select the lowest scalar objective
-among callback-feasible rows.
+"""Evaluate designs and select the lowest scalar objective among callback-feasible rows.
 
-Return evaluated designs, scalar values, constraint residuals, counts, and
-retained batch-incumbent (best candidate so far) records.
-When no row is callback-feasible, return the lowest sampled objective with
-infeasibility evidence.
-Explicit points replace the generated-sampling max_evaluations budget.
-By default, require explicit points inside the bounds.
-With outside_points="sweep", evaluate continuous outside points without
-clipping or a separate bound-feasibility filter.
-Project integer designs to the problem's feasible lattice.
-The first evaluated row supplies initial_point and initial_objective_value.
+Return evaluated designs, scalar values, constraint residuals, counts, and retained batch-incumbent
+(best candidate so far) records. When no row is callback-feasible, return the lowest sampled
+objective with infeasibility evidence. Explicit points replace the generated-sampling
+max_evaluations budget. By default, require explicit points inside the bounds. With
+outside_points="sweep", evaluate continuous outside points without clipping or a separate
+bound-feasibility filter. Project integer designs to the problem's feasible lattice. The first
+evaluated row supplies initial_point and initial_objective_value.
 
 Generate all required candidates before evaluation and process them in batches.
 Check a finite objective_threshold only after a complete batch.
@@ -18,7 +14,10 @@ The last batch can include rows after the first threshold hit.
 When batch_size is omitted, use one batch without a finite threshold and a
 square-root-sized batch with one.
 This direct comparison uses no gradients or population-update model.
-Useful sampled success does not certify stationarity or a global optimum.
+Success requires a feasible sample at or below a finite objective_threshold
+(status OBJECTIVE_THRESHOLD). Evaluating every planned sample is a budget stop:
+it reports MAX_EVALUATIONS with success False, and ``feasible`` True then marks a
+usable incumbent. Success does not certify stationarity or a global optimum.
 Stationarity requires no first-order objective decrease in a feasible direction.
 
 The feasible lattice is the set of integer-coordinate combinations allowed by the bounds.
@@ -47,21 +46,21 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 import numpy as np
-from numpy.random import Generator, default_rng
+from numpy.random import Generator
 
-from designopt.core.arrays import ImmutableArrayRecord
+from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
+from designopt.core.validation import validate_integer
 from designopt.point._accounting import account_evaluations
 from designopt.point.evaluation import ObjectiveEvaluator
-from designopt.point.options import _validate_integer
+from designopt.point.options import _validate_rng
 from designopt.point.problem import (
     ConstraintValues,
-    FloatArray,
     OptimizationProblem,
-    _as_real_array,
     _normalize_real_fields,
     as_points,
 )
@@ -79,24 +78,22 @@ from designopt.point.results import (
 class SamplingOptions(ImmutableArrayRecord):
     """Configure generated or explicit sampling and complete-batch stopping.
 
-    Default max_evaluations=1000 must be positive and controls generated rows only.
-    Explicit points override this count and replace the initial sample set.
-    Default outside_points='reject' requires explicit designs inside the bounds.
-    objective_threshold defaults to negative infinity, disabling threshold
-    stopping.
-    If batch_size is omitted, use all rows without a finite threshold and
-    ceil(sqrt(sample_count)) with one.
-    Generate the complete candidate set before evaluating batches.
-    Retained batch history and stop callbacks observe completed evaluations rather
-    than speculative candidates.
+    Default max_evaluations=1000 must be positive and controls generated rows only. Explicit points
+    override this count and replace the initial sample set. Default outside_points='reject' requires
+    explicit designs inside the bounds. objective_threshold defaults to negative infinity, disabling
+    threshold stopping. If batch_size is omitted, use all rows without a finite threshold and
+    ceil(sqrt(sample_count)) with one. Generate the complete candidate set before evaluating
+    batches. Retained batch history and stop callbacks observe completed evaluations rather than
+    speculative candidates.
 
     Attributes
     ----------
     history_limit : int | None
         Maximum retained iteration records after stride thinning; None retains all selected records.
+        A positive integer when supplied.
     history_stride : int
         Retain the first, latest, and each stride-th iteration; one keeps the
-        full trace. Stop callbacks still observe every completed iteration.
+        full trace. Stop callbacks still observe every completed iteration. A positive integer.
     max_evaluations : int
         Maximum objective rows for generated sampling. Explicit points override this budget.
     batch_size : int | None
@@ -104,20 +101,16 @@ class SamplingOptions(ImmutableArrayRecord):
         finite threshold and ceil(sqrt(sample_count)) with a finite threshold.
     objective_threshold : float
         Objective value at or below which sampling stops early.
+        Any value except NaN; negative infinity disables the early stop.
     points : FloatArray | None
         Explicit designs overriding max_evaluations. The initial result record
         is the first evaluated row. Integer designs are projected to their lattice.
     outside_points : str
         "reject" requires supplied points inside bounds before evaluation;
         "sweep" permits outside continuous points without projection.
-    sampling_function : Callable[..., object] | None
-        Custom function generating candidate points, used in place of the
-        default sampler when supplied.
-    sampling_options : Mapping[str, object] | None
-        Dictionary-like option names and values passed as the sampler callback's fourth positional
-        argument.
-    generator : Generator | None
-        NumPy Generator controlling random draws. Supply a generator rather than an integer seed.
+    rng : Generator | int | None
+        Random generator of the generated points: a NumPy Generator, a nonnegative integer
+        seed, or None for fresh operating-system entropy. Explicit ``points`` draw nothing.
     stop_callback : StopCallback | None
         Optional callback called after each iteration. Return true to request termination.
     """
@@ -129,9 +122,7 @@ class SamplingOptions(ImmutableArrayRecord):
     batch_size: int | None = None
     objective_threshold: float = -np.inf
     points: FloatArray | None = None
-    sampling_function: Callable[..., object] | None = None
-    sampling_options: Mapping[str, object] | None = None
-    generator: Generator | None = None
+    rng: Generator | int | None = None
     stop_callback: StopCallback | None = None
 
     def __post_init__(self) -> None:
@@ -149,27 +140,19 @@ class SamplingOptions(ImmutableArrayRecord):
         _normalize_real_fields(self)
         if self.outside_points not in ("reject", "sweep"):
             raise ValueError("outside_points must be reject or sweep.")
-        _validate_integer(self.history_stride, "history_stride", 1)
+        validate_integer(self.history_stride, "history_stride", minimum=1)
         if self.history_limit is not None:
-            _validate_integer(self.history_limit, "history_limit", 1)
-        _validate_integer(self.max_evaluations, "max_evaluations", 1)
+            validate_integer(self.history_limit, "history_limit", minimum=1)
+        validate_integer(self.max_evaluations, "max_evaluations", minimum=1)
         if np.isnan(self.objective_threshold):
             raise ValueError("objective_threshold must not be NaN.")
         if self.batch_size is not None:
-            _validate_integer(self.batch_size, "batch_size", 1)
+            validate_integer(self.batch_size, "batch_size", minimum=1)
         if self.points is not None:
-            points = _as_real_array(self.points, name="points")
+            points = as_float_array(self.points, name="points")
             if points.ndim not in (1, 2) or points.size == 0 or not np.all(np.isfinite(points)):
                 raise ValueError("points must be a nonempty finite vector or matrix.")
-        if self.sampling_function is not None and not callable(self.sampling_function):
-            raise TypeError("sampling_function must be callable when supplied.")
-        if self.sampling_options is not None:
-            if not isinstance(self.sampling_options, Mapping):
-                raise TypeError("sampling_options must be a mapping when supplied.")
-            if any(not isinstance(key, str) for key in self.sampling_options):
-                raise TypeError("sampling_options keys must be strings.")
-        if self.generator is not None and not isinstance(self.generator, Generator):
-            raise TypeError("generator must be a numpy.random.Generator when supplied.")
+        _validate_rng(self.rng)
         if self.stop_callback is not None and not callable(self.stop_callback):
             raise TypeError("stop_callback must be callable when supplied.")
         ImmutableArrayRecord.__post_init__(self)
@@ -177,12 +160,10 @@ class SamplingOptions(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class SamplingResult(OptimizationResult):
-    """Return all processed samples with aligned scalar objectives and constraint
-    residuals.
+    """Return all processed samples with aligned scalar objectives and constraint residuals.
 
-    These arrays include the final completed batch before threshold or callback
-    stopping.
-    Batch history separately records the best candidate observed so far.
+    These arrays include the final completed batch before threshold or callback stopping. Batch
+    history separately records the best candidate observed so far.
 
     Attributes
     ----------
@@ -212,19 +193,14 @@ def sampling_optimization(
     sampling_function: SamplingFunction | None = None,
     sampling_options: Mapping[str, object] | None = None,
 ) -> SamplingResult:
-    """Evaluate supplied or generated points and select the best callback-feasible
-    objective.
+    """Evaluate supplied or generated points and select the best callback-feasible objective.
 
-    If no row is feasible, retain the unconstrained sample minimum with separate
-    infeasibility evidence.
-    A sampler receives ``(problem, remaining_count, generator, options)`` and
-    returns exactly that many design rows.
-    Explicit function arguments override corresponding SamplingOptions callback
-    settings.
-    Generate all candidates before complete-batch evaluation and check only finite
-    thresholds.
-    The method compares observations directly and does not certify global
-    optimality.
+    If no row is feasible, retain the unconstrained sample minimum with separate infeasibility
+    evidence. A sampler receives ``(problem, remaining_count, rng, options)`` and returns exactly
+    that many design rows. The sampler is a keyword argument of this function, as in the genetic
+    algorithm and differential evolution; SamplingOptions holds no sampler. Generate all candidates
+    before complete-batch evaluation and check only finite thresholds. The method compares
+    observations directly and does not certify global optimality.
 
     Parameters
     ----------
@@ -234,23 +210,40 @@ def sampling_optimization(
         Sample count, batching, objective threshold, and random generator.
         If omitted, use :class:`SamplingOptions` defaults.
     sampling_function : SamplingFunction | None
-        Callback used to generate candidate design points.
+        Optional ``(problem, remaining_count, rng, sampling_options) -> designs`` callback
+        that generates the candidate rows after the initial designs. Return
+        ``remaining_count`` finite rows with one column per design variable. If omitted, sample
+        uniformly within the finite bounds. Explicit ``options.points`` replace sampling.
     sampling_options : Mapping[str, object] | None
-        Dictionary-like option names and values passed as the sampling callback's fourth argument.
+        Dictionary-like option names and values passed as the sampling callback's fourth
+        argument; omitted means an empty mapping.
 
     Returns
     -------
     SamplingResult
         Best callback-feasible design, or the sample objective minimum when none is feasible.
         Include evaluated designs, objectives, constraints, counts, and best-so-far batch records.
+        ``success`` is True only for OBJECTIVE_THRESHOLD. A completed sample set reports
+        MAX_EVALUATIONS with ``success`` False; ``feasible`` tells whether its design is usable.
     """
 
     # Apply the configured domain policy to supplied points before model evaluation.
     options = SamplingOptions() if options is None else options
-    generator = default_rng() if options.generator is None else options.generator
-    sampler = options.sampling_function if sampling_function is None else sampling_function
-    sampler_options = options.sampling_options if sampling_options is None else sampling_options
-    sampler_arguments = {} if sampler_options is None else dict(sampler_options)
+    # Convert the rng control once. Only generated points draw from it, so the result
+    # records the state before the first draw only in that case.
+    generator = np.random.default_rng(options.rng)
+    initial_rng_state = (
+        copy.deepcopy(generator.bit_generator.state) if options.points is None else None
+    )
+    if sampling_function is not None and not callable(sampling_function):
+        raise TypeError("sampling_function must be callable when supplied.")
+    if sampling_options is not None and (
+        not isinstance(sampling_options, Mapping)
+        or any(not isinstance(key, str) for key in sampling_options)
+    ):
+        raise TypeError("sampling_options must be a mapping with string keys when supplied.")
+    sampler = sampling_function
+    sampler_arguments = {} if sampling_options is None else dict(sampling_options)
     if options.points is not None:
         points = as_points(options.points, dimension=problem.bounds.dimension)
         if options.outside_points == "reject" and not np.all(problem.bounds.contains(points)):
@@ -274,7 +267,7 @@ def sampling_optimization(
                 size=(remaining, problem.bounds.dimension),
             )
             if sampler is None
-            else _as_real_array(
+            else as_float_array(
                 sampler(problem, remaining, generator, sampler_arguments),
                 name="sampler",
             )
@@ -374,9 +367,9 @@ def sampling_optimization(
         inequality_tolerance=batch_values.inequality_tolerance,
         equality_tolerance=batch_values.equality_tolerance,
     )
-    success = status is not OptimizationStatus.STOPPED and (
-        best_feasible or problem.constraints is None
-    )
+    # Only a feasible threshold hit is a success; the threshold check above requires feasibility.
+    # A budget or callback stop is never a success, even with a feasible incumbent.
+    success = status is OptimizationStatus.OBJECTIVE_THRESHOLD
     return SamplingResult(
         problem=problem,
         point=evaluated_points[best_index].copy(),
@@ -389,11 +382,7 @@ def sampling_optimization(
             else (
                 "Stopped by callback."
                 if status is OptimizationStatus.STOPPED
-                else (
-                    "No feasible point was found; returning the unconstrained sample minimum."
-                    if status is OptimizationStatus.INFEASIBLE
-                    else "Evaluation budget exhausted."
-                )
+                else "Evaluation budget exhausted."
             )
         ),
         n_iterations=history[-1].iteration if history else 0,
@@ -407,4 +396,5 @@ def sampling_optimization(
         evaluated_points=evaluated_points,
         evaluated_objectives=evaluated_objectives,
         evaluated_constraints=evaluated_constraints,
+        initial_rng_state=initial_rng_state,
     )

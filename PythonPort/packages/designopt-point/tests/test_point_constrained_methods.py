@@ -18,8 +18,8 @@ import pytest
 from numpy.testing import assert_allclose
 
 from designopt.core.arrays import FloatArray
-from designopt.core.numdiff import DerivativePolicy
 from designopt.point import StationarityOptions
+from designopt.point.differentiation import DerivativePolicy
 from designopt.point.line_search import backtracking_search
 from designopt.point.methods.augmented_lagrangian import (
     AugmentedLagrangianOptions,
@@ -31,6 +31,7 @@ from designopt.point.methods.differential_evolution import (
 )
 from designopt.point.methods.method_of_moving_asymptotes import (
     MmaOptions,
+    MmaSubproblemResult,
     method_of_moving_asymptotes,
     mma_subproblem,
 )
@@ -40,6 +41,7 @@ from designopt.point.methods.penalty_barrier import (
     penalty_factor_update,
 )
 from designopt.point.methods.quasi_newton import quasi_newton
+from designopt.point.methods.sampling_optimization import SamplingOptions, sampling_optimization
 from designopt.point.methods.sequential_linear_programming import (
     SlpOptions,
     sequential_linear_programming,
@@ -56,7 +58,12 @@ from designopt.point.problem import (
     NonlinearConstraints,
     OptimizationProblem,
 )
-from designopt.point.results import EvaluationCounts, OptimizationResult, OptimizationStatus
+from designopt.point.results import (
+    EvaluationCounts,
+    LineSearchResult,
+    OptimizationResult,
+    OptimizationStatus,
+)
 
 
 def _equality_problem() -> OptimizationProblem:
@@ -453,7 +460,7 @@ def test_penalty_barrier_default_optimizer_makes_constrained_progress() -> None:
     )
     assert result.success == (
         result.status is OptimizationStatus.CONVERGED
-        and bool(result.final_constraints.feasible(result.problem.constraints.tolerance)[0])
+        and bool(result.final_constraints.feasible(result.problem.constraint_tolerance)[0])
     )
     if result.status is OptimizationStatus.MAX_ITERATIONS:
         assert result.n_iterations == 3
@@ -463,6 +470,40 @@ def test_penalty_factor_update_has_the_analytic_value() -> None:
     """Controlled penalty coefficients produce the documented update."""
 
     assert penalty_factor_update(10.0, 5.0, 4) == pytest.approx(2.5, abs=1e-12)
+
+
+def test_stationarity_check_keeps_the_stricter_tolerance_of_combined_sources() -> None:
+    """A loose nonlinear source cannot certify a design that a strict linear row rejects.
+
+    Minimize x on [-1, 1] subject to the linear row -x <= 0 (tolerance 1e-8) and the inactive
+    nonlinear row x - 0.5 <= 0 (tolerance 1e-2). The minimum is x = 0. The base optimizer keeps
+    the start x = 1e-4, so the penalty method claims convergence after one unchanged step.
+    The linear row is 1e-4 inside its bound, which is far outside its own tolerance 1e-8, so it
+    is not active, and the direction toward x = 0 still decreases the objective. The final
+    first-order check must therefore reject the claim.
+    """
+
+    def keep_start(subproblem: OptimizationProblem) -> OptimizationResult:
+        """Return the start of the subproblem as its result."""
+        return sampling_optimization(
+            subproblem, options=SamplingOptions(points=subproblem.initial_design)
+        )
+
+    problem = OptimizationProblem(
+        lambda points: points[:, 0],
+        [[1e-4]],
+        Bounds([-1.0], [1.0]),
+        constraints=NonlinearConstraints(
+            inequality=lambda points: points[:, :1] - 0.5, tolerance=1e-2
+        ),
+        linear_constraints=LinearConstraints(1, [[-1.0]], [0.0], tolerance=1e-8),
+    )
+    result = penalty_barrier(
+        problem, base_optimizer=keep_start, options=PenaltyOptions(max_iterations=2)
+    )
+    np.testing.assert_allclose(result.point, [1e-4], atol=0.0)
+    assert result.status is OptimizationStatus.NO_FEASIBLE_STEP
+    assert not result.success
 
 
 def test_penalty_preserves_inner_stop_and_scalarizes_vectors_per_row() -> None:
@@ -810,6 +851,56 @@ def test_sqp_backtracking_restores_a_linear_equality_with_default_subsolver() ->
     np.testing.assert_allclose(result.point, [1.0], atol=1e-6)
 
 
+def test_sqp_bfgs_iterates_do_not_depend_on_callback_output_buffer_reuse() -> None:
+    """Callbacks that overwrite one output array give the same BFGS iterates as fresh arrays."""
+    problem = OptimizationProblem.from_bounds(
+        lambda points: 0.5 * points[:, 0] ** 2 + 2.0 * points[:, 1] ** 2,
+        [1.0, 1.0],
+        [-5.0, -5.0],
+        [5.0, 5.0],
+        constraints=NonlinearConstraints(
+            equality=lambda points: points[:, 0] ** 2 + points[:, 1] - 2.0
+        ),
+    )
+
+    def iterates(reuse: bool) -> FloatArray:
+        """Run two short BFGS iterations; return the retained designs."""
+        gradient_buffer = np.zeros(2)
+        jacobian_buffer = np.zeros((1, 2))
+
+        def gradient(scalar: Callable[[FloatArray], float], point: FloatArray) -> FloatArray:
+            """Return the exact objective gradient (x, 4 y)."""
+            gradient_buffer[:] = [point[0], 4.0 * point[1]]
+            return gradient_buffer if reuse else gradient_buffer.copy()
+
+        def jacobian(
+            problem: OptimizationProblem, point: FloatArray
+        ) -> tuple[FloatArray, FloatArray]:
+            """Return no inequality rows and the equality Jacobian row (2 x, 1)."""
+            jacobian_buffer[:] = [[2.0 * point[0], 1.0]]
+            return np.empty((0, 2)), jacobian_buffer if reuse else jacobian_buffer.copy()
+
+        def tenth_step(
+            merit: Callable[[FloatArray], float],
+            point: FloatArray,
+            direction: FloatArray,
+            maximum: float,
+        ) -> LineSearchResult:
+            """Accept a fixed short step, so the second step depends on the BFGS update."""
+            return LineSearchResult(step_size=min(0.1, maximum), iterations=(), converged=True)
+
+        result = sequential_quadratic_programming(
+            problem,
+            options=SqpOptions(max_iterations=2, use_bfgs=True, tolerance=0.0),
+            gradient_function=gradient,
+            jacobian_function=jacobian,
+            line_search_function=tenth_step,
+        )
+        return np.array([record.point for record in result.history])
+
+    assert_allclose(iterates(reuse=True), iterates(reuse=False), rtol=0.0, atol=0.0)
+
+
 def test_failed_linearized_step_does_not_certify_nonlinear_infeasibility() -> None:
     """A failed nonlinear step reports no feasible step, not a certified infeasible model."""
     problem = _bounded_problem(
@@ -895,3 +986,50 @@ def test_mma_subproblem_reaches_the_analytic_constrained_minimum() -> None:
     assert subproblem.success
     assert subproblem.point[0] == pytest.approx(0.5, abs=1e-9)
     assert subproblem.objective_value == pytest.approx(16.0 / 15.0, abs=1e-9)
+
+
+@pytest.mark.parametrize(
+    ("positive", "negative", "candidate", "error"),
+    [
+        ([[-1.0], [0.0]], [[1.0], [1.0]], None, "nonnegative"),
+        ([[1.0], [0.0]], [[1.0], [-1.0]], None, "nonnegative"),
+        ([[1.0], [0.0]], [[1.0], [1.0]], [0.5, 0.5], "one value per design variable"),
+        ([[1.0], [0.0]], [[1.0], [1.0]], [1.5], None),
+    ],
+    ids=["negative_positive_term", "negative_negative_term", "wrong_width", "outside_bounds"],
+)
+def test_mma_subproblem_rejects_malformed_inputs(
+    positive: list[list[float]],
+    negative: list[list[float]],
+    candidate: list[float] | None,
+    error: str | None,
+) -> None:
+    """A negative coefficient makes a reciprocal term concave, so the subproblem is not convex.
+
+    A candidate must have one coordinate per variable. A custom candidate outside the
+    subproblem bounds [-1, 1] is not a solution: it reports success False and a NaN objective.
+    """
+
+    def run() -> MmaSubproblemResult:
+        """Solve the analytic subproblem with the case coefficients and optional candidate."""
+        return mma_subproblem(
+            np.array([0.9]),
+            np.array(positive),
+            np.array(negative),
+            np.array([0.0, -0.4]),
+            np.array([-2.0]),
+            np.array([2.0]),
+            np.array([-1.0]),
+            np.array([1.0]),
+            subproblem_solver=None
+            if candidate is None
+            else (lambda *arguments: np.array(candidate)),
+        )
+
+    if error is not None:
+        with pytest.raises(ValueError, match=error):
+            run()
+        return
+    outside = run()
+    assert not outside.success
+    assert np.isnan(outside.objective_value)

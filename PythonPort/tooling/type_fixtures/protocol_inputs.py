@@ -1,5 +1,5 @@
-"""Check positional-only inputs for public evaluator and mapping adapters with the type
-checker.
+"""Check positional-only inputs and accepted return forms for public evaluator and mapping
+adapters with the type checker.
 
 Adapters can use different parameter names because the public protocols require
 positional
@@ -12,6 +12,8 @@ examples checked without executing them.
 The adapters match the protocols' method signatures without inheriting from those protocols.
 This is structural typing: an object's declared interface determines compatibility.
 An adapter supplies the required interface around a concrete implementation.
+The protocols accept every return form that ``coerce_evaluation`` and ``coerce_mapping_result``
+convert, such as a deficit tuple or a bare performance array.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -51,6 +53,22 @@ class MappingAdapter:
         return MappingResult(samples[:, :1])
 
 
+class TupleEvaluatorAdapter:
+    """Return the tuple form ``(performance_deficit, physical_feasibility_deficit)``."""
+
+    def evaluate(self, samples: FloatArray, /) -> tuple[FloatArray, None]:
+        """Return one performance deficit per row and no physical-feasibility group."""
+        return samples[:, :1], None
+
+
+class ArrayMappingAdapter:
+    """Return a bare performance array, which is the performance group alone."""
+
+    def response(self, samples: FloatArray, /) -> FloatArray:
+        """Return the first input column as one scalar performance measure per row."""
+        return samples[:, :1]
+
+
 class FunctionalAdapter:
     """Accept a batch of callable designs through the public positional-only interface."""
 
@@ -62,6 +80,8 @@ class FunctionalAdapter:
 evaluator: EvaluatorProtocol = EvaluatorAdapter()
 mapping: DesignMappingProtocol = MappingAdapter()
 functional_mapping: FunctionalDesignMapping = FunctionalAdapter()
+tuple_evaluator: EvaluatorProtocol = TupleEvaluatorAdapter()
+array_mapping: DesignMappingProtocol = ArrayMappingAdapter()
 batch: FloatArray = np.array([[1.0]])
 evaluator.evaluate(batch)
 mapping.response(batch)

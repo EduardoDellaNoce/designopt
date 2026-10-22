@@ -17,10 +17,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from designopt.core.arrays import BoolArray, FloatArray, as_float_array
+from designopt.core.validation import validate_integer
 
-from .base import _binary_labels, _optional_count
+from .base import _binary_labels
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,7 +78,12 @@ class PlanarTrimmingOptions:
             raise ValueError("reference_designs has an unsupported value")
         object.__setattr__(self, "reference_designs", mode)
         _validate_slack(self.trimming_slack)
-        _optional_count(self.maximum_candidates, "maximum_candidates", 1)
+        if self.maximum_candidates is not None:
+            object.__setattr__(
+                self,
+                "maximum_candidates",
+                validate_integer(self.maximum_candidates, "maximum_candidates", minimum=1),
+            )
         for name in ("consider_only_keep_in_slack", "normalize_variables"):
             if not isinstance(getattr(self, name), bool):
                 raise TypeError(f"{name} must be bool")
@@ -117,9 +124,9 @@ class CornerTrimmingOptions:
     use_vectorized_operations : bool, default=False
         If False, process one corner at a time with smaller coordinate workspace.
         If True, use sample-by-corner-by-coordinate temporary arrays.
-        Both retain sample-by-corner distances and removal masks.
-        The direct :func:`~designopt.sso.regions.corner.corner_removal_candidates` helper
-        separately defaults to True.
+        Both give the same masks and cuts and retain sample-by-corner distances and removal
+        masks. The direct :func:`~designopt.sso.regions.corner.corner_removal_candidates`
+        helper has the same default.
     maximum_candidates : int | None
         Optional orthant enumeration cap; None permits any candidate count.
     """
@@ -140,7 +147,12 @@ class CornerTrimmingOptions:
             raise ValueError("corners_to_test must be all or away")
         object.__setattr__(self, "corners_to_test", mode)
         _validate_slack(self.trimming_slack)
-        _optional_count(self.maximum_candidates, "maximum_candidates", 1)
+        if self.maximum_candidates is not None:
+            object.__setattr__(
+                self,
+                "maximum_candidates",
+                validate_integer(self.maximum_candidates, "maximum_candidates", minimum=1),
+            )
         for name in (
             "consider_only_keep_in_slack",
             "normalize_variables",
@@ -151,23 +163,35 @@ class CornerTrimmingOptions:
 
 
 def _validate_slack(value: float) -> None:
-    """Require a finite real interpolation fraction in the closed unit interval."""
+    """Require a finite real interpolation fraction in the closed unit interval.
+
+    Parameters
+    ----------
+    value : float
+        Trimming slack. Zero moves the cut fully toward the nearest allowed kept-side limit,
+        and one leaves the cut at the removed target; see ``trimming_slack`` in the options.
+
+    Raises
+    ------
+    ValueError
+        If ``value`` is a Boolean, not finite, or outside ``[0, 1]``.
+    """
     if isinstance(value, bool) or not np.isfinite(value) or not 0 <= value <= 1:
         raise ValueError("trimming_slack must lie in [0, 1]")
 
 
 def _proposal_inputs(
-    samples: object, remove_index: int, is_keep: object
+    samples: ArrayLike, remove_index: int, is_keep: ArrayLike
 ) -> tuple[FloatArray, BoolArray]:
     """Validate the rows, target row, and keep mask of one trimming proposal.
 
     Parameters
     ----------
-    samples : object
+    samples : array_like
         Nonempty finite matrix with one sample per row.
     remove_index : int
         Zero-based index of the target row.
-    is_keep : object
+    is_keep : array_like
         One binary entry per row. At least one entry must be true.
 
     Returns
@@ -177,6 +201,8 @@ def _proposal_inputs(
 
     Raises
     ------
+    TypeError
+        The target index is not an integer.
     ValueError
         The rows, the keep mask, or the target index is invalid.
     """
@@ -186,11 +212,7 @@ def _proposal_inputs(
         raise ValueError("samples must be a nonempty finite matrix")
     if not np.any(keep):
         raise ValueError("is_keep must select at least one sample")
-    if (
-        not isinstance(remove_index, int)
-        or isinstance(remove_index, bool)
-        or remove_index < 0
-        or remove_index >= points.shape[0]
-    ):
+    remove_index = validate_integer(remove_index, "remove_index", minimum=0)
+    if remove_index >= points.shape[0]:
         raise ValueError("remove_index is outside the sample rows")
     return points, keep

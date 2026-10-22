@@ -22,7 +22,7 @@ import numpy as np
 from designopt.core.arrays import FloatArray
 from designopt.core.geometry import Box
 
-from .._geometry_policy import GeometryUnavailableError
+from ..geometry_policy import GeometryUnavailableError
 
 if TYPE_CHECKING:
     from .planar import PlanarCut

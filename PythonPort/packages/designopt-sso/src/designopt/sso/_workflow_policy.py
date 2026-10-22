@@ -16,15 +16,27 @@ import numpy as np
 from .models import CommonSsoOptions, OptimizationPhase, SsoTerminationReason
 
 
-def growth_rate_adaptation_linear(purity: float, target_purity: float) -> float:
+def growth_rate_adaptation_linear(
+    purity: float,
+    target_purity: float,
+    dimension: int,
+    acceptable_fraction_of_increase: float,
+) -> float:
     """Return the direct purity-to-target growth multiplier.
+
+    The function has the :class:`~designopt.sso.models.GrowthAdaptationStrategy` call, so it
+    can serve as ``CommonSsoOptions.growth_adaptation``.
 
     Parameters
     ----------
     purity : float
-        Observed acceptable fraction.
+        Observed acceptable fraction in ``[0, 1]``.
     target_purity : float
-        Desired acceptable fraction.
+        Desired acceptable fraction in ``(0, 1]``.
+    dimension : int
+        Number of design variables. This policy ignores it.
+    acceptable_fraction_of_increase : float
+        Estimated acceptable fraction of the added volume. This policy ignores it.
 
     Returns
     -------
@@ -40,6 +52,7 @@ def growth_rate_adaptation_linear(purity: float, target_purity: float) -> float:
     to growth. Sampled purity makes this a heuristic adjustment.
     """
 
+    del dimension, acceptable_fraction_of_increase
     return float(np.divide(purity, target_purity))
 
 
@@ -50,6 +63,19 @@ def _growth_rate_adaptation_fallback(purity: float, target_purity: float) -> flo
     ratio, ``(1 - target_purity) / (1 - purity)``. Above the target, return
     ``purity / target_purity``. These formulas reduce or increase the rate
     without estimating how volume responds to growth.
+
+    Parameters
+    ----------
+    purity : float
+        Clipped observed acceptable fraction in ``[0, 1)``.
+    target_purity : float
+        Desired acceptable fraction in ``(0, 1]``.
+
+    Returns
+    -------
+    float
+        Nonnegative growth multiplier: at most one at or below the target, above one above
+        the target.
     """
     return float(
         np.divide(1 - target_purity, 1 - purity)
@@ -186,6 +212,32 @@ def _adapt_growth(
     assumed accepted size from the grown size's estimated accepted part.
     Custom measures serve as volume proxies. The assumption and finite sample
     estimate make growth adaptation a heuristic rather than a geometry proof.
+
+    Parameters
+    ----------
+    rate : float
+        Current positive growth rate.
+    purity : float
+        Acceptable fraction of the last sample, in ``[0, 1]``.
+    measure_grown : float
+        Nonnegative measure of the grown candidate.
+    measure_previous : float
+        Nonnegative measure of the candidate before growth.
+    dimension : int
+        Number of design variables.
+    options : CommonSsoOptions
+        Purity, factor, and rate bounds, target purity, and the adaptation policy.
+
+    Returns
+    -------
+    float
+        Adapted rate in ``[minimum_growth_rate, maximum_growth_rate]``, or ``rate`` unchanged
+        for the full-purity bypass.
+
+    Raises
+    ------
+    ValueError
+        If the adaptation policy returns a factor that is not finite and nonnegative.
     """
     if purity >= 1 and options.do_not_adapt_on_full_purity:
         return rate
@@ -217,6 +269,18 @@ def _validate_trimming_work(result: object, maximum_passes: int | None) -> None:
     Every trimmer receives the cap through its ``controls`` argument. With a cap, the result
     must report an integer ``passes_completed`` within the cap and a Boolean ``search_complete``.
     These facts let the orchestrator report an incomplete search truthfully.
+
+    Parameters
+    ----------
+    result : object
+        Trimmer result.
+    maximum_passes : int | None
+        Positive pass cap, or ``None`` when the trimmer received no cap.
+
+    Raises
+    ------
+    ValueError
+        If a cap was given and the result lacks valid work evidence.
     """
     if maximum_passes is None:
         return
@@ -256,6 +320,25 @@ def _reconcile_termination(
     finished, so a complete search could have changed the returned geometry.
     The specific reason therefore takes precedence over both general limits.
     Logical evaluation budgets admit whole scheduled batches.
+
+    Parameters
+    ----------
+    reason : SsoTerminationReason
+        Reason observed when the iteration loops ended.
+    options : CommonSsoOptions
+        Run options with the evaluation budget and the sample schedules.
+    total_evaluations : int
+        Nonnegative number of evaluated samples in the run.
+    exploration_iterations, consolidation_iterations : int
+        Completed iterations of each phase.
+    incomplete_trim_reason : SsoTerminationReason | None
+        ``WORK_LIMIT`` or ``GEOMETRY_UNAVAILABLE`` after an incomplete trimming search, or
+        ``None``.
+
+    Returns
+    -------
+    SsoTerminationReason
+        The reported stopping reason.
     """
     if incomplete_trim_reason is not None and reason in (
         SsoTerminationReason.ITERATION_LIMIT,

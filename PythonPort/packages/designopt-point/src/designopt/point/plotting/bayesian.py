@@ -22,14 +22,14 @@ import numpy as np
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
+from designopt.core.arrays import as_float_array
 from designopt.core.plotting import color_palette_tol
 from designopt.point.methods.bayesian_optimization import (
     BayesianIteration,
-    BayesianOptimizationResult,
     GaussianProcess,
     expected_improvement,
 )
-from designopt.point.problem import _as_real_array
+from designopt.point.results import BayesianOptimizationResult
 
 from .base import (
     PlotOptions,
@@ -134,6 +134,27 @@ def _bayesian_progress_frame(
     Call the saved model's ``predict`` method on the supplied grid.
     Draw dotted limits one prediction standard deviation above and below the mean.
     Reject a frame whose model does not retain prediction support.
+
+    Parameters
+    ----------
+    grid : np.ndarray
+        One-variable design grid, shape (n_points, 1).
+    objective_values : np.ndarray
+        Objective at the grid, shape (n_points,).
+    model : object
+        Retained Gaussian-process model with a ``predict`` method.
+    title : str
+        Figure title.
+
+    Returns
+    -------
+    tuple[Figure, Axes]
+        New figure and its axes. The band uses the model's default response uncertainty.
+
+    Raises
+    ------
+    ValueError
+        The result did not retain a model for this frame.
     """
     prediction = _saved_model(model).predict(grid)
     figure, axis = plt.subplots()
@@ -203,7 +224,7 @@ def plot_bayesian_progress_1d(
         One-dimensional Bayesian result whose trace retains per-iteration
         surrogates and whose ``initial_surrogate`` is available.
     number_evaluation_points : int
-        Number of grid samples used to draw every curve.
+        Number of grid samples used to draw every curve, at least two.
     save_folder : str | Path | None
         Folder receiving ``InitialData`` and ``Iteration-<n>`` images.
     close_figure_after_saving : bool
@@ -216,7 +237,7 @@ def plot_bayesian_progress_1d(
         Retain figures in the returned tuple. False saves and releases each figure.
         Each retained figure holds its artists in memory until the caller closes it.
     frame_stride : int
-        Render every stride-th recorded iteration plus the final one.
+        Positive stride; render every stride-th recorded iteration plus the final one.
 
     Returns
     -------
@@ -227,19 +248,15 @@ def plot_bayesian_progress_1d(
 
     Notes
     -----
-    Evaluate the objective once on the shared grid.
-    The initial figure uses the initial design of experiments and its saved model.
-    Each selected iteration uses its updated model for prediction.
+    Evaluate the objective once on the shared grid. The initial figure uses the initial design of
+    experiments and its saved model. Each selected iteration uses its updated model for prediction.
     Expected improvement uses the previous model, previous best value, and that iteration's
-    exploration setting.
-    A separate y-axis prevents acquisition values from being interpreted as objective values.
-    Frame stride reduces rendered iteration figures and always includes the final retained
-    iteration.
-    Enable BayesianOptions.retain_surrogates to retain the prediction models required by these
-    views.
-    Keep iteration history when per-iteration views are needed; its stride and cap limit the
-    available chronology.
-    Retaining figures here controls rendered figures, independently of solver evidence retention.
+    exploration setting. A separate y-axis prevents acquisition values from being interpreted as
+    objective values. Frame stride reduces rendered iteration figures and always includes the final
+    retained iteration. Enable BayesianOptions.retain_surrogates to retain the prediction models
+    required by these views. Keep iteration history when per-iteration views are needed; its stride
+    and cap limit the available chronology. Retaining figures here controls rendered figures,
+    independently of solver evidence retention.
     """
 
     if (
@@ -266,7 +283,7 @@ def plot_bayesian_progress_1d(
         float(result.problem.bounds.upper[0]),
         int(number_evaluation_points),
     ).reshape(-1, 1)
-    objective_values = _as_real_array(result.problem.objective(grid), name="objective").reshape(-1)
+    objective_values = as_float_array(result.problem.objective(grid), name="objective").reshape(-1)
     if objective_values.size != grid.shape[0] or not np.all(np.isfinite(objective_values)):
         raise ValueError("objective must return one finite scalar per evaluation point.")
     folder = None if save_folder is None else Path(save_folder)

@@ -21,8 +21,7 @@ import numpy as np
 from matplotlib.figure import Figure
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 
-from designopt.surrogate.model_protocols import _real_numeric_array
-from designopt.surrogate.models import SurrogateModel
+from designopt.surrogate.model_protocols import SurrogateModel, _real_numeric_array
 from designopt.surrogate.plotting_geometry import _marching_tetrahedra
 from designopt.surrogate.top_down import TopDownActiveLearningResult
 from designopt.surrogate.validation import CrossValidationResult
@@ -63,8 +62,27 @@ def _matrix(value: object, name: str) -> np.ndarray:
 
 
 def _names(values: Sequence[str] | None, count: int, prefix: str) -> tuple[str, ...]:
-    """Return validated display names or deterministic (reproducible for the same inputs)
-    prefix-index defaults.
+    """Return validated display names or indexed default names.
+
+    Parameters
+    ----------
+    values : sequence of str or None
+        Display names, one per column. None selects the defaults.
+    count : int
+        Number of columns.
+    prefix : str
+        Default-name prefix, such as ``"Measure"``.
+
+    Returns
+    -------
+    tuple of str
+        ``values`` as a tuple, or ``"<prefix> 1"`` through ``"<prefix> <count>"``. The
+        defaults are deterministic (reproducible for the same inputs).
+
+    Raises
+    ------
+    ValueError
+        If ``values`` does not hold exactly ``count`` names.
     """
     if values is None:
         return tuple(f"{prefix} {index + 1}" for index in range(count))
@@ -88,8 +106,9 @@ def plot_data_scatter_full(
     Parameters
     ----------
     design_samples, measures : array_like
-        Numeric vectors or sample-major (one row per sample) matrices with equal row counts. Vectors
-        are promoted to one-column matrices.
+        Real numeric vectors or sample-major (one row per sample) matrices with equal
+        row counts. Vectors are promoted to one-column matrices. NaN and infinite
+        values pass validation and reach Matplotlib unchanged.
     skip_lower_triangle : bool, default=True
         Hide self-comparisons and the redundant lower half when true; when
         false, hide only self-comparisons.
@@ -105,6 +124,12 @@ def plot_data_scatter_full(
     matplotlib.figure.Figure
         Newly created square subplot grid. Unused axes are hidden rather than
         removed.
+
+    Raises
+    ------
+    ValueError
+        If the data are not real numeric vectors or matrices, the row counts differ,
+        or a name sequence has the wrong length.
 
     Notes
     -----
@@ -172,9 +197,7 @@ def plot_cross_validation_predictions(
         Validation record containing aligned true measures and held-out
         predictions.
     measure_names : sequence of str, optional
-        One display label per output column; deterministic (reproducible for the same inputs)
-        indexed labels are
-        generated when omitted.
+        One display label per output column. Indexed labels are generated when omitted.
     show_reference_line : bool, default=True
         Draw a dashed identity line spanning the finite observed and predicted
         values for each output.
@@ -188,6 +211,12 @@ def plot_cross_validation_predictions(
     matplotlib.figure.Figure
         Newly created figure containing one observed-versus-predicted axes per
         output measure.
+
+    Raises
+    ------
+    ValueError
+        If the result arrays are not real numeric data, or ``measure_names`` has the
+        wrong length.
 
     Notes
     -----
@@ -242,8 +271,7 @@ def plot_surrogate_sections(
     model : SurrogateModel
         Fitted model retaining sample-major (one row per sample) design and measure arrays.
     interpolation_points : int, default=100
-        Number of coordinates in each one-variable section; must be at least
-        two.
+        Number of coordinates in each one-variable section; must be at least two.
     design_variable_names, measure_names : sequence of str, optional
         Display labels with one entry per design or measure column. Indexed
         defaults are generated when omitted.
@@ -260,6 +288,9 @@ def plot_surrogate_sections(
     ------
     RuntimeError
         If the model has not retained fitted design and measure data.
+    ValueError
+        If ``interpolation_points`` is below two, or a name sequence has the wrong
+        length.
 
     Notes
     -----
@@ -353,7 +384,6 @@ def plot_top_down_iteration_progress(
     lower_boundary_options, upper_boundary_options : dict, optional
         Artist properties used for finite lower and upper limits: contour
         properties in two dimensions and surface-collection properties in three.
-
     plot_domain : {"training", "design_space"}, default="training"
         Training extrema or the full design-space box, consistently in 2-D/3-D.
 
@@ -403,8 +433,8 @@ def plot_top_down_iteration_progress(
         raise ValueError("plot_domain must be training or design_space")
     if not any(record.model_before_update is not None for record in result.iterations):
         raise ValueError(
-            "result does not contain model snapshots; use a checkpoint/full-model "
-            "snapshot_policy or train with save_models=True to plot iteration progress"
+            "result does not contain model snapshots; train with a snapshot_policy in "
+            "SnapshotMode.CHECKPOINTS or SnapshotMode.FULL_MODELS to plot iteration progress"
         )
     dimension = result.design_space.dimension
     if dimension not in (2, 3):

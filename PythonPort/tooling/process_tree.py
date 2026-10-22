@@ -35,11 +35,20 @@ from typing import IO, Any
 # The bootstrap starts the command only after it reads one byte from standard input.
 # The parent sends that byte after the bootstrap has joined the job. Thus no child of the
 # command can start outside the job. End of input without the byte stops the bootstrap.
-_BOOTSTRAP = (
-    "import subprocess,sys; "
-    "sys.stdin.buffer.read(1) or sys.exit(127); "
-    "sys.exit(subprocess.call(sys.argv[1:]))"
-)
+# A command that cannot start, such as a missing executable, prints the reason and exits with
+# status 127, the shell convention for "command not found". The POSIX path reports the same
+# case as an OSError from Popen, which callers also map to 127.
+_BOOTSTRAP = """
+import subprocess, sys
+if not sys.stdin.buffer.read(1):
+    sys.exit(127)
+try:
+    status = subprocess.call(sys.argv[1:])
+except OSError as error:
+    print(f"Cannot start {sys.argv[1]!r}: {error}", file=sys.stderr, flush=True)
+    sys.exit(127)
+sys.exit(status)
+"""
 _KILL_ON_JOB_CLOSE = 0x2000
 _EXTENDED_LIMIT_INFORMATION = 9
 _BASIC_ACCOUNTING_INFORMATION = 1
@@ -116,14 +125,16 @@ def owned_process(
     ------
     subprocess.Popen
         The started process. On Windows it is a small bootstrap process whose exit status
-        is the exit status of ``command``.
+        is the exit status of ``command``, or 127 when ``command`` cannot start.
 
     Raises
     ------
     OSError
-        If the process cannot start or cannot join its Windows job.
+        If the process cannot start (POSIX) or cannot join its Windows job.
     TimeoutError
         If a member of the Windows job has not exited five seconds after termination.
+        ``TimeoutError`` is a subclass of ``OSError``; it reports a cleanup failure, not a
+        command that could not start, so callers must handle it first.
 
     Notes
     -----

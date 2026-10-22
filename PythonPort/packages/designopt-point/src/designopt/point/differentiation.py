@@ -1,8 +1,8 @@
-"""Approximate derivatives within design bounds and update Hessian approximations.
+"""Approximate bounded derivatives, store their relative steps, and update Hessian approximations.
 
 Use polynomial finite difference weights and guarded Broyden-Fletcher-Goldfarb-Shanno (BFGS)
+updates. One-sided probes preserve endpoint domains; curvature checks prevent invalid matrix
 updates.
-One-sided probes preserve endpoint domains; curvature checks prevent invalid matrix updates.
 
 Supported numeric domain: ordinary engineering magnitudes in double precision.
 Coordinate i uses the step h = relative_step * max(1, abs(x_i)). The weights divide by h and
@@ -20,10 +20,63 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 
 import numpy as np
 
-from designopt.point.problem import Bounds, FloatArray, _as_real_array, _as_real_scalar
+from designopt.core.arrays import FloatArray, as_float_array
+from designopt.point.problem import Bounds, _as_real_scalar
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DerivativePolicy:
+    """Store positive relative finite-difference steps for point-based numerical algorithms.
+
+    SLP, SQP, MMA, and penalty-method options take this policy. The methods pass each step as
+    ``relative_step`` to :func:`finite_difference_gradient`, :func:`finite_difference_jacobian`,
+    or :func:`finite_difference_hessian`. Each function scales the step by
+    ``max(1, abs(coordinate))`` so perturbations remain meaningful near zero and at large
+    coordinates.
+
+    Parameters
+    ----------
+    gradient_relative_step, jacobian_relative_step : float, optional
+        Positive finite relative steps, defaulting to ``sqrt(float64 epsilon)``, about
+        ``1.5e-8``. Here epsilon is the float64 machine precision, about ``2.2e-16``.
+    hessian_relative_step : float, optional
+        Positive finite relative step, defaulting to ``cbrt(float64 epsilon)``, about ``6.1e-6``.
+
+    Raises
+    ------
+    ValueError
+        If a step is Boolean, nonreal, NaN, infinite, nonpositive, or nonscalar.
+
+    Notes
+    -----
+    This policy carries point-algorithm controls through iterations and final verification.
+    A smaller step reduces the truncation error of a difference formula but increases the
+    rounding error from the callback values. The defaults are conventional starting values
+    for this balance; they do not adapt to the noise level of a callback. The batched core
+    functions :func:`designopt.core.numdiff.gradient` and :func:`designopt.core.numdiff.hessian`
+    keep their separate step controls, absolute by default with their own relative-step
+    option, and their rules for arbitrary evaluation offsets, called stencils.
+    """
+
+    gradient_relative_step: float = float(np.sqrt(np.finfo(np.float64).eps))
+    jacobian_relative_step: float = float(np.sqrt(np.finfo(np.float64).eps))
+    hessian_relative_step: float = float(np.cbrt(np.finfo(np.float64).eps))
+
+    def __post_init__(self) -> None:
+        """Validate all three relative steps before calling a supplied numerical function."""
+
+        for name in ("gradient_relative_step", "jacobian_relative_step", "hessian_relative_step"):
+            value = getattr(self, name)
+            if isinstance(value, (bool, np.bool_)):
+                raise ValueError(f"{name} must be a positive finite real scalar")
+            array = as_float_array(value, name=name, ndim=0)
+            if not np.isfinite(array) or array <= 0.0:
+                raise ValueError(f"{name} must be a positive finite real scalar")
+            object.__setattr__(self, name, float(array))
 
 
 def _stencil(
@@ -34,7 +87,7 @@ def _stencil(
     Return probe offsets and derivative weights for one design coordinate. The caller has
     validated ``relative_step``. The step is h = relative_step * max(1, abs(x_i)).
     An interior coordinate uses the offsets (-h, 0, h). Near a bound, the offsets (0, h, 2h)
-    or (-2h, -h, 0) use the available side, and h shrinks to half the available span.
+    or (-2h, -h, 0) use the available side, and h shrinks to at most half the available span.
     A fixed coordinate returns zero weights, because no independent movement is allowed.
 
     The weights differentiate the quadratic polynomial through the three probe values.
@@ -44,6 +97,33 @@ def _stencil(
 
     A stencil is the set of probe offsets and weights used for one derivative.
     The module docstring states the supported domain and its ValueError signals.
+
+    Parameters
+    ----------
+    point : FloatArray
+        Finite design vector, shape (n_variables,), inside ``bounds``.
+    index : int
+        Coordinate to differentiate, in ``[0, n_variables)``.
+    relative_step : float
+        Validated positive finite relative step.
+    bounds : Bounds | None
+        Design bounds that every probe must respect, or None for no bounds.
+
+    Returns
+    -------
+    offsets : FloatArray
+        Probe offsets from ``point[index]``, shape (3,), after float64 rounding of the probes.
+        A fixed coordinate returns one zero offset, shape (1,).
+    first_weights : FloatArray
+        Weights whose dot product with the probe values gives the first derivative.
+    second_weights : FloatArray
+        Weights whose dot product with the probe values gives the second derivative.
+
+    Raises
+    ------
+    ValueError
+        The point lies outside the bounds, three distinct finite probes do not fit, or h**2 is
+        not a normal float64 number.
     """
     step = relative_step * max(1.0, abs(float(point[index])))
     lower = -np.inf if bounds is None else float(bounds.lower[index] - point[index])
@@ -94,13 +174,15 @@ def finite_difference_gradient(
     *,
     relative_step: float = np.sqrt(np.finfo(np.float64).eps),
     bounds: Bounds | None = None,
+    value_at_point: float | None = None,
 ) -> FloatArray:
     """Approximate the gradient of a scalar function within its design domain.
 
     Return one derivative per design coordinate for a finite scalar objective.
     Use central three-point weights inside bounds and one-sided weights near an endpoint.
     A fixed coordinate contributes zero because no independent movement is allowed.
-    Evaluate the function once at ``point`` and twice for each coordinate that is not fixed.
+    Evaluate the function once at ``point``, or not at all when ``value_at_point`` is supplied.
+    Then evaluate it twice for each coordinate that is not fixed.
 
     A stencil is a set of probe positions and derivative weights.
     Central probes use both sides of the point.
@@ -124,6 +206,11 @@ def finite_difference_gradient(
     bounds : Bounds | None
         Optional callback domain. Endpoints use one-sided stencils and fixed
         coordinates have zero derivatives.
+    value_at_point : float | None
+        Finite ``function(point)`` when the caller already has it, for example the current
+        objective value of a solver. The function then makes no callback at ``point``. The value
+        must equal ``function(point)``; a different value gives a wrong derivative. None
+        evaluates the function at ``point``.
 
     Returns
     -------
@@ -137,7 +224,7 @@ def finite_difference_gradient(
         numeric domain, or a derivative is not finite. The module docstring states the domain.
     """
 
-    evaluation_point = _as_real_array(point, name="point").reshape(-1)
+    evaluation_point = as_float_array(point, name="point").reshape(-1)
     relative_step = _as_real_scalar(relative_step, name="relative_step")
     if relative_step <= 0.0 or not np.isfinite(relative_step):
         raise ValueError("relative_step must be finite and positive.")
@@ -146,6 +233,9 @@ def finite_difference_gradient(
         evaluation_point,
         relative_step=relative_step,
         bounds=bounds,
+        value_at_point=None
+        if value_at_point is None
+        else np.atleast_1d(_finite_scalar(value_at_point)),
     )
     return np.asarray(jacobian[0], dtype=np.float64)
 
@@ -205,7 +295,7 @@ def finite_difference_jacobian(
         numeric domain, or a derivative is not finite. The module docstring states the domain.
     """
 
-    evaluation_point = _as_real_array(point, name="point").reshape(-1)
+    evaluation_point = as_float_array(point, name="point").reshape(-1)
     relative_step = _as_real_scalar(relative_step, name="relative_step")
     if relative_step <= 0.0 or not np.isfinite(relative_step):
         raise ValueError("relative_step must be finite and positive.")
@@ -293,7 +383,7 @@ def finite_difference_hessian(
         numeric domain, or a derivative is not finite. The module docstring states the domain.
     """
 
-    evaluation_point = _as_real_array(point, name="point").reshape(-1)
+    evaluation_point = as_float_array(point, name="point").reshape(-1)
     relative_step = _as_real_scalar(relative_step, name="relative_step")
     if relative_step <= 0.0 or not np.isfinite(relative_step):
         raise ValueError("relative_step must be finite and positive.")
@@ -344,6 +434,18 @@ def _validate_domain(point: FloatArray, bounds: Bounds | None) -> None:
 
     Require matching point and bound dimensions and a point inside the bounds.
     Validate the domain before constructing callback probes.
+
+    Parameters
+    ----------
+    point : FloatArray
+        Design vector, shape (n_variables,).
+    bounds : Bounds | None
+        Design bounds, or None for no bounds.
+
+    Raises
+    ------
+    ValueError
+        The bounds have another dimension or do not contain ``point``.
     """
     if bounds is not None and (
         bounds.dimension != point.size or not np.all(bounds.contains(point))
@@ -356,8 +458,25 @@ def _finite_vector(value: object, width: int | None = None) -> FloatArray:
 
     Flatten real finite callback outputs and require the established output width.
     A stable width keeps derivative rows aligned across probes.
+
+    Parameters
+    ----------
+    value : object
+        Raw callback output at one probe.
+    width : int | None
+        Output width established by an earlier probe, or None at the first probe.
+
+    Returns
+    -------
+    FloatArray
+        Flattened finite real output, shape (width,).
+
+    Raises
+    ------
+    ValueError
+        The output holds NaN or infinity, or its flattened size differs from ``width``.
     """
-    values = _as_real_array(value, name="function").reshape(-1)
+    values = as_float_array(value, name="function").reshape(-1)
     if not np.all(np.isfinite(values)) or (width is not None and values.size != width):
         raise ValueError("function must return finite outputs with a stable width.")
     return values
@@ -368,6 +487,21 @@ def _finite_scalar(value: object) -> float:
 
     Require one finite real callback value.
     Scalar gradients and Hessians need a single objective value at each probe.
+
+    Parameters
+    ----------
+    value : object
+        Raw callback output at one probe.
+
+    Returns
+    -------
+    float
+        The single finite output value.
+
+    Raises
+    ------
+    ValueError
+        The output is not finite or does not hold exactly one value.
     """
     values = _finite_vector(value, 1)
     return float(values[0])
@@ -383,10 +517,8 @@ def bfgs_inverse_update(
     """Apply a guarded BFGS inverse-Hessian update.
 
     Update the inverse Hessian from a displacement and gradient change when curvature and arithmetic
-    checks pass.
-    The Broyden-Fletcher-Goldfarb-Shanno (BFGS) formula satisfies the inverse secant relation for
-    that step.
-    When a guard fails, return an unchanged matrix copy and False.
+    checks pass. The Broyden-Fletcher-Goldfarb-Shanno (BFGS) formula satisfies the inverse secant
+    relation for that step. When a guard fails, return an unchanged matrix copy and False.
 
     The inverse secant relation is H @ y = s, where s is displacement and y is gradient change.
     Positive s.T @ y permits an update consistent with positive curvature.
@@ -415,9 +547,9 @@ def bfgs_inverse_update(
     """
 
     curvature_tolerance = _as_real_scalar(curvature_tolerance, name="curvature_tolerance")
-    matrix = _as_real_array(inverse_hessian, name="inverse_hessian")
-    step_vector = _as_real_array(step, name="step").reshape(-1)
-    gradient_difference = _as_real_array(gradient_change, name="gradient_change").reshape(-1)
+    matrix = as_float_array(inverse_hessian, name="inverse_hessian")
+    step_vector = as_float_array(step, name="step").reshape(-1)
+    gradient_difference = as_float_array(gradient_change, name="gradient_change").reshape(-1)
     curvature = float(gradient_difference @ step_vector)
     scale = np.linalg.norm(gradient_difference) * np.linalg.norm(step_vector)
     if not np.isfinite(curvature) or curvature <= curvature_tolerance * scale:
@@ -441,10 +573,8 @@ def bfgs_hessian_update(
     """Apply a guarded direct BFGS Hessian update.
 
     Update the Hessian approximation from a displacement and gradient change when curvature and
-    arithmetic checks pass.
-    The Broyden-Fletcher-Goldfarb-Shanno (BFGS) formula satisfies the direct secant relation for
-    that step.
-    When a guard fails, return an unchanged matrix copy and False.
+    arithmetic checks pass. The Broyden-Fletcher-Goldfarb-Shanno (BFGS) formula satisfies the direct
+    secant relation for that step. When a guard fails, return an unchanged matrix copy and False.
 
     The direct secant relation is B @ s = y, where s is displacement and y is gradient change.
     Positive s.T @ y permits an update consistent with positive curvature.
@@ -475,9 +605,9 @@ def bfgs_hessian_update(
     """
 
     curvature_tolerance = _as_real_scalar(curvature_tolerance, name="curvature_tolerance")
-    matrix = _as_real_array(hessian, name="hessian")
-    step_vector = _as_real_array(step, name="step").reshape(-1)
-    gradient_difference = _as_real_array(gradient_change, name="gradient_change").reshape(-1)
+    matrix = as_float_array(hessian, name="hessian")
+    step_vector = as_float_array(step, name="step").reshape(-1)
+    gradient_difference = as_float_array(gradient_change, name="gradient_change").reshape(-1)
     gradient_curvature = float(gradient_difference @ step_vector)
     hessian_step = matrix @ step_vector
     hessian_curvature = float(step_vector @ hessian_step)
@@ -520,8 +650,8 @@ def is_negligible_step(step: object, reference: object) -> tuple[bool, float, fl
         tolerance, in that order.
     """
 
-    delta = _as_real_array(step, name="step").reshape(-1)
-    reference_values = _as_real_array(reference, name="reference").reshape(-1)
+    delta = as_float_array(step, name="step").reshape(-1)
+    reference_values = as_float_array(reference, name="reference").reshape(-1)
     norm = float(np.linalg.norm(delta))
     scale = max(1.0, float(np.linalg.norm(reference_values)))
     tolerance = np.sqrt(np.finfo(np.float64).eps) * scale

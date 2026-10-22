@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import copy
 import logging
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol, cast
@@ -37,6 +38,7 @@ from designopt.surrogate.learning_boundaries import (
     BottomUpEvaluation,
     BoxSamplingFunction,
     LearningRunOptions,
+    LearningStopReason,
     _budget_stop_reason,
     _chosen_measure,
     _draw_box_sample,
@@ -63,7 +65,24 @@ from designopt.surrogate.model_protocols import _real_numeric_array
 
 
 def _binary_labels(value: object) -> BoolArray:
-    """Normalize only finite binary labels; missing or signed encodings are errors."""
+    """Convert finite binary labels to a Boolean vector.
+
+    Parameters
+    ----------
+    value : array_like
+        Boolean values or finite numeric 0/1 values of any shape.
+
+    Returns
+    -------
+    ndarray of bool, shape (n_labels,)
+        Flattened labels. A numeric 1 becomes True and a numeric 0 becomes False.
+
+    Raises
+    ------
+    ValueError
+        If any value is missing (NaN), infinite, or not 0/1. A signed encoding such
+        as -1/+1 is an error, so a label is never guessed.
+    """
     if not is_binary_label_array(value):
         raise ValueError("labels must contain boolean or finite 0/1 values")
     return np.asarray(value, dtype=np.bool_).reshape(-1)
@@ -73,18 +92,26 @@ def _binary_labels(value: object) -> BoolArray:
 class ClassificationPrediction(ImmutableArrayRecord):
     """Predicted Boolean labels and signed decision-boundary distances.
 
-    Attributes
+    Parameters
     ----------
-    labels : ndarray of bool, shape (n_sample,)
+    labels : array_like of bool or 0/1, shape (n_sample,)
         Predicted class labels; ``True`` denotes a design satisfying selected
-        inclusive measure limits.
-    boundary_distance : ndarray of float, shape (n_sample,)
-        Finite classifier decision scores.  Values closest to zero are most
-        uncertain; their absolute scale is estimator dependent.
+        inclusive measure limits. The record stores a flattened Boolean copy.
+    boundary_distance : array_like of float, shape (n_sample,)
+        Finite classifier decision scores. Values closest to zero are most
+        uncertain; their absolute scale is estimator dependent. The record stores a
+        flattened float64 copy.
 
+    Raises
+    ------
+    ValueError
+        If a label is not Boolean or finite 0/1, if a score is not real, NaN, or
+        infinite, or if the label and score counts differ.
+
+    Notes
+    -----
     The score is a classifier decision value, not necessarily distance in coordinate
-    units.
-    Boolean labels contain only True or False. The record prevents field reassignment
+    units. Boolean labels contain only True or False. The record prevents field reassignment
     and protects independent array copies against ordinary writes. This result is
     immutable through its public fields.
     """
@@ -111,19 +138,20 @@ def validate_classification_batch(
     Parameters
     ----------
     prediction : ClassificationPrediction
-        Immutable (cannot be changed) classifier response.
+        Classifier response. Its fields are immutable (cannot be changed).
     expected_rows : int
-        Number of requested query rows, including zero.
+        Nonnegative number of requested query rows. Zero is valid.
 
     Returns
     -------
     ClassificationPrediction
-        Accepted batch.
+        The same prediction object, unchanged.
 
     Raises
     ------
     ValueError
-        If the classifier did not return the requested batch size.
+        If ``prediction`` is not a :class:`ClassificationPrediction` or does not hold
+        ``expected_rows`` labels.
     """
     if not isinstance(prediction, ClassificationPrediction) or prediction.labels.shape != (
         expected_rows,
@@ -133,7 +161,7 @@ def validate_classification_batch(
 
 
 class ClassificationModel(Protocol):
-    """Classifier protocol retaining sample-major (one row per sample) data and signed predictions.
+    """Classifier protocol retaining sample-major training data and signed predictions.
 
     Sample-major data contains one row per design. A Python Protocol specifies required
     attributes and methods without requiring inheritance. Matching these members is
@@ -158,8 +186,7 @@ class ClassificationModel(Protocol):
         Returns
         -------
         numpy.ndarray
-            Boolean vector with shape ``(n_sample,)`` aligned with
-            :attr:`design_samples`.
+            Boolean vector with shape ``(n_sample,)`` aligned with :attr:`design_samples`.
         """
         ...
 
@@ -174,8 +201,7 @@ class ClassificationModel(Protocol):
         Returns
         -------
         ClassificationPrediction
-            Boolean labels and finite signed decision scores for every query
-            row.
+            Boolean labels and finite signed decision scores for every query row.
 
         Notes
         -----
@@ -200,7 +226,23 @@ class ClassificationTrainer(Protocol):
         two_class_options: Mapping[str, object] | None,
         one_class_options: Mapping[str, object] | None,
     ) -> ClassificationModel:
-        """Fit and return a classifier using optional two-/one-class estimator options."""
+        """Fit and return a classifier using optional two-/one-class estimator options.
+
+        Parameters
+        ----------
+        design_samples : ndarray of shape (n_samples, n_dimensions)
+            Finite training designs, one row per sample, with ``n_samples >= 1``.
+        labels : ndarray of bool, shape (n_samples,)
+            Training labels. All labels can be equal; a trainer then fits a one-class
+            model.
+        two_class_options, one_class_options : mapping or None
+            Estimator options passed unchanged from the workflow.
+
+        Returns
+        -------
+        ClassificationModel
+            Fitted classifier that retains ``design_samples`` and ``labels``.
+        """
         ...
 
 
@@ -208,23 +250,32 @@ class ClassificationTrainer(Protocol):
 class SklearnSvmClassifier:
     """Typed adapter around a locally imported sklearn ``SVC`` or ``OneClassSVM``.
 
-    Attributes
+    Parameters
     ----------
     estimator : sklearn-compatible estimator
         Fitted estimator providing ``decision_function`` and, for two classes,
         ``predict``.
     design_samples : ndarray, shape (n_sample, n_design)
-        Copied finite training designs.
-    labels : ndarray of bool, shape (n_sample,)
-        Copied training labels.
+        Finite real training designs with at least one row. The adapter stores a
+        float64 copy.
+    labels : array_like of bool or 0/1, shape (n_sample,)
+        Training labels, one per design row. The adapter stores a Boolean copy.
     one_class_label : bool, optional
         Class represented by a one-class estimator; ``None`` selects normal
         two-class prediction semantics.
 
-    An adapter presents a common interface around another estimator. SVC means support-
-    vector classification.
-    OneClassSVM fits the region occupied by one observed class. Support vectors are
-    training points that define its fitted boundary.
+    Raises
+    ------
+    ValueError
+        If ``design_samples`` is not a finite real matrix with at least one row, if a
+        label is not Boolean or finite 0/1, if the label count differs from the row
+        count, or if ``one_class_label`` differs from a stored training label.
+
+    Notes
+    -----
+    An adapter presents a common interface around another estimator. SVC means
+    support-vector classification. OneClassSVM fits the region occupied by one observed
+    class. Support vectors are training points that define its fitted boundary.
     """
 
     estimator: object
@@ -268,6 +319,28 @@ class SklearnSvmClassifier:
     def decision_function(self, designs: FloatArray) -> FloatArray:
         """Return positive-for-True signed scores for public boundary plotting.
 
+        Parameters
+        ----------
+        designs : ndarray of shape (n_samples, n_dimensions)
+            Finite query designs with the training width.
+
+        Returns
+        -------
+        ndarray of shape (n_samples,)
+            Finite decision scores. A positive score predicts True and a negative score
+            predicts False, for two-class and one-class fits alike.
+
+        Raises
+        ------
+        ValueError
+            If ``designs`` is not a finite matrix with the training width.
+
+        Notes
+        -----
+        A one-class estimator scores its own class as positive. When the sole class is
+        False, the method negates the score, so the sign always points toward True. A
+        plot of the zero level then separates the predicted labels.
+
         A decision score indicates the predicted boundary side. Its magnitude is not
         necessarily geometric distance.
         """
@@ -279,8 +352,17 @@ class SklearnSvmClassifier:
     def support_vectors_(self) -> FloatArray:
         """Return support vectors in original training-design coordinates.
 
-        Support vectors are the selected training points that define the fitted support-
-        vector machine boundary.
+        Returns
+        -------
+        ndarray of shape (n_support, n_dimensions)
+            Finite copies of the training rows that the estimator reports in
+            ``support_``. An estimator that reports no ``support_`` indices gives an
+            empty ``(0, n_dimensions)`` matrix.
+
+        Notes
+        -----
+        Support vectors are the selected training points that define the fitted
+        support-vector machine boundary.
         """
         estimator = cast(Any, self.estimator)
         indices = getattr(estimator, "support_", None)
@@ -291,14 +373,13 @@ class SklearnSvmClassifier:
         return self.design_samples[np.asarray(indices, dtype=np.int64)].copy()
 
     def predict(self, designs: FloatArray) -> ClassificationPrediction:
-        """Classify finite sample-major (one row per sample) designs using estimator decision
-        scores.
+        """Classify finite sample-major designs using estimator decision scores.
 
         Parameters
         ----------
         designs : numpy.ndarray
-            Query matrix with the same number of columns as the retained
-            training designs.
+            Finite query matrix, one row per design (sample-major), with the same
+            number of columns as the retained training designs. Zero rows are valid.
 
         Returns
         -------
@@ -306,6 +387,14 @@ class SklearnSvmClassifier:
             One Boolean label and finite decision score per query row. For a
             one-class fit, nonnegative scores select ``one_class_label``.
 
+        Raises
+        ------
+        ValueError
+            If ``designs`` is not a finite matrix with the training width, or the
+            estimator returns non-finite scores or non-binary labels.
+
+        Notes
+        -----
         For one-class fits, a nonnegative score maps to ``one_class_label``;
         otherwise sklearn's two-class prediction is converted to Boolean.
         """
@@ -356,16 +445,14 @@ def train_svm_classifier(
     Returns
     -------
     SklearnSvmClassifier
-        Fitted adapter retaining copies of input data.  A uniform label vector
+        Fitted adapter retaining copies of input data. A uniform label vector
         uses ``OneClassSVM`` and remembers which Boolean class it represents.
 
     Raises
     ------
-    ImportError
-        If the required scikit-learn dependency is missing from a broken base
-        installation.
     ValueError
-        If designs/labels are not finite aligned sample-major (one row per sample) data.
+        If designs and labels are not finite, aligned sample-major data (one row per
+        sample), or the labels are not binary.
 
     Notes
     -----
@@ -385,10 +472,8 @@ def train_svm_classifier(
     Option mappings store parameter names as keys and their settings as values.
     """
 
-    try:
-        from sklearn.svm import SVC, OneClassSVM
-    except ImportError as error:  # pragma: no cover - incomplete dependency installation
-        raise ImportError("install scikit-learn to train SVM classifiers") from error
+    from sklearn.svm import SVC, OneClassSVM
+
     samples = _real_numeric_array(design_samples, "design_samples")
     target = _binary_labels(labels)
     if (
@@ -426,9 +511,25 @@ def _default_classifier_trainer(
 ) -> ClassificationModel:
     """Delegate to the built-in sklearn trainer while satisfying the protocol.
 
-    The function forwards the same arguments to the built-in training implementation.
-    The protocol is the required calling interface, independent of a particular trainer
-    class.
+    Parameters
+    ----------
+    design_samples : ndarray of shape (n_samples, n_dimensions)
+        Finite training designs.
+    labels : ndarray of bool, shape (n_samples,)
+        Training labels.
+    two_class_options, one_class_options : mapping or None
+        Estimator keyword overrides for :func:`train_svm_classifier`.
+
+    Returns
+    -------
+    ClassificationModel
+        The fitted :class:`SklearnSvmClassifier`.
+
+    Notes
+    -----
+    The function forwards the same arguments to :func:`train_svm_classifier`, with
+    unit observation weights and no fit metadata. The protocol is the required calling
+    interface, independent of a particular trainer class.
     """
     return train_svm_classifier(
         design_samples,
@@ -446,6 +547,33 @@ class SvmActiveLearningOptions:
     ``measure_choice`` selects performance or physical output columns, while
     ``initial_region_growth`` expands a supplied initial sampling box.
 
+    Parameters
+    ----------
+    iterations : int, default=30
+        Nonnegative number of active-learning rounds.
+    number_initial_evaluations : int, default=10
+        Positive number of initial designs requested without an initial model.
+    measure_choice : str or int, default="performance"
+        Response group that determines labels: ``"performance"`` (or ``1``) or
+        ``"physical-feasibility"`` (or ``2``).
+    initial_region_growth : float, default=0.1
+        Nonnegative finite fraction used to grow a supplied initial region.
+    candidate_count : int, default=1000
+        Positive candidate-pool size of each round.
+    number_new_samples_per_iteration : int, default=1
+        Positive maximum number of designs evaluated in each round.
+    duplicate_retry_multiplier : int, default=10
+        Positive factor that sets the retry-pool size
+        ``candidate_count * duplicate_retry_multiplier``.
+
+    Raises
+    ------
+    ValueError
+        If an integer control has the wrong type or sign, ``initial_region_growth`` is
+        negative or not finite, or ``measure_choice`` names no response group.
+
+    Notes
+    -----
     Immutable means the saved settings cannot be reassigned. A retry budget limits
     additional candidate sampling after duplicate proposals.
     """
@@ -483,9 +611,39 @@ class SvmActiveLearningOptions:
 class SvmActiveLearningIteration(ImmutableArrayRecord):
     """One uncertainty-ranked candidate batch and its optional model update.
 
-    Candidate uncertainty is absolute signed distance, so smaller values are
-    nearer the current classifier boundary.  Empty evaluated designs indicate
-    that no distinct replacement candidate was found.
+    Parameters
+    ----------
+    iteration : int
+        One-based round number.
+    model_before_update : ClassificationModel or None
+        Deep copy of the pre-update classifier when the snapshot policy keeps it.
+    candidate_designs : ndarray of shape (n_candidates, n_dimensions)
+        Candidate pool scored in this round. After a duplicate retry, this is the
+        larger retry pool. Empty when ``retain_candidates`` is false.
+    candidate_uncertainty : ndarray of shape (n_candidates,)
+        Absolute decision score of each candidate, in pool order. Empty when
+        ``retain_candidates`` is false.
+    evaluated_designs : ndarray of shape (n_evaluated, n_dimensions)
+        Designs evaluated in this round, after novelty filtering and budget
+        truncation. Empty when the round found no eligible design.
+    performance, physical_feasibility : ndarray or None
+        Bottom-up response groups of the evaluated designs. None when the mapping did
+        not return the group or the round evaluated nothing.
+    labels : ndarray of bool, shape (n_evaluated,)
+        Labels of the evaluated designs.
+    mapping_metadata : object or None
+        Bottom-up mapping metadata of the evaluation.
+    used_duplicate_retry : bool
+        True when the first pool held no eligible design and the round drew a pool of
+        ``candidate_count * duplicate_retry_multiplier`` rows.
+    model_parameters_before_update : object or None
+        Pre-update parameter snapshot when the snapshot policy keeps it.
+
+    Notes
+    -----
+    Candidate uncertainty is the absolute signed decision score, so smaller values are
+    nearer the current classifier boundary. Empty evaluated designs indicate that no
+    distinct replacement candidate was found or that the budget left no evaluation.
 
     Decision scores indicate the predicted side of the boundary. Their magnitudes need
     not be distances in design coordinates.
@@ -506,18 +664,67 @@ class SvmActiveLearningIteration(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class SvmActiveLearningResult(ImmutableArrayRecord):
-    """Final support-vector machine (SVM) classifier, accumulated data, reproducibility state, and
-    trace.
+    """Final support-vector machine (SVM) classifier, training data, and round trace.
 
+    Parameters
+    ----------
+    model : ClassificationModel or None
+        Final classifier. None when initialization found no eligible design.
+    design_samples : ndarray of shape (n_samples, n_dimensions)
+        All training designs: the initial or resumed designs, then the designs of each
+        round in evaluation order.
+    labels : ndarray of bool, shape (n_samples,)
+        Training labels paired with ``design_samples``.
+    performance_measures, physical_feasibility_measures : ndarray or None
+        Accumulated response groups of every design evaluated in this run. None when
+        any evaluation lacked the group, or when the run resumed an ``initial_model``,
+        whose responses are unknown.
+    lower_limits, upper_limits : ndarray of shape (n_measures,)
+        Inclusive limits. After any evaluation, they hold one entry per evaluated
+        output.
+    initial_designs : ndarray of shape (n_initial, n_dimensions)
+        Designs evaluated by initialization. Empty after a resumed model.
+    initial_evaluation : BottomUpEvaluation
+        Mapping outputs of the initial designs.
+    options : SvmActiveLearningOptions
+        Validated sampling and budget options.
+    initial_rng_state : mapping
+        Random-generator state before the first draw.
+    iterations : tuple of SvmActiveLearningIteration
+        Retained round records. Empty when ``retain_trace`` is false.
+    evaluated_rows : int
+        New expensive evaluations in this run, including initialization.
+    stop_reason : LearningStopReason
+        The rule that stopped the run.
+    model_fits : int
+        Initial and update fits in this run.
+    effective_options : LearningRunOptions or None
+        Effective shared stop controls and route options.
+    completed_rounds : int
+        Rounds that evaluated at least one design and refitted the classifier.
+    evaluation_ledger : ndarray of shape (n_known, n_dimensions)
+        Distinct known coordinates: the supplied ledger, the training designs, and
+        every evaluated design.
+    final_checkpoint : SvmActiveLearningIteration or None
+        Record of the final round with its pre-update state.
+    elapsed_seconds : float or None
+        Wall-clock time of the whole call.
+
+    Notes
+    -----
     The trace is the sequence of saved training-round records. Generator state records
-    the random source before training. The model is None when initialization finds
-    no eligible design. The evaluation ledger retains previously evaluated coordinates
-    independently of classifier training data; it contains no response measurements.
-    final_checkpoint holds the record of the final round, with its pre-update state,
-    when final state retention is enabled, including streamed runs. Metrics-only mode
-    and retain_final=False leave it unavailable.
-    It is also None when no learning round completes.
-    ``completed_rounds`` counts completed rounds, also when the trace is not retained.
+    the random source before training, so a run can be reproduced. The model is None
+    when initialization finds no eligible design. The evaluation ledger retains
+    previously evaluated coordinates independently of classifier training data; it
+    contains no response measurements. ``final_checkpoint`` holds the record of the
+    final round, with its pre-update state, when final state retention is enabled,
+    including streamed runs. Metrics-only mode, ``retain_final=False``, or a run without
+    learning rounds leaves it None.
+    ``completed_rounds`` counts rounds that evaluated at least one design and refitted the
+    classifier, also when the trace is not retained. A round that found no novel design
+    keeps its record but does not count. ``stop_reason`` names the rule that stopped the
+    run. ``elapsed_seconds`` is the wall-clock time of the whole call, including
+    initialization; it is None only in a record that a caller built directly.
     """
 
     model: ClassificationModel | None
@@ -533,12 +740,13 @@ class SvmActiveLearningResult(ImmutableArrayRecord):
     initial_rng_state: Mapping[str, Any]
     iterations: tuple[SvmActiveLearningIteration, ...]
     evaluated_rows: int = 0
-    stop_reason: str = "iterations_completed"
+    stop_reason: LearningStopReason = LearningStopReason.ITERATIONS_COMPLETED
     model_fits: int = 0
     effective_options: LearningRunOptions | None = None
     completed_rounds: int = 0
     evaluation_ledger: FloatArray = field(default_factory=lambda: np.empty((0, 0)))
     final_checkpoint: SvmActiveLearningIteration | None = None
+    elapsed_seconds: float | None = None
 
 
 def classify_designs(
@@ -562,6 +770,13 @@ def classify_designs(
     -------
     ndarray of bool, shape (n_sample,)
         ``True`` only when all measure values satisfy both limits.
+
+    Raises
+    ------
+    ValueError
+        If the measures are not real, contain NaN, or are not a vector or matrix, a
+        limit cannot broadcast to the output width, or a lower limit exceeds its upper
+        limit.
 
     Notes
     -----
@@ -600,7 +815,21 @@ def _append_optional(
     current: FloatArray | None,
     new: FloatArray | None,
 ) -> FloatArray | None:
-    """Append optional sample-major (one row per sample) measures only when both histories exist."""
+    """Append optional sample-major measures only when both histories exist.
+
+    Parameters
+    ----------
+    current : ndarray of shape (n_current, n_outputs) or None
+        Accumulated response history, one row per sample.
+    new : ndarray of shape (n_new, n_outputs) or None
+        Responses of the current round.
+
+    Returns
+    -------
+    ndarray of shape (n_current + n_new, n_outputs) or None
+        The stacked history. None when either input is None, so a group that one
+        evaluation lacked stays unavailable instead of becoming a partial history.
+    """
     if current is None or new is None:
         return None
     return np.vstack((current, new))
@@ -610,6 +839,18 @@ def _limits_for_width(
     lower: FloatArray, upper: FloatArray, width: int
 ) -> tuple[FloatArray, FloatArray]:
     """Broadcast the classification limits to the width of the evaluated measures.
+
+    Parameters
+    ----------
+    lower, upper : ndarray
+        Current limit vectors, of length one or ``width``.
+    width : int
+        Number of evaluated output columns.
+
+    Returns
+    -------
+    tuple of ndarray
+        New lower and upper limit vectors of length ``width``.
 
     Raises
     ------
@@ -651,6 +892,12 @@ def _nearest_boundary_rows(
     selected : ndarray of shape (n_selected, n_dimensions)
         Up to ``count`` eligible rows in increasing absolute score. Ties keep pool order.
 
+    Raises
+    ------
+    ValueError
+        If ``model.predict`` does not return a :class:`ClassificationPrediction` with
+        one row per candidate.
+
     Notes
     -----
     A small absolute decision score means the classifier is uncertain about the label.
@@ -686,7 +933,7 @@ def train_svm_active(
     duplicate_retry_multiplier: int = 10,
     logging_level: int | str | None = "info",
     logger: logging.Logger | None = None,
-    rng: np.random.Generator | None = None,
+    rng: np.random.Generator | int | None = None,
     snapshot_policy: ActiveLearningSnapshotPolicy | None = None,
     retain_candidates: bool = True,
     trace_sink: Callable[[SvmActiveLearningIteration], None] | None = None,
@@ -748,9 +995,10 @@ def train_svm_active(
         Standard logging level, ``"off"``, or ``None``.
     logger : logging.Logger, optional
         Destination logger; defaults to a module-level logger.
-    rng : Generator, optional
-        Random source whose initial state is saved in the result.
-
+    rng : numpy.random.Generator | int | None
+        Random source whose initial state is saved in the result. An integer seed creates a
+        new generator through ``numpy.random.default_rng``; None draws fresh operating-system
+        entropy.
     allow_repeated_evaluations : bool, default=False
         Exclude already observed designs, including duplicate initial rows.
         Set True to retain repeated observations, including duplicates within a batch.
@@ -783,7 +1031,9 @@ def train_svm_active(
     -------
     SvmActiveLearningResult
         Final classifier, all designs/labels/measures, and one trace record per
-        round. The selection policy prefers smallest absolute decision score.
+        round. ``completed_rounds`` counts the rounds that refitted the classifier, and
+        ``elapsed_seconds`` holds the wall-clock time of the call.
+        The selection policy prefers smallest absolute decision score.
         If three initial proposal batches contain no eligible rows, return model
         None, empty training data, and stop_reason="no_novel_designs". Return the
         coordinate ledger even when initialization cannot produce a model.
@@ -797,8 +1047,8 @@ def train_svm_active(
     -----
     Rank candidate designs by the absolute decision score and select eligible rows
     nearest zero. Evaluate actual measures, classify them against inclusive limits, and
-    refit. If every proposal is known, use the configured retry budget before no-
-    progress stopping. Filter initialization before physical evaluation; an eligible
+    refit. If every proposal is known, use the configured retry budget before
+    no-progress stopping. Filter initialization before physical evaluation; an eligible
     partial batch is sufficient. Skipped coordinates consume no evaluation budget.
 
     Exact coordinates identify known designs. Nearby coordinates remain distinct.
@@ -821,6 +1071,7 @@ def train_svm_active(
     completes.
     """
 
+    started = time.perf_counter()
     options = SvmActiveLearningOptions(
         iterations,
         number_initial_evaluations,
@@ -832,7 +1083,7 @@ def train_svm_active(
     )
     policy = snapshot_policy or ActiveLearningSnapshotPolicy()
     retry_count = candidate_count * duplicate_retry_multiplier
-    generator = np.random.default_rng() if rng is None else rng
+    generator = np.random.default_rng(rng)
     initial_rng_state = copy.deepcopy(generator.bit_generator.state)
     effective = _learning_run_options(
         iterations,
@@ -899,9 +1150,10 @@ def train_svm_active(
                 options,
                 initial_rng_state,
                 (),
-                stop_reason="no_novel_designs",
+                stop_reason=LearningStopReason.NO_NOVEL_DESIGNS,
                 effective_options=effective,
                 evaluation_ledger=known,
+                elapsed_seconds=time.perf_counter() - started,
             )
         initial_evaluation = _evaluate_bottom_up(
             bottom_up_mapping, initial_designs, allow_infinite=True
@@ -932,7 +1184,7 @@ def train_svm_active(
         retain_trace, trace_sink, policy.retain_final
     )
     no_progress = 0
-    stop_reason = "iterations_completed"
+    stop_reason = LearningStopReason.ITERATIONS_COMPLETED
     for iteration in range(1, iterations + 1):
         budget_stop = _budget_stop_reason(effective, evaluated_rows, fits)
         if budget_stop is not None:
@@ -1004,11 +1256,12 @@ def train_svm_active(
                 used_retry,
                 parameters_before,
             ),
+            evaluated=bool(selected.shape[0]),
             has_snapshot=model_before is not None or parameters_before is not None,
         )
         progress.report("Done with iteration %d!", iteration)
         if no_progress >= maximum_no_progress_rounds:
-            stop_reason = "no_novel_designs"
+            stop_reason = LearningStopReason.NO_NOVEL_DESIGNS
             break
 
     progress.report("Completed %d rounds; %s", history.completed_rounds, stop_reason)
@@ -1032,4 +1285,5 @@ def train_svm_active(
         history.completed_rounds,
         known,
         final_checkpoint=history.final_checkpoint,
+        elapsed_seconds=time.perf_counter() - started,
     )

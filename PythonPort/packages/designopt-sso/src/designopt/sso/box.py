@@ -19,13 +19,12 @@ from time import perf_counter
 
 import numpy as np
 
-from designopt.core import DesignEvaluator
-from designopt.core.geometry import bounding_boxes
-from designopt.core.geometry import grow_box as grow_box
+from designopt.core import DesignEvaluation, DesignEvaluator
+from designopt.core.arrays import BoolArray, FloatArray
+from designopt.core.geometry import Box, bounding_boxes, grow_box
 
 from ._iteration import _change_ratio, _common_metric_fields, _retained_fields
 from ._sample_contracts import _points, _trim_inputs
-from ._work import ModelWorkLimitError, _ModelWorkBudget
 from ._workflow_policy import (
     _adapt_growth,
     _reconcile_termination,
@@ -41,16 +40,13 @@ from ._workflow_policy import (
     growth_rate_adaptation_volume_conservative as growth_rate_adaptation_volume_conservative,
 )
 from .evaluation import evaluate, label_evaluation
+from .model_work import ModelWorkLimitError, _model_work_operation, _ModelWorkLedger
 from .models import (
-    BoolArray,
-    Box,
     BoxIterationRecord,
     BoxOptimizationResult,
     BoxRunMetrics,
     BoxSsoOptions,
-    DesignEvaluation,
     DesignLabels,
-    FloatArray,
     IterationTimings,
     LeannessPolicy,
     OptimizationPhase,
@@ -126,7 +122,27 @@ _DEFAULT_BOX_TRIMMING_CONTROLS = BoxTrimmingControls()
 
 
 def _measure_value(measure: BoxMeasure, box: Box, fraction: float) -> float:
-    """Validate every measure function result at the public boundary."""
+    """Validate every measure function result at the public boundary.
+
+    Parameters
+    ----------
+    measure : BoxMeasure
+        Measure function called as ``measure(box, fraction)``.
+    box : Box
+        Box to measure.
+    fraction : float
+        Useful fraction in ``[0, 1]`` passed to ``measure``.
+
+    Returns
+    -------
+    float
+        Finite nonnegative measure.
+
+    Raises
+    ------
+    ValueError
+        If the result is not a finite nonnegative real scalar.
+    """
     raw = np.asarray(measure(box, fraction))
     if raw.ndim != 0 or raw.dtype.kind not in "buif" or not np.isfinite(raw) or raw < 0:
         raise ValueError("measure must return a finite nonnegative real scalar")
@@ -135,6 +151,7 @@ def _measure_value(measure: BoxMeasure, box: Box, fraction: float) -> float:
 
 def box_measure_volume(box: Box, fraction_useful: float = 1.0, *, weight: object = 1.0) -> float:
     """Return the usefulness-weighted generalized volume of a box.
+
     A hyperrectangle is a box in any number of dimensions.
     The product of its interval lengths gives volume; the exponents change each variable's
     contribution.
@@ -152,7 +169,16 @@ def box_measure_volume(box: Box, fraction_useful: float = 1.0, *, weight: object
     Returns
     -------
     float
-        ``fraction_useful * prod(box.lengths ** weight)``.
+        ``fraction_useful * prod(box.lengths ** weight)``, nonnegative. This function does
+        not check the product: a large box or large weights can overflow to ``+inf``, and
+        ``fraction_useful=0`` with an overflowed volume gives NaN. Box SSO checks every
+        measure result and raises ``ValueError`` for a non-finite value.
+
+    Raises
+    ------
+    ValueError
+        If a weight is not finite and positive, or ``fraction_useful`` lies outside
+        ``[0, 1]``.
     """
 
     weights = np.broadcast_to(np.asarray(weight, dtype=float), box.lengths.shape)
@@ -171,15 +197,15 @@ def box_measure_minimum_length(
 ) -> float:
     """Return the smallest weighted interval length of a box.
 
-    ``fraction_useful`` is accepted for compatibility with the common measure
-    required measure-function interface but intentionally does not alter this measure.
+    ``fraction_useful`` belongs to the common measure-function interface, so every measure
+    accepts it. This measure ignores it.
 
     Parameters
     ----------
     box : Box
         Hyperrectangle to measure.
     fraction_useful : float, default=1.0
-        Ignored compatibility argument.
+        Ignored; part of the common measure-function interface.
     weight : array-like, default=1.0
         Positive per-dimension divisors, broadcast to the box dimension.
 
@@ -237,7 +263,7 @@ def trimming_order(
     score: object,
     *,
     mode: TrimmingOrderMode = TrimmingOrderMode.BOTH,
-    rng: np.random.Generator | None = None,
+    rng: np.random.Generator | int | None = None,
     order_preference: Callable[[FloatArray], object] | None = None,
 ) -> np.ndarray:
     """Order excluded samples for greedy trimming.
@@ -253,8 +279,9 @@ def trimming_order(
         Ascending, descending, both, or random ordering policy. Ascending and
         descending orders use independent stable sorts. Equal scores preserve
         original sample order in both directions. ``BOTH`` returns these two orders.
-    rng : numpy.random.Generator, optional
+    rng : numpy.random.Generator | int | None
         Generator used only for random ordering.
+        An integer seed creates a new generator through ``numpy.random.default_rng``.
     order_preference : callable, optional
         Custom low-level ordering configured function receiving scores for excluded rows.
         It returns a zero-based permutation vector, or a matrix whose columns
@@ -308,7 +335,7 @@ def trimming_order(
     if mode is TrimmingOrderMode.BOTH:
         descending = indices[np.argsort(-scores[indices], kind="stable")]
         return np.column_stack((ranked, descending))
-    generator = np.random.default_rng() if rng is None else rng
+    generator = np.random.default_rng(rng)
     return generator.permutation(indices)[:, None]
 
 
@@ -318,7 +345,27 @@ def _candidate_statistics(
     viable: BoolArray,
     measure: BoxMeasure,
 ) -> tuple[float, int]:
-    """Return candidate measure and viable count for an inclusion mask."""
+    """Return candidate measure and viable count for an inclusion mask.
+
+    The useful fraction passed to the measure is the viable share of the inside rows. A box
+    with no inside row gets the fraction zero.
+
+    Parameters
+    ----------
+    box : Box
+        Candidate box.
+    inside : BoolArray, shape (n_samples,)
+        True for a sample inside ``box``.
+    viable : BoolArray, shape (n_samples,)
+        True for an acceptable and useful sample.
+    measure : BoxMeasure
+        Measure function.
+
+    Returns
+    -------
+    tuple[float, int]
+        Finite nonnegative measure, and the number of viable samples inside the box.
+    """
     viable_count = int(np.count_nonzero(inside & viable))
     inside_count = int(np.count_nonzero(inside))
     fraction = viable_count / inside_count if inside_count else 0.0
@@ -341,6 +388,20 @@ def _is_better_box_trim(
     useful evidence and distinguish a completed exclusion from an unchanged boundary.
     An exact tie keeps the current box, which the search found first. This first-tie rule needs
     no geometric comparison; the search order is deterministic, so the choice is repeatable.
+
+    Parameters
+    ----------
+    measure_candidate, measure_current : float
+        Measures of the candidate and current boxes; the current measure can be ``-inf``.
+    viable_candidate, viable_current : int
+        Viable samples inside each box.
+    excluded_candidate, excluded_current : int
+        Samples requested for exclusion that each box still contains.
+
+    Returns
+    -------
+    bool
+        True when the candidate replaces the current box.
     """
     if measure_candidate != measure_current:
         return measure_candidate > measure_current
@@ -658,7 +719,38 @@ def _record(
     timings: IterationTimings,
     trimming_result: BoxTrimResult | None = None,
 ) -> BoxIterationRecord:
-    """Build a read-only iteration record honoring all retention flags."""
+    """Build a read-only iteration record honoring all retention flags.
+
+    Purity is the acceptable share of the evaluated samples, and zero for an empty sample.
+
+    Parameters
+    ----------
+    phase : OptimizationPhase
+        Phase of the iteration.
+    rate : float | None
+        Growth rate used, or ``None`` when no growth step ran.
+    samples : FloatArray, shape (n_samples, n_variables)
+        Evaluated designs.
+    evaluation_data : DesignEvaluation
+        Deficits of ``samples``.
+    labels : DesignLabels
+        Labels of ``samples``.
+    before, after : Box
+        Candidate box before and after trimming.
+    measure_before, measure_after : float
+        Measures of ``before`` and ``after``.
+    options : BoxSsoOptions
+        Run options; their ``save_...`` flags select the retained arrays.
+    timings : IterationTimings
+        Elapsed seconds of the iteration steps.
+    trimming_result : BoxTrimResult | None, optional
+        Trimming diagnostics, or ``None`` when trimming did not run.
+
+    Returns
+    -------
+    BoxIterationRecord
+        Counts, measures, purity, timings, and the retained arrays.
+    """
     count = samples.shape[0]
     purity = float(np.count_nonzero(labels.is_acceptable) / count) if count else 0.0
     return BoxIterationRecord(
@@ -675,12 +767,8 @@ def _record(
         purity=purity,
         **_retained_fields(samples, evaluation_data, labels, options),
         timings=timings,
-        box_before_trim=(
-            before if options.save_candidate_box_before_trim or options.save_spaces else None
-        ),
-        box_after_trim=(
-            after if options.save_candidate_box_after_trim or options.save_spaces else None
-        ),
+        box_before_trim=(before if options.save_candidate_box_before_trim else None),
+        box_after_trim=(after if options.save_candidate_box_after_trim else None),
         interval_size_before_trim=before.lengths,
         interval_size_after_trim=after.lengths,
         trimming_search_complete=(trimming_result.search_complete if trimming_result else None),
@@ -702,7 +790,50 @@ def _trim_box_candidate(
     orderer: Callable[..., np.ndarray],
     trimmer: Callable[..., tuple[Box, float] | BoxTrimResult],
 ) -> BoxTrimResult:
-    """Apply configured trimming and optional per-iteration leanness."""
+    """Apply configured trimming and optional per-iteration leanness.
+
+    A rollback keeps the current box without trimming. Otherwise order the nonacceptable
+    samples for removal, call the trimmer on the grown box, and check that the trimmed box
+    lies inside it. With ``LeannessPolicy.ALWAYS``, then remove boundaries that no useful
+    sample supports, and measure the lean box with its useful fraction.
+
+    Parameters
+    ----------
+    samples : FloatArray, shape (n_samples, n_variables)
+        Evaluated designs.
+    labels : DesignLabels
+        Labels of ``samples``.
+    before : Box
+        Grown box that the trimmer cuts.
+    current : Box
+        Current box, returned unchanged on rollback.
+    current_measure : float
+        Measure of ``current``.
+    rollback : bool
+        True when the iteration keeps the previous geometry.
+    options : BoxSsoOptions
+        Trimming order, slack, passes, work cap, and leanness policy.
+    rng : numpy.random.Generator
+        Generator of a random trimming order.
+    measure : BoxMeasure
+        Measure function.
+    orderer : callable
+        Trimming-order function.
+    trimmer : callable
+        Trimming function that returns a ``BoxTrimResult`` or ``(box, measure)``.
+
+    Returns
+    -------
+    BoxTrimResult
+        Trimmed (and possibly lean) box, its measure, and the trimming diagnostics with the
+        count of requested exclusions still inside.
+
+    Raises
+    ------
+    ValueError
+        If the trimmer returns a box outside ``before``, a measure that is not a finite
+        nonnegative real scalar, or more passes than the work cap.
+    """
 
     if rollback:
         return BoxTrimResult(current, current_measure)
@@ -787,7 +918,35 @@ def _box_iteration_converged(
     purity: float,
     options: BoxSsoOptions,
 ) -> bool:
-    """Evaluate the configured phase-specific convergence policy."""
+    """Evaluate the configured phase-specific convergence policy.
+
+    Exploration converges when the iteration is successful, purity reaches
+    ``exploration_purity``, and the largest bound change, in unit coordinates of the design
+    space, is at most ``exploration_geometry_tolerance``. Consolidation converges when the
+    iteration is successful and purity reaches ``consolidation_purity``. A fixed iteration
+    count for the phase disables convergence.
+
+    Parameters
+    ----------
+    phase : OptimizationPhase
+        Current phase.
+    prior, current : Box
+        Box before and after the iteration.
+    domain : Box
+        Design space that defines the unit coordinates.
+    successful : bool
+        True when the iteration kept its sample (no rollback) and its trimming search, if it
+        ran, completed within the pass cap.
+    purity : float
+        Acceptable share of the evaluated samples, in ``[0, 1]``.
+    options : BoxSsoOptions
+        Convergence thresholds and fixed-iteration switches.
+
+    Returns
+    -------
+    bool
+        True when the phase has converged.
+    """
 
     if phase is OptimizationPhase.EXPLORATION:
         if options.fixed_exploration_iterations:
@@ -819,7 +978,27 @@ def _end_box_leanness(
     rng: np.random.Generator,
     orderer: Callable[..., np.ndarray],
 ) -> Box:
-    """Apply the optional final leanness pass when the last sample is valid."""
+    """Apply the optional final leanness pass when the last sample is valid.
+
+    Parameters
+    ----------
+    current : Box
+        Final candidate box.
+    last_data : tuple[FloatArray, DesignLabels] | None
+        Last evaluated samples and labels, or ``None`` when no valid sample exists.
+    options : BoxSsoOptions
+        Leanness policy and trimming slack.
+    rng : numpy.random.Generator
+        Generator passed to the order function.
+    orderer : callable
+        Trimming-order function.
+
+    Returns
+    -------
+    Box
+        Lean box for ``ALWAYS`` or ``END_ONLY`` with a valid last sample; otherwise
+        ``current``.
+    """
 
     if (
         options.apply_leanness not in (LeannessPolicy.ALWAYS, LeannessPolicy.END_ONLY)
@@ -848,9 +1027,10 @@ def optimize_box(
     design_space: Box,
     *,
     options: BoxSsoOptions | None = None,
-    rng: np.random.Generator | None = None,
+    rng: np.random.Generator | int | None = None,
 ) -> BoxOptimizationResult:
     """Approximate a box-shaped solution space by stochastic growth and trimming.
+
     Stochastic growth and trimming use random samples to estimate the acceptable region.
     Leanness removes unsupported boundaries while preserving the kept evaluated designs.
 
@@ -867,8 +1047,12 @@ def optimize_box(
     options : BoxSsoOptions, optional
         Sampling schedules, stopping rules, retention flags, and strategy
         configured functions.  Defaults to :class:`BoxSsoOptions`.
-    rng : numpy.random.Generator, optional
-        Explicit generator, taking precedence over ``options.random_state``.
+    rng : numpy.random.Generator | int | None
+        Random number generator (RNG) of the run, converted once by
+        ``numpy.random.default_rng``. A Generator is used directly and advances. An integer seed
+        creates a new generator, so equal seeds reproduce the run. None draws fresh
+        operating-system entropy. The options hold no random state; this keyword is the only
+        source of randomness.
 
     Returns
     -------
@@ -900,7 +1084,7 @@ def optimize_box(
     """
 
     config = BoxSsoOptions() if options is None else options
-    generator = config.random_generator(rng)
+    generator = np.random.default_rng(rng)
     initial = coerce_box(initial_box)
     if initial.dimension != design_space.dimension:
         raise ValueError("initial_box and design_space dimensions differ")
@@ -922,7 +1106,9 @@ def optimize_box(
     # Box trims have no unavailable geometry, so an incomplete box trim is a work limit.
     incomplete_trim_reason: SsoTerminationReason | None = None
     total_evaluations = 0
-    model_budget = _ModelWorkBudget(config.model_work)
+    # The run's ledger counts every model row of the run, also the rows of nested
+    # evaluator operations, and applies the run's own model_work cap.
+    model_ledger = _ModelWorkLedger(config.model_work)
     model_work_exhausted = False
     last_leanness_data: tuple[FloatArray, DesignLabels] | None = None
     invalid_consolidation_sample = False
@@ -984,13 +1170,14 @@ def optimize_box(
                 sampler(before, requested, generator), before.dimension, "sampler samples"
             )
             generate_time = perf_counter() - start
-            if samples.shape != (requested, before.dimension) or np.any(~np.isfinite(samples)):
+            if samples.shape[0] != requested:
                 raise ValueError("sampler returned invalid samples")
             if np.any(samples < before.lower) or np.any(samples > before.upper):
                 raise ValueError("sampler samples must lie within candidate bounds")
             start = perf_counter()
             try:
-                evaluation_data = evaluate(evaluator, samples, _work_budget=model_budget)
+                with _model_work_operation(config.model_work, model_ledger):
+                    evaluation_data = evaluate(evaluator, samples)
             except ModelWorkLimitError:
                 termination_reason = SsoTerminationReason.WORK_LIMIT
                 model_work_exhausted = True
@@ -1014,7 +1201,7 @@ def optimize_box(
             purity = acceptable_count / requested if requested else 0.0
             useful_fraction = useful_count / requested if requested else 0.0
             count_time = perf_counter() - start
-            if config.allows_logging("debug"):
+            if config.allows_logging(logging.DEBUG):
                 _LOGGER.debug(
                     "box SSO %s iteration %d counts: samples=%d good=%d "
                     "physically_feasible=%d acceptable=%d useful=%d joint=%d",
@@ -1040,7 +1227,7 @@ def optimize_box(
                     and purity < config.minimum_purity_reset
                 )
             )
-            if rollback and config.allows_logging("warn"):
+            if rollback and config.allows_logging(logging.WARNING):
                 _LOGGER.warning(
                     "box SSO %s iteration %d kept the prior box because the "
                     "sample was unsuitable for trimming",
@@ -1115,7 +1302,7 @@ def optimize_box(
                     trimming_result if not rollback else None,
                 )
             )
-            if config.allows_logging("info"):
+            if config.allows_logging(logging.INFO):
                 _LOGGER.info(
                     "box SSO %s iteration %d: purity=%.6g measure=%.6g",
                     phase.value,
@@ -1158,7 +1345,7 @@ def optimize_box(
     if (
         termination_reason is SsoTerminationReason.INVALID_SAMPLE
         and all(record.number_acceptable_designs == 0 for record in records)
-        and config.allows_logging("warn")
+        and config.allows_logging(logging.WARNING)
     ):
         _LOGGER.warning(
             "box SSO found no acceptable sampled design in any iteration; "
@@ -1169,7 +1356,7 @@ def optimize_box(
         design_space=design_space,
         options=config,
         initial_rng_state=initial_state,
-        model_work=model_budget.summary(),
+        model_work=model_ledger.summary(),
         iterations=tuple(records),
         candidate_box=current,
         termination_reason=termination_reason,

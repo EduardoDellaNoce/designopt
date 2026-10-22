@@ -25,7 +25,7 @@ An upper limit of 0.5 accepts points inside the corresponding disk.
 ```python
 import numpy as np
 
-from designopt.sso import DesignVariable, QuantityOfInterest, XRayDomain
+from designopt.sso.xray import DesignVariable, QuantityOfInterest, XRayDomain
 from designopt.xray import create_xray_gui
 
 
@@ -42,7 +42,7 @@ domain = XRayDomain(
     (QuantityOfInterest("squared_radius", upper=0.5),),
     number_samples_per_plot=100,
 )
-controller = create_xray_gui(domain, rng=np.random.default_rng(4))
+controller = create_xray_gui(domain, rng=4)
 ```
 
 Rows are designs; the returned column is a raw measure.
@@ -78,10 +78,11 @@ Projection progress counts completed design-variable pairs.
 Optimization uses one work unit, completed only when computation returns.
 Its progress fraction does not report intermediate iterations or evaluated rows.
 
-Synchronous sampling advances the supplied random number generator (RNG).
-Background submission advances it once to reserve a child seed.
-The worker then uses a separate generator, which isolates its draws from later controller work.
+`rng` is a NumPy `Generator`, an integer seed, or `None`; the controller converts it once with `numpy.random.default_rng`.
+Every model computation, synchronous or in the background, draws one child seed from that random number generator (RNG).
+The computation then uses a new generator from that seed, which isolates its draws from later controller work.
 A seed initializes a generator; its state records the current position in the sequence of random draws.
+Because both paths derive their generator the same way, one seed gives the same samples with and without a display.
 
 Each job evaluates a copied session on one background worker. The live session changes only when the controller commits the result.
 Projection jobs check cancellation between variable pairs and evaluation batches.
@@ -93,6 +94,8 @@ No check can interrupt model code that is running, so a model call that never re
 Therefore `XRayOptimizationWorkPlan.hard_deadline_enforced` is `False` for this in-process worker.
 `controller.close()` waits for the worker at most until the job deadline; a window close event does not wait.
 A model call that is still running can delay Python process exit, because Python cannot stop a thread from outside.
+A session accepts a new controller only after the worker of its earlier controller has returned, also after that window closed.
+Until then, `create_xray_gui` with the same session raises `RuntimeError` and changes nothing, so the model never runs in two threads at once.
 
 Model work runs one computation at a time.
 While a background job runs, the controls that change model inputs are disabled.
@@ -102,7 +105,13 @@ The job evaluates a copy of the earlier inputs with the same model object, so a 
 
 Synchronous engine methods return their result or raise the model error.
 Controller `refresh()`, `optimize()`, and `save_safely()` store a recoverable failure in `last_error` instead.
-`save()` raises write and validation errors.
+After a failed evaluation, the window keeps showing the earlier projections, which the session also keeps.
+`ready` ignores `last_error`: it reports whether the retained projections are current and drawn completely.
+A render stamp records which projection result the figure shows; every redraw invalidates it first and sets it only when every retained projection has its own axes and the canvas finished drawing.
+The redraw draws the canvas at once, not at the next idle event, because Matplotlib parses texts such as legend labels only while it draws.
+The axes come from `desired_pairs` at construction, so after a pair edit the figure cannot show the new projections; create a new controller for changed pairs.
+`save()` raises write and validation errors, and also `ValueError` when the figure does not show the retained projection result, for example after a rendering failure.
+The saved images and the numeric files therefore always describe the same samples.
 After synchronous controller work without a display, check `controller.last_error`, then `controller.ready`, before you use projections.
 
 The `--evaluator` target imports and executes Python with the current process's permissions.
@@ -151,6 +160,12 @@ Combined archives also require any retained optimization result to be current.
 
 ## Figures and exports
 
+The window draws each projection with `designopt.sso.plotting.plot_projection`, so it shows the sample categories of the library plots.
+The categories are physically infeasible samples, each violated requirement in its quantity color, model-rejected samples, and good samples.
+The domain plot options style them; model-rejected samples use `plot_options_bad`.
+The requirement colors come from the violation indices that the session computed with `marker_colors_criterion`.
+A redraw therefore never recolors samples. With `marker_colors_criterion=None`, every bad sample has one common color.
+
 `XRayController.save` creates a timestamped folder containing:
 
 - `projections.png`, the combined projection figure.
@@ -162,7 +177,8 @@ Use `designopt.sso.xray.XRaySession.export_npz` and `export_results_table` for n
 A full repository checkout includes `PythonPort/examples/application_examples/xray_session.py` with workbook and export examples.
 The application distribution does not include those scripts or workbooks.
 
-The controller stores its figures, widgets, and editor navigation in `XRayViewState`.
+The controller keeps its figures, widgets, and editor navigation as its own attributes, such as `figure`, `axes`, `sliders`, `buttons`, `qoi_checkboxes`, `editor_figure`, and `editors`.
+`figure` raises `RuntimeError` after `close()`; the other handles are then empty or `None`.
 Complete design and requirement editor rows are constructed and validated without widgets.
 The controller installs accepted records and chooses whether to submit new model work.
 An export-folder context owns staged files, checks their combined byte size, and removes failures.

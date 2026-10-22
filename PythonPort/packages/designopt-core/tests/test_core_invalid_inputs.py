@@ -3,6 +3,7 @@
 Each invalid input fails at the public boundary and names its parameter. Fractional or logical
 indices could select another variable. Inconsistent facets could misclassify designs. An
 unrepresentable state or a not-a-number (NaN) option could disable a numerical safeguard.
+An option name that is not a string raises TypeError instead of an attribute error.
 Valid archive members pass the same metadata check.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
@@ -11,16 +12,18 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from zipfile import ZipInfo
 
 import numpy as np
 import pytest
 
-from designopt.core import InputLimits
-from designopt.core.geometry import ConvexPolytope
+from designopt.core import InputLimits, requirement_space_labels
+from designopt.core.geometry import Box, ConvexPolytope
 from designopt.core.integrate import integrate_runge_kutta
 from designopt.core.io import validate_archive_members
 from designopt.core.mapping import ContinuousVariableMapping
+from designopt.core.regions import region_limit_line_search
 from designopt.core.sampling import HitAndRunOptions
 
 
@@ -57,6 +60,34 @@ def test_direct_polytope_rejects_invalid_facets(
     """Facet indices and supporting equations must agree before they can classify designs."""
     with pytest.raises(ValueError, match=parameter):
         ConvexPolytope(np.array([[0.0], [1.0]]), facets, equations, 1)
+
+
+@pytest.mark.parametrize(
+    ("operation", "name"),
+    [
+        (
+            lambda: requirement_space_labels(3, np.array([True]), np.array([True])),
+            "requirement space",
+        ),
+        (
+            lambda: integrate_runge_kutta(lambda x, _t: x, [0.0, 1.0], [1.0], method=None),
+            "Runge-Kutta method",
+        ),
+        (
+            lambda: region_limit_line_search(
+                None, [[0.5]], [[1.0]], Box([0.0], [1.0]), first_search=None
+            ),
+            "first_search",
+        ),
+    ],
+    ids=["requirement-space", "runge-kutta-method", "line-search-strategy"],
+)
+def test_option_names_that_are_not_strings_raise_type_error(
+    operation: Callable[[], object], name: str
+) -> None:
+    """A number or None cannot name an option, because only strings compare without case."""
+    with pytest.raises(TypeError, match=name):
+        operation()
 
 
 def test_hit_and_run_rejects_nan_radius_factor() -> None:

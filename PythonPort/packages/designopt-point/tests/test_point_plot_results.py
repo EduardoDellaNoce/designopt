@@ -11,7 +11,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from dataclasses import replace
 
 import matplotlib.pyplot as plt
@@ -83,20 +83,6 @@ from designopt.point.results import (
     OptimizationResult,
     OptimizationStatus,
 )
-
-
-@pytest.fixture(autouse=True)
-def owned_figures() -> Iterator[None]:
-    """Close only the figures that the current test creates.
-
-    Cleanup runs after success or failure. Figures that existed before the test stay open.
-    """
-    existing = set(plt.get_fignums())
-    try:
-        yield
-    finally:
-        for number in set(plt.get_fignums()) - existing:
-            plt.close(number)
 
 
 def _shifted_bowl(initial: object = np.array([[-1.5, 1.5]])) -> OptimizationProblem:
@@ -206,7 +192,7 @@ def test_generic_and_specialized_plots_return_figure_axes() -> None:
         options=GeneticAlgorithmOptions(
             max_iterations=1,
             population_size=6,
-            generator=default_rng(70),
+            rng=default_rng(70),
         ),
     )
     one_dimensional = OptimizationProblem.from_bounds(
@@ -221,7 +207,7 @@ def test_generic_and_specialized_plots_return_figure_axes() -> None:
             max_iterations=1,
             initial_evaluations=2,
             trial_batch_size=3,
-            generator=default_rng(80),
+            rng=default_rng(80),
         ),
     )
     _assert_result_histories(plot_results(local), local)
@@ -283,7 +269,7 @@ def test_generic_plot_consumes_every_major_native_result_family() -> None:
         options=GeneticAlgorithmOptions(
             max_iterations=1,
             population_size=6,
-            generator=default_rng(101),
+            rng=default_rng(101),
         ),
     )
     constrained = sequential_linear_programming(
@@ -308,7 +294,7 @@ def test_generic_plot_consumes_every_major_native_result_family() -> None:
             max_iterations=1,
             initial_evaluations=2,
             trial_batch_size=3,
-            generator=default_rng(102),
+            rng=default_rng(102),
         ),
     )
     linear = solve_linear_program(
@@ -818,7 +804,7 @@ def test_program_callback_options_reach_generic_landscape_and_rendering(
     x_grid, y_grid = np.meshgrid([0.0, 0.5, 1.0], [0.0, 0.5, 1.0])
     values = result.problem.objective(np.column_stack((x_grid.ravel(), y_grid.ravel())))
     assert_allclose(np.reshape(values, (3, 3)), expected, atol=1e-9)
-    residuals = result.problem.constraints.evaluate(np.array([[0.0, 0.0], [1.0, 1.0]]))
+    residuals = result.problem.evaluate_constraints(np.array([[0.0, 0.0], [1.0, 1.0]]))
     assert_allclose(residuals.inequality, [[-0.4], [0.6]], atol=1e-9)
     assert_allclose(residuals.equality, [[-0.6], [0.4]], atol=1e-9)
     rendered = plot_point_optimization_results(

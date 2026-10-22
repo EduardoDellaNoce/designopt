@@ -287,11 +287,20 @@ def test_facet_indices_reject_raw_noninteger_data(invalid: object) -> None:
 
 
 def test_shared_triangle_edge_is_excluded_from_free_boundary() -> None:
-    """Two hand-built triangles expose four outer edges and one shared edge."""
+    """Two hand-built triangles expose four outer edges and one shared edge.
+
+    A triangulation without triangles has no edges, but each edge still has two vertices.
+    """
     facets, free, boundary = find_triangulation_facets([[0, 1, 2], [1, 2, 3]])
     assert {tuple(edge) for edge in facets[free]} == {(0, 1), (0, 2), (1, 3), (2, 3)}
     assert {tuple(edge) for edge in facets[~free]} == {(1, 2)}
     assert set(boundary) == {0, 1, 2, 3}
+    empty_facets, empty_free, empty_boundary = find_triangulation_facets(
+        np.empty((0, 3), dtype=np.int64)
+    )
+    assert empty_facets.shape == (0, 2)
+    assert empty_free.shape == (0,)
+    assert empty_boundary.shape == (0,)
 
 
 @pytest.mark.parametrize(

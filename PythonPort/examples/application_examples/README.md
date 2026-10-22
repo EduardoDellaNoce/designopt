@@ -11,7 +11,7 @@ Read each model's assumptions and units before applying it to another physical s
 
 | Example | Physical problem | What to expect |
 | --- | --- | --- |
-| [truss_analysis.py](truss_analysis.py) | Calculate displacement and stress in a triangular three-bar structure under a downward load. | Prints nodal displacements and bar stresses. `run()` also returns reactions, strains, and bar forces. Start with this application. |
+| [truss_analysis.py](truss_analysis.py) | Calculate displacement and stress in a triangular three-bar structure under a downward load. | Prints nodal displacements, bar stresses, and bar forces beside hand statics, and counts the sampled tube designs that meet the strength limits. `run()` also returns reactions and strains. Start with this application. |
 | [engineering_applications.py](engineering_applications.py) | Calculate gravity-driven bead motion and crash-energy absorption by two deforming structures. | Solves the bead's fastest-descent curve and prints analytical and numerical travel times. Import `car_crash_2d` or `car_crash_5d` to evaluate crash energy, peak acceleration, and deformation order. |
 | [xray_session.py](xray_session.py) | Classify crash designs by forces, vehicle mass, and deformation distances. | Evaluates two-variable projections of the five-variable design space. Direct execution saves images and data using the adjacent workbook. |
 | [quadrotor_uav.py](quadrotor_uav.py) | Calculate payload-carrying drone performance and catalogue compatibility. | Prints performance and physical-feasibility responses for a reference design using adjacent catalogue snapshots. |
@@ -93,8 +93,7 @@ an approved replacement is supplied; the Python code's license does not grant
 rights in these data.
 
 Use `feasibility_data_folder` to select another compatible catalogue directory.
-File identity, size, or timestamp changes cause the next evaluation to reload that catalogue.
-For edits that preserve this metadata, call `refresh_component_catalogues()` before the next evaluation.
-The cache stores previously read convex hulls, which enclose each catalogue's component-property points.
+Each evaluation reads the catalogue files again, so an edited file takes effect at the next evaluation.
+Each catalogue stores a convex hull, the smallest convex region that encloses the catalogue's component-property points.
 Read the [catalogue-hull limitation](data/quadrotor_catalogues/README.md) when interpreting physical-feasibility scores.
 Hull membership does not establish commercial availability.

@@ -2,13 +2,13 @@
 
 A design variable, a quantity of interest, and a constant parameter are each one frozen
 record. A work plan estimates the rows, memory, and output of one request before any
-array is allocated. ``XRayResourceLimits`` bounds that work and the workbook reader.
+array is allocated. ``XRayResourceLimits`` bounds that work, the exports, and the workbook
+structure.
 
 Notes
 -----
 Each record validates its own values at construction, so every stored record is valid.
-The resource limits have mandatory absolute caps. A caller can raise a default only with
-an explicit, confirmed override.
+Each resource limit is a positive finite number that the caller sets directly.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -17,11 +17,9 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field, fields, replace
+from dataclasses import dataclass, fields
 from numbers import Real
-from pathlib import Path
-from types import MappingProxyType
-from typing import ClassVar, cast
+from typing import cast
 
 import numpy as np
 
@@ -275,6 +273,21 @@ def _validated_evaluator(value: object | None) -> Evaluator | None:
 
     Accept None, a callable, or an object with an ``evaluate`` or ``response`` method.
     This structural check does not call the evaluator.
+
+    Parameters
+    ----------
+    value : object | None
+        Candidate evaluator, mapping, or function.
+
+    Returns
+    -------
+    Evaluator | None
+        ``value`` unchanged.
+
+    Raises
+    ------
+    TypeError
+        If ``value`` is not ``None``, not callable, and has neither method.
     """
     if value is None:
         return None
@@ -287,6 +300,23 @@ def _nonempty_name(value: object, kind: str) -> str:
     """Return a name that is text with at least one non-space character.
 
     The check ignores surrounding spaces; the stored name keeps them.
+
+    Parameters
+    ----------
+    value : object
+        Candidate name.
+    kind : str
+        Record kind used in the error message.
+
+    Returns
+    -------
+    str
+        ``value`` unchanged.
+
+    Raises
+    ------
+    ValueError
+        If ``value`` is not text or holds only spaces.
     """
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{kind} name must be nonempty text")
@@ -446,100 +476,61 @@ class DesignParameter:
 
 @dataclass(frozen=True, slots=True)
 class XRayResourceLimits:
-    """Bound Box X-Ray workbook reading, computation, and export.
+    """Bound Box X-Ray domain size, computation, export, and workbook structure.
 
-    Every limit is a positive finite number at or below a mandatory absolute cap. A value
-    below the default is always accepted. A value above the default requires
-    ``with_trusted_advanced_override`` and its exact confirmation text.
+    Every limit is a positive finite number. The checks run before an array is allocated,
+    before the evaluator is called, and before an export file is published.
 
     Parameters
     ----------
-    maximum_variables : int
+    maximum_variables : int, default=128
         Design variables of one domain.
-    maximum_quantities : int
+    maximum_quantities : int, default=256
         Quantities of interest of one domain.
-    maximum_pairs : int
+    maximum_pairs : int, default=512
         Two-variable projections of one domain.
-    maximum_samples_per_plot : int
+    maximum_samples_per_plot : int, default=250_000
         Samples of one projection.
-    maximum_total_projection_samples : int
+    maximum_total_projection_samples : int, default=2_000_000
         Samples of all projections of one request.
-    maximum_total_evaluations : int
+    maximum_total_evaluations : int, default=2_000_000
         Evaluator rows of one projection request, or of both optimization phases together.
-    maximum_figures : int
+    maximum_figures : int, default=512
         Projection panels of one controller.
-    maximum_output_rows : int
+    maximum_output_rows : int, default=2_000_000
         Projection rows of one table export.
-    maximum_output_bytes : int
-        Conservatively estimated bytes of one export.
-    maximum_memory_estimate_bytes : int
-        Estimated bytes of the arrays that X-Ray allocates.
-    maximum_wall_time_seconds : float
+    maximum_output_bytes : int, default=209_715_200
+        Bytes of one export (200 MiB). A work plan checks a conservative estimate first;
+        the table export also counts the bytes that it writes.
+    maximum_memory_estimate_bytes : int, default=536_870_912
+        Estimated bytes of the arrays that X-Ray allocates (512 MiB).
+    maximum_wall_time_seconds : float, default=3600.0
         Deadline of one application background job. The job stops at its next
         cooperative check after the deadline.
-    maximum_sheets : int
+    maximum_sheets : int, default=16
         Worksheets of one .xlsx workbook.
-    maximum_workbook_bytes : int
-        Compressed workbook file size.
-    maximum_archive_members : int
-        Members of the .xlsx ZIP archive.
-    maximum_archive_expanded_bytes : int
-        Total uncompressed bytes that the archive members declare.
-    maximum_archive_compression_ratio : float
-        Uncompressed-to-compressed size ratio of one archive member.
-    maximum_worksheet_rows : int
-        Rows of one required worksheet, including its header.
-    maximum_worksheet_columns : int
-        Columns of one required worksheet.
-    maximum_worksheet_cells : int
-        Cells of one required worksheet.
-    maximum_theme_bytes : int
+    maximum_theme_bytes : int, default=1_048_576
         Workbook theme bytes passed to the defensive Extensible Markup Language (XML)
-        parser.
-    maximum_string_length : int
-        Characters of one workbook literal cell.
-    maximum_literal_depth : int
-        Nesting depth of one workbook literal, such as an option list or a color.
-    maximum_literal_elements : int
-        Scalar elements of one workbook literal.
+        parser (1 MiB).
+
+    Raises
+    ------
+    TypeError
+        If a limit is Boolean, or if it is not an integer (wall time: not a real number).
+    ValueError
+        If a limit is not positive and finite.
 
     Notes
     -----
-    Workbooks and model files are untrusted input, so these limits apply before any
-    allocation or output. ``None`` and environment variables cannot disable a limit.
-    A raised output limit also binds the policy to an explicit destination directory.
-    """
+    Workbooks and model files are untrusted input, and a request can ask for more work
+    than the computer can hold. These limits bound that work before it starts. ``None``
+    and environment variables cannot disable a limit. A caller that expects a larger
+    workload passes larger values; the limits do not sandbox evaluator code.
 
-    TRUSTED_ADVANCED_CONFIRMATION: ClassVar[str] = (
-        "I understand this X-Ray workload may exhaust local resources"
-    )
-    _ABSOLUTE_CAPS: ClassVar[Mapping[str, int | float]] = MappingProxyType(
-        {
-            "maximum_variables": 4_096,
-            "maximum_quantities": 4_096,
-            "maximum_pairs": 100_000,
-            "maximum_samples_per_plot": 10_000_000,
-            "maximum_total_projection_samples": 100_000_000,
-            "maximum_total_evaluations": 100_000_000,
-            "maximum_figures": 10_000,
-            "maximum_output_rows": 100_000_000,
-            "maximum_output_bytes": 8 * 1024 * 1024 * 1024,
-            "maximum_memory_estimate_bytes": 16 * 1024 * 1024 * 1024,
-            "maximum_wall_time_seconds": 24 * 60 * 60.0,
-            "maximum_sheets": 1_024,
-            "maximum_workbook_bytes": 1024 * 1024 * 1024,
-            "maximum_archive_members": 100_000,
-            "maximum_archive_expanded_bytes": 8 * 1024 * 1024 * 1024,
-            "maximum_archive_compression_ratio": 10_000.0,
-            "maximum_worksheet_rows": 2_000_000,
-            "maximum_worksheet_columns": 16_384,
-            "maximum_worksheet_cells": 100_000_000,
-            "maximum_theme_bytes": 16 * 1024 * 1024,
-            "maximum_string_length": 16_000_000,
-            "maximum_literal_depth": 128,
-            "maximum_literal_elements": 10_000_000,
-        }
-    )
+    The file, archive, worksheet, text, and literal limits of a workbook are not here.
+    :func:`~designopt.sso.xray.parse_xray_workbook` takes them as a shared
+    :class:`designopt.core.InputLimits` object, as the other DesignOpt readers do.
+    """
 
     maximum_variables: int = 128
     maximum_quantities: int = 256
@@ -553,33 +544,18 @@ class XRayResourceLimits:
     maximum_memory_estimate_bytes: int = 512 * 1024 * 1024
     maximum_wall_time_seconds: float = 3_600.0
     maximum_sheets: int = 16
-    maximum_workbook_bytes: int = 50 * 1024 * 1024
-    maximum_archive_members: int = 2_048
-    maximum_archive_expanded_bytes: int = 200 * 1024 * 1024
-    maximum_archive_compression_ratio: float = 200.0
-    maximum_worksheet_rows: int = 50_000
-    maximum_worksheet_columns: int = 128
-    maximum_worksheet_cells: int = 1_000_000
     maximum_theme_bytes: int = 1024 * 1024
-    maximum_string_length: int = 1_000_000
-    maximum_literal_depth: int = 32
-    maximum_literal_elements: int = 100_000
-    _trusted_confirmation: str | None = field(default=None, repr=False, compare=False)
-    _trusted_destination: str | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
-        """Reject a limit that is not positive, exceeds its cap, or rises without confirmation.
+        """Reject a limit that is Boolean, of the wrong type, not positive, or not finite.
 
         Notes
         -----
-        Wall time and compression ratio are real numbers; the other limits are integers.
-        A raised output limit also needs a trusted destination.
+        Wall time is a real number; the other limits are integers.
         """
         for item in fields(self):
-            if item.name.startswith("_trusted_"):
-                continue
             value = getattr(self, item.name)
-            if item.name in {"maximum_archive_compression_ratio", "maximum_wall_time_seconds"}:
+            if item.name == "maximum_wall_time_seconds":
                 if isinstance(value, bool) or not isinstance(value, Real):
                     raise TypeError(f"{item.name} must be a positive finite number")
                 if not np.isfinite(value) or value <= 0:
@@ -589,91 +565,3 @@ class XRayResourceLimits:
                     raise TypeError(f"{item.name} must be a positive integer")
                 if int(value) <= 0:
                     raise ValueError(f"{item.name} must be a positive integer")
-            absolute = self._ABSOLUTE_CAPS[item.name]
-            if value > absolute:
-                raise ValueError(f"{item.name} exceeds the mandatory absolute cap of {absolute:,}")
-        raised = tuple(
-            item.name
-            for item in fields(XRayResourceLimits)
-            if not item.name.startswith("_trusted_") and getattr(self, item.name) > item.default
-        )
-        if raised and self._trusted_confirmation != self.TRUSTED_ADVANCED_CONFIRMATION:
-            raise ValueError(
-                "raising default X-Ray limits requires the trusted advanced override "
-                "method with_trusted_advanced_override() and its exact confirmation text"
-            )
-        output_raised = any(
-            name in {"maximum_output_rows", "maximum_output_bytes"} for name in raised
-        )
-        if output_raised and self._trusted_destination is None:
-            raise ValueError("raising X-Ray output limits requires an explicit destination")
-
-    def with_trusted_advanced_override(
-        self,
-        overrides: Mapping[str, int | float],
-        *,
-        confirmation: str,
-        destination: str | Path | None = None,
-    ) -> XRayResourceLimits:
-        """Return a copy with confirmed replacement limits.
-
-        Parameters
-        ----------
-        overrides : collections.abc.Mapping
-            Named limits to replace.
-        confirmation : str
-            The exact text :attr:`TRUSTED_ADVANCED_CONFIRMATION`.
-        destination : str | pathlib.Path | None
-            Output directory that binds a raised output limit. Required for that case.
-
-        Returns
-        -------
-        XRayResourceLimits
-            New limits. The constructor still applies the absolute caps.
-        """
-        if confirmation != self.TRUSTED_ADVANCED_CONFIRMATION:
-            raise ValueError("trusted advanced override confirmation text does not match")
-        valid_names = {
-            item.name
-            for item in fields(XRayResourceLimits)
-            if not item.name.startswith("_trusted_")
-        }
-        unknown = set(overrides) - valid_names
-        if unknown:
-            raise ValueError(f"unknown X-Ray resource limits: {sorted(unknown)!r}")
-        changes: dict[str, object] = dict(overrides)
-        changes["_trusted_confirmation"] = confirmation
-        changes["_trusted_destination"] = (
-            None if destination is None else str(Path(destination).resolve(strict=False))
-        )
-        replace_limits = cast(Callable[..., XRayResourceLimits], replace)
-        return replace_limits(self, **changes)
-
-    def validate_output_destination(self, filename: str | Path) -> Path:
-        """Return the export path, or reject it when it leaves the trusted destination.
-
-        Parameters
-        ----------
-        filename : str | pathlib.Path
-            Prospective export path. It need not exist.
-
-        Returns
-        -------
-        pathlib.Path
-            The input path as a :class:`~pathlib.Path`.
-
-        Notes
-        -----
-        Without a trusted destination every path is accepted. With one, the resolved path
-        must be the destination or lie below it.
-        """
-        path = Path(filename)
-        if self._trusted_destination is None:
-            return path
-        resolved = path.resolve(strict=False)
-        destination = Path(self._trusted_destination)
-        if resolved != destination and destination not in resolved.parents:
-            raise ValueError(
-                f"X-Ray export {resolved} is outside trusted destination {destination}"
-            )
-        return path

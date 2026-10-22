@@ -12,12 +12,12 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from types import SimpleNamespace
-from typing import Self
+from typing import Literal, Self
 
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose
-from scipy.optimize import OptimizeResult
+from scipy.optimize import OptimizeResult, check_grad
 from sklearn.base import BaseEstimator, RegressorMixin
 from sklearn.linear_model import LinearRegression
 from sklearn.pipeline import make_pipeline
@@ -31,7 +31,6 @@ from designopt.surrogate import (
     NonlinearSurrogate,
     PolynomialSurrogate,
     SklearnRegressorSurrogate,
-    cascade_forward_network_surrogate,
     ensemble_tree_surrogate,
     kernel_surrogate,
     neural_network_surrogate,
@@ -40,7 +39,8 @@ from designopt.surrogate import (
     stepwise_linear_surrogate,
     svm_regression_surrogate,
 )
-from designopt.surrogate.models import SurrogateModel, polynomial_exponents, polynomial_features
+from designopt.surrogate.model_protocols import SurrogateModel
+from designopt.surrogate.polynomial_models import polynomial_exponents, polynomial_features
 
 
 def linear_model() -> LinearSurrogate:
@@ -106,9 +106,7 @@ def test_update_appends_only_finite_new_rows(factory: Callable[[], SurrogateMode
         pytest.param(affine_polynomial, id="polynomial"),
         pytest.param(NonlinearSurrogate, id="nonlinear"),
         pytest.param(
-            lambda: cascade_forward_network_surrogate(
-                hidden_layer_sizes=(2,), maximum_iterations=20, random_state=0
-            ),
+            lambda: CascadeForwardSurrogate(hidden_layer_sizes=(2,), maximum_iterations=20, rng=0),
             id="cascade",
         ),
         pytest.param(GaussianProcessSurrogate, id="gaussian-process"),
@@ -162,7 +160,7 @@ def test_linear_sample_weight_forms_give_the_known_weighted_fit(matrix: bool) ->
     model = LinearSurrogate().fit(
         np.array([[0.0], [1.0], [2.0]]),
         np.array([[0.0], [1.0], [4.0]]),
-        sample_weights=np.diag(weights) if matrix else weights,
+        sample_weight=np.diag(weights) if matrix else weights,
     )
     # The weighted linear fit has intercept -4/11 and slope 23/11.
     assert_allclose(model.predict([[0.5], [1.5]]).mean, [[15.0 / 22.0], [61.0 / 22.0]], atol=1e-12)
@@ -178,11 +176,11 @@ def test_linear_sample_weight_forms_give_the_known_weighted_fit(matrix: bool) ->
 )
 def test_linear_rejects_invalid_sample_weights(weights: np.ndarray) -> None:
     """All supplied weights are validated before invalid observation rows are removed."""
-    with pytest.raises(ValueError, match="sample_weights"):
+    with pytest.raises(ValueError, match="sample_weight"):
         LinearSurrogate().fit(
             np.array([[0.0], [np.nan], [1.0]]),
             np.array([[0.0], [2.0], [1.0]]),
-            sample_weights=weights,
+            sample_weight=weights,
         )
 
 
@@ -190,7 +188,7 @@ def test_linear_rejects_invalid_sample_weights(weights: np.ndarray) -> None:
 def test_positive_matrix_weight_scale_preserves_affine_predictions(scale: float) -> None:
     """Any finite positive weight scale describes the same least-squares fit."""
     x = np.array([[0.0], [1.0], [2.0]])
-    model = LinearSurrogate().fit(x, 1.25 + 2 * x, sample_weights=scale * np.eye(3))
+    model = LinearSurrogate().fit(x, 1.25 + 2 * x, sample_weight=scale * np.eye(3))
     assert_allclose(model.predict(np.array([[0.5]])).mean, [[2.25]], atol=1e-12)
 
 
@@ -202,7 +200,7 @@ def test_weighted_update_keeps_raw_observations_and_weights_associated(matrix: b
     model.update(
         np.array([[np.nan], [2.0]]),
         np.array([[9.0], [4.0]]),
-        sample_weights=np.diag(weights) if matrix else weights,
+        sample_weight=np.diag(weights) if matrix else weights,
     )
     # The retained weighted linear fit has intercept -4/11 and slope 23/11.
     assert_allclose(
@@ -217,17 +215,15 @@ def test_weighted_update_keeps_raw_observations_and_weights_associated(matrix: b
 def test_linear_update_forwards_combined_sample_weights() -> None:
     """Weights for the combined observations can exclude an appended outlier."""
     model = LinearSurrogate().fit(np.array([[0.0], [1.0]]), np.array([1.0, 3.0]))
-    model.update(np.array([[2.0]]), np.array([100.0]), sample_weights=np.array([1.0, 1.0, 0.0]))
+    model.update(np.array([[2.0]]), np.array([100.0]), sample_weight=np.array([1.0, 1.0, 0.0]))
     assert_allclose(model.predict(np.array([[3.0]])).mean, [[7.0]], atol=1e-10)
 
 
 def test_invalid_weighted_update_preserves_the_prior_linear_predictions() -> None:
     """A rejected combined weight vector never changes the existing fit."""
     model = LinearSurrogate().fit(np.array([[0.0], [1.0]]), np.array([[1.0], [3.0]]))
-    with pytest.raises(ValueError, match="sample_weights"):
-        model.update(
-            np.array([[2.0]]), np.array([[5.0]]), sample_weights=np.array([1.0, -1.0, 1.0])
-        )
+    with pytest.raises(ValueError, match="sample_weight"):
+        model.update(np.array([[2.0]]), np.array([[5.0]]), sample_weight=np.array([1.0, -1.0, 1.0]))
     assert_allclose(model.predict(np.array([[0.5], [1.5]])).mean, [[2.0], [4.0]], atol=1e-12)
 
 
@@ -252,7 +248,7 @@ def test_polynomial_recovers_quadratic() -> None:
 
 def test_polynomial_rejects_invalid_degree_unfitted_queries_and_empty_data() -> None:
     """Invalid degrees and unavailable finite training data fail explicitly."""
-    with pytest.raises(ValueError, match="nonnegative integer"):
+    with pytest.raises(TypeError, match="nonnegative integer"):
         PolynomialSurrogate(1.5)  # type: ignore[arg-type]
     with pytest.raises(RuntimeError, match="not been fitted"):
         PolynomialSurrogate().predict(np.array([[0.0]]))
@@ -401,14 +397,26 @@ def test_nonlinear_numerical_failure_uses_an_explicit_linear_fallback() -> None:
 
 
 @pytest.mark.parametrize(
-    "option", [{"method": "typo"}, {"ftol": -1}, {"loss": "typo"}, {"not_an_option": 1}]
+    "option,token",
+    [
+        ({"not_an_option": 1}, "least_squares_options"),
+        ({"ftol": -1}, "least_squares_options"),
+        ({"method": "typo"}, "method"),
+    ],
 )
-def test_nonlinear_rejects_invalid_least_squares_options(option: dict[str, object]) -> None:
-    """Malformed optimizer configuration fails instead of fitting a fallback family."""
-    with pytest.raises(ValueError, match="least_squares_options"):
-        NonlinearSurrogate(least_squares_options=option).fit(
-            np.array([[0.0], [1.0]]), np.array([0.0, 1.0])
-        )
+def test_nonlinear_rejects_invalid_least_squares_options(
+    option: dict[str, object], token: str
+) -> None:
+    """Malformed optimizer configuration fails instead of fitting a fallback family.
+
+    The model checks option names and tolerances, which SciPy accepts silently. SciPy
+    itself rejects an invalid method, tr_solver, or loss when the fit calls it.
+    """
+    model = NonlinearSurrogate(fit_failure_action="fallback")
+    with pytest.raises(ValueError, match=token):
+        model.least_squares_options = option
+        model.fit(np.array([[0.0], [1.0]]), np.array([0.0, 1.0]))
+    assert model.parameters == ()
 
 
 @pytest.mark.parametrize(
@@ -473,6 +481,29 @@ def test_malformed_nonlinear_refit_response_preserves_prior_predictions() -> Non
     assert_allclose(model.predict(x).mean, previous_prediction, atol=1e-10)
 
 
+@pytest.mark.parametrize("success", [True, False])
+@pytest.mark.parametrize("action", ["fallback", "error"])
+def test_wrong_width_optimizer_result_preserves_prior_predictions(
+    action: Literal["fallback", "error"], success: bool
+) -> None:
+    """An optimizer that returns four parameters for a three-parameter model is rejected.
+
+    The default quadratic model in one dimension has three parameters. A wrong-width
+    result is a callback defect, not a numerical failure, so neither failure policy
+    installs it or replaces it with the linear fallback, whatever its success flag.
+    """
+    x = np.linspace(-1.0, 1.0, 7)[:, None]
+    y = np.column_stack((1.0 + x[:, 0], 2.0 - x[:, 0]))
+    model = NonlinearSurrogate(fit_failure_action=action).fit(x, y)
+    previous_prediction = model.predict(x).mean.copy()
+    model.optimizer = lambda residual, initial, **options: SimpleNamespace(
+        success=success, x=np.zeros(initial.size + 1), message=""
+    )
+    with pytest.raises(ValueError, match="shape"):
+        model.fit(x + 0.1, y + 0.1)
+    assert_allclose(model.predict(x).mean, previous_prediction, atol=1e-10)
+
+
 def test_custom_nonlinear_callback_exceptions_preserve_prior_fit_and_propagate() -> None:
     """An arbitrary collaborator RuntimeError cannot be labeled numerical fallback."""
     model = NonlinearSurrogate().fit(
@@ -530,10 +561,10 @@ def test_native_cascade_forward_topology_fit_predict_and_update() -> None:
     """Every layer receives original and preceding hidden features."""
     x = np.linspace(-1.0, 1.0, 17)[:, None]
     y = np.column_stack((x[:, 0] ** 2, np.sin(2.0 * x[:, 0])))
-    model = cascade_forward_network_surrogate(
+    model = CascadeForwardSurrogate(
         hidden_layer_sizes=(5, 3),
         maximum_iterations=600,
-        random_state=4,
+        rng=4,
     ).fit(x[:-1], y[:-1])
     # Layer two reads 1 input + 5 hidden; the output reads 1 + 5 + 3 features.
     assert model.hidden_weights[0].shape == (1, 5)
@@ -547,25 +578,24 @@ def test_native_cascade_forward_topology_fit_predict_and_update() -> None:
 
 
 def test_cascade_forward_training_is_seeded() -> None:
-    """Equal options produce equal trained network parameters."""
+    """Equal options, including the seed, produce equal trained predictions."""
     x = np.linspace(-1.0, 1.0, 9)[:, None]
     y = x**2
-    first = cascade_forward_network_surrogate(
-        hidden_layer_sizes=(3,), maximum_iterations=100, random_state=9
-    ).fit(x, y)
-    second = cascade_forward_network_surrogate(
-        hidden_layer_sizes=(3,), maximum_iterations=100, random_state=9
-    ).fit(x, y)
-    assert_allclose(first.hidden_weights[0], second.hidden_weights[0])
+    first = CascadeForwardSurrogate(hidden_layer_sizes=(3,), maximum_iterations=100, rng=9).fit(
+        x, y
+    )
+    second = CascadeForwardSurrogate(hidden_layer_sizes=(3,), maximum_iterations=100, rng=9).fit(
+        x, y
+    )
     assert_allclose(first.predict(x).mean, second.predict(x).mean)
 
 
 def test_cascade_iteration_limit_keeps_finite_weights_and_records_the_stop() -> None:
     """Two L-BFGS-B iterations stop at the limit; the default policy keeps that network."""
     x = np.linspace(-1.0, 1.0, 9)[:, None]
-    model = CascadeForwardSurrogate(
-        hidden_layer_sizes=(3,), maximum_iterations=2, random_state=9
-    ).fit(x, x**2)
+    model = CascadeForwardSurrogate(hidden_layer_sizes=(3,), maximum_iterations=2, rng=9).fit(
+        x, x**2
+    )
     assert model.fit_failure_kinds == ("convergence",)
     assert model.fit_failures[0] is not None
     assert np.all(np.isfinite(model.predict(x).mean))
@@ -575,9 +605,9 @@ def test_cascade_iteration_limit_raises_under_the_error_policy() -> None:
     """The error policy rejects a limit-stopped refit and keeps the prior network."""
     x = np.linspace(-1.0, 1.0, 9)[:, None]
     y = x**2
-    model = CascadeForwardSurrogate(
-        hidden_layer_sizes=(3,), maximum_iterations=100, random_state=9
-    ).fit(x, y)
+    model = CascadeForwardSurrogate(hidden_layer_sizes=(3,), maximum_iterations=100, rng=9).fit(
+        x, y
+    )
     previous_prediction = model.predict(x).mean.copy()
     model.maximum_iterations = 2
     model.nonconvergence = "error"
@@ -593,7 +623,7 @@ def test_cascade_abnormal_optimizer_stop_does_not_commit_partial_state() -> None
     model = CascadeForwardSurrogate(
         hidden_layer_sizes=(3,),
         maximum_iterations=100,
-        random_state=9,
+        rng=9,
     ).fit(x, y)
     previous_prediction = model.predict(x).mean.copy()
     failed = SimpleNamespace(
@@ -622,8 +652,12 @@ def test_invalid_pending_cascade_configuration_preserves_prior_fit() -> None:
     assert_allclose(model.predict(np.array([[0.5]])).mean, before, atol=1e-12)
 
 
-def test_cascade_factory_exposes_optimizer_and_scoped_controls() -> None:
-    """The convenience factory can fit through a configured injected optimizer."""
+def test_cascade_passes_scoped_options_to_an_injected_optimizer() -> None:
+    """An injected optimizer receives optimizer_options and can select the zero network.
+
+    With all weights zero, the network predicts the standardized mean, so a constant
+    response of 1 is reproduced exactly.
+    """
 
     def optimizer(objective: Callable, initial: np.ndarray, **options: object) -> OptimizeResult:
         """Select the all-zero formula-based network using the explicit caller control."""
@@ -632,10 +666,53 @@ def test_cascade_factory_exposes_optimizer_and_scoped_controls() -> None:
         parameters = np.zeros_like(initial)
         return OptimizeResult(x=parameters, fun=objective(parameters)[0], success=True)
 
-    model = cascade_forward_network_surrogate(
+    model = CascadeForwardSurrogate(
         hidden_layer_sizes=(2,), optimizer=optimizer, optimizer_options={"zero_parameters": True}
     ).fit([[0.0], [1.0]], [1.0, 1.0])
     assert_allclose(model.predict([[0.25], [0.75]]).mean, [[1.0], [1.0]], atol=1e-12)
+
+
+@pytest.mark.parametrize("hidden_layer_sizes,activation", [((3,), "tanh"), ((3, 2), "logistic")])
+def test_cascade_analytic_gradient_matches_finite_differences(
+    hidden_layer_sizes: tuple[int, ...], activation: Literal["tanh", "logistic"]
+) -> None:
+    """The backpropagated gradient of the training loss matches a finite-difference gradient.
+
+    The fit passes its loss and analytic gradient to the optimizer. SciPy's ``check_grad``
+    compares that gradient with forward differences at a random parameter vector. The
+    two-layer case checks the cascading connections from the first hidden layer to the
+    second. A nonzero L2 penalty also checks the weight-decay term of the gradient.
+    """
+    rng = np.random.default_rng(3)
+    x = rng.uniform(-1.0, 1.0, size=(12, 2))
+    y = np.column_stack((np.sin(2.0 * x[:, 0]) + x[:, 1], x[:, 0] * x[:, 1]))
+    errors: list[float] = []
+
+    def checking_optimizer(
+        objective: Callable[[np.ndarray], tuple[float, np.ndarray]],
+        initial: np.ndarray,
+        **options: object,
+    ) -> OptimizeResult:
+        """Compare the analytic gradient with finite differences, then accept the start."""
+        point = rng.normal(scale=0.5, size=initial.shape)
+        gradient = objective(point)[1]
+        error = check_grad(
+            lambda parameters: objective(parameters)[0],
+            lambda parameters: objective(parameters)[1],
+            point,
+        )
+        errors.append(error / np.linalg.norm(gradient))
+        return OptimizeResult(x=initial, fun=objective(initial)[0], success=True)
+
+    CascadeForwardSurrogate(
+        hidden_layer_sizes=hidden_layer_sizes,
+        activation=activation,
+        l2_regularization=0.01,
+        optimizer=checking_optimizer,
+    ).fit(x, y)
+    assert len(errors) == 1
+    # Forward differences with step 1.5e-8 leave a relative error near 1e-7.
+    assert errors[0] < 1e-5
 
 
 @pytest.mark.parametrize(
@@ -813,6 +890,23 @@ def test_sklearn_factory_can_search_hyperparameters() -> None:
     assert search.best_params_ == search.cv_results_["params"][search.best_index_]
     prediction = model.predict(x).mean
     assert np.mean((prediction - y) ** 2) < 0.1 * np.var(y)
+
+
+def test_sklearn_search_raises_when_a_candidate_setting_fails() -> None:
+    """A tree depth of 0 is invalid, so the grid search raises instead of skipping it.
+
+    scikit-learn's own default records the failed setting only as a warning and returns
+    a fitted model. The wrapper sets error_score="raise" so the invalid setting is visible.
+    """
+    x = np.linspace(-1.0, 1.0, 18)[:, None]
+    model = regression_tree_surrogate(
+        random_state=0,
+        parameter_space={"max_depth": [0, 1]},
+        search_method="grid",
+        search_options={"cv": 3},
+    )
+    with pytest.raises(ValueError, match="max_depth"):
+        model.fit(x, x**2)
 
 
 @pytest.mark.parametrize(

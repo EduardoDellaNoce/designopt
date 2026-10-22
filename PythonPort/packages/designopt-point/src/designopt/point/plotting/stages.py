@@ -72,6 +72,26 @@ def _resolve_population_stage(
 
     Use the first retained record to choose an automatic stage drawing routine.
     An explicit algorithm stage requires the corresponding record type.
+
+    Parameters
+    ----------
+    stage : PopulationStage
+        ``"auto"``, ``"none"``, ``"differential_evolution"``, ``"genetic_algorithm"``, or
+        ``"particle_swarm"``.
+    frames : Sequence[PopulationIteration]
+        Nonempty retained generation records.
+
+    Returns
+    -------
+    PopulationStage
+        Resolved stage; ``"auto"`` becomes the stage of the record type, or ``"none"``.
+
+    Raises
+    ------
+    ValueError
+        The stage name is not supported.
+    TypeError
+        An explicit stage does not match the record type.
     """
     supported = {
         "auto",
@@ -122,6 +142,42 @@ def _stage_panels(
     Differential evolution and genetic algorithms give each pair a row of four stage panels;
     a two-variable problem uses a two-by-two grid. Particle swarm gives each pair one panel.
     The returned callback fills every panel from one retained generation.
+
+    Parameters
+    ----------
+    result : PopulationOptimizationResult
+        Result with retained generation records.
+    frames : Sequence[PopulationIteration]
+        Retained generation records, in history order.
+    stage : PopulationStage
+        Resolved stage: ``"differential_evolution"``, ``"genetic_algorithm"``, or
+        ``"particle_swarm"``.
+    names : tuple[str, ...]
+        One axis label per design variable.
+    styles : ProgressStyleOptions
+        Marker, line, arrow, and contour styles.
+    show_contour : bool
+        True draws objective contours. Contours apply only to two-variable problems.
+    contour_resolution : int
+        Number of contour grid positions per coordinate, at least two.
+    include_legend : bool
+        True adds a legend.
+    use_design_space_as_axis_limits : bool
+        True uses the bounds as axis limits; False uses the observed populations.
+    show_grid : bool | str
+        Grid switch, or ``"minor"`` for major and minor grid lines.
+    number_of_rows, number_of_columns : int | None
+        Particle-swarm panel grid; None derives a nearly square grid.
+
+    Returns
+    -------
+    tuple[Figure, tuple[Axes, ...], FrameUpdate]
+        Figure, panel axes in row order, and the frame callback.
+
+    Raises
+    ------
+    ValueError
+        A grid size is given for a stage other than particle swarm, or the grid is too small.
     """
     dimension = result.problem.bounds.dimension
     pairs = tuple(combinations(range(dimension), 2))
@@ -192,6 +248,26 @@ def _stage_layout(
     Derive a nearly square grid when both dimensions are omitted.
     If one dimension is supplied, calculate the other to hold every pair.
     Reject a grid that has too few cells.
+
+    Parameters
+    ----------
+    pair_count : int
+        Positive number of panels. Callers pass at least one panel; zero is not supported.
+    number_of_rows, number_of_columns : int | None
+        Positive grid sizes, or None to derive them.
+
+    Returns
+    -------
+    tuple[int, int]
+        Rows and columns with ``rows * columns >= pair_count``. Without sizes, the columns are
+        ``ceil(sqrt(pair_count))``.
+
+    Raises
+    ------
+    TypeError
+        A size is not an integer.
+    ValueError
+        A size is not positive, or the grid has fewer cells than ``pair_count``.
     """
     for name, value in (
         ("number_of_rows", number_of_rows),
@@ -238,6 +314,34 @@ def _create_stage_axes(
     Allocate the requested grid and hide cells that have no coordinate pair.
     Reuse contour evaluations for repeated pairs in a two-variable problem.
     Apply coordinate labels and bounds or observed population limits to each active axes.
+
+    Parameters
+    ----------
+    result : PopulationOptimizationResult
+        Result that supplies bounds, populations, and the plotted scalar.
+    axis_pairs : Sequence[tuple[int, int] | None]
+        Coordinate pair of each grid cell in row order; None hides the cell.
+    names : tuple[str, ...]
+        One axis label per design variable.
+    panel_titles : Sequence[str]
+        Titles of the first panels; extra panels have no title.
+    number_rows, number_columns : int
+        Positive grid size.
+    show_contour : bool
+        True draws objective contours. Contours apply only to two-variable problems.
+    contour_resolution : int
+        Number of contour grid positions per coordinate, at least two.
+    show_grid : bool | str
+        Grid switch, or ``"minor"`` for major and minor grid lines.
+    use_design_space_as_axis_limits : bool
+        True uses the bounds as axis limits; False uses the observed populations.
+    styles : ProgressStyleOptions
+        Contour style.
+
+    Returns
+    -------
+    tuple[Figure, tuple[Axes, ...]]
+        New figure and its axes in row order, including hidden cells.
     """
     figure, axes_array = plt.subplots(
         number_rows,
@@ -382,6 +486,28 @@ def _differential_evolution_stage_update(
     Build scatter and connector artists, then return a callback for recorded generations.
     The callback uses donor indices, recombination masks, and survivor decisions to fill the stage
     panels.
+
+    Parameters
+    ----------
+    result : PopulationOptimizationResult
+        Result that supplies the initial population and the bounds.
+    frames : Sequence[DifferentialEvolutionIteration]
+        Retained generation records, in history order.
+    figure : Figure
+        Stage figure from ``_create_stage_axes``.
+    axes : Sequence[Axes]
+        Panel axes in row order.
+    pairs : Sequence[tuple[int, int]]
+        Unordered coordinate pairs of the panels.
+    styles : ProgressStyleOptions
+        Marker, line, and arrow styles; caller overrides replace the defaults.
+    include_legend : bool
+        True adds legends.
+
+    Returns
+    -------
+    FrameUpdate
+        Callback ``update(frame) -> artists`` that draws generation ``frames[frame]``.
     """
     current_options = _stage_marker_options(
         styles, {"marker": ".", "color": "tab:blue"}, styles.current_population
@@ -549,6 +675,28 @@ def _genetic_algorithm_stage_update(
     Build scatter and connector artists, then return a callback for recorded generations.
     The callback uses saved parent, offspring, mutation, and survivor evidence to fill the stage
     panels.
+
+    Parameters
+    ----------
+    result : PopulationOptimizationResult
+        Result that supplies the initial population and the bounds.
+    frames : Sequence[GeneticIteration]
+        Retained generation records, in history order.
+    figure : Figure
+        Stage figure from ``_create_stage_axes``.
+    axes : Sequence[Axes]
+        Panel axes in row order.
+    pairs : Sequence[tuple[int, int]]
+        Unordered coordinate pairs of the panels.
+    styles : ProgressStyleOptions
+        Marker, line, and arrow styles; caller overrides replace the defaults.
+    include_legend : bool
+        True adds legends.
+
+    Returns
+    -------
+    FrameUpdate
+        Callback ``update(frame) -> artists`` that draws generation ``frames[frame]``.
     """
     current_options = _stage_marker_options(
         styles, {"marker": ".", "color": "tab:blue"}, styles.current_population
@@ -726,6 +874,28 @@ def _particle_swarm_stage_update(
     Build position and best-position artists, then return a callback for recorded generations.
     The callback updates existing arrow positions and components from the retained velocity field.
     Coordinate-unit scaling makes each arrow display its recorded displacement.
+
+    Parameters
+    ----------
+    result : PopulationOptimizationResult
+        Result that supplies the initial population and the bounds.
+    frames : Sequence[ParticleSwarmIteration]
+        Retained generation records, in history order.
+    figure : Figure
+        Stage figure from ``_create_stage_axes``.
+    axes : Sequence[Axes]
+        Panel axes in row order.
+    pairs : Sequence[tuple[int, int]]
+        Unordered coordinate pairs of the panels.
+    styles : ProgressStyleOptions
+        Marker, line, and arrow styles; caller overrides replace the defaults.
+    include_legend : bool
+        True adds legends.
+
+    Returns
+    -------
+    FrameUpdate
+        Callback ``update(frame) -> artists`` that draws generation ``frames[frame]``.
     """
     current_options = _stage_marker_options(
         styles, {"marker": ".", "color": "tab:blue"}, styles.current_population

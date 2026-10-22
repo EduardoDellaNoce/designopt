@@ -2,6 +2,301 @@
 
 ## Unreleased
 
+- Behavior change: integer controls use the core rule `designopt.core.validation.validate_integer`. The options
+  records keep their error types: `TypeError` for a wrong type and `ValueError` for a value below the minimum. The
+  messages now state the requirement and the received value. The private `designopt.point.options._validate_integer`
+  is removed.
+- Behavior change: `ObjectiveLogger` and `ConstraintLogger` raise `TypeError` instead of `ValueError` for a
+  `history_limit` that is a Boolean or is neither an integer nor `None`. A negative limit still raises
+  `ValueError`. They now accept a NumPy integer limit and store it as a built-in `int`.
+- Behavior change: `extract_affine_coefficients`, `extract_quadratic_coefficients`, and
+  `extract_program_coefficients` raise `TypeError` instead of `ValueError` for an `n_dimension` of the wrong type.
+  `CoefficientProbeOptions` does the same for `batch_size`. NumPy integers are now accepted; `batch_size` is
+  stored as a built-in `int`. Fix: an invalid `batch_size` now names `batch_size` in the error; before, the
+  message named `n_dimension`.
+- Typing: array inputs that were annotated `object` are annotated `numpy.typing.ArrayLike` in
+  `solve_quadratic_program`, `simplex`, `mma_subproblem`, `absolute_move_limits`, `relative_move_limits`,
+  `nondominated_mask`, `normalized_fitness`, `inverse_fitness`, `expected_improvement`,
+  `probability_of_improvement`, `GaussianProcess.fit`, `GaussianProcess.predict`,
+  `LeastSquaresProblem.evaluate_residuals`, `OptimizationResult.merit_function`, and `FunctionEvaluation.values`.
+  The `simplex` documentation now states that `None` or an empty array is a valid `lower` or `upper` bound, as the
+  code already accepted. The first argument of an `AcquisitionFunction` callback is typed `FloatArray`, the array
+  that the Bayesian optimizer passes. Calls are unchanged.
+- Interface change (no alias): the package root `designopt.point` imports every listed name when it is imported.
+  This is an eager import. The lazy-loading hooks (the module-level `__getattr__` and `__dir__` and the
+  `_EXPORT_MODULES` map) are removed. One literal `__all__` lists the root names; strict type checking reads it.
+  The plot functions and plot option records (`plot_results`, `plot_population_progress`, `PlotOptions`,
+  `AnimationOptions`, `AnimationController`, `PlotResult`, `ProgressStyleOptions`, `SliderOptions`, and the other
+  `plot_*` functions and `animate_population`) are no longer root names. Import them from `designopt.point.plotting`.
+  Importing the root does not import Matplotlib.
+- Interface change (no alias): public types no longer live in underscore modules. `EvaluationBudgetExceededError` is
+  defined in `designopt.point.results`. `methods/_constrained.py` is renamed `methods/constrained.py`
+  (`StationarityOptions`), and `methods/_population.py` is renamed `methods/population.py` (`PopulationState`,
+  `population_objective_range`, `best_objective_change`). The root still lists these names.
+  `designopt.point.problem` no longer re-exports `FloatArray`, `BoolArray`, and `IntArray`; import them from
+  `designopt.core.arrays`, their only import path.
+- Import time (fresh processes, median of 9 paired runs on the development machine, where
+  `import numpy, scipy.optimize` takes 0.84 s). The comparison root is a lazy (PEP 562) root rebuilt over the current
+  modules, so only the root design differs; it is not the exact earlier root. `import designopt.point` takes 1.04 s,
+  against 0.005 s for the lazy root, because it now imports every bundled solver. The typical import
+  `from designopt.point import OptimizationProblem, solve` takes 1.01 s, against 1.03 s. Requesting every root name
+  takes 1.03 s, against 1.54 s, because the root no longer loads Matplotlib. Medians of cases that do the same work
+  differ by up to about 0.07 s between runs.
+- Interface change: the random-generator field of every options record is named `rng`, the name of all DesignOpt
+  packages. It replaces `generator` in `PopulationOptions` (differential evolution, genetic algorithm, particle
+  swarm), `CovarianceMatrixAdaptationOptions`, `BayesianOptions`, `ParetoSearchOptions`, `PatternSearchOptions`,
+  `SamplingOptions`, `ScipyDifferentialEvolutionOptions`, and `FeasibleStartOptions`; there is no alias. The genetic
+  operators `roulette_wheel_selection`, `heuristic_crossover`, `arithmetic_crossover`,
+  `variable_exchange_crossover`, `uniform_mutation`, and `boundary_mutation` name their Generator parameter `rng`.
+  New option: `rng` accepts a nonnegative integer seed or `None` as well as a `Generator`; the solver converts it with
+  `numpy.random.default_rng`. An integer seed creates a new generator at each solve, so repeated solves with one
+  options record give the same result. A supplied Generator gives the same draws as before. Booleans and negative
+  seeds raise.
+- New diagnostic: every stochastic result records `initial_rng_state`, the bit-generator state of its generator
+  before the first draw, in `OptimizationResult` and `MultiobjectiveOptimizationResult`. Restoring that state into a
+  new generator replays the run, also a run with `rng=None`. The replay is exact only when every draw comes from the
+  bit state; SciPy quasi-Monte Carlo samplers (Latin hypercube, and the `"sobol"` and `"halton"` initial populations
+  of SciPy differential evolution) spawn child generators from the seed sequence, so their replay needs a full
+  copy of the generator, made with `designopt.core.sampling.copy_generator`, or an integer seed. Deterministic
+  methods record `None`; pattern search records a state only with `randomize_poll=True`, and sampling optimization
+  only for generated points.
+- Behavior change: a `solve` workflow (feasible-start recovery, best-feasible selection, logging, or refinement)
+  converts the `rng` of the solver options into one Generator before the run and passes it to the recovery. The
+  recovery and the solver therefore advance one generator in sequence, as `FeasibleStartOptions` documents, also for
+  an integer seed. Results with a supplied Generator do not change.
+- Fix and interface change: `solve(..., log_evaluations=True)` keeps the constraint callback layout, so the counts
+  report the rows that the user callbacks received. `ConstraintLogger` now replaces each user callback with a
+  recorder in the new attribute `ConstraintLogger.logged_constraints`: a `combined` callback stays combined, and
+  separate `inequality` and `equality` callbacks stay separate. Before, the logger acted as one combined callback
+  that ran every nonlinear callback. With separate callbacks, a single scalar solve without `refinement`,
+  `feasible_start`, and `return_best_feasible` then counted logger rows instead of user-callback rows (SciPy SLSQP:
+  34 counted rows for 68 user rows; SQP: 45 for 90), and the `constraints` evaluation budget applied to logger
+  rows. A solver that requests one group at a time, such as the SciPy adapters, also ran both callbacks for each
+  request, so logging added user rows (SLSQP with `return_best_feasible=True`: 80 user rows with logging against 48
+  without) and a budget could stop a logged run earlier. Now each user callback runs as often with logging as without it,
+  and the counts equal the user-callback rows (SLSQP 36, SQP 90, with and without logging). Designs do not change
+  for deterministic callbacks. `ConstraintLog` records one entry per user-callback call: `values` holds
+  `(inequality, equality)` residual pairs, with `None` for a group that the call did not evaluate, instead of
+  `ConstraintValues` records. The new properties `inequality_samples` and `equality_samples` give the design rows
+  aligned with `inequality` and `equality`; a group that no retained call returned stacks to a `(0, 0)` matrix
+  (before, an absent separate group gave one zero-column row per call). With separate callbacks, `samples` lists a design once for each
+  callback call, and `number_of_evaluations` counts the rows of each user callback, as `counts.constraints` does.
+  Calling a `ConstraintLogger` directly still evaluates both groups and returns `(inequality, equality)`; with
+  separate callbacks it now records two entries, one for each callback.
+- Fix: the results that a `solve` workflow retains (`search_result`, `refinement_result`, and each recovery
+  `feasibility_result`) kept the counted callbacks of the run. Their `merit_function` charged the finished run and
+  raised `EvaluationBudgetExceededError` after the run used its whole evaluation budget, and the workflow result
+  could not be saved with `pickle`. The recovery objective was also a local function. When a workflow returns,
+  `solve` now gives these retained results the caller's callbacks; a recovery result gets the violation of the
+  caller's constraints as its objective, now a module-level callable record. The rebuild is recursive, so it also
+  reaches the phases of a nested workflow result that a custom `SolverSpec` solver returns. Thus their merit adds no row to the
+  finished run, and a workflow result with module-level callbacks pickles. The counted evaluation during the run,
+  the designs, the statuses, and the counts do not change. The `inner_result` records of the augmented Lagrangian
+  and penalty methods still keep the counted callbacks of their run.
+- Interface change: `OptimizationProblem` keeps its two constraint sources as supplied. `constraints` holds only the
+  nonlinear callbacks and `linear_constraints` only the coefficient rows; before, construction silently replaced
+  `constraints` with a hidden composite that also evaluated the linear rows. New members evaluate both sources:
+  `problem.evaluate_constraints(points)` returns the linear residual columns first, then the nonlinear columns, each
+  with its source tolerance; `problem.evaluate_constraint_group(points, group)` returns one group and runs only the
+  callbacks of that group; `problem.has_constraints` tells whether either source exists; and
+  `problem.constraint_tolerance` is the smallest source tolerance (the value that the composite used to report).
+  Replace `problem.constraints.evaluate(points)` with `problem.evaluate_constraints(points)` wherever linear rows must
+  count. For a problem with only linear constraints, `problem.constraints` is now `None`. A copy made with
+  `dataclasses.replace` keeps both sources without special handling. Solver results do not change. `nelder_mead` and
+  `covariance_matrix_adaptation` still reject every constraint source; their message now says "does not support
+  constraints". The constrained local methods report "this optimizer requires constraints." for a problem without a
+  source.
+- Interface change: `BayesianOptimizationResult` moved from `designopt.point.methods.bayesian_optimization` to
+  `designopt.point.results`; `from designopt.point import BayesianOptimizationResult` still works. The accounting
+  boundary checks every result against this type, so a solve with any other method no longer imports the Bayesian
+  module and `scipy.stats` (audit probe: a first steepest-descent solve took 1.56 s with that import and 0.99 s
+  without it). Expected and probability of improvement now use `scipy.special.ndtr` for the standard normal
+  distribution function and the closed-form density `exp(-z**2 / 2) / sqrt(2 * pi)`, in two documented helpers. The
+  values equal those of `scipy.stats.norm`, which uses the same formulas.
+- Interface change: `bayesian_optimization` no longer has `use_probability_of_improvement`. Pass
+  `acquisition_function=probability_of_improvement`, as for any other acquisition.
+- Interface change: one gradient-callback contract for every local point method. `gradient_function(scalar, point)`
+  now also applies to steepest descent, conjugate gradient, quasi-Newton, modified Newton, trust region, and L-BFGS;
+  before, these methods passed a third argument `relative_step`. A callback that needs a finite-difference step
+  captures it from its own scope. The constrained local methods (SLP, SQP, MMA, penalty) type their
+  `line_search_function` with the shared `LineSearch` contract and check their single start with the shared rule, so
+  their error messages for an integer, unbounded, or multi-row start now say "local optimization".
+- Interface change: the module `designopt.point.workflow_contracts` is removed. `MappedOptimizationResult` and
+  `ResponseRecord` live in `designopt.point.workflow_mapping`, and the solver type aliases in
+  `designopt.point.workflow_dispatch`. `from designopt.point import MappedOptimizationResult` still works.
+- Interface change: `SamplingOptions` no longer has `sampling_function` and `sampling_options`. Pass them as keyword
+  arguments of `sampling_optimization`, as for the genetic algorithm and differential evolution. Before, the two routes
+  could disagree, and the keyword argument silently won.
+- Interface change: `TrustRegionIteration.trial_step` is removed; it always equaled `search_direction`.
+- Interface change: the result fields `objective_log`, `constraint_log`, `feasibility_options`, and `backend_result`
+  carry their real types (`ObjectiveLog`, `ConstraintLog`, `FeasibleStartOptions`, and SciPy `OptimizeResult`,
+  each or `None`) instead of `object`. The callback protocols `ObjectiveFunction`, `ConstraintFunction`, and
+  `CombinedConstraintFunction` are no longer `runtime_checkable`; they document the call contract for type checkers.
+- New: every callback-accounted point result reports `elapsed_seconds`, the wall-clock time of the whole solver call
+  measured with `time.perf_counter`, including the final feasibility check. A nested solver result keeps its own time.
+  Gauss-Newton and Levenberg-Marquardt measure their own loop. `None` means that the route did not measure the time,
+  for example the coefficient-based linear and quadratic program solvers.
+- New: `GradientIteration.descent_fallback` records when steepest descent, conjugate gradient, quasi-Newton, or modified
+  Newton replaced a projected method direction that was not a descent direction by the projected negative gradient.
+  Before, only the modified-Newton Hessian check and linear-solve fallback were recorded (`used_gradient_fallback`).
+- New: `history_limit` on `TrustRegionOptions`, `LimitedMemoryBFGSOptions`, `NelderMeadOptions`,
+  `CovarianceMatrixAdaptationOptions`, `AugmentedLagrangianOptions`, and `LeastSquaresOptions` (Gauss-Newton and
+  Levenberg-Marquardt), with the rule of the other solver options: `None` or a positive cap. Every options class with
+  `history_stride` now has it.
+- Behavior change: `ObjectiveLogger`, `ConstraintLogger`, and `solve(..., log_history_limit=...)` accept a zero
+  cap, which retains no call while the row counters continue. This is the history rule of the SciPy adapters: `None`
+  or a nonnegative integer.
+- Behavior change: the local methods reuse the objective value that they already hold. Steepest descent, conjugate
+  gradient, quasi-Newton, modified Newton, trust region, L-BFGS, SLP, SQP, and MMA pass the current value to the
+  finite-difference gradient, and the four line-search methods pass it to the golden-section search. Each saves one
+  objective row per gradient and one per line search (about two rows per iteration). For a deterministic objective the
+  iterates do not change; `counts.objective` decreases. For a noisy objective the stencil and the line search use the
+  earlier observation at the current design instead of a fresh one. `finite_difference_gradient` has the new
+  parameter `value_at_point`, and `golden_section_search` the new parameter `starting_value`.
+- Behavior change: `trust_region` keeps the Hessian after a rejected trial, because the design and its gradient do not
+  change; it computes a new Hessian only after an accepted step. `counts.hessian` decreases (for example 2 instead of 3
+  Hessians for three trials with one rejection), and `counts.subproblems` now counts the conjugate-gradient solves, one
+  per trial. Iterates do not change for a deterministic Hessian.
+- Behavior change: SQP with BFGS updates and the Lagrangian formulation stores the objective gradient and the
+  constraint Jacobians of the previous design and combines them with the current multipliers. Before, it
+  differentiated the previous design again in every iteration. `counts.gradient` and the constraint rows decrease;
+  iterates do not change for deterministic callbacks.
+- Fix: `_normalize_real_fields`, which checks the scalar float fields of the option records, accepts `float` and
+  `float | None` both as text and as type objects, and raises `TypeError` for another spelling such as
+  `Optional[float]`. Before, an unrecognized spelling skipped the real-value check silently.
+- Cleanup without a change of results: the linear and quadratic program models and the simplex use the coefficient
+  validators of `LinearConstraints`, so their messages name the field (for example "inequality_matrix must have one
+  column per design variable."). The point modules import `as_float_array` from `designopt.core.arrays` directly.
+  `DEFAULT_CONSTRAINT_TOLERANCE` (`1e-6`) in `designopt.point.problem` names the default residual tolerance.
+  Feasible-start recovery and `nonlinear_constraint_violation` share one violation measure, and one function merges
+  the objective and constraint logs of a refinement workflow. The refinement workflow no longer sums the row counts
+  that its accounting boundary replaces; `EvaluationCounts` documents that the boundary owns the row and batch
+  counts. Dead status-message branches and unused genetic-algorithm and pattern-search state are removed.
+- Documentation: Gauss-Newton and Levenberg-Marquardt state that they have no design bounds and no
+  `evaluation_budget`. `ParticleSwarmOptions.randomize_coefficients` states that the signed draws can repel a particle
+  from its remembered design, unlike the textbook draws on `[0, c]`.
+- Interface change: the SciPy adapters take one typed options record, like every other point solver.
+  `scipy_minimize(problem, options=ScipyMinimizeOptions(...))` replaces the keyword parameters `method`, `options`
+  (the SciPy mapping), `gradient`, `hessian`, `history_limit`, and `retain_backend_result`; the SciPy mapping is now
+  `ScipyMinimizeOptions.scipy_options`. `scipy_differential_evolution(problem,
+  options=ScipyDifferentialEvolutionOptions(...))` replaces `seed`, `options`, `history_limit`, and
+  `retain_backend_result`; the random-generator field is `rng` and takes a NumPy `Generator`, an integer seed, or
+  `None` (see the `rng` entry above). `solve(problem, "scipy-minimize", ...)` and
+  `solve(problem, "scipy-differential-evolution", ...)` require these records and reject a mapping with `TypeError`.
+  Before, `solve` could not select the SciPy method (`{"method": "Powell"}` gave the SciPy warning "Unknown solver
+  options: method" and SLSQP ran) and could not seed differential evolution (`{"seed": 1}` raised `TypeError`).
+  The differential-evolution generator now also seeds integer feasible-start recovery in `solve`, as the population
+  solver generators do. The records reject the keys that the adapters set themselves (`method` for minimize;
+  `x0`, `seed`, `rng`, `callback`, `constraints`, `integrality`, `bounds`, `func`, `args` for differential evolution),
+  and the differential-evolution record rejects `vectorized=True` and `workers != 1` at construction.
+  A `SolverSpec` without `options_type` now passes the options value unchanged instead of copying a required mapping.
+- Interface change: `solve` no longer has `call_style`, `solver_arguments`, and `solver_keyword_arguments`, and
+  `SolverCallStyle` is removed. A custom solver is called as `solver(problem)`, or `solver(problem, options=options)`
+  when `options` is not `None`. Adapt another parameter list with a closure or `functools.partial`. The solver always
+  receives the counted problem, so `counts` report the user rows that it caused. Before, the `"custom"`,
+  `"unconstrained"`, and `"constrained"` styles passed unwrapped callbacks, and `counts.objective` could report 0 for
+  real model rows.
+- Interface change: `OptimizationResult.merit_function` is a method, `merit_function(points)`, instead of a stored
+  function field. It builds an `ObjectiveEvaluator` from `problem` and `evaluation_options` and returns one merit
+  value per design row. `evaluation_options` is typed `EvaluationOptions | None`; the method raises `ValueError` when
+  it is `None`. To change the merit of a result, replace `evaluation_options` (or the problem objective).
+  The merit no longer adds a local function to a result, so a solver result whose callbacks are module-level
+  functions can be saved with `pickle`. With the retained-results fix below, this also holds for a workflow result
+  that retains a phase result (`search_result`, `refinement_result`) or a recovery `feasibility_result`.
+  Plots use the method when `evaluation_options` is set and the problem objective otherwise, as before.
+- Fix: a refinement workflow (`solve(..., refinement=...)`) saved the default evaluation policy on its
+  `SequentialOptimizationResult`, so its merit disagreed with its `objective_value` under a nondefault scalarizer
+  (for example `merit(point) = 0.52` against `objective_value = 1.96`). The result now carries the
+  `evaluation_options` of the refinement phase.
+- Fix: `return_best_feasible=True` kept a final design outside the problem domain when no feasible candidate had a
+  lower objective. The early return checked only the residuals. For example, a sampling sweep of `x = 0.5` and
+  `x = 3` on the bounds `[0, 1]` returned `x = 3` with `feasible=False`. A candidate now must also satisfy
+  `problem.domain_contains` (bounds and integer variables), so the sweep returns `x = 0.5` with
+  `BEST_FEASIBLE_SELECTED`.
+- Fix: `scipy_minimize` reports SciPy work limits as budget statuses. Before, the Nelder-Mead, Powell, and TNC limits
+  gave `STOPPED` with `budget_exhausted=False`, and the L-BFGS-B `maxfun` limit gave `MAX_ITERATIONS`. Now Nelder-Mead
+  and Powell `maxfev` give `MAX_EVALUATIONS` and `maxiter` gives `MAX_ITERATIONS`; TNC `maxfun` gives
+  `MAX_EVALUATIONS`; L-BFGS-B uses the SciPy precedence (`nit >= maxiter` gives `MAX_ITERATIONS`, otherwise
+  `MAX_EVALUATIONS`); COBYQA `maxfev` gives `MAX_EVALUATIONS` and `maxiter` gives `MAX_ITERATIONS` (its
+  initialization reports the `maxiter` code with `nit = 0` also when `maxfev` stops it, so `nfev >= maxfev` decides
+  there); COBYLA gives
+  `MAX_EVALUATIONS` for its limit code (2 before SciPy 1.16, 3 from SciPy 1.16) only when `nfev` reached `maxiter`,
+  because each of these codes has another meaning in the other SciPy version; a Powell NaN result gives
+  `NUMERICAL_ERROR`. Unknown codes still give `STOPPED`.
+- Behavior change: the SciPy adapters run only the callbacks of the requested constraint group. SciPy requests the
+  inequality and the equality group in separate calls. Before, each request evaluated both separate callbacks, so
+  each callback ran twice per design (SLSQP probe: 34 rows for each callback, now 18). The new method
+  `NonlinearConstraints.evaluate_group(points, group)` returns one group. A `combined` callback still runs once per
+  group request. Iterates do not change for deterministic callbacks; `counts.constraints` decreases.
+  With `log_evaluations=True`, the loggers keep this callback layout (see the logging entry above).
+- Behavior change: the SciPy adapters record history from the SciPy observation (x, fun) instead of evaluating the
+  objective again for each record. The objective rows now equal SciPy `nfev` plus the one initial-value row
+  (SLSQP probe: 17 rows instead of 22; Nelder-Mead: 73 instead of 110). TNC passes only x, as SLSQP and COBYLA do in
+  older SciPy versions; then each retained record still evaluates the objective once. `history_limit=0` now records
+  nothing and makes no history evaluation. A differential-evolution record of a generation whose best member is
+  infeasible keeps the SciPy value positive infinity; before, the adapter evaluated the objective there. Iterates do
+  not change. For a non-repeatable objective, history values are now the values that SciPy observed.
+  When SciPy reports no `nit` (COBYLA in recent SciPy), `n_iterations` counts the callback iterations instead of the
+  retained records.
+- Fix: when a problem combines linear and nonlinear constraint sources, the constrained first-order check (SLP, SQP,
+  MMA, penalty) uses the smaller source tolerance, `problem.constraint_tolerance`, instead of the larger one for its
+  active set and its acceptance. Before, a loose nonlinear tolerance could make a strict
+  linear row active and certify `CONVERGED` at a design that the strict row does not support (example: `x = 1e-4`
+  for `min x` subject to `-x <= 0` with tolerance `1e-8` and an inactive nonlinear row with tolerance `1e-2`; now
+  `NO_FEASIBLE_STEP`). Tradeoff: a row of the looser source that lies inside its bound by more than the stricter
+  tolerance counts as inactive, so the check can reject a design that the looser tolerance alone would accept.
+  Evaluated residuals still keep one tolerance per source column.
+
+- Behavior change: steepest descent, conjugate gradient, quasi-Newton, and modified Newton report `CONVERGED` and
+  `success=True` only at a first-order stationary design. When the objective-change stop rule fires (or a supplied
+  `convergence_function` requests a stop), the solver computes one more gradient `g` at the accepted design `x`.
+  It reports `CONVERGED` when the projected gradient norm `max|x - clip(x - g, lower, upper)|` is at most the new
+  `LocalOptions.gradient_tolerance` (default `1e-6`, the tolerance that `trust_region` and `limited_memory_bfgs`
+  already use). Otherwise it reports the new non-success status `OptimizationStatus.STALLED`.
+  Before, a small objective change alone gave success; for example, conjugate gradient on the Rosenbrock function
+  with default options reported success at a projected gradient of `1.35e-2`.
+  Tradeoff: iterates and iteration counts do not change, but each such stop costs one extra gradient (with finite
+  differences, up to `2 * n_variables + 1` objective rows), and many runs that reported success now report
+  `STALLED`. To certify these runs, tighten `objective_tolerance`, raise `max_iterations`, or use `trust_region` or
+  `limited_memory_bfgs`. `counts.gradient` includes the extra gradient. Modified Newton reports `counts.hessian`
+  separately; the check computes no Hessian. The augmented Lagrangian default inner quasi-Newton solve pays the same
+  extra gradient per inner stop; its outer iterates and statuses do not change.
+- Fix: steepest descent, conjugate gradient, and modified Newton report `NO_REPRESENTABLE_PROGRESS` instead of
+  `CONVERGED` when an accepted step cannot change the stored coordinates. Quasi-Newton already did. Before, for
+  example, `1e16 * x**2` started at `x = 1` with lower bound `1 - 16 * eps` reported success at the unchanged design,
+  where the gradient is about `2e16`.
+- Fix: conjugate gradient with `normalize_direction=True` fed the normalized direction into the Fletcher-Reeves
+  recurrence, which breaks conjugacy. The recurrence now keeps the unnormalized projected direction, and only the
+  line-search copy is normalized. On a two-dimensional quadratic with exact line searches, two iterations now reach the
+  minimum for both settings (before, `|x_2|` was `9.1e-2` with normalization). Iterates with `normalize_direction=True`
+  change. The retained `search_direction` stays the normalized line-search direction.
+- Fix: `BayesianOptimizationResult.solver_status` was always `None`, because the record skipped the common result
+  initialization. It now equals `status`, as on every other result without best-feasible selection.
+- Fix: `mma_subproblem` raises `ValueError` for negative positive or negative coefficients, which make the reciprocal
+  subproblem nonconvex, and for a candidate whose size differs from the design size. A candidate outside
+  `[lower_bound, upper_bound]`, for example from a custom `subproblem_solver`, gives `success=False` and
+  `objective_value` NaN.
+- Behavior change: `solve_linear_program` returns `phase_one_status=None` and `phase_two_status=None`. HiGHS reports one
+  status for the whole solve, so the earlier phase values were invented. `simplex` now returns `slack_values` in the
+  layout of the HiGHS adapter: `b - A @ x` for each inequality row, then `x - lower` and `upper - x` for each
+  variable. Before, it returned the inequality rows followed by `upper - x` only for finite upper bounds.
+  `LinearProgrammingResult` documents the layout.
+- Behavior change: an iteration or evaluation budget stop is never a success. `sampling_optimization` reports
+  `success=True` only for `OBJECTIVE_THRESHOLD`; a completed sample set, including an explicit `points` sweep, reports
+  `MAX_EVALUATIONS` with `success=False`. `pareto_search` reports `success=True` only for the archive-stall
+  `CONVERGED` stop with a nonempty archive; an iteration-budget stop reports `MAX_ITERATIONS` with `success=False`.
+  `feasible` still tells whether the returned design or archive is usable. Bayesian `useful_completion` is unchanged.
+- Documentation: the README lists every use of `NO_FEASIBLE_STEP`, and the internal constrained-result finalizer
+  states that the accounting decorator, not the finalizer, replaces `CONVERGED` with `INFEASIBLE`.
+- Interface change: `DerivativePolicy` moved from `designopt.core` to `designopt.point.differentiation`, next to the
+  bounded stencils that use its relative steps. Import it from `designopt.point`. Its fields, defaults, and
+  validation are unchanged.
+- Behavior change: the package requires SciPy 1.12 or later (`scipy>=1.12,<2`) instead of 1.11.4. SciPy 1.12 also passes
+  the `intermediate_result` record to `differential_evolution` callbacks, so the point SciPy adapters can record
+  backend observations without extra objective calls.
+- Packaging: the wheel and sdist builds ignore `.gitignore` (`[tool.hatch.build] ignore-vcs = true`). The explicit
+  package list defines the build inputs, so a subpackage named like an ignored folder (for example `lib/`) can no
+  longer drop out of the archives silently.
 - Behavior change: `designopt-point` requires Matplotlib 3.11 or later (`matplotlib>=3.11,<4`) instead of 3.8.
   Matplotlib before 3.11 cannot draw a three-dimensional polygon collection, such as a surface, with
   `facecolor="none"`.

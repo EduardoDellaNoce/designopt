@@ -15,19 +15,21 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import numpy as np
 
-from designopt.core.arrays import ImmutableArrayRecord, snapshot_value
+from designopt.core import RequirementSpace
+from designopt.core.arrays import FloatArray, ImmutableArrayRecord, snapshot_value
 from designopt.core.configuration import (
     ConfigurationCapture,
     capture_configuration,
     configuration_status,
 )
+from designopt.core.geometry import Box
 
+from ._projection import KNOWN_NUMERIC_CHANNELS, _raise_if_cancelled, evaluate_projection_pair
 from ._xray_domain import _DEFAULT_SAMPLES_PER_PLOT, XRayDomain, _positive_integer
-from ._xray_evaluator import KNOWN_NUMERIC_CHANNELS, _raise_if_cancelled, evaluate_projection_pair
 from ._xray_export import (
     _export_npz,
     _export_results_table,
@@ -36,15 +38,7 @@ from ._xray_export import (
 )
 from ._xray_types import XRayOptimizationWorkPlan, XRayWorkPlan
 from .box import optimize_box
-from .models import (
-    Box,
-    BoxOptimizationResult,
-    BoxSsoOptions,
-    FloatArray,
-    OptimizationPhase,
-    ProjectionEvaluation,
-    RequirementSpace,
-)
+from .models import BoxOptimizationResult, BoxSsoOptions, OptimizationPhase, ProjectionEvaluation
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -70,7 +64,8 @@ class XRayProjectionResult(ImmutableArrayRecord):
     initial_rng_state : Mapping[str, object]
         State of the sampling generator before its first draw.
     evaluation_options : Mapping[str, object]
-        Resolved sample count, batch size, and requirement space of this computation.
+        Resolved sample count, batch size, requirement space, and marker color criterion
+        (``"worst"`` or ``"random"``) of this computation.
     producing_configuration : ConfigurationCapture
         Declared domain and model inputs. Undeclared collaborator state stays unverifiable.
     """
@@ -110,13 +105,18 @@ class XRayOptimizationResult(ImmutableArrayRecord):
     producing_configuration: ConfigurationCapture
 
 
-@dataclass(slots=True)
+@dataclass(slots=True, eq=False, weakref_slot=True)
 class XRaySession:
     """Retain the accepted projection and optimization results of one domain.
 
     Committing means checking that a result belongs to the current domain inputs and then
     storing the complete result. A rejected result changes nothing, so a background
     computation can never leave a partial update.
+
+    Sessions use identity equality and hashing, because a session is a changeable owner of
+    results, not a value. A registry can therefore key a session by a weak reference, a
+    reference that does not keep the session alive. The application uses such a registry to
+    find the background worker of each session.
 
     Attributes
     ----------
@@ -166,6 +166,16 @@ class XRaySession:
 
         A copy of the same domain (equal identity) keeps the results, whose freshness the
         session then checks against the copy.
+
+        Parameters
+        ----------
+        domain : XRayDomain
+            Domain that the session uses for later computations and freshness checks.
+
+        Raises
+        ------
+        TypeError
+            If ``domain`` is not an ``XRayDomain``.
         """
         if not isinstance(domain, XRayDomain):
             raise TypeError("domain must be XRayDomain")
@@ -178,6 +188,12 @@ class XRaySession:
         """Clear all results and the selection, keep the save directory, and bind ``domain``.
 
         Results of an earlier model cannot describe replacement inputs.
+
+        Parameters
+        ----------
+        domain : XRayDomain | None, optional
+            Replacement domain. ``None`` keeps the current domain and clears only the results
+            and the selection.
         """
         if domain is not None:
             self.domain = domain
@@ -201,14 +217,44 @@ class XRaySession:
         number_samples: int | None = None,
         maximum_evaluation_batch_size: int = 10_000,
         requirement_space: RequirementSpace = RequirementSpace.OMEGA_2,
-        rng: np.random.Generator | None = None,
+        rng: np.random.Generator | int | None = None,
         cancel_requested: Callable[[], bool] | None = None,
         progress_callback: Callable[[int, int], None] | None = None,
     ) -> tuple[ProjectionEvaluation, ...]:
         """Compute the configured projections, commit them, and return them.
 
-        The parameters are those of :meth:`compute_projections`. An error or a cancellation
-        keeps the previous results.
+        An error or a cancellation keeps the previous results.
+
+        Parameters
+        ----------
+        number_samples : int | None
+            Samples per pair. ``None`` uses the domain setting and then 3,000.
+        maximum_evaluation_batch_size : int, default=10000
+            Positive maximum number of rows of one evaluator call.
+        requirement_space : RequirementSpace
+            Rule that combines performance and physical-feasibility labels.
+        rng : numpy.random.Generator | int | None
+            Sampling generator, an integer seed for ``numpy.random.default_rng``, or ``None``
+            for an unseeded generator.
+        cancel_requested : callable, optional
+            Zero-argument cancellation function, as in :meth:`compute_projections`.
+        progress_callback : callable, optional
+            Called as ``progress_callback(completed_pairs, total_pairs)`` after each pair.
+
+        Returns
+        -------
+        tuple[ProjectionEvaluation, ...]
+            The committed projections in pair order.
+
+        Raises
+        ------
+        XRayEvaluationCancelledError
+            If ``cancel_requested`` returns True.
+        TypeError
+            If a count has a wrong type.
+        ValueError
+            If a count is not positive, the work plan exceeds a resource limit, or the result
+            is stale when it is computed or committed.
         """
         result = self.compute_projections(
             number_samples=number_samples,
@@ -227,7 +273,7 @@ class XRaySession:
         number_samples: int | None = None,
         maximum_evaluation_batch_size: int = 10_000,
         requirement_space: RequirementSpace = RequirementSpace.OMEGA_2,
-        rng: np.random.Generator | None = None,
+        rng: np.random.Generator | int | None = None,
         cancel_requested: Callable[[], bool] | None = None,
         progress_callback: Callable[[int, int], None] | None = None,
     ) -> XRayProjectionResult:
@@ -241,8 +287,9 @@ class XRaySession:
             Maximum rows of one evaluator call.
         requirement_space : RequirementSpace
             Rule that combines performance and physical-feasibility labels.
-        rng : np.random.Generator | None
+        rng : numpy.random.Generator | int | None
             Sampling generator. ``None`` creates an unseeded generator.
+            An integer seed creates a new generator through ``numpy.random.default_rng``.
         cancel_requested : callable, optional
             Zero-argument function checked before and after each pair and before each
             batch. True raises :class:`XRayEvaluationCancelledError`.
@@ -262,7 +309,11 @@ class XRaySession:
         evaluator runs in bounded row batches. The first batch fixes the numeric channel
         layout, which refines the memory estimate before any array is retained. Each row
         gets a performance label, a physical-feasibility label, a model-rejection flag,
-        and the one-based index of its worst violated requirement.
+        and the one-based index of the violated requirement that colors it. The domain's
+        ``marker_colors_criterion`` selects that index: ``"worst"`` takes the largest
+        deficit, and ``"random"`` draws one violated requirement from ``rng``, after the
+        samples of the same pair. ``None`` computes with ``"worst"``. The result records the
+        criterion that it used in ``evaluation_options``.
 
         The computation uses a copy of the domain. A declared input that changes during the
         computation makes the result stale, and this method rejects it.
@@ -277,8 +328,11 @@ class XRaySession:
             maximum_evaluation_batch_size, "maximum_evaluation_batch_size"
         )
         requirement_space = RequirementSpace.parse(requirement_space)
+        marker_colors_criterion = cast(
+            Literal["worst", "random"], domain.marker_colors_criterion or "worst"
+        )
         base_plan = domain.plan_workload(count)
-        generator = np.random.default_rng() if rng is None else rng
+        generator = np.random.default_rng(rng)
         initial_rng_state = cast(
             Mapping[str, object], snapshot_value(generator.bit_generator.state)
         )
@@ -336,6 +390,7 @@ class XRaySession:
                 sampling_method=domain.sampling_method,
                 sampling_options=domain.sampling_options,
                 requirement_space=requirement_space,
+                marker_colors_criterion=marker_colors_criterion,
                 admit_channels=admit_channels,
                 cancel_requested=cancel_requested,
             )
@@ -376,6 +431,7 @@ class XRaySession:
                         "number_samples": count,
                         "maximum_evaluation_batch_size": batch_size,
                         "requirement_space": str(requirement_space),
+                        "marker_colors_criterion": marker_colors_criterion,
                     }
                 ),
             ),
@@ -386,7 +442,7 @@ class XRaySession:
         self,
         *,
         options: BoxSsoOptions | None = None,
-        rng: np.random.Generator | None = None,
+        rng: np.random.Generator | int | None = None,
     ) -> BoxOptimizationResult:
         """Optimize the solution box, commit the proposed box, and return the optimization.
 
@@ -394,8 +450,9 @@ class XRaySession:
         ----------
         options : BoxSsoOptions | None
             Optimization options. ``None`` uses the domain's ``optimization_options``.
-        rng : np.random.Generator | None
+        rng : numpy.random.Generator | int | None
             Generator of the optimizer samples.
+            An integer seed creates a new generator through ``numpy.random.default_rng``.
 
         Returns
         -------
@@ -415,13 +472,36 @@ class XRaySession:
         self,
         *,
         options: BoxSsoOptions | None = None,
-        rng: np.random.Generator | None = None,
+        rng: np.random.Generator | int | None = None,
     ) -> XRayOptimizationResult:
         """Optimize the solution box of a domain copy without changing the session.
 
         Validate the work plan, run :func:`designopt.sso.box.optimize_box` on the active
         requirements, and check that the proposed box lies inside the design space.
         A declared input that changes during the optimization rejects the result.
+
+        Parameters
+        ----------
+        options : BoxSsoOptions | None
+            Optimization options. ``None`` uses the domain's ``optimization_options`` and
+            then the ``BoxSsoOptions`` defaults.
+        rng : numpy.random.Generator | int | None
+            Generator of the optimizer samples, an integer seed for
+            ``numpy.random.default_rng``, or ``None`` for an unseeded generator.
+
+        Returns
+        -------
+        XRayOptimizationResult
+            Optimization, proposed solution box, work plan, and the producing domain
+            identity, revision, and configuration capture.
+
+        Raises
+        ------
+        TypeError
+            If ``options`` is neither ``BoxSsoOptions`` nor ``None``.
+        ValueError
+            If the work plan exceeds a resource limit, the proposed box leaves the design
+            space, or a declared input changed during the optimization.
         """
         domain = self.domain.snapshot()
         producing_configuration = capture_configuration(domain)
@@ -451,8 +531,15 @@ class XRaySession:
     def commit_result(self, result: XRayProjectionResult | XRayOptimizationResult) -> None:
         """Accept a complete result when it still belongs to the current domain inputs.
 
+        Parameters
+        ----------
+        result : XRayProjectionResult | XRayOptimizationResult
+            Complete result from :meth:`compute_projections` or :meth:`compute_optimization`.
+
         Raises
         ------
+        TypeError
+            If ``result`` is not an X-Ray engine result.
         ValueError
             If the domain identity, its revision, or a declared input differs from the
             producing inputs, or the work plan exceeds the current limits.
@@ -624,9 +711,9 @@ class XRaySession:
         iterations = exploration + consolidation
         temporary_bytes = largest_batch * (64 * (variables + quantities + 8))
         retained_bytes = iterations * (1_024 + 32 * variables)
-        if selected.save_evaluated_samples or selected.save_samples:
+        if selected.save_evaluated_samples:
             retained_bytes += evaluations * variables * 8
-        if selected.save_labels or any(
+        if any(
             (
                 selected.save_design_score,
                 selected.save_is_good_performance,
@@ -651,6 +738,23 @@ class XRaySession:
         """Return explicit options, else the domain options, else the defaults.
 
         The planner and the optimizer use this one rule, so they see the same options.
+
+        Parameters
+        ----------
+        options : BoxSsoOptions | None
+            Explicit options, or ``None`` to use the domain options.
+
+        Returns
+        -------
+        BoxSsoOptions
+            ``options`` when given. Otherwise the domain ``BoxSsoOptions``, the domain
+            mapping translated by :func:`designopt.sso.batch.sso_stochastic_options`, or the
+            defaults.
+
+        Raises
+        ------
+        TypeError
+            If ``options`` is neither ``BoxSsoOptions`` nor ``None``.
         """
         if options is not None:
             if not isinstance(options, BoxSsoOptions):
@@ -679,14 +783,26 @@ class XRaySession:
     def export_npz(self, filename: str | Path) -> Path:
         """Write the bounds, the current results, and the session record to an archive.
 
-        The archive is a compressed NumPy (NPZ) file. Freshness, row, byte, and destination
+        The archive is a compressed NumPy (NPZ) file. Destination, freshness, row, and byte
         checks run before writing. The file is written beside the destination and then
-        renamed, so a failure leaves the destination unchanged.
+        renamed, so a failure leaves the destination absent.
+
+        Parameters
+        ----------
+        filename : str | Path
+            Destination of the new archive. It must not exist.
 
         Returns
         -------
         Path
             Path of the written archive.
+
+        Raises
+        ------
+        FileExistsError
+            If the destination exists. An export never replaces earlier evidence.
+        ValueError
+            If a retained result is stale or the output exceeds a resource limit.
         """
         return _export_npz(self, filename)
 
@@ -695,6 +811,13 @@ class XRaySession:
 
         Columns are the design values, the raw measures, the deficits, and the labels.
         A heading that starts with a spreadsheet formula character gets an apostrophe.
+        The export counts the encoded bytes while it writes. Above ``maximum_output_bytes``
+        it stops and removes its temporary file, so no partial table appears.
+
+        Parameters
+        ----------
+        filename : str | Path
+            Destination of the new table. It must not exist.
 
         Returns
         -------
@@ -705,6 +828,10 @@ class XRaySession:
         ------
         RuntimeError
             If no projections were evaluated.
+        FileExistsError
+            If the destination exists. An export never replaces earlier evidence.
+        ValueError
+            If the projections are stale or the output exceeds a resource limit.
         """
         return _export_results_table(self, filename)
 
@@ -714,6 +841,12 @@ class XRaySession:
         The record is compatible with strict JavaScript Object Notation (JSON). Tags
         distinguish unavailable values from NaN and infinity. Callable references are
         names only; they cannot reproduce hidden state.
+
+        Returns
+        -------
+        dict[str, object]
+            JSON-compatible record of the domain inputs, the retained results, and their
+            freshness status.
         """
         return _session_record(self)
 
@@ -725,6 +858,16 @@ def _retained_numeric_bytes(projections: tuple[ProjectionEvaluation, ...]) -> in
     and the known numeric channels of the evaluator metadata. Each array object counts
     once; views of one buffer can still count more than once, which keeps the count
     conservative. Other metadata and display state are excluded.
+
+    Parameters
+    ----------
+    projections : tuple[ProjectionEvaluation, ...]
+        Retained projections, possibly empty.
+
+    Returns
+    -------
+    int
+        Nonnegative byte count of the distinct retained array objects.
     """
     arrays: list[np.ndarray] = []
     for projection in projections:

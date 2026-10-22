@@ -16,7 +16,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from designopt.sso import DesignEvaluation
+from designopt.core import DesignEvaluation
 from designopt.sso.xray import DesignVariable, QuantityOfInterest, XRayDomain, XRaySession
 from designopt.xray import create_xray_gui
 from designopt.xray._jobs import XRayJobCompleted, XRayJobService

@@ -16,7 +16,6 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
-from designopt.core import DerivativePolicy
 from designopt.core.numdiff import (
     finite_difference_coefficients,
     gradient,
@@ -136,12 +135,53 @@ def test_hessian_returns_analytic_result_for_each_tuple_channel() -> None:
 
 
 def test_hessian_without_trace_keeps_derivatives_and_returns_empty_trace() -> None:
+    """The quadratic x1**2 + x2**2 has gradient (2, 4) at (1, 2) and Hessian 2*I.
+
+    Trace retention only stores evaluation points and values, so it cannot change derivatives.
+    """
     result = hessian(
-        lambda rows: np.sum(rows**2, axis=1), [[0.0, 0.0]], retain_evaluation_trace=False
+        lambda rows: np.sum(rows**2, axis=1), [[1.0, 2.0]], retain_evaluation_trace=False
     )
-    assert_allclose(result.values[0, 0], [[2.0, 0.0], [0.0, 2.0]], atol=1e-10)
+    assert_allclose(result.values[0, 0], [[2.0, 0.0], [0.0, 2.0]], atol=1e-6)
+    assert result.gradient_values is not None
+    assert_allclose(result.gradient_values[0, 0], [2.0, 4.0], atol=1e-8)
     assert result.evaluation_points.shape == (0, 2)
     assert result.function_values.shape == (0, 1)
+
+
+@pytest.mark.parametrize(
+    ("relative_points", "step_size", "warns"),
+    [
+        ((-1.0, 0.0, 1.0), 1.0, False),
+        ((-1e8, 0.0, 1e8), 1e-8, True),
+        ((-1.0, 0.0, 1.0, 1e5), 1.0, True),
+    ],
+    ids=["unit-stencil", "scaled-stencil", "far-offset-stencil"],
+)
+def test_hessian_keeps_the_polynomial_exactness_of_its_stencil(
+    relative_points: tuple[float, ...], step_size: float, warns: bool
+) -> None:
+    """The channels 1, x**2, and 1 + x**2 have curvatures 0, 2, 2 and zero slope at x = 0.
+
+    The scaled stencil (-1e8, 0, 1e8) with step 1e-8 evaluates the same points as the unit
+    stencil with step 1. Its second-derivative weights are the unit weights times 1e-16, so a
+    filter scaled to one would drop the center weight -2e-16 and report the curvatures 2, 2, 4.
+    The far offset 1e5 has the first-derivative weight -1e-15 and a zero second weight. The
+    weight is small, but it cancels the x**2 term 1e10 of the far point. Without it, the slope
+    of x**2 would be about 1e-5. Both scaled stencils are ill-conditioned and warn.
+    """
+
+    def channels(rows: np.ndarray) -> np.ndarray:
+        return np.column_stack((np.ones(len(rows)), rows[:, 0] ** 2, 1.0 + rows[:, 0] ** 2))
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        result = hessian(channels, [[0.0]], step_size=step_size, relative_points=relative_points)
+    assert any("ill-conditioned" in str(item.message) for item in caught) is warns
+    assert not isinstance(result, tuple)
+    assert_allclose(result.values[0, :, 0, 0], [0.0, 2.0, 2.0], atol=1e-10)
+    assert result.gradient_values is not None
+    assert_allclose(result.gradient_values[0, :, 0], [0.0, 0.0, 0.0], atol=1e-10)
 
 
 @pytest.mark.parametrize("retain_trace", [True, False])
@@ -301,15 +341,6 @@ def test_empty_derivative_reuse_validates_coefficients_and_preserves_axes() -> N
         gradient_from_function_values(np.empty((0, 3)), False, [np.nan], np.empty((0, 2)))
     with pytest.raises(ValueError, match="step_sizes"):
         gradient_from_function_values(np.empty((0, 3)), False, [-0.5, 0.5], [[0, 0]])
-
-
-@pytest.mark.parametrize(
-    "name", ["gradient_relative_step", "jacobian_relative_step", "hessian_relative_step"]
-)
-@pytest.mark.parametrize("value", [True, 0.0, -1.0, np.inf, np.nan, 1 + 1j, [0.1]])
-def test_derivative_policy_rejects_invalid_relative_controls(name: str, value: object) -> None:
-    with pytest.raises(ValueError, match=name):
-        DerivativePolicy(**{name: value})
 
 
 @pytest.mark.parametrize(

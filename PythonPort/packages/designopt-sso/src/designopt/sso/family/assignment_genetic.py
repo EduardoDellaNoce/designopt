@@ -67,10 +67,8 @@ class AssignmentMetaheuristic(Protocol):
     """Dependency-free interface for a genetic algorithm or other integer search.
 
     Implement a function or object that receives an objective and integer bounds, then returns
-    selected
-    assignment values. This interface lets the family workflow use built-in Python or
-    caller-supplied discrete
-    search.
+    selected assignment values. This interface lets the family workflow use built-in Python or
+    caller-supplied discrete search.
     """
 
     def __call__(
@@ -217,7 +215,7 @@ def genetic_assignment_metaheuristic(
     upper_bounds: IntArray,
     *,
     options: AssignmentGeneticOptions | None = None,
-    rng: np.random.Generator | None = None,
+    rng: np.random.Generator | int | None = None,
 ) -> AssignmentMetaheuristicResult:
     """Minimize a bounded integer assignment objective with an elitist genetic algorithm (GA).
 
@@ -246,9 +244,10 @@ def genetic_assignment_metaheuristic(
     options : AssignmentGeneticOptions | None
         Population, generation, variation, elitism, and stall controls for the
         built-in Python integer genetic search; ``None`` uses their defaults.
-    rng : np.random.Generator | None
+    rng : numpy.random.Generator | int | None
         Random generator used for sampling. Sampling advances its state. If omitted, create a new
         generator without a specified seed.
+        An integer seed creates a new generator through ``numpy.random.default_rng``.
 
     Returns
     -------
@@ -266,7 +265,7 @@ def genetic_assignment_metaheuristic(
     upper = as_integer_array(upper_bounds, name="upper_bounds", ndim=1)
     if lower.ndim != 1 or upper.shape != lower.shape or np.any(lower > upper):
         raise ValueError("assignment bounds must be equally sized ordered vectors")
-    generator = np.random.default_rng() if rng is None else rng
+    generator = np.random.default_rng(rng)
     evaluations = 0
 
     def evaluate(population: IntArray) -> FloatArray:

@@ -1,6 +1,7 @@
 """Check evaluation counts, hard budgets, stop callbacks, and history retention across solvers.
 
 Independent callback counters include initial evaluations, derivative probes, and final checks.
+The accounting boundary also measures the elapsed time of the call.
 A hard budget stops before a callback row exceeds the cap and keeps the best captured design.
 Callbacks see every iteration. Retained history keeps stride checkpoints and the last iteration.
 Final feasibility uses each configured residual channel and its tolerance.
@@ -18,17 +19,27 @@ import pytest
 from numpy.random import default_rng
 from numpy.testing import assert_allclose
 
+from designopt.core.arrays import FloatArray
 from designopt.point import EvaluationBudgetExceededError, solve
-from designopt.point.adapters import scipy_minimize
+from designopt.point.adapters import ScipyMinimizeOptions, scipy_minimize
 from designopt.point.methods.bayesian_optimization import BayesianOptions, bayesian_optimization
 from designopt.point.methods.conjugate_gradient import conjugate_gradient
+from designopt.point.methods.covariance_matrix_adaptation import (
+    CovarianceMatrixAdaptationOptions,
+    covariance_matrix_adaptation,
+)
 from designopt.point.methods.differential_evolution import (
     DifferentialEvolutionOptions,
     differential_evolution,
 )
 from designopt.point.methods.genetic_algorithm import GeneticAlgorithmOptions, genetic_algorithm
+from designopt.point.methods.limited_memory_bfgs import (
+    LimitedMemoryBFGSOptions,
+    limited_memory_bfgs,
+)
 from designopt.point.methods.modified_newton import ModifiedNewtonOptions, modified_newton
 from designopt.point.methods.nelder_mead import NelderMeadOptions, nelder_mead
+from designopt.point.methods.pareto_search import ParetoSearchOptions, pareto_search
 from designopt.point.methods.quasi_newton import quasi_newton
 from designopt.point.methods.sampling_optimization import SamplingOptions, sampling_optimization
 from designopt.point.methods.sequential_linear_programming import (
@@ -36,17 +47,19 @@ from designopt.point.methods.sequential_linear_programming import (
     sequential_linear_programming,
 )
 from designopt.point.methods.steepest_descent import steepest_descent
+from designopt.point.methods.trust_region import TrustRegionOptions, trust_region
 from designopt.point.options import LocalOptions, PopulationOptions
 from designopt.point.problem import (
     Bounds,
     EvaluationBudget,
-    FloatArray,
     NonlinearConstraints,
     OptimizationProblem,
 )
 from designopt.point.results import (
     EvaluationCounts,
     IterationRecord,
+    LineSearchResult,
+    MultiobjectiveOptimizationResult,
     OptimizationResult,
     OptimizationStatus,
 )
@@ -82,7 +95,10 @@ def _active_boundary_problem() -> OptimizationProblem:
 def test_counts_cover_actual_objective_and_constraint_rows(
     solver: Callable[..., OptimizationResult],
 ) -> None:
-    """Returned counts include initial, Jacobian, callback, and final checking work."""
+    """Returned counts include initial, Jacobian, callback, and final checking work.
+
+    The same boundary reports the wall-clock time of the call as a finite nonnegative number.
+    """
     rows = {"objective": 0, "constraints": 0}
     batches = {"objective": 0, "constraints": 0}
 
@@ -100,7 +116,9 @@ def test_counts_cover_actual_objective_and_constraint_rows(
         objective, [[0.2]], Bounds([0.0], [1.0]), NonlinearConstraints(inequality=inequality)
     )
     options = (
-        SlpOptions(max_iterations=1) if solver is sequential_linear_programming else {"maxiter": 2}
+        SlpOptions(max_iterations=1)
+        if solver is sequential_linear_programming
+        else ScipyMinimizeOptions(scipy_options={"maxiter": 2})
     )
     result = solver(problem, options=options)
     assert result.counts.objective == rows["objective"]
@@ -108,6 +126,8 @@ def test_counts_cover_actual_objective_and_constraint_rows(
     assert result.counts.objective_batches == batches["objective"]
     assert result.counts.constraint_batches == batches["constraints"]
     assert rows["objective"] > 0 and rows["constraints"] > 0
+    assert result.elapsed_seconds is not None
+    assert 0.0 <= result.elapsed_seconds < np.inf
 
 
 @pytest.mark.parametrize(
@@ -196,6 +216,55 @@ def test_final_feasibility_uses_both_configured_channels(
     assert result.status is (
         OptimizationStatus.CONVERGED if expected else OptimizationStatus.INFEASIBLE
     )
+
+
+@pytest.mark.parametrize(
+    "method",
+    ["sampling", "pareto_search", "bayesian", "steepest_descent", "differential_evolution"],
+)
+def test_budget_stop_is_never_success(method: str) -> None:
+    """A run that ends at its iteration or evaluation budget is not a success.
+
+    The problems have no constraints, so every returned design or archive is feasible.
+    ``feasible`` then marks a usable incumbent, while the MAX_* status and ``success=False``
+    state that no convergence rule held. An explicit sampling sweep evaluates its whole
+    planned set, so it is an evaluation-budget stop too.
+    """
+    scalar = OptimizationProblem.from_bounds(
+        lambda points: (points[:, 0] - 0.2) ** 2, [0.8], [0.0], [1.0]
+    )
+    result: OptimizationResult | MultiobjectiveOptimizationResult
+    if method == "sampling":
+        result = sampling_optimization(
+            scalar, options=SamplingOptions(points=np.array([[0.0], [0.5], [1.0]]))
+        )
+    elif method == "pareto_search":
+        tradeoff = OptimizationProblem.from_bounds(
+            lambda points: np.column_stack((points[:, 0] ** 2, (1.0 - points[:, 0]) ** 2)),
+            [[0.0], [1.0]],
+            [0.0],
+            [1.0],
+        )
+        result = pareto_search(
+            tradeoff,
+            options=ParetoSearchOptions(max_iterations=2, population_size=4, rng=default_rng(5)),
+        )
+    elif method == "bayesian":
+        result = bayesian_optimization(
+            scalar, options=BayesianOptions(initial_evaluations=1, max_iterations=0)
+        )
+    elif method == "steepest_descent":
+        result = steepest_descent(scalar, options=LocalOptions(max_iterations=1))
+    else:
+        result = differential_evolution(
+            scalar,
+            options=DifferentialEvolutionOptions(
+                max_iterations=1, population_size=5, rng=default_rng(7)
+            ),
+        )
+    assert result.status in (OptimizationStatus.MAX_ITERATIONS, OptimizationStatus.MAX_EVALUATIONS)
+    assert result.feasible
+    assert not result.success
 
 
 def test_hard_budget_reports_nonconvergence_without_exceeding_callback_rows() -> None:
@@ -305,7 +374,7 @@ def test_iterative_solver_families_retain_the_callback_iteration() -> None:
         options=GeneticAlgorithmOptions(
             max_iterations=5,
             population_size=6,
-            generator=default_rng(91),
+            rng=default_rng(91),
             stop_callback=stop_after_first,
         ),
     )
@@ -334,7 +403,7 @@ def test_iterative_solver_families_retain_the_callback_iteration() -> None:
             max_iterations=5,
             initial_evaluations=2,
             trial_batch_size=3,
-            generator=default_rng(92),
+            rng=default_rng(92),
             stop_callback=stop_after_first,
         ),
     )
@@ -353,19 +422,144 @@ def test_iterative_solver_families_retain_the_callback_iteration() -> None:
         assert result.objective_value == pytest.approx(callback_record.objective_value, abs=5e-8)
 
 
+_BOWL = OptimizationProblem.from_bounds(
+    lambda points: np.sum((points - 0.3) ** 2, axis=1), [0.9, 0.8], [0.0, 0.0], [1.0, 1.0]
+)
+_ROSENBROCK = OptimizationProblem.from_bounds(
+    lambda points: 100 * (points[:, 1] - points[:, 0] ** 2) ** 2 + (1 - points[:, 0]) ** 2,
+    [-1.2, 1.0],
+    [-3.0, -3.0],
+    [3.0, 3.0],
+)
+
+
+def _short_step(
+    scalar: Callable[[FloatArray], float],
+    point: FloatArray,
+    direction: FloatArray,
+    maximum: float,
+) -> LineSearchResult:
+    """Accept a fixed small step, so a steepest-descent run never converges early."""
+    return LineSearchResult(step_size=min(0.05, maximum), iterations=(), converged=True)
+
+
+def _run_family(
+    family: str, max_iterations: int, stride: int, stop: Callable[[IterationRecord], bool]
+) -> OptimizationResult:
+    """Run one solver family with an iteration limit and no convergence stop before it."""
+    if family == "steepest_descent":
+        return steepest_descent(
+            _BOWL,
+            options=LocalOptions(
+                max_iterations=max_iterations,
+                history_stride=stride,
+                objective_tolerance=0.0,
+                stop_callback=stop,
+            ),
+            line_search=_short_step,
+        )
+    if family == "trust_region":
+        return trust_region(
+            _ROSENBROCK,
+            options=TrustRegionOptions(
+                max_iterations=max_iterations,
+                history_stride=stride,
+                gradient_tolerance=0.0,
+                stop_callback=stop,
+            ),
+        )
+    if family == "limited_memory_bfgs":
+        return limited_memory_bfgs(
+            _ROSENBROCK,
+            options=LimitedMemoryBFGSOptions(
+                max_iterations=max_iterations,
+                history_stride=stride,
+                gradient_tolerance=0.0,
+                stop_callback=stop,
+            ),
+        )
+    if family == "nelder_mead":
+        return nelder_mead(
+            _BOWL,
+            options=NelderMeadOptions(
+                max_iterations=max_iterations, history_stride=stride, stop_callback=stop
+            ),
+        )
+    if family == "covariance_matrix_adaptation":
+        return covariance_matrix_adaptation(
+            _BOWL,
+            options=CovarianceMatrixAdaptationOptions(
+                max_iterations=max_iterations,
+                history_stride=stride,
+                point_tolerance=0.0,
+                objective_tolerance=0.0,
+                rng=default_rng(2),
+                stop_callback=stop,
+            ),
+        )
+    if family == "genetic_algorithm":
+        return genetic_algorithm(
+            _BOWL,
+            options=GeneticAlgorithmOptions(
+                max_iterations=max_iterations,
+                history_stride=stride,
+                population_size=6,
+                rng=default_rng(3),
+                stop_callback=stop,
+            ),
+            convergence_function=lambda state: False,
+        )
+    return bayesian_optimization(
+        _BOWL,
+        options=BayesianOptions(
+            max_iterations=max_iterations,
+            history_stride=stride,
+            initial_evaluations=2,
+            trial_batch_size=2,
+            allow_repeated_evaluations=True,
+            rng=default_rng(4),
+            stop_callback=stop,
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    "family",
+    [
+        "steepest_descent",
+        "trust_region",
+        "limited_memory_bfgs",
+        "nelder_mead",
+        "covariance_matrix_adaptation",
+        "genetic_algorithm",
+        "bayesian_optimization",
+    ],
+)
 @pytest.mark.parametrize(
     ("count", "stride", "expected"),
     [(0, 3, []), (1, 3, [1]), (5, 3, [1, 3, 5]), (6, 3, [1, 3, 6]), (4, 9, [1, 4])],
 )
 def test_retained_history_keeps_stride_checkpoints_and_the_last_iteration(
-    count: int, stride: int, expected: list[int]
+    family: str, count: int, stride: int, expected: list[int]
 ) -> None:
-    """Retention keeps the first iteration, each stride multiple, and the last iteration."""
-    problem = OptimizationProblem.from_bounds(
-        lambda points: np.sum((points - 0.3) ** 2, axis=1), [0.9, 0.8], [0.0, 0.0], [1.0, 1.0]
-    )
-    result = nelder_mead(
-        problem, options=NelderMeadOptions(max_iterations=count, history_stride=stride)
-    )
+    """Retention keeps the first iteration, each stride multiple, and the last iteration.
+
+    Every solver family applies the same rule. The stop callback observes every iteration,
+    including the omitted ones, and stops the run at ``count`` before the iteration limit. The
+    retained last record is the returned design, and ``n_iterations`` counts the omitted
+    iterations too. A zero limit runs no iteration.
+    """
+    observed: list[int] = []
+
+    def stop_at_count(record: IterationRecord) -> bool:
+        """Record every completed iteration and stop at ``count``."""
+        observed.append(record.iteration)
+        return record.iteration == count
+
+    result = _run_family(family, count + 3 if count else 0, stride, stop_at_count)
+    assert observed == list(range(1, count + 1))
     assert result.n_iterations == count
     assert [record.iteration for record in result.history] == expected
+    if count:
+        assert result.status is OptimizationStatus.STOPPED
+        assert_allclose(result.history[-1].point, result.point, atol=1e-12)

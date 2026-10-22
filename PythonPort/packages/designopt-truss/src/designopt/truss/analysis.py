@@ -1,12 +1,13 @@
 """Analyze pin-jointed trusses with a sparse direct-stiffness solver.
 
-Return nodal displacements, support reactions, element forces, strain, and stress. Use
-connectivity starting at node index zero in any positive spatial dimension. Use consistent
-engineering units for coordinates, forces, areas, and Young's moduli. The model assumes small
-displacements and linear axial elasticity. The solver assembles bar stiffness, checks supported
-rigidity, and solves equilibrium. A truss joins axial bars at joints that allow rotation. Direct
-stiffness assembles element force/displacement relations into a whole-structure matrix. Sparse
-storage retains nonzero matrix entries instead of the complete dense matrix.
+Return nodal displacements, support reactions, tension-positive axial forces, strain, and
+stress. Use connectivity starting at node index zero in any positive spatial dimension. Use
+consistent engineering units for coordinates, forces, areas, and Young's moduli. The model
+assumes small displacements and linear axial elasticity. The solver assembles bar stiffness,
+checks supported rigidity, and solves equilibrium. A truss joins axial bars at joints that allow
+rotation. Direct stiffness assembles element force/displacement relations into a
+whole-structure matrix. Sparse storage retains nonzero matrix entries instead of the complete
+dense matrix.
 
 Supported input domain: ordinary engineering magnitudes in double precision. Formulas are written
 in their plain form. A response that is not finite raises ValueError that names the quantity.
@@ -33,6 +34,7 @@ from designopt.core.arrays import (
     IntArray,
     as_float_array,
     as_samples,
+    as_vector,
 )
 
 
@@ -86,6 +88,14 @@ class TrussModel(ImmutableArrayRecord):
     prescribed_displacements: FloatArray | BoolArray
 
     def __post_init__(self) -> None:
+        """Validate the constructor fields and store them as read-only arrays.
+
+        The inputs are the fields listed in the class Parameters, with the domains stated
+        there. Scalar areas and moduli repeat for every element. A Boolean support mask becomes
+        ``0.0`` (fixed) and ``NaN`` (free), so the solver reads one numeric form. Return None.
+        Raise ValueError if a shape or domain is invalid, including an infinite prescribed
+        displacement.
+        """
         positions = as_samples(self.node_positions, name="node_positions")
         if positions.shape[0] == 0 or positions.shape[1] == 0:
             raise ValueError("node_positions must be nonempty")
@@ -124,31 +134,37 @@ class TrussResult(ImmutableArrayRecord):
     ----------
     displacements, reactions : ndarray, shape (n_node, dimension)
         Nodal vectors; reactions are nonzero only at prescribed degrees of freedom (DOFs).
-    axial_forces : ndarray, shape (n_element, 2)
-        Local equal-and-opposite element-end forces.
+    axial_force : ndarray, shape (n_element,)
+        Axial force carried by each bar. Positive values are tension and negative values are
+        compression. The compressive force of a bar is ``max(-axial_force, 0)``.
     strain, stress : ndarray, shape (n_element,)
         Infinitesimal axial strain and tensile-positive stress, satisfying ``stress =
-        young_moduli * strain``. Geometric extension at the returned displacement is
-        available separately from :func:`truss_strain`.
+        young_moduli * strain`` and ``stress = axial_force / cross_section_areas``. Geometric
+        extension at the returned displacement is available separately from
+        :func:`truss_strain`.
     conditioning_estimate : float
         Estimated one-norm stiffness condition number, which measures sensitivity to small input
         changes. Up to 32 free coordinates, all basis vectors give the exact inverse one-norm.
         Above 32, fixed probes give a lower bound. It is one when no coordinates are free.
         Estimates above 1e12 emit a conditioning warning.
     equilibrium_backward_error : float
-        Maximum dimensionless error of each equilibrium equation, for the solved equations and
-        for the recovered axial forces. Accepted responses are at most 1e-8.
+        Maximum dimensionless error of each free equilibrium equation, for the solved stiffness
+        equations and for the recovered axial forces. Accepted responses are at most 1e-8.
 
     Notes
     -----
     The force mismatch in an equilibrium equation is its residual. Dividing its magnitude by the
-    equation's force scale gives a componentwise backward error. A high condition number
-    describes ill-conditioning; it does not by itself show a large equilibrium residual.
+    sum of the magnitudes of the terms that form the equation gives a componentwise backward
+    error: the smallest relative change of those terms that makes the equation exact. For the
+    stiffness equations ``K u = f``, the terms are ``|K| |u|`` and ``|f|``. For the recovered
+    forces, the terms are the bar forces before cancellation, ``k |C| |u|`` per bar (see
+    :func:`analyze_truss`), and ``|f|``. A high condition number describes ill-conditioning;
+    it does not by itself show a large equilibrium residual.
     """
 
     displacements: FloatArray
     reactions: FloatArray
-    axial_forces: FloatArray
+    axial_force: FloatArray
     strain: FloatArray
     stress: FloatArray
     conditioning_estimate: float = 1.0
@@ -277,8 +293,8 @@ def analyze_truss(model: TrussModel, *, geometry: TrussGeometry | None = None) -
     Returns
     -------
     TrussResult
-        Nodal displacements/reactions and per-element local force, strain, and
-        tensile-positive stress.
+        Nodal displacements/reactions and per-element tension-positive axial force, strain,
+        and tensile-positive stress.
 
     Raises
     ------
@@ -294,15 +310,35 @@ def analyze_truss(model: TrussModel, *, geometry: TrussGeometry | None = None) -
     matrix is ``k * [d, -d]^T [d, -d]`` over the displacement coordinates of its two nodes;
     summing these matrices assembles the global stiffness ``K``. Partition the coordinates into
     free and prescribed sets and solve ``K_ff u_f = f_f - K_fp u_p`` for the free displacements.
-    Reactions follow from ``K_pf u_f + K_pp u_p - f_p``. Element forces follow from
-    ``k * d . (u_j - u_i)``.
+    Reactions follow from ``K_pf u_f + K_pp u_p - f_p``. The axial force of a bar from node
+    ``i`` to node ``j`` is ``t = k * d . (u_j - u_i)``; positive ``t`` is tension.
 
     This is a small-displacement linear model. ``TrussResult.strain`` is the constitutive strain
     related to stress by the material law; geometric length-change strain can differ for large
-    transverse motion. The compatibility matrix maps nodal displacement to bar extension.
-    Its rank detects mechanisms: free motions with no first-order bar extension.
-    Before factorization, scale the free equations by the square roots of their diagonal
-    stiffness values (equilibration), which reduces disparities between equations.
+    transverse motion. The compatibility matrix ``C`` maps nodal displacement to bar extension,
+    so ``t = k * (C u)`` and the internal nodal forces are ``C^T t``. The rank of ``C`` detects
+    mechanisms: free motions with no first-order bar extension.
+
+    The solve has four steps:
+
+    1. Scale the free equations by the square roots of their diagonal stiffness values. This
+       equilibration reduces disparities between equations.
+    2. Factor the scaled matrix once with sparse LU (lower-upper) factorization with partial
+       pivoting and solve.
+    3. Apply one step of iterative refinement with the same factor: compute the residual
+       ``r = b - A x`` and add the correction ``A^-1 r``. LU with partial pivoting is backward
+       stable in norm, but a single equation can keep a relative error well above rounding
+       level. One refinement step in working precision makes the solve componentwise
+       backward stable when the matrix is not too ill-conditioned (Skeel, 1980). It costs one
+       sparse matrix-vector product and one extra solve with the existing factors per design,
+       which is small next to the factorization.
+    4. Check two componentwise backward errors against ``1e-8``: the solved stiffness
+       equations, scaled by ``|A| |x| + |b|``, and the equilibrium of the recovered axial
+       forces, ``C_f^T t = f_f``. The second check scales each equation by
+       ``|C_f|^T (k * (|C| |u|)) + |f_f|``. These are the magnitudes of the terms summed when
+       ``t`` and ``C_f^T t`` are formed, so they bound the rounding error. The scale ``|t|``
+       alone is not sufficient: in a zero-force bar the terms of ``t`` cancel, ``|t|`` is about
+       zero, and the rounding error of a correct solve would look like a large error.
     """
     positions = model.node_positions
     connectivity = model.connectivity
@@ -335,18 +371,29 @@ def analyze_truss(model: TrussModel, *, geometry: TrussGeometry | None = None) -
             _require_rigidity(compatibility[:, free])
         free_stiffness = csr_matrix(stiffness[free][:, free])
         right_hand_side = force[free] - stiffness[free][:, fixed] @ prescribed[fixed]
+        # Step 1: equilibrate. The scaled system is A y = b with A = S^-1 K_ff S^-1,
+        # y = S u_f, and b = S^-1 (right-hand side), where S holds sqrt(diag(K_ff)).
         scale = np.sqrt(free_stiffness.diagonal())
         equilibrated = free_stiffness.multiply(1.0 / scale[:, None]).multiply(1.0 / scale)
-        try:
-            factor = splu(equilibrated.tocsc())
-            solved = factor.solve(right_hand_side / scale) / scale
-        except RuntimeError as error:
-            raise TrussDesignRejectedError(
-                "free-degree stiffness is singular; check supports and mechanisms"
-            ) from error
+        with np.errstate(over="ignore", invalid="ignore"):
+            equilibrated_force = right_hand_side / scale
+            # Step 2: factor once and solve.
+            try:
+                factor = splu(equilibrated.tocsc())
+            except RuntimeError as error:
+                raise TrussDesignRejectedError(
+                    "free-degree stiffness is singular; check supports and mechanisms"
+                ) from error
+            equilibrated_solution = factor.solve(equilibrated_force)
+            # Step 3: one iterative-refinement step with the same factor.
+            equilibrated_solution = equilibrated_solution + factor.solve(
+                equilibrated_force - equilibrated @ equilibrated_solution
+            )
+            solved = equilibrated_solution / scale
         if not np.all(np.isfinite(solved)):
             raise ValueError("displacement is not finite")
-        backward_error = _backward_error(equilibrated, solved * scale, right_hand_side / scale)
+        # Step 4a: componentwise backward error of the solved stiffness equations.
+        backward_error = _backward_error(equilibrated, equilibrated_solution, equilibrated_force)
         if backward_error > 1e-8:
             raise TrussDesignRejectedError("stiffness solve did not satisfy equilibrium")
         condition_estimate = _condition_estimate(free_stiffness, scale, factor)
@@ -364,24 +411,28 @@ def analyze_truss(model: TrussModel, *, geometry: TrussGeometry | None = None) -
         displacement_matrix[connectivity[:, 1]] - displacement_matrix[connectivity[:, 0]]
     )
     extension = np.einsum("ed,ed->e", prepared.directions, relative_displacement)
-    tensile_force = element_stiffness * extension
-    axial = np.column_stack((-tensile_force, tensile_force))
-    stress = truss_stress(axial, model.cross_section_areas)
+    axial_force = element_stiffness * extension
+    stress = truss_stress(axial_force, model.cross_section_areas)
     strain = stress / model.young_moduli
+    if any(np.any(~np.isfinite(value)) for value in (reaction, axial_force, strain)):
+        raise ValueError("truss response is not finite")
     if np.any(free):
-        # Check equilibrium again with the recovered element forces, not only the solved system.
-        internal = compatibility.T @ tensile_force
-        denominator = abs(compatibility[:, free]).T @ np.abs(tensile_force) + np.abs(force[free])
+        # Step 4b: check equilibrium again with the recovered axial forces, not only the solved
+        # system. Scale each equation by the magnitudes of the terms summed to form t and C^T t.
+        internal = compatibility.T @ axial_force
+        with np.errstate(over="ignore"):
+            recovery_scale = element_stiffness * (abs(compatibility) @ np.abs(displacement))
+            denominator = abs(compatibility[:, free]).T @ recovery_scale + np.abs(force[free])
+        if not np.all(np.isfinite(denominator)):
+            raise ValueError("recovered equilibrium force scale is not finite")
         response_error = _relative_residual(internal[free] - force[free], denominator)
         backward_error = max(backward_error, response_error)
         if response_error > 1e-8:
             raise TrussDesignRejectedError("recovered axial forces did not satisfy equilibrium")
-    if any(np.any(~np.isfinite(value)) for value in (reaction, axial, strain)):
-        raise ValueError("truss response is not finite")
     return TrussResult(
         displacement_matrix,
         reaction.reshape(n_node, dimension),
-        axial,
+        axial_force,
         strain,
         stress,
         condition_estimate,
@@ -439,48 +490,88 @@ def truss_strain(
     return np.asarray(strain, dtype=np.float64)
 
 
-def truss_stress(element_axial_force: object, cross_section_areas: object) -> FloatArray:
-    """Compute tensile-positive stress from local bar-end forces.
+def truss_stress(axial_force: object, cross_section_areas: object) -> FloatArray:
+    """Compute tensile-positive engineering stress from bar axial forces.
 
     Parameters
     ----------
-    element_axial_force : array_like of shape (n_elements, 2)
-        Equal-and-opposite local endpoint forces for each bar.
+    axial_force : array_like of shape (n_elements,)
+        Finite axial force of each bar, such as :attr:`TrussResult.axial_force`. Positive
+        values are tension; negative values are compression.
     cross_section_areas : float or array_like of shape (n_elements,)
-        Positive finite areas. A scalar repeats for every element.
+        Positive finite undeformed areas. A scalar repeats for every element.
 
     Returns
     -------
     ndarray of shape (n_elements,)
-        Axial stress, the tensile force divided by area. The first local end force opposes
-        positive tension, so its sign is inverted.
+        Axial stress ``axial_force / cross_section_areas`` in force-per-area units. Positive
+        values are tension; negative values are compression.
 
     Raises
     ------
     ValueError
-        If force rows do not have two columns, areas are invalid, or the stress is not finite.
+        If the forces are not a finite vector, areas are invalid, or the stress is not finite.
+
+    Notes
+    -----
+    Engineering stress divides the force by the undeformed area. It ignores the change of
+    area under load, which is consistent with the small-displacement model.
     """
-    force = as_samples(element_axial_force, name="element_axial_force")
-    if force.shape[1] != 2:
-        raise ValueError("element_axial_force must have two columns")
+    force = as_vector(axial_force, name="axial_force")
     area = _element_values(cross_section_areas, force.shape[0], "cross_section_areas")
     with np.errstate(over="ignore"):
-        stress = -force[:, 0] / area
+        stress = force / area
     if not np.all(np.isfinite(stress)):
         raise ValueError("stress is not finite")
     return np.asarray(stress, dtype=np.float64)
 
 
 def _row_norm(value: FloatArray) -> FloatArray:
-    """Return Euclidean row lengths; ``hypot`` avoids squaring large coordinates."""
+    """Return the Euclidean length of each row of a coordinate-difference matrix.
+
+    Parameters
+    ----------
+    value : ndarray of shape (n_rows, dimension)
+        Real coordinate differences, one vector per row.
+
+    Returns
+    -------
+    ndarray of shape (n_rows,)
+        Nonnegative lengths ``sqrt(sum(value**2, axis=1))``. A length beyond the
+        floating-point range is ``inf``; the callers reject it.
+
+    Notes
+    -----
+    ``numpy.hypot`` returns ``sqrt(a**2 + b**2)`` without forming the squares. The reduction
+    applies it along each row, so coordinates near the floating-point limits do not overflow
+    or underflow before the length is formed.
+    """
     return np.asarray(np.hypot.reduce(value, axis=1), dtype=np.float64)
 
 
 def _compatibility(directions: FloatArray, element_dofs: IntArray, n_dof: int) -> csr_matrix:
     """Return the sparse matrix that maps nodal displacements to first-order bar extensions.
 
-    Row ``e`` holds ``-d_e`` at the start-node coordinates and ``d_e`` at the end-node
-    coordinates, where ``d_e`` is the unit direction of element ``e``.
+    A degree of freedom (DOF) is one nodal displacement coordinate. The first-order extension
+    of a bar is its change of length to first order in the displacements, which is the
+    small-displacement approximation.
+
+    Parameters
+    ----------
+    directions : ndarray of shape (n_elements, dimension)
+        Unit direction ``d_e`` of each element, from its start node to its end node.
+    element_dofs : ndarray of int, shape (n_elements, 2 * dimension)
+        Global DOF indices of each element: the start-node coordinates, then the end-node
+        coordinates.
+    n_dof : int
+        Total number of DOFs, ``n_nodes * dimension``.
+
+    Returns
+    -------
+    csr_matrix of shape (n_elements, n_dof)
+        Compatibility matrix ``C``. Row ``e`` holds ``-d_e`` at the start-node coordinates and
+        ``d_e`` at the end-node coordinates, so ``(C u)[e] = d_e . (u_end - u_start)`` is the
+        first-order extension of element ``e``.
     """
     projections = np.concatenate((-directions, directions), axis=1)
     return coo_matrix(
@@ -509,9 +600,21 @@ def _require_rigidity(compatibility: csr_matrix) -> None:
     -----
     A free displacement pattern with zero bar extension is a mechanism. Full column rank means
     no such nonzero motion exists. Connected components of the sparse structure isolate
-    independent supported subsystems, so each small block is checked on its own. Each block's
-    columns are divided by their lengths (column equilibration) and factored by QR with column
-    pivoting. A diagonal entry of R below ``eps * max(block.shape)`` reveals a dependent column.
+    independent supported subsystems, and each block is checked on its own. Two free
+    coordinates share a block when one bar extension depends on both, directly or through a
+    chain of such bars. A connected truss usually forms one large block, but bars with
+    axis-aligned directions can split it. Each block's columns are divided by their lengths
+    (column equilibration) and factored by QR with column pivoting. QR writes a matrix as an
+    orthogonal factor ``Q`` times an upper triangular factor ``R``; column pivoting moves the
+    most independent remaining column forward at each step, so the diagonal of ``R`` reveals
+    the numerical rank. A diagonal entry of R at or below ``eps * max(block.shape)`` reveals a
+    dependent column. Here ``eps`` is the double-precision machine epsilon, the gap between
+    one and the next larger floating-point number (about 2.2e-16).
+
+    Only ``R`` is computed (``mode="r"``). The rank certificate needs no ``Q``, and skipping it
+    removes most of the work. The factorization is dense: for a block with ``m`` bars and ``n``
+    free coordinates it costs ``O(m n**2)`` operations and ``O(m n)`` memory. This cost
+    dominates the analysis of trusses with many hundreds of nodes.
     """
     number_free = compatibility.shape[1]
     column_scale = np.sqrt(np.asarray(compatibility.power(2).sum(axis=0)).reshape(-1))
@@ -530,7 +633,7 @@ def _require_rigidity(compatibility: csr_matrix) -> None:
                 "free-degree stiffness is singular; truss has a mechanism"
             )
         normalized = block.multiply(1.0 / column_scale[indices])
-        _, triangular, _ = qr(normalized.toarray(), mode="economic", pivoting=True)
+        triangular, _ = qr(normalized.toarray(), mode="r", pivoting=True)
         if np.any(np.abs(np.diag(triangular)) <= np.finfo(float).eps * max(normalized.shape)):
             raise TrussDesignRejectedError(
                 "free-degree stiffness is singular; truss has an unresolved mechanism"
@@ -540,9 +643,34 @@ def _require_rigidity(compatibility: csr_matrix) -> None:
 def _condition_estimate(free_stiffness: csr_matrix, scale: FloatArray, factor: SuperLU) -> float:
     """Estimate the one-norm condition number ``||K|| ||K^-1||`` of the free stiffness.
 
-    Divide ``K`` by its largest entry first. Uniform scaling leaves the condition number
-    unchanged and keeps the estimated inverse norm inside the floating-point range.
-    The inverse acts through the existing factorization of the equilibrated matrix.
+    The condition number measures how much a small relative change of the loads or the
+    stiffness can change the solved displacements. The one-norm ``||M||_1`` of a matrix is its
+    largest column sum of absolute entries.
+
+    Parameters
+    ----------
+    free_stiffness : csr_matrix of shape (n_free, n_free)
+        Stiffness ``K`` restricted to the free displacement coordinates. The rigidity check
+        has passed, so ``K`` is symmetric positive definite.
+    scale : ndarray of shape (n_free,)
+        Positive equilibration scale ``S = sqrt(diag(K))`` used by the solve.
+    factor : scipy.sparse.linalg.SuperLU
+        Sparse LU (lower-upper) factorization of the equilibrated matrix ``A = S^-1 K S^-1``.
+
+    Returns
+    -------
+    float
+        Positive estimate of ``||K||_1 ||K^-1||_1``. It is exact up to rounding for at most
+        32 free coordinates and a lower bound above that (see
+        :func:`_deterministic_inverse_norm`).
+
+    Notes
+    -----
+    Divide ``K`` by its largest entry magnitude ``c`` first. Uniform scaling leaves the
+    condition number unchanged and keeps the estimated inverse norm inside the
+    floating-point range. The inverse acts through the existing factorization: with
+    ``D = S / sqrt(c)``, the inverse of ``K / c`` is ``D^-1 A^-1 D^-1``, so no second
+    factorization is needed.
     """
     normalization = float(np.max(np.abs(free_stiffness.data)))
     diagnostic_scale = scale / np.sqrt(normalization)
@@ -562,11 +690,28 @@ def _condition_estimate(free_stiffness: csr_matrix, scale: FloatArray, factor: S
 def _deterministic_inverse_norm(inverse: LinearOperator) -> float:
     """Estimate an inverse matrix one-norm with fixed probe vectors, without random draws.
 
-    Small systems (at most 32 coordinates) use every basis vector and give the exact norm.
-    Larger systems use up to five refinements of Hager's estimator, which follows the
-    coordinate with the largest dual response, plus an alternating sign probe. The result is a
-    lower bound. Fixed probes make the estimate repeatable without touching NumPy's global
-    random number generator.
+    Parameters
+    ----------
+    inverse : scipy.sparse.linalg.LinearOperator of shape (n, n)
+        Action of an inverse matrix ``B``. It must support ``B @ x``, the transpose action
+        ``B.T @ x``, and ``B @ X`` for a matrix ``X``.
+
+    Returns
+    -------
+    float
+        Nonnegative estimate of the one-norm ``||B||_1``, the largest absolute column sum.
+        It is exact up to rounding for ``n <= 32`` and a lower bound above that.
+
+    Notes
+    -----
+    Small systems (at most 32 coordinates) apply ``B`` to every basis vector and give the
+    exact norm. Larger systems use up to five steps of Hager's estimator. Each step applies
+    ``B`` to the current probe, applies ``B.T`` to the signs of that image, and moves the
+    probe to the basis vector of the largest dual response. The steps stop early when that
+    coordinate repeats. A final probe with alternating signs, divided by ``n``, covers
+    matrices that the basis-vector steps miss. Every probe has unit one-norm, so each
+    ``||B x||_1`` is a lower bound of ``||B||_1``. Fixed probes make the estimate repeatable
+    without touching NumPy's global random number generator.
     """
     dimension = int(inverse.shape[0])
     if dimension <= 32:
@@ -590,8 +735,27 @@ def _deterministic_inverse_norm(inverse: LinearOperator) -> float:
 def _relative_residual(residual: FloatArray, denominator: FloatArray) -> float:
     """Return the largest residual divided by its own equation's force scale.
 
-    A zero scale with a nonzero residual gives infinity; a zero residual and scale gives zero.
-    Each equation uses its own scale, so large forces cannot hide small-force errors.
+    Parameters
+    ----------
+    residual : ndarray of shape (n_equations,)
+        Force mismatch of each equilibrium equation.
+    denominator : ndarray of shape (n_equations,)
+        Nonnegative force scale of each equation. The caller passes the sum of the magnitudes
+        of the terms that form the equation, which bounds the rounding error of that equation.
+
+    Returns
+    -------
+    float
+        Largest dimensionless ratio ``|residual| / denominator``, in ``[0, inf]``. A zero scale
+        with a nonzero residual gives infinity; a zero residual and scale gives zero. A value
+        that is not finite in either input gives infinity.
+
+    Notes
+    -----
+    Each equation uses its own scale, so large forces cannot hide small-force errors. With
+    the term magnitudes as the scale, the ratio is a componentwise backward error: the
+    smallest relative change of those terms that makes the equation exact. A correct
+    floating-point evaluation gives a ratio near the unit roundoff, about ``1e-16``.
     """
     if np.any(~np.isfinite(residual)) or np.any(~np.isfinite(denominator)):
         return np.inf
@@ -604,8 +768,22 @@ def _relative_residual(residual: FloatArray, denominator: FloatArray) -> float:
 def _backward_error(matrix: csr_matrix, solution: FloatArray, right_hand_side: FloatArray) -> float:
     """Measure componentwise backward error ``|A x - b| / (|A| |x| + |b|)``.
 
+    Parameters
+    ----------
+    matrix : csr_matrix of shape (n, n)
+        System matrix ``A``.
+    solution, right_hand_side : ndarray of shape (n,)
+        Computed solution ``x`` and right-hand side ``b``.
+
+    Returns
+    -------
+    float
+        Largest equation ratio in ``[0, inf]`` (see :func:`_relative_residual`).
+
+    Notes
+    -----
     The scale of each equation is its own participating force magnitude, so the measure does
-    not change with engineering units.
+    not change with engineering units or with diagonal equilibration of the equations.
     """
     return _relative_residual(
         matrix @ solution - right_hand_side,
@@ -614,7 +792,29 @@ def _backward_error(matrix: csr_matrix, solution: FloatArray, right_hand_side: F
 
 
 def _element_values(value: object, count: int, name: str) -> FloatArray:
-    """Repeat a scalar or validate one positive finite property value per element."""
+    """Repeat a scalar or validate one positive finite property value per element.
+
+    Parameters
+    ----------
+    value : float or array_like
+        Scalar, or one value per element in any shape with ``count`` entries.
+    count : int
+        Nonnegative number of elements.
+    name : str
+        Argument name used in the error message.
+
+    Returns
+    -------
+    ndarray of shape (count,)
+        Positive finite values, one per element. A scalar repeats ``count`` times. With
+        ``count = 0`` the result is empty and a scalar ``value`` is not checked.
+
+    Raises
+    ------
+    ValueError
+        If the entry count is neither one nor ``count``, or a value is complex, not finite,
+        or not positive.
+    """
     array = as_float_array(value, name=name).reshape(-1)
     if array.size == 1:
         array = np.full(count, array[0])
@@ -631,9 +831,31 @@ def _validate_connectivity(
 ) -> IntArray:
     """Return validated integer node pairs that start at index zero.
 
+    Parameters
+    ----------
+    connectivity : array_like of shape (n_elements, 2)
+        Start and end node index of each element. Index zero is the first node.
+    node_count : int
+        Number of nodes. Valid indices are ``0`` through ``node_count - 1``.
+    require_distinct_nodes : bool
+        If True, reject an element whose two ends are the same node.
+
+    Returns
+    -------
+    ndarray of int64, shape (n_elements, 2)
+        Validated node indices. ``n_elements`` can be zero.
+
+    Raises
+    ------
+    ValueError
+        If the array is not ``n_elements``-by-2, holds a value that is not a finite whole
+        number, holds an index outside the node range, or connects a node to itself when
+        distinct nodes are required.
+
+    Notes
+    -----
     Check finiteness, integer values, and node-index bounds before integer conversion, so a
-    fractional index is rejected instead of truncated. Reject self-connected elements when
-    ``require_distinct_nodes`` is true.
+    fractional index is rejected instead of truncated.
     """
     raw = as_float_array(connectivity, name="connectivity")
     if (

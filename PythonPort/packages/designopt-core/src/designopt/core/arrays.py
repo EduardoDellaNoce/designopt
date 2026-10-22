@@ -165,13 +165,21 @@ def snapshot_value(value: object) -> object:
     These copies do not prevent deliberate changes through Python internals. Containers that
     contain themselves, directly or indirectly, are unsupported. After loading Python pickle
     data, :class:`ImmutableArrayRecord` makes these copies again.
+
+    An array with a structured data type stores named fields in each element, and one element
+    is a ``numpy.void`` record. Such a record is not a supported container. Each field array
+    is therefore copied with this function, so objects stored in a field are copied too.
     """
 
     if isinstance(value, np.ndarray):
         if value.dtype.hasobject:
             result = np.array(value, copy=True)
-            for index in np.ndindex(result.shape):
-                result[index] = snapshot_value(result[index])
+            if result.dtype.names is not None:
+                for name in result.dtype.names:
+                    result[name] = snapshot_value(result[name])
+            else:
+                for index in np.ndindex(result.shape):
+                    result[index] = snapshot_value(result[index])
             result.setflags(write=False)
             return result
         return read_only_array(value)
@@ -192,8 +200,28 @@ def _restore_immutable_array_record(
 ) -> object:
     """Restore a record and copy its fields into independent, read-only values.
 
+    Python pickle calls this function when it loads a saved :class:`ImmutableArrayRecord`.
+
+    Parameters
+    ----------
+    record_type : type
+        Concrete record class to rebuild.
+    values : tuple of (str, object) pairs
+        Saved field names and values, in declaration order.
+
+    Returns
+    -------
+    object
+        New instance of ``record_type`` whose supported field values are independent,
+        read-only snapshots.
+
+    Notes
+    -----
     A frozen record prevents field reassignment. Slots reserve storage for its declared fields.
     Constructing without the normal initializer allows restoration from saved field values.
+    The copying step then runs again, so a loaded array in a copied field does not share
+    storage with the saved data and starts read-only. Opaque fields keep the value that pickle
+    rebuilt, without copying, so a loaded opaque array can be writable.
     """
 
     instance = record_type.__new__(record_type)
@@ -208,11 +236,10 @@ class ImmutableArrayRecord:
 
     Values that allow changes are mutable. This mixin makes supported stored values immutable,
     preventing ordinary changes. A dataclass is a Python class whose declared fields generate
-    record operations.
-    A frozen dataclass prevents field reassignment, but its arrays can still share writable input
-    storage. This mixin supplies copying behavior to classes that inherit from it. It copies
-    arrays, dictionary-like mappings, ordered sequences, and sets, including nested values.
-    Arrays become independent, read-only copies. Mappings expose only the
+    record operations. A frozen dataclass prevents field reassignment, but its arrays can still
+    share writable input storage. This mixin supplies copying behavior to classes that inherit
+    from it. It copies arrays, dictionary-like mappings, ordered sequences, and sets, including
+    nested values. Arrays become independent, read-only copies. Mappings expose only the
     :class:`~collections.abc.Mapping` interface. Mutable sequences become tuples, whose
     entries cannot be reassigned. Opaque metadata means a value retained without inspection or
     copying. To retain it, declare dataclass field metadata ``{"immutable": "opaque"}``. Use
@@ -278,15 +305,24 @@ class ImmutableArrayRecord:
         self,
         protocol: SupportsIndex,
     ) -> tuple[object, tuple[type[object], tuple[tuple[str, object], ...]]]:
-        """Save each field through Python pickle and restore arrays as independent, read-only
-        copies.
-
-        Reapplying the copying step prevents restored arrays from retaining ordinary write
-        access.
+        """Describe how Python pickle saves this record and rebuilds it as read-only copies.
 
         Saving an object in a byte representation is serialization. Python pickle supplies that
         representation; restoration rebuilds the record and reapplies its read-only copying
-        rules.
+        rules. Reapplying the copying step prevents restored arrays from retaining ordinary
+        write access.
+
+        Parameters
+        ----------
+        protocol : int
+            Pickle protocol version. Every version uses the same field description.
+
+        Returns
+        -------
+        tuple
+            ``(_restore_immutable_array_record, (record_type, field_values))``: the function
+            that pickle calls on load and its arguments. ``field_values`` holds one
+            ``(name, value)`` pair per declared field.
         """
 
         del protocol
@@ -316,13 +352,12 @@ def read_only_array(value: object, *, dtype: DTypeLike | None = None) -> NDArray
     Returns
     -------
     numpy.ndarray
-        Independent, read-only array copy.
+        Independent, read-only array copy, converted to ``dtype`` when it is supplied.
 
-    Always copy the input. If ``dtype`` is supplied, convert the copy to that type. Mark the
-    result as read-only. Later source writes cannot replace the copy's stored elements. A caller can
-    deliberately
-    enable writes on an independent array. The snapshot therefore prevents ordinary input
-    changes but does not prevent a deliberate change to Python write flags.
+    Notes
+    -----
+    A caller can deliberately enable writes on an independent array. The copy therefore
+    prevents ordinary input changes but does not prevent a deliberate change to its write flag.
     """
 
     result = np.array(value, dtype=dtype, copy=True)
@@ -331,8 +366,7 @@ def read_only_array(value: object, *, dtype: DTypeLike | None = None) -> NDArray
 
 
 def as_float_array(value: object, *, name: str, ndim: int | None = None) -> FloatArray:
-    """Convert real data to 64-bit floating-point values and check its number of axes when
-    requested.
+    """Convert real data to 64-bit floating-point values and optionally check the axis count.
 
     Changing an input to the required numeric representation is type coercion. This coercion
     checks complex data before conversion. NumPy may reuse existing float64 storage, so this
@@ -341,7 +375,7 @@ def as_float_array(value: object, *, name: str, ndim: int | None = None) -> Floa
     Parameters
     ----------
     value : array_like
-        Source value.
+        Real numeric source data of any shape. NaN and infinity pass through unchanged.
     name : str
         Argument name used in errors.
     ndim : int, optional
@@ -351,12 +385,19 @@ def as_float_array(value: object, *, name: str, ndim: int | None = None) -> Floa
     Returns
     -------
     numpy.ndarray
-        Real ``float64`` array.
+        Real ``float64`` array with the input shape.
 
-    If the data is complex or its rank differs from ``ndim``, raise :class:`ValueError`. Complex
-    entries in object arrays and complex values with zero imaginary components are also
-    rejected. Real object arrays use NumPy's numeric conversion rules. Callers must reject NaN
-    and infinity when their input rules require finite values.
+    Raises
+    ------
+    ValueError
+        If the data is complex or its rank differs from ``ndim``.
+
+    Notes
+    -----
+    Complex entries in object arrays and complex values with zero imaginary components are also
+    rejected, because a silent drop of the imaginary part would change the data. Real object
+    arrays use NumPy's numeric conversion rules. Callers must reject NaN and infinity when
+    their input rules require finite values.
     """
 
     array = np.asarray(value)
@@ -380,12 +421,10 @@ def as_integer_array(
 ) -> IntArray:
     """Check real integer values before converting them to signed 64-bit integers.
 
-    Checking the original values prevents fractional truncation and integer overflow during
-    conversion.
-
-    Conversion to a required type is type coercion. Validate before coercion so fractional
-    values cannot silently become different indices. NumPy may reuse existing int64 storage; the
-    returned array is not guaranteed to be an independent copy.
+    Conversion to a required type is type coercion. Validate the original values before
+    coercion, so fractional values cannot silently become different indices and large values
+    cannot overflow. NumPy may reuse existing int64 storage; the returned array is not
+    guaranteed to be an independent copy.
 
     Parameters
     ----------
@@ -401,7 +440,8 @@ def as_integer_array(
     Returns
     -------
     numpy.ndarray
-        Integer values with the input shape.
+        ``int64`` values with the input shape, in ``[-2**63, 2**63)`` and within
+        ``[minimum, maximum]`` when those bounds are given.
 
     Raises
     ------
@@ -556,9 +596,6 @@ def as_vector(
     numpy.ndarray
         Validated one-dimensional ``float64`` array.
 
-    ``size`` optionally requires an exact entry count and ``finite`` controls whether NaN and
-    infinity are accepted.
-
     Raises
     ------
     ValueError
@@ -595,8 +632,16 @@ def expand_row(value: object, size: int, *, name: str) -> FloatArray:
     Returns
     -------
     numpy.ndarray
-        Flattened ``float64`` vector of length ``size``.
+        Flattened ``float64`` vector of length ``size``. NaN and infinity pass through.
 
+    Raises
+    ------
+    ValueError
+        If the value is complex, or if it has more than one entry and either more than two
+        axes or an entry count other than ``size``.
+
+    Notes
+    -----
     Repeat scalars and single-entry arrays ``size`` times. Otherwise, require a one- or
     two-dimensional value with exactly ``size`` entries. Flatten it in NumPy's default row-major
     order: finish each row before starting the next row. An axis with one entry is a singleton

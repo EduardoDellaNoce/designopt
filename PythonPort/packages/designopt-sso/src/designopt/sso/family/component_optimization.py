@@ -29,7 +29,7 @@ from dataclasses import dataclass, replace
 from typing import Any, cast
 
 import numpy as np
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, NDArray
 
 from designopt.core.arrays import FloatArray, as_float_array
 from designopt.sso.family.assignment_genetic import (
@@ -48,10 +48,8 @@ from designopt.sso.family.assignments import (
     iter_assignment_schemes,
 )
 from designopt.sso.family.common_design import (
-    CandidateRegion,
     CommonDesignFinder,
     CommonDesignOptions,
-    _region_bounds,
     _region_classification,
     _SubsetSearch,
     _witness_bounds,
@@ -68,16 +66,17 @@ from designopt.sso.family.search_state import (
     FamilyCostFunction,
     FamilyOptimizationCandidate,
     MetaheuristicFamilyResult,
-    OptimizationResult,
     SearchCache,
+    SubproblemResult,
     VariantConstraint,
     _configuration_key,
 )
+from designopt.sso.regions import RegionQuery
 
 
 def component_product_family_constraints(
-    designs: object,
-    regions: Sequence[CandidateRegion],
+    designs: ArrayLike,
+    regions: Sequence[RegionQuery],
     assignment: AssignmentScheme,
     *,
     constraint_function: VariantConstraint | None = None,
@@ -92,9 +91,9 @@ def component_product_family_constraints(
 
     Parameters
     ----------
-    designs : object
+    designs : array_like
         Design rows; one row holds one block per group, in group-label order.
-    regions : Sequence[CandidateRegion]
+    regions : Sequence[RegionQuery]
         One region per product variant.
     assignment : AssignmentScheme
         Canonical group label of each variant.
@@ -155,19 +154,19 @@ def component_product_family_constraints(
 
 def optimize_component_product_family_exhaustive(
     cost_function: FamilyCostFunction,
-    regions: Sequence[CandidateRegion],
+    regions: Sequence[RegionQuery],
     *,
-    optimizer: BoundedOptimizer | Callable[..., OptimizationResult] = scipy_bounded_optimizer,
+    optimizer: BoundedOptimizer | Callable[..., SubproblemResult] = scipy_bounded_optimizer,
     optimizer_options: Mapping[str, object] | None = None,
     assignment_schemes: Sequence[AssignmentScheme] | None = None,
-    assignment_bounds: Sequence[tuple[object, object]] | None = None,
-    initial_designs: Sequence[object] | None = None,
+    assignment_bounds: Sequence[tuple[ArrayLike, ArrayLike]] | None = None,
+    initial_designs: Sequence[ArrayLike] | None = None,
     constraint_function: VariantConstraint | None = None,
     constraint_options: Mapping[str, object] | None = None,
     use_variant_score: bool = True,
     common_design: CommonDesignOptions | CommonDesignFinder | None = None,
     cache: SearchCache | None = None,
-    rng: np.random.Generator | None = None,
+    rng: np.random.Generator | int | None = None,
     maximum_schemes: int | None = DEFAULT_MAXIMUM_SCHEMES,
     evaluation_budget: int | None = None,
     cancellation_function: Callable[[], bool] | None = None,
@@ -178,8 +177,9 @@ def optimize_component_product_family_exhaustive(
 
     1. Reuse a cached result for the same problem and prepared inputs.
     2. Without supplied bounds, search a common-design witness for each group. The witnesses form
-       the start design and their intersection boxes form the bounds. A group without a witness
-       makes the assignment unavailable.
+       the start design, and the membership-box intersections of the groups form the bounds.
+       These boxes contain every shared design of a group, so the bounds exclude none. A group
+       without a witness makes the assignment unavailable.
     3. Run the continuous optimizer and qualify its proposal: every group block must lie in all of
        its members' regions, have a cumulative score of at most ``1e-8``, and satisfy the user
        constraints with the ``1e-8`` inequality and equality allowances. A better feasible start
@@ -193,19 +193,19 @@ def optimize_component_product_family_exhaustive(
     cost_function : FamilyCostFunction
         ``cost_function(design, assignment)`` returns the scalar family cost. ``design`` holds one
         region-width block per canonical group, in group-label order; see the layout below.
-    regions : Sequence[CandidateRegion]
+    regions : Sequence[RegionQuery]
         One region per product variant, with one shared variable order and width.
-    optimizer : BoundedOptimizer | Callable[..., OptimizationResult]
+    optimizer : BoundedOptimizer | Callable[..., SubproblemResult]
         Continuous optimizer of the family cost; default SciPy SLSQP.
     optimizer_options : Mapping[str, object] | None
         Keyword arguments of ``optimizer``.
     assignment_schemes : Sequence[AssignmentScheme] | None
         Schemes in caller order; ``None`` enumerates every partition.
-    assignment_bounds : Sequence[tuple[object, object]] | None
+    assignment_bounds : Sequence[tuple[array_like, array_like]] | None
         One ``(lower, upper)`` pair per explicit scheme, in the cost-function block layout.
         Supplied bounds replace the witness preparation of step 2; without ``initial_designs`` the
         start design is their midpoint. Final qualification still applies.
-    initial_designs : Sequence[object] | None
+    initial_designs : Sequence[array_like] | None
         One start vector per explicit scheme, in the block layout, inside its bounds.
     constraint_function : VariantConstraint | None
         Inequality array, or ``(inequality, equality)`` tuple, for one group block. Negative
@@ -223,8 +223,9 @@ def optimize_component_product_family_exhaustive(
         Cache of common-design and subproblem answers; a new cache when ``None``. To keep the
         answers in your own mappings, build ``SearchCache(common_designs=...,
         subproblem_optimizations=...)``.
-    rng : np.random.Generator | None
+    rng : numpy.random.Generator | int | None
         Generator of the common-design search. ``None`` creates an unseeded generator.
+        An integer seed creates a new generator through ``numpy.random.default_rng``.
     maximum_schemes : int | None, default=100000
         For complete traversal, the scheme count is checked before work and an excess raises
         OverflowError. With ``evaluation_budget`` or ``cancellation_function``, schemes are
@@ -245,7 +246,8 @@ def optimize_component_product_family_exhaustive(
     Raises
     ------
     TypeError
-        A region or ``common_design`` lacks the required capability.
+        A region or ``common_design`` lacks the required capability, or maximum_schemes or
+        evaluation_budget is neither an integer nor None.
     ValueError
         Regions, schemes, prepared inputs, options, or solver proposals are invalid.
     OverflowError
@@ -269,7 +271,7 @@ def optimize_component_product_family_exhaustive(
         use_variant_score,
         common_design,
         cache,
-        np.random.default_rng() if rng is None else rng,
+        np.random.default_rng(rng),
     )
     maximum_schemes = _validate_work_limit(maximum_schemes, "maximum_schemes")
     evaluation_budget = _validate_work_limit(evaluation_budget, "evaluation_budget")
@@ -323,20 +325,20 @@ def optimize_component_product_family_exhaustive(
 
 def optimize_component_product_family_metaheuristic(
     cost_function: FamilyCostFunction,
-    regions: Sequence[CandidateRegion],
+    regions: Sequence[RegionQuery],
     *,
     metaheuristic: AssignmentMetaheuristic
     | Callable[..., AssignmentMetaheuristicResult]
     | None = None,
     metaheuristic_options: AssignmentGeneticOptions | Mapping[str, object] | None = None,
-    optimizer: BoundedOptimizer | Callable[..., OptimizationResult] = scipy_bounded_optimizer,
+    optimizer: BoundedOptimizer | Callable[..., SubproblemResult] = scipy_bounded_optimizer,
     optimizer_options: Mapping[str, object] | None = None,
     constraint_function: VariantConstraint | None = None,
     constraint_options: Mapping[str, object] | None = None,
     use_variant_score: bool = True,
     common_design: CommonDesignOptions | CommonDesignFinder | None = None,
     cache: SearchCache | None = None,
-    rng: np.random.Generator | None = None,
+    rng: np.random.Generator | int | None = None,
 ) -> MetaheuristicFamilyResult:
     """Search assignments with an integer metaheuristic over cached shared-design subproblems.
 
@@ -355,7 +357,7 @@ def optimize_component_product_family_metaheuristic(
     cost_function : FamilyCostFunction
         ``cost_function(design, assignment)`` returns the scalar family cost. ``design`` holds one
         region-width block per canonical group, in group-label order.
-    regions : Sequence[CandidateRegion]
+    regions : Sequence[RegionQuery]
         One region per product variant, with one shared variable order and width.
     metaheuristic : AssignmentMetaheuristic | Callable[..., AssignmentMetaheuristicResult] | None
         ``metaheuristic(objective, lower_bounds, upper_bounds, **options)``. For ``n`` variants the
@@ -366,7 +368,7 @@ def optimize_component_product_family_metaheuristic(
         ``None`` selects :func:`genetic_assignment_metaheuristic`.
     metaheuristic_options : AssignmentGeneticOptions | Mapping[str, object] | None
         Options of the built-in genetic algorithm, or keyword arguments of a supplied metaheuristic.
-    optimizer : BoundedOptimizer | Callable[..., OptimizationResult]
+    optimizer : BoundedOptimizer | Callable[..., SubproblemResult]
         Continuous optimizer of the family cost; default SciPy SLSQP.
     optimizer_options : Mapping[str, object] | None
         Keyword arguments of ``optimizer``.
@@ -380,9 +382,10 @@ def optimize_component_product_family_metaheuristic(
         Witness search, as in :func:`optimize_component_product_family_exhaustive`.
     cache : SearchCache | None
         Cache of common-design and subproblem answers; a new cache when ``None``.
-    rng : np.random.Generator | None
+    rng : numpy.random.Generator | int | None
         Generator of the genetic algorithm and the common-design search. ``None`` creates an
         unseeded generator.
+        An integer seed creates a new generator through ``numpy.random.default_rng``.
 
     Returns
     -------
@@ -399,7 +402,7 @@ def optimize_component_product_family_metaheuristic(
     """
     if not regions:
         raise ValueError("at least one component candidate region is required")
-    generator = np.random.default_rng() if rng is None else rng
+    generator = np.random.default_rng(rng)
     problem = _ComponentFamilyProblem.start(
         regions,
         cost_function,
@@ -462,7 +465,7 @@ class _ComponentFamilyProblem:
     search: _SubsetSearch
     cache_key: tuple[object, ...]
     cost_function: FamilyCostFunction
-    optimizer: BoundedOptimizer | Callable[..., OptimizationResult]
+    optimizer: BoundedOptimizer | Callable[..., SubproblemResult]
     optimizer_options: Mapping[str, object] | None
     constraint_function: VariantConstraint | None
     constraint_options: Mapping[str, object] | None
@@ -472,9 +475,9 @@ class _ComponentFamilyProblem:
     @classmethod
     def start(
         cls,
-        regions: Sequence[CandidateRegion],
+        regions: Sequence[RegionQuery],
         cost_function: FamilyCostFunction,
-        optimizer: BoundedOptimizer | Callable[..., OptimizationResult],
+        optimizer: BoundedOptimizer | Callable[..., SubproblemResult],
         optimizer_options: Mapping[str, object] | None,
         constraint_function: VariantConstraint | None,
         constraint_options: Mapping[str, object] | None,
@@ -488,6 +491,42 @@ class _ComponentFamilyProblem:
         A caller-supplied finder is used as given. Options that set their own constraint function,
         constraint options, or ``use_variant_score=False`` raise ValueError, because the family
         operation defines these for the witness search and for final qualification alike.
+
+        Parameters
+        ----------
+        regions : Sequence[RegionQuery]
+            Candidate regions, one per product variant, with one shared dimension.
+        cost_function : FamilyCostFunction
+            Family cost of a concatenated group design and its assignment.
+        optimizer : BoundedOptimizer | callable
+            Bounded optimizer of one assignment subproblem.
+        optimizer_options : Mapping[str, object] | None
+            Keywords passed to ``optimizer``.
+        constraint_function : VariantConstraint | None
+            Constraint of one group design, or ``None``.
+        constraint_options : Mapping[str, object] | None
+            Keywords passed to ``constraint_function``.
+        use_variant_score : bool
+            Aggregation rule of the region scores; see :func:`component_cumulative_score`.
+        common_design : CommonDesignOptions | CommonDesignFinder | None
+            Witness-search settings, a caller finder, or ``None`` for the defaults.
+        cache : SearchCache | None
+            Cache to reuse, or ``None`` for a new cache.
+        generator : numpy.random.Generator
+            Generator of the default witness search when its options set no ``rng``.
+
+        Returns
+        -------
+        _ComponentFamilyProblem
+            Problem with its search state and cache key.
+
+        Raises
+        ------
+        ValueError
+            If the witness-search options set their own constraints or variant-score rule, or
+            the region dimensions differ.
+        TypeError
+            If ``common_design`` has an unsupported form or a region is invalid.
         """
         if common_design is None or isinstance(common_design, CommonDesignOptions):
             settings = CommonDesignOptions() if common_design is None else common_design
@@ -525,21 +564,38 @@ class _ComponentFamilyProblem:
             constraint_function,
             constraint_options,
             use_variant_score,
-            _region_bounds(regions[0])[0].size,
+            regions[0].bounds.dimension,
         )
 
     def optimize(
         self,
         assignment: AssignmentScheme,
-        prepared_bounds: tuple[object, object] | None = None,
-        prepared_initial: object | None = None,
-    ) -> OptimizationResult:
+        prepared_bounds: tuple[ArrayLike, ArrayLike] | None = None,
+        prepared_initial: ArrayLike | None = None,
+    ) -> SubproblemResult:
         """Return the qualified shared-design optimum of one assignment.
 
         Group ``g`` owns entries ``g * dimension`` through ``(g + 1) * dimension - 1`` of the
         design. A cached result is reused while the problem and the prepared inputs are unchanged.
         Only results with a design, and certified-infeasible groups, are cached; a search miss can
         be retried.
+
+        Parameters
+        ----------
+        assignment : AssignmentScheme
+            Grouping of the product variants; its width equals the number of regions.
+        prepared_bounds : tuple[ArrayLike, ArrayLike] | None, optional
+            Caller lower and upper bounds of the concatenated design. ``None`` uses the
+            membership-box intersection of each group.
+        prepared_initial : ArrayLike | None, optional
+            Start design inside the bounds. ``None`` uses the group witnesses, or the bound
+            midpoint with prepared bounds.
+
+        Returns
+        -------
+        SubproblemResult
+            Qualified design and its finite cost, or ``design=None`` and ``cost=inf`` when a
+            group has no common design or no candidate qualifies.
 
         Raises
         ------
@@ -569,7 +625,7 @@ class _ComponentFamilyProblem:
             for members in assignment.memberships:
                 common = search.evaluate(members)
                 if not common.feasible or common.design is None:
-                    result = OptimizationResult(None, np.inf)
+                    result = SubproblemResult(None, np.inf)
                     if common.certified_infeasible:
                         cache.store_subproblem(assignment, result)
                     return result
@@ -604,7 +660,18 @@ class _ComponentFamilyProblem:
             raise ValueError("initial design must lie within the assignment bounds")
 
         def objective(design: FloatArray) -> float:
-            """Return the raw family cost; positive infinity rejects the design."""
+            """Return the raw family cost; positive infinity rejects the design.
+
+            Parameters
+            ----------
+            design : FloatArray
+                Concatenated group design.
+
+            Returns
+            -------
+            float
+                Raw cost of ``design`` for ``assignment``.
+            """
             return float(self.cost_function(np.asarray(design, dtype=np.float64), assignment))
 
         result = _solve_bounded_subproblem(
@@ -629,6 +696,16 @@ class _ComponentFamilyProblem:
         channel, ``-1`` when every member region accepts the block and ``+1`` otherwise; and the
         user residuals with the ``1e-8`` inequality and equality allowances. The membership channel
         does not depend on the score scale, so a tiny positive score cannot pass as membership.
+
+        Parameters
+        ----------
+        assignment : AssignmentScheme
+            Grouping whose designs are qualified.
+
+        Returns
+        -------
+        Callable[[FloatArray], FloatArray]
+            Function that maps a concatenated group design to its residual vector.
         """
         regions = self.search.regions
         dimension = self.dimension
@@ -636,7 +713,26 @@ class _ComponentFamilyProblem:
         constraint_kwargs = dict(self.constraint_options or {})
 
         def evaluate(design: FloatArray) -> FloatArray:
-            """Return the region and user residuals of every group block."""
+            """Return the region and user residuals of every group block.
+
+            Parameters
+            ----------
+            design : FloatArray, shape (number_of_groups * dimension,)
+                Concatenated group designs, one block of ``dimension`` values per group.
+
+            Returns
+            -------
+            FloatArray
+                Per group, in group order: the cumulative score minus ``1e-8``, the membership
+                channel (``-1`` inside every member region, ``+1`` otherwise), and the user
+                residuals with their ``1e-8`` allowances. A value at or below zero is
+                satisfied. A rejected block gives a ``+inf`` score residual.
+
+            Raises
+            ------
+            ValueError
+                If the design width does not match the assignment, or a user residual is NaN.
+            """
             values = np.asarray(design, dtype=np.float64).reshape(-1)
             if values.size != dimension * assignment.number_of_groups:
                 raise ValueError("design width does not match assignment component variants")
@@ -663,8 +759,28 @@ class _ComponentFamilyProblem:
         return evaluate
 
 
-def _candidate_vector(value: object, size: int, name: str) -> FloatArray:
-    """Return a finite one-dimensional vector of length ``size``; reject other shapes."""
+def _candidate_vector(value: ArrayLike, size: int, name: str) -> FloatArray:
+    """Return a finite one-dimensional vector of length ``size``; reject other shapes.
+
+    Parameters
+    ----------
+    value : ArrayLike
+        Candidate vector.
+    size : int
+        Required length.
+    name : str
+        Argument name used in the error message.
+
+    Returns
+    -------
+    FloatArray, shape (size,)
+        The finite vector.
+
+    Raises
+    ------
+    ValueError
+        If the shape differs or a value is not finite.
+    """
     vector = as_float_array(value, name=name)
     if vector.ndim != 1 or vector.size != size or np.any(~np.isfinite(vector)):
         raise ValueError(f"{name} must be a finite vector of length {size}")
@@ -682,6 +798,21 @@ def _assignment_from_labels(
     Reduced labels omit variant 0, must lie inside the integer bounds, and receive a leading zero.
     Full labels need only be nonnegative. Both are relabeled by first appearance, which keeps the
     memberships and gives equivalent labelings one cache key.
+
+    Parameters
+    ----------
+    values : object
+        Labels proposed by the metaheuristic, of length ``n_variants - 1`` (reduced) or
+        ``n_variants`` (full).
+    n_variants : int
+        Number of product variants.
+    lower_bounds, upper_bounds : NDArray[np.int64], shape (n_variants - 1,)
+        Inclusive integer bounds of the reduced labels.
+
+    Returns
+    -------
+    AssignmentScheme
+        Canonical assignment.
 
     Raises
     ------

@@ -1,8 +1,8 @@
 """Check X-Ray canvas and export size before allocating raster buffers.
 
-Estimate pixel storage from physical dimensions and resolution. Apply these limits separately from
-numeric engine limits.
-A raster buffer stores image pixels in memory before display or file export.
+A raster buffer stores image pixels in memory before display or file export. Estimate its size
+from the physical dimensions and the resolution of each canvas. Apply these limits separately
+from the numeric engine limits.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -18,28 +18,41 @@ from math import ceil, isfinite
 class XRayRenderPolicy:
     """Limit projection panels and estimated raster memory for the application.
 
-    Check the panel count and physical canvas size before drawing or exporting.
-    Resolution is measured in dots per inch (DPI). Pixel estimates include temporary rendering
-    copies.
-    Raster memory stores image pixels. Alpha is each pixel's opacity, from transparent to opaque.
+    Check the panel count and physical canvas size before drawing or exporting. Resolution is
+    measured in dots per inch (DPI). Raster memory stores image pixels. Pixel estimates
+    include temporary rendering copies.
 
     Parameters
     ----------
-    maximum_panels : int
-        Maximum projection-panel count in one window. Select fewer domain
-        pairs when the grid exceeds this bound.
-    maximum_raster_bytes : int
-        Peak raster-buffer estimate; the domain memory cap also applies.
-    render_dpi, export_dpi : float
-        Resolution of new canvases and exported PNGs, in pixels per inch.
-    panel_width_inches, panel_height_inches, controls_height_inches : float
-        Physical dimensions used to size the main projection window.
+    maximum_panels : int, default=64
+        Positive maximum projection-panel count in one window. Select fewer domain pairs when
+        the grid exceeds this bound.
+    maximum_raster_bytes : int, default=268_435_456
+        Positive limit of the peak raster-buffer estimate (256 MiB). The domain memory limit
+        also applies.
+    render_dpi : float, default=100.0
+        Positive finite resolution of new canvases, in pixels per inch.
+    export_dpi : float, default=300.0
+        Positive finite resolution of exported Portable Network Graphics (PNG) images, in
+        pixels per inch.
+    panel_width_inches : float, default=4.2
+        Positive finite width of one projection panel in the main window.
+    panel_height_inches : float, default=3.6
+        Positive finite height of one projection panel in the main window.
+    controls_height_inches : float, default=3.2
+        Positive finite height of the control area below the projection panels.
+
+    Raises
+    ------
+    ValueError
+        If a panel or byte limit is not a positive integer, or a resolution or dimension is
+        not a positive finite number.
 
     Notes
     -----
     Estimates cover red, green, blue, and alpha (RGBA) pixel buffers and conservative rendering
-    copies.
-    Internal rendering code, desktop windows, and configured-function allocations are excluded.
+    copies. Alpha is each pixel's opacity, from transparent to opaque. Internal rendering code,
+    desktop windows, and configured-function allocations are excluded.
     """
 
     maximum_panels: int = 64
@@ -79,25 +92,20 @@ class XRayRenderPolicy:
     ) -> XRayRenderPlan:
         """Check canvas dimensions and estimated peak memory before drawing or export.
 
-        Round each pixel dimension upward. Use four bytes per red, green, blue, and alpha (RGBA)
-        pixel.
-        The peak estimate includes three raster buffers and any existing canvas buffer.
-        Reject a plan that exceeds either the application policy or the supplied domain memory
-        limit.
         A raster buffer stores the image pixels before display or export.
 
         Parameters
         ----------
         panels : int
-            Projection panels or one editor window.
+            Nonnegative count of projection panels, or one for an editor window.
         width, height : float
-            Positive physical dimensions in inches.
+            Positive finite physical dimensions in inches.
         dpi : float
-            Positive current or export resolution.
+            Positive finite current or export resolution, in dots per inch (DPI).
         memory_limit : int
-            Domain memory limit applied separately to this canvas plan.
-        current_raster_bytes : int
-            Existing canvas bytes that coexist with an export buffer.
+            Positive domain memory limit in bytes, applied together with the policy limit.
+        current_raster_bytes : int, default=0
+            Nonnegative bytes of an existing canvas that coexists with an export buffer.
 
         Returns
         -------
@@ -107,7 +115,18 @@ class XRayRenderPolicy:
         Raises
         ------
         ValueError
-            If the panel count or raster memory estimate exceeds a limit, or dimensions are invalid.
+            If an argument is outside its domain, the panel count exceeds ``maximum_panels``,
+            or the peak estimate exceeds ``min(maximum_raster_bytes, memory_limit)``.
+        OverflowError
+            If ``width * dpi`` or ``height * dpi`` exceeds the floating-point range, so the
+            pixel count has no integer value.
+
+        Notes
+        -----
+        Round each pixel dimension upward and use four bytes per RGBA pixel, so one buffer
+        holds ``ceil(width * dpi) * ceil(height * dpi) * 4`` bytes. The peak estimate is three
+        such buffers plus ``current_raster_bytes``. The two extra buffers are a conservative
+        allowance for temporary rendering copies.
         """
         if isinstance(panels, bool) or not isinstance(panels, int) or panels < 0:
             raise ValueError("panels must be a nonnegative integer")
@@ -134,9 +153,9 @@ class XRayRenderPolicy:
 class XRayRenderPlan:
     """Record an accepted canvas size and its estimated raster memory.
 
-    Store panel count, dimensions in inches, and resolution in dots per inch (DPI).
-    The raster size uses four bytes per red, green, blue, and alpha (RGBA) pixel.
-    The peak estimate also includes temporary raster copies.
+    Store panel count, dimensions in inches, and resolution in dots per inch (DPI). The raster
+    size uses four bytes per red, green, blue, and alpha (RGBA) pixel. The peak estimate also
+    includes temporary raster copies.
 
     Attributes
     ----------
@@ -165,7 +184,12 @@ class XRayRenderPlan:
     memory_estimate_bytes: int
 
     def __post_init__(self) -> None:
-        """Require nonnegative panel counts and consistent positive raster evidence."""
+        """Require nonnegative panel counts and consistent positive raster evidence.
+
+        The inputs are the record fields. Return None. Raise ValueError if ``panels`` is not
+        a nonnegative integer, a dimension or ``dpi`` is not positive and finite, a byte count
+        is not a positive integer, or ``memory_estimate_bytes`` is below ``raster_bytes``.
+        """
         if isinstance(self.panels, bool) or not isinstance(self.panels, int) or self.panels < 0:
             raise ValueError("panels must be a nonnegative integer")
         for value in (self.width_inches, self.height_inches, self.dpi):

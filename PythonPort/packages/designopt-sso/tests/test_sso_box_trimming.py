@@ -14,15 +14,13 @@ from collections.abc import Callable
 import numpy as np
 import pytest
 
-from designopt.core.geometry import bounding_boxes
+from designopt.core.geometry import Box, bounding_boxes, grow_box
 from designopt.sso import (
-    Box,
     BoxTrimmingControls,
     TrimmingOrderMode,
     TrimmingPasses,
     box_measure_minimum_length,
     box_measure_volume,
-    grow_box,
     growth_rate_adaptation_linear,
     growth_rate_adaptation_volume,
     growth_rate_adaptation_volume_conservative,
@@ -72,11 +70,12 @@ def test_grow_box_clips_to_domain() -> None:
 def test_growth_adapters_return_linear_and_volume_factors() -> None:
     """Return the linear fraction and two-dimensional volume growth factors.
 
-    Linear adaptation uses the purity-to-target ratio. Volume adaptation takes its square root
-    in two dimensions; the conservative rule omits the purity-to-target factor.
+    Linear adaptation uses the purity-to-target ratio and ignores dimension and added volume.
+    Volume adaptation takes its square root in two dimensions; the conservative rule omits the
+    purity-to-target factor.
     """
 
-    assert growth_rate_adaptation_linear(0.4, 0.8) == pytest.approx(0.5, abs=1e-7)
+    assert growth_rate_adaptation_linear(0.4, 0.8, 2, 0.0) == pytest.approx(0.5, abs=1e-7)
     assert growth_rate_adaptation_volume(0.6, 0.8, 2, 0.0) == pytest.approx(
         np.sqrt((0.2 * 0.6) / (0.4 * 0.8)), abs=1e-7
     )

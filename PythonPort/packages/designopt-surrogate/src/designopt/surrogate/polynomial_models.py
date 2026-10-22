@@ -23,11 +23,11 @@ from typing import Self
 import numpy as np
 
 from designopt.core.arrays import FloatArray, IntArray
+from designopt.core.validation import validate_integer
 from designopt.surrogate.model_protocols import (
     Prediction,
     _appended_training_matrices,
     _matrix,
-    _positive_integer,
     _real_numeric_array,
     _training_matrices,
 )
@@ -43,8 +43,7 @@ def polynomial_exponents(
     *,
     maximum_terms: int = _DEFAULT_MAXIMUM_POLYNOMIAL_TERMS,
 ) -> IntArray:
-    """Return total-degree polynomial exponents in deterministic (reproducible for the same inputs)
-    graded order.
+    """Return total-degree polynomial exponents in graded order.
 
     Parameters
     ----------
@@ -53,16 +52,25 @@ def polynomial_exponents(
     degree : int
         Maximum nonnegative total polynomial degree.
     maximum_terms : int, default=100000
-        Enumeration budget for the basis. The basis has
-        ``comb(n_dimensions + degree, degree)`` terms, a count that grows
-        combinatorially with both arguments. A larger basis raises ValueError
-        before enumeration. Increase the budget explicitly for a larger basis.
+        Enumeration budget for the basis. The basis has ``comb(n_dimensions + degree,
+        degree)`` terms, a count that grows combinatorially with both arguments. A larger
+        basis raises ValueError before enumeration. Increase the budget explicitly for a
+        larger basis.
 
     Returns
     -------
     ndarray of int, shape (n_terms, n_dimensions)
-        Exponent vectors sorted first by total degree and then deterministically
-        within a degree.
+        Exponent vectors sorted first by total degree and then in a fixed order within
+        a degree. The order is deterministic (reproducible for the same inputs). Row 0
+        is the constant term.
+
+    Raises
+    ------
+    TypeError
+        If ``n_dimensions``, ``degree``, or ``maximum_terms`` is not an integer.
+    ValueError
+        If ``n_dimensions`` or ``maximum_terms`` is below one, ``degree`` is negative, or the
+        basis has more than ``maximum_terms`` terms.
 
     Notes
     -----
@@ -76,16 +84,9 @@ def polynomial_exponents(
     Constant and linear bases use direct allocation after the same budget check.
     The returned matrix stores ``8 * n_terms * n_dimensions`` bytes.
     """
-    if (
-        isinstance(n_dimensions, bool)
-        or not isinstance(n_dimensions, int)
-        or n_dimensions < 1
-        or isinstance(degree, bool)
-        or not isinstance(degree, int)
-        or degree < 0
-    ):
-        raise ValueError("n_dimensions must be positive and degree nonnegative")
-    term_limit = _positive_integer(maximum_terms, "maximum_terms")
+    n_dimensions = validate_integer(n_dimensions, "n_dimensions", minimum=1)
+    degree = validate_integer(degree, "degree", minimum=0)
+    term_limit = validate_integer(maximum_terms, "maximum_terms", minimum=1)
     term_count = comb(n_dimensions + degree, degree)
     if term_count > term_limit:
         raise ValueError(
@@ -103,8 +104,8 @@ def polynomial_exponents(
         # Enumerate power combinations whose sum equals total_degree.
         # Lexicographic order compares the first different power in each combination.
         # Reverse each combination to preserve the documented order within each degree.
-        # This avoids generating all independent power combinations and then rejecting oversized
-        # degrees.
+        # This avoids generating all independent power combinations and then rejecting
+        # oversized degrees.
         positions = range(total_degree + n_dimensions - 1)
         for separators in combinations(positions, n_dimensions - 1):
             previous = -1
@@ -127,21 +128,30 @@ def polynomial_features(
     Parameters
     ----------
     samples : ndarray of shape (n_samples, n_dimensions)
-        Sample-major (one row per sample) input coordinates.
+        Finite sample-major (one row per sample) input coordinates.
     exponents : ndarray of int, shape (n_terms, n_dimensions)
-        Nonnegative power of each input variable in each monomial.
+        Nonnegative integer power of each input variable in each monomial, below
+        ``2**63``.
 
     Returns
     -------
     ndarray of shape (n_samples, n_terms)
-        Monomial feature matrix.
+        Monomial feature matrix. A zero power contributes the factor 1, including for a
+        zero coordinate. Large coordinates or powers can overflow to infinity.
+
+    Raises
+    ------
+    ValueError
+        If ``samples`` is not finite, or ``exponents`` is not a matrix of nonnegative
+        integers with one column per sample dimension.
 
     Notes
     -----
     Raise each input coordinate to its monomial exponent and multiply across dimensions.
     Tile feature calculations so each temporary power tile holds at most 2,097,152 values.
-    The tile size is fixed and equals the previous default, so features are unchanged.
-    The returned matrix stores ``8 * n_samples * n_terms`` bytes.
+    Tiling does not change any feature value, because each value is the same product
+    over dimensions in the same order. The returned matrix stores
+    ``8 * n_samples * n_terms`` bytes.
 
     A monomial multiplies coordinates raised to the powers in one exponent row.
     Each feature column evaluates one monomial. A tile is a small block calculated with
@@ -150,13 +160,7 @@ def polynomial_features(
     dimensions, let NumPy broadcast samples against exponent rows.
     """
     x = _matrix(samples, "samples")
-    raw_powers = _real_numeric_array(exponents, "exponents")
-    try:
-        numeric_powers = np.asarray(raw_powers, dtype=np.float64)
-    except (TypeError, ValueError) as error:
-        raise ValueError(
-            "exponents must be a nonnegative integer matrix matching sample dimensions"
-        ) from error
+    numeric_powers = _real_numeric_array(exponents, "exponents")
     if (
         numeric_powers.ndim != 2
         or numeric_powers.shape[1] != x.shape[1]
@@ -197,9 +201,35 @@ class PolynomialSurrogate:
     ``n_samples``-by-``n_terms`` feature matrix, ``8 * n_samples * n_terms`` bytes, and
     the least-squares solve takes on the order of ``n_samples * n_terms**2`` operations.
 
+    Parameters
+    ----------
+    degree : int, default=2
+        Nonnegative maximum total degree.
+    maximum_terms : int, default=100000
+        Positive enumeration budget for the basis.
+
+    Attributes
+    ----------
+    design_samples, measures : ndarray or None
+        Accepted finite training data, one row per sample. None before fitting.
+    exponents : ndarray of int or None
+        Exponent rows of the fitted basis, from :func:`polynomial_exponents`.
+    coefficients : ndarray of shape (n_terms, n_measures) or None
+        Fitted coefficients, one row per basis term.
+
+    Raises
+    ------
+    TypeError
+        If ``degree`` or ``maximum_terms`` is not an integer.
+    ValueError
+        If ``degree`` is negative or ``maximum_terms`` is below one.
+
+    Notes
+    -----
     A monomial multiplies coordinates raised to integer powers. Total degree is the sum
-    of those powers.
-    Least squares fits coefficients by minimizing squared response errors.
+    of those powers. Least squares fits coefficients by minimizing squared response
+    errors. When the feature matrix is rank deficient, for example with fewer samples
+    than terms, :func:`numpy.linalg.lstsq` returns the minimum-norm coefficients.
     """
 
     degree: int = 2
@@ -210,9 +240,8 @@ class PolynomialSurrogate:
     coefficients: FloatArray | None = field(default=None, init=False)
 
     def __post_init__(self) -> None:
-        if isinstance(self.degree, bool) or not isinstance(self.degree, int) or self.degree < 0:
-            raise ValueError("degree must be a nonnegative integer")
-        _positive_integer(self.maximum_terms, "maximum_terms")
+        self.degree = validate_integer(self.degree, "degree", minimum=0)
+        self.maximum_terms = validate_integer(self.maximum_terms, "maximum_terms", minimum=1)
 
     def fit(self, design_samples: FloatArray, measures: FloatArray) -> Self:
         """Fit total-degree polynomial coefficients by least squares.
@@ -228,6 +257,11 @@ class PolynomialSurrogate:
         -------
         Self
             This fitted polynomial model.
+
+        Raises
+        ------
+        ValueError
+            If no training row is finite or the basis exceeds ``maximum_terms``.
 
         Notes
         -----
@@ -261,6 +295,12 @@ class PolynomialSurrogate:
         -------
         Self
             This refitted polynomial model.
+
+        Raises
+        ------
+        ValueError
+            If no new row is finite, the new data widths differ from the fitted widths, or
+            the basis exceeds ``maximum_terms``.
         """
         x, y = _appended_training_matrices(
             design_samples, measures, self.design_samples, self.measures
@@ -273,12 +313,19 @@ class PolynomialSurrogate:
         Parameters
         ----------
         design_samples : ndarray of shape (n_samples, n_dimensions)
-            Sample-major (one row per sample) query designs.
+            Finite sample-major (one row per sample) query designs.
 
         Returns
         -------
         Prediction
             Polynomial means of shape ``(n_samples, n_measures)`` without uncertainty.
+
+        Raises
+        ------
+        RuntimeError
+            If the model has not been fitted.
+        ValueError
+            If the queries are not finite or their width differs from the fitted width.
         """
         if self.coefficients is None or self.exponents is None or self.design_samples is None:
             raise RuntimeError("the surrogate has not been fitted")

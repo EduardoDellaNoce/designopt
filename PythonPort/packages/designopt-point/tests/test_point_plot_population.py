@@ -10,7 +10,6 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -46,20 +45,6 @@ from designopt.point.results import (
     PopulationIteration,
     PopulationOptimizationResult,
 )
-
-
-@pytest.fixture(autouse=True)
-def owned_figures() -> Iterator[None]:
-    """Close only the figures that the current test creates.
-
-    Cleanup runs after success or failure. Figures that existed before the test stay open.
-    """
-    existing = set(plt.get_fignums())
-    try:
-        yield
-    finally:
-        for number in set(plt.get_fignums()) - existing:
-            plt.close(number)
 
 
 def _styles(**overrides: dict[str, object]) -> ProgressStyleOptions:
@@ -177,7 +162,7 @@ def test_population_observed_limits_enclose_shifted_samples() -> None:
     result = genetic_algorithm(
         problem,
         options=GeneticAlgorithmOptions(
-            max_iterations=1, population_size=4, generator=np.random.default_rng(3)
+            max_iterations=1, population_size=4, rng=np.random.default_rng(3)
         ),
     )
     plotted = plot_population_progress(

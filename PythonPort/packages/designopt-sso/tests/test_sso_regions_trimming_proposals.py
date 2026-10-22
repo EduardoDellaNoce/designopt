@@ -16,9 +16,9 @@ from dataclasses import FrozenInstanceError, replace
 import numpy as np
 import pytest
 
+from designopt.core.geometry import Box
 from designopt.sso import (
     BoundingBoxRegion,
-    Box,
     ConvexHullRegion,
     CornerRemovalRegion,
     CornerTrimmingOptions,

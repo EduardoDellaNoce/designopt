@@ -1,29 +1,20 @@
-"""Minimize a bounded scalar objective with projected limited-memory
-Broyden-Fletcher-Goldfarb-Shanno (BFGS) updates.
+"""Minimize bounded objectives with limited-memory Broyden-Fletcher-Goldfarb-Shanno (BFGS) steps.
 
-Accept one continuous starting point, finite bounds, and optional analytic
-gradients.
-Return the retained design, evaluator scalar, termination evidence, counts, and
-curvature/search history.
-Project outward directions at active bounds, including points within eight
-relative machine epsilons of a bound.
-If the proposed direction is unsuitable, clear its curvature memory and use
-projected negative-gradient motion.
-Use bounded Armijo backtracking to require strict objective improvement and
-sufficient decrease.
-If a memory-based search fails, clear the memory and retry once with projected
-negative-gradient motion.
-Stop when the infinity norm of x - clip(x - g) meets gradient_tolerance.
-Check final configured constraint feasibility separately.
+Accept one continuous starting point, finite bounds, and optional analytic gradients. Return the
+retained design, evaluator scalar, termination evidence, counts, and curvature/search history.
+Project outward directions at active bounds, including points within eight relative machine epsilons
+of a bound. If the proposed direction is unsuitable, clear its curvature memory and use projected
+negative-gradient motion. Use bounded Armijo backtracking to require strict objective improvement
+and sufficient decrease. If a memory-based search fails, clear the memory and retry once with
+projected negative-gradient motion. Stop when the infinity norm of x - clip(x - g) meets
+gradient_tolerance. Check final configured constraint feasibility separately.
 
-Store at most m displacement pairs s = x_new - x and y = g_new - g.
-The backward loop uses alpha_i = rho_i s_i.T q, where rho_i = 1/(s_i.T y_i).
-Scale its residual by gamma = s.T y/(y.T y), then reconstruct the
-inverse-Hessian product in a forward loop.
-Storage and calculation cost O(m*n), where n is the variable count, without a
-dense inverse Hessian.
-Store a new pair only when its relative curvature passes the guard.
-Armijo sufficient decrease alone does not ensure positive curvature.
+Store at most m displacement pairs s = x_new - x and y = g_new - g. The backward loop uses alpha_i =
+rho_i s_i.T q, where rho_i = 1/(s_i.T y_i). Scale its residual by gamma = s.T y/(y.T y), then
+reconstruct the inverse-Hessian product in a forward loop. Storage and calculation cost O(m*n),
+where n is the variable count, without a dense inverse Hessian. Store a new pair only when its
+relative curvature passes the guard. Armijo sufficient decrease alone does not ensure positive
+curvature.
 
 This projected method has no generalized Cauchy-point or bound-constrained
 subspace minimization used by L-BFGS-B.
@@ -59,12 +50,12 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from designopt.core.arrays import ImmutableArrayRecord
+from designopt.core.arrays import FloatArray, ImmutableArrayRecord
+from designopt.core.validation import validate_integer
 from designopt.point._accounting import account_evaluations
 from designopt.point.evaluation import EvaluationOptions, ObjectiveEvaluator
 from designopt.point.methods._gradient import GradientFunction, _gradient, _single_initial_point
-from designopt.point.options import _validate_integer
-from designopt.point.problem import FloatArray, OptimizationProblem, _normalize_real_fields
+from designopt.point.problem import OptimizationProblem, _normalize_real_fields
 from designopt.point.results import (
     EvaluationCounts,
     GradientIteration,
@@ -79,31 +70,25 @@ from designopt.point.results import (
 
 @dataclass(frozen=True, slots=True, eq=False)
 class LimitedMemoryBFGSOptions(ImmutableArrayRecord):
-    """Configure projected limited-memory Broyden-Fletcher-Goldfarb-Shanno (BFGS)
-    optimization.
+    """Configure projected limited-memory Broyden-Fletcher-Goldfarb-Shanno (BFGS) optimization.
 
-    Default to memory_size=10, max_iterations=200, and gradient_tolerance=1e-6.
-    Use curvature_tolerance=1e-10 to guard positive displacement/gradient-change
-    curvature.
-    Default Armijo fraction=1e-4 and contraction factor=0.5 require decreasing
-    bounded trials.
-    Permit 40 trials per search and one projected-gradient retry after a
-    memory-based failure.
-    Retention and callbacks remain independent of curvature memory.
+    Default to memory_size=10, max_iterations=200, and gradient_tolerance=1e-6. Use
+    curvature_tolerance=1e-10 to guard positive displacement/gradient-change curvature. Default
+    Armijo fraction=1e-4 and contraction factor=0.5 require decreasing bounded trials. Permit 40
+    trials per search and one projected-gradient retry after a memory-based failure. Retention and
+    callbacks remain independent of curvature memory.
 
-    A secant pair stores one design displacement and its gradient change.
-    Two loops apply the inverse-curvature estimate from those pairs.
-    The projected-gradient infinity norm measures the largest remaining bound-feasible first-order
-    component.
-    Armijo backtracking shortens a trial until actual decrease meets a fraction of predicted
-    decrease.
+    A secant pair stores one design displacement and its gradient change. Two loops apply the
+    inverse-curvature estimate from those pairs. The projected-gradient infinity norm measures the
+    largest remaining bound-feasible first-order component. Armijo backtracking shortens a trial
+    until actual decrease meets a fraction of predicted decrease.
 
     Attributes
     ----------
     memory_size : int
         Maximum retained displacement/gradient-change pairs, at least one.
     max_iterations : int
-        Maximum attempted optimization steps.
+        Maximum attempted optimization steps. A nonnegative integer.
     gradient_tolerance : float
         Infinity-norm tolerance on the projected gradient mapping.
     gradient_step : float
@@ -118,7 +103,11 @@ class LimitedMemoryBFGSOptions(ImmutableArrayRecord):
         Maximum trials per Armijo search, at least one. A failed search with
         stored curvature pairs permits one restarted steepest-descent search.
     history_stride : int
-        Retain first, latest, and each stride-th iteration.
+        Retain first, latest, and each stride-th iteration. A positive integer.
+    history_limit : int | None
+        Maximum retained iteration records after stride thinning. None keeps every selected
+        record; a positive cap keeps the most recent records. Counts and ``n_iterations`` still
+        include every iteration.
     evaluation : EvaluationOptions
         Scalarization and optional constraint terms.
     stop_callback : StopCallback | None
@@ -134,15 +123,15 @@ class LimitedMemoryBFGSOptions(ImmutableArrayRecord):
     step_contraction_factor: float = 0.5
     max_line_search_iterations: int = 40
     history_stride: int = 1
+    history_limit: int | None = None
     evaluation: EvaluationOptions = field(default_factory=EvaluationOptions)
     stop_callback: StopCallback | None = None
 
     def __post_init__(self) -> None:
         """Validate memory, backtracking, and projected-gradient controls.
 
-        Require positive memory and search limits, valid decrease factors, and finite
-        derivative steps.
-        Positive curvature guards make stored secant pairs usable by the two-loop recursion.
+        Require positive memory and search limits, valid decrease factors, and finite derivative
+        steps. Positive curvature guards make stored secant pairs usable by the two-loop recursion.
 
         Raises
         ------
@@ -153,8 +142,10 @@ class LimitedMemoryBFGSOptions(ImmutableArrayRecord):
         """
         _normalize_real_fields(self)
         for name in ("memory_size", "max_line_search_iterations", "history_stride"):
-            _validate_integer(getattr(self, name), name, 1)
-        _validate_integer(self.max_iterations, "max_iterations", 0)
+            validate_integer(getattr(self, name), name, minimum=1)
+        validate_integer(self.max_iterations, "max_iterations", minimum=0)
+        if self.history_limit is not None:
+            validate_integer(self.history_limit, "history_limit", minimum=1)
         if not np.isfinite(self.gradient_tolerance) or self.gradient_tolerance < 0.0:
             raise ValueError("gradient_tolerance must be finite and nonnegative.")
         if not np.isfinite(self.gradient_step) or self.gradient_step <= 0.0:
@@ -175,20 +166,16 @@ class LimitedMemoryBFGSOptions(ImmutableArrayRecord):
 class LimitedMemoryBFGSIteration(GradientIteration):
     """Record the curvature memory and searches used by one limited-memory step.
 
-    memory_steps and memory_gradient_changes contain direction pairs in
-    oldest-first order, shape (stored_pairs, n_variables).
-    initial_inverse_scale is gamma in the two-loop recursion.
+    memory_steps and memory_gradient_changes contain direction pairs in oldest-first order, shape
+    (stored_pairs, n_variables). initial_inverse_scale is gamma in the two-loop recursion.
     memory_reset reports a descent safeguard or a restart after search failure.
-    discarded_search_direction and discarded_line_search retain a failed
-    memory-based attempt when a projected-gradient retry was required.
-    Both discarded fields are None otherwise.
-    The regular direction and line-search fields describe the final attempt; memory
-    fields describe the pairs used for it.
-    curvature stores the accepted displacement/gradient-change inner product, or
-    None when no step was accepted.
-    update_applied records the curvature-guard decision, and next_memory_size
-    includes oldest-pair removal.
-    All arrays and search records are read-only copies of the recorded state.
+    discarded_search_direction and discarded_line_search retain a failed memory-based attempt when a
+    projected-gradient retry was required. Both discarded fields are None otherwise. The regular
+    direction and line-search fields describe the final attempt; memory fields describe the pairs
+    used for it. curvature stores the accepted displacement/gradient-change inner product, or None
+    when no step was accepted. update_applied records the curvature-guard decision, and
+    next_memory_size includes oldest-pair removal. All arrays and search records are read-only
+    copies of the recorded state.
     """
 
     memory_steps: FloatArray
@@ -209,24 +196,18 @@ def limited_memory_bfgs(
     options: LimitedMemoryBFGSOptions | None = None,
     gradient_function: GradientFunction | None = None,
 ) -> GradientOptimizationResult:
-    """Minimize a bounded evaluator scalar with limited-memory
-    Broyden-Fletcher-Goldfarb-Shanno (BFGS) updates.
+    """Minimize a bounded scalar with limited-memory Broyden-Fletcher-Goldfarb-Shanno (BFGS).
 
-    Use the configured analytic gradient or bound-aware finite differences.
-    Store only the selected recent displacement/gradient pairs and apply them
-    through a two-loop recursion.
-    Project directions at active bounds and require improving Armijo steps.
-    Return the retained candidate, evaluator value, counts, and curvature/search
-    history.
-    Convergence uses the projected-gradient infinity norm, followed by final
-    configured constraint feasibility.
+    Use the configured analytic gradient or bound-aware finite differences. Store only the selected
+    recent displacement/gradient pairs and apply them through a two-loop recursion. Project
+    directions at active bounds and require improving Armijo steps. Return the retained candidate,
+    evaluator value, counts, and curvature/search history. Convergence uses the projected-gradient
+    infinity norm, followed by final configured constraint feasibility.
 
-    A secant pair stores one design displacement and its gradient change.
-    Two loops apply the inverse-curvature estimate from those pairs.
-    The projected-gradient infinity norm measures the largest remaining bound-feasible first-order
-    component.
-    Armijo backtracking shortens a trial until actual decrease meets a fraction of predicted
-    decrease.
+    A secant pair stores one design displacement and its gradient change. Two loops apply the
+    inverse-curvature estimate from those pairs. The projected-gradient infinity norm measures the
+    largest remaining bound-feasible first-order component. Armijo backtracking shortens a trial
+    until actual decrease meets a fraction of predicted decrease.
 
     Parameters
     ----------
@@ -235,7 +216,7 @@ def limited_memory_bfgs(
     options : LimitedMemoryBFGSOptions | None
         Memory, Armijo search, evaluation, stationarity, and history controls.
     gradient_function : GradientFunction | None
-        Optional ``(scalar, copied_point, relative_step) -> gradient`` callback.
+        Optional ``(scalar, copied_point) -> gradient`` callback.
         Differentiate the complete evaluator scalar, including configured
         scalarization and constraint terms. Return one finite real component per
         variable; the result is flattened to shape ``(n_variables,)``.
@@ -265,7 +246,12 @@ def limited_memory_bfgs(
     for iteration in range(1, options.max_iterations + 1):
         if gradient is None:
             gradient = _gradient(
-                evaluator.scalar, current, options.gradient_step, gradient_function, problem.bounds
+                evaluator.scalar,
+                current,
+                options.gradient_step,
+                gradient_function,
+                problem.bounds,
+                value_at_point=current_value,
             )
             gradient_count += 1
         projected_mapping = current - problem.bounds.clip(current - gradient)[0]
@@ -379,6 +365,7 @@ def limited_memory_bfgs(
                 options.gradient_step,
                 gradient_function,
                 problem.bounds,
+                value_at_point=next_value,
             )
             gradient_count += 1
             displacement = next_point - current
@@ -423,7 +410,7 @@ def limited_memory_bfgs(
             next_memory_size=len(steps),
         )
         history.append(record)
-        _retain_history(history, options.history_stride)
+        _retain_history(history, options.history_stride, options.history_limit)
         current, current_value, current_record = next_point, next_value, next_record
         gradient = next_gradient
         if options.stop_callback is not None and options.stop_callback(record):

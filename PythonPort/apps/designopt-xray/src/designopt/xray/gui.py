@@ -1,13 +1,11 @@
 """Display solution-box projections and controls in a Matplotlib graphical user interface (GUI).
 
 Bind an XRayDomain configuration to an XRaySession. Evaluate or optimize the box, move bounds,
-activate requirements, and inspect samples.
-Export current projection and optimization evidence with the figures.
-The engine retains model configuration and numeric evidence. XRayViewState retains windows and
-controls.
-A rendering implementation without a display supports tests, batch rendering, and use inside another
-application.
-Recorded evidence cannot capture hidden state inside custom model functions.
+activate requirements, and inspect samples. Export current projection and optimization
+evidence with the figures. The engine retains model configuration and numeric evidence. The
+controller retains its windows and controls. A rendering implementation without a display
+supports tests, batch rendering, and use inside another application. Recorded evidence cannot
+capture hidden state inside custom model functions.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -24,7 +22,7 @@ from math import ceil
 from pathlib import Path
 from threading import get_ident
 from typing import Any, cast
-from weakref import WeakValueDictionary
+from weakref import ReferenceType, WeakKeyDictionary, WeakValueDictionary, ref
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -36,6 +34,7 @@ from matplotlib.patches import Rectangle
 from matplotlib.widgets import Button, CheckButtons, RangeSlider, TextBox
 
 from designopt.sso.models import ProjectionEvaluation
+from designopt.sso.plotting import plot_projection
 from designopt.sso.xray import (
     XRayDomain,
     XRayOptimizationResult,
@@ -58,112 +57,245 @@ from ._jobs import (
     XRayJobTimedOut,
 )
 from ._rendering import XRayRenderPlan, XRayRenderPolicy
-from ._view import XRayViewState, _Boundary
 
 type SelectionCallback = Callable[[np.ndarray], None]
 
 _SESSION_CONTROLLERS: WeakValueDictionary[int, XRayController] = WeakValueDictionary()
+
+# Each session maps to a weak reference to the job service of its newest controller. A weak
+# reference does not keep its object alive. A dropped session releases its entry, and a job
+# service lives only while its controller or its running worker thread uses it. A worker holds
+# its service until its job returns, so the entry still finds a service whose worker runs the
+# model after its window closed.
+_SESSION_JOB_SERVICES: WeakKeyDictionary[XRaySession, ReferenceType[XRayJobService]] = (
+    WeakKeyDictionary()
+)
+
+
+@dataclass(frozen=True, slots=True)
+class _Boundary:
+    """Identify a design variable, its lower or upper bound, and the line orientation.
+
+    The controller uses this record to move the same bound across its projections.
+
+    Attributes
+    ----------
+    variable : int
+        Zero-based design-variable index.
+    is_lower : bool
+        True for the lower solution bound, False for the upper one.
+    vertical : bool
+        True when the bound line is vertical, that is, when the variable is on the
+        horizontal axis.
+    """
+
+    variable: int
+    is_lower: bool
+    vertical: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _RenderStamp:
+    """Record the projection result that a completely rendered controller figure shows.
+
+    A render stamp lets the controller check that the figure and the retained numeric
+    evidence describe the same samples before it reports readiness or exports both.
+
+    Attributes
+    ----------
+    projection_result : XRayProjectionResult or None
+        Session result whose samples the figure shows, or None when the figure shows no
+        projection result.
+    """
+
+    projection_result: XRayProjectionResult | None
 
 
 @dataclass(eq=False, slots=True, weakref_slot=True)
 class XRayController:
     """Coordinate an X-Ray domain, session, and Matplotlib graphical user interface (GUI).
 
-    An interactive rendering implementation supports sliders, draggable bounds, sample selection,
-    requirement
-    activation, optimization, and export.
-    Matplotlib's Agg implementation renders pixels and exports images without a window system.
-    Quantities of interest (QoIs) are model outputs with configured acceptance limits.
-    The controller stores view handles separately from engine evidence.
-    Synchronous work finishes before its method returns. Asynchronous work continues after return.
-    A seed initializes a random generator. Its state records the position in its sequence of draws.
+    An interactive rendering implementation supports sliders, draggable bounds, sample
+    selection, requirement activation, optimization, and export. Matplotlib's Agg
+    implementation renders pixels and exports images without a window system. Quantities of
+    interest (QoIs) are model outputs with configured acceptance limits. A handle is a Python
+    reference to a figure, axes, widget, or plotted object. The controller stores its window
+    and widget handles; the engine session stores the numeric evidence. Synchronous work
+    finishes before its method returns. Asynchronous work continues after return.
 
     Parameters
     ----------
     domain : XRayDomain
-        Changeable domain configuration containing variables, quantities of
-        interest, solution/design boxes, and display options.
+        Changeable domain configuration containing variables, quantities of interest,
+        solution/design boxes, and display options.
     runtime : XRaySession
         Evaluation and optimization state associated with ``domain``.
-    rng : numpy.random.Generator, optional
-        Random generator used for projection samples, requirement-color
-        selection, and box optimization.
+    rng : numpy.random.Generator | int | None, default=None
+        Source of the child seeds of projection sampling, random requirement-color
+        selection, and box optimization. A seed is an integer that sets the initial state of
+        a random generator. Each model computation draws one child seed. Construction converts
+        ``rng`` once with ``numpy.random.default_rng``: a Generator is used directly, a
+        nonnegative integer seed creates a new generator, and None draws fresh
+        operating-system entropy. The field keeps the supplied value.
     selection_callbacks : list of callable, optional
         Observers called with a defensive copy of a selected full design.
     job_service : XRayJobService, optional
-        Worker service owned and shut down by this controller.
+        Worker service owned and shut down by this controller. The default creates one.
     render_policy : XRayRenderPolicy, optional
-        Canvas and export admission policy, separate from numerical engine limits.
+        Canvas and export admission policy, separate from numerical engine limits. The
+        default is ``XRayRenderPolicy()``.
     synchronous_initial : bool, default=True
-        Whether direct controller construction completes its first evaluation before returning.
-        The public factory selects its default from show instead.
+        Whether direct controller construction completes its first evaluation before
+        returning. :func:`create_xray_gui` selects its default from its ``show`` argument
+        instead.
 
     Attributes
     ----------
     figure : matplotlib.figure.Figure
-        Figure owned by this controller.
+        Main figure owned by this controller. Reading it before construction finishes or
+        after ``close`` raises ``RuntimeError``.
     axes : dict[tuple[int, int], matplotlib.axes.Axes]
-        Projection axes keyed by zero-based design-variable pairs.
+        Projection axes keyed by zero-based design-variable pairs. Empty after ``close``.
     sliders : tuple[matplotlib.widgets.RangeSlider, ...]
         Solution-bound sliders for the current variable page, with at most six per page.
         Change the variable page to access the remaining design variables.
     buttons : dict[str, matplotlib.widgets.Button]
-        Update, optimize, and save controls.
+        Command and navigation buttons keyed by command name, such as ``"update"``.
     qoi_checkboxes : matplotlib.widgets.CheckButtons or None
-        Requirement activation controls when quantities of interest exist.
+        Requirement activation controls of the current page, or None when the domain has
+        no quantities of interest.
+    editor_figure : matplotlib.figure.Figure or None
+        Exact-configuration editor window, or None before ``open_editor`` and after the
+        controller closed it. A window that the user closed can keep its handle until
+        ``open_editor`` checks it.
+    editors : dict[str, matplotlib.widgets.TextBox]
+        Text fields of the current editor page, keyed ``"kind:row:column"``.
     last_error : Exception or None
-        Most recent recoverable evaluation, optimization, or save failure.
+        Most recent recoverable evaluation, rendering, optimization, or save failure.
+    last_render_plan : XRayRenderPlan or None
+        Most recent accepted canvas plan of the main window, or None before the first plan.
 
     Notes
     -----
-    Construction builds the figure. ``synchronous_initial=True`` completes the
-    initial projection before returning; false starts a background job. The
-    public factory defaults to asynchronous initial work when ``show=True``
-    and synchronous work when ``show=False``. Inspect ``ready``, ``active_job``
-    and ``last_error``; an interactive canvas polls automatically, while a
-    caller without a display uses ``poll_jobs()``. The supplied random number generator (RNG)
-    advances during
-    synchronous work. Background submission advances it to draw a child seed
-    and uses an independently seeded worker generator.
+    Construction builds the figure. ``synchronous_initial=True`` completes the initial
+    projection before returning; false starts a background job. The public factory defaults
+    to asynchronous initial work when ``show=True`` and synchronous work when ``show=False``.
+    Inspect ``ready``, ``active_job`` and ``last_error``; an interactive canvas polls
+    automatically, while a caller without a display uses ``poll_jobs()``.
+
+    Every model computation, synchronous or in the background, draws one child seed from
+    the supplied random number generator (RNG) and computes with a new generator from that
+    seed. One derivation for both paths means that the same seed gives the same samples with
+    and without a display.
+
     Model work runs one computation at a time. Widgets submit background jobs. The public
     methods that edit model inputs or evaluate (the ``set_*`` methods, ``refresh`` with
     evaluation, and ``optimize``) work synchronously and raise ``RuntimeError`` while a
     background job runs. The job evaluates a copy of the earlier inputs with the same model
     object, so a second evaluation would call that model from two threads at once.
+
     A session owns one controller at a time. Reusing a session closes its previous
     controller before binding the new domain. Earlier windows and worker events
-    therefore cannot change replacement session evidence.
+    therefore cannot change replacement session evidence. A worker can still run the model
+    after its controller closed, for example after the user closed the window, because
+    Python cannot stop a running thread. Construction therefore raises ``RuntimeError``,
+    before it closes or rebinds anything, while the worker of an earlier controller of the
+    same session still runs.
+
+    The figure and the retained evidence must show the same samples. Every redraw first
+    invalidates a render stamp, a record of the projection result that the figure shows. It
+    commits the stamp only when every retained projection has its own axes and the canvas
+    finished drawing. ``ready`` and ``save`` require a committed stamp that names the
+    session's current projection result.
+
     Controllers use identity equality and hashing. Callback registries can therefore retain
     weak references to these mutable owners without hashing their arrays or session fields.
     """
 
     domain: XRayDomain
     runtime: XRaySession
-    rng: np.random.Generator = field(default_factory=np.random.default_rng)
+    rng: np.random.Generator | int | None = None
     selection_callbacks: list[SelectionCallback] = field(default_factory=list)
     job_service: XRayJobService = field(default_factory=XRayJobService, repr=False)
-    view: XRayViewState = field(init=False, default_factory=XRayViewState)
     render_policy: XRayRenderPolicy = field(default_factory=XRayRenderPolicy)
     last_render_plan: XRayRenderPlan | None = field(init=False, default=None)
+    axes: dict[tuple[int, int], Axes] = field(init=False, default_factory=dict, repr=False)
+    sliders: tuple[RangeSlider, ...] = field(init=False, default=(), repr=False)
+    buttons: dict[str, Button] = field(init=False, default_factory=dict, repr=False)
+    qoi_checkboxes: CheckButtons | None = field(init=False, default=None, repr=False)
+    editor_figure: Figure | None = field(init=False, default=None, repr=False)
+    editors: dict[str, TextBox] = field(init=False, default_factory=dict, repr=False)
+    last_error: Exception | None = field(init=False, default=None)
+    # Window state that only the controller methods use.
+    _figure: Figure | None = field(init=False, default=None, repr=False)
+    _status_artist: object | None = field(init=False, default=None, repr=False)
+    _boundary_lines: dict[Line2D, _Boundary] = field(init=False, default_factory=dict, repr=False)
+    _boundary_patches: dict[Rectangle, _Boundary] = field(
+        init=False, default_factory=dict, repr=False
+    )
+    _active_drag: _Boundary | None = field(init=False, default=None, repr=False)
+    _drag_axes: Axes | None = field(init=False, default=None, repr=False)
+    _qoi_widget_status: tuple[bool, ...] = field(init=False, default=(), repr=False)
+    _variable_page: int = field(init=False, default=0, repr=False)
+    _qoi_page: int = field(init=False, default=0, repr=False)
+    _editor_buttons: list[Button] = field(init=False, default_factory=list, repr=False)
+    _editor_kind: str = field(init=False, default="Design", repr=False)
+    _editor_page: int = field(init=False, default=0, repr=False)
+    _editor_focus: int = field(init=False, default=0, repr=False)
+    _slider_callback_enabled: bool = field(init=False, default=True, repr=False)
     _job_timer: TimerBase = field(init=False)
     _active_job: XRayJobHandle | None = field(init=False, default=None)
     _ui_thread_identifier: int = field(init=False)
     _closed: bool = field(init=False, default=False)
+    _render_stamp: _RenderStamp | None = field(init=False, default=None)
+    # The generator converted from rng; every model computation draws its child seed here.
+    _generator: np.random.Generator = field(init=False, repr=False)
 
     synchronous_initial: bool = True
 
     def __post_init__(self) -> None:
-        """Validate domain state, build controls, and evaluate projections."""
+        """Validate domain state, claim the session, build controls, and evaluate projections.
+
+        Raises
+        ------
+        ValueError
+            If the domain has no design variables or the canvas exceeds its limits.
+        TypeError
+            If ``render_policy`` is not an ``XRayRenderPolicy``.
+        RuntimeError
+            If the worker of an earlier controller of the same session still runs. The
+            earlier controller and the session stay unchanged.
+
+        Notes
+        -----
+        The session check uses ``_SESSION_JOB_SERVICES``, not the earlier controller. A
+        closed controller leaves the controller registry at once, but its worker can still be
+        inside a model call; the job service records that call until it returns.
+        """
 
         if not self.domain.variables:
             raise ValueError("Box X-Ray GUI requires at least one design variable")
         if not isinstance(self.render_policy, XRayRenderPolicy):
             raise TypeError("render_policy must be XRayRenderPolicy")
+        self._generator = np.random.default_rng(self.rng)
         self._ui_thread_identifier = get_ident()
+        previous_reference = _SESSION_JOB_SERVICES.get(self.runtime)
+        previous_service = None if previous_reference is None else previous_reference()
+        if previous_service is not None and previous_service.is_running():
+            # Release only this controller's own worker. A service shared with the earlier
+            # controller belongs to its running job, so this refusal must not cancel it.
+            if self.job_service is not previous_service:
+                self.job_service.shutdown(wait=False)
+            self._closed = True
+            raise RuntimeError(
+                "a background job of an earlier X-Ray controller still runs the model of this "
+                "session; cancel it and wait until it returns before creating a new controller"
+            )
         previous_controller = _SESSION_CONTROLLERS.get(id(self.runtime))
         if previous_controller is not None:
             previous_controller.close(wait=False)
         _SESSION_CONTROLLERS[id(self.runtime)] = self
+        _SESSION_JOB_SERVICES[self.runtime] = ref(self.job_service)
         self.runtime.bind_domain(self.domain)
         try:
             self._build_figure()
@@ -181,118 +313,27 @@ class XRayController:
     def figure(self) -> Figure:
         """Return the main figure owned by this controller.
 
-        Raise RuntimeError if construction has not created the figure.
-
         Returns
         -------
         matplotlib.figure.Figure
-            Main window handle retained by the view state.
+            Main window handle.
 
         Raises
         ------
         RuntimeError
-            If the main figure is unavailable before construction or after closure.
-        """
-        if self.view.figure is None:
-            raise RuntimeError("X-Ray figure has not been constructed")
-        return self.view.figure
-
-    @property
-    def axes(self) -> dict[tuple[int, int], Axes]:
-        """Return projection axes indexed by zero-based variable pairs.
-
-        The returned dictionary belongs to this controller's view state.
-
-        Returns
-        -------
-        dict[tuple[int, int], matplotlib.axes.Axes]
-            Current projection axes, keyed by their zero-based variable pairs.
-        """
-        return self.view.axes
-
-    @property
-    def sliders(self) -> tuple[RangeSlider, ...]:
-        """Return the solution-bound sliders on the current variable page.
-
-        The view state retains the widgets and their configured functions.
-
-        Returns
-        -------
-        tuple[matplotlib.widgets.RangeSlider, ...]
-            Current-page sliders in their configured variable order.
-        """
-        return self.view.sliders
-
-    @property
-    def buttons(self) -> dict[str, Button]:
-        """Return this controller's command buttons by name.
-
-        The view state owns these Matplotlib widgets.
-
-        Returns
-        -------
-        dict[str, matplotlib.widgets.Button]
-            Current command and navigation widgets, keyed by controller command names.
-        """
-        return self.view.buttons
-
-    @property
-    def qoi_checkboxes(self) -> CheckButtons | None:
-        """Return the visible quantity-of-interest (QoI) activation checkboxes, or None.
-
-        The view state owns this widget; the domain stores the active requirement flags.
-
-        Returns
-        -------
-        matplotlib.widgets.CheckButtons or None
-            Current-page activation widget, or None when no activation widget is retained.
-        """
-        return self.view.qoi_checkboxes
-
-    @property
-    def editor_figure(self) -> Figure | None:
-        """Return the retained configuration-editor figure, or None.
-
-        The controller owns the editor window separately from the main figure.
-
-        Returns
-        -------
-        matplotlib.figure.Figure or None
-            Retained editor handle, or None before opening or after controller-managed closure.
+            If the figure does not exist yet (during construction) or no longer exists
+            (after ``close``).
 
         Notes
         -----
-        External window closure can leave its handle retained. open_editor checks whether that
-        figure still exists before recreating the editor.
+        The controller creates the figure during construction and releases it in
+        ``close``. Between these two events the figure always exists, so this accessor
+        returns a ``Figure`` instead of ``Figure | None``, and a closed controller reports
+        its state instead of returning a released window.
         """
-        return self.view.editor_figure
-
-    @property
-    def editors(self) -> dict[str, TextBox]:
-        """Return the current numeric and text editor fields by their keys.
-
-        The view state stores these fields for complete-row validation.
-
-        Returns
-        -------
-        dict[str, matplotlib.widgets.TextBox]
-            Current-page fields keyed by editor kind, record index, and field name.
-        """
-        return self.view.editors
-
-    @property
-    def last_error(self) -> Exception | None:
-        """Return the most recent recoverable controller error, or None.
-
-        Evaluation, rendering, optimization, and safe-export operations store failures in view
-        state.
-
-        Returns
-        -------
-        Exception or None
-            Retained recoverable failure, or None after successful recovery or error clearing.
-        """
-        return self.view.last_error
+        if self._figure is None:
+            raise RuntimeError("the X-Ray figure does not exist before construction or after close")
+        return self._figure
 
     @property
     def active_job(self) -> XRayJobHandle | None:
@@ -312,8 +353,8 @@ class XRayController:
     def ready(self) -> bool:
         """Return whether current projection evidence is ready for use.
 
-        Require an open controller, no active job, no recorded error, and nonempty projections.
-        Projection identity and revision must match the current domain.
+        Require an open controller, no active job, nonempty projections, a figure that shows
+        those projections, and producing inputs that match the current inputs.
 
         Returns
         -------
@@ -322,18 +363,39 @@ class XRayController:
 
         Notes
         -----
-        Identity and revision detect domain replacement and recorded edits. Declared producing
-        inputs also detect model changes that bypass domain setters. Hidden model state remains
-        unverifiable unless the model declares it.
+        ``last_error`` does not affect readiness. A failed evaluation keeps the earlier
+        projections, and a failed save changes no evidence, so the retained projections stay
+        usable while they are current.
+
+        The producing inputs of the retained result are compared with the current inputs
+        once. The domain declares its identity and revision among these inputs, so a match
+        also excludes domain replacement and recorded edits. Declared model inputs detect
+        changes that bypass domain setters. Hidden model state remains unverifiable unless
+        the model declares it.
         """
         return (
             not self._closed
             and self.active_job is None
-            and self.view.last_error is None
             and bool(self.runtime.projections)
-            and self.runtime.is_current("projection")
+            and self._figure_shows_retained_projections()
             and bool(self.runtime.result_configuration_status("projection")["inputs_match"])
         )
+
+    def _figure_shows_retained_projections(self) -> bool:
+        """Return whether the last complete redraw shows the session's projection result.
+
+        Returns
+        -------
+        bool
+            True when the render stamp names the current ``runtime.projection_result``.
+
+        Notes
+        -----
+        A missing render stamp means that a redraw is in progress or failed. A stamp for
+        another result means that the session changed its projections after the redraw.
+        """
+        stamp = self._render_stamp
+        return stamp is not None and stamp.projection_result is self.runtime.projection_result
 
     def refresh(self, *, evaluate: bool = True) -> tuple[ProjectionEvaluation, ...]:
         """Re-evaluate projections and redraw plots and box boundaries.
@@ -347,7 +409,8 @@ class XRayController:
         Returns
         -------
         tuple[ProjectionEvaluation, ...]
-            New or cached projection records in the runtime's configured order.
+            The drawn projection records in the runtime's configured order: new records
+            after a successful evaluation, otherwise the retained records.
 
         Raises
         ------
@@ -358,43 +421,50 @@ class XRayController:
 
         Notes
         -----
-        Model errors are captured in :attr:`last_error` and shown in the status
-        area so an interactive window remains usable. They are not re-raised.
-        Redrawing cached evidence moves boundaries without resampling. Edited numerical inputs
-        therefore leave those samples historical until evaluation replaces them.
+        Model errors are captured in :attr:`last_error` and shown in the status area so an
+        interactive window remains usable. They are not re-raised. The figure then keeps
+        showing the retained projections, which the session also keeps, so the figure and an
+        export describe the same samples. Redrawing cached evidence moves boundaries without
+        resampling. Edited numerical inputs therefore leave those samples historical until
+        evaluation replaces them.
+
+        The redraw first invalidates the render stamp. It commits the stamp, with the drawn
+        projection result, only when every retained projection has its own axes and the canvas
+        finished drawing. The canvas draws at once, not at the next idle event, because
+        Matplotlib parses texts such as legend labels only while it draws. A rendering failure,
+        and axes for other pairs after a ``desired_pairs`` edit, are stored in
+        :attr:`last_error` and leave the stamp invalid. ``ready`` is then False and ``save``
+        refuses until a later redraw succeeds.
         """
 
         if evaluate:
             self._require_no_active_job()
-        self.view.last_error = None
+        self._render_stamp = None
+        self.last_error = None
         self._admit_canvas()
         self._sync_qoi_checkboxes()
         if evaluate:
             try:
-                projections = self.runtime.evaluate_projections(rng=self.rng)
-            except Exception as error:  # Retain the error so the window remains available for
-                # correction.
-                self.view.last_error = error
-                projections = ()
-        else:
-            projections = self.runtime.projections
+                self.runtime.evaluate_projections(rng=self._child_rng())
+            except Exception as error:
+                # Retain the error so the window remains available for correction; the
+                # session keeps its earlier projections.
+                self.last_error = error
+        projections = self.runtime.projections
+        drawn_result = self.runtime.projection_result
+        rendered = True
         projection_map = {item.dimensions: item for item in projections}
-        self.view._boundary_lines.clear()
-        self.view._boundary_patches.clear()
-        vertical: dict[int, list[Line2D]] = {
-            index: [] for index in range(len(self.domain.variables))
-        }
-        horizontal: dict[int, list[Line2D]] = {
-            index: [] for index in range(len(self.domain.variables))
-        }
-        for pair, axes in self.view.axes.items():
+        self._boundary_lines.clear()
+        self._boundary_patches.clear()
+        for pair, axes in self.axes.items():
             axes.clear()
             projection = projection_map.get(pair)
             if projection is not None:
                 try:
                     self._plot_projection(axes, projection)
                 except Exception as error:
-                    self.view.last_error = error
+                    self.last_error = error
+                    rendered = False
                     axes.clear()
                     axes.text(
                         0.5,
@@ -405,47 +475,65 @@ class XRayController:
                         wrap=True,
                     )
             self._format_axes(axes, pair)
-            lines = self._plot_boundaries(axes, pair)
-            vertical[pair[0]].extend(lines[:2])
-            horizontal[pair[1]].extend(lines[2:])
-        self.view.draggable_vertical_lines = {
-            index: tuple(lines) for index, lines in vertical.items()
-        }
-        self.view.draggable_horizontal_lines = {
-            index: tuple(lines) for index, lines in horizontal.items()
-        }
-        if self.view.last_error is None:
+            self._plot_boundaries(axes, pair)
+        if projection_map and set(projection_map) != set(self.axes):
+            # The axes come from desired_pairs at construction. After a later pair edit, the
+            # figure has no axes for some retained projections, so it cannot show them.
+            rendered = False
+            if self.last_error is None:
+                self.last_error = ValueError(
+                    "the figure axes show other design-variable pairs than the retained "
+                    "projections; create a new controller to show the changed pairs"
+                )
+        if self.last_error is None:
             if projections and not self.runtime.is_current("projection"):
                 self._set_status("Cached projections are stale; refresh before saving")
             else:
                 self._set_status(f"{len(projections)} projections ready")
         else:
-            self._set_status(str(self.view.last_error), error=True)
-        self.figure.canvas.draw_idle()
+            self._set_status(str(self.last_error), error=True)
+        try:
+            # Render now, not at the next idle event: Matplotlib parses texts such as legend
+            # labels only while it draws, so only a completed draw proves the figure.
+            self.figure.canvas.draw()
+        except Exception as error:  # Keep the window available for correction.
+            self.last_error = error
+            self._set_status(str(error), error=True)
+            rendered = False
+        if rendered:
+            self._render_stamp = _RenderStamp(drawn_result)
         return projections
 
     def optimize(self) -> None:
-        """Run box Solution Space Optimization (SSO), update sliders, and evaluate the new
-        projections.
+        """Run box Solution Space Optimization (SSO), update sliders, and evaluate projections.
 
-        Optimization changes the session's solution box. Store failures in last_error and show them
-        in the status area.
-        Catching these failures keeps the graphical user interface (GUI) available for correction.
+        Optimization changes the session's solution box. The method stores a failure in
+        :attr:`last_error` and shows it in the status area instead of raising it, which keeps
+        the graphical user interface (GUI) available for correction.
+
+        Raises
+        ------
+        RuntimeError
+            If a background job runs; see the class notes.
+
+        Notes
+        -----
         Exploration grows the box before sampling; consolidation samples its current bounds.
-        Trimming uses sampled requirement violations, so unsampled feasibility remains unproved.
-        Raise ``RuntimeError`` while a background job runs.
+        Trimming uses sampled requirement violations, so unsampled feasibility remains
+        unproved. The optimizer and the following projection evaluation each draw one child
+        seed from ``rng``, as a background optimization and its projection job do.
         """
 
         self._require_no_active_job()
         self._set_status("Optimizing…")
         self.figure.canvas.draw_idle()
         try:
-            self.runtime.optimize(rng=self.rng)
+            self.runtime.optimize(rng=self._child_rng())
             self._sync_sliders()
             self.refresh()
-        except Exception as error:  # Keep the graphical user interface usable after a model
-            # failure.
-            self.view.last_error = error
+        except Exception as error:
+            # Keep the graphical user interface usable after a model failure.
+            self.last_error = error
             self._set_status(str(error), error=True)
             self.figure.canvas.draw_idle()
 
@@ -457,16 +545,16 @@ class XRayController:
         variable : int
             Zero-based design-variable index.
         lower, upper : float
-            New solution-box bounds. Domain validation enforces ordering and
-            containment in the design space.
+            New finite solution-box bounds with ``lower <= upper``, inside the variable's
+            design-space interval. Domain validation enforces these conditions.
 
         Raises
         ------
         TypeError
             If ``variable`` is not a non-Boolean integer.
         ValueError
-            If ``variable`` is outside the configured design dimensions.
-            Also raised if the interval violates the domain's box constraints.
+            If ``variable`` is outside the configured design dimensions, or the interval
+            violates the domain's box constraints.
         RuntimeError
             If a background job runs; see the class notes.
         """
@@ -487,17 +575,16 @@ class XRayController:
         variable : int
             Zero-based design-variable index.
         lower, upper : float
-            New outer design-space bounds. They must continue to contain the
-            current solution interval.
+            New finite outer design-space bounds. They must continue to contain the current
+            solution interval.
 
         Raises
         ------
         TypeError
             If ``variable`` is not a non-Boolean integer.
         ValueError
-            If ``variable`` is outside the configured design dimensions.
-            Also raised if the new design space excludes part of the solution box or fails
-            lower-level domain validation.
+            If ``variable`` is outside the configured design dimensions, the new design space
+            excludes part of the solution box, or the bounds fail domain validation.
         RuntimeError
             If a background job runs; see the class notes.
         """
@@ -516,26 +603,30 @@ class XRayController:
     def set_qoi_limits(self, quantity: int, lower: float, upper: float) -> None:
         """Set one raw-measure quantity-of-interest acceptance interval and redraw.
 
-        Require an ordinary evaluator callable or a response method returning raw measures.
-        Evaluators with an evaluate method control their own deficit conversion.
-        They reject this edit.
+        Require an ordinary evaluator callable or a ``response`` method that returns raw
+        measures. An evaluator with an ``evaluate`` method controls its own deficit conversion,
+        so it rejects this edit.
 
         Parameters
         ----------
         quantity : int
-            Zero-based quantity-of-interest index.
+            Zero-based quantity-of-interest (QoI) index.
         lower, upper : float
-            Inclusive acceptable limits. The lower limit must not exceed the
-            upper limit.
+            Inclusive acceptable limits, not NaN, with ``lower <= upper``. A lower limit of
+            ``-inf`` or an upper limit of ``+inf`` leaves that side unbounded. This method
+            accepts a restrictive infinite limit (``lower = +inf`` or ``upper = -inf``). For
+            an active quantity, the deficit conversion then raises ValueError, and
+            :meth:`refresh` stores that error in :attr:`last_error`. An inactive quantity
+            uses unbounded effective limits, so its stored limits take effect only when it
+            becomes active.
 
         Raises
         ------
         TypeError
             If ``quantity`` is not a non-Boolean integer.
         ValueError
-            If ``quantity`` does not identify a configured quantity of interest (QoI).
-            Also raised if ``lower`` exceeds ``upper`` or a limit is otherwise invalid.
-            Evaluators with an ``evaluate`` method also reject changes to measure limits.
+            If ``quantity`` does not identify a configured QoI, ``lower`` exceeds ``upper``, a
+            limit is otherwise invalid, or the evaluator has an ``evaluate`` method.
         RuntimeError
             If a background job runs; see the class notes.
 
@@ -599,7 +690,7 @@ class XRayController:
         parameter : int
             Zero-based design-parameter index.
         value : float
-            Replacement parameter value passed to subsequent mapping calls.
+            Finite replacement parameter value passed to subsequent mapping calls.
 
         Raises
         ------
@@ -626,11 +717,12 @@ class XRayController:
     def select_nearest(self, pair: tuple[int, int], x: float, y: float) -> np.ndarray | None:
         """Select the projected sample nearest an axes coordinate.
 
-        Show the clicked pair's named coordinates first, followed by up to two named quantities.
-        Raw measures show their configured units. Normalized deficits are dimensionless.
-        Report counts of omitted design coordinates and quantities. Retain all selected arrays.
-        The independent row arrays are defensive copies: editing a returned row cannot change
-        retained selection data. Functions called after selection are callbacks.
+        Show the clicked pair's named coordinates first, followed by up to two named
+        quantities. Raw measures show their configured units. Normalized deficits are
+        dimensionless. Report counts of omitted design coordinates and quantities. Retain all
+        selected arrays. Then call each function in ``selection_callbacks``. A function that
+        the controller calls after an event is a callback. The row arrays are defensive
+        copies: editing a returned row cannot change retained selection data.
 
         Parameters
         ----------
@@ -648,10 +740,10 @@ class XRayController:
 
         Notes
         -----
-        Distance is normalized by each plotted design-space length, preventing
-        a large-unit variable from dominating selection. Registered configured functions
-        each receive their own copy of the selected row.
-        Replacing projection evidence clears the retained selection and its quantities.
+        Distance is normalized by each plotted design-space length, preventing a large-unit
+        variable from dominating selection. Each callback receives its own copy of the
+        selected row. Replacing projection evidence clears the retained selection and its
+        quantities.
         """
 
         if not self.ready:
@@ -720,11 +812,10 @@ class XRayController:
     def save(self, directory: str | Path | None = None) -> Path:
         """Save a timestamped combined figure, per-axis images, results table, and numeric archive.
 
-        Require current projection evidence and a current result for any retained optimization.
-        Write ``projections.png`` and one Portable Network Graphics (PNG) image per projection.
-        Per-axis filenames are ``plot_axis_x-{name}_y-{name}.png``; export resolution defaults to
-        300 dots per inch.
-        Write a comma-separated values (CSV) table to
+        Require current projection evidence and a current result for any retained
+        optimization. Write ``projections.png`` and one Portable Network Graphics (PNG) image
+        per projection. Per-axis filenames are ``plot_axis_x-{name}_y-{name}.png``; export
+        resolution defaults to 300 dots per inch. Write a comma-separated values (CSV) table to
         ``results.csv`` and a compressed NumPy archive to ``data.npz``.
 
         This application has no workbook writer, so its table uses CSV.
@@ -749,10 +840,15 @@ class XRayController:
         OSError
             If the directory, image, table, or archive cannot be written.
         ValueError
-            If retained evidence is stale or rendering, destination, or output limits reject export.
+            If retained evidence is stale, the figure does not show the retained projection
+            result, or rendering or output limits reject export.
 
         Notes
         -----
+        The images and the numeric files must describe the same samples. The render stamp
+        records which projection result the figure shows; a missing or different stamp,
+        for example after a rendering failure, rejects the save before anything is written.
+
         Admission estimates rendering buffers and scientific output before writing. Image
         compression and metadata make the final file size uncertain. A staged folder therefore
         checks actual combined bytes before renaming complete output into the destination.
@@ -760,9 +856,13 @@ class XRayController:
         """
 
         self.runtime.validate_export()
+        if not self._figure_shows_retained_projections():
+            raise ValueError(
+                "the X-Ray figure does not show the retained projection result; "
+                "redraw it with refresh before saving"
+            )
         root = Path.cwd() / "RESULTS" / "XRay" if directory is None else Path(directory)
         folder = root / f"XRay-{datetime.now().strftime('%Y%m%d-%H%M%S-%f')}"
-        self.domain.resource_limits.validate_output_destination(folder)
         if folder.exists():
             raise FileExistsError(f"X-Ray save destination already exists: {folder}")
         estimated_bytes = self._estimate_save_bytes()
@@ -800,17 +900,18 @@ class XRayController:
         try:
             return self.save(directory)
         except Exception as error:
-            self.view.last_error = error
+            self.last_error = error
             self._set_status(str(error), error=True)
             return None
 
     def discard_optimization(self) -> None:
         """Discard previous optimizer evidence without changing manual bounds or samples.
 
-        If a job is active, retain all evidence and report that the caller must wait.
-        Otherwise clear optimization and its producing metadata, then redraw cached projections.
-        Projection freshness remains independent: removing a historical optimizer result permits
-        a combined export only when the retained projections themselves are current.
+        If a job is active, retain all evidence and report in the status area that the caller
+        must wait. Otherwise clear the optimization result and its producing metadata, then
+        redraw the cached projections. Projection freshness remains independent: removing a
+        historical optimizer result permits a combined export only when the retained
+        projections themselves are current.
         """
         if self.active_job is not None:
             self._set_status("Wait for the active job before discarding optimization", error=True)
@@ -822,10 +923,25 @@ class XRayController:
     def _estimate_save_bytes(self) -> int:
         """Estimate combined image, numeric, and text output before allocating export buffers.
 
-        Check the current canvas, full export canvas, and each cropped axes against raster limits.
-        Add their uncompressed pixel bytes, a file-format allowance, and the engine export estimate.
-        The pixel calculation bounds controlled rendering work; it cannot predict compression or
-        arbitrary writer metadata exactly. The staged export also checks actual file bytes.
+        Returns
+        -------
+        int
+            Estimated bytes of the complete export: the uncompressed pixel bytes of the full
+            figure and of each cropped projection, 65,536 bytes of file-format allowance per
+            image, and the engine export estimate of the retained projection result.
+
+        Raises
+        ------
+        ValueError
+            If the current canvas, the full export canvas, or a cropped projection exceeds the
+            rendering or domain memory limits.
+
+        Notes
+        -----
+        Each canvas is checked against the raster limits before its bytes are added. The pixel
+        calculation bounds controlled rendering work; it cannot predict compression or
+        arbitrary writer metadata exactly. The staged export therefore also checks the actual
+        file bytes.
         """
         current_plan = self._admit_canvas()
         dpi = self.render_policy.export_dpi
@@ -841,10 +957,10 @@ class XRayController:
             current_raster_bytes=current_plan.raster_bytes,
         )
         image_bytes = export_plan.raster_bytes + 65_536
-        if self.view.axes:
+        if self.axes:
             self.figure.canvas.draw()
             renderer = cast(Any, self.figure.canvas).get_renderer()
-            for axes in self.view.axes.values():
+            for axes in self.axes.values():
                 bbox = axes.get_tightbbox(renderer)
                 if bbox is None:
                     continue
@@ -865,18 +981,30 @@ class XRayController:
     def _save_axis_images(self, folder: Path) -> None:
         """Save one cropped Portable Network Graphics (PNG) image for each projection.
 
-        Use render_policy.export_dpi, which defaults to 300 dots per inch (DPI).
-        Name files after their variable pairs.
-        Filter invalid filename characters and add indices when names would collide.
+        Use ``render_policy.export_dpi``, which defaults to 300 dots per inch (DPI). Name files
+        after their variable pairs. Filter invalid filename characters and add the pair indices, then
+        a counter, when names would collide without regard to letter case.
+
+        Parameters
+        ----------
+        folder : pathlib.Path
+            Existing staging folder that receives the images.
+
+        Raises
+        ------
+        ValueError
+            If a cropped image exceeds the rendering or domain memory limits.
+        OSError
+            If an image cannot be written.
         """
 
-        if not self.view.axes:
+        if not self.axes:
             return
         self.figure.canvas.draw()
         renderer = cast(Any, self.figure.canvas).get_renderer()
         names = tuple(item.name for item in self.domain.variables)
         used_filenames: set[str] = set()
-        for pair, axes in self.view.axes.items():
+        for pair, axes in self.axes.items():
             bbox = axes.get_tightbbox(renderer)
             if bbox is None:
                 continue
@@ -920,15 +1048,14 @@ class XRayController:
     def close(self, *, wait: bool | None = None) -> None:
         """Request cancellation and close the controller's main and editor windows.
 
-        By default, wait for the worker until it returns or the job deadline passes.
-        A model function that runs past the deadline can continue, but its isolated result
-        is discarded. Use ``wait`` to override the waiting rule.
-
-        Closing the figures releases their graphical resources. This is resource cleanup.
+        By default, wait for the worker until it returns or the job deadline passes. A model
+        function that runs past the deadline can continue, but its isolated result is
+        discarded. Use ``wait`` to override the waiting rule. Closing the figures releases
+        their graphical resources.
 
         Parameters
         ----------
-        wait : bool | None, optional
+        wait : bool | None, default=None
             True waits until the worker returns, False does not wait, and None waits at most
             until the job deadline.
 
@@ -947,32 +1074,32 @@ class XRayController:
             self._job_timer.stop()
             self._job_timer.remove_callback(self.poll_jobs)
         self.job_service.shutdown(wait=wait)
-        if self.view.editor_figure is not None:
-            for editor in self.view.editors.values():
+        if self.editor_figure is not None:
+            for editor in self.editors.values():
                 editor.stop_typing()
-            plt.close(self.view.editor_figure)
-            self.view.editor_figure = None
+            plt.close(self.editor_figure)
+            self.editor_figure = None
         self._active_job = None
-        if self.view.figure is not None:
-            plt.close(self.view.figure)
-            self.view.figure = None
-        self.view.axes.clear()
-        self.view.controls.clear()
-        self.view.draggable_vertical_lines.clear()
-        self.view.draggable_horizontal_lines.clear()
-        self.view._boundary_lines.clear()
-        self.view._boundary_patches.clear()
-        self.view.buttons.clear()
-        self.view.editors.clear()
-        self.view._editor_buttons.clear()
-        self.view.sliders = ()
-        self.view.qoi_checkboxes = None
-        self.view._status_artist = None
-        self.view._active_drag = None
-        self.view._drag_axes = None
+        if self._figure is not None:
+            plt.close(self._figure)
+            self._figure = None
+        self.axes.clear()
+        self._boundary_lines.clear()
+        self._boundary_patches.clear()
+        self.buttons.clear()
+        self.editors.clear()
+        self._editor_buttons.clear()
+        self.sliders = ()
+        self.qoi_checkboxes = None
+        self._status_artist = None
+        self._active_drag = None
+        self._drag_axes = None
 
     def _on_close_event(self, _event: Event) -> None:
-        """Release an already-closing window without waiting on user functions."""
+        """Release an already-closing window without waiting on user functions.
+
+        Matplotlib calls this handler with the close event, which it does not use.
+        """
         self.close(wait=False)
 
     def cancel_background_job(self) -> bool:
@@ -985,8 +1112,9 @@ class XRayController:
 
         Notes
         -----
-        Cancellation is cooperative: projection work checks the request between variable pairs.
-        Optimization can finish internally, but its proposal is discarded after cancellation.
+        Cancellation is cooperative: projection work checks the request between evaluation
+        batches and between variable pairs. Optimization can finish internally, but its
+        proposal is discarded after cancellation.
         """
         if self._active_job is None:
             return False
@@ -996,13 +1124,26 @@ class XRayController:
             self.figure.canvas.draw_idle()
         return cancelled
 
-    def _worker_rng(self) -> np.random.Generator:
-        """Create a repeatable random generator for one worker job.
+    def _child_rng(self) -> np.random.Generator:
+        """Create the random generator of one model computation from a child seed.
 
-        Draw its seed from the controller generator, then let the worker advance only its own
-        generator.
+        A seed is an integer that fixes the start state of a random generator, so the same
+        seed gives the same random draws.
+
+        Returns
+        -------
+        numpy.random.Generator
+            New generator seeded with one integer in ``[0, 2**63 - 1)`` drawn from the
+            controller generator, which construction converted from ``rng``.
+
+        Notes
+        -----
+        Synchronous calls and background jobs both use this derivation, so the same
+        controller seed gives the same samples on both paths. The computation advances only
+        its own generator; a worker thread therefore never shares a generator with the
+        controller thread.
         """
-        seed = int(self.rng.integers(0, np.iinfo(np.int64).max))
+        seed = int(self._generator.integers(0, np.iinfo(np.int64).max))
         return np.random.default_rng(seed)
 
     def _require_no_active_job(self) -> None:
@@ -1025,19 +1166,24 @@ class XRayController:
         work through this one method. Ignore the request while a job runs or after closure.
         Reserve a worker generator, disable the controls that change model inputs, and report
         submission errors in the status. All Matplotlib updates stay on the controller thread.
+
+        Parameters
+        ----------
+        kind : XRayJobKind
+            ``PROJECTION_EVALUATION`` or ``OPTIMIZATION``.
         """
         if self._active_job is not None or self._closed:
             return
-        self.view.last_error = None
+        self.last_error = None
         try:
             if kind is XRayJobKind.OPTIMIZATION:
-                handle = self.job_service.submit_optimization(self.runtime, rng=self._worker_rng())
+                handle = self.job_service.submit_optimization(self.runtime, rng=self._child_rng())
             else:
                 handle = self.job_service.submit_projection_evaluation(
-                    self.runtime, rng=self._worker_rng()
+                    self.runtime, rng=self._child_rng()
                 )
         except Exception as error:
-            self.view.last_error = error
+            self.last_error = error
             self._set_status(str(error), error=True)
             return
         self._active_job = handle
@@ -1050,12 +1196,22 @@ class XRayController:
     def poll_jobs(self) -> None:
         """Read worker events and apply them on the controller thread.
 
-        Ignore events for other jobs. Discard a completed result quietly when the domain
-        identity or revision differs from the result's producing domain; a direct domain
-        edit during the job causes this. Store failures in last_error and restore the
-        controls after a final event.
-        A revision counts changes to model inputs. Comparing revisions prevents accepting outdated
-        results.
+        Ignore events for other jobs. Show progress events in the status area. After a final
+        event, restore the controls and apply its outcome: a cancellation shows a status, a
+        timeout or a failure is stored in :attr:`last_error`, and a completed result is
+        committed. An interactive canvas calls this method on a timer.
+
+        Raises
+        ------
+        RuntimeError
+            If called from a thread other than the one that created the controller.
+
+        Notes
+        -----
+        A revision counts changes to model inputs. Discard a completed result, with a status
+        message, when the domain identity or revision differs from the result's producing
+        domain; a direct domain edit during the job causes this. Comparing revisions prevents
+        accepting outdated results.
         """
         if get_ident() != self._ui_thread_identifier:
             raise RuntimeError("X-Ray job events must be applied on the controller thread")
@@ -1074,13 +1230,13 @@ class XRayController:
             if isinstance(event, XRayJobCancelled):
                 self._set_status("Background job cancelled")
             elif isinstance(event, XRayJobTimedOut):
-                self.view.last_error = TimeoutError(
+                self.last_error = TimeoutError(
                     f"Background job exceeded {event.timeout_seconds:g} seconds; "
                     "its result was discarded"
                 )
-                self._set_status(str(self.view.last_error), error=True)
+                self._set_status(str(self.last_error), error=True)
             elif isinstance(event, XRayJobFailed):
-                self.view.last_error = event.error
+                self.last_error = event.error
                 self._set_status(str(event.error), error=True)
             elif isinstance(event, XRayJobCompleted):
                 result = event.result
@@ -1093,7 +1249,7 @@ class XRayController:
                     try:
                         self._apply_background_result(result)
                     except Exception as error:
-                        self.view.last_error = error
+                        self.last_error = error
                         self._set_status(str(error), error=True)
             self.figure.canvas.draw_idle()
 
@@ -1101,10 +1257,20 @@ class XRayController:
         self,
         result: XRayProjectionResult | XRayOptimizationResult,
     ) -> None:
-        """Store a validated worker result and redraw on the graphical user interface (GUI) thread.
+        """Commit a worker result into the session and redraw on the controller thread.
 
-        Projection results redraw cached samples. Optimization results update sliders, then queue
-        fresh projection evaluation.
+        Projection results redraw cached samples. Optimization results update sliders, then
+        queue fresh projection evaluation.
+
+        Parameters
+        ----------
+        result : XRayProjectionResult | XRayOptimizationResult
+            Completed worker result whose producing domain matches the current domain.
+
+        Raises
+        ------
+        ValueError
+            If the session rejects the result or the canvas exceeds its limits.
         """
         self.runtime.commit_result(result)
         if isinstance(result, XRayProjectionResult):
@@ -1115,20 +1281,31 @@ class XRayController:
         self._start_job(XRayJobKind.PROJECTION_EVALUATION)
 
     def _set_background_controls(self, active: bool) -> None:
-        """Enable or disable model-affecting widgets during isolated work."""
-        for slider in self.view.sliders:
+        """Enable or disable model-affecting widgets during isolated work.
+
+        ``active=True`` enables the sliders, the requirement checkboxes, and every button
+        except Cancel; ``active=False`` disables them. The Cancel button always takes the
+        opposite state, so it works only while a job runs.
+        """
+        for slider in self.sliders:
             slider.set_active(active)
-        for name, button in self.view.buttons.items():
+        for name, button in self.buttons.items():
             button.set_active(not active if name == "cancel" else active)
-        if self.view.qoi_checkboxes is not None:
-            self.view.qoi_checkboxes.active = active
+        if self.qoi_checkboxes is not None:
+            self.qoi_checkboxes.active = active
 
     def _build_figure(self) -> None:
-        """Create projection axes, status text, controls, and input-event configured functions.
+        """Create projection axes, status text, controls, and input-event callbacks.
 
-        Use domain.desired_pairs and the maximum plots per row to size the grid. Hide unused cells.
-        Check the render plan before figure creation. Store every figure and axes reference in
-        XRayViewState.
+        Use ``domain.desired_pairs`` and the maximum plots per row to size the grid. Hide
+        unused cells. Check the render plan before figure creation. The controller keeps every
+        figure and axes reference. A callback is a function that Matplotlib calls when an
+        input event, such as a mouse press, occurs.
+
+        Raises
+        ------
+        ValueError
+            If the planned window exceeds the panel or raster memory limits.
         """
 
         pairs = self.domain.desired_pairs
@@ -1148,7 +1325,7 @@ class XRayController:
             dpi=self.render_policy.render_dpi,
             memory_limit=self.domain.resource_limits.maximum_memory_estimate_bytes,
         )
-        self.view.figure, grid = plt.subplots(
+        self._figure, grid = plt.subplots(
             rows,
             columns,
             squeeze=False,
@@ -1168,12 +1345,12 @@ class XRayController:
             hspace=0.28,
         )
         flat = tuple(grid.flat)
-        self.view.axes = {pair: flat[index] for index, pair in enumerate(pairs)}
+        self.axes = {pair: flat[index] for index, pair in enumerate(pairs)}
         for axes in flat[len(pairs) :]:
             axes.set_axis_off()
         if not pairs:
             flat[0].text(0.5, 0.5, "At least two variables are needed for projections", ha="center")
-        self.view._status_artist = self.figure.text(0.07, 0.96, "", fontsize=9, va="top")
+        self._status_artist = self.figure.text(0.07, 0.96, "", fontsize=9, va="top")
         self._build_controls(control_height)
         self.figure.canvas.mpl_connect("button_press_event", self._on_mouse_press)
         self.figure.canvas.mpl_connect("close_event", self._on_close_event)
@@ -1184,8 +1361,18 @@ class XRayController:
     def _admit_canvas(self) -> XRayRenderPlan:
         """Check the current canvas size and resolution before drawing.
 
-        Build a render plan from inches and dots per inch (DPI), then apply both raster and domain
-        memory limits.
+        Build a render plan from inches and dots per inch (DPI), then apply both raster and
+        domain memory limits. Store the accepted plan in :attr:`last_render_plan`.
+
+        Returns
+        -------
+        XRayRenderPlan
+            Accepted plan of the current main-window canvas.
+
+        Raises
+        ------
+        ValueError
+            If the canvas exceeds the panel or raster memory limits.
         """
         width, height = self.figure.get_size_inches()
         self.last_render_plan = self.render_policy.plan(
@@ -1198,12 +1385,17 @@ class XRayController:
         return self.last_render_plan
 
     def _place_on_monitor(self, manager: object) -> None:
-        """Move the window to the configured monitor when the rendering implementation exposes
-        screen information.
+        """Move the window to the configured monitor when the window exposes screen information.
 
-        Use available screen geometry. If the rendering implementation lacks that interface or
-        positioning fails,
-        leave the window in place.
+        Use the available geometry of monitor ``domain.monitor`` (one-based), or of the last
+        monitor when fewer exist, and maximize the window. If the rendering implementation
+        lacks that interface or positioning fails, leave the window in place.
+
+        Parameters
+        ----------
+        manager : object
+            Matplotlib figure manager. Only a manager whose ``window`` has a Qt-style
+            ``windowHandle`` method is moved.
         """
 
         window = getattr(manager, "window", None)
@@ -1221,14 +1413,12 @@ class XRayController:
             return
 
     def _build_controls(self, control_height: float) -> None:
-        """Create variable sliders, command buttons, and quantity-of-interest (QoI) activation
-        checkboxes.
+        """Create variable sliders, command buttons, and requirement activation checkboxes.
 
-        Show at most six variables and six requirements on their current pages.
-        Bind each widget to the controller configured function that updates domain state.
-
-        A widget calls its configured function when an input event occurs. Such an event-driven
-        function is a callback.
+        Show at most six variables and six quantities of interest (QoIs) on their current
+        pages. A widget calls a configured function when an input event occurs; such an
+        event-driven function is a callback. Bind each widget to the controller callback that
+        updates domain state.
 
         Parameters
         ----------
@@ -1236,7 +1426,7 @@ class XRayController:
             Fraction of figure height reserved beneath the projection grid.
         """
 
-        start = self.view._variable_page * 6
+        start = self._variable_page * 6
         visible_variables = self.domain.variables[start : start + 6]
         variable_count = len(visible_variables)
         usable_height = max(0.08, control_height - 0.08)
@@ -1264,7 +1454,7 @@ class XRayController:
             slider.valtext.set_fontsize(8)
             slider.on_changed(partial(self._on_slider, index))
             sliders.append(slider)
-        self.view.sliders = tuple(sliders)
+        self.sliders = tuple(sliders)
 
         button_y = control_height - 0.045
         for index, (name, label, callback) in enumerate(
@@ -1279,22 +1469,22 @@ class XRayController:
             button = Button(axes, label)
             button.label.set_fontsize(8)
             button.on_clicked(callback)
-            self.view.buttons[name] = button
+            self.buttons[name] = button
 
         if self.domain.quantities_of_interest:
             height = 0.20
             axes = self.figure.add_axes((0.64, 0.06, 0.33, height), frame_on=True)
-            qoi_start = self.view._qoi_page * 6
+            qoi_start = self._qoi_page * 6
             page = self.domain.quantities_of_interest[qoi_start : qoi_start + 6]
             labels = [cast(str, item.display_name) for item in page]
             status = [item.active for item in page]
-            self.view._qoi_widget_status = tuple(status)
-            self.view.qoi_checkboxes = CheckButtons(
+            self._qoi_widget_status = tuple(status)
+            self.qoi_checkboxes = CheckButtons(
                 axes, [wrap_text_to_limit(label, 26) for label in labels], status
             )
-            for label_artist in self.view.qoi_checkboxes.labels:
+            for label_artist in self.qoi_checkboxes.labels:
                 label_artist.set_fontsize(9)
-            self.view.qoi_checkboxes.on_clicked(self._on_qoi_toggle)
+            self.qoi_checkboxes.on_clicked(self._on_qoi_toggle)
         for index, (name, label, editor_callback) in enumerate(
             (
                 ("edit", "Edit [E]", lambda event: self.open_editor()),
@@ -1307,12 +1497,7 @@ class XRayController:
             button = Button(axis, label)
             button.label.set_fontsize(9)
             button.on_clicked(editor_callback)
-            self.view.buttons[name] = button
-        self.view.controls = {
-            "sliders": self.view.sliders,
-            "buttons": self.view.buttons,
-            "qoi_checkboxes": self.view.qoi_checkboxes,
-        }
+            self.buttons[name] = button
 
     def _rebuild_controls(self) -> None:
         """Retire current widget events and recreate controls from current domain records.
@@ -1322,125 +1507,80 @@ class XRayController:
         controls from retaining canvas events across design edits or page changes.
         """
 
-        for slider in self.view.sliders:
+        for slider in self.sliders:
             slider.disconnect_events()
-        for button in self.view.buttons.values():
+        for button in self.buttons.values():
             button.disconnect_events()
-        if self.view.qoi_checkboxes is not None:
-            self.view.qoi_checkboxes.disconnect_events()
-        for slider in self.view.sliders:
+        if self.qoi_checkboxes is not None:
+            self.qoi_checkboxes.disconnect_events()
+        for slider in self.sliders:
             slider.ax.remove()
-        for button in self.view.buttons.values():
+        for button in self.buttons.values():
             button.ax.remove()
-        if self.view.qoi_checkboxes is not None:
-            self.view.qoi_checkboxes.ax.remove()
-        self.view.sliders = ()
-        self.view.buttons.clear()
-        self.view.qoi_checkboxes = None
+        if self.qoi_checkboxes is not None:
+            self.qoi_checkboxes.ax.remove()
+        self.sliders = ()
+        self.buttons.clear()
+        self.qoi_checkboxes = None
         self._build_controls(0.36)
 
     def _plot_projection(self, axes: Axes, projection: ProjectionEvaluation) -> None:
-        """Scatter one projection using feasibility and requirement classes.
+        """Draw one projection with the sample categories of ``plot_projection``.
 
         Parameters
         ----------
         axes : matplotlib.axes.Axes
             Destination axes for the selected dimension pair.
         projection : ProjectionEvaluation
-            Sample coordinates and Boolean physical-feasibility/goodness labels.
+            Retained projection: samples, labels, model rejections, and the one-based
+            ``requirement_violated`` index of each bad row.
 
         Notes
         -----
-        Bad but feasible samples are colored by the worst or a randomly chosen
-        active violated requirement, according to the domain configuration.
+        :func:`designopt.sso.plotting.plot_projection` decides which rows are physically
+        infeasible, violate a requirement, are model rejected, or are good, so the window and
+        the library plots apply one rule. The domain plot options style the categories.
+        Model-rejected rows use the bad-sample options.
+
+        The session computed ``requirement_violated`` with the domain's color criterion.
+        Drawing reads these retained indices and draws no random numbers, so a redraw cannot
+        recolor samples. Each requirement uses its quantity's violation color and text. With
+        the criterion None, every violated row is drawn as one class in one common color.
+
+        The controller's draggable bound lines show the solution box, so this call draws no
+        static interval guides or box outline.
         """
 
-        x, y = projection.dimensions
-        rejected = (
-            np.zeros(projection.samples.shape[0], dtype=bool)
-            if projection.model_rejected is None
-            else projection.model_rejected
-        )
-        infeasible = ~projection.is_feasible | rejected
-        bad = projection.is_feasible & ~projection.is_good & ~rejected
-        good = projection.is_feasible & projection.is_good & ~rejected
-        base_styles = (
-            (
-                infeasible,
-                {"c": "0.55", "s": 9, "label": "physically infeasible or model rejected"},
-                self.domain.plot_options_physically_infeasible,
-            ),
-            (good, {"c": "C2", "s": 9, "label": "good"}, self.domain.plot_options_good),
-        )
-        for mask, defaults, configured in base_styles:
-            style = cast(dict[str, Any], {**defaults, **dict(configured)})
-            if "color" in style:
-                style.pop("c", None)
-            axes.scatter(projection.samples[mask, x], projection.samples[mask, y], **style)
-        requirement = self._bad_requirement_indices(projection)
-        represented = np.unique(requirement[bad])
-        for index in represented:
-            mask = bad & (requirement == index)
-            if index < 0:
-                color: object = "C3"
-                label = "bad"
-            else:
-                quantity = self.domain.quantities_of_interest[int(index)]
-                color = quantity.violation_color
-                label = wrap_text_to_limit(quantity.violation_text, 36)
-            defaults = {"c": [color], "s": 9, "label": label}
-            style = cast(
-                dict[str, Any],
-                {**defaults, **dict(self.domain.plot_options_bad)},
+        quantities = self.domain.quantities_of_interest
+        colors: tuple[object, ...] = tuple(item.violation_color for item in quantities)
+        labels = tuple(wrap_text_to_limit(item.violation_text, 36) for item in quantities)
+        if self.domain.marker_colors_criterion is None:
+            # One common color: merge every violated requirement into class 1.
+            projection = replace(
+                projection,
+                requirement_violated=np.minimum(projection.requirement_violated, 1),
             )
-            if "color" in style:
-                style.pop("c", None)
-            axes.scatter(projection.samples[mask, x], projection.samples[mask, y], **style)
+            colors, labels = ("C3",), ("bad",)
+        plot_projection(
+            axes,
+            projection,
+            requirement_colors=colors or ("C3",),
+            requirement_labels=labels,
+            plot_intervals=False,
+            plot_solution_box=False,
+            good_options=self.domain.plot_options_good,
+            bad_options=self.domain.plot_options_bad,
+            infeasible_options=self.domain.plot_options_physically_infeasible,
+            fix_navigation=False,
+        )
         axes.legend(**{"fontsize": 8, **dict(self.domain.legend_options)})
 
-    def _bad_requirement_indices(self, projection: ProjectionEvaluation) -> np.ndarray:
-        """Choose the quantity of interest (QoI) used to color each violated sample.
-
-        Consider positive deficits of active performance requirements.
-        With the worst criterion, select the largest deficit. Otherwise, draw one violated
-        requirement with the controller generator.
-
-        Parameters
-        ----------
-        projection : ProjectionEvaluation
-            Projection whose corresponding full evaluation contains performance
-            deficits by sample and quantity of interest.
-
-        Returns
-        -------
-        ndarray of shape (n_samples,)
-            Zero-based violated quantity-of-interest (QoI) indices. ``-1`` marks rows without usable
-            deficit metadata or without a selected active violation.
-        """
-
-        fallback = np.full(projection.samples.shape[0], -1, dtype=int)
-        deficit = np.asarray(projection.performance_deficit, dtype=float)
-        quantities = self.domain.quantities_of_interest
-        if deficit.ndim != 2 or deficit.shape[1] < len(quantities) or not quantities:
-            return fallback
-        deficit = deficit[:, : len(quantities)]
-        active = np.asarray([item.active for item in quantities], dtype=bool)
-        violations = (deficit > 0) & active
-        bad_rows = np.flatnonzero(np.any(violations, axis=1))
-        criterion = self.domain.marker_colors_criterion
-        if criterion is None:
-            return fallback
-        if criterion == "worst":
-            active_deficit = np.where(active, deficit, -np.inf)
-            fallback[bad_rows] = np.argmax(active_deficit[bad_rows], axis=1)
-            return fallback
-        for row in bad_rows:
-            candidates = np.flatnonzero(violations[row])
-            fallback[row] = int(self.rng.choice(candidates))
-        return fallback
-
     def _format_axes(self, axes: Axes, pair: tuple[int, int]) -> None:
-        """Apply variable limits, labels, units, and a square axes aspect."""
+        """Apply variable limits, labels, units, and a square axes aspect.
+
+        ``axes`` shows the design-variable ``pair`` (x index, y index). Its limits are the
+        design-space intervals of these variables.
+        """
 
         x, y = pair
         variables = self.domain.variables
@@ -1456,16 +1596,22 @@ class XRayController:
         )
         axes.set_box_aspect(1)
 
-    def _plot_boundaries(self, axes: Axes, pair: tuple[int, int]) -> tuple[Line2D, ...]:
+    def _plot_boundaries(self, axes: Axes, pair: tuple[int, int]) -> None:
         """Draw four draggable solution-box lines and register their bound identities.
 
-        Return lower and upper vertical lines, then lower and upper horizontal lines.
-        This order synchronizes bounds across projections that share a design variable.
-        Draw a translucent selection rectangle behind each line.
-        The rectangle spans the full opposite-axis range.
-        Its half-width is ``patch_relative_width`` times the line's own axis range.
-        The rectangle makes thin lines easier to
-        select and drag.
+        Each line is registered with its variable, its lower or upper end, and its
+        orientation, so a bound edit moves the same bound in every projection that shows the
+        variable. Draw a translucent selection rectangle behind each line. The rectangle spans
+        the full opposite-axis range. Its half-width is ``patch_relative_width`` times the
+        line's own axis range. The rectangle
+        makes thin lines easier to select and drag.
+
+        Parameters
+        ----------
+        axes : matplotlib.axes.Axes
+            Projection axes that receive the lines and rectangles.
+        pair : tuple[int, int]
+            Zero-based design-variable indices on the horizontal and vertical axes.
         """
 
         x, y = pair
@@ -1498,14 +1644,24 @@ class XRayController:
         )
         for line, boundary in zip(lines, boundaries, strict=True):
             line.set_picker(6)
-            self.view._boundary_lines[line] = boundary
-        return lines
+            self._boundary_lines[line] = boundary
 
     def _plot_boundary_patch(self, axes: Axes, boundary: _Boundary, position: float) -> None:
         """Draw and register a rectangular selection area around one solution bound.
 
-        Its width uses twice patch_relative_width times the coordinate range.
-        It spans the other coordinate's full range so a thin line remains easy to select.
+        The rectangle is centered on the bound line. Its thickness across the line is
+        ``2 * patch_relative_width`` times the current axis range of the bound's coordinate.
+        Along the line, it spans the other coordinate's full range, so a thin line remains
+        easy to select.
+
+        Parameters
+        ----------
+        axes : matplotlib.axes.Axes
+            Projection axes that receive the rectangle.
+        boundary : _Boundary
+            Variable, end, and orientation of the bound.
+        position : float
+            Bound value in the variable's design units.
         """
 
         x_lower, x_upper = axes.get_xlim()
@@ -1537,18 +1693,26 @@ class XRayController:
             )
         rectangle.set_label("_nolegend_")
         axes.add_patch(rectangle)
-        self.view._boundary_patches[rectangle] = boundary
+        self._boundary_patches[rectangle] = boundary
 
     def _on_slider(self, variable: int, values: tuple[float, float]) -> None:
         """Update one solution interval and redraw its cached boundary geometry.
 
-        If validation fails, restore the slider from retained domain bounds and report the error.
-        Moving a slider does not evaluate the model. The domain revision makes previous numerical
-        evidence historical; Update requests replacement projections when the user needs them.
-        The synchronization guard prevents programmatic slider updates from re-entering this edit.
+        If validation fails, restore the slider from retained domain bounds and report the
+        error. Moving a slider does not evaluate the model. The domain revision makes previous
+        numerical evidence historical; Update requests replacement projections when the user
+        needs them. The synchronization guard prevents programmatic slider updates from
+        re-entering this edit.
+
+        Parameters
+        ----------
+        variable : int
+            Zero-based design-variable index bound to the slider.
+        values : tuple[float, float]
+            New lower and upper solution bounds from the slider.
         """
 
-        if self._closed or not self.view._slider_callback_enabled:
+        if self._closed or not self._slider_callback_enabled:
             return
         lower, upper = values
         bounds = self.domain.solution_box.as_array()
@@ -1556,7 +1720,7 @@ class XRayController:
         try:
             self.domain.set_solution_box(bounds)
         except Exception as error:
-            self.view.last_error = error
+            self.last_error = error
             self._sync_sliders()
             self._set_status(str(error), error=True)
             return
@@ -1565,18 +1729,20 @@ class XRayController:
     def _on_qoi_toggle(self, label: str | None) -> None:
         """Copy changed quantity-of-interest (QoI) checkbox flags into the domain.
 
-        Compare checkbox positions with their saved flags so duplicate labels remain unambiguous.
-        Then queue evaluation for the revised active requirements.
+        Compare checkbox positions with their saved flags so duplicate labels remain
+        unambiguous. Then queue evaluation for the revised active requirements. ``label`` is
+        the clicked label from Matplotlib; None, a closed controller, or an active job ignores
+        the click.
         """
 
         if self._closed or label is None or self._active_job is not None:
             return
-        if self.view.qoi_checkboxes is None:
+        if self.qoi_checkboxes is None:
             return
-        status = tuple(bool(value) for value in self.view.qoi_checkboxes.get_status())
+        status = tuple(bool(value) for value in self.qoi_checkboxes.get_status())
         quantities = list(self.domain.quantities_of_interest)
-        start = self.view._qoi_page * 6
-        for index, (old, new) in enumerate(zip(self.view._qoi_widget_status, status, strict=True)):
+        start = self._qoi_page * 6
+        for index, (old, new) in enumerate(zip(self._qoi_widget_status, status, strict=True)):
             if old != new:
                 quantities[start + index] = replace(quantities[start + index], active=new)
         self.domain.set_quantities_of_interest(quantities)
@@ -1603,19 +1769,27 @@ class XRayController:
     def _on_mouse_press(self, event: MouseEvent) -> None:
         """Start a solution-bound drag or select the nearest sample in the clicked projection.
 
-        A click within patch_relative_width times the coordinate range selects the nearest bound.
-        The default relative half-width is one percent.
-        Other clicks use normalized sample distance through select_nearest.
+        Measure the click distance to each of the four bounds in units of
+        ``patch_relative_width`` times that coordinate's design-space range. When the nearest
+        bound is at most one unit away, start dragging it. The default relative half-width is
+        one percent. Other clicks use normalized sample
+        distance through :meth:`select_nearest`. An active job or a click outside the
+        projection axes is ignored.
+
+        Parameters
+        ----------
+        event : matplotlib.backend_bases.MouseEvent
+            Mouse press with the clicked axes and data coordinates.
         """
 
         if (
             self._active_job is not None
-            or event.inaxes not in self.view.axes.values()
+            or event.inaxes not in self.axes.values()
             or event.xdata is None
             or event.ydata is None
         ):
             return
-        pair = next(pair for pair, axes in self.view.axes.items() if axes is event.inaxes)
+        pair = next(pair for pair, axes in self.axes.items() if axes is event.inaxes)
         variables = self.domain.variables
         relative_width = self.domain.patch_relative_width
         tolerance_x = relative_width * (variables[pair[0]].upper - variables[pair[0]].lower)
@@ -1640,8 +1814,8 @@ class XRayController:
         )
         distance, boundary = min(candidates, key=lambda item: item[0])
         if distance <= 1:
-            self.view._active_drag = boundary
-            self.view._drag_axes = event.inaxes
+            self._active_drag = boundary
+            self._drag_axes = event.inaxes
         else:
             self.select_nearest(pair, event.xdata, event.ydata)
 
@@ -1650,11 +1824,12 @@ class XRayController:
 
         Clamp a lower bound between the design-space lower bound and the retained upper bound.
         Apply the symmetric rule to an upper bound. These limits preserve interval ordering and
-        containment while the pointer moves. Motion redraws geometry; release requests model work.
+        containment while the pointer moves. Motion redraws geometry; release requests model
+        work. ``event`` is the mouse motion; motion outside the drag axes is ignored.
         """
 
-        boundary = self.view._active_drag
-        if boundary is None or event.inaxes is not self.view._drag_axes:
+        boundary = self._active_drag
+        if boundary is None or event.inaxes is not self._drag_axes:
             return
         coordinate = event.xdata if boundary.vertical else event.ydata
         if coordinate is None:
@@ -1672,9 +1847,9 @@ class XRayController:
     def _on_mouse_release(self, _event: MouseEvent) -> None:
         """Finish an active drag and refresh classifications for the new box."""
 
-        if self.view._active_drag is not None:
-            self.view._active_drag = None
-            self.view._drag_axes = None
+        if self._active_drag is not None:
+            self._active_drag = None
+            self._drag_axes = None
             self._start_job(XRayJobKind.PROJECTION_EVALUATION)
 
     def _sync_sliders(self) -> None:
@@ -1684,18 +1859,16 @@ class XRayController:
         finally. Slider events can still occur, but the guard prevents recursive bound updates.
         """
 
-        self.view._slider_callback_enabled = False
+        self._slider_callback_enabled = False
         try:
             for slider, variable in zip(
-                self.view.sliders,
-                self.domain.variables[
-                    self.view._variable_page * 6 : self.view._variable_page * 6 + 6
-                ],
+                self.sliders,
+                self.domain.variables[self._variable_page * 6 : self._variable_page * 6 + 6],
                 strict=True,
             ):
                 slider.set_val((variable.box_lower, variable.box_upper))
         finally:
-            self.view._slider_callback_enabled = True
+            self._slider_callback_enabled = True
 
     def _update_boundary_positions(self) -> None:
         """Move registered lines and selection patches to current domain bounds without sampling.
@@ -1705,14 +1878,14 @@ class XRayController:
         so the visible selection area follows its line.
         """
 
-        for line, boundary in self.view._boundary_lines.items():
+        for line, boundary in self._boundary_lines.items():
             variable = self.domain.variables[boundary.variable]
             value = variable.box_lower if boundary.is_lower else variable.box_upper
             if boundary.vertical:
                 line.set_xdata([value, value])
             else:
                 line.set_ydata([value, value])
-        for patch, boundary in self.view._boundary_patches.items():
+        for patch, boundary in self._boundary_patches.items():
             variable = self.domain.variables[boundary.variable]
             value = variable.box_lower if boundary.is_lower else variable.box_upper
             if boundary.vertical:
@@ -1722,9 +1895,12 @@ class XRayController:
         self.figure.canvas.draw_idle()
 
     def _set_status(self, message: str, *, error: bool = False) -> None:
-        """Render status text in the normal or error color."""
+        """Render status text in the normal or error color.
 
-        artist = cast(Any, self.view._status_artist)
+        ``message`` replaces the status text. ``error=True`` draws it in the error color.
+        """
+
+        artist = cast(Any, self._status_artist)
         artist.set_text(message)
         artist.set_color("C3" if error else "black")
 
@@ -1733,10 +1909,10 @@ class XRayController:
 
         Disable widget events during synchronization to prevent recursive edits.
         """
-        if self.view.qoi_checkboxes is None:
+        if self.qoi_checkboxes is None:
             return
-        widget = self.view.qoi_checkboxes
-        start = self.view._qoi_page * 6
+        widget = self.qoi_checkboxes
+        start = self._qoi_page * 6
         status = tuple(
             item.active for item in self.domain.quantities_of_interest[start : start + 6]
         )
@@ -1748,22 +1924,24 @@ class XRayController:
                     widget.set_active(index)
         finally:
             widget.eventson = events
-        self.view._qoi_widget_status = status
+        self._qoi_widget_status = status
 
     def _page_controls(self, variables: bool) -> None:
         """Cycle the visible six-row variable or requirement page when no model job is active.
 
         Wrap the page index within the configured record count, then retire and rebuild its
-        widgets. Paging changes presentation only; domain records and numerical evidence remain.
+        widgets. Paging changes presentation only; domain records and numerical evidence
+        remain. ``variables=True`` pages the design variables; False pages the quantities of
+        interest.
         """
         if self._active_job is not None:
             return
         if variables:
-            self.view._variable_page = (self.view._variable_page + 1) % max(
+            self._variable_page = (self._variable_page + 1) % max(
                 1, ceil(len(self.domain.variables) / 6)
             )
         else:
-            self.view._qoi_page = (self.view._qoi_page + 1) % max(
+            self._qoi_page = (self._qoi_page + 1) % max(
                 1, ceil(len(self.domain.quantities_of_interest) / 6)
             )
         self._rebuild_controls()
@@ -1772,9 +1950,11 @@ class XRayController:
     def _on_key_press(self, event: Event) -> None:
         """Handle main-window edit, update, optimize, save, paging, and cancellation shortcuts.
 
-        Escape requests cancellation even during an active job. Other commands wait for an idle
-        controller so they cannot mix numerical input edits with isolated worker evidence.
-        Numeric editor entry uses a separate TextBox keyboard handler.
+        Keys: ``e`` opens the editor, ``u`` updates, ``o`` optimizes, ``s`` saves, ``right``
+        and ``left`` page the variables and the quantities of interest, and ``escape``
+        cancels. Escape requests cancellation even during an active job. Other commands wait
+        for an idle controller so they cannot mix numerical input edits with isolated worker
+        evidence. Numeric editor entry uses a separate TextBox keyboard handler.
         """
         key = getattr(event, "key", None)
         if key == "escape":
@@ -1796,16 +1976,17 @@ class XRayController:
     def open_editor(self, kind: str = "Design", page: int = 0) -> Figure:
         """Open fields for exact numeric and text configuration edits.
 
-        Show at most six records per page. Applying a row validates every field before updating
-        domain state.
-        If validation fails, rebuild the fields from retained valid values.
+        Show at most six records per page. Applying a row validates every field before
+        updating domain state. If validation fails, rebuild the fields from retained valid
+        values.
 
         Parameters
         ----------
-        kind : str
+        kind : str, default="Design"
             ``Design``, ``QoI``, ``Parameters`` or ``Output`` editor page.
-        page : int
-            Zero-based page, containing at most six editable records.
+        page : int, default=0
+            Nonnegative zero-based page, containing at most six editable records. For the
+            record editors, a page beyond the last wraps around to the first pages.
 
         Returns
         -------
@@ -1828,7 +2009,7 @@ class XRayController:
             raise ValueError("unknown editor kind")
         if page < 0:
             raise ValueError("editor page must be nonnegative")
-        if self.view.editor_figure is None or not plt.fignum_exists(self.view.editor_figure.number):
+        if self.editor_figure is None or not plt.fignum_exists(self.editor_figure.number):
             self.render_policy.plan(
                 1,
                 11,
@@ -1837,26 +2018,24 @@ class XRayController:
                 memory_limit=self.domain.resource_limits.maximum_memory_estimate_bytes,
                 current_raster_bytes=self._admit_canvas().raster_bytes,
             )
-            self.view.editor_figure = plt.figure(
-                figsize=(11, 5.5), dpi=self.render_policy.render_dpi
-            )
-            self.view.editor_figure.canvas.mpl_connect("key_press_event", self._on_editor_key)
-            manager = self.view.editor_figure.canvas.manager
+            self.editor_figure = plt.figure(figsize=(11, 5.5), dpi=self.render_policy.render_dpi)
+            self.editor_figure.canvas.mpl_connect("key_press_event", self._on_editor_key)
+            manager = self.editor_figure.canvas.manager
             if manager is not None:
                 manager.set_window_title("X-Ray exact configuration")
-        for editor in self.view.editors.values():
+        for editor in self.editors.values():
             editor.stop_typing()
-        for widget in (*self.view.editors.values(), *self.view._editor_buttons):
+        for widget in (*self.editors.values(), *self._editor_buttons):
             widget.disconnect_events()
-        figure = self.view.editor_figure
+        figure = self.editor_figure
         figure.clear()
-        self.view.editors.clear()
-        self.view._editor_buttons.clear()
-        self.view._editor_kind, self.view._editor_page = kind, page
+        self.editors.clear()
+        self._editor_buttons.clear()
+        self._editor_kind, self._editor_page = kind, page
         for index, name in enumerate(("Design", "QoI", "Parameters", "Output")):
             button = Button(figure.add_axes((0.03 + index * 0.17, 0.9, 0.15, 0.065)), name)
             button.on_clicked(partial(self._open_editor_event, name))
-            self.view._editor_buttons.append(button)
+            self._editor_buttons.append(button)
         if kind == "Output":
             records: Sequence[Any] = (object(),)
             columns: tuple[str, ...] = ("samples", "directory")
@@ -1874,7 +2053,7 @@ class XRayController:
             }[kind]
             total_pages = max(1, ceil(len(source) / 6))
             page %= total_pages
-            self.view._editor_page = page
+            self._editor_page = page
             records = source[page * 6 : page * 6 + 6]
             columns = {
                 "Design": ("space_lower", "space_upper", "box_lower", "box_upper"),
@@ -1902,7 +2081,7 @@ class XRayController:
                 figure.add_axes((0.78, 0.9, 0.19, 0.065)), f"Page {page + 1}/{total_pages} >"
             )
             next_button.on_clicked(lambda event: self.open_editor(kind, (page + 1) % total_pages))
-            self.view._editor_buttons.append(next_button)
+            self._editor_buttons.append(next_button)
         for offset, (item, row_values) in enumerate(zip(records, values, strict=True)):
             row = page * 6 + offset
             bottom = 0.76 - offset * 0.105
@@ -1913,11 +2092,11 @@ class XRayController:
                 axis = figure.add_axes((0.25 + index * width, bottom, width - 0.025, 0.055))
                 editor = TextBox(axis, "", initial=value)
                 axis.set_title(column.replace("_", " "), fontsize=8)
-                self.view.editors[f"{kind}:{row}:{column}"] = editor
+                self.editors[f"{kind}:{row}:{column}"] = editor
             button = Button(figure.add_axes((0.91, bottom, 0.075, 0.055)), "Apply")
             button.on_clicked(partial(self._apply_editor_event, row))
-            self.view._editor_buttons.append(button)
-        self.view._editor_focus = 0
+            self._editor_buttons.append(button)
+        self._editor_focus = 0
         figure.text(
             0.03,
             0.025,
@@ -1925,66 +2104,76 @@ class XRayController:
             fontsize=10,
         )
         figure.canvas.draw_idle()
-        # Window managers show editor windows even when pyplot's
-        # interactive mode is off. Rendering implementations without a graphical interface have no
-        # desktop window.
+        # Window managers show editor windows even when pyplot's interactive mode is off.
+        # Rendering implementations without a graphical interface have no desktop window.
         manager = figure.canvas.manager
         if manager is not None and figure.canvas.required_interactive_framework is not None:
             manager.show()
         return figure
 
     def _open_editor_event(self, kind: str, event: Event) -> None:
-        """Open the configured editor in response to a button event."""
+        """Open the ``kind`` editor page in response to a button event; ``event`` is unused."""
         self.open_editor(kind)
 
     def _apply_editor_event(self, row: int, event: Event) -> None:
-        """Apply one complete row in response to its button event."""
+        """Apply editor row ``row`` in response to its button event; ``event`` is unused."""
         self._apply_editor_row(row)
 
     def _on_editor_key(self, event: Event) -> None:
-        """Navigate exact editors by keyboard and apply the focused row."""
+        """Navigate exact editors by keyboard and apply the focused row.
+
+        Keys: ``alt+d``, ``alt+q``, ``alt+p``, and ``alt+o`` open an editor page, ``tab`` and
+        ``shift+tab`` move the focus, ``ctrl+enter`` applies the focused row, and ``escape``
+        closes the editor window.
+        """
         key = getattr(event, "key", None)
         if key in {"alt+d", "alt+q", "alt+p", "alt+o"}:
             self.open_editor(
                 {"alt+d": "Design", "alt+q": "QoI", "alt+p": "Parameters", "alt+o": "Output"}[key]
             )
             return
-        entries = tuple(self.view.editors.items())
+        entries = tuple(self.editors.items())
         if not entries:
             return
         focused = next(
             (index for index, (_, editor) in enumerate(entries) if editor.capturekeystrokes),
-            self.view._editor_focus,
+            self._editor_focus,
         )
         if key in {"tab", "shift+tab"}:
             for _, editor in entries:
                 editor.stop_typing()
-            self.view._editor_focus = (focused + (-1 if key == "shift+tab" else 1)) % len(entries)
-            entries[self.view._editor_focus][1].begin_typing()
+            self._editor_focus = (focused + (-1 if key == "shift+tab" else 1)) % len(entries)
+            entries[self._editor_focus][1].begin_typing()
         elif key == "ctrl+enter":
             self._apply_editor_row(int(entries[focused][0].split(":")[1]))
         elif key == "escape":
             for _, editor in entries:
                 editor.stop_typing()
-            if self.view.editor_figure is not None:
-                plt.close(self.view.editor_figure)
-                self.view.editor_figure = None
+            if self.editor_figure is not None:
+                plt.close(self.editor_figure)
+                self.editor_figure = None
 
     def _apply_editor_row(self, row: int) -> None:
         """Validate a complete editor row, apply it, and restore rejected field values.
 
-        If a job is active, reject the edit. Model-input changes queue evaluation after redrawing
-        cached geometry.
-        Color and destination changes reuse current numeric evidence.
+        If a job is active, reject the edit with a status message. Model-input changes queue
+        evaluation after redrawing cached geometry. Color and destination changes reuse
+        current numeric evidence. A validation failure is stored in :attr:`last_error` and
+        shown in the status area.
+
+        Parameters
+        ----------
+        row : int
+            Zero-based record index of the row to apply, counted over all pages.
         """
         if self._active_job is not None:
             self._set_status("Wait for the active job before editing", error=True)
-            self.open_editor(self.view._editor_kind, self.view._editor_page)
+            self.open_editor(self._editor_kind, self._editor_page)
             return
-        kind = self.view._editor_kind
+        kind = self._editor_kind
         text = {
             key.split(":")[-1]: editor.text
-            for key, editor in self.view.editors.items()
+            for key, editor in self.editors.items()
             if key.startswith(f"{kind}:{row}:")
         }
         try:
@@ -2015,7 +2204,6 @@ class XRayController:
             else:
                 count = int(text["samples"])
                 destination = Path(text["directory"]).expanduser()
-                self.domain.resource_limits.validate_output_destination(destination / "data.npz")
                 evaluate = count != (self.domain.number_samples_per_plot or 3000)
                 if evaluate:
                     self.domain.configure(number_samples_per_plot=count)
@@ -2024,10 +2212,10 @@ class XRayController:
             if evaluate:
                 self._start_job(XRayJobKind.PROJECTION_EVALUATION)
         except Exception as error:
-            self.view.last_error = error
+            self.last_error = error
             self._set_status(str(error), error=True)
         finally:
-            self.open_editor(kind, self.view._editor_page)
+            self.open_editor(kind, self._editor_page)
 
 
 def create_xray_gui(
@@ -2036,20 +2224,18 @@ def create_xray_gui(
     *,
     show: bool = True,
     block: bool | None = None,
-    rng: np.random.Generator | None = None,
+    rng: np.random.Generator | int | None = None,
     synchronous_initial: bool | None = None,
     render_policy: XRayRenderPolicy | None = None,
 ) -> XRayController:
     """Create a validated Box X-Ray graphical user interface (GUI) controller.
 
     Build the figure and controls, then compute initial projections synchronously or submit a
-    background job.
-    The default follows show: visible windows start work asynchronously; undisplayed windows
-    complete it before returning.
-    Domain validation prevents the controller from using invalid model or box configuration.
-    Synchronous work completes before return; asynchronous work completes later through worker
-    messages.
-    A rendering buffer stores image pixels. The controller creates and closes its figure windows.
+    background job. Synchronous work completes before return; asynchronous work completes
+    later through worker messages. The default follows ``show``: visible windows start work
+    asynchronously; undisplayed windows complete it before returning. Domain validation
+    prevents the controller from using invalid model or box configuration. The controller
+    creates and closes its figure windows.
 
     Parameters
     ----------
@@ -2062,24 +2248,26 @@ def create_xray_gui(
         domain before controller construction.
     show : bool, default=True
         Display the figure while initial work runs. Set false for tests, rendering without a
-        display,
-        or embedding in another application.
-    block : bool or None, optional
-        Blocking behavior forwarded to :meth:`XRayController.show` when
-        ``show`` is true.
-    rng : numpy.random.Generator, optional
-        Generator for projection sampling and optimization. A fresh generator
-        is created when omitted. Background submission advances it to draw a
-        child seed; synchronous sampling also advances the supplied generator.
-    synchronous_initial : bool or None, optional
-        Complete initial evaluation before returning when true. False submits
-        it in the background. None selects false for ``show=True`` and true
-        for ``show=False``. Inspect ``ready``, ``active_job`` and ``last_error``;
-        asynchronous callers without a display apply queue messages with ``poll_jobs``.
-    render_policy : XRayRenderPolicy or None, optional
+        display, or embedding in another application.
+    block : bool or None, default=None
+        Blocking behavior forwarded to :meth:`XRayController.show` when ``show`` is true.
+    rng : numpy.random.Generator | int | None, default=None
+        Source of the child seeds of projection sampling and optimization: a Generator, a
+        nonnegative integer seed, or None for a fresh generator. A seed is an integer that
+        sets the initial state of a random generator. The controller converts ``rng`` with
+        ``numpy.random.default_rng``. Each model computation, synchronous or in the
+        background, draws one child seed from it, so one seed gives the same samples on both
+        paths.
+    synchronous_initial : bool or None, default=None
+        Complete initial evaluation before returning when true. False submits it in the
+        background. None selects false for ``show=True`` and true for ``show=False``. Inspect
+        ``ready``, ``active_job`` and ``last_error``; asynchronous callers without a display
+        apply queue messages with ``poll_jobs``.
+    render_policy : XRayRenderPolicy or None, default=None
         Application panel, physical-size, dots-per-inch (DPI), and raster-memory limits.
-        ``None`` uses the bounded default policy. The raster allocation check also obeys
-        the domain memory limit before creating or exporting a canvas.
+        Raster memory holds image pixels. ``None`` uses the bounded default policy. The raster
+        allocation check also obeys the domain memory limit before creating or exporting a
+        canvas.
 
     Returns
     -------
@@ -2094,6 +2282,9 @@ def create_xray_gui(
         ``gui_runtime_state`` is neither :class:`XRaySession` nor ``None``.
     ValueError
         If the domain has no design variables or contains invalid state.
+    RuntimeError
+        If the worker of an earlier controller of ``gui_runtime_state`` still runs the
+        model. Cancel that job and wait until it returns, then create the controller.
     """
 
     if not isinstance(domain_configuration, XRayDomain):
@@ -2104,7 +2295,7 @@ def create_xray_gui(
     controller = XRayController(
         domain_configuration,
         runtime,
-        np.random.default_rng() if rng is None else rng,
+        rng,
         synchronous_initial=not show if synchronous_initial is None else synchronous_initial,
         render_policy=XRayRenderPolicy() if render_policy is None else render_policy,
     )
@@ -2116,17 +2307,16 @@ def create_xray_gui(
 def main(argv: Sequence[str] | None = None) -> int:
     """Read a workbook, bind its evaluator, and open the interactive Box X-Ray window.
 
-    Use :func:`~designopt.sso.xray.parse_xray_workbook` to configure variables and requirements.
-    Import the evaluator selected by ``--evaluator`` from the running environment.
-    Unless ``--seed`` is supplied, create an unseeded projection generator.
-    A seed sets the initial random-generator state. Reusing it reproduces sampling for unchanged
-    inputs.
-    Sequence[str] means an ordered collection of command-line strings.
+    Use :func:`~designopt.sso.xray.parse_xray_workbook` to configure variables and
+    requirements. Import the evaluator selected by ``--evaluator`` from the running
+    environment. A seed sets the initial random-generator state; reusing it reproduces
+    sampling for unchanged inputs. Unless ``--seed`` is supplied, create an unseeded
+    projection generator.
 
     Parameters
     ----------
     argv : Sequence[str], optional
-        Command-line arguments without the program name. ``sys.argv[1:]`` is
+        Ordered command-line argument strings without the program name. ``sys.argv[1:]`` is
         parsed when omitted.
 
     Returns
@@ -2179,7 +2369,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         domain,
         session,
         show=False,
-        rng=np.random.default_rng(arguments.seed),
+        rng=arguments.seed,
         synchronous_initial=False,
     )
     try:
@@ -2190,7 +2380,11 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 def _variable_label(name: str | None, unit: str) -> str:
-    """Format an axes label with an optional display name and bracketed unit."""
+    """Format an axes label with an optional display name and bracketed unit.
+
+    Return ``"name [unit]"``, or only the name when ``unit`` is empty. A None name gives an
+    empty name part.
+    """
 
     label = "" if name is None else name
     return f"{label} [{unit}]" if unit else label

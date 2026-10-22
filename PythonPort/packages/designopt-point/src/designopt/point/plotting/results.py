@@ -18,8 +18,8 @@ import numpy as np
 from matplotlib.axes import Axes
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 
+from designopt.core.arrays import as_float_array
 from designopt.point.differentiation import finite_difference_gradient
-from designopt.point.problem import _as_real_array
 from designopt.point.results import MultiobjectiveOptimizationResult, OptimizationResult
 
 from .base import (
@@ -75,15 +75,12 @@ def plot_results(
     Notes
     -----
     This is the quick summary view. ``plot_point_optimization_results`` draws the full dashboard.
-    Use retained iteration numbers for the design and objective histories.
-    For a two-variable result, the optional third panel evaluates a 100-by-100 objective grid with
-    12 contour levels, overlays the recorded path, and draws each constraint's zero contour.
-    Backgrounds prefer the saved ``result.merit_function`` and otherwise evaluate the problem
-    objective.
-    A merit value combines objectives into one scalar and applies the saved constraint penalty
-    policy.
-    See :class:`~designopt.point.results.OptimizationResult` for the ``evaluation_options``
-    contract.
+    Use retained iteration numbers for the design and objective histories. For a two-variable
+    result, the optional third panel evaluates a 100-by-100 objective grid with 12 contour levels,
+    overlays the recorded path, and draws each constraint's zero contour. Backgrounds prefer the
+    saved ``result.merit_function`` and otherwise evaluate the problem objective. A merit value
+    combines objectives into one scalar and applies the saved constraint penalty policy. See
+    :class:`~designopt.point.results.OptimizationResult` for the ``evaluation_options`` contract.
     Recorded scalar histories follow the method's evaluation policy at the full recorded designs.
     Background evaluations can call user callbacks again; they do not alter completed solver counts.
     """
@@ -114,7 +111,7 @@ def plot_results(
         )
         axis.contour(x_grid, y_grid, values, levels=12)
         axis.plot(history[:, 0], history[:, 1], marker="o")
-        if result.problem.constraints is not None:
+        if result.problem.has_constraints:
             points = np.column_stack((x_grid.reshape(-1), y_grid.reshape(-1)))
             _plot_constraint_boundaries(
                 axis,
@@ -174,9 +171,10 @@ def plot_point_optimization_results(
         Callback returning inequalities or an ``(inequality, equality)`` pair. Use the problem
         constraints when omitted.
     contour_levels : int | Sequence[float]
-        Number or locations of contour levels to draw.
+        Positive number of contour levels, or the level values in increasing order, as
+        Matplotlib ``contour`` accepts them.
     contour_resolution : int
-        Number of grid samples per plotted design dimension.
+        Number of grid samples per plotted design dimension, at least two.
     contour_use_design_space_limits : bool
         Evaluate contours over finite problem bounds instead of history limits.
         Missing bounds use the recorded trajectory with five percent padding;
@@ -211,35 +209,29 @@ def plot_point_optimization_results(
 
     Notes
     -----
-    History error curves use the final recorded value minus each earlier value.
-    These errors describe change relative to the final design, not error relative to a known
-    optimum.
-    Normalize finite-bound coordinates by their bound interval and other coordinates by their
-    observed range.
-    Fixed intervals and constant histories map to zero.
-    Contour and surface grids respect actual bounds even when display limits include padding.
-    Backgrounds prefer the saved ``result.merit_function`` and otherwise evaluate the problem
-    objective.
-    A merit value combines objectives into one scalar and applies the saved constraint penalty
-    policy.
-    See :class:`~designopt.point.results.OptimizationResult` for the ``evaluation_options``
-    contract.
+    History error curves use the final recorded value minus each earlier value. These errors
+    describe change relative to the final design, not error relative to a known optimum. Normalize
+    finite-bound coordinates by their bound interval and other coordinates by their observed range.
+    Fixed intervals and constant histories map to zero. Contour and surface grids respect actual
+    bounds even when display limits include padding. Backgrounds prefer the saved
+    ``result.merit_function`` and otherwise evaluate the problem objective. A merit value combines
+    objectives into one scalar and applies the saved constraint penalty policy. See
+    :class:`~designopt.point.results.OptimizationResult` for the ``evaluation_options`` contract.
     Recorded scalar histories follow the method's evaluation policy at the full recorded designs.
     Background evaluations can call user callbacks again; they do not alter completed solver counts.
-    The arrow starts at the lower grid corner plus ten percent of each clipped coordinate span.
-    Let ``g`` be the finite-difference gradient there and ``s`` contain the coordinate grid spans.
-    The arrow displacement is ``gradient_arrow_scale * s * g / ||g||``.
-    A zero gradient produces a zero displacement.
-    Without an objective contour, or with a zero scale, the arrow has zero length.
-    Equal spans preserve the gradient direction in design units. Unequal spans can change it.
-    The arrow is a schematic direction cue; its displacement is not a recorded solver step.
+    The arrow starts at the lower grid corner plus ten percent of each clipped coordinate span. Let
+    ``g`` be the finite-difference gradient there and ``s`` contain the coordinate grid spans. The
+    arrow displacement is ``gradient_arrow_scale * s * g / ||g||``. A zero gradient produces a zero
+    displacement. Without an objective contour, or with a zero scale, the arrow has zero length.
+    Equal spans preserve the gradient direction in design units. Unequal spans can change it. The
+    arrow is a schematic direction cue; its displacement is not a recorded solver step.
     """
 
     dimension = result.problem.bounds.dimension
     if not np.isfinite(gradient_arrow_scale) or gradient_arrow_scale < 0.0:
         raise ValueError("gradient_arrow_scale must be finite and nonnegative.")
     has_constraints = show_constraints and (
-        constraints is not None or result.problem.constraints is not None
+        constraints is not None or result.problem.has_constraints
     )
     history = result.point_history
     names = _variable_names(dimension, design_variable_names)
@@ -437,12 +429,23 @@ def plot_point_optimization_results(
 def _objective_gradient(result: OptimizationResult, point: np.ndarray) -> np.ndarray:
     """Evaluate a bounds-aware finite-difference objective gradient.
 
-    Prefer the saved merit callback; otherwise apply finite differences to the problem objective.
-    A merit value combines objectives into one scalar and applies the saved constraint penalty
-    policy.
-    The result's ``evaluation_options`` records that policy.
-    Pass the problem bounds so derivative probes remain within the domain.
-    These later callback evaluations do not alter completed solver counts.
+    Prefer the saved merit callback; otherwise apply finite differences to the problem objective. A
+    merit value combines objectives into one scalar and applies the saved constraint penalty policy.
+    The result's ``evaluation_options`` records that policy. Pass the problem bounds so derivative
+    probes remain within the domain. These later callback evaluations do not alter completed solver
+    counts.
+
+    Parameters
+    ----------
+    result : OptimizationResult
+        Result that supplies the plotted scalar and the bounds.
+    point : np.ndarray
+        Design vector inside the bounds, shape (n_variables,).
+
+    Returns
+    -------
+    np.ndarray
+        Finite-difference gradient, shape (n_variables,), with the default relative step.
     """
     return finite_difference_gradient(
         lambda value: float(
@@ -485,7 +488,8 @@ def plot_point_optimization_contour_2d(
     grid_relative_step_size : float
         Grid spacing as a fraction of each bound width, in ``(0, 1]``.
     contour_levels : int | Sequence[float]
-        Number or locations of contour levels to draw.
+        Positive number of contour levels, or the level values in increasing order, as
+        Matplotlib ``contour`` accepts them.
     design_variable_names : tuple[str, str] | None
         Labels for the plotted design coordinates.
     contour_options : Mapping[str, Any] | None
@@ -510,13 +514,11 @@ def plot_point_optimization_contour_2d(
 
     Notes
     -----
-    Build a Cartesian grid with spacing based on each bound width.
-    Evaluate one scalar objective value per point, then draw contour levels.
-    Update coordinate labels and grid visibility on the selected axes.
-    When requested, set bound-based limits and equal aspect, and add a colorbar.
+    Build a Cartesian grid with spacing based on each bound width. Evaluate one scalar objective
+    value per point, then draw contour levels. Update coordinate labels and grid visibility on the
+    selected axes. When requested, set bound-based limits and equal aspect, and add a colorbar.
     Apply ``plot_options`` to the selected axes and figure; line options also affect existing lines
-    there.
-    If saving occurs with ``close_after_saving=True``, close the figure after saving.
+    there. If saving occurs with ``close_after_saving=True``, close the figure after saving.
     """
 
     from designopt.point.problem import Bounds
@@ -532,7 +534,7 @@ def plot_point_optimization_contour_2d(
     y_values = np.linspace(bounds.lower[1], bounds.upper[1], count)
     x_grid, y_grid = np.meshgrid(x_values, y_values)
     points = np.column_stack((x_grid.reshape(-1), y_grid.reshape(-1)))
-    values = _as_real_array(objective(points), name="objective").reshape(-1)
+    values = as_float_array(objective(points), name="objective").reshape(-1)
     if values.size != points.shape[0] or not np.all(np.isfinite(values)):
         raise ValueError("objective must return one finite scalar per grid point.")
     figure, axis = _target_axes(ax)
@@ -608,14 +610,12 @@ def plot_point_multiobjective_optimization_results(
 
     Notes
     -----
-    The archive contains nondominated objective vectors.
-    Plot the first two objective coordinates, even when the archive has more objectives.
-    The design panel uses the first two design coordinates.
-    For one design variable, plot that coordinate against the first objective value.
+    The archive contains nondominated objective vectors. Plot the first two objective coordinates,
+    even when the archive has more objectives. The design panel uses the first two design
+    coordinates. For one design variable, plot that coordinate against the first objective value.
     With more than two objectives, a full-space nondominated point can be dominated in this
-    projection.
-    Connecting stored points guides the eye; it does not certify a continuous frontier or feasible
-    intermediate designs.
+    projection. Connecting stored points guides the eye; it does not certify a continuous frontier
+    or feasible intermediate designs.
     """
 
     objective_count = result.pareto_objectives.shape[1]

@@ -130,3 +130,10 @@ def test_recursive_snapshot_owns_nested_containers_and_object_array_values() -> 
     frozen = snapshot_value(object_array)
     object_array[0].append(4.0)
     assert_allclose(frozen[0], [3.0], atol=1e-12)
+    # A structured element is a numpy.void record; its object field must be copied too.
+    structured = np.zeros(1, dtype=[("payload", object), ("value", np.float64)])
+    structured[0]["payload"] = [5.0]
+    frozen_structured = snapshot_value(structured)
+    structured[0]["payload"].append(6.0)
+    assert isinstance(frozen_structured, np.ndarray)
+    assert_allclose(frozen_structured[0]["payload"], [5.0], atol=1e-12)

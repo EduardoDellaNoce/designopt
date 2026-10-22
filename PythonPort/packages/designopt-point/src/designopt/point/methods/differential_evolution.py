@@ -1,17 +1,16 @@
 """Minimize a bounded scalar objective with population difference directions.
 
 The solver fills the initial population, generates donor designs, and keeps strict scalar
-improvements.
-It returns the best design, initial and final populations, status, counts, and retained generations.
-The default convergence test compares the largest and smallest current population objectives.
+improvements. It returns the best design, initial and final populations, status, counts, and
+retained generations. The default convergence test compares the largest and smallest current
+population objectives.
 
-For each target, choose three distinct population rows a, b, c and form a
-donor a + F*(b-c). Donor rows may include the target.
-The difference between two designs supplies a direction and scale from the current population.
-The solver reduces F when necessary to keep the donor inside the bounds, then projects the design
-domain.
-A Bernoulli decision selects either the complete donor vector or the complete target vector.
-This implementation uses whole-vector crossover rather than component-wise binomial crossover.
+For each target, choose three distinct population rows a, b, c and form a donor a + F*(b-c). Donor
+rows may include the target. The difference between two designs supplies a direction and scale from
+the current population. The solver reduces F when necessary to keep the donor inside the bounds,
+then projects the design domain. A Bernoulli decision selects either the complete donor vector or
+the complete target vector. This implementation uses whole-vector crossover rather than
+component-wise binomial crossover.
 
 Only selected donors need objective evaluations. Equal values leave the target unchanged.
 Each retained DifferentialEvolutionIteration stores the source population, donor indices and
@@ -30,7 +29,7 @@ Examples
 ... )
 >>> from designopt.point import differential_evolution, DifferentialEvolutionOptions
 >>> result = differential_evolution(problem, options=DifferentialEvolutionOptions(
-...     population_size=4, max_iterations=3, generator=np.random.default_rng(7),
+...     population_size=4, max_iterations=3, rng=7,
 ... ))
 >>> bool(result.objective_value <= 0.25 + 1e-12)
 True
@@ -44,30 +43,24 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Mapping
 from dataclasses import dataclass
 
 import numpy as np
 
-from designopt.core.arrays import ImmutableArrayRecord
+from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, IntArray
 from designopt.point._accounting import account_evaluations
 from designopt.point.evaluation import ObjectiveEvaluator
-from designopt.point.methods._population import (
+from designopt.point.methods.population import (
     PopulationConvergence,
     PopulationSampler,
-    _generator,
     _initialize_population,
     _population_has_converged,
     _population_result,
 )
 from designopt.point.options import PopulationOptions
-from designopt.point.problem import (
-    BoolArray,
-    FloatArray,
-    IntArray,
-    OptimizationProblem,
-    _normalize_real_fields,
-)
+from designopt.point.problem import OptimizationProblem, _normalize_real_fields
 from designopt.point.results import (
     OptimizationStatus,
     PopulationIteration,
@@ -172,10 +165,10 @@ def differential_evolution(
         Optimization problem defining the objective, constraints, and bounds.
     options : DifferentialEvolutionOptions | None
         Population/generation budgets, fitness tolerance, mutation factor,
-        crossover probability, evaluation policy, and generator;
+        crossover probability, evaluation policy, and random generator ``rng``;
         :class:`DifferentialEvolutionOptions` defaults are used when omitted.
     sampling_function : PopulationSampler | None
-        Optional ``(problem, missing_count, generator, sampling_options) -> samples``
+        Optional ``(problem, missing_count, rng, sampling_options) -> samples``
         callback. Keep supplied initial rows and request only missing rows.
         Return finite real samples with shape ``(missing_count, n_variables)``.
         The method projects all initial designs to box and integer restrictions.
@@ -212,7 +205,9 @@ def differential_evolution(
     """
 
     options = DifferentialEvolutionOptions() if options is None else options
-    generator = _generator(options.generator)
+    # Convert the rng control once and keep the state before the first draw for replay.
+    generator = np.random.default_rng(options.rng)
+    initial_rng_state = copy.deepcopy(generator.bit_generator.state)
     evaluator = ObjectiveEvaluator(problem, options.evaluation)
     population = _initialize_population(
         problem,
@@ -300,6 +295,7 @@ def differential_evolution(
         initial_values,
         population,
         values,
+        initial_rng_state,
     )
 
 

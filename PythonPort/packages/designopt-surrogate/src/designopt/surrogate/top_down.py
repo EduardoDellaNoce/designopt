@@ -18,10 +18,11 @@ from __future__ import annotations
 import copy
 import functools
 import logging
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
-from typing import Any, Literal, Protocol, cast
+from typing import Any, Literal, Protocol
 
 import numpy as np
 from scipy.optimize import minimize_scalar
@@ -32,16 +33,20 @@ from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, I
 from designopt.core.geometry import Box
 from designopt.surrogate.acquisition import (
     AcquisitionOptimizationResult,
+    CandidateSelection,
     accepted_optimizer_designs,
 )
 from designopt.surrogate.active_learning import (
     gaussian_misclassification_acquisition,
     uniform_design_box_sampler,
 )
+from designopt.surrogate.cascade_models import CascadeForwardSurrogate
+from designopt.surrogate.gaussian_process import GaussianProcessSurrogate
 from designopt.surrogate.learning_boundaries import (
     BottomUpEvaluation,
     BoxSamplingFunction,
     LearningRunOptions,
+    LearningStopReason,
     _budget_stop_reason,
     _chosen_measure,
     _eligible_evaluation_rows,
@@ -64,7 +69,6 @@ from designopt.surrogate.learning_boundaries import (
 )
 from designopt.surrogate.learning_snapshots import (
     ActiveLearningSnapshotPolicy,
-    SnapshotMode,
     _capture_model_snapshot,
     _resolve_snapshot_policy,
     _RoundHistory,
@@ -72,24 +76,19 @@ from designopt.surrogate.learning_snapshots import (
 from designopt.surrogate.logging_options import ProgressLog
 from designopt.surrogate.logging_options import logging_level as _logging_level
 from designopt.surrogate.model_protocols import (
+    Prediction,
     RetainedPredictionModel,
+    SurrogateModel,
     _acquisition_prediction,
     _real_numeric_array,
     select_prediction,
     validate_prediction_batch,
 )
-from designopt.surrogate.models import (
-    CascadeForwardSurrogate,
-    GaussianProcessSurrogate,
-    Prediction,
-    SurrogateModel,
-)
 from designopt.surrogate.sampling import (
     _candidate_count,
-    sample_exploration_line_search,
+    _region_membership_and_margin,
     sample_exploration_optimal_acquisition,
     sample_exploration_random,
-    sample_limit_line_search,
     sample_limit_optimal_acquisition,
     sample_limit_random,
 )
@@ -100,17 +99,9 @@ type AcquisitionFunction = Callable[[FloatArray], FloatArray]
 type LimitAcquisitionFunction = Callable[[Prediction, FloatArray, FloatArray, float], FloatArray]
 type AcquisitionParameterUpdater = Callable[[object, int], object]
 type ConfigurableModelFactory = Callable[..., SurrogateModel]
-type ConfigurableRegionalSamplingFunction = Callable[..., FloatArray]
+type ConfigurableRegionalSamplingFunction = Callable[..., CandidateSelection | FloatArray]
 
 _MAX_PAIRWISE_DISTANCE_VALUES = 1_000_000
-_CONTEXTUAL_REGIONAL_SAMPLERS = (
-    sample_limit_random,
-    sample_exploration_random,
-    sample_limit_line_search,
-    sample_exploration_line_search,
-    sample_limit_optimal_acquisition,
-    sample_exploration_optimal_acquisition,
-)
 
 
 def _minimum_scaled_distance(
@@ -120,8 +111,26 @@ def _minimum_scaled_distance(
 ) -> FloatArray:
     """Return exact nearest-neighbor distances using bounded pairwise blocks.
 
+    Parameters
+    ----------
+    designs : ndarray of shape (n_designs, n_dimensions)
+        Candidate designs.
+    training : ndarray of shape (n_training, n_dimensions)
+        Retained training designs, with ``n_training >= 1``.
+    scale : ndarray of shape (n_dimensions,)
+        Positive coordinate divisors.
+
+    Returns
+    -------
+    ndarray of shape (n_designs,)
+        Euclidean distance from each design to its nearest training design, after both
+        are divided by ``scale``.
+
+    Notes
+    -----
     Nearest-neighbor distance is the distance to the closest retained design. Pairwise
-    blocks limit the temporary comparison matrix.
+    blocks limit the temporary comparison matrix to about one million values. The
+    blocks change only the memory use, not the computed minima.
     """
 
     scaled_designs = designs / scale
@@ -174,12 +183,24 @@ class AcquisitionModel:
 
     @property
     def design_samples(self) -> FloatArray | None:
-        """Return the accepted training designs of the wrapped model, or None."""
+        """Return the accepted training designs of the wrapped model, or None.
+
+        Returns
+        -------
+        ndarray of shape (n_samples, n_dimensions) or None
+            The wrapped model's ``design_samples``, unchanged. None before fitting.
+        """
         return self.model.design_samples
 
     @property
     def measures(self) -> FloatArray | None:
-        """Return the accepted training responses of the wrapped model, or None."""
+        """Return the accepted training responses of the wrapped model, or None.
+
+        Returns
+        -------
+        ndarray of shape (n_samples, n_measures) or None
+            The wrapped model's ``measures``, unchanged. None before fitting.
+        """
         return self.model.measures
 
     def predict(self, designs: FloatArray) -> Prediction:
@@ -206,13 +227,18 @@ class CandidateMode(StrEnum):
 
 
 class CandidateSampler(Protocol):
-    """Generate sample-major (one row per sample) candidate designs inside a box."""
+    """Generate sample-major (one row per sample) candidate designs inside a box.
+
+    The built-in strategies pass the three arguments by position, so a sampler can name
+    its parameters freely. The default is ``uniform_design_box_sampler``.
+    """
 
     def __call__(
         self,
         design_space: Box,
         number_candidates: int,
         rng: np.random.Generator,
+        /,
     ) -> FloatArray:
         """Draw candidate rows within the requested coordinate bounds.
 
@@ -275,26 +301,55 @@ type DirectionSampler = Callable[
 class CandidateRequest(ImmutableArrayRecord):
     """Complete context passed to an injectable candidate strategy.
 
-    In exploration mode, ``region_lower`` and ``region_upper`` select a response region for
-    ``measure_index``.
-    If both are supplied, request the interval. If only upper is supplied, request its upper
-    exterior.
-    If only lower is supplied, request its lower exterior.
-    Random, line-search, and ``ExplorationCandidateStrategy`` include interval boundaries and
-    exclude one-sided boundaries.
-    Optimized acquisition includes boundaries through its nonpositive constraint-residual
-    convention.
+    In exploration mode, ``region_lower`` and ``region_upper`` select a response region
+    for ``measure_index``. If both are supplied, request the interval. If only upper is
+    supplied, request its upper exterior. If only lower is supplied, request its lower
+    exterior. Random, line-search, and ``ExplorationCandidateStrategy`` include interval
+    boundaries and exclude one-sided boundaries. Optimized acquisition includes
+    boundaries through its nonpositive constraint-residual convention.
 
-    If no eligible prediction belongs, random and line-search exploration choose the nearest
-    predicted region.
-    Optimized acquisition retains the lowest-objective candidate when all eligible candidates
-    violate the region.
-    With eligible candidates but no regional member, ``ExplorationCandidateStrategy`` uses
-    ordinary scores.
-    It ranks uncertainty or nearest-training distance and records ``used_region_fallback=True``.
-    If no eligible candidate remains, it returns an empty selection without activating fallback.
-    The selected strategy determines these policies.
+    If no eligible prediction belongs, random and line-search exploration choose the
+    nearest predicted region. Optimized acquisition retains the lowest-objective
+    candidate when all eligible candidates violate the region. With eligible candidates
+    but no regional member, ``ExplorationCandidateStrategy`` uses ordinary scores. It
+    ranks uncertainty or nearest-training distance and records
+    ``used_region_fallback=True``. If no eligible candidate remains, it returns an empty
+    selection without activating fallback. The selected strategy determines these
+    policies.
 
+    Parameters
+    ----------
+    model : RetainedPredictionModel
+        Current fitted model. :func:`train_top_down` passes an :class:`AcquisitionModel`.
+    design_space : Box
+        Proposal box. Every selected design must lie inside it.
+    lower_limits, upper_limits : ndarray of shape (n_outputs,)
+        Response limits of this request, one per output. Infinite entries leave a side
+        unbounded. A split-limit request keeps only one finite limit.
+    iteration : int
+        One-based round number.
+    mode : CandidateMode
+        ``LIMIT`` or ``EXPLORATION``.
+    rng : numpy.random.Generator
+        Shared random source of the run.
+    measure_index : int, optional
+        Zero-based output of this request. None means every output.
+    region_lower, region_upper : float, optional
+        Selected-output region limits. None marks an absent side.
+    acquisition_parameters : object, optional
+        Current acquisition state of the run.
+    evaluation_ledger : ndarray of shape (n_known, n_dimensions), optional
+        Coordinates evaluated before this request. Validated and stored read-only.
+    allow_repeated_evaluations : bool, default=True
+        False asks the strategy to exclude ledger coordinates.
+
+    Raises
+    ------
+    ValueError
+        If ``allow_repeated_evaluations`` is not Boolean or the ledger is malformed.
+
+    Notes
+    -----
     Exploration samples both acceptable intervals and rejected exterior regions.
     Learning both sides helps the surrogate distinguish acceptable and rejected designs.
     Region membership uses predictions, which new observations can contradict.
@@ -339,49 +394,6 @@ class CandidateRequest(ImmutableArrayRecord):
         ImmutableArrayRecord.__post_init__(self)
 
 
-@dataclass(frozen=True, slots=True, eq=False)
-class CandidateSelection(ImmutableArrayRecord):
-    """Selected designs and their acquisition values.
-
-    Acquisition values are scores used to rank designs for the next expensive
-    evaluation.
-    """
-
-    designs: FloatArray
-    acquisition: FloatArray
-    candidates: FloatArray | None = None
-    candidate_acquisition: FloatArray | None = None
-    is_in_requested_region: np.ndarray | None = None
-    used_region_fallback: bool = False
-    optimizer_result: AcquisitionOptimizationResult | None = None
-
-    def __post_init__(self) -> None:
-        designs = _real_numeric_array(self.designs, "designs")
-        acquisition = _real_numeric_array(self.acquisition, "acquisition").reshape(-1)
-        if designs.ndim != 2 or acquisition.shape != (designs.shape[0],):
-            raise ValueError("selected designs and acquisition values have incompatible shapes")
-        if np.any(~np.isfinite(designs)) or np.any(~np.isfinite(acquisition)):
-            raise ValueError("selected designs and acquisition values must be finite")
-        object.__setattr__(self, "designs", designs)
-        object.__setattr__(self, "acquisition", acquisition)
-        if self.is_in_requested_region is not None:
-            membership = np.asarray(self.is_in_requested_region)
-            if membership.dtype != np.bool_ or membership.shape != (designs.shape[0],):
-                raise ValueError("is_in_requested_region must contain one boolean per selected row")
-        if self.candidates is not None or self.candidate_acquisition is not None:
-            if self.candidates is None or self.candidate_acquisition is None:
-                raise ValueError("candidate designs and scores must be saved together")
-            candidates = _real_numeric_array(self.candidates, "candidates")
-            candidate_scores = _real_numeric_array(
-                self.candidate_acquisition, "candidate_acquisition"
-            ).reshape(-1)
-            if candidates.ndim != 2 or candidate_scores.shape != (candidates.shape[0],):
-                raise ValueError("candidate designs and scores have incompatible shapes")
-            object.__setattr__(self, "candidates", candidates)
-            object.__setattr__(self, "candidate_acquisition", candidate_scores)
-        ImmutableArrayRecord.__post_init__(self)
-
-
 class CandidateStrategy(Protocol):
     """Select one or more active-learning candidates for a request."""
 
@@ -396,7 +408,8 @@ class CandidateStrategy(Protocol):
         Returns
         -------
         CandidateSelection
-            Selected designs and finite gains. The trainer validates and evaluates them.
+            Selected designs, their finite gains when the strategy computes them, and
+            optional regional evidence. The trainer validates and evaluates the designs.
             Known coordinates identify previous evaluations without supplying responses.
         """
         ...
@@ -407,16 +420,14 @@ class RegionalSamplingFunction(Protocol):
 
     Limit sampling targets requirement boundaries. Exploration sampling targets a response
     region. Each route uses the Python sampling contract declared by this protocol.
-    With both limits, exploration targets the interval. Upper-only requests target the upper
-    exterior.
-    Lower-only requests target the lower exterior. This learns acceptable and rejected response
-    regions.
-    Random and line-search exploration include interval boundaries and exclude one-sided boundaries.
-    Optimized acquisition includes all boundaries through nonpositive constraint residuals.
-    For exploration, if no eligible candidate belongs, random and line-search routes choose the
-    nearest predicted region.
-    Optimized acquisition instead retains the lowest-objective eligible candidate when all violate
-    the region.
+    With both limits, exploration targets the interval. Upper-only requests target the
+    upper exterior. Lower-only requests target the lower exterior. This learns acceptable
+    and rejected response regions. Random and line-search exploration include interval
+    boundaries and exclude one-sided boundaries. Optimized acquisition includes all
+    boundaries through nonpositive constraint residuals. For exploration, if no eligible
+    candidate belongs, random and line-search routes choose the nearest predicted region.
+    Optimized acquisition instead retains the lowest-objective eligible candidate when
+    all violate the region.
     """
 
     def __call__(
@@ -429,7 +440,9 @@ class RegionalSamplingFunction(Protocol):
         acquisition_parameters: object,
         *,
         rng: np.random.Generator | None = None,
-    ) -> FloatArray:
+        evaluation_ledger: FloatArray | None = None,
+        allow_repeated_evaluations: bool = True,
+    ) -> CandidateSelection | FloatArray:
         """Select designs in the requested predicted-response region.
 
         Parameters
@@ -451,11 +464,18 @@ class RegionalSamplingFunction(Protocol):
             Current acquisition settings.
         rng : numpy.random.Generator or None
             Random source controlling sampling.
+        evaluation_ledger : ndarray of shape (n_known, n_dimensions) or None
+            Coordinates evaluated before this request. The trainer always passes it.
+        allow_repeated_evaluations : bool
+            False asks the sampler to exclude ledger coordinates before it ranks candidates.
 
         Returns
         -------
-        ndarray of shape (n_candidates, n_dimensions)
-            Bounded candidate rows. For exploration, if no eligible candidate belongs to the region,
+        CandidateSelection or ndarray of shape (n_candidates, n_dimensions)
+            Bounded candidate rows with their evidence: region membership, region
+            fallback, acquisition values, and the optimizer result. A bare design matrix
+            reports no evidence, so every evidence field becomes None (unavailable).
+            For exploration, if no eligible candidate belongs to the region,
             random and line-search routes choose the nearest predicted region.
             Optimized acquisition retains the lowest-objective candidate when all violate the
             region.
@@ -465,6 +485,9 @@ class RegionalSamplingFunction(Protocol):
         -----
         Exploration samples exterior regions as well as acceptable intervals.
         These observations help the surrogate distinguish acceptable and rejected designs.
+        The ledger lets the sampler replace a known design with a novel one before it
+        ranks the pool. Without it, a known winner can hide a novel candidate, and the
+        trainer then removes the known row and evaluates nothing.
         """
         ...
 
@@ -475,97 +498,75 @@ class RegionalCandidateStrategy:
 
     Bind route-specific Python options with ``functools.partial`` or a closure;
     the request supplies the evolving model, region, acquisition parameters,
-    and generator.
+    generator, evaluation ledger, and repetition policy.
 
+    Parameters
+    ----------
+    sampling_function : RegionalSamplingFunction
+        Regional sampler with route options already bound.
+
+    Notes
+    -----
     An adapter translates a regional sampler into the common candidate interface.
     functools.partial stores fixed arguments for later calls. A closure is a function
     that retains surrounding local values.
     """
 
     sampling_function: RegionalSamplingFunction
-    with_evaluation_context: bool = False
 
     def __call__(self, request: CandidateRequest) -> CandidateSelection:
-        """Select a regional pool and wrap its rows as candidate evidence.
+        """Call the regional sampler and return its selection with its evidence unchanged.
 
         Parameters
         ----------
         request : CandidateRequest
-            Current predictor, bounds, selected output, and regional acquisition settings.
+            Current predictor, bounds, selected output, regional acquisition settings,
+            evaluation ledger, and repetition policy.
 
         Returns
         -------
         CandidateSelection
-            Regional rows with neutral gains. Maintained samplers also receive known-row
-            context before ranking. Custom callbacks keep their existing arguments.
+            The sampler's own selection record. A sampler that returns a bare design
+            matrix gets a record whose acquisition, membership, fallback, and optimizer
+            fields are None, because it reported none of them.
 
         Raises
         ------
         ValueError
             If the selected output is unavailable or the sampler returns invalid rows.
+
+        Notes
+        -----
+        Every sampler receives the evaluation ledger and the repetition policy, whatever
+        its type. A wrapped sampler, such as a ``functools.partial`` of a maintained
+        sampler, therefore keeps its novelty filtering. The adapter does not replace the
+        sampler's evidence with neutral values, because a zero gain or a false fallback
+        flag would claim facts that the sampler did not report.
         """
         if request.measure_index is None:
             raise ValueError("regional sampling requires a measure_index")
-        context: dict[str, object] = {}
-        if self.with_evaluation_context or any(
-            self.sampling_function is function for function in _CONTEXTUAL_REGIONAL_SAMPLERS
-        ):
-            context = {
-                "evaluation_ledger": request.evaluation_ledger,
-                "allow_repeated_evaluations": request.allow_repeated_evaluations,
-            }
-        designs = _real_numeric_array(
-            cast(ConfigurableRegionalSamplingFunction, self.sampling_function)(
-                request.model,
-                request.design_space,
-                request.measure_index,
-                request.region_lower,
-                request.region_upper,
-                request.acquisition_parameters,
-                rng=request.rng,
-                **context,
-            ),
-            "sampling_function",
+        sample = self.sampling_function(
+            request.model,
+            request.design_space,
+            request.measure_index,
+            request.region_lower,
+            request.region_upper,
+            request.acquisition_parameters,
+            rng=request.rng,
+            evaluation_ledger=request.evaluation_ledger,
+            allow_repeated_evaluations=request.allow_repeated_evaluations,
         )
-        if (
-            designs.ndim != 2
-            or designs.shape[1] != request.design_space.dimension
-            or np.any(~np.isfinite(designs))
-            or (designs.shape[0] > 0 and not np.all(request.design_space.classify(designs)[0]))
+        selection = (
+            sample
+            if isinstance(sample, CandidateSelection)
+            else CandidateSelection(_real_numeric_array(sample, "sampling_function"))
+        )
+        designs = selection.designs
+        if designs.shape[1] != request.design_space.dimension or (
+            designs.shape[0] > 0 and not np.all(request.design_space.classify(designs)[0])
         ):
             raise ValueError("regional sampling returned invalid designs")
-        return CandidateSelection(designs, np.zeros(designs.shape[0], dtype=np.float64))
-
-
-def uniform_candidate_sampler(
-    design_space: Box,
-    number_candidates: int,
-    rng: np.random.Generator,
-) -> FloatArray:
-    """Draw uniformly distributed candidates from an axis-aligned box.
-
-    Parameters
-    ----------
-    design_space : Box
-        Lower and upper bounds for every design coordinate.
-    number_candidates : int
-        Positive number of rows to draw.
-    rng : numpy.random.Generator
-        Generator controlling the uniform samples.
-
-    Returns
-    -------
-    ndarray of shape (number_candidates, n_dimensions)
-        Sample-major (one row per sample) candidates inside ``design_space``.
-    """
-
-    if number_candidates <= 0:
-        raise ValueError("number_candidates must be positive")
-    return rng.uniform(
-        design_space.lower,
-        design_space.upper,
-        size=(number_candidates, design_space.dimension),
-    )
+        return selection
 
 
 def normal_direction_sampler(
@@ -607,8 +608,28 @@ def normal_direction_sampler(
 class DirectionalLineOptimizer:
     """Refine acquisition starts along random bounded directions.
 
-    An acquisition assigns each design a score for its next evaluation.
-    Each normalized direction defines a bounded line search through the starting design.
+    Parameters
+    ----------
+    number_directions : int, default=1
+        Positive number of directions searched from each start.
+    maximum_iterations : int, default=100
+        Positive iteration limit of each bounded scalar search.
+    vector_norm : float, default=2.0
+        Finite norm order, at least 1, used to normalize each direction.
+    direction_sampler : DirectionSampler, default=normal_direction_sampler
+        Called as ``direction_sampler(number_directions, dimension, rng)``.
+
+    Raises
+    ------
+    ValueError
+        If a count is not a positive integer or ``vector_norm`` is below 1 or not finite.
+
+    Notes
+    -----
+    An acquisition assigns each design a score for its next evaluation. Each normalized
+    direction defines a bounded line search through the starting design. A start is
+    replaced only by a point with a strictly larger acquisition, so the result never
+    scores below the start.
     """
 
     number_directions: int = 1
@@ -725,6 +746,11 @@ class DirectionalLineOptimizer:
                     -------
                     float
                         Negative acquisition used by scalar minimization.
+
+                    Raises
+                    ------
+                    ValueError
+                        If the acquisition does not return one finite value.
                     """
                     nonlocal predictor_rows
                     predictor_rows += 1
@@ -772,6 +798,41 @@ def _select_candidates(
 ) -> CandidateSelection:
     """Rank eligible finite rows before truncation, preserving stable tie ordering.
 
+    Parameters
+    ----------
+    request : CandidateRequest
+        Request context, including the ledger and the repetition policy.
+    candidates : ndarray of shape (n_candidates, n_dimensions)
+        Validated sampled pool.
+    objective : callable
+        Acquisition to maximize; one finite score per row.
+    number_selected : int
+        Positive maximum number of selected rows and of optimizer starts.
+    optimizer : CandidateOptimizer or None
+        Optional refinement of the best eligible rows.
+    save_candidates : bool
+        Store the whole pool and its scores in the selection.
+    nonconvergence : {"use_candidate", "error"}, default="use_candidate"
+        Policy for reported optimizer nonconvergence.
+    region_membership : callable, optional
+        Region classifier of pool rows. None applies no regional preference.
+
+    Returns
+    -------
+    CandidateSelection
+        Up to ``number_selected`` eligible rows in decreasing score order, with their
+        scores, optional pool evidence, the optimizer result, membership labels, and
+        ``used_region_fallback``.
+
+    Raises
+    ------
+    ValueError
+        If a score is not finite or misaligned, or the optimizer returns invalid designs.
+    RuntimeError
+        If ``nonconvergence="error"`` rejects a reported nonconvergence.
+
+    Notes
+    -----
     Remove known coordinates before selecting optimizer starts and final candidates
     when the request disables repetition. Keep full pool scores for saved evidence.
     This prevents a known winner from hiding a lower-scoring novel candidate.
@@ -782,6 +843,18 @@ def _select_candidates(
     def eligible_rows(designs: FloatArray) -> IntArray:
         """Return the indices of rows that may be selected, in pool order.
 
+        Parameters
+        ----------
+        designs : ndarray of shape (n_rows, n_dimensions)
+            Current pool.
+
+        Returns
+        -------
+        ndarray of int
+            Eligible row indices in increasing order.
+
+        Notes
+        -----
         When the request disables repeats, remove ledger rows and keep the first copy of
         each distinct row. Otherwise every row is eligible.
         """
@@ -842,7 +915,22 @@ def _validate_strategy_options(
     exploration_factor: float,
     nonconvergence: str,
 ) -> None:
-    """Validate the pool and selection counts, exploration factor, and nonconvergence policy."""
+    """Validate the pool and selection counts, exploration factor, and nonconvergence policy.
+
+    Parameters
+    ----------
+    number_candidates, number_selected : int
+        Pool size and selection size; both must be positive integers.
+    exploration_factor : float
+        Nonnegative factor; positive infinity is valid.
+    nonconvergence : str
+        ``"use_candidate"`` or ``"error"``.
+
+    Raises
+    ------
+    ValueError
+        If a value lies outside its stated domain.
+    """
     for name, value in (
         ("number_candidates", number_candidates),
         ("number_selected", number_selected),
@@ -859,23 +947,48 @@ def _validate_strategy_options(
 class LimitCandidateStrategy:
     """Select designs with the largest configured limit-acquisition score.
 
-    The default score subtracts nearest-boundary distance from exploration-scaled predictive
-    deviation.
-    Take the largest score across the requested outputs. At the default exploration factor zero,
-    bounded outputs favor means nearest a response boundary, on either side.
-    A positive factor adds uncertainty; positive infinity selects maximum predictive deviation.
-    Outputs without finite limits contribute exploration-scaled deviation. At factor zero,
-    their zero scores can dominate negative bounded-output scores and produce tied design rankings.
+    The default score subtracts nearest-boundary distance from exploration-scaled
+    predictive deviation. Take the largest score across the requested outputs. At the
+    default exploration factor zero, bounded outputs favor means nearest a response
+    boundary, on either side. A positive factor adds uncertainty; positive infinity
+    selects maximum predictive deviation. Outputs without finite limits contribute
+    exploration-scaled deviation. At factor zero, their zero scores can dominate negative
+    bounded-output scores and produce tied design rankings.
 
-    Increasing the factor expands a band around the predicted mean.
-    For a bounded output, a positive margin means this band reaches across the nearest response
-    boundary.
-    The Gaussian assumption models uncertain responses with normal distributions.
-    This default score is a margin, not a misclassification probability.
-    A custom acquisition_function defines its own ranking.
+    Parameters
+    ----------
+    sampler : CandidateSampler, default=uniform_design_box_sampler
+        Candidate-pool sampler.
+    optimizer : CandidateOptimizer or None, default=None
+        Optional refinement of the best eligible candidates.
+    number_candidates : int, default=1000
+        Positive pool size.
+    number_selected : int, default=1
+        Positive number of selected designs.
+    save_candidates : bool, default=False
+        Store the pool and its scores in each selection.
+    nonconvergence : {"use_candidate", "error"}, default="use_candidate"
+        Policy for reported optimizer nonconvergence.
+    acquisition_function : callable, default=gaussian_misclassification_acquisition
+        Called as ``acquisition_function(prediction, lower, upper, exploration_factor)``.
+    exploration_factor : float, default=0.0
+        Nonnegative factor; positive infinity is valid.
+
+    Raises
+    ------
+    ValueError
+        If a count, the exploration factor, or the nonconvergence policy is invalid.
+
+    Notes
+    -----
+    Increasing the factor expands a band around the predicted mean. For a bounded output,
+    a positive margin means this band reaches across the nearest response boundary. The
+    Gaussian assumption models uncertain responses with normal distributions. This
+    default score is a margin, not a misclassification probability. A custom
+    acquisition_function defines its own ranking.
     """
 
-    sampler: CandidateSampler = uniform_candidate_sampler
+    sampler: CandidateSampler = uniform_design_box_sampler
     optimizer: CandidateOptimizer | None = None
     number_candidates: int = 1_000
     number_selected: int = 1
@@ -906,16 +1019,23 @@ class LimitCandidateStrategy:
             Largest eligible gains, including eligible optimizer refinements. Remove
             known rows before truncation when repeats are disabled.
 
+        Raises
+        ------
+        ValueError
+            If the sampler, the prediction, the acquisition, or the optimizer returns
+            invalid data.
+        RuntimeError
+            If ``nonconvergence="error"`` rejects a reported nonconvergence.
+
         Notes
         -----
-        The default acquisition subtracts nearest-boundary distance from exploration-scaled
+        The default acquisition subtracts nearest-boundary distance from
+        exploration-scaled deviation. On bounded outputs, factor zero favors means nearest
+        a response boundary, on either side. A positive factor expands a band around the
+        mean; this is a margin, not a probability. Take the largest output score for each
+        design. At zero, unbounded outputs can dominate negative margins. Unbounded outputs
+        contribute exploration-scaled deviation. Positive infinity selects only maximum
         deviation.
-        On bounded outputs, factor zero favors means nearest a response boundary, on either side.
-        A positive factor expands a band around the mean; this is a margin, not a probability.
-        Take the largest output score for each design. At zero, unbounded outputs can dominate
-        negative margins.
-        Unbounded outputs contribute exploration-scaled deviation. Positive infinity selects only
-        maximum deviation.
         """
         candidates = _validate_box_sample(
             self.sampler(request.design_space, self.number_candidates, request.rng),
@@ -970,18 +1090,38 @@ class LimitCandidateStrategy:
 class ExplorationCandidateStrategy:
     """Select maximum uncertainty, with maximin distance as a point-model fallback.
 
-    If both request bounds are supplied, prefer predictions in the interval, including its
-    boundaries.
-    If only ``region_upper`` is supplied, prefer predictions strictly above it.
-    If only ``region_lower`` is supplied, prefer predictions strictly below it.
-    If ``measure_index`` is None, apply no regional restriction.
-    Prefer eligible regional members across the combined sampled and refined pool.
-    If eligible candidates exist but none belong, rank them by ordinary uncertainty or
-    maximin scores.
-    Record ``used_region_fallback=True`` and false regional-membership labels for these
-    returned designs.
-    If no eligible candidate remains, return an empty selection without activating fallback.
+    If both request bounds are supplied, prefer predictions in the interval, including
+    its boundaries. If only ``region_upper`` is supplied, prefer predictions strictly
+    above it. If only ``region_lower`` is supplied, prefer predictions strictly below it.
+    If ``measure_index`` is None, apply no regional restriction. Prefer eligible regional
+    members across the combined sampled and refined pool. If eligible candidates exist
+    but none belong, rank them by ordinary uncertainty or maximin scores. Record
+    ``used_region_fallback=True`` and false regional-membership labels for these returned
+    designs. If no eligible candidate remains, return an empty selection without
+    activating fallback.
 
+    Parameters
+    ----------
+    sampler : CandidateSampler, default=uniform_design_box_sampler
+        Candidate-pool sampler.
+    optimizer : CandidateOptimizer or None, default=None
+        Optional refinement of the best eligible candidates.
+    number_candidates : int, default=1000
+        Positive pool size.
+    number_selected : int, default=1
+        Positive number of selected designs.
+    save_candidates : bool, default=False
+        Store the pool and its scores in each selection.
+    nonconvergence : {"use_candidate", "error"}, default="use_candidate"
+        Policy for reported optimizer nonconvergence.
+
+    Raises
+    ------
+    ValueError
+        If a count or the nonconvergence policy is invalid.
+
+    Notes
+    -----
     Exterior exploration learns rejected responses as well as acceptable interval responses.
     These observations help the surrogate distinguish the two regions.
     Membership uses predictions; new evaluations can disagree with them.
@@ -990,7 +1130,7 @@ class ExplorationCandidateStrategy:
     A point-prediction model returns means without predictive uncertainty.
     """
 
-    sampler: CandidateSampler = uniform_candidate_sampler
+    sampler: CandidateSampler = uniform_design_box_sampler
     optimizer: CandidateOptimizer | None = None
     number_candidates: int = 1_000
     number_selected: int = 1
@@ -1020,6 +1160,12 @@ class ExplorationCandidateStrategy:
             and record ``used_region_fallback=True``. An empty eligible pool returns no designs
             without activating fallback.
 
+        Raises
+        ------
+        ValueError
+            If ``measure_index`` is set but both region limits are None, or if
+            ``region_lower`` exceeds ``region_upper``.
+
         Notes
         -----
         If both request bounds are supplied, prefer the interval, including its boundaries.
@@ -1032,6 +1178,11 @@ class ExplorationCandidateStrategy:
         Exterior exploration learns rejected responses as well as acceptable interval responses.
         These observations help the surrogate distinguish the two regions; membership uses
         predictions.
+
+        The maximin score of a point-prediction model divides each coordinate by the
+        design-space length, or by 1 for a zero-length side, before measuring distance.
+        Without uncertainty and without retained training designs, every candidate
+        scores 1.
         """
         candidates = _validate_box_sample(
             self.sampler(request.design_space, self.number_candidates, request.rng),
@@ -1076,14 +1227,11 @@ class ExplorationCandidateStrategy:
                     )
                     scores = _minimum_scaled_distance(designs, training, scale)
             if request.measure_index is not None:
-                measure = prediction.mean[:, request.measure_index]
-                if request.region_lower is None:
-                    assert request.region_upper is not None
-                    valid = measure > request.region_upper
-                elif request.region_upper is None:
-                    valid = measure < request.region_lower
-                else:
-                    valid = (measure >= request.region_lower) & (measure <= request.region_upper)
+                valid, _ = _region_membership_and_margin(
+                    prediction.mean[:, request.measure_index],
+                    request.region_lower,
+                    request.region_upper,
+                )
                 eligible = np.ones(designs.shape[0], dtype=bool)
                 if not request.allow_repeated_evaluations and request.evaluation_ledger is not None:
                     eligible = ~_existing_rows(designs, request.evaluation_ledger)
@@ -1094,8 +1242,21 @@ class ExplorationCandidateStrategy:
         def region_membership(designs: FloatArray) -> BoolArray:
             """Classify the combined pool before selection uses regional fallback.
 
-            Predict the selected response for every sampled and refined coordinate.
-            Apply strict outside bounds or inclusive between-limit bounds.
+            Parameters
+            ----------
+            designs : ndarray of shape (n_rows, n_dimensions)
+                Combined sampled and refined pool.
+
+            Returns
+            -------
+            ndarray of bool, shape (n_rows,)
+                True where the predicted selected response lies in the requested region.
+
+            Notes
+            -----
+            Predict the selected response for every sampled and refined coordinate and
+            apply the package's one membership rule: the closed interval for two limits,
+            the open exterior for one limit (see ``sampling._region_membership_and_margin``).
             The selector prefers eligible regional members across the entire pool.
             This prevents separate refinement batches from activating false fallback.
             """
@@ -1103,12 +1264,10 @@ class ExplorationCandidateStrategy:
             mean = validate_prediction_batch(
                 request.model.predict(designs), designs.shape[0], request.lower_limits.size
             ).mean[:, request.measure_index]
-            if request.region_lower is None:
-                assert request.region_upper is not None
-                return mean > request.region_upper
-            if request.region_upper is None:
-                return mean < request.region_lower
-            return (mean >= request.region_lower) & (mean <= request.region_upper)
+            membership, _ = _region_membership_and_margin(
+                mean, request.region_lower, request.region_upper
+            )
+            return membership
 
         return _select_candidates(
             request,
@@ -1128,6 +1287,43 @@ class TopDownIteration(ImmutableArrayRecord):
 
     The trace is the saved record of selected designs and observed response data for
     this round.
+
+    Parameters
+    ----------
+    iteration : int
+        One-based round number.
+    mode : CandidateMode
+        ``EXPLORATION`` when the round requested exploration, otherwise ``LIMIT``.
+    selected_designs : ndarray of shape (n_evaluated, n_dimensions)
+        Designs evaluated in this round, after novelty filtering and budget truncation.
+    selected_measures : ndarray of shape (n_evaluated, n_measures)
+        Evaluated responses of ``selected_designs``.
+    acquisition : ndarray of shape (n_evaluated,)
+        Acquisition value of each evaluated design. NaN marks a design whose
+        selection rule computed no acquisition value, such as a distance ranking.
+    candidate_selections : tuple of CandidateSelection
+        Every strategy selection of the round, in request order, with its evidence.
+    acquisition_parameters : object, optional
+        Acquisition state passed to the requests of this round.
+    model_before_update : SurrogateModel or None
+        Deep copy of the pre-update model when the snapshot policy keeps it.
+    performance, physical_feasibility : ndarray or None
+        Bottom-up response groups of the evaluated designs, from the mapping facade.
+    mapping_metadata : object, optional
+        Bottom-up mapping metadata of the evaluation, from the mapping facade.
+    model_parameters_before_update : object or None
+        Pre-update parameter snapshot when the snapshot policy keeps it.
+    skipped_repeated_evaluations : int, default=0
+        Distinct proposals that the evaluation ledger already contained and that the
+        round therefore skipped. Zero when repeats are allowed.
+    repeated_evaluations : int, default=0
+        Evaluated designs that the evaluation ledger already contained. Zero when
+        repeats are not allowed.
+
+    Notes
+    -----
+    NaN, not zero, marks a missing acquisition value. Zero is a valid acquisition value,
+    so a zero would claim a score that no rule computed.
     """
 
     iteration: int
@@ -1152,11 +1348,66 @@ class TopDownActiveLearningResult(ImmutableArrayRecord):
 
     ``final_checkpoint`` contains the record of the final round, with its pre-update
     state, when the snapshot policy requests final retention. It remains available
-    without a retained trace. The live sink receives exactly one event per completed
-    round, and the event of the final round already carries the same snapshot.
-    Metrics-only mode and retain_final=False leave this field unavailable.
-    It is also None when no learning round completes.
-    ``completed_rounds`` counts completed rounds, also when the trace is not retained.
+    without a retained trace. The live sink receives exactly one event per round that
+    requested proposals, and the event of the final round already carries the same
+    snapshot. Metrics-only mode and retain_final=False leave this field unavailable.
+    It is also None when no learning round runs.
+    ``completed_rounds`` counts rounds that evaluated at least one design and updated
+    the model, also when the trace is not retained. A round that requested proposals
+    but evaluated none keeps its record in ``iterations`` but does not count.
+    ``stop_reason`` names the rule that stopped the run. ``elapsed_seconds`` is the
+    wall-clock time of the whole call, including initialization and, for
+    :func:`train_top_down_mapping`, initial sampling. It is None only in a record that a
+    caller built directly.
+
+    Parameters
+    ----------
+    model : SurrogateModel or None
+        Final model. None when initialization had no novel design.
+    design_samples : ndarray of shape (n_samples, n_dimensions)
+        All training designs: the initial or resumed rows, then each round's evaluated
+        rows.
+    measures : ndarray of shape (n_samples, n_outputs)
+        Responses paired with ``design_samples``.
+    lower_limits, upper_limits : ndarray of shape (n_outputs,)
+        Normalized response limits. An omitted lower limit is negative infinity, an
+        omitted upper limit is zero, and NaN becomes an infinite absent limit.
+    initial_rng_state : mapping
+        Random-generator state before the first draw.
+    iterations : tuple of TopDownIteration
+        Retained round records. Empty when ``retain_trace`` is false.
+    design_space : Box or None
+        Proposal box.
+    initial_designs : ndarray or None
+        Initial training designs. :func:`train_top_down` reports the evaluated initial
+        rows or a resumed model's training designs; :func:`train_top_down_mapping`
+        reports an empty matrix after a resumed model.
+    initial_performance, initial_physical_feasibility : ndarray or None
+        Initial bottom-up response groups. Only :func:`train_top_down_mapping` sets them;
+        None after a resumed model.
+    initial_mapping_metadata : object
+        Initial bottom-up mapping metadata, from :func:`train_top_down_mapping`.
+    measure_choice, model_type, logging_level : str, int, or None
+        Mapping-route settings. None in a :func:`train_top_down` result.
+    snapshot_policy : ActiveLearningSnapshotPolicy
+        Effective retention policy.
+    evaluated_rows : int, default=0
+        New expensive evaluations, including initialization.
+    stop_reason : LearningStopReason
+        The rule that stopped the run.
+    model_fits : int, default=0
+        Initial fit and model updates in this run.
+    effective_options : LearningRunOptions or None
+        Effective shared stop controls and route options.
+    completed_rounds : int, default=0
+        Rounds that evaluated at least one design and updated the model.
+    evaluation_ledger : ndarray of shape (n_known, n_dimensions) or None
+        Distinct known coordinates: the supplied ledger, the training designs, and every
+        evaluated design.
+    final_checkpoint : TopDownIteration or None
+        Record of the final round with its pre-update state.
+    elapsed_seconds : float or None
+        Wall-clock time of the whole call.
     """
 
     model: SurrogateModel | None
@@ -1174,17 +1425,17 @@ class TopDownActiveLearningResult(ImmutableArrayRecord):
     measure_choice: str | int | None = None
     model_type: str | None = None
     logging_level: int | str | None = None
-    save_models: bool = False
     snapshot_policy: ActiveLearningSnapshotPolicy = field(
         default_factory=ActiveLearningSnapshotPolicy
     )
     evaluated_rows: int = 0
-    stop_reason: str = "iterations_completed"
+    stop_reason: LearningStopReason = LearningStopReason.ITERATIONS_COMPLETED
     model_fits: int = 0
     effective_options: LearningRunOptions | None = None
     completed_rounds: int = 0
     evaluation_ledger: FloatArray | None = None
     final_checkpoint: TopDownIteration | None = None
+    elapsed_seconds: float | None = None
 
 
 def train_top_down(
@@ -1203,9 +1454,8 @@ def train_top_down(
     acquisition_parameters_initial: object = None,
     acquisition_parameters_update_function: AcquisitionParameterUpdater | None = None,
     initial_model: SurrogateModel | None = None,
-    save_models: bool = False,
     snapshot_policy: ActiveLearningSnapshotPolicy | None = None,
-    rng: np.random.Generator | None = None,
+    rng: np.random.Generator | int | None = None,
     allow_repeated_evaluations: bool = False,
     initial_evaluation_ledger: FloatArray | None = None,
     max_evaluations: int | None = None,
@@ -1213,6 +1463,8 @@ def train_top_down(
     maximum_no_progress_rounds: int = 1,
     retain_trace: bool = True,
     trace_sink: Callable[[TopDownIteration], None] | None = None,
+    logging_level: int | str | None = "info",
+    logger: logging.Logger | None = None,
     _record_enricher: Callable[[TopDownIteration], TopDownIteration] | None = None,
 ) -> TopDownActiveLearningResult:
     """Train a surrogate by alternating limit and exploration selections.
@@ -1241,25 +1493,27 @@ def train_top_down(
         Positive iteration intervals. For limit sampling, infinity disables
         split-limit rounds but retains combined rounds; None disables all limit
         rounds. Exploration supplements limit rounds; infinity/None disable it.
+        A round for which the cadences schedule no candidate request is skipped:
+        it makes no record and does not count as a round without progress.
     acquisition_parameters_initial : object, optional
         Initial state passed through candidate requests.
     acquisition_parameters_update_function : callable, optional
-        Updates acquisition state before proposals on iterations two onward.
+        Updates acquisition state before proposals on iterations two onward,
+        including skipped rounds.
         Receives the current state and upcoming one-based iteration number.
         Budget checks occur first and can prevent an update. There is no final post-round call.
     initial_model : SurrogateModel, optional
         Fitted model whose retained samples replace ``initial_designs``.
         Retained observations can lie outside the current proposal bounds.
-    save_models : bool, default=False
-        Request full-model snapshots on every iteration. If true,
-        it takes precedence over ``snapshot_policy``.
     snapshot_policy : ActiveLearningSnapshotPolicy, optional
         Policy for metrics only, parameters, periodic checkpoints, or full models.
-        The default keeps metrics only. :class:`ActiveLearningSnapshotPolicy` states the
-        memory and run-time cost of each mode.
-    rng : numpy.random.Generator, optional
+        The default keeps metrics only.
+        ``ActiveLearningSnapshotPolicy(SnapshotMode.FULL_MODELS)`` keeps every pre-update
+        model. :class:`ActiveLearningSnapshotPolicy` states the memory and run-time cost
+        of each mode.
+    rng : numpy.random.Generator | int | None
         Generator controlling stochastic candidate selection.
-
+        An integer seed creates a new generator through ``numpy.random.default_rng``.
     allow_repeated_evaluations : bool, default=False
         Exclude already observed designs, including duplicate initial rows.
         Set True to collect repeated observations of noisy functions.
@@ -1274,16 +1528,22 @@ def train_top_down(
     maximum_model_fits : int, optional
         Cap initial and update fits. None permits all configured iterations.
     maximum_no_progress_rounds : int, default=1
-        Consecutive rounds without a new evaluated design that stop the run with
-        ``no_novel_designs`` before the last iteration.
+        Consecutive rounds that request proposals but evaluate no new design. They stop
+        the run with ``no_novel_designs``, also in the last round that requests proposals.
     retain_trace : bool, default=True
-        Store every completed TopDownIteration in the result. A record holds the
-        selected designs and responses. With ``save_candidates=True`` a built-in
-        strategy also stores its pool of ``number_candidates`` rows and scores per request,
-        about ``8 * number_candidates * (n_dimensions + 1)`` bytes for each request.
+        Store every TopDownIteration in the result. A record holds the selected designs
+        and responses. With ``save_candidates=True`` a built-in strategy also stores its
+        pool of ``number_candidates`` rows and scores per request, about
+        ``8 * number_candidates * (n_dimensions + 1)`` bytes for each request.
     trace_sink : callable, optional
-        Receive each completed TopDownIteration as it completes. Set
-        ``retain_trace=False`` to stream records without storing them.
+        Receive each TopDownIteration as its round ends. Set ``retain_trace=False`` to
+        stream records without storing them.
+    logging_level : int, str, or None, default="info"
+        Standard logging level of the progress records, ``"off"``, or ``None``. The run
+        reports the start and the end of each round that requests proposals, and the
+        completed round count with the stop reason at the end.
+    logger : logging.Logger, optional
+        Destination logger; defaults to the module logger.
     _record_enricher : callable, optional
         Internal mapping-facade hook that adds complete response channels before
         retention and live streaming. Direct callers normally omit it.
@@ -1291,14 +1551,16 @@ def train_top_down(
     Returns
     -------
     TopDownActiveLearningResult
-        Final model, complete training matrices, normalized limits, initial random number generator
-        (RNG)
-        state, effective controls, completed round count and optionally retained records.
+        Final model, complete training matrices, normalized limits, initial random number
+        generator (RNG) state, effective controls, completed round count, stop reason,
+        elapsed wall-clock time, and optionally retained records.
 
     Raises
     ------
     ValueError
         If controls, sampling/prediction batches or evaluated measures are invalid.
+    TypeError
+        If ``snapshot_policy`` or ``retain_trace`` has the wrong type.
 
     Notes
     -----
@@ -1306,6 +1568,18 @@ def train_top_down(
     supplemental exploration. Combine eligible proposals, evaluate actual responses, and
     update the current model. The iteration count, the evaluation budget, the fit
     budget, and the no-progress allowance can each stop the run.
+    A round without a scheduled request is not a learning round, so the run skips it.
+    Counting it as a round without progress would stop the run with
+    ``no_novel_designs`` although no strategy was asked for a design. The last round
+    that requests proposals is the final round for snapshots.
+    A round that requests proposals but evaluates no new design counts toward
+    ``maximum_no_progress_rounds``, also when it is the last such round. The run then
+    reports ``no_novel_designs``, as every other trainer does: its last request found
+    nothing new, so ``iterations_completed`` would hide that the learning stalled.
+    Such a round keeps its record, which shows what was requested, but it does not
+    count in ``completed_rounds``, because it changed neither the data nor the model.
+    Each record stores NaN as the acquisition value of a design whose strategy
+    reported none.
 
     A factory creates a new model. A callable is a function or object supporting a
     function call.
@@ -1317,10 +1591,14 @@ def train_top_down(
     caller function as they complete.
     """
 
+    started = time.perf_counter()
     if isinstance(iterations, bool) or not isinstance(iterations, int) or iterations < 0:
         raise ValueError("iterations must be a nonnegative integer")
-    resolved_snapshot_policy = _resolve_snapshot_policy(save_models, snapshot_policy)
-    generator = np.random.default_rng() if rng is None else rng
+    resolved_snapshot_policy = _resolve_snapshot_policy(snapshot_policy)
+    progress = ProgressLog(
+        logging.getLogger(__name__) if logger is None else logger, _logging_level(logging_level)
+    )
+    generator = np.random.default_rng(rng)
     initial_rng_state = copy.deepcopy(generator.bit_generator.state)
     effective = _learning_run_options(
         iterations,
@@ -1378,9 +1656,10 @@ def train_top_down(
                 (),
                 design_space,
                 designs,
-                stop_reason="no_novel_designs",
+                stop_reason=LearningStopReason.NO_NOVEL_DESIGNS,
                 effective_options=effective,
                 evaluation_ledger=known,
+                elapsed_seconds=time.perf_counter() - started,
             )
         measures = _evaluate_measure(measure_function, designs)
         model = model_factory().fit(designs, measures)
@@ -1394,12 +1673,48 @@ def train_top_down(
     initial_design_data = designs
     lower, upper = _response_limits(lower_limits, upper_limits, measures.shape[1])
 
+    def requests_proposals(round_number: int) -> bool:
+        """Return whether the cadences schedule at least one candidate request in a round.
+
+        Parameters
+        ----------
+        round_number : int
+            One-based round number.
+
+        Returns
+        -------
+        bool
+            True when the round calls the limit or the exploration strategy at least once.
+
+        Notes
+        -----
+        Split-limit and combined-limit rounds both request every output with a finite
+        limit, so limit sampling requests something whenever it is enabled and one limit
+        is finite. An exploration round requests at least the interval of every output.
+        """
+        limit_round = individual_limit_cadence is not None and bool(
+            np.any(np.isfinite(lower)) or np.any(np.isfinite(upper))
+        )
+        exploration_round = (
+            pure_exploration_cadence is not None
+            and round_number % pure_exploration_cadence == 0
+            and measures.shape[1] > 0
+        )
+        return limit_round or exploration_round
+
+    # The last requesting round is the final round when no other stop rule ends the run
+    # earlier, so it keeps the final snapshot. Search downward: the scan stops at the
+    # first match, usually the last iteration.
+    last_requesting_round = next(
+        (number for number in range(iterations, 0, -1) if requests_proposals(number)), 0
+    )
+
     history = _RoundHistory[TopDownIteration](
         retain_trace, trace_sink, resolved_snapshot_policy.retain_final
     )
     acquisition_parameters = acquisition_parameters_initial
     no_progress = 0
-    stop_reason = "iterations_completed"
+    stop_reason = LearningStopReason.ITERATIONS_COMPLETED
     for iteration in range(1, iterations + 1):
         budget_stop = _budget_stop_reason(effective, evaluated_rows, fits)
         if budget_stop is not None:
@@ -1409,6 +1724,11 @@ def train_top_down(
             acquisition_parameters = acquisition_parameters_update_function(
                 acquisition_parameters, iteration
             )
+        # A round without a scheduled request is skipped: no record and no
+        # no-progress count, because no strategy was asked for a design.
+        if not requests_proposals(iteration):
+            continue
+        progress.report("Starting iteration %d...", iteration)
         # Every request of this round shares the model, ledger, and acquisition state.
         request = functools.partial(
             CandidateRequest,
@@ -1510,8 +1830,16 @@ def train_top_down(
             if selections
             else np.empty((0, design_space.dimension))
         )
+        # NaN marks a design whose strategy computed no acquisition value.
         acquisition = (
-            np.concatenate([selection.acquisition for selection in selections])
+            np.concatenate(
+                [
+                    np.full(selection.designs.shape[0], np.nan)
+                    if selection.acquisition is None
+                    else selection.acquisition
+                    for selection in selections
+                ]
+            )
             if selections
             else np.empty(0)
         )
@@ -1523,8 +1851,11 @@ def train_top_down(
         )
         proposed, acquisition = proposed[rows], acquisition[rows]
         no_progress = no_progress + 1 if not proposed.shape[0] else 0
-        is_final = _is_final_round(
-            effective, iteration, no_progress, evaluated_rows, fits, proposed.shape[0]
+        is_final = (
+            _is_final_round(
+                effective, iteration, no_progress, evaluated_rows, fits, proposed.shape[0]
+            )
+            or iteration == last_requesting_round
         )
         parameters_before, model_before = _capture_model_snapshot(
             resolved_snapshot_policy, model, iteration, iterations, actual_final=is_final
@@ -1554,10 +1885,17 @@ def train_top_down(
         )
         if _record_enricher is not None:
             record = _record_enricher(record)
-        history.add(record, has_snapshot=model_before is not None or parameters_before is not None)
-        if no_progress >= maximum_no_progress_rounds and iteration < iterations:
-            stop_reason = "no_novel_designs"
+        history.add(
+            record,
+            evaluated=bool(proposed.shape[0]),
+            has_snapshot=model_before is not None or parameters_before is not None,
+        )
+        progress.report("Done with iteration %d!", iteration)
+        # The allowance applies in every round, including the last requesting round.
+        if no_progress >= maximum_no_progress_rounds:
+            stop_reason = LearningStopReason.NO_NOVEL_DESIGNS
             break
+    progress.report("Completed %d rounds; %s", history.completed_rounds, stop_reason)
     return TopDownActiveLearningResult(
         model,
         designs,
@@ -1568,7 +1906,6 @@ def train_top_down(
         tuple(history.records),
         design_space,
         initial_design_data,
-        save_models=resolved_snapshot_policy.mode is SnapshotMode.FULL_MODELS,
         snapshot_policy=resolved_snapshot_policy,
         evaluated_rows=evaluated_rows,
         stop_reason=stop_reason,
@@ -1577,6 +1914,7 @@ def train_top_down(
         completed_rounds=history.completed_rounds,
         evaluation_ledger=known,
         final_checkpoint=history.final_checkpoint,
+        elapsed_seconds=time.perf_counter() - started,
     )
 
 
@@ -1587,24 +1925,46 @@ def _configured_regional_strategy(
 ) -> RegionalCandidateStrategy:
     """Bind the merged sampling options to a regional sampler and adapt it to a strategy.
 
+    Parameters
+    ----------
+    function : ConfigurableRegionalSamplingFunction
+        Regional sampler called with the request arguments and the merged options.
+    common_options, route_options : mapping
+        Keyword options for every route and for this route only.
+
+    Returns
+    -------
+    RegionalCandidateStrategy
+        Strategy that calls ``function`` with the request arguments and the merged options.
+
+    Notes
+    -----
     Regional options replace common options with the same name. The new dictionary
     copies entries, but nested lists, arrays, and objects remain shared with the caller.
-    This is a shallow copy. Each call passes the request arguments, the generator, and,
-    for maintained samplers, the evaluation context together with these options.
+    This is a shallow copy. Each call passes the request arguments, the generator, the
+    evaluation ledger, and the repetition policy together with these options.
     An option that repeats one of these keywords raises ``TypeError``.
     """
     options = {**common_options, **route_options}
 
-    def sample(*arguments: object, **keywords: object) -> FloatArray:
-        """Call the regional sampler with the request arguments and the bound options."""
+    def sample(*arguments: object, **keywords: object) -> CandidateSelection | FloatArray:
+        """Call the regional sampler with the request arguments and the bound options.
+
+        Parameters
+        ----------
+        *arguments : object
+            Positional request arguments: model, box, output index, limits, and state.
+        **keywords : object
+            Request keywords: generator, evaluation ledger, and repetition policy.
+
+        Returns
+        -------
+        CandidateSelection or ndarray
+            The sampler result, unchanged.
+        """
         return function(*arguments, **options, **keywords)
 
-    return RegionalCandidateStrategy(
-        sample,
-        with_evaluation_context=any(
-            function is sampler for sampler in _CONTEXTUAL_REGIONAL_SAMPLERS
-        ),
-    )
+    return RegionalCandidateStrategy(sample)
 
 
 def _initial_region(value: Box | FloatArray | None, design_space: Box) -> Box:
@@ -1682,11 +2042,10 @@ def train_top_down_mapping(
     initial_sampling_options: Mapping[str, object] | None = None,
     limit_strategy: CandidateStrategy | None = None,
     exploration_strategy: CandidateStrategy | None = None,
-    save_models: bool = False,
     snapshot_policy: ActiveLearningSnapshotPolicy | None = None,
     logging_level: int | str | None = "info",
     logger: logging.Logger | None = None,
-    rng: np.random.Generator | None = None,
+    rng: np.random.Generator | int | None = None,
     allow_repeated_evaluations: bool = False,
     initial_evaluation_ledger: FloatArray | None = None,
     max_evaluations: int | None = None,
@@ -1697,14 +2056,15 @@ def train_top_down_mapping(
 ) -> TopDownActiveLearningResult:
     """Train top-down directly from a bottom-up mapping and design bounds.
 
-    This function provides the high-level top-down active-learning workflow. The lower-level
-    :func:`train_top_down` remains available for callers that already have a
-    scalar measure callback, initial designs, and candidate strategies.
+    This function provides the high-level top-down
+    active-learning workflow. The lower-level :func:`train_top_down` remains available
+    for callers that already have a scalar measure callback, initial designs, and
+    candidate strategies.
 
-    Option bundles are mappings.  Common sampling
-    options are merged with route-specific options, with route-specific values
-    taking precedence.  Implementation-specific model and sampler keyword arguments
-    therefore remain available without weakening type and shape validation.
+    Option bundles are mappings. Common sampling options are
+    merged with route-specific options, with route-specific values taking precedence.
+    Implementation-specific model and sampler keyword arguments therefore remain
+    available without weakening type and shape validation.
 
     Parameters
     ----------
@@ -1746,7 +2106,8 @@ def train_top_down_mapping(
         infinity retains combined-limit rounds; ``None`` disables all limit sampling.
     pure_exploration_cadence : int or float, optional
         Positive iteration interval for supplemental exploration; infinity or ``None``
-        disables that route.
+        disables that route. A round that neither cadence schedules is skipped without
+        a record, as in :func:`train_top_down`.
     acquisition_parameters_initial : object, optional
         Initial acquisition state passed to both regional routes.
         For Gaussian defaults, omission supplies exploration factor 0.5 to the limit sampler.
@@ -1757,7 +2118,8 @@ def train_top_down_mapping(
         default route.
         Custom samplers or strategies define their own acquisition-state meanings.
     acquisition_parameters_update_function : callable, optional
-        Callback updating acquisition state before proposals on iterations two onward.
+        Callback updating acquisition state before proposals on iterations two onward,
+        including rounds that request no proposal.
         Receives the current state and upcoming one-based iteration number, with configured keyword
         options.
         Budget checks occur first and can prevent an update. There is no final post-round call.
@@ -1765,15 +2127,18 @@ def train_top_down_mapping(
         Keyword arguments forwarded to the acquisition-state update callback.
     sampling_common_options : mapping, optional
         Base options merged into both regional sampling calls. The merged options must
-        not repeat a keyword that the workflow passes: ``rng``, and for the maintained
-        samplers also ``evaluation_ledger`` and ``allow_repeated_evaluations``. A repeated
-        keyword raises ``TypeError``.
+        not repeat a keyword that the workflow passes: ``rng``, ``evaluation_ledger``,
+        or ``allow_repeated_evaluations``. A repeated keyword raises ``TypeError``.
     sampling_limits_function : ConfigurableRegionalSamplingFunction, optional
-        Limit-boundary sampler overriding the model-family default.
+        Limit-boundary sampler overriding the model-family default. Every sampler
+        receives the keywords ``rng``, ``evaluation_ledger``, and
+        ``allow_repeated_evaluations``. It returns a ``CandidateSelection`` with its
+        evidence, or a bare design matrix that reports no evidence.
     sampling_limits_options : mapping, optional
         Route-specific options overriding common options for limit sampling.
     sampling_exploration_function : ConfigurableRegionalSamplingFunction, optional
-        Regional exploration sampler overriding the model-family default.
+        Regional exploration sampler overriding the model-family default. It follows
+        the call and return contract of ``sampling_limits_function``.
     sampling_exploration_options : mapping, optional
         Route-specific options overriding common options for exploration.
     initial_sampling_function : BoxSamplingFunction, optional
@@ -1786,20 +2151,21 @@ def train_top_down_mapping(
     exploration_strategy : CandidateStrategy, optional
         Fully configured exploration candidate strategy overriding the regional
         sampling adapter.
-    save_models : bool, default=False
-        Retain every pre-update model. If true, it takes
-        precedence over ``snapshot_policy``.
     snapshot_policy : ActiveLearningSnapshotPolicy, optional
         Policy for metrics only, parameters, periodic checkpoints, or full models.
-        The default keeps metrics only. :class:`ActiveLearningSnapshotPolicy` states the
-        memory and run-time cost of each mode.
-    logging_level : int, str, or None
-        Standard logging level, ``"off"``, or ``None``.
+        The default keeps metrics only.
+        ``ActiveLearningSnapshotPolicy(SnapshotMode.FULL_MODELS)`` keeps every pre-update
+        model. :class:`ActiveLearningSnapshotPolicy` states the memory and run-time cost
+        of each mode.
+    logging_level : int, str, or None, default="info"
+        Standard logging level, ``"off"``, or ``None``. The run reports initial sampling,
+        the start and end of each round that requests proposals, and the completed round
+        count with the stop reason.
     logger : logging.Logger, optional
         Destination logger.
-    rng : numpy.random.Generator, optional
+    rng : numpy.random.Generator | int | None
         Generator controlling every stochastic stage.
-
+        An integer seed creates a new generator through ``numpy.random.default_rng``.
     allow_repeated_evaluations : bool, default=False
         Exclude already observed designs, including duplicate initial rows.
         Set True to collect repeated observations of noisy functions.
@@ -1813,25 +2179,29 @@ def train_top_down_mapping(
     maximum_model_fits : int, optional
         Cap initial and update fits. None permits all configured iterations.
     maximum_no_progress_rounds : int, default=1
-        Consecutive rounds without a new evaluated design that stop the run with
-        ``no_novel_designs`` before the last iteration.
+        Consecutive rounds that request proposals but evaluate no new design. They stop
+        the run with ``no_novel_designs``, also in the last round that requests proposals.
     retain_trace : bool, default=True
-        Store every completed TopDownIteration, with its bottom-up channels and
-        metadata, in the result. :func:`train_top_down` states the trace size.
+        Store every TopDownIteration, with its bottom-up channels and metadata, in the
+        result. :func:`train_top_down` states the trace size.
     trace_sink : callable, optional
-        Receives completed TopDownIteration records with all available bottom-up
-        channels and metadata, including when retain_trace=False.
+        Receives TopDownIteration records with all available bottom-up channels and
+        metadata, including when retain_trace=False.
 
     Returns
     -------
     TopDownActiveLearningResult
         Model, full training data, enriched bottom-up traces, normalized options,
-        and the initial random number generator (RNG) state.
+        the initial random number generator (RNG) state, the stop reason, and the
+        elapsed wall-clock time of the whole call, including initial sampling.
 
     Raises
     ------
     ValueError
         If initialization, controls or collaborator outputs violate the input and result rules.
+    TypeError
+        If merged sampling options repeat a workflow keyword, or a control has the wrong
+        type.
 
     Notes
     -----
@@ -1863,6 +2233,12 @@ def train_top_down_mapping(
     An explicit ``point_candidate_count`` replaces that request; supplied acquisition state takes
     precedence over it.
 
+    Each regional sampler returns its selection evidence, and each round record keeps it in
+    ``candidate_selections``: region membership and fallback for exploration, and the
+    acquisition value and optimizer result for the optimized routes. The random routes
+    rank by distance and compute no acquisition value, so their rows store NaN in
+    ``TopDownIteration.acquisition``.
+
     A supplied ``model_factory`` overrides model construction; ``initial_model`` resumes an existing
     fitted model.
     Supplied regional samplers or candidate strategies override their corresponding default routes.
@@ -1881,6 +2257,7 @@ def train_top_down_mapping(
     group such as performance or physical feasibility.
     """
 
+    started = time.perf_counter()
     if isinstance(iterations, bool) or not isinstance(iterations, int) or iterations < 0:
         raise ValueError("iterations must be a nonnegative integer")
     if (
@@ -1951,7 +2328,7 @@ def train_top_down_mapping(
     progress = ProgressLog(
         logging.getLogger(__name__) if logger is None else logger, _logging_level(logging_level)
     )
-    generator = np.random.default_rng() if rng is None else rng
+    generator = np.random.default_rng(rng)
     initial_rng_state = copy.deepcopy(generator.bit_generator.state)
     known = _validated_evaluation_ledger(initial_evaluation_ledger, design_space)
     options = {} if model_options is None else dict(model_options)
@@ -2083,13 +2460,13 @@ def train_top_down_mapping(
         ),
         acquisition_parameters_update_function=updater,
         initial_model=initial_model,
-        save_models=save_models,
         snapshot_policy=snapshot_policy,
         rng=generator,
+        logging_level=logging_level,
+        logger=logger,
     )
 
     initial_evaluation = initial_evaluation_data if initial_model is None else None
-    progress.report("Completed %d rounds; %s", result.completed_rounds, result.stop_reason)
     assert result.effective_options is not None
     effective = replace(
         result.effective_options,
@@ -2122,4 +2499,6 @@ def train_top_down_mapping(
         measure_choice=measure_choice,
         model_type=normalized_model_type,
         logging_level=logging_level,
+        # Time the whole facade call: initial sampling runs before train_top_down starts.
+        elapsed_seconds=time.perf_counter() - started,
     )

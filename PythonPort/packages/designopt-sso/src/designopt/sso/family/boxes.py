@@ -19,6 +19,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, as_float_array
 from designopt.sso.family.assignments import (
@@ -44,8 +45,8 @@ from designopt.sso.family.search_state import (
     ExhaustiveFamilyResult,
     FamilyCostFunction,
     FamilyOptimizationCandidate,
-    OptimizationResult,
     SearchDiagnostics,
+    SubproblemResult,
     VariantConstraint,
 )
 
@@ -129,6 +130,8 @@ def interval_commonality(
 
     Raises
     ------
+    TypeError
+        maximum_patterns is neither an integer nor None.
     ValueError
         Interval bounds, pattern rows, or maximum_patterns are invalid.
     OverflowError
@@ -215,7 +218,7 @@ def group_intervals(intervals: FloatArray) -> IntervalGrouping:
 
 
 def group_boxes(
-    boxes: object,
+    boxes: ArrayLike,
     component_indices: tuple[tuple[int, ...], ...] | None = None,
 ) -> tuple[BoxGrouping, ...]:
     """Greedily group intersecting product boxes for each component.
@@ -223,13 +226,15 @@ def group_boxes(
     Start each group with all remaining variants. Process the component coordinates in the given
     order. In each coordinate, choose the largest lower endpoint among the selected boxes and drop
     the boxes whose upper endpoint lies below it. The kept boxes form the group; remove them and
-    repeat. Each kept box contains every chosen endpoint, so the vector of chosen endpoints lies in
-    the group intersection. In more than one dimension this greedy rule does not guarantee the
-    fewest groups, and the coordinate order can change the grouping.
+    repeat. Each kept box contains every chosen endpoint, so the vector of chosen endpoints, a
+    stabbing point, lies in the group intersection. The reported shared box is that exact
+    intersection: the largest lower and the smallest upper bound of the kept boxes. In more than
+    one dimension this greedy rule does not guarantee the fewest groups, and the coordinate order
+    can change the grouping.
 
     Parameters
     ----------
-    boxes : object
+    boxes : array_like
         Finite ordered bounds with shape ``(2, n_dimensions, n_variants)``.
     component_indices : tuple[tuple[int, ...], ...] | None
         Coordinate tuples of each component, in pruning order. ``None`` or empty makes each
@@ -238,7 +243,8 @@ def group_boxes(
     Returns
     -------
     tuple[BoxGrouping, ...]
-        One canonical grouping per component, in ``component_indices`` order.
+        One canonical grouping per component, in ``component_indices`` order. Each group's
+        bounds are the exact intersection of its member boxes.
 
     Raises
     ------
@@ -250,6 +256,12 @@ def group_boxes(
     For ``A = [0, 3] x [0, 3]``, ``B = [2, 3] x [0, 1]``, and ``C = [0, 1] x [2, 3]``,
     coordinate order ``(0, 1)`` groups A with B first, and order ``(1, 0)`` groups A with C first.
     Both intersections are nonempty.
+
+    A later coordinate can drop the box that set an earlier chosen endpoint. The chosen endpoint
+    is then larger than the lower bound of the intersection. For ``A = [0, 3] x [2, 3]``,
+    ``B = [2, 3] x [0, 1]``, and ``C = A``, the first coordinate chooses 2 from B, and the second
+    drops B. The group ``{A, C}`` therefore shares ``[0, 3] x [2, 3]``, not ``[2, 3] x [2, 3]``.
+    This function reports the intersection.
     """
     values = _box_array(boxes)
     components = component_indices or tuple((index,) for index in range(values.shape[1]))
@@ -261,11 +273,13 @@ def group_boxes(
         groups = np.full(values.shape[2], -1, dtype=np.int64)
         shared_bounds: list[FloatArray] = []
         while np.any(remaining):
+            # Select the group: the boxes that contain the stabbing point of chosen endpoints.
             selected = remaining.copy()
-            lower = np.empty(len(component), dtype=np.float64)
             for dimension in range(len(component)):
-                lower[dimension] = np.max(component_boxes[0, dimension, selected])
-                selected &= component_boxes[1, dimension] >= lower[dimension]
+                endpoint = np.max(component_boxes[0, dimension, selected])
+                selected &= component_boxes[1, dimension] >= endpoint
+            # Report the exact intersection of the kept boxes. It contains the stabbing point.
+            lower = np.max(component_boxes[0][:, selected], axis=1)
             upper = np.min(component_boxes[1][:, selected], axis=1)
             groups[selected] = len(shared_bounds)
             shared_bounds.append(np.vstack((lower, upper)))
@@ -312,6 +326,8 @@ def box_commonality(
 
     Raises
     ------
+    TypeError
+        maximum_patterns is neither an integer nor None.
     ValueError
         Box bounds, component indices, pattern rows, or maximum_patterns are invalid.
     OverflowError
@@ -350,13 +366,13 @@ def box_commonality(
 
 def optimize_box_product_family_exhaustive(
     cost_function: FamilyCostFunction,
-    boxes: object,
+    boxes: ArrayLike,
     *,
-    optimizer: BoundedOptimizer | Callable[..., OptimizationResult] = scipy_bounded_optimizer,
+    optimizer: BoundedOptimizer | Callable[..., SubproblemResult] = scipy_bounded_optimizer,
     optimizer_options: Mapping[str, object] | None = None,
     component_indices: tuple[tuple[int, ...], ...] | None = None,
     assignment_schemes_by_component: Sequence[Sequence[AssignmentScheme]] | None = None,
-    assignment_bounds_by_component: Sequence[Sequence[tuple[object, object]]] | None = None,
+    assignment_bounds_by_component: Sequence[Sequence[tuple[ArrayLike, ArrayLike]]] | None = None,
     constraint_function: VariantConstraint | None = None,
     constraint_options: Mapping[str, object] | None = None,
     maximum_schemes: int | None = DEFAULT_MAXIMUM_SCHEMES,
@@ -382,9 +398,9 @@ def optimize_box_product_family_exhaustive(
     cost_function : FamilyCostFunction
         ``cost_function(design, assignment)`` returns the scalar family cost. ``design`` holds one
         component-width block per group, in group-label order.
-    boxes : object
+    boxes : array_like
         Finite ordered bounds with shape ``(2, n_dimensions, n_variants)``.
-    optimizer : BoundedOptimizer | Callable[..., OptimizationResult]
+    optimizer : BoundedOptimizer | Callable[..., SubproblemResult]
         Continuous optimizer; default SciPy SLSQP.
     optimizer_options : Mapping[str, object] | None
         Keyword arguments of ``optimizer``.
@@ -393,7 +409,7 @@ def optimize_box_product_family_exhaustive(
         component.
     assignment_schemes_by_component : Sequence[Sequence[AssignmentScheme]] | None
         Schemes of each component, in component order. ``None`` enumerates every partition.
-    assignment_bounds_by_component : Sequence[Sequence[tuple[object, object]]] | None
+    assignment_bounds_by_component : Sequence[Sequence[tuple[array_like, array_like]]] | None
         One ``(lower, upper)`` pair per explicit scheme, in the same order. The bounds must lie
         inside the group box intersections.
     constraint_function : VariantConstraint | None
@@ -420,6 +436,8 @@ def optimize_box_product_family_exhaustive(
 
     Raises
     ------
+    TypeError
+        maximum_schemes or evaluation_budget is neither an integer nor None.
     ValueError
         Bounds, prepared inputs, schemes, or limits violate their input rules.
     OverflowError
@@ -467,7 +485,7 @@ def optimize_box_product_family_exhaustive(
     if assignment_bounds_by_component is not None and assignment_schemes_by_component is None:
         raise ValueError("assignment bounds require explicit assignment schemes")
     if assignment_bounds_by_component is None:
-        prepared_bounds: tuple[tuple[tuple[object, object], ...], ...] | None = None
+        prepared_bounds: tuple[tuple[tuple[ArrayLike, ArrayLike], ...], ...] | None = None
     else:
         prepared_bounds = tuple(
             tuple(component_bounds) for component_bounds in assignment_bounds_by_component
@@ -512,7 +530,7 @@ def optimize_box_product_family_exhaustive(
                     bounds,
                 )
             if bounds is None:
-                optimization = OptimizationResult(None, np.inf)
+                optimization = SubproblemResult(None, np.inf)
             else:
                 lower, upper = bounds
 
@@ -520,7 +538,21 @@ def optimize_box_product_family_exhaustive(
                     design: FloatArray,
                     current_assignment: AssignmentScheme = assignment,
                 ) -> float:
-                    """Return the family cost of one design for this assignment."""
+                    """Return the family cost of one design for this assignment.
+
+                    Parameters
+                    ----------
+                    design : FloatArray
+                        Concatenated group designs, one block of component coordinates per
+                        assignment group.
+                    current_assignment : AssignmentScheme
+                        Assignment bound when the function is created.
+
+                    Returns
+                    -------
+                    float
+                        Value of ``cost_function(design, current_assignment)``.
+                    """
                     return float(cost_function(design, current_assignment))
 
                 optimization = _solve_bounded_subproblem(
@@ -543,8 +575,24 @@ def optimize_box_product_family_exhaustive(
     return BoxExhaustiveResult(tuple(component_results))
 
 
-def _interval_array(intervals: object) -> FloatArray:
-    """Return finite ordered interval bounds with shape ``(2, n_variants)``."""
+def _interval_array(intervals: ArrayLike) -> FloatArray:
+    """Return finite ordered interval bounds with shape ``(2, n_variants)``.
+
+    Parameters
+    ----------
+    intervals : ArrayLike
+        Lower bounds in row 0 and upper bounds in row 1, one column per product variant.
+
+    Returns
+    -------
+    FloatArray, shape (2, n_variants)
+        The validated bounds.
+
+    Raises
+    ------
+    ValueError
+        If the shape is wrong, a bound is not finite, or a lower bound exceeds its upper bound.
+    """
     values = as_float_array(intervals, name="intervals")
     if (
         values.ndim != 2
@@ -556,8 +604,24 @@ def _interval_array(intervals: object) -> FloatArray:
     return values
 
 
-def _box_array(boxes: object) -> FloatArray:
-    """Return finite ordered box bounds with shape ``(2, n_dimensions, n_variants)``."""
+def _box_array(boxes: ArrayLike) -> FloatArray:
+    """Return finite ordered box bounds with shape ``(2, n_dimensions, n_variants)``.
+
+    Parameters
+    ----------
+    boxes : ArrayLike
+        Lower bounds in ``boxes[0]`` and upper bounds in ``boxes[1]``; one column per variant.
+
+    Returns
+    -------
+    FloatArray, shape (2, n_dimensions, n_variants)
+        The validated bounds.
+
+    Raises
+    ------
+    ValueError
+        If the shape is wrong, a bound is not finite, or a lower bound exceeds its upper bound.
+    """
     values = as_float_array(boxes, name="boxes")
     if (
         values.ndim != 3
@@ -575,6 +639,19 @@ def _validate_components(components: tuple[tuple[int, ...], ...], dimension: int
     """Require nonempty components of unique in-range coordinates.
 
     Different components may share a coordinate; one component may not repeat it.
+
+    Parameters
+    ----------
+    components : tuple[tuple[int, ...], ...]
+        Zero-based coordinate indices of each component.
+    dimension : int
+        Number of design coordinates.
+
+    Raises
+    ------
+    ValueError
+        If a component is empty, repeats an index, or has an index outside
+        ``[0, dimension)``.
     """
     for component in components:
         if (
@@ -590,7 +667,26 @@ def _box_assignment_bounds(
     component: tuple[int, ...],
     assignment: AssignmentScheme,
 ) -> tuple[FloatArray, FloatArray] | None:
-    """Return the concatenated group box intersections of one assignment, or ``None`` if empty."""
+    """Return the concatenated group box intersections of one assignment, or ``None`` if empty.
+
+    The variants of one group share one design, so the design must lie in the intersection
+    of their boxes: the largest lower bound and the smallest upper bound in each coordinate.
+
+    Parameters
+    ----------
+    boxes : FloatArray, shape (2, n_dimensions, n_variants)
+        Finite ordered variant boxes.
+    component : tuple[int, ...]
+        Zero-based coordinates of the component.
+    assignment : AssignmentScheme
+        Grouping of the product variants.
+
+    Returns
+    -------
+    tuple[FloatArray, FloatArray] | None
+        Lower and upper bounds of length ``len(component) * number_of_groups`` in group
+        order, or ``None`` when a group intersection is empty (the assignment is infeasible).
+    """
     lower_parts: list[FloatArray] = []
     upper_parts: list[FloatArray] = []
     dimensions = np.asarray(component, dtype=np.int64)
@@ -606,7 +702,7 @@ def _box_assignment_bounds(
 
 
 def _prepared_box_bounds(
-    prepared: tuple[object, object],
+    prepared: tuple[ArrayLike, ArrayLike],
     width: int,
     intersection: tuple[FloatArray, FloatArray] | None,
 ) -> tuple[FloatArray, FloatArray]:
@@ -614,6 +710,25 @@ def _prepared_box_bounds(
 
     The bounds must be finite ordered vectors of the design width and lie inside the group box
     intersections, so they cannot extend a variant's solution space.
+
+    Parameters
+    ----------
+    prepared : tuple[ArrayLike, ArrayLike]
+        Caller lower and upper bound vectors for one assignment.
+    width : int
+        Assignment design width, ``len(component) * number_of_groups``.
+    intersection : tuple[FloatArray, FloatArray] | None
+        Group box intersections from :func:`_box_assignment_bounds`, or ``None`` when empty.
+
+    Returns
+    -------
+    tuple[FloatArray, FloatArray]
+        The validated prepared bounds.
+
+    Raises
+    ------
+    ValueError
+        If the bounds are malformed, or the intersection is empty or does not contain them.
     """
     lower = np.asarray(prepared[0], dtype=np.float64)
     upper = np.asarray(prepared[1], dtype=np.float64)
@@ -640,7 +755,29 @@ def _box_constraint(
     constraint_function: VariantConstraint | None,
     constraint_options: Mapping[str, object] | None,
 ) -> Callable[[FloatArray], FloatArray] | None:
-    """Return the user residuals of every group block with the ``1e-8`` allowances, or ``None``."""
+    """Return the user residuals of every group block with the ``1e-8`` allowances, or ``None``.
+
+    Each group design is checked with the same variant constraint. The returned residuals use
+    the family qualification allowance of :func:`_constraint_values`, so a residual at or below
+    zero is accepted.
+
+    Parameters
+    ----------
+    assignment : AssignmentScheme
+        Grouping of the product variants.
+    dimension : int
+        Number of component coordinates in each group block.
+    constraint_function : VariantConstraint | None
+        Variant constraint called on one group design. ``None`` means no constraint.
+    constraint_options : Mapping[str, object] | None
+        Keywords passed to ``constraint_function``.
+
+    Returns
+    -------
+    Callable[[FloatArray], FloatArray] | None
+        Function that maps the concatenated assignment design to the concatenated group
+        residuals, or ``None`` without a constraint function.
+    """
     if constraint_function is None:
         return None
     constraint_kwargs = dict(constraint_options or {})

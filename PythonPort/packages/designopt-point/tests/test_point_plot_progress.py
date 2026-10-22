@@ -11,7 +11,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -39,6 +39,7 @@ from point_plot_fixtures import (
 from designopt.core.arrays import FloatArray
 from designopt.point import (
     DifferentialEvolutionOptions,
+    EvaluationOptions,
     GeneticAlgorithmOptions,
     LocalOptions,
     ParetoSearchOptions,
@@ -82,20 +83,6 @@ from designopt.point.results import (
     OptimizationResult,
     OptimizationStatus,
 )
-
-
-@pytest.fixture(autouse=True)
-def owned_figures() -> Iterator[None]:
-    """Close only the figures that the current test creates.
-
-    Cleanup runs after success or failure. Figures that existed before the test stay open.
-    """
-    existing = set(plt.get_fignums())
-    try:
-        yield
-    finally:
-        for number in set(plt.get_fignums()) - existing:
-            plt.close(number)
 
 
 def _bounded_problem(
@@ -256,7 +243,7 @@ def test_constrained_population_and_multiobjective_surfaces() -> None:
         options=GeneticAlgorithmOptions(
             max_iterations=2,
             population_size=6,
-            generator=default_rng(61),
+            rng=default_rng(61),
         ),
     )
     styles = ProgressStyleOptions(
@@ -284,7 +271,7 @@ def test_constrained_population_and_multiobjective_surfaces() -> None:
         options=ParetoSearchOptions(
             max_iterations=1,
             population_size=6,
-            generator=default_rng(62),
+            rng=default_rng(62),
         ),
     )
     multiobjective = plot_point_multiobjective_optimization_results(
@@ -316,7 +303,7 @@ def test_objective_progress_builds_pairwise_axes_without_contours() -> None:
         options=DifferentialEvolutionOptions(
             max_iterations=1,
             population_size=4,
-            generator=default_rng(51),
+            rng=default_rng(51),
         ),
     )
     plotted = plot_objective_value_progress_nd(
@@ -349,7 +336,7 @@ def test_objective_progress_builds_pairwise_axes_without_contours() -> None:
         options=DifferentialEvolutionOptions(
             max_iterations=1,
             population_size=4,
-            generator=default_rng(52),
+            rng=default_rng(52),
         ),
     )
     two_plot = plot_objective_value_progress_nd(
@@ -716,10 +703,16 @@ def test_line_curve_uses_saved_merit_at_actual_sparse_origin() -> None:
     """Alpha zero evaluates the recorded start under the retained objective and constraint-penalty
     settings.
 
-    Step size zero must evaluate the retained merit callback at the actual starting point.
+    Step size zero must evaluate the retained merit at the actual starting point (0.5, 0.25).
+    The saved scalarizer 3 * (x**2 + y**2) gives 0.9375 there, not the recorded sum 0.3125.
     """
+    base = sparse_gradient_result()
     result = replace(
-        sparse_gradient_result(), merit_function=lambda points: 3.0 * np.sum(points**2, axis=1)
+        base,
+        problem=replace(base.problem, objective=lambda points: points**2),
+        evaluation_options=EvaluationOptions(
+            scalarizer=lambda values: 3.0 * np.sum(values, axis=1)
+        ),
     )
     plotted = plot_point_line_search_progress(
         result, style_options=ProgressStyleOptions(line_search_curve={"gid": "controlled-merit"})
@@ -877,9 +870,13 @@ def test_failed_search_keeps_a_tiny_rejected_trial_separate_from_zero(animate: b
             ),
         ),
     )
+    base = _line_trace_result(search, [1.0, 0.0], 1.0)
     result = replace(
-        _line_trace_result(search, [1.0, 0.0], 1.0),
-        merit_function=lambda points: np.where(points[:, 0] < 1.0, 2.0, 1.0),
+        base,
+        problem=replace(
+            base.problem, objective=lambda points: np.where(points[:, 0] < 1.0, 2.0, 1.0)
+        ),
+        evaluation_options=EvaluationOptions(),
     )
     plotted = plot_point_line_search_progress(
         result,

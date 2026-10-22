@@ -19,6 +19,10 @@ Indices are zero-based: the first index is 0.
 `designopt.core.arrays` holds the shared array aliases `FloatArray`, `BoolArray`, and `IntArray` and the conversion helpers.
 `designopt.core.arrays.as_integer_array` checks original values before integer conversion.
 This prevents fractional truncation and integer overflow from changing indices.
+`designopt.core.validation.validate_integer` checks one integer control, such as a count, a work limit, or a seed.
+It accepts a Python or NumPy integer and returns a built-in `int`.
+A value of the wrong type, such as a Boolean, a float, or text, raises `TypeError`.
+An integer below the required minimum raises `ValueError`.
 Converting inputs to a required numeric representation is coercion.
 Real-valued validators reject complex data before coercion can discard imaginary components.
 A supplied function invoked by another function is a callback.
@@ -41,6 +45,9 @@ It uses `w*d` when `d > 0` and `d/w` otherwise, then selects the larger weighted
 For weight 2, differences -2 and 2 become -1 and 4.
 Increasing a weight raises violations and moves satisfying margins toward zero.
 Positive weights preserve feasibility signs in exact arithmetic. Rankings and the controlling limit can change.
+An absent limit is NaN, `-inf` for a lower limit, or `+inf` for an upper limit.
+A lower limit of `+inf` or an upper limit of `-inf` admits no measure. It is a configuration error, so `measure_to_deficit` raises `ValueError`.
+It does not label every design as rejected by the model.
 
 `deficit_to_label_score` turns deficit rows into labels and ranking scores.
 A row is good when every deficit is at or below zero.
@@ -67,6 +74,9 @@ Custom good and bad scorers can replace the defaults. Labels always come from th
 
 Requirement scoring treats negative-infinity deficits as inactive requirements.
 Raw negative infinity satisfies an upper-only requirement; a finite lower limit rejects it.
+By default, raw positive infinity satisfies a lower-only requirement, and a column without active limits gives `-inf`.
+A model can also return `+inf` to reject a design. `reject_positive_infinity=True` on `measure_to_deficit` or `DeficitConversionPolicy` serves this case: every raw `+inf` measure then gives a `+inf` deficit, whatever the limits.
+The `designopt.sso` mapping evaluator and the surrogate uncertainty validators set it.
 Mapping results preserve signed infinity but reject NaN.
 Positive infinity explicitly rejects the affected requirement group and receives a false label and positive-infinity score.
 `DesignEvaluation.model_rejected` combines explicit rejection from both deficit groups.
@@ -110,6 +120,8 @@ Every package converts them with the same two functions, `coerce_evaluation` and
 - a bare array, which is the performance group alone.
 
 A `response` method and a plain mapping function return the same forms. Other values raise `TypeError`.
+The protocol return types name these forms. `BottomUpMapping.response` and `FunctionalDesignMapping.response` return a `MappingResponse`: the three mapping forms.
+`DesignEvaluator.evaluate` returns an `EvaluationResponse`: a `DesignEvaluation` or the tuple form. `coerce_evaluation` also accepts the attribute-object form; the protocol type does not name it.
 `coerce_evaluation` rejects a bare array and a measure result, such as `MappingResult`.
 `coerce_mapping_result` rejects a deficit record, such as `DesignEvaluation`.
 `finite=True` also rejects infinite measures. Surrogate regression training and surrogate predictions use it.
@@ -159,6 +171,8 @@ Each function has its own parameter payload, and metadata from both calls is ret
 `FixedVariableMapping.from_mask` accepts a Boolean mask of the fixed variables.
 `transform_design_data` converts full bounds, an initial design, and component indices to the free-variable representation.
 `SurrogateMapping` presents fitted surrogate models as a mapping and retains each model's prediction details.
+`CallableMapping` and `SurrogateMapping` are frozen: a field cannot be reassigned after construction, so the construction checks hold for every call.
+They do not copy supplied functions, models, or parameter objects. A change to such a mutable object changes later responses.
 
 `ContinuousVariableMapping.from_design_spaces` describes functional variables, such as a stiffness profile along a bar.
 It expands functional bounds, initial values, and component indices over a configurable number of free interpolation nodes.
@@ -204,6 +218,8 @@ A convex-hull facet is a boundary face.
 Facet construction requires points that span every coordinate direction.
 `ConvexPolytope` checks that each facet equation passes through its facet vertices and keeps every hull point inside,
 within a rounding allowance. Equations that fail a check raise `HullConsistencyError`, a `ValueError`.
+These checks are local. They do not detect a missing facet, which lets classification accept points beyond that facet.
+A caller that constructs `ConvexPolytope` directly must therefore supply the complete facet set, as `convex_hull` does.
 Qhull rounds each facet normal, so a nearly coplanar point can lie slightly outside the plane through the facet vertices.
 `convex_hull` therefore keeps the Qhull normal and sets the offset to `-max(points @ normal)`.
 Each plane then passes through the outermost point, and every point satisfies every facet inequality.
@@ -317,13 +333,21 @@ The bounded point algorithms use their own relative-step stencils; see the
 
 ## Sampling, grids, integration, and signals
 
-Samplers receive explicit NumPy random generators. Their algorithms and random values follow the Python implementations.
+Each random sampler requires the keyword `rng`: a NumPy `Generator`, an integer seed, or `None`.
+`numpy.random.default_rng` converts it: a Generator is used directly, an integer seed creates a new seeded generator, and `None` draws fresh operating-system entropy.
+Their algorithms and random values follow the Python implementations.
 Each generator retains state that determines later draws. Reusing its initial state reproduces its draws.
 `designopt.core.sampling` provides random, full-factorial, Latin-hypercube, and hit-and-run samplers.
 Latin-hypercube sampling uses SciPy optimization and candidate ranking.
 Each coordinate initially places one sample in each marginal interval, called a stratum.
 Randomized coordinate descent (`random-cd`) preserves those strata.
 Lloyd optimization and feasibility rejection can remove the final design's Latin property.
+SciPy's Latin-hypercube sampler does not draw from the supplied generator itself. It spawns a child generator from the generator's seed sequence, which changes the spawn count but not `rng.bit_generator.state`.
+Restoring only that bit state therefore does not replay a Latin-hypercube design. Pass a full copy of the generator made before the call with `copy_generator(rng)`, or the same integer seed again.
+`copy_generator` copies the seed sequence and the bit state with every supported NumPy version. `copy.deepcopy(rng)` keeps the seed sequence only with NumPy 2.0 and later; NumPy 1.26 gives the copy a new seed sequence.
+Some generators have no seed sequence: a Philox built with an explicit key, such as `Generator(Philox(key=42))`, and an MT19937 from legacy `RandomState` seeding.
+They cannot spawn children, so a Latin-hypercube call raises an error for them. `copy_generator` gives their copies no seed sequence too, so a copy fails in the same way and never spawns from fresh entropy.
+Another seed source, such as a user-defined `ISeedSequence`, makes `copy_generator` raise `TypeError`.
 
 `compute_design_space_grid_value` evaluates a callback on a structured grid with one to three free dimensions.
 NaN entries of `fixed_variables` mark free dimensions; finite entries fix the others.
@@ -350,6 +374,9 @@ For multiple times, the default `None` collects available auxiliary output group
 The value `False` returns states alone.
 
 `designopt.core.signal` provides a first-order low-pass filter, a low-pass filtered derivative, and Spencer smoothing.
+Both filters use the time constant `max(filter_time_constant, largest sample interval)`, so a smaller requested value has no effect.
+This clamp keeps the weight of the previous output nonnegative. It so prevents a homogeneous transient, the part of the output set by the initial value, that alternates sign from sample to sample. For a constant input, such a transient makes the output alternate around the input.
+The trapezoidal recurrence is stable for every positive time constant; the clamp does not serve stability.
 Spencer smoothing preserves the first and last three values, including at the minimum supported length of nine.
 Its interior weights and polynomial edge filters smooth the remaining signal.
 
@@ -370,6 +397,7 @@ Closures and external handles are not portable; archive values and their provena
 
 `InputLimits` limits untrusted file input: file bytes, ZIP archive members and expansion, table extents, text length, and spreadsheet literals.
 Workbook readers, the spreadsheet literal parser, and the `designopt.sso` batch-table reader take one `InputLimits` object.
+Each reader applies the given limits as they are, including limits raised above the defaults.
 A reader rejects input that exceeds a limit before it creates the related data.
 The spreadsheet literal parser reads data values only; it never executes input expressions.
 Numerical and plotting functions take no input limits.
@@ -389,8 +417,10 @@ It does not store a graphical window position, so supported window movement can 
 Rotation export restores the original camera view.
 Matplotlib's `savefig_options` override basic export defaults, including dots per inch (DPI).
 The export functions write no reopenable figure files and change no global graphics defaults. Export portable formats instead.
+These are renderer, content type, page layout, paper-position mode, EPS language level, EPS preview, EPS color space, and the `eps-b&w` format.
 
 `RunArchive` creates a unique results folder below `root/RESULTS`, copies selected input files, and can capture console output.
+`RESULTS` and its category folder must be ordinary directories below the resolved root. A symbolic link or Windows junction at either level raises `ValueError` before anything is written through it.
 Archive requests are relative paths resolved inside the search roots; links that leave a root are rejected.
 An active instance cannot be entered again. After exit, the instance can be reused.
 

@@ -23,7 +23,7 @@ def test_complete_seeded_workflow_returns_a_validated_box() -> None:
 
     The purity threshold 0.9 allows sampling and model error.
     """
-    result = run(seed=4, sso_iterations=4, sso_samples=80, validation_samples=500)
+    result = run(rng=4, sso_iterations=4, sso_samples=80, validation_samples=500)
     assert len(result.cross_validation.folds) == 5
     assert np.all(np.isfinite(result.cross_validation.metrics.rmse))
     assert result.optimum.design.shape == (3,)

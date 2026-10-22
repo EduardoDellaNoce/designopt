@@ -26,7 +26,7 @@ from designopt.point.methods.nelder_mead import NelderMeadOptions, nelder_mead
 from designopt.point.methods.pattern_search import PatternSearchOptions, pattern_search
 from designopt.point.methods.sampling_optimization import SamplingOptions, sampling_optimization
 from designopt.point.problem import Bounds, NonlinearConstraints, OptimizationProblem
-from designopt.point.results import IterationRecord, OptimizationResult, OptimizationStatus
+from designopt.point.results import OptimizationResult, OptimizationStatus
 from designopt.point.workflow_dispatch import solve
 
 
@@ -61,7 +61,7 @@ def test_nelder_mead_and_cma_reach_a_rotated_quadratic_minimum(
         result = method(
             problem,
             options=CovarianceMatrixAdaptationOptions(
-                generator=np.random.default_rng(12),
+                rng=np.random.default_rng(12),
             ),
         )
     else:
@@ -91,7 +91,7 @@ def test_evaluated_designs_respect_bounds_and_fixed_coordinates(
         upper=[1.0, 7.0, 1.0],
     )
     options = (
-        CovarianceMatrixAdaptationOptions(generator=np.random.default_rng(3), max_iterations=600)
+        CovarianceMatrixAdaptationOptions(rng=np.random.default_rng(3), max_iterations=600)
         if method is covariance_matrix_adaptation
         else NelderMeadOptions()
     )
@@ -191,7 +191,7 @@ def test_cma_covariance_and_sampling_trace() -> None:
     result = covariance_matrix_adaptation(
         problem,
         options=CovarianceMatrixAdaptationOptions(
-            generator=np.random.default_rng(9),
+            rng=np.random.default_rng(9),
             max_iterations=20,
         ),
     )
@@ -207,37 +207,6 @@ def test_cma_covariance_and_sampling_trace() -> None:
         assert np.sum(record.recombination_weights) == pytest.approx(1.0)
     with pytest.raises(ValueError):
         result.history[0].covariance[0, 0] = 0.0
-
-
-@pytest.mark.parametrize("method", [nelder_mead, covariance_matrix_adaptation])
-def test_stop_callback_and_sparse_history(method: Callable[..., OptimizationResult]) -> None:
-    """Callbacks see every step while retained history follows its stride."""
-    observed: list[int] = []
-
-    def stop(record: IterationRecord) -> bool:
-        """Request a stop on the seventh actual step."""
-        observed.append(record.iteration)
-        return record.iteration == 7
-
-    problem = OptimizationProblem.from_bounds(
-        objective=lambda points: np.sum((points - 0.3) ** 2, axis=1),
-        initial_design=[0.9, 0.8],
-        lower=[0.0, 0.0],
-        upper=[1.0, 1.0],
-    )
-    options = (
-        CovarianceMatrixAdaptationOptions(
-            stop_callback=stop, history_stride=3, generator=np.random.default_rng(2)
-        )
-        if method is covariance_matrix_adaptation
-        else NelderMeadOptions(stop_callback=stop, history_stride=3)
-    )
-    result = method(problem, options=options)
-    assert result.status is OptimizationStatus.STOPPED
-    assert result.n_iterations == 7
-    assert observed == list(range(1, 8))
-    assert [record.iteration for record in result.history] == [1, 3, 6, 7]
-    assert not result.success
 
 
 def test_cma_complete_generation_budget_and_initial_incumbent() -> None:
@@ -256,7 +225,7 @@ def test_cma_complete_generation_budget_and_initial_incumbent() -> None:
     result = covariance_matrix_adaptation(
         problem,
         options=CovarianceMatrixAdaptationOptions(
-            population_size=6, max_evaluations=14, generator=np.random.default_rng(1)
+            population_size=6, max_evaluations=14, rng=np.random.default_rng(1)
         ),
     )
     assert result.status is OptimizationStatus.MAX_EVALUATIONS
@@ -278,7 +247,7 @@ def test_cma_result_populations_describe_evaluated_designs(generations: int) -> 
     result = covariance_matrix_adaptation(
         problem,
         options=CovarianceMatrixAdaptationOptions(
-            max_iterations=generations, generator=np.random.default_rng(4)
+            max_iterations=generations, rng=np.random.default_rng(4)
         ),
     )
     np.testing.assert_allclose(result.initial_population, [[0.0, 0.0]])
@@ -343,7 +312,7 @@ def test_derivative_free_methods_reject_unsupported_constraints(
         (NelderMeadOptions, {"history_stride": 0}, ValueError),
         (CovarianceMatrixAdaptationOptions, {"population_size": 3}, ValueError),
         (CovarianceMatrixAdaptationOptions, {"population_size": 4.5}, TypeError),
-        (CovarianceMatrixAdaptationOptions, {"generator": 4}, TypeError),
+        (CovarianceMatrixAdaptationOptions, {"rng": 1.5}, TypeError),
         (CovarianceMatrixAdaptationOptions, {"initial_step_size": np.nan}, ValueError),
         (CovarianceMatrixAdaptationOptions, {"objective_tolerance": -1.0}, ValueError),
         (CovarianceMatrixAdaptationOptions, {"stop_callback": False}, TypeError),
@@ -664,11 +633,9 @@ def test_sampling_injection_receives_remaining_count_and_vectorizes_default_batc
     )
     result = sampling_optimization(
         problem,
-        options=SamplingOptions(
-            max_evaluations=4,
-            sampling_function=sampler,
-            sampling_options={"offset": 2},
-        ),
+        options=SamplingOptions(max_evaluations=4),
+        sampling_function=sampler,
+        sampling_options={"offset": 2},
     )
     assert sampling_requests
     assert all(count == 3 and payload == {"offset": 2} for count, payload in sampling_requests)

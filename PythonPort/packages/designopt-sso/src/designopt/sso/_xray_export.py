@@ -7,10 +7,14 @@ session record. Converting values to such a file representation is serialization
 
 Notes
 -----
-Every export first rejects stale results and output above the row and byte limits. It then
-writes a temporary file beside the destination and renames it, so a failure leaves the
-destination unchanged. The session record tags unavailable values separately from NaN and
-infinity, because strict JavaScript Object Notation (JSON) has neither.
+Every export first rejects stale results and output above the row limit. The archive
+checks its byte bound before it writes; the table counts its bytes while it writes. An
+export never replaces an existing file: an existing destination raises ``FileExistsError``
+before anything is written. The export then writes a temporary file beside the destination
+and renames it, so a failure leaves the destination absent. The existence check and the
+rename are separate steps; a file that another program creates between them is replaced.
+The session record tags unavailable values separately from NaN and infinity, because strict
+JavaScript Object Notation (JSON) has neither.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -21,9 +25,10 @@ from __future__ import annotations
 import csv
 import json
 import uuid
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import asdict, fields, is_dataclass
 from io import StringIO
+from itertools import chain
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -51,6 +56,17 @@ _ARCHIVED_CHANNELS = (
 
 def _session_record(session: XRaySession) -> dict[str, object]:
     """Return the inputs, results, and freshness of a session as portable values.
+
+    Parameters
+    ----------
+    session : XRaySession
+        Session to describe.
+
+    Returns
+    -------
+    dict[str, object]
+        Strict-JSON record with schema ``"designopt.xray.session.v2"``. Status fields are
+        ``"current"``, ``"stale"``, or ``"unavailable"``.
 
     Notes
     -----
@@ -158,6 +174,21 @@ def _portable_value(
     NaN and infinity become ``{"state": "nonfinite", ...}``, and other objects become
     ``{"state": "unverifiable", ...}``; nothing is reconstructed.
 
+    Parameters
+    ----------
+    value : object
+        Value to convert.
+    _budget : dict[str, int] | None, optional
+        Shared remaining-visit counter of one conversion; ``None`` starts a new budget.
+    _depth : int, optional
+        Nesting depth of ``value``.
+
+    Returns
+    -------
+    object
+        Strict-JSON value: a mapping, list, text, Boolean, integer, finite float, or a tagged
+        ``{"state": ...}`` object.
+
     Notes
     -----
     A shared budget of 4,096 visited values and a depth limit of 16 bound the traversal.
@@ -207,7 +238,19 @@ def _portable_value(
 
 
 def _callback_record(callback: object | None) -> dict[str, object]:
-    """Return the module and qualified name of a callable, marking its state unverifiable."""
+    """Return the module and qualified name of a callable, marking its state unverifiable.
+
+    Parameters
+    ----------
+    callback : object | None
+        Configured function or object, or ``None``.
+
+    Returns
+    -------
+    dict[str, object]
+        ``{"module", "name", "hidden_state": "unverifiable"}``, or
+        ``{"state": "unavailable"}`` for ``None``.
+    """
     if callback is None:
         return {"state": "unavailable"}
     return {
@@ -220,13 +263,33 @@ def _callback_record(callback: object | None) -> dict[str, object]:
 def _export_npz(session: XRaySession, filename: str | Path) -> Path:
     """Write the bounds, current results, and session record to a compressed NumPy archive.
 
+    Parameters
+    ----------
+    session : XRaySession
+        Session whose current results the archive stores.
+    filename : str | Path
+        Destination of the new archive. It must not exist.
+
+    Returns
+    -------
+    Path
+        Path of the written archive.
+
+    Raises
+    ------
+    FileExistsError
+        If the destination exists.
+    ValueError
+        If a retained result is stale or the output exceeds a resource limit.
+
     Notes
     -----
     Check the destination, freshness, and rows; collect the arrays; check the conservative
     archive size; then write a temporary sibling file and rename it. The temporary file is
-    always removed.
+    always removed. An existing destination raises ``FileExistsError`` before writing.
     """
-    path = session.domain.resource_limits.validate_output_destination(filename)
+    path = Path(filename)
+    _require_new_destination(path)
     _validate_export_rows(session, "NPZ export")
     domain = session.domain
     quantities = domain.quantities_of_interest
@@ -275,6 +338,16 @@ def _optimization_arrays(session: XRaySession) -> dict[str, object]:
 
     Include the candidate box, the iteration count, the options, the completion, the work
     plan, the generator state, and the per-iteration diagnostics.
+
+    Parameters
+    ----------
+    session : XRaySession
+        Session with an optional accepted optimization.
+
+    Returns
+    -------
+    dict[str, object]
+        Archive member names and values; empty without an accepted optimization.
 
     Notes
     -----
@@ -336,7 +409,19 @@ def _optimization_arrays(session: XRaySession) -> dict[str, object]:
 
 
 def _optimization_completion(session: XRaySession) -> object:
-    """Return the optimization outcome fields: everything except inputs, box, and trace."""
+    """Return the optimization outcome fields: everything except inputs, box, and trace.
+
+    Parameters
+    ----------
+    session : XRaySession
+        Session with an optional accepted optimization.
+
+    Returns
+    -------
+    object
+        Portable mapping of the outcome fields, such as the stopping reason and the work
+        counts, or ``{"state": "unavailable"}`` without an optimization.
+    """
     result = session.optimization
     if result is None:
         return {"state": "unavailable"}
@@ -360,30 +445,94 @@ def _optimization_completion(session: XRaySession) -> object:
 def _export_results_table(session: XRaySession, filename: str | Path) -> Path:
     """Write the current projections as a comma-separated values (CSV) table.
 
+    Parameters
+    ----------
+    session : XRaySession
+        Session whose current projections the table stores.
+    filename : str | Path
+        Destination of the new table. It must not exist.
+
+    Returns
+    -------
+    Path
+        Path of the written table.
+
+    Raises
+    ------
+    RuntimeError
+        If no projections were evaluated.
+    FileExistsError
+        If the destination exists.
+    ValueError
+        If the projections are stale, the rows exceed ``maximum_output_rows``, or the
+        encoded table exceeds ``maximum_output_bytes``.
+
     Notes
     -----
-    Check freshness and rows, build the header, measure the exact encoded size, and check
-    the destination. Then write a temporary sibling file and rename it. Rows stream from
-    the retained arrays, so no second output-sized copy exists.
+    Check freshness, rows, and the destination. Then format one row at a time, encode it
+    as UTF-8 (Unicode Transformation Format, 8-bit), add its length to a running byte count,
+    and append it to a temporary sibling file. When the count passes
+    ``maximum_output_bytes``, stop and remove the temporary file, so no partial table is
+    published. Otherwise rename the complete file to the destination.
+
+    Each row is formatted once, so the byte check costs no second pass over the samples,
+    and its count is exact. Rows stream from the retained arrays, so no output-sized copy
+    exists in memory.
     """
     if not session.projections:
         raise RuntimeError(
             "export_results_table requires evaluated projections; call evaluate_projections first"
         )
     _validate_export_rows(session, "CSV export", include_optimization=False)
-    header = _csv_header(session)
-    _require_output_bytes(session, _csv_export_size(header, _iter_csv_rows(session)), "CSV export")
-    path = session.domain.resource_limits.validate_output_destination(filename)
+    header: list[object] = [_spreadsheet_safe_text(item) for item in _csv_header(session)]
+    path = Path(filename)
+    _require_new_destination(path)
+    maximum = session.domain.resource_limits.maximum_output_bytes
     staged = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
     try:
-        with staged.open("w", newline="", encoding="utf-8") as stream:
-            writer = csv.writer(stream)
-            writer.writerow([_spreadsheet_safe_text(item) for item in header])
-            writer.writerows(_iter_csv_rows(session))
+        # One small text buffer formats each row; the file receives its encoded bytes.
+        row_buffer = StringIO(newline="")
+        writer = csv.writer(row_buffer)
+        written = 0
+        with staged.open("wb") as stream:
+            for row in chain((header,), _iter_csv_rows(session)):
+                row_buffer.seek(0)
+                row_buffer.truncate(0)
+                writer.writerow(row)
+                encoded = row_buffer.getvalue().encode("utf-8")
+                written += len(encoded)
+                if written > maximum:
+                    raise ValueError(
+                        f"Box X-Ray CSV export exceeds the configured maximum_output_bytes of "
+                        f"{maximum:,} after {written:,} bytes; no table was written"
+                    )
+                stream.write(encoded)
         staged.replace(path)
     finally:
         staged.unlink(missing_ok=True)
     return path
+
+
+def _require_new_destination(path: Path) -> None:
+    """Raise FileExistsError when the export destination exists.
+
+    Parameters
+    ----------
+    path : Path
+        Validated export destination.
+
+    Raises
+    ------
+    FileExistsError
+        If ``path`` exists.
+
+    Notes
+    -----
+    An export file is one result unit. Replacing an existing file would discard earlier
+    evidence without notice, so the caller must choose a new name or remove the old file.
+    """
+    if path.exists():
+        raise FileExistsError(f"Box X-Ray export destination already exists: {path}")
 
 
 def _projection_row_count(session: XRaySession) -> int:
@@ -398,6 +547,25 @@ def _validate_export_rows(
 
     A projection table ignores the optimization; a combined archive also needs a current
     optimization when one is retained.
+
+    Parameters
+    ----------
+    session : XRaySession
+        Session to export.
+    operation : str
+        Export name used in the error message.
+    include_optimization : bool, default=True
+        True for a combined archive.
+
+    Returns
+    -------
+    int
+        Number of projection rows, at most ``maximum_output_rows``.
+
+    Raises
+    ------
+    ValueError
+        If a retained result is stale or the row count exceeds the limit.
     """
     if session.projections and not session.is_current("projection"):
         raise ValueError("stale projection results: refresh before export")
@@ -418,7 +586,22 @@ def _validate_export_rows(
 
 
 def _require_output_bytes(session: XRaySession, estimate: int, operation: str) -> None:
-    """Reject an estimated output size above ``maximum_output_bytes`` before writing."""
+    """Reject an estimated output size above ``maximum_output_bytes`` before writing.
+
+    Parameters
+    ----------
+    session : XRaySession
+        Session whose domain holds the limit.
+    estimate : int
+        Upper bound of the output size in bytes.
+    operation : str
+        Export name used in the error message.
+
+    Raises
+    ------
+    ValueError
+        If ``estimate`` exceeds the limit.
+    """
     maximum = session.domain.resource_limits.maximum_output_bytes
     if estimate > maximum:
         raise ValueError(
@@ -430,11 +613,27 @@ def _require_output_bytes(session: XRaySession, estimate: int, operation: str) -
 def _csv_header(session: XRaySession) -> list[str]:
     """Return unique table headings aligned with the retained channel widths.
 
+    Parameters
+    ----------
+    session : XRaySession
+        Session with the retained projections.
+
+    Returns
+    -------
+    list[str]
+        Variable, measure, deficit, and label headings in column order.
+
+    Raises
+    ------
+    ValueError
+        If the deficit or raw-measure widths differ between projections, or there are more
+        quantity names than deficit columns.
+
     Notes
     -----
-    Deficit columns use the quantity names. Extra deficit columns are model-validity
-    columns; without quantity names the columns are ``performance_<index>``. A heading
-    that repeats another, compared without letter case, gets a numeric suffix.
+    Deficit columns use the quantity names. Without quantity names, and for deficit columns
+    beyond the named quantities, the columns are ``performance_<index>``. A heading that
+    repeats another, compared without letter case, gets a numeric suffix.
     """
     variable_names = tuple(item.name for item in session.domain.variables)
     quantity_names = tuple(item.name for item in session.domain.quantities_of_interest)
@@ -449,7 +648,7 @@ def _csv_header(session: XRaySession) -> list[str]:
     elif len(quantity_names) < width:
         quantity_names = (
             *quantity_names,
-            *(f"model_validity_{index}" for index in range(width - len(quantity_names))),
+            *(f"performance_{index}" for index in range(len(quantity_names), width)),
         )
     raw_widths = {
         _channel_matrix(item, "performance_measure").shape[1] for item in session.projections
@@ -485,7 +684,24 @@ def _csv_header(session: XRaySession) -> list[str]:
 
 
 def _iter_csv_rows(session: XRaySession) -> Iterator[list[object]]:
-    """Yield one table row per retained sample: design, measures, deficits, and labels."""
+    """Yield one table row per retained sample: design, measures, deficits, and labels.
+
+    Parameters
+    ----------
+    session : XRaySession
+        Session with the retained projections.
+
+    Yields
+    ------
+    list[object]
+        Values aligned with :func:`_csv_header`. ``model_rejected`` is ``None`` when the
+        projection has no rejection mask.
+
+    Raises
+    ------
+    ValueError
+        If deficits or raw measures do not align with the projection rows.
+    """
     for projection in session.projections:
         rows = projection.samples.shape[0]
         deficit = (
@@ -516,6 +732,18 @@ def _metadata_channel(projection: ProjectionEvaluation, name: str) -> object | N
 
     The metadata can be a mapping or an object with attributes. None keeps an absent
     channel distinct from a numeric value such as zero.
+
+    Parameters
+    ----------
+    projection : ProjectionEvaluation
+        Projection whose evaluator metadata is read.
+    name : str
+        Channel name.
+
+    Returns
+    -------
+    object | None
+        The channel value, or ``None`` when it is absent.
     """
     metadata = projection.evaluator_output
     if isinstance(metadata, Mapping):
@@ -527,6 +755,23 @@ def _channel_matrix(projection: ProjectionEvaluation, name: str) -> np.ndarray:
     """Return a numeric metadata channel as a row-aligned float matrix.
 
     An absent channel gives shape ``(rows, 0)``: no columns, and no invented values.
+
+    Parameters
+    ----------
+    projection : ProjectionEvaluation
+        Projection whose evaluator metadata is read.
+    name : str
+        Channel name.
+
+    Returns
+    -------
+    numpy.ndarray, shape (rows, n_columns)
+        The channel as floats, or an empty-column matrix.
+
+    Raises
+    ------
+    ValueError
+        If the channel is not a matrix with one row per projection sample.
     """
     rows = projection.samples.shape[0]
     value = _metadata_channel(projection, name)
@@ -542,28 +787,39 @@ def _spreadsheet_safe_text(value: str) -> str:
     """Prefix an apostrophe when the text, after leading spaces, starts a spreadsheet formula.
 
     Spreadsheet programs then show the heading as text and do not evaluate it.
+
+    Parameters
+    ----------
+    value : str
+        Heading text.
+
+    Returns
+    -------
+    str
+        ``value``, prefixed with ``'`` when it starts with ``=``, ``+``, ``-``, ``@``, a
+        tab, or a line break after leading spaces.
     """
     candidate = value.lstrip(" ")
     return f"'{value}" if candidate.startswith(_SPREADSHEET_FORMULA_PREFIXES) else value
 
 
-def _csv_export_size(header: list[str], rows: Iterable[list[object]]) -> int:
-    """Return the exact UTF-8 size of the table, written row by row into one small buffer."""
-    total = 0
-    stream = StringIO(newline="")
-    writer = csv.writer(stream)
-    writer.writerow([_spreadsheet_safe_text(item) for item in header])
-    total += len(stream.getvalue().encode("utf-8"))
-    for row in rows:
-        stream.seek(0)
-        stream.truncate(0)
-        writer.writerow(row)
-        total += len(stream.getvalue().encode("utf-8"))
-    return total
-
-
 def _npz_export_size(data: dict[str, object]) -> int:
     """Return an upper bound of the compressed NumPy archive size.
+
+    Parameters
+    ----------
+    data : dict[str, object]
+        Archive member names and array values.
+
+    Returns
+    -------
+    int
+        Upper bound of the archive size in bytes.
+
+    Raises
+    ------
+    TypeError
+        If a member has an object data type.
 
     Notes
     -----

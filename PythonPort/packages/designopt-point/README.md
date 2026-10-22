@@ -33,7 +33,11 @@ Objective and constraint callbacks receive sample-major design matrices: one des
 They return one result row per design. Evaluating several design rows in one call is vectorization.
 A constraint callback that returns `None` or `[]` declares that its residual group is absent.
 A nonempty objective result needs at least one column, so a constant zero objective returns a real zero explicitly.
-The problem combines linear and nonlinear residuals automatically. Each source keeps its own acceptance tolerance.
+The problem keeps the two sources in two fields, `linear_constraints` and `constraints`, exactly as supplied.
+`problem.evaluate_constraints(points)` evaluates both: the linear residual columns first, then the nonlinear
+columns, each column with the acceptance tolerance of its source. `problem.has_constraints` tells whether either
+source exists, and `problem.constraint_tolerance` is the smallest source tolerance. The default tolerance of both
+sources is `DEFAULT_CONSTRAINT_TOLERANCE` (`1e-6`) in `designopt.point.problem`.
 
 Several objective columns become one merit value through scalarization.
 The selected weights or `EvaluationOptions.scalarizer` define how the objectives compete.
@@ -100,25 +104,28 @@ Integer-capable solvers project integer variables before every evaluation. Conti
 For infinite bounds, choose a compatible SciPy local method.
 Dispatch rejects unsupported bound or constraint capabilities before objective evaluation.
 
+Every bundled solver takes one options record. The two SciPy adapters use these records from [`adapters.py`](src/designopt/point/adapters.py):
+
+- `ScipyMinimizeOptions(method="SLSQP", scipy_options={...}, gradient=..., hessian=..., history_limit=..., retain_backend_result=True)`.
+  `method` selects the `scipy.optimize.minimize` method. `scipy_options` is its method-specific `options` mapping, for example `{"maxiter": 50, "ftol": 1e-10}`.
+- `ScipyDifferentialEvolutionOptions(rng=..., scipy_options={...}, history_limit=..., retain_backend_result=True)`.
+  `rng` is the random generator of the population draws: a NumPy `Generator`, an integer seed, or `None`. `scipy_options` holds the keyword arguments of `scipy.optimize.differential_evolution`, for example `{"maxiter": 50, "popsize": 15}`.
+
+For example, `solve(problem, "scipy-minimize", options=ScipyMinimizeOptions(method="Powell"))` runs Powell's method.
+Two runs with equal seeds, such as `ScipyDifferentialEvolutionOptions(rng=5)`, return the same design.
+
 Use `list_solvers(problem_family="scalar")` to discover bundled methods without running a solver.
 Use `describe_solver("genetic-algorithm")` to read the description of one solver.
 Each immutable `SolverSpec` contains the solver name, options import reference, integer support, and problem family.
-Implementations remain unloaded until selection; this deferred import is lazy loading.
+`solve` imports the implementation module of a `SolverSpec` only when it selects that spec, so a custom spec can name a module that nothing has imported yet.
+Importing the package root `designopt.point` already imports every bundled solver.
 A caller can pass a `SolverSpec` directly to `solve` for a small extension without changing a shared solver list.
 See [`workflow_dispatch.py`](src/designopt/point/workflow_dispatch.py) for these discovery operations.
 
-A custom solver callable is also accepted. `call_style` states its positional inputs before `solver_arguments`:
-
-| `call_style` | Positional inputs |
-| --- | --- |
-| `"problem"` (default) | `(problem, *solver_arguments)` |
-| `"unconstrained"` | `(objective, initial_design, lower, upper, *solver_arguments)` |
-| `"constrained"` | `(objective, initial_design, lower, upper, constraints, *solver_arguments)` |
-| `"custom"` | `solver_arguments` only |
-
-`options` and `solver_keyword_arguments` become keyword arguments. The solver must return a normalized result.
+A custom solver callable is also accepted. `solve` calls it as `solver(problem)`, or as `solver(problem, options=options)` when `options` is not `None`.
+The solver must return a normalized result. It receives the problem with counted callbacks, so the result reports the objective and constraint rows that the solver caused.
+To use a solver with another parameter list, pass a closure or a `functools.partial` object that receives the problem and calls the solver.
 Dispatch never inspects the solver's parameter list, so a wrapped solver receives the same arguments.
-The unconstrained style rejects a constrained problem, because discarding its constraints would change the problem.
 
 ## Read the algorithms
 
@@ -160,14 +167,34 @@ Each overview explains the implemented variant, bounds, safeguards, and stopping
 [test_point_gradient_methods.py](tests/test_point_gradient_methods.py) checks quadratic steps against manually calculated endpoints.
 It also checks restart and curvature update decisions.
 
+Steepest descent, conjugate gradient, quasi-Newton, and modified Newton stop when the objective changes by at most `LocalOptions.objective_tolerance` (default `1e-6`).
+A small change measures progress only, so the solver then computes one more gradient `g` at the accepted design `x`.
+It reports `CONVERGED` only when the projected gradient norm `max|x - clip(x - g, lower, upper)|` is at most `gradient_tolerance` (default `1e-6`).
+Otherwise it reports `STALLED`, which is not a success.
+The projected gradient is zero exactly when the bounds permit no first-order descent, which is first-order stationarity for a box.
+`trust_region` and `limited_memory_bfgs` use the same measure and tolerance.
+The tolerance is absolute. Finite-difference gradients carry rounding noise of about `eps * |f| / h`, where `h` is the probe step.
+For a large objective magnitude, raise `gradient_tolerance` or supply `gradient_function`.
+Conjugate gradient keeps the unnormalized projected direction for its Fletcher-Reeves recurrence.
+`normalize_direction=True` rescales only the copy passed to the line search.
+With the default golden-section search or an exact search, the iterates are then the same in exact arithmetic.
+
+Each `GradientIteration` of these four methods records `descent_fallback`. It is `True` when the bound-projected
+method direction was not a descent direction, so the step used the projected negative gradient instead. For example,
+modified Newton with `check_positive_definite=False` on a concave objective gives an uphill Newton direction.
+The four methods reuse the current objective value: the finite-difference gradient and the golden-section search
+make no extra call at the current design.
+
 Compare a line search with `trust_region`.
 The trust-region method can reject a trial and shrink its radius when predicted quadratic improvement is inaccurate.
+A rejected trial keeps the design, so the next trial reuses its Hessian. A new Hessian is computed only after an
+accepted step.
 `limited_memory_bfgs` stores a short history of displacement and gradient-change pairs instead of a dense inverse Hessian.
 Its two-loop recursion computes a direction from those pairs.
 This implementation uses projected limited-memory BFGS (L-BFGS). It differs from the distinct L-BFGS-B algorithm.
-Quasi-Newton direction normalization scales components before it computes their norm.
+Direction normalization scales components before it computes their norm.
 This prevents finite tiny or large gradients from disappearing through norm arithmetic.
-If an accepted step cannot change the represented coordinates, the solver returns `NO_REPRESENTABLE_PROGRESS`.
+If an accepted step cannot change the represented coordinates, steepest descent, conjugate gradient, quasi-Newton, and modified Newton return `NO_REPRESENTABLE_PROGRESS`.
 A zero projected direction at an exact stationary or bounded minimum remains a successful stop.
 
 For derivative-free optimization, inspect the reflection, expansion, and contraction decisions in `nelder_mead`.
@@ -216,6 +243,11 @@ The compact point GP keeps hyperparameter fitting off by default (`fit_hyperpara
 Its public predictions default to response uncertainty, which includes observation noise.
 Request `uncertainty_kind="latent"` for noise-free process uncertainty.
 Expected improvement and probability of improvement request latent uncertainty explicitly.
+Expected improvement is the default acquisition; pass `acquisition_function=probability_of_improvement` for
+probability of improvement. Both use the standard normal distribution function and density in closed form
+(`scipy.special.ndtr` and `exp(-z**2 / 2) / sqrt(2 * pi)`).
+The GP measures distances in raw design units with one length scale (default 1). Choose design units, or set
+`kernel_length_scale`, so that one unit is a meaningful feature size of the objective.
 Surrogate constraints use predicted means during acquisition; actual residuals decide final feasibility.
 This mean policy supplies no probabilistic feasibility certificate.
 
@@ -226,7 +258,12 @@ Use `from designopt.point import conjugate_gradient` in short examples.
 Internal code imports definitions from their owning module, such as `designopt.point.methods.conjugate_gradient`.
 The previous organization has no forwarding modules.
 Method-specific options and records stay beside their solver. `options` and `results` contain shared definitions only.
-Public point exports load on first use, so importing a numerical module does not import Matplotlib.
+Importing `designopt.point` imports every listed name directly. This is an eager import, and it does not import Matplotlib.
+Python imports a package before its submodules, so an import of any `designopt.point` submodule also runs this eager import.
+Plot functions and plot options are available only from [`designopt.point.plotting`](src/designopt/point/plotting), so a numerical import never pays for the plotting library.
+`BayesianOptimizationResult` lives in `designopt.point.results`, because the accounting boundary checks every
+result against it. The accounting module therefore does not depend on the Bayesian method module, and the two modules form no import cycle.
+`MappedOptimizationResult` and `ResponseRecord` live in `designopt.point.workflow_mapping`.
 
 ## Least-squares problems
 
@@ -237,6 +274,8 @@ The residual callback maps `(n_samples, n_variables)` to `(n_samples, n_residual
 The optional Jacobian takes one design vector and returns `(n_residuals, n_variables)`.
 A Jacobian stores residual derivatives in rows and design variables in columns.
 Both methods minimize `0.5 * sum(residuals**2)` over unconstrained continuous variables.
+They have no design bounds and no `evaluation_budget`: `LeastSquaresProblem` holds neither, and no accounting
+boundary wraps them. `max_iterations` limits their work. Their results report `elapsed_seconds` for their own loop.
 
 Call `solve(problem, "gauss-newton")` or `solve(problem, "levenberg-marquardt")`, or call either method directly.
 `solve` rejects an ordinary `OptimizationProblem` for a residual solver; objective columns are never reinterpreted as residuals.
@@ -254,23 +293,31 @@ Four independent workflow options add a policy around a named scalar or Pareto s
 The solver itself runs unchanged. Custom and residual solvers reject these options.
 
 - `log_evaluations=True` records every objective and nonlinear constraint call in `objective_log` and `constraint_log`.
-  `ObjectiveLogger` and `ConstraintLogger` retain the exact call history.
+  `ObjectiveLogger` and `ConstraintLogger` retain the exact call history. For a direct solver call, pass the logger as the objective and `ConstraintLogger.logged_constraints` as the nonlinear constraints.
   `log_history_limit` caps the retained calls of both logs; the full row counters remain.
-  Logs observe calls only, so logging changes neither the returned design nor the counts.
+  It is `None` (keep every call) or a nonnegative integer; zero keeps no call, as `history_limit=0` does in the
+  SciPy adapters.
+  The loggers keep the callback layout: a `combined` callback stays one combined callback, and separate `inequality` and `equality` callbacks stay separate.
+  Each user callback therefore runs as often as without logging, so logging changes neither the returned design nor the counts, and `counts.constraints` reports the user-callback rows.
+  `constraint_log` has one entry per user-callback call. An entry of a separate callback holds only the residuals of its own group and `None` for the other group.
+  `constraint_log.inequality` aligns with `constraint_log.inequality_samples`, and `constraint_log.equality` with `constraint_log.equality_samples`.
 - `feasible_start=FeasibleStartOptions()` replaces an infeasible start before the solver runs.
   A scalar solver starts from the first feasible initial row.
   Otherwise recovery minimizes positive inequalities plus squared equalities from the least violated row.
   Continuous problems use SLSQP. Integer problems use SciPy differential evolution.
-  The recovery uses the generator of the solver options when `FeasibleStartOptions` has no generator.
+  The recovery uses the `rng` of the solver options when `FeasibleStartOptions` has no `rng`.
+  `solve` converts that `rng` into one Generator before the run, so the recovery and the solver advance the same generator and one integer seed reproduces both phases.
   A Pareto solver keeps its initial population only when every row is feasible.
 - `return_best_feasible=True` returns the best feasible design among the start, the retained history, and the final design.
-  It applies when that design improves the result or replaces an infeasible final design. It applies to scalar solvers.
+  A candidate is feasible when its residuals meet their tolerances and it lies in the domain: inside the bounds, with integer values for integer variables.
+  It applies when that design improves the result or replaces an infeasible final design, for example a sampling sweep point outside the bounds. It applies to scalar solvers.
   A returned earlier design has status `BEST_FEASIBLE_SELECTED`; `solver_status` keeps the solver termination.
   See [Result signals](#result-signals).
 - `refinement="scipy-minimize"` runs a second scalar solver from the design that the first solver returns.
   For example, `solve(problem, "pattern-search", refinement="scipy-minimize")` seeds SLSQP with the pattern-search result.
-  `refinement_options` sets the options of the second solver. The other workflow options apply to both phases.
+  `refinement_options` sets the options of the second solver, for example `ScipyMinimizeOptions(scipy_options={"maxiter": 50})`. The other workflow options apply to both phases.
   The returned `SequentialOptimizationResult` retains both phase results, their histories, and merged logs.
+  Its `evaluation_options` are those of the refinement phase, so its `merit_function` matches its `objective_value`.
   `log_history_limit` also caps the merged logs.
 
 Recovery is an attempt, not a feasibility certificate.
@@ -330,6 +377,11 @@ An affine function is a weighted sum of variables plus a constant.
 `LPBackendOptions` configures HiGHS: `method` (`"highs"`, `"highs-ds"`, or `"highs-ipm"`), `max_iterations` (default 100), and validated `backend_options`.
 SLP forwards this same policy. `SimplexOptions` belongs to the Python simplex: `max_iterations` (default 100) and `tolerance` (default `1e-10`).
 
+Both LP solvers return `slack_values` in one layout: `b - A @ x` for each inequality row, then `x - lower` and `upper - x` for each variable.
+A nonnegative entry means that its row or bound holds; an infinite bound gives an infinite entry.
+`phase_one_status` and `phase_two_status` come only from the Python simplex.
+HiGHS reports one status for the whole solve, so its phase statuses are `None`, which means unavailable.
+
 The Python simplex stores the problem in a tableau, the table of constraint and objective coefficients.
 Phase I finds a feasible basis. Phase II minimizes the original objective. One pivot budget covers both phases and the artificial-basis cleanup.
 It scales each design coordinate by a finite movement range and scales the constraint rows.
@@ -388,7 +440,7 @@ SLP and SQP accept derivative, line-search, and LP or QP subproblem solvers. MMA
 Population methods accept population samplers and convergence criteria, with an optional mapping of options.
 Bayesian optimization accepts samplers, acquisition functions, acquisition optimizers, exploration updates, and model trainers.
 The model trainer returns the compact point `GaussianProcess`. Plotting accepts any object with the smaller prediction interface.
-`scipy_minimize` accepts single-point `gradient` and `hessian` functions and forwards them to supporting SciPy methods.
+`ScipyMinimizeOptions` accepts single-point `gradient` and `hessian` functions, and `scipy_minimize` forwards them to supporting SciPy methods.
 Iterative methods accept `stop_callback`. It receives each completed iteration record and returns `True` to stop.
 It sees every iteration, independently of history retention.
 
@@ -396,12 +448,12 @@ The call layouts differ by method family. Keep the selected method's layout when
 
 | Collaborator | Call and returned value |
 | --- | --- |
-| Native local `gradient_function` | `gradient_function(scalar, point, relative_step)` returns a finite vector of length `n_variables`. |
-| SLP, SQP, or MMA `gradient_function` | `gradient_function(scalar, point)` returns a finite vector of length `n_variables`. |
+| Local `gradient_function` (steepest descent, conjugate gradient, quasi-Newton, modified Newton, trust region, L-BFGS, SLP, SQP, MMA, penalty) | `gradient_function(scalar, point)` returns a finite vector of length `n_variables`. A callback that needs a finite-difference step captures it from its own scope. |
 | SLP, SQP, or MMA `jacobian_function` | `jacobian_function(problem, point)` returns `(inequality_jacobian, equality_jacobian)`. |
 | Population `convergence_function` | `convergence_function(state, **convergence_options)` returns a Boolean stopping decision. |
-| Genetic-algorithm `crossover_function` | `crossover_function(parent_one, parent_two, generator, fitness_one=..., fitness_two=..., **options)` returns two child matrices. |
-| Bayesian `sampling_function` | `sampling_function(bounds, count, generator, phase)` returns a sample-major design matrix. `phase` is `"initial"` or `"trial"`. |
+| Genetic-algorithm `crossover_function` | `crossover_function(parent_one, parent_two, rng, fitness_one=..., fitness_two=..., **options)` returns two child matrices. `rng` is the Generator of the run. |
+| Bayesian `sampling_function` | `sampling_function(bounds, count, rng, phase)` returns a sample-major design matrix. `phase` is `"initial"` or `"trial"`. |
+| Sampling `sampling_function` | `sampling_optimization(problem, sampling_function=..., sampling_options=...)` calls `sampling_function(problem, remaining_count, rng, sampling_options)`, which returns `remaining_count` design rows. `SamplingOptions` holds no sampler. |
 
 `point` is an independent copy of one design vector.
 A local gradient differentiates the evaluator scalar, including scalarization and constraint terms.
@@ -447,7 +499,8 @@ SLP, SQP, MMA, and the final stationarity check estimate the inequality and equa
 Each probe design calls each constraint callback once.
 A smaller step reduces the truncation error but increases the rounding error from the callback values.
 
-Method options set other steps. SLP, SQP, MMA, and penalty options take one `DerivativePolicy` for gradient, Jacobian, and Hessian relative steps.
+Method options set other steps. SLP, SQP, MMA, and penalty options take one `designopt.point.DerivativePolicy` for gradient, Jacobian, and Hessian relative steps.
+The policy is defined in `designopt.point.differentiation`, next to the bounded stencils that use its steps.
 `LocalOptions` and `TrustRegionOptions` expose `hessian_step` for the modified Newton and trust-region methods.
 The augmented Lagrangian `gradient_step` defaults to 1e-6.
 Quasi-Newton and SQP expose the BFGS `curvature_tolerance`, default 1e-12; it rejects an update with too little curvature.
@@ -455,6 +508,9 @@ Quasi-Newton and SQP expose the BFGS `curvature_tolerance`, default 1e-12; it re
 SLP, SQP, MMA, and penalty options also take `StationarityOptions` for the final first-order check.
 This check solves a small LP over the linearized feasible directions, each coordinate bounded by `radius` (default 1).
 Omitted tolerances use `max(sqrt(constraint_tolerance), 1e-6)` for acceptance and `max(constraint_tolerance, 1e-8)` for active inequalities.
+When a problem combines linear and nonlinear sources, `constraint_tolerance` is the smaller source tolerance.
+A looser source therefore cannot make a row of a stricter source active or relax the acceptance.
+The cost: a row of the looser source that lies inside its bound by more than the stricter tolerance counts as inactive, so the check can reject a design that the looser tolerance alone would accept.
 `linear_program_options` configures the HiGHS solver of that LP. Final verification keeps the selected analytic derivative providers.
 The check depends on derivative accuracy, so it does not certify a local minimum.
 
@@ -512,6 +568,33 @@ Plots label that point as a fallback without changing the zero step.
 Records prevent field reassignment and retain independent, read-only numerical copies.
 These protected values are immutable snapshots. Unsupported supplied objects can remain shared.
 
+## Random generators and replay
+
+Every stochastic method has the options field `rng`: a NumPy `Generator`, a nonnegative integer seed, or `None`.
+These methods are differential evolution, the genetic algorithm, particle swarm, covariance matrix adaptation, Bayesian optimization, Pareto search, pattern search with `randomize_poll=True`, sampling optimization with generated points, and SciPy differential evolution.
+The solver converts `rng` with `numpy.random.default_rng`. A Generator is used directly and advances with each solve.
+An integer seed creates a new generator at each solve, so repeated solves with the same options give the same result. `None` draws fresh operating-system entropy.
+A seed is an integer that sets the initial state of a new generator.
+
+Each stochastic result records `initial_rng_state`: the `bit_generator.state` of its generator before the first draw.
+A bit generator is the NumPy object that produces the raw random bits of a `Generator`.
+The record lets you replay an unseeded run:
+
+```python
+bit_generator = getattr(np.random, result.initial_rng_state["bit_generator"])()
+bit_generator.state = dict(result.initial_rng_state)
+replay = differential_evolution(
+    problem, options=dataclasses.replace(options, rng=np.random.Generator(bit_generator))
+)
+```
+
+This replay is exact only when every draw comes from that bit state.
+A step that spawns a child generator draws from the seed sequence of the generator, which the bit state does not record.
+SciPy quasi-Monte Carlo samplers spawn children: Latin-hypercube sampling, and the `"sobol"` and `"halton"` initial populations of SciPy differential evolution (`scipy_options["init"]`).
+Replay such a run with a full copy of the generator made before the solve, `designopt.core.sampling.copy_generator(rng)`, or with the same integer seed.
+`copy_generator` copies both the seed sequence and the bit state. `copy.deepcopy(rng)` keeps the seed sequence only with NumPy 2.0 and later.
+A deterministic method records `None`. A nested result, such as `inner_result`, `search_result`, `refinement_result`, or `feasibility_result`, records its own state.
+
 ## Result signals
 
 `status` states why a run stopped. Read it together with `success`, `converged`, `feasible`, and `budget_exhausted`.
@@ -523,11 +606,39 @@ These protected values are immutable snapshots. Unsupported supplied objects can
 | `MAX_ITERATIONS`, `MAX_EVALUATIONS` | An iteration or evaluation budget ended the run; `budget_exhausted` is `True`. |
 | `INFEASIBLE` | The run returned no feasible design. Only the LP and QP solvers certify mathematical infeasibility. |
 | `UNBOUNDED` | The objective decreases without bound. |
-| `NO_FEASIBLE_STEP` | A linearized subproblem had no feasible step. Nonlinear infeasibility is not proved. |
+| `NO_FEASIBLE_STEP` | The method found no acceptable step before stationarity. Nonlinear infeasibility is not proved. The uses are listed below. |
 | `NO_REPRESENTABLE_PROGRESS` | An accepted step could not change the represented coordinates. |
+| `STALLED` | Steepest descent, conjugate gradient, quasi-Newton, or modified Newton met its stop rule (the objective-change rule or a supplied `convergence_function`), but the projected gradient exceeded `gradient_tolerance`. The design is not certified stationary. |
 | `NUMERICAL_ERROR` | A numerical operation failed. |
 | `STOPPED` | A stop callback requested termination. |
 | `BEST_FEASIBLE_SELECTED` | `return_best_feasible=True` returned an earlier feasible design instead of the final solver design. `success` is `False`, because the solver did not stop at that design. |
+
+`NO_FEASIBLE_STEP` has these uses. In each case the method could not continue, and the design is not certified.
+
+- Steepest descent, conjugate gradient, quasi-Newton, and modified Newton: the line search failed and returned a zero step.
+- `limited_memory_bfgs`: the Armijo search found no improving feasible step.
+- `trust_region`: the trust radius fell below `minimum_radius`, or only roundoff-sized bound motion remained.
+- `gauss_newton` and `levenberg_marquardt`: the residual linearization gave no descent direction, backtracking found no sufficient decrease, or the step or damping stagnated at a nonstationary residual gradient.
+- `sequential_linear_programming`: no feasible linearized step was found within the move-limit retries.
+- `sequential_quadratic_programming`: the quadratic subproblem was infeasible.
+- `method_of_moving_asymptotes`: the SciPy reciprocal subproblem solve did not converge.
+- SLP, SQP, MMA, and `penalty_barrier`: the objective stagnated, but the final first-order check found a linearized feasible descent direction.
+- `bayesian_optimization`: the acquisition returned no unevaluated design.
+- `scipy_minimize` with SLSQP: SciPy exit mode 8, a positive directional derivative in its line search.
+
+`scipy_minimize` translates the numeric SciPy status code of each method, not its message text.
+A SciPy work limit gives `MAX_ITERATIONS` or `MAX_EVALUATIONS`, so `budget_exhausted` is `True`:
+
+- Nelder-Mead and Powell: the `maxfev` limit gives `MAX_EVALUATIONS` and the `maxiter` limit gives `MAX_ITERATIONS`.
+- TNC: the `maxfun` limit gives `MAX_EVALUATIONS`.
+- L-BFGS-B: one SciPy code covers both limits. SciPy tests `maxiter` first, so `nit >= maxiter` gives `MAX_ITERATIONS`; otherwise the `maxfun` limit gives `MAX_EVALUATIONS`.
+- COBYLA: `maxiter` limits the function evaluations. Its limit code is 2 before SciPy 1.16 and 3 from SciPy 1.16, and each code has another meaning in the other version. So code 2 or 3 gives `MAX_EVALUATIONS` only when `nfev` reached `maxiter`.
+- COBYQA: the `maxfev` limit gives `MAX_EVALUATIONS` and the `maxiter` limit gives `MAX_ITERATIONS`.
+  The COBYQA initialization reports the `maxiter` code, with `nit = 0`, also when `maxfev` stops it. So that code with `nit = 0` gives `MAX_EVALUATIONS` when `nfev` reached `maxfev`.
+- SLSQP, trust-constr, and BFGS: the iteration limit gives `MAX_ITERATIONS`.
+
+An unknown code gives `STOPPED`; `backend_result` keeps the SciPy status and message.
+`scipy_differential_evolution` reports `MAX_ITERATIONS` when its `maxiter` generation limit ends the run.
 
 `solver_status` keeps the termination of the solver run after the final feasibility check.
 It equals `status` unless best-feasible selection returned an earlier design.
@@ -540,9 +651,14 @@ A finite `point` alone does not certify convergence. A penalized `objective_valu
 A small objective change, collapsed population, or small polling mesh can satisfy a stopping rule without proving global optimality.
 Inspect the status, constraint residuals, and bounds before you use a design.
 
-Native local and population methods use objective-change or spread criteria and final feasibility.
-Trust-region Newton and projected L-BFGS check projected stationarity instead.
-Sampling and Pareto search can return a useful feasible result at a budget limit; `success` then does not certify convergence.
+Steepest descent, conjugate gradient, quasi-Newton, and modified Newton stop on a small objective change.
+They report success only when the projected gradient at the returned design is also within `gradient_tolerance`; otherwise they report `STALLED`.
+Trust-region Newton and projected L-BFGS stop on the projected gradient directly.
+Nelder-Mead and CMA-ES use point-spread and objective-spread criteria, the population methods use objective spread, and pattern search uses its mesh size.
+All of these also require final feasibility.
+An iteration or evaluation budget stop is never a success.
+Sampling and Pareto search report `success` only for `OBJECTIVE_THRESHOLD` and archive-stall `CONVERGED`, respectively.
+After a budget stop, `feasible` tells whether the returned design or archive is usable.
 Bayesian `success` and `converged` require a feasible design that meets `objective_threshold`.
 `useful_completion` separately marks a finite feasible incumbent after threshold, iteration-limit, or no-new-design termination.
 `selected_observation_index` identifies the returned design, objective, and constraints as one evaluated observation.
@@ -550,12 +666,19 @@ Bayesian `success` and `converged` require a feasible design that meets `objecti
 Final qualification uses this row with the effective `constraint_tolerance`, or the source tolerances when it is `None`.
 It performs no fresh constraint-only measurement.
 
-`ConstraintValues.feasible()` applies the tolerance of each residual source, or `1e-6` when a column has none.
+`ConstraintValues.feasible()` applies the tolerance of each residual source, or `DEFAULT_CONSTRAINT_TOLERANCE`
+(`1e-6`) when a column has none.
 `feasible(tolerance=...)` applies one explicit global tolerance instead.
 
 ### Callback accounting and budgets
 
 Callback-accounted results count actual objective and constraint rows and batches.
+The accounting boundary owns these four row and batch fields of `EvaluationCounts`; it replaces any value that the
+solver reported. The solver reports the derivative and subproblem counts.
+The boundary also measures `elapsed_seconds`, the wall-clock time of the whole call with `time.perf_counter`,
+including the final feasibility check. A nested solver result keeps its own time. The time includes the user
+callbacks and depends on the machine load. `None` means that the route did not measure it, for example the
+coefficient-based linear and quadratic program solvers, which have no accounting boundary.
 Counts include derivatives, start recovery, nested solves, and final validation.
 Separate inequality and equality callbacks count separately. Linear matrix arithmetic adds no callback work.
 Integer starts are projected before any callback.
@@ -570,16 +693,32 @@ No verification calls are spent after exhaustion. Work inside callbacks and late
 SciPy adapters count actual calls of supplied analytic derivatives.
 Without supplied derivatives, they use SciPy's derivative counts, or `None` when SciPy reports none.
 The SciPy differential-evolution adapter evaluates serial sample-major callbacks.
-It rejects `vectorized=True` and `workers != 1` before model evaluation.
+Its options record rejects `vectorized=True` and `workers != 1` before model evaluation.
 Adapters retain the native `backend_result` for multipliers, derivatives, and population diagnostics.
-Set `retain_backend_result=False` to omit that record; work counters and termination do not change.
+Set `retain_backend_result=False` in the options record to omit that record; work counters and termination do not change.
+
+The SciPy adapters evaluate the objective once at the start for `initial_objective_value`. SciPy makes the other objective calls.
+Each history record stores the observation (x, fun) that SciPy passes to its iteration callback, so retained history adds no objective calls.
+Then the objective rows equal SciPy `nfev` plus one.
+TNC passes only x, as SLSQP and COBYLA do in older SciPy versions; the adapter then evaluates the objective at x for each retained record.
+`history_limit=0` retains no record and makes no such call.
+Differential evolution does not evaluate the objective of a member that violates the constraints. SciPy reports its value as positive infinity, and a record of such a generation keeps that value.
+
+SciPy takes the inequality and equality residuals as two separate constraint groups and requests each group in its own call.
+Each request runs only the callbacks of its group: a separate `inequality` or `equality` callback runs only for its own group.
+A `combined` callback returns both groups, so it runs once for each group request; with both groups present it runs twice per design.
+With `log_evaluations=True`, the loggers keep this layout, so logging adds no callback run.
 
 ## Retained history and plots
 
 Retention options limit saved data. They do not reduce the model work that the solver performs.
 `history_stride` retains the first, latest, and every stride-th iteration, while stop callbacks still see every iteration.
 `history_limit` caps the retained records after stride thinning.
-It applies to `LocalOptions` and `PopulationOptions` methods and to constrained, Bayesian, pattern, sampling, and Pareto methods.
+Every options class with `history_stride` also has `history_limit`: the `LocalOptions` and `PopulationOptions` methods,
+trust region, L-BFGS, Nelder-Mead, CMA-ES, augmented Lagrangian, least squares, and the constrained, Bayesian,
+pattern, sampling, and Pareto methods. Solver options take `None` or a positive cap, so the newest record stays;
+the exception is `BayesianOptions`, which also accepts `0` (see below).
+`n_iterations` and the counts still include every iteration.
 `LocalOptions` separately controls endpoint decompositions (`retain_evaluations`), line searches (`retain_line_search`), and derivatives (`retain_derivatives`).
 `BayesianOptions` separately controls surrogate and trial-point records (`retain_surrogates`, `retain_trial_points`).
 With Bayesian `history_limit=0`, no acquisition records are retained; completed iteration counts and stop callbacks remain.
@@ -624,7 +763,16 @@ With infinite bounds, contours use finite display extents from the recorded traj
 Plots reject complex callback values before numeric conversion, including complex values with zero imaginary parts.
 
 Plotters use retained iteration identifiers and each record's pre-step origin under sparse history.
-Landscape contours use the saved `merit_function`.
+Landscape contours use `result.merit_function(points)`. This method rebuilds the merit from `result.problem` and the saved `evaluation_options`, so the background always matches the policy of the method.
+Without `evaluation_options`, for example in a result built by hand, contours use the problem objective.
+The merit adds no local function to a result, so a solver result whose callbacks are module-level functions can be saved with `pickle`.
+This also holds for a `solve` workflow result that retains phase results (`search_result`, `refinement_result`) or a recovery `feasibility_result`.
+During the run, these phases call counted callbacks, which count rows and enforce the evaluation budget.
+When the workflow returns, `solve` gives the retained results the caller's callbacks instead; a recovery result gets the violation of the caller's constraints as its objective.
+This rebuild is recursive, so it also reaches the phases of a nested workflow result that a custom `SolverSpec` solver returns.
+Their `merit_function` therefore calls the caller's model directly. It adds no row to the finished run and cannot raise `EvaluationBudgetExceededError`.
+The `inner_result` records of the augmented Lagrangian and penalty methods are an exception: their subproblems keep the counted callbacks of the run.
+Their merit can therefore raise `EvaluationBudgetExceededError` after the run used its whole budget, and these records cannot be saved with `pickle`.
 Requesting omitted derivative, line-search, or acquisition evidence raises an explicit error.
 Bayesian progress views require saved prediction models: keep `BayesianOptions(retain_surrogates=True)` and suitable history.
 See [`plotting/bayesian.py`](src/designopt/point/plotting/bayesian.py) for the saved-model learning views.
@@ -650,7 +798,9 @@ Connecting archive points does not certify a continuous frontier or feasible int
 - [`options.py`](src/designopt/point/options.py) and [`results.py`](src/designopt/point/results.py) define common input and result rules.
   These include `LocalOptions`, `PopulationOptions`, `GradientIteration`, and `OptimizationResult`.
 - [`program_models.py`](src/designopt/point/program_models.py) and [`coefficients.py`](src/designopt/point/coefficients.py) define LP and QP models and coefficient recovery.
-- The private `methods/_gradient.py`, `methods/_population.py`, and `methods/_constrained.py` modules contain support shared within each method family.
+- [`methods/population.py`](src/designopt/point/methods/population.py) and [`methods/constrained.py`](src/designopt/point/methods/constrained.py) hold the public records of their method family and the support that the family shares.
+  `population.py` defines `PopulationState` and the built-in criteria `population_objective_range` and `best_objective_change`; `constrained.py` defines `StationarityOptions`.
+  The private `methods/_gradient.py` module contains support shared between the gradient methods.
   Plotting uses its own package.
 
 ## Local verification

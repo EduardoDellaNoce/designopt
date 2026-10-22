@@ -1,9 +1,13 @@
 """Call SciPy solvers and return common DesignOpt result records.
 
 Translate bounds, constraints, termination codes, and derivative counts at the solver
-interface.
-Keep solver diagnostics separate so unavailable callback evidence remains explicit. Converting
-inputs and results between these interfaces makes each wrapper an adapter.
+interface. Converting inputs and results between these interfaces makes each wrapper an adapter.
+Each adapter takes one typed options record, like every other point solver. Thus ``solve`` can
+select the SciPy minimization method and seed SciPy differential evolution.
+
+Keep solver diagnostics separate so unavailable callback evidence remains explicit.
+History records use the observation (x, fun) that SciPy passes to its iteration callback.
+Retained history then costs no extra objective calls.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -11,16 +15,22 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from typing import Any, Protocol, cast, runtime_checkable
+import copy
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from typing import Literal
 
 import numpy as np
+from numpy.random import Generator
 from scipy.optimize import Bounds as ScipyBounds
-from scipy.optimize import NonlinearConstraint, minimize
+from scipy.optimize import NonlinearConstraint, OptimizeResult, minimize
 from scipy.optimize import differential_evolution as scipy_de
 
+from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
+from designopt.core.validation import validate_integer
 from designopt.point._accounting import account_evaluations
-from designopt.point.problem import FloatArray, OptimizationProblem, _as_real_array
+from designopt.point.options import _validate_rng
+from designopt.point.problem import OptimizationProblem, _as_real_scalar
 from designopt.point.results import (
     EvaluationCounts,
     IterationRecord,
@@ -28,80 +38,184 @@ from designopt.point.results import (
     OptimizationStatus,
 )
 
+type DerivativeFunction = Callable[[FloatArray], FloatArray]
 
-@runtime_checkable
-class _IntermediateResult(Protocol):
-    """Describe the fields supplied by SciPy intermediate-result callbacks.
+# The differential-evolution adapter sets these keyword arguments itself.
+_ADAPTER_DE_KEYWORDS = frozenset(
+    {"args", "bounds", "callback", "constraints", "func", "integrality", "rng", "seed", "x0"}
+)
 
-    Describe an intermediate design x and scalar objective fun without requiring a concrete SciPy
-    result class. The adapter reads these fields from any compatible callback result object.
 
-    This Protocol describes the required x and fun attributes. Compatible result classes can
-    supply them without inheritance. Compatibility based on required attributes is structural
-    typing.
+@dataclass(frozen=True, slots=True, eq=False)
+class ScipyMinimizeOptions(ImmutableArrayRecord):
+    """Controls of :func:`scipy_minimize`.
+
+    Select the SciPy local method, its method-specific controls, optional analytic derivatives,
+    and the retained history. ``solve(problem, "scipy-minimize", options=...)`` takes this record.
+
+    Attributes
+    ----------
+    method : str
+        Name of the ``scipy.optimize.minimize`` method. The default ``"SLSQP"`` selects
+        Sequential Least Squares Programming. A problem with finite bounds needs
+        ``Nelder-Mead``, ``Powell``, ``L-BFGS-B``, ``TNC``, ``SLSQP``, ``trust-constr``,
+        ``COBYLA``, or ``COBYQA``. A constrained problem needs ``SLSQP``, ``trust-constr``,
+        ``COBYLA`` (inequalities only), or ``COBYQA``.
+    scipy_options : Mapping[str, object]
+        Method-specific controls, passed as the ``options`` argument of
+        ``scipy.optimize.minimize``, for example ``{"maxiter": 50, "ftol": 1e-10}``. The default
+        empty mapping keeps the SciPy defaults. Set the method through ``method``; a ``"method"``
+        key is rejected.
+    gradient : DerivativeFunction | None
+        Analytic objective gradient at one design vector, returning shape ``(n_variables,)``.
+        None lets SciPy choose its derivative estimate, for example finite differences.
+    hessian : DerivativeFunction | None
+        Analytic objective Hessian at one design vector, returning shape
+        ``(n_variables, n_variables)``. Only methods that use a Hessian call it.
+    history_limit : int | None
+        Nonnegative cap on the retained callback iterations. None keeps every record; zero keeps
+        none and makes no history work. Counters and ``n_iterations`` include all completed work.
+    retain_backend_result : bool
+        Keep the SciPy ``OptimizeResult`` in ``backend_result``. Default True.
     """
 
-    x: FloatArray
-    fun: float
+    method: str = "SLSQP"
+    scipy_options: Mapping[str, object] = field(default_factory=dict)
+    gradient: DerivativeFunction | None = None
+    hessian: DerivativeFunction | None = None
+    history_limit: int | None = None
+    retain_backend_result: bool = True
+
+    def __post_init__(self) -> None:
+        """Validate the method name, SciPy controls, derivatives, and retention settings.
+
+        Reject invalid controls before any model evaluation, then freeze the record fields.
+        """
+        if not isinstance(self.method, str):
+            raise TypeError("method must be a SciPy minimize method name.")
+        _validate_scipy_options(self.scipy_options, frozenset({"method"}))
+        for name in ("gradient", "hessian"):
+            if getattr(self, name) is not None and not callable(getattr(self, name)):
+                raise TypeError(f"{name} must be callable or None.")
+        if self.history_limit is not None:
+            validate_integer(self.history_limit, "history_limit", minimum=0)
+        if not isinstance(self.retain_backend_result, bool):
+            raise TypeError("retain_backend_result must be a boolean.")
+        ImmutableArrayRecord.__post_init__(self)
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class ScipyDifferentialEvolutionOptions(ImmutableArrayRecord):
+    """Controls of :func:`scipy_differential_evolution`.
+
+    Set the random generator, the SciPy keyword controls, and the retained generation history.
+    ``solve(problem, "scipy-differential-evolution", options=...)`` takes this record.
+
+    A NumPy Generator stores and advances the state of reproducible random draws. A seed is an
+    integer that sets the initial state of a new generator.
+
+    Attributes
+    ----------
+    rng : numpy.random.Generator | int | None
+        Random generator of the population draws: a NumPy Generator, a nonnegative integer
+        seed, or None for fresh operating-system entropy. The adapter converts it with
+        ``numpy.random.default_rng`` and passes the Generator to SciPy as its ``seed``. Equal
+        seeds, or equal fresh generators, reproduce the same run. ``solve`` also uses this
+        generator for integer feasible-start recovery when ``FeasibleStartOptions`` has none.
+    scipy_options : Mapping[str, object]
+        Keyword arguments of ``scipy.optimize.differential_evolution``, for example
+        ``{"maxiter": 50, "popsize": 15, "polish": False}``. ``maxiter`` limits the generations;
+        an explicit ``polish`` can add local evaluations after that limit. The adapter sets
+        ``x0``, ``seed``, ``callback``, ``constraints``, and ``integrality`` itself, so these keys
+        are rejected. Only serial callbacks are supported: ``vectorized=True`` and
+        ``workers != 1`` are rejected, because the callback inputs and work counts use one sample
+        per row.
+    history_limit : int | None
+        Nonnegative cap on the retained generation records. None keeps every record; zero keeps
+        none. Counters and ``n_iterations`` include all completed generations.
+    retain_backend_result : bool
+        Keep the SciPy ``OptimizeResult`` in ``backend_result``. Default True.
+    """
+
+    rng: Generator | int | None = None
+    scipy_options: Mapping[str, object] = field(default_factory=dict)
+    history_limit: int | None = None
+    retain_backend_result: bool = True
+
+    def __post_init__(self) -> None:
+        """Validate the random generator, serial-callback controls, and retention settings.
+
+        Reject parallel or vectorized callback modes here, before any model evaluation, because
+        the adapter counts rows at a serial interface with one sample per row.
+        """
+        _validate_rng(self.rng)
+        _validate_scipy_options(self.scipy_options, _ADAPTER_DE_KEYWORDS)
+        if self.scipy_options.get("vectorized", False):
+            raise ValueError("vectorized=True is not supported by the sample-major SciPy adapter.")
+        workers = self.scipy_options.get("workers", 1)
+        if not isinstance(workers, int) or isinstance(workers, bool) or workers != 1:
+            raise ValueError("workers must be 1; parallel callback accounting is unsupported.")
+        if self.history_limit is not None:
+            validate_integer(self.history_limit, "history_limit", minimum=0)
+        if not isinstance(self.retain_backend_result, bool):
+            raise TypeError("retain_backend_result must be a boolean.")
+        ImmutableArrayRecord.__post_init__(self)
 
 
 @account_evaluations
 def scipy_minimize(
-    problem: OptimizationProblem,
-    *,
-    method: str = "SLSQP",
-    options: dict[str, Any] | None = None,
-    gradient: Callable[[FloatArray], FloatArray] | None = None,
-    hessian: Callable[[FloatArray], FloatArray] | None = None,
-    history_limit: int | None = None,
-    retain_backend_result: bool = True,
+    problem: OptimizationProblem, *, options: ScipyMinimizeOptions | None = None
 ) -> OptimizationResult:
     """Run ``scipy.optimize.minimize`` through the common result rules.
 
     Require one continuous starting design and a method that supports the supplied bounds and
-    constraints.
-    Convert DesignOpt residual output groups to SciPy constraints, then translate the SciPy result
-    to
-    common result fields.
+    constraints. Convert the DesignOpt residual groups to SciPy constraints, run SciPy, and
+    translate its result to the common result fields.
 
-    An adapter converts inputs and results between two interfaces.
-    Here, analytic derivatives come from supplied formulas, instead of finite differences.
-    SciPy njev and nhev report gradient and Hessian evaluation counts.
+    The adapter evaluates the objective once at the starting design for
+    ``initial_objective_value``. SciPy makes every other objective call and counts it in
+    ``nfev``. The iteration callback receives SciPy's observation (x, fun), so the history
+    records cost no extra objective calls. TNC passes only x, as SLSQP and COBYLA do in older
+    SciPy versions. The adapter then evaluates the objective at x for each retained record.
+
+    An analytic derivative comes from a supplied formula instead of finite differences.
+    SciPy ``njev`` and ``nhev`` report the gradient and Hessian evaluation counts.
 
     Parameters
     ----------
     problem : OptimizationProblem
-        Optimization problem defining the objective, constraints, and bounds.
-    method : str
-        SciPy minimization algorithm. ``"SLSQP"`` selects Sequential Least Squares
-        Programming. ``"trust-constr"`` selects the constrained trust-region method.
-    options : dict[str, Any] | None
-        Keyword controls forwarded to :func:`scipy.optimize.minimize`; an empty
-        mapping is used when omitted.
-    gradient : Callable | None
-        Analytic gradient taking one design vector and returning shape
-        ``(n_dimensions,)``. Counts record actual analytic boundary calls.
-    hessian : Callable | None
-        Analytic Hessian returning shape ``(n_dimensions, n_dimensions)``.
-        Counts record actual analytic boundary calls. Without analytic callbacks,
-        counts use the solver's njev/nhev or None when unavailable.
-    retain_backend_result : bool
-        Retain the SciPy OptimizeResult with solver-specific diagnostics.
-    history_limit : int | None
-        Optional nonnegative cap on retained callback iterations; counters
-        and n_iterations include all completed work.
+        Problem with one continuous initial design, its objective, bounds, and constraints.
+    options : ScipyMinimizeOptions | None
+        Method, SciPy controls, derivatives, and retention. None uses the defaults: SLSQP with
+        the SciPy default controls.
 
     Returns
     -------
     OptimizationResult
-        Final design and objective, translated SciPy termination status,
-        evaluation counts, and callback iteration history.
+        Final design and objective, translated SciPy termination status, evaluation counts, and
+        callback iteration history.
+
+    Raises
+    ------
+    TypeError
+        ``options`` is not a ScipyMinimizeOptions record.
+    ValueError
+        The problem has integer variables or several initial designs, or the method does not
+        support the bounds or constraints.
+
+    Notes
+    -----
+    SciPy reports a method-specific numeric status code. The adapter translates the code without
+    matching message text. A code that SciPy uses for a work limit becomes ``MAX_ITERATIONS`` or
+    ``MAX_EVALUATIONS``, so ``budget_exhausted`` is true. An unknown code becomes ``STOPPED``.
+    See :func:`_scipy_status` for the codes.
     """
 
+    controls = ScipyMinimizeOptions() if options is None else options
+    if not isinstance(controls, ScipyMinimizeOptions):
+        raise TypeError("options must be ScipyMinimizeOptions or None.")
+    method = controls.method
     problem.require_continuous("scipy_minimize")
-    _validate_history_limit(history_limit)
-    if not isinstance(retain_backend_result, bool):
-        raise TypeError("retain_backend_result must be a boolean.")
     bounded = np.any(np.isfinite(problem.bounds.lower)) or np.any(np.isfinite(problem.bounds.upper))
     if bounded and method.casefold() not in {
         "nelder-mead",
@@ -114,7 +228,7 @@ def scipy_minimize(
         "cobyqa",
     }:
         raise ValueError(f"method {method} does not support bounds.")
-    if problem.constraints is not None and method.casefold() not in {
+    if problem.has_constraints and method.casefold() not in {
         "slsqp",
         "trust-constr",
         "cobyla",
@@ -125,16 +239,31 @@ def scipy_minimize(
         raise ValueError("SciPy local minimization requires one initial point.")
     initial = problem.initial_design[0].copy()
     initial_objective_value = _single_objective(problem, initial)
+    scipy_constraints = _scipy_constraints(problem, initial)
+    if method.casefold() == "cobyla" and "equality" in scipy_constraints:
+        raise ValueError("method COBYLA does not support equality constraints.")
     derivative_calls = {"gradient": 0, "hessian": 0}
 
     def derivative(
-        callback: Callable[[FloatArray], FloatArray] | None, name: str
-    ) -> Callable[[FloatArray], FloatArray] | None:
+        callback: DerivativeFunction | None, name: Literal["gradient", "hessian"]
+    ) -> DerivativeFunction | None:
         """Count actual analytic calls while preserving derivative validation.
 
         If the analytic callback is absent, return None so the solver can select its derivative
         policy. Otherwise count each actual callback invocation and validate the returned
         derivative. This separates analytic work evidence from solver estimates.
+
+        Parameters
+        ----------
+        callback : DerivativeFunction | None
+            Supplied analytic derivative, or None.
+        name : {"gradient", "hessian"}
+            Derivative kind, which sets the required output shape.
+
+        Returns
+        -------
+        DerivativeFunction | None
+            Counting and validating wrapper of ``callback``, or None.
         """
         if callback is None:
             return None
@@ -142,10 +271,25 @@ def scipy_minimize(
         def evaluate(point: FloatArray) -> FloatArray:
             """Validate one derivative with dimensions fixed by the problem.
 
-            Increment the analytic derivative counter before calling the supplied function. Require
-            a
-            gradient vector or Hessian matrix with the problem dimension. Matching these shapes
-            makes the derivative compatible with SciPy coordinate operations.
+            Increment the analytic derivative counter before calling the supplied function.
+            Require a gradient vector or Hessian matrix with the problem dimension. Matching these
+            shapes makes the derivative compatible with SciPy coordinate operations.
+
+            Parameters
+            ----------
+            point : FloatArray
+                Design vector, shape (n_variables,), at which SciPy requests the derivative.
+
+            Returns
+            -------
+            FloatArray
+                Finite real gradient, shape (n_variables,), or Hessian, shape
+                (n_variables, n_variables).
+
+            Raises
+            ------
+            ValueError
+                The derivative is not finite or has another shape.
             """
             derivative_calls[name] += 1
             values = _real_derivative(callback, point, name=name)
@@ -160,258 +304,311 @@ def scipy_minimize(
     history: list[IterationRecord] = []
     iterations = 0
 
-    def callback(intermediate: object, state: object | None = None) -> None:
-        """Record the optimizer's current intermediate state.
+    def record_iteration(intermediate_result: OptimizeResult | FloatArray) -> None:
+        """Record one completed SciPy iteration.
 
-        If a rich callback state supplies x and fun, use those values. Otherwise evaluate the scalar
-        objective at the supplied design. Save a copied point and apply the retained-history limit.
-        This records solver progress without sharing design arrays that callers can modify.
-
-        An intermediate iterate is the design currently selected by the solver.
-        A rich result object supplies named fields as well as coordinates.
+        SciPy passes the current iterate in one of two forms. It selects the rich form because
+        this parameter is named ``intermediate_result``: an ``OptimizeResult`` with the design
+        ``x`` and its objective value ``fun``. The array form is the design alone. With
+        ``history_limit=0``, count the iteration and record nothing, so retention costs no
+        objective call.
 
         Parameters
         ----------
-        intermediate : object
-            Current SciPy iterate, provided either as an array-like design vector
-            or as a rich result exposing ``x`` and ``fun``.
+        intermediate_result : OptimizeResult | FloatArray
+            Current iterate, as a rich result with ``x`` and ``fun`` or as a design vector.
         """
         nonlocal iterations
         iterations += 1
-        if state is not None:
-            intermediate = state
-        if hasattr(intermediate, "x") and hasattr(intermediate, "fun"):
-            intermediate = cast(_IntermediateResult, intermediate)
-            point = np.asarray(intermediate.x, dtype=np.float64)
-            value = float(intermediate.fun)
-        else:
-            point = np.asarray(intermediate, dtype=np.float64)
-            value = _single_objective(problem, point)
-        history.append(
-            IterationRecord(iteration=iterations, point=point.copy(), objective_value=value)
-        )
-        _limit_history(history, history_limit)
+        if controls.history_limit == 0:
+            return
+        point, value = _backend_observation(problem, intermediate_result)
+        history.append(IterationRecord(iteration=iterations, point=point, objective_value=value))
+        _limit_history(history, controls.history_limit)
 
-    scipy_constraints: tuple[NonlinearConstraint, ...] = ()
-    if problem.constraints is not None:
-        initial_constraints = problem.constraints.evaluate(initial)
-        entries: list[NonlinearConstraint] = []
-        if initial_constraints.inequality.shape[1]:
-            entries.append(
-                NonlinearConstraint(
-                    lambda point: problem.constraints.evaluate(point).inequality.reshape(-1),
-                    -np.inf,
-                    0.0,
-                )
-            )
-        if initial_constraints.equality.shape[1]:
-            entries.append(
-                NonlinearConstraint(
-                    lambda point: problem.constraints.evaluate(point).equality.reshape(-1),
-                    0.0,
-                    0.0,
-                )
-            )
-        scipy_constraints = tuple(entries)
-        if method.casefold() == "cobyla" and initial_constraints.equality.shape[1]:
-            raise ValueError("method COBYLA does not support equality constraints.")
     result = minimize(
         lambda point: _single_objective(problem, point),
         initial,
         method=method,
         bounds=ScipyBounds(problem.bounds.lower, problem.bounds.upper) if bounded else None,
-        constraints=scipy_constraints,
-        callback=callback,
-        options=options,
-        jac=derivative(gradient, "gradient"),
-        hess=derivative(hessian, "hessian"),
+        constraints=tuple(scipy_constraints.values()),
+        callback=record_iteration,
+        options=dict(controls.scipy_options),
+        jac=derivative(controls.gradient, "gradient"),
+        hess=derivative(controls.hessian, "hessian"),
     )
-    point = np.asarray(result.x, dtype=np.float64)
-    value = float(result.fun)
-    status = _scipy_status(method, int(getattr(result, "status", -1)), bool(result.success))
+    status = _scipy_status(method, result, controls.scipy_options, problem.bounds.dimension)
     return OptimizationResult(
         problem=problem,
-        point=point,
-        objective_value=value,
+        point=np.asarray(result.x, dtype=np.float64),
+        objective_value=float(result.fun),
         status=status,
         success=bool(result.success),
         message=str(result.message),
-        n_iterations=int(getattr(result, "nit", len(history))),
+        n_iterations=int(getattr(result, "nit", iterations)),
         counts=EvaluationCounts(
             gradient=derivative_calls["gradient"]
-            if gradient is not None
+            if controls.gradient is not None
             else _backend_count(result, "njev"),
             hessian=derivative_calls["hessian"]
-            if hessian is not None
+            if controls.hessian is not None
             else _backend_count(result, "nhev"),
         ),
         initial_point=initial,
         initial_objective_value=initial_objective_value,
         history=tuple(history),
-        backend_result=result if retain_backend_result else None,
+        backend_result=result if controls.retain_backend_result else None,
     )
 
 
 @account_evaluations
 def scipy_differential_evolution(
-    problem: OptimizationProblem,
-    *,
-    seed: int | np.random.Generator | None = None,
-    options: dict[str, Any] | None = None,
-    history_limit: int | None = None,
-    retain_backend_result: bool = True,
+    problem: OptimizationProblem, *, options: ScipyDifferentialEvolutionOptions | None = None
 ) -> OptimizationResult:
     """Run SciPy differential evolution through the common result rules.
 
+    Differential evolution (DE) is a population method. Each generation mixes the differences
+    of population members into trial designs and keeps a trial when it improves its member.
     Run serial sample-row callbacks and retain optional generation records.
-    Reject parallel or vectorized callback modes before model evaluation because this adapter counts
-    rows at the serial interface.
 
-    Serial callbacks run one call at a time.
-    Vectorized mode combines evaluations differently, while workers distribute calls across
-    processes.
-    The counters require the supported row-oriented interface. This function converts problem
-    inputs and result fields between SciPy and DesignOpt; it is an adapter.
+    The adapter projects the initial design into the bounds and integer domain, evaluates the
+    objective there once for ``initial_objective_value``, and passes it to SciPy as ``x0``.
+    The generation callback receives SciPy's observation (x, fun) of the best member, so the
+    history records cost no extra objective calls. SciPy does not evaluate the objective of a
+    member that violates the constraints; its ``fun`` is positive infinity. A record of a
+    generation whose best member is infeasible keeps that infinite value.
+
+    Serial callbacks run one call at a time. Vectorized mode combines evaluations differently,
+    while workers distribute calls across processes. The counters require the supported
+    row-oriented interface. This function converts problem inputs and result fields between
+    SciPy and DesignOpt; it is an adapter.
+
+    The result records the bit-generator state of the converted generator before SciPy draws
+    from it, in ``initial_rng_state``. The default ``"latinhypercube"`` initial population and
+    the generations draw from that state, so the recorded state replays the run. The
+    ``"sobol"`` and ``"halton"`` initial populations (``scipy_options["init"]``) spawn a child
+    generator from the seed sequence instead. Replay those runs with a full copy of the
+    generator made before the solve, ``designopt.core.sampling.copy_generator(rng)``, or with
+    the same integer seed.
 
     Parameters
     ----------
     problem : OptimizationProblem
-        Optimization problem defining the objective, constraints, and bounds.
-    seed : int | numpy.random.Generator | None
-        Seed or random generator controlling reproducible sampling.
-    options : dict[str, Any] | None
-        Keyword controls forwarded to
-        :func:`scipy.optimize.differential_evolution`; an empty mapping is used
-        when omitted. SciPy maxiter limits generations; explicit polish may
-        add local evaluations after that budget. This bridge supports serial
-        callbacks only: ``vectorized=True`` and ``workers != 1`` reject before
-        model evaluation, because the callback inputs and work counts use one sample per row.
-    retain_backend_result : bool
-        Retain the SciPy OptimizeResult with solver-specific diagnostics.
-    history_limit : int | None
-        Optional nonnegative cap on retained generation callback records.
+        Problem with one initial design, finite bounds, optional integer variables, and optional
+        constraints.
+    options : ScipyDifferentialEvolutionOptions | None
+        Random generator, SciPy keyword controls, and retention. None uses the defaults.
 
     Returns
     -------
     OptimizationResult
-        Best population design and objective, translated SciPy termination
-        status, evaluation counts, and generation history.
+        Best population design and objective, translated SciPy termination status, evaluation
+        counts, and generation history. The status is ``CONVERGED`` when SciPy reports success,
+        ``MAX_ITERATIONS`` when the generation limit ended the run, and ``STOPPED`` otherwise.
+
+    Raises
+    ------
+    TypeError
+        ``options`` is not a ScipyDifferentialEvolutionOptions record.
+    ValueError
+        The problem has several initial designs.
     """
 
-    keyword_options = {} if options is None else dict(options)
-    if keyword_options.get("vectorized", False):
-        raise ValueError("vectorized=True is not supported by the sample-major SciPy adapter.")
-    workers = keyword_options.get("workers", 1)
-    if not isinstance(workers, int) or isinstance(workers, bool) or workers != 1:
-        raise ValueError("workers must be 1; parallel callback accounting is unsupported.")
-    _validate_history_limit(history_limit)
-    if not isinstance(retain_backend_result, bool):
-        raise TypeError("retain_backend_result must be a boolean.")
+    controls = ScipyDifferentialEvolutionOptions() if options is None else options
+    if not isinstance(controls, ScipyDifferentialEvolutionOptions):
+        raise TypeError("options must be ScipyDifferentialEvolutionOptions or None.")
     if problem.initial_design.shape[0] != 1:
         raise ValueError("SciPy differential evolution requires one initial point.")
     initial = problem.project(problem.initial_design[0])[0]
     initial_objective_value = _single_objective(problem, initial)
+    scipy_constraints = _scipy_constraints(problem, initial)
     history: list[IterationRecord] = []
-    iterations = 0
+    generations = 0
 
-    def callback(xk: FloatArray, convergence: float = 0.0) -> bool:
-        """Record the optimizer's current intermediate state.
+    def record_generation(intermediate_result: OptimizeResult | FloatArray) -> None:
+        """Record the best member after one completed generation.
 
-        Evaluate the scalar objective at the reported best design, then save a copied point and
-        apply the retained-history limit. Return False so this callback does not request solver
-        termination. The generation count continues independently of the retained record limit.
+        SciPy passes an ``OptimizeResult`` with the best design ``x`` and its objective value
+        ``fun``, because this parameter is named ``intermediate_result``. With
+        ``history_limit=0``, count the generation and record nothing. Returning None lets SciPy
+        continue the run.
 
         Parameters
         ----------
-        xk : FloatArray
-            Best design under SciPy's legacy callback calling interface, supported by
-            the minimum SciPy version.
-        convergence : float
-            SciPy population convergence measure; the adapter does not stop from it.
-
-        Returns
-        -------
-        bool
-            Always ``False`` so SciPy continues the differential-evolution run.
+        intermediate_result : OptimizeResult | FloatArray
+            Best member after the generation, as a rich result or as a design vector.
         """
-        nonlocal iterations
-        iterations += 1
-        point = np.asarray(xk, dtype=np.float64)
-        value = _single_objective(problem, point)
-        history.append(
-            IterationRecord(iteration=iterations, point=point.copy(), objective_value=value)
-        )
-        _limit_history(history, history_limit)
-        return False
+        nonlocal generations
+        generations += 1
+        if controls.history_limit == 0:
+            return
+        point, value = _backend_observation(problem, intermediate_result)
+        history.append(IterationRecord(iteration=generations, point=point, objective_value=value))
+        _limit_history(history, controls.history_limit)
 
-    scipy_constraints: tuple[NonlinearConstraint, ...] = ()
-    if problem.constraints is not None:
-        initial_constraints = problem.constraints.evaluate(initial)
-        entries: list[NonlinearConstraint] = []
-        if initial_constraints.inequality.shape[1]:
-            entries.append(
-                NonlinearConstraint(
-                    lambda point: problem.constraints.evaluate(point).inequality.reshape(-1),
-                    -np.inf,
-                    0.0,
-                )
-            )
-        if initial_constraints.equality.shape[1]:
-            entries.append(
-                NonlinearConstraint(
-                    lambda point: problem.constraints.evaluate(point).equality.reshape(-1),
-                    0.0,
-                    0.0,
-                )
-            )
-        scipy_constraints = tuple(entries)
     integrality = np.zeros(problem.bounds.dimension, dtype=bool)
     integrality[problem.integer_variables] = True
+    # Convert the rng control once and keep the state before the first draw for replay. SciPy
+    # 1.12 names this keyword seed; a Generator passed as seed is used directly.
+    generator = np.random.default_rng(controls.rng)
+    initial_rng_state = copy.deepcopy(generator.bit_generator.state)
     result = scipy_de(
         lambda point: _single_objective(problem, point),
         list(zip(problem.bounds.lower, problem.bounds.upper, strict=True)),
         x0=initial,
-        seed=seed,
-        callback=callback,
-        constraints=scipy_constraints,
+        seed=generator,
+        callback=record_generation,
+        constraints=tuple(scipy_constraints.values()),
         integrality=integrality,
-        **keyword_options,
+        **dict(controls.scipy_options),
     )
-    point = np.asarray(result.x, dtype=np.float64)
-    status = OptimizationStatus.CONVERGED if result.success else OptimizationStatus.STOPPED
-    if not result.success and int(getattr(result, "nit", 0)) >= keyword_options.get(
-        "maxiter", 1000
-    ):
+    n_generations = int(getattr(result, "nit", generations))
+    if result.success:
+        status = OptimizationStatus.CONVERGED
+    elif n_generations >= _work_limit(controls.scipy_options, "maxiter", 1000):
         status = OptimizationStatus.MAX_ITERATIONS
+    else:
+        status = OptimizationStatus.STOPPED
     return OptimizationResult(
         problem=problem,
-        point=point,
+        point=np.asarray(result.x, dtype=np.float64),
         objective_value=float(result.fun),
         status=status,
         success=bool(result.success),
         message=str(result.message),
-        n_iterations=int(getattr(result, "nit", len(history))),
+        n_iterations=n_generations,
         counts=EvaluationCounts(
             gradient=_backend_count(result, "njev"), hessian=_backend_count(result, "nhev")
         ),
         initial_point=initial,
         initial_objective_value=initial_objective_value,
         history=tuple(history),
-        backend_result=result if retain_backend_result else None,
+        backend_result=result if controls.retain_backend_result else None,
+        initial_rng_state=initial_rng_state,
     )
 
 
-def _real_derivative(
-    callback: Callable[[FloatArray], FloatArray], point: FloatArray, *, name: str
-) -> FloatArray:
+def _validate_scipy_options(values: object, reserved: frozenset[str]) -> None:
+    """Require a mapping of SciPy control names without keys that the adapter sets.
+
+    Parameters
+    ----------
+    values : object
+        Candidate SciPy controls.
+    reserved : frozenset[str]
+        Control names that the adapter sets itself.
+
+    Raises
+    ------
+    TypeError
+        ``values`` is not a mapping with string keys.
+    ValueError
+        ``values`` contains a reserved key.
+    """
+    if not isinstance(values, Mapping) or any(not isinstance(key, str) for key in values):
+        raise TypeError("scipy_options must be a mapping with string keys.")
+    conflicts = sorted(reserved.intersection(values))
+    if conflicts:
+        raise ValueError(f"scipy_options must not set {', '.join(conflicts)}; the adapter sets it.")
+
+
+def _scipy_constraints(
+    problem: OptimizationProblem, initial: FloatArray
+) -> dict[Literal["inequality", "equality"], NonlinearConstraint]:
+    """Convert the residual groups of a problem into SciPy nonlinear constraints.
+
+    Evaluate both groups once at the initial design to learn their widths. Then build one SciPy
+    constraint for each nonempty group: inequality residuals in ``(-inf, 0]`` and equality
+    residuals equal to zero. Each group holds the linear rows of the problem first, then the
+    nonlinear residuals. SciPy requests each group separately, so each SciPy constraint runs
+    only the callbacks of its own group. A combined callback returns both groups, so it runs
+    once for each group request.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Problem whose ``linear_constraints`` and ``constraints`` define the residual groups.
+    initial : FloatArray
+        Initial design vector used for the width probe.
+
+    Returns
+    -------
+    dict[{"inequality", "equality"}, NonlinearConstraint]
+        One SciPy constraint for each nonempty group, inequality group first. Empty without
+        constraints.
+    """
+    if not problem.has_constraints:
+        return {}
+    widths = problem.evaluate_constraints(initial)
+    entries: dict[Literal["inequality", "equality"], NonlinearConstraint] = {}
+    if widths.inequality.shape[1]:
+        entries["inequality"] = NonlinearConstraint(
+            lambda point: problem.evaluate_constraint_group(point, "inequality").reshape(-1),
+            -np.inf,
+            0.0,
+        )
+    if widths.equality.shape[1]:
+        entries["equality"] = NonlinearConstraint(
+            lambda point: problem.evaluate_constraint_group(point, "equality").reshape(-1),
+            0.0,
+            0.0,
+        )
+    return entries
+
+
+def _backend_observation(
+    problem: OptimizationProblem, intermediate_result: OptimizeResult | FloatArray
+) -> tuple[FloatArray, float]:
+    """Return the design and objective value of one SciPy callback iterate.
+
+    A rich ``OptimizeResult`` carries the design ``x`` and its objective value ``fun`` that SciPy
+    already observed; return them without an objective call. The value can be positive infinity
+    for a differential-evolution member that violates the constraints. An array iterate carries
+    the design alone; evaluate the objective at it once.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Problem whose objective evaluates an array iterate.
+    intermediate_result : OptimizeResult | FloatArray
+        SciPy callback iterate.
+
+    Returns
+    -------
+    tuple[FloatArray, float]
+        Copied design vector, shape ``(n_variables,)``, and its objective value.
+    """
+    point = getattr(intermediate_result, "x", None)
+    value = getattr(intermediate_result, "fun", None)
+    if point is None or value is None:
+        design = np.asarray(intermediate_result, dtype=np.float64).reshape(-1).copy()
+        return design, _single_objective(problem, design)
+    return np.asarray(point, dtype=np.float64).reshape(-1).copy(), float(value)
+
+
+def _real_derivative(callback: DerivativeFunction, point: FloatArray, *, name: str) -> FloatArray:
     """Validate an analytic derivative before a solver can cast its raw output.
 
     Reject complex, nonnumeric, and NaN or infinite derivative outputs before the solver
-    implementation converts them.
-    Early validation prevents a solver cast from discarding invalid imaginary components.
-    Converting raw values to the required numeric type is coercion; validation must precede it.
+    implementation converts them. Early validation prevents a solver cast from discarding invalid
+    imaginary components. Converting raw values to the required numeric type is coercion; validation
+    must precede it.
+
+    Parameters
+    ----------
+    callback : DerivativeFunction
+        Supplied analytic gradient or Hessian.
+    point : FloatArray
+        Design vector at which SciPy requests the derivative.
+    name : str
+        Derivative name used in error messages.
+
+    Returns
+    -------
+    FloatArray
+        Finite real derivative values in the shape that the callback returned.
     """
-    values = _as_real_array(callback(point), name=name)
+    values = as_float_array(callback(point), name=name)
     if not np.all(np.isfinite(values)):
         raise ValueError(f"{name} must contain only finite values.")
     return values
@@ -422,6 +619,18 @@ def _backend_count(result: object, name: str) -> int | None:
 
     Return an available solver derivative count as an integer, or None when it is unavailable.
     An unavailable count must not be reported as zero work.
+
+    Parameters
+    ----------
+    result : object
+        SciPy result record.
+    name : str
+        Count attribute, ``"njev"`` or ``"nhev"``.
+
+    Returns
+    -------
+    int | None
+        Nonnegative count, or None when SciPy reports none.
     """
     value = getattr(result, name, None)
     return None if value is None else int(value)
@@ -432,9 +641,21 @@ def _single_objective(problem: OptimizationProblem, point: FloatArray) -> float:
 
     Evaluate one design through the objective callback and require one finite objective value.
     This adapter represents scalar optimization and cannot minimize a vector objective directly.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Problem whose objective is evaluated.
+    point : FloatArray
+        One design vector, shape ``(n_variables,)``.
+
+    Returns
+    -------
+    float
+        Finite objective value of the design.
     """
-    value = _as_real_array(
-        problem.objective(_as_real_array(point, name="point").reshape(1, -1)), name="objective"
+    value = as_float_array(
+        problem.objective(as_float_array(point, name="point").reshape(1, -1)), name="objective"
     )
     if value.size != 1:
         raise ValueError("SciPy adapters require a scalar objective.")
@@ -443,15 +664,99 @@ def _single_objective(problem: OptimizationProblem, point: FloatArray) -> float:
     return float(value.reshape(-1)[0])
 
 
-def _scipy_status(method: str, code: int, success: bool) -> OptimizationStatus:
-    """Translate solver numeric termination codes without matching message prose.
+def _work_limit(scipy_options: Mapping[str, object], name: str, default: float) -> float:
+    """Return a SciPy work limit from the supplied controls or the SciPy default.
 
-    If SciPy reports success, return CONVERGED. Otherwise map known method-specific numeric codes to
-    project statuses. Unknown codes return STOPPED. Numeric codes preserve termination meaning
-    without depending on solver message wording.
+    Parameters
+    ----------
+    scipy_options : Mapping[str, object]
+        Supplied SciPy controls.
+    name : str
+        Control name, for example ``"maxiter"``.
+    default : float
+        SciPy default of the control.
+
+    Returns
+    -------
+    float
+        Supplied value, or ``default`` when the control is absent or None.
     """
-    if success:
+    value = scipy_options.get(name)
+    return default if value is None else _as_real_scalar(value, name=f"scipy_options[{name!r}]")
+
+
+def _scipy_status(
+    method: str,
+    result: OptimizeResult,
+    scipy_options: Mapping[str, object],
+    dimension: int,
+) -> OptimizationStatus:
+    """Translate a SciPy minimize termination without matching message text.
+
+    If SciPy reports success, return CONVERGED. Otherwise translate the numeric status code of
+    the method. Work limits become MAX_ITERATIONS or MAX_EVALUATIONS:
+
+    - Nelder-Mead and Powell: code 1 is the function-evaluation limit ``maxfev`` and code 2 is
+      the iteration limit ``maxiter``. Powell code 3 is a NaN result.
+    - TNC: code 3 is the function-evaluation limit ``maxfun``.
+    - L-BFGS-B: code 1 covers both ``maxiter`` and ``maxfun``. SciPy tests the iteration limit
+      first, so ``nit >= maxiter`` gives MAX_ITERATIONS and otherwise MAX_EVALUATIONS. Code 2 is
+      an abnormal termination, such as a line-search failure (NUMERICAL_ERROR).
+    - COBYLA: ``maxiter`` limits the function evaluations (default 1000). The limit code is 2
+      before SciPy 1.16 and 3 from SciPy 1.16, and each code has another meaning in the other
+      version. So code 2 or 3 gives MAX_EVALUATIONS only when ``nfev`` reached the limit.
+    - COBYQA: code 5 is the ``maxfev`` limit (default ``500 * n``) and code 6 is the
+      ``maxiter`` limit (default ``1000 * n``). Its initialization also returns code 6, with
+      ``nit = 0``, when ``maxfev`` stops the first interpolation set. So code 6 with
+      ``nit = 0`` gives MAX_EVALUATIONS when ``nfev`` reached ``maxfev``.
+    - SLSQP: code 9 is the iteration limit. Code 4 means incompatible linearized inequalities
+      (INFEASIBLE). Codes 5, 6, and 7 are singular or rank-deficient subproblems
+      (NUMERICAL_ERROR). Code 8 is a positive directional derivative in the line search
+      (NO_FEASIBLE_STEP).
+    - trust-constr: code 0 is the iteration limit ``maxiter``, although SciPy's message names
+      function evaluations. Code 4 is a final constraint violation above ``gtol`` (INFEASIBLE).
+    - BFGS: code 1 is the iteration limit. Codes 2 (precision loss) and 3 (NaN result) are
+      NUMERICAL_ERROR.
+
+    An unknown code returns STOPPED; ``backend_result`` keeps SciPy's own status and message.
+
+    Parameters
+    ----------
+    method : str
+        SciPy method name, in any letter case.
+    result : OptimizeResult
+        SciPy result with ``success``, ``status``, and the available ``nit`` and ``nfev``.
+    scipy_options : Mapping[str, object]
+        SciPy controls of the run, which hold the configured work limits.
+    dimension : int
+        Number of design variables ``n``, which sets the COBYQA default limits.
+
+    Returns
+    -------
+    OptimizationStatus
+        Common termination status.
+    """
+    if result.success:
         return OptimizationStatus.CONVERGED
+    name = method.casefold()
+    code = int(getattr(result, "status", -1))
+    if name == "l-bfgs-b" and code == 1:
+        if int(getattr(result, "nit", 0)) >= _work_limit(scipy_options, "maxiter", 15000):
+            return OptimizationStatus.MAX_ITERATIONS
+        return OptimizationStatus.MAX_EVALUATIONS
+    if (
+        name == "cobyla"
+        and code in (2, 3)
+        and int(getattr(result, "nfev", 0)) >= _work_limit(scipy_options, "maxiter", 1000)
+    ):
+        return OptimizationStatus.MAX_EVALUATIONS
+    if (
+        name == "cobyqa"
+        and code == 6
+        and int(getattr(result, "nit", -1)) == 0
+        and int(getattr(result, "nfev", 0)) >= _work_limit(scipy_options, "maxfev", 500 * dimension)
+    ):
+        return OptimizationStatus.MAX_EVALUATIONS
     known = {
         "slsqp": {
             9: OptimizationStatus.MAX_ITERATIONS,
@@ -467,21 +772,20 @@ def _scipy_status(method: str, code: int, success: bool) -> OptimizationStatus:
             2: OptimizationStatus.NUMERICAL_ERROR,
             3: OptimizationStatus.NUMERICAL_ERROR,
         },
-        "l-bfgs-b": {1: OptimizationStatus.MAX_ITERATIONS, 2: OptimizationStatus.NUMERICAL_ERROR},
+        "l-bfgs-b": {2: OptimizationStatus.NUMERICAL_ERROR},
+        "nelder-mead": {
+            1: OptimizationStatus.MAX_EVALUATIONS,
+            2: OptimizationStatus.MAX_ITERATIONS,
+        },
+        "powell": {
+            1: OptimizationStatus.MAX_EVALUATIONS,
+            2: OptimizationStatus.MAX_ITERATIONS,
+            3: OptimizationStatus.NUMERICAL_ERROR,
+        },
+        "tnc": {3: OptimizationStatus.MAX_EVALUATIONS},
+        "cobyqa": {5: OptimizationStatus.MAX_EVALUATIONS, 6: OptimizationStatus.MAX_ITERATIONS},
     }
-    return known.get(method.casefold(), {}).get(code, OptimizationStatus.STOPPED)
-
-
-def _validate_history_limit(limit: int | None) -> None:
-    """Validate an optional retained-iteration cap independently of work budgets.
-
-    Accept a nonnegative integer cap or None and reject boolean caps.
-    Retention controls record storage rather than completed solver work.
-    """
-    from designopt.point.options import _validate_integer
-
-    if limit is not None:
-        _validate_integer(limit, "history_limit", 0)
+    return known.get(name, {}).get(code, OptimizationStatus.STOPPED)
 
 
 def _limit_history(history: list[IterationRecord], limit: int | None) -> None:
@@ -489,6 +793,13 @@ def _limit_history(history: list[IterationRecord], limit: int | None) -> None:
 
     Discard the oldest records when history exceeds its cap.
     Keep iteration identifiers unchanged so sparse history still refers to actual work.
+
+    Parameters
+    ----------
+    history : list[IterationRecord]
+        Retained records, changed in place.
+    limit : int | None
+        Nonnegative record cap, or None for no cap.
     """
     if limit is not None and len(history) > limit:
         del history[: len(history) - limit]

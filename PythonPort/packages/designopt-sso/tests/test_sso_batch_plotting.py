@@ -10,7 +10,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -20,26 +20,12 @@ import numpy as np
 import pytest
 from matplotlib.figure import Figure
 
-from designopt.sso import (
-    BatchCase,
-    BoxRunMetrics,
-    ComponentRunMetrics,
-    OptimizationPhase,
+from designopt.sso import BatchCase, BoxRunMetrics, ComponentRunMetrics, OptimizationPhase
+from designopt.sso.batch_plotting import (
     plot_batch_box_metrics,
     plot_batch_component_metrics,
     plot_sso_comparison_box_component_metrics,
 )
-
-
-@pytest.fixture(autouse=True)
-def _close_new_figures() -> Iterator[None]:
-    """Close the figures that a test creates, also when an assertion fails."""
-    previous = set(plt.get_fignums())
-    try:
-        yield
-    finally:
-        for number in set(plt.get_fignums()) - previous:
-            plt.close(number)
 
 
 def _sampled_metrics(final_measure: float | None = None) -> dict[str, Any]:

@@ -14,15 +14,10 @@ from typing import Any
 
 import numpy as np
 
-from .models import (
-    CommonSsoOptions,
-    DesignEvaluation,
-    DesignLabels,
-    FloatArray,
-    IntArray,
-    OptimizationPhase,
-    SsoIterationRecord,
-)
+from designopt.core import DesignEvaluation
+from designopt.core.arrays import FloatArray, IntArray
+
+from .models import CommonSsoOptions, DesignLabels, OptimizationPhase, SsoIterationRecord
 
 
 def _retained_fields(
@@ -33,39 +28,45 @@ def _retained_fields(
 ) -> dict[str, Any]:
     """Select retained arrays and metadata for a read-only iteration record.
 
-    The receiving record copies selected arrays so later caller edits cannot change saved data.
-    Disabled fields remain
-    ``None``; grouped options enable the corresponding independent fields.
+    Each retention flag of ``options`` fills one record field. ``save_evaluation`` retains the
+    complete evaluation and also fills ``evaluation_output``. Disabled fields remain ``None``.
 
-    The stored copies protect earlier observations from later caller changes. These are defensive
-    copies; the constructor creates them.
+    The receiving record copies selected arrays so later caller edits cannot change saved data.
+    These are defensive copies; the constructor creates them.
+
+    Parameters
+    ----------
+    samples : FloatArray
+        Evaluated designs of the iteration, one per row.
+    evaluation_data : DesignEvaluation
+        Deficits and evaluator output aligned with ``samples``.
+    labels : DesignLabels
+        Scores and labels aligned with ``samples``.
+    options : CommonSsoOptions
+        Retention flags of the run.
+
+    Returns
+    -------
+    dict of str to object
+        Keyword arguments for the retained fields of an iteration record.
     """
     return dict(
-        evaluated_samples=(
-            samples if options.save_evaluated_samples or options.save_samples else None
-        ),
+        evaluated_samples=samples if options.save_evaluated_samples else None,
         evaluation=evaluation_data if options.save_evaluation else None,
-        labels=labels if options.save_labels else None,
         evaluation_output=(
             evaluation_data.metadata
             if options.save_evaluation_output or options.save_evaluation
             else None
         ),
-        design_score=(labels.score if options.save_design_score or options.save_labels else None),
+        design_score=labels.score if options.save_design_score else None,
         is_good_performance=(
-            labels.is_good_performance
-            if options.save_is_good_performance or options.save_labels
-            else None
+            labels.is_good_performance if options.save_is_good_performance else None
         ),
         is_physically_feasible=(
-            labels.is_physically_feasible
-            if options.save_is_physically_feasible or options.save_labels
-            else None
+            labels.is_physically_feasible if options.save_is_physically_feasible else None
         ),
-        is_acceptable=(
-            labels.is_acceptable if options.save_is_acceptable or options.save_labels else None
-        ),
-        is_useful=(labels.is_useful if options.save_is_useful or options.save_labels else None),
+        is_acceptable=labels.is_acceptable if options.save_is_acceptable else None,
+        is_useful=labels.is_useful if options.save_is_useful else None,
     )
 
 
@@ -167,8 +168,23 @@ def _common_metric_fields(
     """Assemble phase, count, measure, and timing series shared by both solvers.
 
     ``full_measure`` is the caller's domain measure. Zero-measure domains
-    normalize to NaN; change ratios retain the leading infinity/NaN input and result rules.
+    normalize to NaN. Each change ratio starts with ``inf`` for a positive first measure and
+    NaN for a zero first measure; see :func:`_change_ratio`.
     Geometry-specific and padding series remain with the caller.
+
+    Parameters
+    ----------
+    records : Sequence[SsoIterationRecord]
+        Chronological iteration records of one run.
+    full_measure : float
+        Nonnegative measure of the design space.
+
+    Returns
+    -------
+    dict[str, Any]
+        Keyword arguments of the run-metrics record: phase labels and indices, counts,
+        cumulative evaluations, purity, raw and normalized measures, change ratios, growth
+        rates, and per-stage and cumulative times. Every series has one entry per record.
     """
     phases = tuple(item.phase for item in records)
     evaluations = np.asarray([item.number_evaluated_samples for item in records], dtype=int)

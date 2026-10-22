@@ -39,25 +39,88 @@ from designopt.surrogate.model_protocols import (
 class CascadeForwardSurrogate:
     """Fit a cascade-forward neural network to multiple response outputs.
 
-    Each hidden layer receives the standardized original inputs and every
-    preceding hidden activation.  The linear output layer likewise receives
-    the original inputs plus every hidden activation.  This preserves the
-    defining direct and cascading connections of a cascade-forward network
-    without introducing another required dependency.
+    Each hidden layer receives the standardized original inputs and every preceding
+    hidden activation. The linear output layer likewise receives the original inputs
+    plus every hidden activation. This preserves the defining direct and cascading
+    connections of a cascade-forward network without introducing another required
+    dependency.
 
+    Parameters
+    ----------
+    hidden_layer_sizes : tuple of int, default=(10,)
+        Nonempty sequence of positive unit counts, one per hidden layer.
+    activation : {"tanh", "logistic", "relu", "identity"}, default="tanh"
+        Hidden-unit activation function.
+    standardize_inputs, standardize_outputs : bool, default=True
+        Standardize design columns and response columns before training.
+    l2_regularization : float, default=1e-6
+        Finite nonnegative coefficient of the squared-weight penalty. Biases are not
+        penalized.
+    maximum_iterations : int, default=500
+        Positive L-BFGS-B iteration limit (SciPy ``maxiter``).
+    tolerance : float, default=1e-8
+        Finite positive L-BFGS-B tolerance, used as both ``ftol`` and ``gtol``.
+    initial_weight_scale : float, default=0.1
+        Finite positive scale of the initial weights. Each layer draws normal weights
+        with standard deviation ``initial_weight_scale / sqrt(n_layer_inputs)``.
+        Biases start at zero.
+    rng : numpy.random.Generator, int, or None, default=0
+        Random source of the initial weights. An integer seed must be nonnegative.
+    nonconvergence : {"use_result", "error"}, default="use_result"
+        Keep or reject a fit that stops at the L-BFGS-B iteration or evaluation limit.
+    optimizer : callable, optional
+        Replacement for :func:`scipy.optimize.minimize` with the same call and result
+        fields (``x``, ``fun``, ``success``, ``status``, ``message``).
+    optimizer_options : mapping, default={}
+        Extra L-BFGS-B options. Its keys override ``maxiter``, ``ftol``, and ``gtol``.
+
+    Attributes
+    ----------
+    design_samples, measures : ndarray or None
+        Accepted finite training data, one row per sample. None before fitting.
+    hidden_weights, hidden_biases : tuple of ndarray
+        Weights of shape ``(n_dimensions + n_preceding_units, layer_size)`` and biases
+        of shape ``(layer_size,)`` for each hidden layer. They act on the training
+        coordinates, which are standardized when standardization is on.
+    output_weights : ndarray of shape (n_dimensions + n_hidden_units, n_measures) or None
+        Linear output-layer weights. None before fitting.
+    output_bias : ndarray of shape (n_measures,) or None
+        Output-layer bias. None before fitting.
+    fit_failures : tuple of str or None
+        One entry per output. None for a converged fit; a message when the fit stopped
+        at its limit and ``nonconvergence="use_result"`` kept it.
+    fit_failure_kinds : tuple of {"convergence", None}
+        Machine-readable kind of each ``fit_failures`` entry.
+    optimization_result : object or None
+        Optimizer result of the last accepted fit.
+
+    Raises
+    ------
+    TypeError
+        If ``optimizer_options`` is not a mapping or ``rng`` has an unsupported type.
+    ValueError
+        If an option lies outside its stated domain.
+
+    Notes
+    -----
     Standardization subtracts the training mean and divides by the training standard
-    deviation for each column.
-    A hidden activation is a unit output after applying its configured activation
-    function.
-    Weights multiply inputs; biases add constants. Training adjusts them to reduce
-    prediction error.
+    deviation for each column. A hidden activation is a unit output after applying its
+    configured activation function. Weights multiply inputs; biases add constants.
+    Training adjusts them to reduce prediction error.
 
     ``nonconvergence`` selects what happens when L-BFGS-B stops at its iteration or
-    evaluation limit with finite weights. ``"use_result"`` (default) keeps those weights
-    and records a ``"convergence"`` entry in ``fit_failures`` and ``fit_failure_kinds``.
-    ``"error"`` raises instead. Other optimizer failures always raise.
+    evaluation limit with finite weights. ``"use_result"`` (default) keeps those weights.
+    It records a failure message, which includes the optimizer stop message, in
+    ``fit_failures`` and the kind ``"convergence"`` in ``fit_failure_kinds``. ``"error"``
+    raises instead. Other optimizer failures always raise.
     A limit-stopped fit can be useful, because L-BFGS-B decreases the loss at every
     accepted step. ``optimization_result`` keeps the final loss and gradient for review.
+
+    ``rng`` is the random number generator (RNG) of the initial weights: a NumPy
+    ``Generator``, a nonnegative integer seed (default 0), or None for fresh operating-system
+    entropy. Each fit converts it with ``numpy.random.default_rng``. An integer seed therefore
+    gives the same initial weights at every fit, so equal options and data give equal
+    networks. A Generator advances with each fit.
     """
 
     hidden_layer_sizes: tuple[int, ...] = (10,)
@@ -68,7 +131,7 @@ class CascadeForwardSurrogate:
     maximum_iterations: int = 500
     tolerance: float = 1e-8
     initial_weight_scale: float = 0.1
-    random_state: int | None = 0
+    rng: np.random.Generator | int | None = 0
     nonconvergence: Literal["use_result", "error"] = "use_result"
     fit_failures: tuple[str | None, ...] = field(default=(), init=False)
     fit_failure_kinds: tuple[FitFailureKind | None, ...] = field(default=(), init=False)
@@ -115,18 +178,45 @@ class CascadeForwardSurrogate:
             if not np.isfinite(value) or value < 0 or (not allow_zero and value == 0):
                 qualifier = "nonnegative" if allow_zero else "positive"
                 raise ValueError(f"{name} must be finite and {qualifier}")
-        if self.random_state is not None and (
-            isinstance(self.random_state, bool) or not isinstance(self.random_state, int)
-        ):
-            raise ValueError("random_state must be an integer or None")
+        if self.rng is not None and not isinstance(self.rng, np.random.Generator):
+            if isinstance(self.rng, bool) or not isinstance(self.rng, (int, np.integer)):
+                raise TypeError("rng must be a numpy.random.Generator, an integer seed, or None")
+            if self.rng < 0:
+                raise ValueError("rng integer seed must be nonnegative")
 
     def _activate(self, value: FloatArray, activation: str | None = None) -> FloatArray:
         """Apply the configured cascade-network hidden activation.
 
+        Parameters
+        ----------
+        value : ndarray
+            Real preactivations of any shape: the weighted layer inputs plus biases.
+        activation : str, optional
+            Activation name. None uses :attr:`activation`.
+
+        Returns
+        -------
+        ndarray
+            Activations with the shape of ``value``. The computed ranges are ``[-1, 1]``
+            for tanh, ``[0, 1]`` for logistic, ``[0, inf)`` for relu, and the real line
+            for identity. Floating-point rounding reaches the closed ends, for example
+            ``tanh(40) == 1.0``.
+
+        Raises
+        ------
+        ValueError
+            If the activation name is not supported.
+
+        Notes
+        -----
         An activation function transforms each hidden unit input after weights and
-        biases are applied.
-        The choices are hyperbolic tangent, logistic sigmoid, rectified linear unit
-        (ReLU), and the unchanged input.
+        biases are applied. The choices are hyperbolic tangent, logistic sigmoid,
+        rectified linear unit (ReLU), and the unchanged input.
+
+        The logistic branch clips its input to ``[-40, 40]`` before ``exp``. This keeps
+        ``exp`` from overflowing for large negative inputs. In exact arithmetic, the
+        clipping changes the logistic value by less than ``4.3e-18``. Floating-point
+        rounding near 1 is of order ``1e-16``, so the clipping adds no visible error.
         """
         selected = self.activation if activation is None else activation
         if selected == "tanh":
@@ -147,9 +237,36 @@ class CascadeForwardSurrogate:
     ) -> FloatArray:
         """Evaluate the configured hidden-activation derivative for backpropagation.
 
+        Parameters
+        ----------
+        preactivation : ndarray
+            Weighted layer inputs plus biases.
+        activation : ndarray
+            Activations computed from ``preactivation``, with the same shape.
+
+        Returns
+        -------
+        ndarray
+            Elementwise derivative of the activation with respect to its input:
+            ``1 - a**2`` for tanh, ``a * (1 - a)`` for logistic, 1 where the input is
+            positive and 0 elsewhere for relu, and 1 for identity.
+
+        Raises
+        ------
+        ValueError
+            If :attr:`activation` is not supported.
+
+        Notes
+        -----
         Backpropagation applies the chain rule from outputs toward earlier layers to
-        calculate weight derivatives.
-        This function supplies the derivative of each hidden unit activation.
+        calculate weight derivatives. This function supplies the derivative of each
+        hidden unit activation. The tanh and logistic derivatives reuse the computed
+        activation ``a``. The relu derivative at exactly zero is taken as 0.
+
+        Outside the logistic clipping interval ``[-40, 40]``, the clipped activation is
+        constant, so its exact derivative is zero. There, ``a * (1 - a)`` returns the
+        sigmoid derivative at the nearest interval end instead. That value is below
+        ``4.3e-18``, so it approximates zero.
         """
         if self.activation == "tanh":
             return 1.0 - activation**2
@@ -166,11 +283,27 @@ class CascadeForwardSurrogate:
         input_dimension: int,
         output_dimension: int,
     ) -> tuple[tuple[tuple[int, int], ...], tuple[int, int]]:
-        """Return deterministic (reproducible for the same inputs) hidden and output weight shapes
-        for the cascade topology.
+        """Return the hidden and output weight shapes of the cascade topology.
 
+        Parameters
+        ----------
+        input_dimension : int
+            Number of design columns.
+        output_dimension : int
+            Number of response columns.
+
+        Returns
+        -------
+        hidden_shapes : tuple of (int, int)
+            ``(n_layer_inputs, layer_size)`` for each hidden layer.
+        output_shape : (int, int)
+            ``(input_dimension + n_hidden_units, output_dimension)``.
+
+        Notes
+        -----
         The topology is the pattern of layer connections. Each layer includes original
-        inputs and all preceding hidden outputs.
+        inputs and all preceding hidden outputs, so layer ``k`` has
+        ``input_dimension`` plus the unit count of layers ``0..k-1`` as inputs.
         """
         hidden_shapes: list[tuple[int, int]] = []
         preceding = 0
@@ -187,6 +320,27 @@ class CascadeForwardSurrogate:
     ) -> tuple[tuple[FloatArray, ...], tuple[FloatArray, ...], FloatArray, FloatArray]:
         """Reshape one flat optimizer vector into cascade weights and biases.
 
+        Parameters
+        ----------
+        parameters : ndarray of shape (n_network_parameters,)
+            Flat vector ordered as layer 1 weights, layer 1 biases, ..., output
+            weights, output bias. Weight matrices use row-major (C) order.
+        input_dimension, output_dimension : int
+            Design and response widths.
+
+        Returns
+        -------
+        tuple
+            ``(hidden_weights, hidden_biases, output_weights, output_bias)``. The arrays
+            are views of ``parameters``.
+
+        Raises
+        ------
+        ValueError
+            If ``parameters`` does not have exactly the topology's parameter count.
+
+        Notes
+        -----
         Weights multiply layer inputs, and biases add constants. Flattening stores all
         their entries in one vector.
         """
@@ -225,10 +379,29 @@ class CascadeForwardSurrogate:
     ) -> tuple[FloatArray, tuple[FloatArray, ...], tuple[FloatArray, ...], tuple[FloatArray, ...]]:
         """Evaluate direct and cascading hidden connections and the linear output layer.
 
+        Parameters
+        ----------
+        samples : ndarray of shape (n_samples, n_dimensions)
+            Inputs in training coordinates, one row per sample.
+        hidden_weights, hidden_biases : tuple of ndarray
+            Weights and biases of each hidden layer.
+        output_weights, output_bias : ndarray
+            Linear output-layer weights and bias.
+        activation_name : str, optional
+            Activation name. None uses :attr:`activation`.
+
+        Returns
+        -------
+        prediction : ndarray of shape (n_samples, n_measures)
+            Network outputs in training response coordinates.
+        layer_inputs, preactivations, activations : tuple of ndarray
+            Per-layer values that backpropagation reuses.
+
+        Notes
+        -----
         A forward calculation passes inputs through the fitted network to produce
-        predictions.
-        Hidden activations are transformed unit outputs; the final output uses a
-        weighted sum plus a constant.
+        predictions. Hidden activations are transformed unit outputs; the final output
+        uses a weighted sum plus a constant.
         """
         activations: list[FloatArray] = []
         preactivations: list[FloatArray] = []
@@ -245,15 +418,15 @@ class CascadeForwardSurrogate:
         return prediction, tuple(layer_inputs), tuple(preactivations), tuple(activations)
 
     def fit(self, design_samples: FloatArray, measures: FloatArray) -> Self:
-        """Fit cascade-forward network weights with limited-memory Broyden-Fletcher-Goldfarb-Shanno
-        optimization with bounds (L-BFGS-B).
+        """Fit cascade-forward network weights with the L-BFGS-B optimizer.
 
         Parameters
         ----------
         design_samples : ndarray of shape (n_samples, n_dimensions)
-            Sample-major (one row per sample) training designs.
+            Sample-major (one row per sample) training designs. Rows with NaN or
+            infinite data are removed.
         measures : ndarray of shape (n_samples, n_measures) or (n_samples,)
-            Training responses.
+            Training responses paired with ``design_samples``.
 
         Returns
         -------
@@ -265,9 +438,13 @@ class CascadeForwardSurrogate:
         RuntimeError
             If L-BFGS-B fails, returns NaN or infinite parameters, or stops at its
             iteration or evaluation limit while ``nonconvergence`` is ``"error"``.
+        ValueError
+            If an option is invalid, no training row is finite, or the optimizer returns
+            a parameter vector or objective of the wrong shape.
 
         Notes
         -----
+        L-BFGS-B means limited-memory Broyden-Fletcher-Goldfarb-Shanno with bounds.
         Standardize configured inputs and outputs, initialize network weights from the
         configured random source, and minimize regularized squared error with a
         formula-based gradient. Commit fitted state only after an accepted optimizer
@@ -297,7 +474,7 @@ class CascadeForwardSurrogate:
         normalized_x = (x - x_mean) / x_scale
         normalized_y = (y - y_mean) / y_scale
         hidden_shapes, output_shape = self._parameter_shapes(x.shape[1], y.shape[1])
-        generator = np.random.default_rng(self.random_state)
+        generator = np.random.default_rng(self.rng)
         initial_parts: list[FloatArray] = []
         for shape in hidden_shapes:
             scale = self.initial_weight_scale / np.sqrt(max(shape[0], 1))
@@ -456,6 +633,14 @@ class CascadeForwardSurrogate:
         -------
         Self
             This retrained network.
+
+        Raises
+        ------
+        ValueError
+            If the new data widths differ from the fitted widths or no new row is finite.
+        RuntimeError
+            If the refit fails as described in :meth:`fit`. The previous network then
+            stays in place.
         """
         x, y = _appended_training_matrices(
             design_samples, measures, self.design_samples, self.measures
@@ -468,17 +653,20 @@ class CascadeForwardSurrogate:
         Parameters
         ----------
         design_samples : ndarray of shape (n_samples, n_dimensions)
-            Query designs matching the fitted input width.
+            Finite query designs matching the fitted input width.
 
         Returns
         -------
         Prediction
-            Destandardized means of shape ``(n_samples, n_measures)``.
+            Destandardized means of shape ``(n_samples, n_measures)``. The standard
+            deviation is None: this network does not model uncertainty.
 
         Raises
         ------
         RuntimeError
             If network parameters have not been fitted.
+        ValueError
+            If the queries are not finite or their width differs from the fitted width.
 
         Notes
         -----

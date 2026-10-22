@@ -55,6 +55,7 @@ from .planar import (
 )
 from .sampling import (
     SamplingControls,
+    SamplingLimitError,
     SamplingResult,
     sample_all_feasible,
     sample_individual_feasible,
@@ -85,6 +86,7 @@ __all__ = [
     "RegionDefinition",
     "RegionQuery",
     "SamplingControls",
+    "SamplingLimitError",
     "SamplingMethod",
     "SamplingResult",
     "TrimmableCandidateRegion",

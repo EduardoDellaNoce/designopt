@@ -62,9 +62,8 @@ def plot_population(
         Population result providing initial/final populations and best-objective history.
     style_options : ProgressStyleOptions | None
         Apply ``current_population`` styles to the initial population and ``final_population`` to
-        the final population.
-        Apply ``objective_line`` styles to best-objective history.
-        Caller labels override the defaults. Omitted styles retain Matplotlib's styles.
+        the final population. Apply ``objective_line`` styles to best-objective history. Caller
+        labels override the defaults. Omitted styles retain Matplotlib's styles.
 
     Returns
     -------
@@ -241,7 +240,7 @@ def plot_population_progress(
     show_contour : bool
         Whether to draw the objective contour background. Contours need two variables.
     contour_resolution : int
-        Number of grid samples per plotted design dimension.
+        Number of grid samples per plotted design dimension, at least two.
     include_legend : bool
         Whether to add a legend to every panel.
     variable_names : tuple[str, ...] | None
@@ -289,16 +288,12 @@ def plot_population_progress(
     Particle swarm: personal and global best positions provide the recorded attraction targets.
     Velocity arrows show the displacement information retained for that generation.
 
-    When no generation records exist, or the problem has one variable, return a static
-    initial/final population plot from ``plot_population``. That fallback uses
-    ``current_population`` styles for initial markers and ``final_population`` styles for final
-    markers.
-    Backgrounds prefer the saved ``result.merit_function`` and otherwise evaluate the problem
-    objective.
-    A merit value combines objectives into one scalar and applies the saved constraint penalty
-    policy.
-    See :class:`~designopt.point.results.OptimizationResult` for the ``evaluation_options``
-    contract.
+    When no generation records exist, or the problem has one variable, return a static initial/final
+    population plot from ``plot_population``. That fallback uses ``current_population`` styles for
+    initial markers and ``final_population`` styles for final markers. Backgrounds prefer the saved
+    ``result.merit_function`` and otherwise evaluate the problem objective. A merit value combines
+    objectives into one scalar and applies the saved constraint penalty policy. See
+    :class:`~designopt.point.results.OptimizationResult` for the ``evaluation_options`` contract.
     Recorded scalar histories follow the method's evaluation policy at the full recorded designs.
     Background evaluations can call user callbacks again; they do not alter completed solver counts.
     """
@@ -368,6 +363,32 @@ def _current_next_panels(
 
     An ``n``-variable problem gets an ``n``-by-``(n - 1)`` grid. Row ``i`` uses coordinate ``i`` as
     its y axis. The returned callback shows one generation's starting and resulting populations.
+
+    Parameters
+    ----------
+    result : PopulationOptimizationResult
+        Result with at least two design variables and retained generation records.
+    frames : Sequence[PopulationIteration]
+        Retained generation records, in history order.
+    names : tuple[str, ...]
+        One axis label per design variable.
+    styles : ProgressStyleOptions
+        Population marker and contour styles.
+    show_contour : bool
+        True draws objective contours. Contours apply only to two-variable problems.
+    contour_resolution : int
+        Number of contour grid positions per coordinate, at least two.
+    include_legend : bool
+        True adds a legend.
+    use_design_space_as_axis_limits : bool
+        True uses the bounds as axis limits; False uses the observed populations.
+    show_grid : bool | str
+        Grid switch, or ``"minor"`` for major and minor grid lines.
+
+    Returns
+    -------
+    tuple[Figure, tuple[Axes, ...], FrameUpdate]
+        Figure, panel axes in row order, and the frame callback.
     """
     dimension = result.problem.bounds.dimension
     pairs = tuple(

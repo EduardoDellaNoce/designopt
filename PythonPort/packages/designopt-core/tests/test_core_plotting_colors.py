@@ -96,9 +96,22 @@ def test_packed_colors_preserve_channel_order_and_support_wide_channels() -> Non
     assert_allclose(convert_base10hexcode_to_rgb(2**63 - 1, 16), [0.5, 0, 0], atol=1e-12)
 
 
-@pytest.mark.parametrize("width", [True, np.bool_(False), 1.5, 0, -1, "2"])
-def test_packed_colors_reject_nonpositive_or_noninteger_widths(width: object) -> None:
-    with pytest.raises(ValueError, match="number_digits"):
+@pytest.mark.parametrize(
+    ("width", "error"),
+    [
+        (True, TypeError),
+        (np.bool_(False), TypeError),
+        (1.5, TypeError),
+        ("2", TypeError),
+        (0, ValueError),
+        (-1, ValueError),
+    ],
+)
+def test_packed_colors_reject_nonpositive_or_noninteger_widths(
+    width: object, error: type[Exception]
+) -> None:
+    """A width of the wrong type raises TypeError; an integer below one raises ValueError."""
+    with pytest.raises(error, match="number_digits"):
         convert_base10hexcode_to_rgb(255, width)  # type: ignore[arg-type]
 
 

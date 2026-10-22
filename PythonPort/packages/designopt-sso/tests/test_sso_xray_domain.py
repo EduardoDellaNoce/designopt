@@ -11,22 +11,22 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import pickle
-from dataclasses import dataclass, replace
+from dataclasses import replace
 
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
 import designopt.sso.xray as facade
-from designopt.sso import (
-    Box,
+from designopt.core.geometry import Box
+from designopt.sso.evaluation import MeasureDeficitOptions
+from designopt.sso.xray import (
     DesignParameter,
     DesignVariable,
     QuantityOfInterest,
     XRayDomain,
     XRayResourceLimits,
 )
-from designopt.sso.evaluation import MeasureDeficitOptions
 
 
 def _variables() -> tuple[DesignVariable, ...]:
@@ -122,45 +122,11 @@ def test_parameter_scalar_buffers_cannot_change_parameter_values() -> None:
     assert parameter.value == pytest.approx(2.0)
 
 
-def test_subclass_defaults_cannot_raise_resource_limits_without_confirmation() -> None:
-    """Changing a Python record-field default still requires a trusted output override."""
-    base_limit = XRayResourceLimits().maximum_output_rows
-
-    @dataclass(frozen=True)
-    class RaisedOutputDefaults(XRayResourceLimits):
-        """Represent a caller specializing the default output budget."""
-
-        maximum_output_rows: int = base_limit + 1
-
-    with pytest.raises(ValueError, match="override"):
-        RaisedOutputDefaults()
-
-
-def test_xray_limit_increases_require_reviewed_overrides() -> None:
-    """Advanced increases need the exact confirmation and remain capped."""
-
-    with pytest.raises(ValueError, match="trusted advanced override"):
-        XRayResourceLimits(maximum_pairs=513)
-    with pytest.raises(ValueError, match="confirmation text"):
-        XRayResourceLimits().with_trusted_advanced_override(
-            {"maximum_pairs": 513},
-            confirmation="yes",
-        )
-    raised = XRayResourceLimits().with_trusted_advanced_override(
-        {"maximum_pairs": 513},
-        confirmation=XRayResourceLimits.TRUSTED_ADVANCED_CONFIRMATION,
-    )
-    assert raised.maximum_pairs == 513
-    with pytest.raises(ValueError, match="explicit destination"):
-        raised.with_trusted_advanced_override(
-            {"maximum_output_rows": 2_000_001},
-            confirmation=XRayResourceLimits.TRUSTED_ADVANCED_CONFIRMATION,
-        )
-    with pytest.raises(ValueError, match="absolute cap"):
-        raised.with_trusted_advanced_override(
-            {"maximum_wall_time_seconds": 100_000.0},
-            confirmation=XRayResourceLimits.TRUSTED_ADVANCED_CONFIRMATION,
-        )
+def test_resource_limits_accept_a_raised_value_and_reject_a_nonpositive_one() -> None:
+    """A caller sets a larger limit directly; zero is not a limit and raises."""
+    assert XRayResourceLimits(maximum_pairs=513).maximum_pairs == 513
+    with pytest.raises(ValueError, match="maximum_pairs"):
+        XRayResourceLimits(maximum_pairs=0)
 
 
 def test_variable_replacement_keeps_unedited_records_and_rejects_invalid_proposals() -> None:
@@ -406,15 +372,17 @@ def test_replacing_variables_discards_pairs_that_no_longer_exist() -> None:
 @pytest.mark.parametrize(
     ("option", "value", "error", "token"),
     [
-        ("Monitor", True, ValueError, "monitor"),
-        ("Monitor", 1.5, ValueError, "monitor"),
-        ("SamplingMethod", 4, TypeError, "sampling_method"),
-        ("MarkerColorsCriterion", "unsupported", ValueError, "marker_colors_criterion"),
-        ("PatchRelativeWidth", 0, ValueError, "patch_relative_width"),
-        ("PatchAlpha", 2, ValueError, "patch_alpha"),
-        ("PatchAlpha", np.nan, ValueError, "patch_alpha"),
-        ("PlotOptionsGood", ["Color"], TypeError, "plot_options_good"),
-        ("UnknownOption", 1, ValueError, "UnknownOption"),
+        ("monitor", True, TypeError, "monitor"),
+        ("monitor", 1.5, ValueError, "monitor"),
+        ("sampling_method", 4, TypeError, "sampling_method"),
+        ("marker_colors_criterion", "unsupported", ValueError, "marker_colors_criterion"),
+        ("patch_relative_width", 0, ValueError, "patch_relative_width"),
+        ("patch_alpha", 2, ValueError, "patch_alpha"),
+        ("patch_alpha", np.nan, ValueError, "patch_alpha"),
+        ("plot_options_good", ["Color"], TypeError, "plot_options_good"),
+        ("unknown_option", 1, ValueError, "unknown_option"),
+        # Workbook option names belong to the workbook reader, not to configure.
+        ("NumberOfSamplesPerPlot", 5, ValueError, "NumberOfSamplesPerPlot"),
     ],
 )
 def test_invalid_configuration_is_atomic(
@@ -424,47 +392,17 @@ def test_invalid_configuration_is_atomic(
     domain = _bounded_domain()
     before, revision = domain.monitor, domain.revision
     with pytest.raises(error, match=token):
-        domain.configure({"Monitor": 3, option: value})
+        domain.configure({"monitor": 3, option: value})
     assert domain.monitor == before
     assert domain.revision == revision
 
 
-def test_configuration_normalizes_legacy_options_and_keyword_overrides() -> None:
-    """Name/value options normalize to Python option keywords and explicit overrides win."""
+def test_direct_option_assignment_applies_the_configure_checks() -> None:
+    """Assigning an unknown color criterion raises and keeps the stored criterion."""
     domain = _bounded_domain()
-    domain.configure(
-        {
-            "Monitor": 2.0,
-            "PlotOptionsGood": [["MarkerSize", 7], ["EdgeColor", "red"]],
-            "SamplingOptions": ["SampleOffset", 3],
-            "OptimizationOptions": ["custom", 4],
-            "MarkerColorsCriterion": "WORST",
-        },
-        monitor=3,
-    )
-    assert domain.monitor == 3
-    assert domain.plot_options_good["s"] == 7
-    assert domain.plot_options_good["edgecolor"] == "red"
-    assert domain.sampling_options["sample_offset"] == 3
-    assert domain.optimization_options["custom"] == 4
+    with pytest.raises(ValueError, match="marker_colors_criterion"):
+        domain.marker_colors_criterion = "bogus"
     assert domain.marker_colors_criterion == "worst"
-
-
-def test_domain_option_aliases_normalize_configuration() -> None:
-    """CamelCase names and name/value lists reach the corresponding options."""
-    domain = _bounded_domain()
-    domain.configure(
-        {
-            "NumberOfSamplesPerPlot": 25,
-            "PlotOptionsGood": [["MarkerSize", 12], ["Alpha", 0.5]],
-            "SamplingOptions": ["Candidate Fraction", 0.25],
-            "OptimizationOptions": [["MaximumIterations", 3]],
-        }
-    )
-    assert domain.number_samples_per_plot == 25
-    assert domain.plot_options_good == {"s": 12, "alpha": 0.5}
-    assert domain.sampling_options == {"candidate_fraction": 0.25}
-    assert domain.optimization_options == {"MaximumIterations": 3}
 
 
 @pytest.mark.parametrize("form", ["mapping", "pairs", "alternating"])
@@ -515,7 +453,7 @@ def test_automatic_sample_count_plans_the_documented_default(automatic: object) 
     domain = _bounded_domain()
     domain.configure(number_samples_per_plot=7)
     assert domain.plan_workload().sample_count == 7
-    domain.configure(NumberOfSamplesPerPlot=automatic)
+    domain.configure(number_samples_per_plot=automatic)
     assert domain.number_samples_per_plot is None
     assert domain.plan_workload().samples_per_pair == 3000
 

@@ -1,4 +1,4 @@
-"""Provide local qualification and publication tools.
+"""Provide the local test, quality, security, and package-qualification tools.
 
 These modules run from the workspace and are excluded from published distributions.
 

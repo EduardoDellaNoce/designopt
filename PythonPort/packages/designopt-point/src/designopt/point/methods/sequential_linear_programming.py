@@ -1,32 +1,22 @@
-"""Solve smooth constrained problems through bounded sequential linear programming
-(SLP) steps.
+"""Solve smooth constrained problems through bounded sequential linear programming (SLP) steps.
 
-Accept one continuous initial design, finite bounds, configured constraints,
-and optional derivative/solver callbacks.
-Return accepted designs, evaluator objectives, actual residuals, counts, and
-sequential-model history.
-Solve a move-limited linear program (LP) and check its candidate against the
-original constraints.
-If the solve or feasibility check fails, shrink the move allowance and retry.
-The default LP solver is SciPy HiGHS; a caller-supplied linear_solver can replace
-it.
-An optional golden-section search shortens the feasible proposal.
-Use the searched endpoint only when its original constraints are feasible;
-otherwise retain the full feasible proposal.
+Accept one continuous initial design, finite bounds, configured constraints, and optional
+derivative/solver callbacks. Return accepted designs, evaluator objectives, actual residuals,
+counts, and sequential-model history. Solve a move-limited linear program (LP) and check its
+candidate against the original constraints. If the solve or feasibility check fails, shrink the move
+allowance and retry. The default LP solver is SciPy HiGHS; a caller-supplied linear_solver can
+replace it. An optional golden-section search shortens the feasible proposal. Use the searched
+endpoint only when its original constraints are feasible; otherwise retain the full feasible
+proposal.
 
-Linearize the objective and constraints at the current point in displacement
-coordinates.
-Move limits control the region where these first-order models are used.
-Relative allowances use max(abs(current_coordinate), 1); absolute allowances
-use direct coordinate units.
-Finite differences stay within design bounds; analytic callbacks can replace
-them.
-Inequalities use c(x) <= 0, and equalities use zero residuals.
-Objective stagnation triggers final feasibility and, by default, a
-linearized-cone stationarity check.
-The cone contains directions satisfying active linearized inequalities and equalities.
-Stationarity excludes significant first-order objective decrease along those directions.
-The result remains a local calculation dependent on model smoothness and
+Linearize the objective and constraints at the current point in displacement coordinates. Move
+limits control the region where these first-order models are used. Relative allowances use
+max(abs(current_coordinate), 1); absolute allowances use direct coordinate units. Finite differences
+stay within design bounds; analytic callbacks can replace them. Inequalities use c(x) <= 0, and
+equalities use zero residuals. Objective stagnation triggers final feasibility and, by default, a
+linearized-cone stationarity check. The cone contains directions satisfying active linearized
+inequalities and equalities. Stationarity excludes significant first-order objective decrease along
+those directions. The result remains a local calculation dependent on model smoothness and
 derivative accuracy.
 
 Examples
@@ -56,37 +46,38 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import numpy as np
+from numpy.typing import ArrayLike
 
-from designopt.core.arrays import ImmutableArrayRecord
-from designopt.core.numdiff import DerivativePolicy
+from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
+from designopt.core.validation import validate_integer
 from designopt.point._accounting import account_evaluations
 from designopt.point.differentiation import (
+    DerivativePolicy,
     is_negligible_step,
 )
 from designopt.point.line_search import GoldenSectionOptions, golden_section_search
-from designopt.point.methods._constrained import (
-    ConstraintConvergence,
-    ConstraintLineSearch,
+from designopt.point.methods._gradient import (
     GradientFunction,
+    LineSearch,
+    _gradient,
+    _single_initial_point,
+    _validated_line_search,
+)
+from designopt.point.methods.constrained import (
+    ConstraintConvergence,
     JacobianFunction,
     StationarityOptions,
     _constrained_has_converged,
     _constrained_result,
     _jacobians,
     _objective_evaluator,
-    _objective_gradient,
     _required_constraints,
-    _single_initial,
 )
-from designopt.point.methods._gradient import _validated_line_search
 from designopt.point.methods.linear_program import LPBackendOptions, solve_linear_program
-from designopt.point.options import _validate_integer
 from designopt.point.problem import (
     Bounds,
     ConstraintValues,
-    FloatArray,
     OptimizationProblem,
-    _as_real_array,
     _normalize_real_fields,
 )
 from designopt.point.program_models import LinearProgram
@@ -102,18 +93,14 @@ from designopt.point.results import (
 
 @dataclass(frozen=True, slots=True, eq=False)
 class SlpOptions(ImmutableArrayRecord):
-    """Configure sequential linear programming (SLP) models, retries, and final
-    verification.
+    """Configure sequential linear programming (SLP) models, retries, and final verification.
 
-    Default to 100 iterations, objective tolerance=1e-6, and move_limit=0.5.
-    Use move_limit_update=0.9, minimum_move_limit=0.05, and at most ten subproblem
-    attempts per iteration.
-    Enable line_search by default and leave normalize_direction false.
-    Use LPBackendOptions for the HiGHS linear programming (LP) solver.
-    StationarityOptions enables final linearized feasible-descent verification by
-    default.
-    Move limits keep first-order approximations local; reducing them cannot
-    guarantee a feasible nonlinear step.
+    Default to 100 iterations, objective tolerance=1e-6, and move_limit=0.5. Use
+    move_limit_update=0.9, minimum_move_limit=0.05, and at most ten subproblem attempts per
+    iteration. Enable line_search by default and leave normalize_direction false. Use
+    LPBackendOptions for the HiGHS linear programming (LP) solver. StationarityOptions enables final
+    linearized feasible-descent verification by default. Move limits keep first-order approximations
+    local; reducing them cannot guarantee a feasible nonlinear step.
 
     Attributes
     ----------
@@ -125,11 +112,12 @@ class SlpOptions(ImmutableArrayRecord):
         linear programs. Enable verification by default.
     history_stride : int
         Retain the first and latest completed iterations, and every history_stride iterations.
+        A positive integer.
     history_limit : int | None
         Positive optional limit on retained records. Keep the latest selected records.
         Retention does not change counts or completed iterations.
     max_iterations : int
-        Maximum number of algorithm iterations.
+        Maximum number of algorithm iterations. A nonnegative integer.
     tolerance : float
         Absolute objective-change convergence tolerance.
     move_limit : float
@@ -138,11 +126,12 @@ class SlpOptions(ImmutableArrayRecord):
         Both modes clip the resulting local bounds to the problem box.
     move_limit_update : float
         Factor applied after failed feasibility attempts and after each completed iteration.
+        In the interval (0, 1].
     minimum_move_limit : float
         Positive floor on the move parameter during retries and later iterations.
     max_feasibility_retries : int
         Maximum subproblem attempts, including the first attempt,
-        before returning NO_FEASIBLE_STEP for the iteration.
+        before returning NO_FEASIBLE_STEP for the iteration. A positive integer.
     line_search : bool
         Whether a golden-section line search is performed along each accepted
         step direction.
@@ -192,11 +181,11 @@ class SlpOptions(ImmutableArrayRecord):
             raise TypeError("derivative_policy must be DerivativePolicy")
         if not isinstance(self.stationarity, StationarityOptions):
             raise TypeError("stationarity must be StationarityOptions")
-        _validate_integer(self.history_stride, "history_stride", 1)
+        validate_integer(self.history_stride, "history_stride", minimum=1)
         if self.history_limit is not None:
-            _validate_integer(self.history_limit, "history_limit", 1)
-        _validate_integer(self.max_iterations, "max_iterations", 0)
-        _validate_integer(self.max_feasibility_retries, "max_feasibility_retries", 1)
+            validate_integer(self.history_limit, "history_limit", minimum=1)
+        validate_integer(self.max_iterations, "max_iterations", minimum=0)
+        validate_integer(self.max_feasibility_retries, "max_feasibility_retries", minimum=1)
         if self.tolerance < 0.0 or not np.isfinite(self.tolerance):
             raise ValueError("tolerance must be finite and nonnegative.")
         if self.move_limit <= 0.0 or not np.isfinite(self.move_limit):
@@ -221,7 +210,7 @@ class SlpOptions(ImmutableArrayRecord):
 LinearSubproblemSolver = Callable[[LinearProgram], OptimizationResult]
 
 
-MoveLimitFunction = Callable[[object, "FloatArray | float", object, object], Bounds]
+MoveLimitFunction = Callable[[FloatArray, "FloatArray | float", FloatArray, FloatArray], Bounds]
 
 
 @account_evaluations
@@ -234,26 +223,21 @@ def sequential_linear_programming(
     gradient_function: GradientFunction | None = None,
     jacobian_function: JacobianFunction | None = None,
     linear_solver: LinearSubproblemSolver | None = None,
-    line_search_function: ConstraintLineSearch | None = None,
+    line_search_function: LineSearch | None = None,
     convergence_function: ConstraintConvergence | None = None,
 ) -> ConstrainedOptimizationResult:
-    """Solve a constrained objective through feasible sequential linear programming
-    (SLP) proposals.
+    """Solve a constrained objective through feasible sequential linear programming (SLP) proposals.
 
-    Use one continuous initial point and finite bounds.
-    Construct a move-limited linear program from current objective and residual
-    derivatives.
-    Retry with smaller moves until the original constraints accept a proposal.
-    If optional line-search motion is infeasible, retain the full feasible
-    proposal.
-    Return accepted endpoints, residuals, counts, and sequential-model history.
-    Objective-change convergence is qualified by final feasibility and default
-    first-order verification.
+    Use one continuous initial point and finite bounds. Construct a move-limited linear program from
+    current objective and residual derivatives. Retry with smaller moves until the original
+    constraints accept a proposal. If optional line-search motion is infeasible, retain the full
+    feasible proposal. Return accepted endpoints, residuals, counts, and sequential-model history.
+    Objective-change convergence is qualified by final feasibility and default first-order
+    verification.
 
-    Linearization uses the current value and first derivatives to approximate nearby objective
-    and residual changes.
-    Move bounds limit the range where that approximation is used.
-    Stationarity verification checks for remaining feasible first-order descent.
+    Linearization uses the current value and first derivatives to approximate nearby objective and
+    residual changes. Move bounds limit the range where that approximation is used. Stationarity
+    verification checks for remaining feasible first-order descent.
 
     Parameters
     ----------
@@ -267,7 +251,9 @@ def sequential_linear_programming(
         absolute allowance at every coordinate. Ignored when
         ``move_limit_function`` is supplied.
     move_limit_function : MoveLimitFunction | None
-        Custom callback ``(point, move_limit, lower, upper) -> Bounds``.
+        Custom callback ``(point, move_limit, lower, upper) -> Bounds``. The solver passes
+        ``point``, ``lower``, and ``upper`` as float vectors and ``move_limit`` as the current
+        allowance.
         If omitted, select :func:`relative_move_limits` or :func:`absolute_move_limits`
         with relative_move_limit.
     gradient_function : GradientFunction | None
@@ -285,7 +271,7 @@ def sequential_linear_programming(
         bounded linearized subproblem. The program uses displacement coordinates.
         A successful result's point is the displacement, not the absolute design.
         If omitted, use the package linear-program solver.
-    line_search_function : ConstraintLineSearch | None
+    line_search_function : LineSearch | None
         Optional ``(merit_scalar, point, direction, maximum_step)`` callback.
         Return LineSearchResult. Treat design vectors as read-only.
         Return a finite step_size within ``[0, maximum_step]``.
@@ -306,18 +292,23 @@ def sequential_linear_programming(
     options = SlpOptions() if options is None else options
     constraints = _required_constraints(problem)
     evaluator = _objective_evaluator(problem)
-    current = _single_initial(problem)
+    current = _single_initial_point(problem)
     initial_objective_value = evaluator.scalar(current)
     current_objective_value = initial_objective_value
-    current_constraints = constraints.evaluate(current)
+    current_constraints = constraints(current)
     move_limit = options.move_limit
     history: list[ConstrainedIteration] = []
     status = OptimizationStatus.MAX_ITERATIONS
     message = "Maximum iterations reached."
     for iteration in range(1, options.max_iterations + 1):
         evaluator.gradient_evaluations += 1
-        objective_gradient = _objective_gradient(
-            evaluator.scalar, current, gradient_function, problem.bounds, options.derivative_policy
+        objective_gradient = _gradient(
+            evaluator.scalar,
+            current,
+            options.derivative_policy.gradient_relative_step,
+            gradient_function,
+            problem.bounds,
+            value_at_point=current_objective_value,
         )
         inequality_jacobian, equality_jacobian = _jacobians(
             problem, current, jacobian_function, options.derivative_policy
@@ -358,7 +349,7 @@ def sequential_linear_programming(
             )
             if lp_result.success:
                 candidate = problem.bounds.clip(current + lp_result.point)[0]
-                candidate_constraints = constraints.evaluate(candidate)
+                candidate_constraints = constraints(candidate)
                 if bool(candidate_constraints.feasible()[0]):
                     feasible_step = candidate - current
                     next_constraints = candidate_constraints
@@ -389,7 +380,7 @@ def sequential_linear_programming(
                 )
                 search = _validated_line_search(search, maximum)
                 line_candidate = problem.bounds.clip(current + search.step_size * direction)[0]
-                line_constraints = constraints.evaluate(line_candidate)
+                line_constraints = constraints(line_candidate)
                 if bool(line_constraints.feasible()[0]):
                     candidate = line_candidate
                     next_constraints = line_constraints
@@ -444,7 +435,7 @@ def sequential_linear_programming(
 
 
 def absolute_move_limits(
-    point: object, move_limit: FloatArray | float, lower: object, upper: object
+    point: ArrayLike, move_limit: FloatArray | float, lower: ArrayLike, upper: ArrayLike
 ) -> Bounds:
     """Return direct coordinate move bounds intersected with the global design box.
 
@@ -455,13 +446,14 @@ def absolute_move_limits(
 
     Parameters
     ----------
-    point : object
-        Design point to evaluate.
+    point : array_like
+        Current design, shape (n_variables,), the center of the move bounds.
     move_limit : FloatArray | float
-        Direct coordinate allowance, scalar or one value per variable.
-    lower : object
+        Nonnegative direct coordinate allowance in design units, scalar or one value per
+        variable. A negative allowance crosses the bounds and raises ValueError.
+    lower : array_like
         Per-variable lower bounds.
-    upper : object
+    upper : array_like
         Per-variable upper bounds.
 
     Returns
@@ -470,10 +462,10 @@ def absolute_move_limits(
         Lower and upper bounds after applying the requested move limits.
     """
 
-    current_point = _as_real_array(point, name="point").reshape(-1)
-    move_limit = _as_real_array(move_limit, name="move_limit")
-    global_lower = _as_real_array(lower, name="lower").reshape(-1)
-    global_upper = _as_real_array(upper, name="upper").reshape(-1)
+    current_point = as_float_array(point, name="point").reshape(-1)
+    move_limit = as_float_array(move_limit, name="move_limit")
+    global_lower = as_float_array(lower, name="lower").reshape(-1)
+    global_upper = as_float_array(upper, name="upper").reshape(-1)
     return Bounds(
         np.maximum(current_point - move_limit, global_lower),
         np.minimum(current_point + move_limit, global_upper),
@@ -481,7 +473,7 @@ def absolute_move_limits(
 
 
 def relative_move_limits(
-    point: object, move_limit: FloatArray | float, lower: object, upper: object
+    point: ArrayLike, move_limit: FloatArray | float, lower: ArrayLike, upper: ArrayLike
 ) -> Bounds:
     """Return relative coordinate move bounds intersected with the global design box.
 
@@ -492,13 +484,14 @@ def relative_move_limits(
 
     Parameters
     ----------
-    point : object
-        Design point to evaluate.
+    point : array_like
+        Current design, shape (n_variables,), the center of the move bounds.
     move_limit : FloatArray | float
-        Relative coordinate allowance, scalar or one value per variable.
-    lower : object
+        Nonnegative relative coordinate allowance, scalar or one value per variable. The
+        allowance in design units is ``move_limit * max(abs(point), 1)``.
+    lower : array_like
         Per-variable lower bounds.
-    upper : object
+    upper : array_like
         Per-variable upper bounds.
 
     Returns
@@ -507,7 +500,7 @@ def relative_move_limits(
         Lower and upper bounds after applying the requested move limits.
     """
 
-    current_point = _as_real_array(point, name="point").reshape(-1)
-    move_limit = _as_real_array(move_limit, name="move_limit")
+    current_point = as_float_array(point, name="point").reshape(-1)
+    move_limit = as_float_array(move_limit, name="move_limit")
     absolute_allowance = move_limit * np.maximum(np.abs(current_point), 1.0)
     return absolute_move_limits(current_point, absolute_allowance, lower, upper)

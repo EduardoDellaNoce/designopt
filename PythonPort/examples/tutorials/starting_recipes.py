@@ -20,6 +20,7 @@ import numpy as np
 from matplotlib.figure import Figure
 
 from designopt.core.arrays import FloatArray, ImmutableArrayRecord
+from designopt.core.geometry import Box
 from designopt.point import (
     Bounds,
     EvaluationBudget,
@@ -28,8 +29,9 @@ from designopt.point import (
     PatternSearchOptions,
     solve,
 )
+from designopt.point.adapters import ScipyMinimizeOptions
 from designopt.point.results import OptimizationResult
-from designopt.sso import Box, BoxOptimizationResult, BoxSsoOptions, MappingEvaluator, optimize_box
+from designopt.sso import BoxOptimizationResult, BoxSsoOptions, MappingEvaluator, optimize_box
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -37,8 +39,7 @@ class CheckedRegion(ImmutableArrayRecord):
     """Store a box-search result and independently sampled acceptance evidence.
 
     validation_samples and validation_acceptable use a separate seed from optimization.
-    Their acceptable fraction is purity. Finite samples cannot certify every point in
-    the region.
+    Their acceptable fraction is purity. Finite samples cannot certify every point in the region.
 
     A seed sets the initial random-generator state. Separate seeds keep validation
     sampling independent of optimization.
@@ -77,16 +78,16 @@ def run_point() -> OptimizationResult:
     """Solve the constrained quadratic and reject an unsuccessful or infeasible result.
 
     Squared distance to ``[1, 1]``, residual ``x+y-1 <= 0``, and bounds ``[0, 2]^2``
-    give optimum ``[0.5, 0.5]`` with objective 0.5.
+    give the analytic optimum ``[0.5, 0.5]`` with objective 0.5.
     Sequential least squares programming (SLSQP) receives at most 40 iterations.
     Separate limits permit at most 200 objective rows and 200 constraint rows.
-    Check termination and the final residual independently before accepting the
-    formula-based result.
+    Check termination and the final residual independently before accepting the result.
 
     Returns
     -------
     OptimizationResult
-        Successful constrained result near ``[0.5, 0.5]``, with objective 0.5 and retained evidence.
+        Successful constrained result with retained evidence. Compare its point and objective
+        with the analytic optimum.
 
     Raises
     ------
@@ -94,18 +95,19 @@ def run_point() -> OptimizationResult:
         If the selected solver returns an incompatible result type.
     RuntimeError
         If termination is unsuccessful or the independent inequality check fails.
-    AssertionError
-        If the final point differs from the analytic solution beyond the documented tolerance.
     """
     problem = _point_problem()
-    result = solve(problem, "scipy-minimize", options={"maxiter": 40, "ftol": 1e-10})
+    result = solve(
+        problem,
+        "scipy-minimize",
+        options=ScipyMinimizeOptions(method="SLSQP", scipy_options={"maxiter": 40, "ftol": 1e-10}),
+    )
     if not isinstance(result, OptimizationResult):
         raise TypeError("constrained point solver must return OptimizationResult")
     if not result.success or np.sum(result.point) - 1.0 > 1e-6:
         raise RuntimeError(
             "point outcome did not pass termination and independent feasibility checks"
         )
-    np.testing.assert_allclose(result.point, [0.5, 0.5], atol=1e-5)
     return result
 
 
@@ -137,8 +139,7 @@ def run_budget_limited_point() -> OptimizationResult:
 def run_region(
     *, iterations: int = 6, validation_samples: int = 500, figure_path: str | Path | None = None
 ) -> CheckedRegion:
-    """Return a seeded (using a specified random-generator initial value) box search and
-    validation samples from an independent generator.
+    """Return a box search and its validation samples from an independent generator.
 
     Squared radius must be no greater than one.
     Each Solution Space Optimization (SSO) iteration samples 100 designs from the current box.
@@ -170,8 +171,9 @@ def run_region(
 
     Notes
     -----
-    The search generator uses seed 7 and validation uses seed 23. A seed sets the generator's
-    initial state. Separate generators keep validation draws outside the search sequence.
+    A seed sets the initial state of a random generator, so a run can be repeated exactly.
+    The search generator uses seed 7 and validation uses seed 23. Separate generators keep
+    validation draws outside the search sequence.
     Finite validation samples estimate acceptable fraction; they do not certify the whole box.
     """
     if isinstance(iterations, bool) or not isinstance(iterations, int) or iterations < 2:
@@ -219,4 +221,6 @@ if __name__ == "__main__":
     point = run_point()
     region = run_region()
     print(point.status.value, point.point, point.objective_value)
-    print(region.optimization.candidate_box.as_array(), region.purity)
+    print("Analytic optimum [0.5, 0.5] with objective 0.5")
+    print(region.optimization.candidate_box.as_array())
+    print(f"Independent sampled purity {region.purity:.4f}")

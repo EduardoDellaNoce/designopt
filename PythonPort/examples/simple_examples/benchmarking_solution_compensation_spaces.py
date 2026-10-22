@@ -1,16 +1,12 @@
 """Compare two compensation configurations across selected formula-based benchmarks.
 
-Hold A-space variables fixed and optimize B-space variables to satisfy requirements for
-each sampled
-design.
-ModeA reuses one closest evaluated candidate and permits an unlimited number of
-optimizations.
-ModeB reuses all closest evaluated candidates, includes unsuccessful designs, and
-permits three
-optimizations per sample.
-Each repetition uses fresh evaluator configurations and the same Latin hypercube A-space
-samples for
-both modes.
+Hold A-space variables fixed and optimize B-space
+variables to satisfy requirements for each sampled design.
+ModeA reuses one closest evaluated candidate and permits an unlimited number of optimizations.
+ModeB reuses all closest evaluated candidates, includes
+unsuccessful designs, and permits three optimizations per sample.
+Each repetition uses fresh evaluator configurations and
+the same Latin hypercube A-space samples for both modes.
 Return and print counts of found satisfying and returned violating compensations.
 A violating returned candidate does not prove that all allowed B-space choices fail.
 ModeB changes cache reuse and the search cap together, so this is a combined-policy comparison.
@@ -18,8 +14,7 @@ Its three-start cap can reduce work and the chance of finding a satisfying compe
 It does not validate the results with a million-point B-space sample, and it writes no
 figures or archives.
 
-A Latin hypercube divides each coordinate range into equal strata and samples each
-stratum once.
+A Latin hypercube divides each coordinate range into equal strata and samples each stratum once.
 This spreads samples across each coordinate range while randomizing their combinations.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
@@ -55,9 +50,8 @@ DEFAULT_BENCHMARK_KEYS: tuple[str, ...] = (
 class CompensationModeResult(ImmutableArrayRecord):
     """Store requirement counts for one compensation configuration.
 
-    A-space contains fixed design choices. B-space contains the variables optimized to
-    compensate
-    for them.
+    A-space contains fixed design choices.
+    B-space contains the variables optimized to compensate for them.
     Divide the satisfying-compensation count by the sample count to estimate this policy's
     observed success fraction. A returned violating candidate is a search miss, not proof
     that the fixed A-space choice has no satisfying B-space compensation.
@@ -66,40 +60,39 @@ class CompensationModeResult(ImmutableArrayRecord):
     ----------
     mode_name : str
         Configuration label (``"ModeA"`` or ``"ModeB"``).
-    good_feasible_count : int
+    satisfying_count : int
         Number of A-space samples for which a satisfying compensation was found.
-    bad_infeasible_count : int
+    returned_violating_count : int
         Number of A-space samples whose returned compensation violated a requirement.
-        The historical field name does not certify mathematical infeasibility.
+        A violating returned candidate does not certify that no satisfying compensation exists.
     n_samples : int
         Total number of A-space samples evaluated across all runs.
     """
 
     mode_name: str
-    good_feasible_count: int
-    bad_infeasible_count: int
+    satisfying_count: int
+    returned_violating_count: int
     n_samples: int
 
     @property
-    def feasible_fraction(self) -> float:
+    def satisfying_fraction(self) -> float:
         """Return the observed fraction with a found satisfying compensation.
 
         Returns
         -------
         float
-            ``good_feasible_count / n_samples``, or ``nan`` if no samples ran.
+            ``satisfying_count / n_samples`` in ``[0, 1]``, or ``nan`` if no samples ran.
         """
 
-        return self.good_feasible_count / self.n_samples if self.n_samples else float("nan")
+        return self.satisfying_count / self.n_samples if self.n_samples else float("nan")
 
 
 @dataclass(frozen=True, slots=True, eq=False)
 class CompensationBenchmarkResult(ImmutableArrayRecord):
     """Store each compensation configuration's sampled counts for one benchmark.
 
-    All configurations evaluate the same fixed-variable samples within a repetition,
-    which supports
-    a paired comparison.
+    All configurations evaluate the same fixed-variable samples
+    within a repetition, which supports a paired comparison.
 
     Attributes
     ----------
@@ -122,9 +115,8 @@ def _compensation_evaluator_modes(
 ) -> dict[str, CompensationEvaluator]:
     """Create the two compensation evaluators used in this comparison.
 
-    A-space variables remain fixed during each evaluation. The evaluator searches
-    B-space values to
-    compensate for them.
+    A-space variables remain fixed during each evaluation.
+    The evaluator searches B-space values to compensate for them.
     ModeA uses one cached candidate and no optimization cap. ModeB uses the full cache
     and caps optimization attempts at three. ModeB also admits unsuccessful cached designs.
     These changes can supply different starts and reduce search work or solution quality.
@@ -138,8 +130,7 @@ def _compensation_evaluator_modes(
     base_evaluator : MappingEvaluator
         Full-design evaluator wrapping the benchmark function and its limits.
     entry : BenchmarkDefinition
-        Record in the stored benchmark list supplying the A/B-space partition and
-        bounds.
+        Record in the stored benchmark list supplying the A/B-space partition and bounds.
 
     Returns
     -------
@@ -186,14 +177,12 @@ def run_compensation_sweep(
     seed: int = 13,
     progress: Callable[[str, str, int], None] | None = None,
 ) -> tuple[CompensationBenchmarkResult, ...]:
-    """Return feasibility counts for both compensation configurations on each requested
-    benchmark.
+    """Return feasibility counts for both compensation configurations on each benchmark.
 
-    Draw one Latin hypercube A-space sample for each seeded (using a specified
-    random-generator initial value) repetition and give it to both modes.
-    Create fresh modes for every repetition so cached candidate state does not pass
-    between
-    repetitions.
+    Draw one Latin hypercube A-space sample for each repetition and give it to both modes.
+    Repetition ``i``, counted from zero, starts its random generator from the seed ``seed + i``.
+    Create fresh modes for every repetition so cached
+    candidate state does not pass between repetitions.
     Counts describe found satisfying and returned violating compensations for this policy.
     A returned violation does not certify infeasibility of the A-space choice.
     Finite A-space samples also cannot establish region-wide feasibility.
@@ -263,16 +252,16 @@ def run_compensation_sweep(
                 if progress is not None:
                     progress(key, name, run_index + 1)
                 evaluation = evaluator.evaluate(a_samples)
-                feasible = np.all(evaluation.performance_deficit <= 0, axis=1)
+                satisfied = np.all(evaluation.performance_deficit <= 0, axis=1)
                 if evaluation.physical_feasibility_deficit.shape[1] > 0:
-                    feasible &= np.all(evaluation.physical_feasibility_deficit <= 0, axis=1)
-                counters[name][0] += int(np.sum(feasible))
-                counters[name][1] += int(np.sum(~feasible))
+                    satisfied &= np.all(evaluation.physical_feasibility_deficit <= 0, axis=1)
+                counters[name][0] += int(np.sum(satisfied))
+                counters[name][1] += int(np.sum(~satisfied))
                 counters[name][2] += int(a_samples.shape[0])
 
         mode_results = tuple(
-            CompensationModeResult(name, good, bad, total)
-            for name, (good, bad, total) in counters.items()
+            CompensationModeResult(name, satisfying, violating, total)
+            for name, (satisfying, violating, total) in counters.items()
         )
         results.append(CompensationBenchmarkResult(key, entry.display_name, mode_results))
     return tuple(results)
@@ -292,9 +281,9 @@ def print_compensation_summary(results: Sequence[CompensationBenchmarkResult]) -
         for mode in result.mode_results:
             print(
                 f"  {mode.mode_name:>6s}: "
-                f"{mode.good_feasible_count}/{mode.n_samples} found satisfying "
-                f"({100.0 * mode.feasible_fraction:5.1f}%), "
-                f"{mode.bad_infeasible_count} returned violating (not certified infeasible)"
+                f"{mode.satisfying_count}/{mode.n_samples} found satisfying "
+                f"({100.0 * mode.satisfying_fraction:5.1f}%), "
+                f"{mode.returned_violating_count} returned violating (not certified infeasible)"
             )
 
 

@@ -1,4 +1,4 @@
-"""Define region input and result rules, evidence records, and input validation.
+"""Define region interfaces, evidence records, and input validation.
 
 Membership queries return aligned inside labels and scores. Each point-matrix row is one sample.
 The shared records preserve region evidence, classification results, and measure estimates.
@@ -17,6 +17,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Protocol, Self, runtime_checkable
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from designopt.core.arrays import (
     BoolArray,
@@ -25,10 +26,11 @@ from designopt.core.arrays import (
     as_samples,
 )
 from designopt.core.geometry import Box, bounding_boxes
+from designopt.core.validation import validate_integer
 
-from .._geometry_policy import GeometryUnavailableError, GeometryWorkPolicy
 from .._sample_contracts import _binary_labels as _binary_labels
 from .._sample_contracts import _points as _points
+from ..geometry_policy import GeometryUnavailableError, GeometryWorkPolicy
 
 if TYPE_CHECKING:
     from .bounding_box import BoundingBoxRegion
@@ -44,6 +46,13 @@ generator: a fixed seed keeps repeated queries of the same region equal and
 leaves any caller-supplied generator untouched.
 """
 
+_MEASURE_PROPERTY_MAXIMUM_SAMPLES = 100_000
+"""Largest evidence-derived sample count of the planar and corner ``measure`` property.
+
+It equals the default ``maximum_evaluations`` of ``estimate_measure``, so the derived count of
+the property always fits that budget.
+"""
+
 
 class TrimmingGeometryUnavailableError(ValueError):
     """Report trimming geometry that lacks sufficient evidence or reliable arithmetic.
@@ -53,40 +62,26 @@ class TrimmingGeometryUnavailableError(ValueError):
     """
 
 
-def _positive_integer(value: object, name: str) -> int:
-    """Return a positive built-in integer without accepting Boolean values."""
-
-    if isinstance(value, bool) or not isinstance(value, (int, np.integer)):
-        raise ValueError(f"{name} must be a positive integer")
-    converted = int(value)
-    if converted <= 0:
-        raise ValueError(f"{name} must be a positive integer")
-    return converted
-
-
-def _integer(value: object, name: str) -> int:
-    """Return any finite built-in integer without accepting Boolean values."""
-
-    if isinstance(value, bool) or not isinstance(value, (int, np.integer)):
-        raise ValueError(f"{name} must be an integer")
-    return int(value)
-
-
-def _optional_count(value: object, name: str, minimum: int) -> None:
-    """Require ``None`` or a built-in integer of at least ``minimum``, zero or one.
-
-    Work limits use this rule. ``None`` sets no limit. Boolean and NumPy integer values are
-    rejected, so a limit is always an ordinary Python ``int``.
-    """
-    if value is not None and (
-        isinstance(value, bool) or not isinstance(value, int) or value < minimum
-    ):
-        kind = "positive" if minimum == 1 else "nonnegative"
-        raise ValueError(f"{name} must be a {kind} integer or None")
-
-
 def _binary_logical(value: object, name: str) -> bool:
-    """Normalize a scalar logical or a numeric zero/one value."""
+    """Normalize a scalar Boolean or a numeric zero or one to a Boolean.
+
+    Parameters
+    ----------
+    value : object
+        Boolean, or a real number equal to 0 or 1.
+    name : str
+        Option name used in the error message.
+
+    Returns
+    -------
+    bool
+        The logical value.
+
+    Raises
+    ------
+    TypeError
+        If ``value`` is neither a Boolean nor a finite 0 or 1.
+    """
 
     if isinstance(value, (bool, np.bool_)):
         return bool(value)
@@ -98,7 +93,25 @@ def _binary_logical(value: object, name: str) -> bool:
 
 
 def _strict_logical(value: object, name: str) -> bool:
-    """Normalize a scalar Boolean while rejecting numeric substitutes."""
+    """Normalize a scalar Boolean while rejecting numeric substitutes.
+
+    Parameters
+    ----------
+    value : object
+        Python or NumPy Boolean.
+    name : str
+        Option name used in the error message.
+
+    Returns
+    -------
+    bool
+        The value as a Python Boolean.
+
+    Raises
+    ------
+    TypeError
+        If ``value`` is not a Boolean.
+    """
 
     if not isinstance(value, (bool, np.bool_)):
         raise TypeError(f"{name} must be bool")
@@ -106,7 +119,21 @@ def _strict_logical(value: object, name: str) -> bool:
 
 
 def _validate_region_fields(bounds: Box, definition: RegionDefinition | None) -> None:
-    """Require a positive-width design domain and evidence rows with one column per variable."""
+    """Require a positive-width design domain and evidence rows with one column per variable.
+
+    Parameters
+    ----------
+    bounds : Box
+        Design domain of the region.
+    definition : RegionDefinition | None
+        Retained evidence, or ``None``.
+
+    Raises
+    ------
+    ValueError
+        If the domain has no dimension or a zero-width coordinate, or the evidence width
+        differs from the domain dimension.
+    """
     if bounds.dimension == 0 or np.any(bounds.lengths <= 0):
         raise ValueError("candidate-region bounds must have positive width")
     if definition is not None and definition.samples.shape[1] != bounds.dimension:
@@ -118,6 +145,20 @@ def _validate_contained_box(bounds: Box, box: object, name: str) -> None:
 
     ``name`` is the checked argument or field, such as ``initial_box`` or ``sampling_bounds``.
     A value that is not a :class:`~designopt.core.geometry.Box` raises the dimension error.
+
+    Parameters
+    ----------
+    bounds : Box
+        Design domain of the region.
+    box : object
+        Candidate box.
+    name : str
+        Argument name used in error messages.
+
+    Raises
+    ------
+    ValueError
+        If ``box`` is not a ``Box`` of the domain dimension or extends outside ``bounds``.
     """
     if not isinstance(box, Box) or box.dimension != bounds.dimension:
         raise ValueError(f"{name} and candidate-region dimensions differ")
@@ -126,7 +167,7 @@ def _validate_contained_box(bounds: Box, box: object, name: str) -> None:
 
 
 def _merge_labeled_evidence(
-    region: BoundingBoxRegion | ConvexHullRegion, samples: object, is_inside: object | None
+    region: BoundingBoxRegion | ConvexHullRegion, samples: ArrayLike, is_inside: ArrayLike | None
 ) -> tuple[FloatArray, BoolArray]:
     """Merge evidence, restricting prior inside rows by the new labeled fit.
 
@@ -138,9 +179,9 @@ def _merge_labeled_evidence(
     ----------
     region : CandidateRegion
         Box or hull candidate whose previous definition supplies retained evidence.
-    samples : object
+    samples : array_like
         New finite rows with one column per local design variable.
-    is_inside : object or None
+    is_inside : array_like or None
         Binary row labels. ``None`` labels every new row inside.
 
     Returns
@@ -178,6 +219,18 @@ def _inside_evidence_box(definition: RegionDefinition, bounds: Box) -> Box:
 
     The box uses the coordinate extrema of the inside rows. Without inside evidence, it is
     ``bounds``. Planar and corner regions use it as their default proposal box.
+
+    Parameters
+    ----------
+    definition : RegionDefinition
+        Evidence rows and inside labels.
+    bounds : Box
+        Design domain of the region.
+
+    Returns
+    -------
+    Box
+        Tight inside-evidence box clipped to ``bounds``, or ``bounds``.
     """
     inside = definition.samples[definition.is_inside]
     if inside.shape[0] == 0:
@@ -274,6 +327,16 @@ def _extreme_evidence(definition: RegionDefinition) -> FloatArray:
     rows preserve the lower and upper bound of every coordinate, for all and for inside
     evidence. Without this rule the evidence grows every iteration. Measure estimates draw
     ``measure_estimation_factor`` samples per evidence row, so their cost would grow with it.
+
+    Parameters
+    ----------
+    definition : RegionDefinition
+        Evidence rows and inside labels.
+
+    Returns
+    -------
+    FloatArray, shape (n_kept, n_variables)
+        Rows that hold a coordinate minimum or maximum of all rows or of the inside rows.
     """
     keep = _shape_definition(definition.samples, definition.is_inside, include_anchors=False)
     return np.asarray(definition.samples[keep], dtype=np.float64)
@@ -424,15 +487,17 @@ def _estimate_measure(
 
     Raises
     ------
+    TypeError
+        ``seed``, ``number_samples``, or ``maximum_evaluations`` is not an integer.
     ValueError
-        An input is invalid.
+        ``number_samples`` is below one or ``maximum_evaluations`` is negative.
     GeometryUnavailableError
         An uncached estimate exceeds ``maximum_evaluations``. Its status is ``work-limit``.
         This error is a ValueError.
     """
-    seed = _integer(seed, "seed")
+    seed = validate_integer(seed, "seed")
     count = (
-        _positive_integer(number_samples, "number_samples")
+        validate_integer(number_samples, "number_samples", minimum=1)
         if number_samples is not None
         else (
             region.measure_samples
@@ -440,7 +505,10 @@ def _estimate_measure(
             * max(1, region.definition.samples.shape[0] if region.definition else 1)
         )
     )
-    _optional_count(maximum_evaluations, "maximum_evaluations", 0)
+    if maximum_evaluations is not None:
+        maximum_evaluations = validate_integer(
+            maximum_evaluations, "maximum_evaluations", minimum=0
+        )
     cache = region._estimate_cache
     key = (count, seed)
     if not refresh and key in cache:
@@ -465,6 +533,38 @@ def _estimate_measure(
     )
     cache[key] = result
     return result
+
+
+def _measure_property_count(region: PlanarRegion | CornerRemovalRegion) -> int:
+    """Return the Monte Carlo sample count of the scalar ``measure`` property.
+
+    An explicit ``measure_samples`` is the caller's choice and is returned unchanged. Otherwise
+    the count is ``measure_estimation_factor`` rows per evidence row, at most 100,000.
+
+    Parameters
+    ----------
+    region : PlanarRegion or CornerRemovalRegion
+        Generated region whose configuration and evidence set the count.
+
+    Returns
+    -------
+    int
+        Positive sample count.
+
+    Notes
+    -----
+    The bound keeps the derived count inside the default 100,000-row budget of
+    ``estimate_measure``, so the property gives a value for any number of evidence rows. Without
+    it, more than 10,000 evidence rows with the default factor of 10 would exceed the budget and
+    the property would raise a work-limit error. Below the bound the count, and so the estimate,
+    is the same as the default count of ``estimate_measure``. Above it, the estimate uses fewer
+    rows than the evidence-row rule asks for. Its standard error is then at most
+    ``0.5 * V / sqrt(100,000)``, about ``0.0016 * V``, where ``V`` is the proposal-box volume.
+    """
+    if region.measure_samples is not None:
+        return region.measure_samples
+    rows = region.definition.samples.shape[0] if region.definition is not None else 1
+    return min(region.measure_estimation_factor * max(1, rows), _MEASURE_PROPERTY_MAXIMUM_SAMPLES)
 
 
 class SamplingMethod(Protocol):
@@ -503,13 +603,24 @@ class SamplingMethod(Protocol):
 class RegionQuery(Protocol):
     """Declare read-only membership rules for region and family interfaces.
 
-    Built-in box, planar, corner, hull and analytical regions implement these
-    input and result rules. Classification returns an authoritative label for each sample row.
+    Built-in box, planar, corner, hull and analytical regions implement these rules.
+    Classification returns an authoritative label for each sample row.
     Sampling and trimming are independent capabilities. A caller-supplied analytical score
-    controls its own boundary convention.
+    controls its own boundary convention. Product-family searches accept any object with these
+    members, including small adapters that have no sampling or trimming.
 
     Objects qualify by providing the listed methods and properties. This is structural typing;
     Protocol declares the required interface.
+
+    Notes
+    -----
+    A membership box is an axis-aligned box outside which :meth:`classify` accepts no point.
+    Every design that the region accepts therefore lies in it. Product-family searches intersect
+    membership boxes: an empty intersection proves that no design lies in all regions. The
+    declared domain ``bounds`` and a proposal box such as ``sampling_box`` cannot give this proof,
+    because a region can accept points outside them. The membership box and the proposal box
+    coincide only for some regions. ``None`` states that the region gives no membership box; it
+    then constrains no coordinate of the intersection.
     """
 
     @property
@@ -523,12 +634,24 @@ class RegionQuery(Protocol):
         """
         ...
 
-    def classify(self, samples: object) -> RegionClassification:
+    @property
+    def membership_box(self) -> Box | None:
+        """Return a box outside which :meth:`classify` accepts no point.
+
+        Returns
+        -------
+        Box | None
+            Finite box with ``bounds.dimension`` coordinates that contains every accepted point,
+            or ``None`` when the region gives no such box.
+        """
+        ...
+
+    def classify(self, samples: ArrayLike) -> RegionClassification:
         """Return row-aligned membership and geometric scores.
 
         Parameters
         ----------
-        samples : object
+        samples : array_like
             Finite matrix with one sample per row and one column per local coordinate.
 
         Returns
@@ -598,7 +721,9 @@ class CandidateRegion(RegionQuery, Protocol):
     """Portable geometry required interface shared by component candidate regions.
 
     ``bounds`` is the read-only outer design domain, while ``sampling_box`` is
-    a possibly tighter proposal box.  ``measure`` may be ``None`` when no
+    a possibly tighter proposal box. ``membership_box``, inherited from :class:`RegionQuery`,
+    contains every accepted point; product-family searches use it for their proofs. Component
+    optimization does not read it. ``measure`` may be ``None`` when no
     candidate geometry has yet been generated. ``definition`` exposes retained
     evidence semantically without requiring an ``active_design`` convenience
     property or a particular internal storage layout.
@@ -654,12 +779,12 @@ class CandidateRegion(RegionQuery, Protocol):
         """
         ...
 
-    def classify(self, samples: object) -> RegionClassification:
+    def classify(self, samples: ArrayLike) -> RegionClassification:
         """Classify sample rows against the candidate-region geometry.
 
         Parameters
         ----------
-        samples : object
+        samples : array_like
             Values with samples on the first axis.
 
         Returns
@@ -697,8 +822,8 @@ class TrimmableCandidateRegion(CandidateRegion, Protocol):
 
     The component coordinator passes proposal data back to its region without interpreting that
     data. Proposal masks have one row per supplied sample and one column per geometry description.
-    Each creation or update method
-    returns a separate read-only region while retaining object configuration.
+    Each creation or update method returns a separate read-only region while retaining object
+    configuration.
     Component factories must additionally produce a supported built-in shape or
     implement GeometryComparable; capability validation precedes evaluator work.
 
@@ -727,17 +852,17 @@ class TrimmableCandidateRegion(CandidateRegion, Protocol):
         ...
 
     def propose_trimming(
-        self, samples: object, remove_index: int, is_keep: object
+        self, samples: ArrayLike, remove_index: int, is_keep: ArrayLike
     ) -> tuple[BoolArray, Sequence[object]]:
         """Return candidate removal masks for one rejected sample row.
 
         Parameters
         ----------
-        samples : object
+        samples : array_like
             Local component rows currently inside this region.
         remove_index : int
             Zero-based rejected-row index within ``samples``.
-        is_keep : object
+        is_keep : array_like
             Binary row mask selecting evidence to protect.
 
         Returns
@@ -756,8 +881,8 @@ class TrimmableCandidateRegion(CandidateRegion, Protocol):
 
     def apply_trimming(
         self,
-        samples: object,
-        is_inside: object,
+        samples: ArrayLike,
+        is_inside: ArrayLike,
         information: Sequence[object],
         *,
         trial: bool = False,
@@ -766,9 +891,9 @@ class TrimmableCandidateRegion(CandidateRegion, Protocol):
 
         Parameters
         ----------
-        samples : object
+        samples : array_like
             Local component rows used to refresh evidence.
-        is_inside : object
+        is_inside : array_like
             Membership labels after applying selected removal masks.
         information : sequence of object
             Selected descriptions returned by this region's proposal method.

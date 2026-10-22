@@ -22,8 +22,9 @@ def low_pass_filter_first_order(
 ) -> FloatArray:
     """Smooth a signal with a first-order low-pass filter and preserve its initial value.
 
-    Implicit trapezoidal integration supports irregular sample times. Increase the effective
-    time constant to at least the largest sample interval.
+    Implicit trapezoidal integration supports irregular sample times. The effective time
+    constant is the larger of ``filter_time_constant`` and the largest sample interval, so a
+    smaller requested value is replaced.
 
     Parameters
     ----------
@@ -31,18 +32,37 @@ def low_pass_filter_first_order(
         Equal-length finite vectors with at least two samples. Times must be strictly
         increasing but need not be equally spaced.
     filter_time_constant : float, default=0.01
-        Positive filter time constant in the same units as ``time_values``.
+        Positive filter time constant in the same units as ``time_values``. A value below
+        the largest sample interval has the same effect as that interval.
 
     Returns
     -------
     numpy.ndarray
         Filtered signal with the original shape. The first value is unchanged.
 
+    Raises
+    ------
+    ValueError
+        If ``filter_time_constant`` is not positive and finite, or the signal and times are
+        invalid.
+
     Notes
     -----
-    For numerical stability, the effective time constant is at least the largest sample
-    interval. The implicit trapezoidal recurrence solves ``tau * y' + y = signal``, initialized
-    with ``y[0] = signal[0]``.
+    The implicit trapezoidal recurrence solves ``tau * y' + y = signal``, initialized with
+    ``y[0] = signal[0]``. For a step ``h``, let ``r = h / (2 * tau)``. Each output is
+    ``((1 - r) * y_previous + r * (signal + signal_previous)) / (1 + r)``.
+
+    The clamp ``tau >= max(h)`` keeps ``r <= 1/2``, so the weight ``(1 - r) / (1 + r)`` of the
+    previous output stays at or above ``1/3``. A time constant below ``h / 2`` gives
+    ``r > 1`` and a negative weight. Each step multiplies the part of the output set by the
+    initial value, called the homogeneous transient, by this weight. A negative weight
+    therefore changes the sign of the transient from one sample to the next. For a constant
+    input, the output then alternates around that input. The trapezoidal rule is A-stable:
+    the recurrence stays bounded for every positive ``tau``. The clamp therefore prevents this
+    sign alternation, not instability. The bound ``tau >= h`` is conservative, because
+    ``tau >= h / 2`` already keeps the weight nonnegative. For example, on a grid with
+    bound. For example, on a grid with spacing 0.1, the requested constants 0.01 and 0.1 give
+    the same output.
     """
 
     signal, times = _signal_and_times(signal_values, time_values)
@@ -91,12 +111,23 @@ def derivative_with_low_pass_filter(
     numpy.ndarray
         Filtered derivative estimate at every supplied time.
 
+    Raises
+    ------
+    ValueError
+        If ``first_value_approximation_order`` is not a positive integer,
+        ``filter_time_constant`` is not positive and finite, or the signal and times are
+        invalid.
+
     Notes
     -----
     The initial derivative uses the actual initial interpolation coordinates. Subsequent values
     solve ``tau * d' + d = function'`` with an implicit trapezoidal recurrence and
     piecewise-linear function increments. Thus an affine signal (a constant slope plus an
     offset) retains its constant derivative on irregular grids, subject to floating-point error.
+    The weight ``(tau - h/2) / (tau + h/2)`` of the previous derivative uses the same clamp
+    ``tau >= max(h)`` as :func:`low_pass_filter_first_order`. The clamp keeps this weight at
+    or above ``1/3`` and so prevents a homogeneous transient (the part set by the initial
+    derivative) that alternates sign from sample to sample; it is not needed for stability.
     """
 
     signal, times = _signal_and_times(function_values, time_values)
@@ -123,8 +154,7 @@ def derivative_with_low_pass_filter(
 
 
 def spencer_smoothing(signal_values: object) -> FloatArray:
-    """Smooth a signal with Spencer's 15-point interior rule and Savitzky--Golay polynomial edge
-    filters.
+    """Smooth a signal with Spencer's 15-point rule and Savitzky--Golay edge filters.
 
     Preserve the first and last three samples. The edge filters use quadratic polynomial fits.
 
@@ -139,6 +169,11 @@ def spencer_smoothing(signal_values: object) -> FloatArray:
         Smoothed signal. The first and last three values are retained, nearby boundary
         values use a five-point quadratic rule, and points with a full neighborhood use
         Spencer's 15-point weights.
+
+    Raises
+    ------
+    ValueError
+        If the signal is not a finite one-dimensional vector with at least nine samples.
 
     Notes
     -----
@@ -176,7 +211,24 @@ def spencer_smoothing(signal_values: object) -> FloatArray:
 
 
 def _signal_and_times(signal_values: object, time_values: object) -> tuple[FloatArray, FloatArray]:
-    """Require equal-length finite signal and time vectors with strictly increasing times."""
+    """Require equal-length finite signal and time vectors with strictly increasing times.
+
+    Parameters
+    ----------
+    signal_values, time_values : array_like
+        Candidate signal and time vectors.
+
+    Returns
+    -------
+    signal, times : numpy.ndarray
+        Validated ``float64`` vectors with at least two entries each.
+
+    Raises
+    ------
+    ValueError
+        If a vector is not finite and one-dimensional, the lengths differ, fewer than two
+        samples exist, or the times do not increase strictly.
+    """
     signal = as_vector(signal_values, name="signal_values")
     times = as_vector(time_values, name="time_values", size=signal.size)
     if signal.size < 2 or np.any(np.diff(times) <= 0.0):

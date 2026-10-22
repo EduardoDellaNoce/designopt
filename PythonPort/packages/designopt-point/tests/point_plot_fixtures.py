@@ -15,7 +15,6 @@ import numpy as np
 
 from designopt.point.methods.bayesian_optimization import (
     BayesianIteration,
-    BayesianOptimizationResult,
     GaussianProcessPrediction,
 )
 from designopt.point.methods.differential_evolution import DifferentialEvolutionIteration
@@ -23,6 +22,7 @@ from designopt.point.methods.genetic_algorithm import GeneticIteration
 from designopt.point.methods.particle_swarm import ParticleSwarmIteration
 from designopt.point.problem import ConstraintValues, NonlinearConstraints, OptimizationProblem
 from designopt.point.results import (
+    BayesianOptimizationResult,
     ConstrainedIteration,
     EvaluationCounts,
     GradientIteration,

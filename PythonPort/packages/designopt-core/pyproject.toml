@@ -13,7 +13,7 @@ license-files = ["LICENSE-MIT", "LICENSE-APACHE", "NOTICE"]
 authors = [{ name = "Eduardo Rodrigues Della Noce" }]
 dependencies = [
     "numpy>=1.26,<3",
-    "scipy>=1.11.4,<2",
+    "scipy>=1.12,<2",
     "matplotlib>=3.11,<4",
     "pillow>=10.1,<13",
 ]
@@ -22,6 +22,11 @@ dependencies = [
 io = ["openpyxl>=3.1,<4", "defusedxml>=0.7.1,<1"]
 colors = ["cmocean>=4.0.3,<5"]
 all = ["openpyxl>=3.1,<4", "defusedxml>=0.7.1,<1", "cmocean>=4.0.3,<5"]
+
+[tool.hatch.build]
+# The target lists below name every build input. Do not let a .gitignore rule, such as an
+# unanchored lib/ or target/ pattern, drop a source subpackage from the archives.
+ignore-vcs = true
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/designopt"]

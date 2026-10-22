@@ -2,6 +2,8 @@
 
 Retain method-specific design transitions and termination evidence for later inspection.
 Separate completed work from retained history so discarding records does not change reported work.
+``EvaluationBudgetExceededError`` carries the same kind of evidence when an evaluation budget stops
+a run before a result exists.
 
 Read-only records prevent field reassignment and retain independent numerical array copies.
 These copies preserve recorded results when callers later change their input arrays. The protected
@@ -14,20 +16,27 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 import numpy as np
+from numpy.typing import ArrayLike
 
-from designopt.core.arrays import ImmutableArrayRecord
-from designopt.point.problem import (
-    BoolArray,
-    ConstraintValues,
-    FloatArray,
-    OptimizationProblem,
-)
+from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord
+from designopt.core.validation import validate_integer
+from designopt.point.problem import ConstraintValues, OptimizationProblem
+from designopt.point.workflow_logging import ConstraintLog, ObjectiveLog
+
+if TYPE_CHECKING:
+    # These modules import this module, so their types are imported for checkers only.
+    # The SciPy result type is imported for checkers only to keep this module free of a SciPy
+    # import at run time.
+    from scipy.optimize import OptimizeResult
+
+    from designopt.point.evaluation import EvaluationOptions
+    from designopt.point.options import FeasibleStartOptions
 
 
 class _NumberedIteration(Protocol):
@@ -54,8 +63,7 @@ def _retain_history[T: _NumberedIteration](
     """Retain the first, stride-aligned, and latest appended iteration records.
 
     Keep the first, stride-aligned, and newest record before applying the optional latest-record
-    cap.
-    Completed iteration counts remain with the caller, so thinning history does not erase work.
+    cap. Completed iteration counts remain with the caller, so thinning history does not erase work.
 
     Parameters
     ----------
@@ -79,6 +87,8 @@ class OptimizationStatus(StrEnum):
 
     Name convergence, budget, infeasibility, unboundedness, numerical, and requested-stop outcomes.
     A stopping condition and a convergence certificate are distinct result states.
+    STALLED states that a progress stop rule fired, for example a small objective change, but the
+    stationarity check at the returned design failed. A stalled design is not certified.
     BEST_FEASIBLE_SELECTED states that best-feasible selection returned an earlier design instead
     of the final solver design. That earlier design is not a convergence certificate.
     The result field ``solver_status`` then keeps the termination of the solver run.
@@ -94,8 +104,55 @@ class OptimizationStatus(StrEnum):
     NUMERICAL_ERROR = "numerical_error"
     NO_FEASIBLE_STEP = "no_feasible_step"
     NO_REPRESENTABLE_PROGRESS = "no_representable_progress"
+    STALLED = "stalled"
     STOPPED = "stopped"
     BEST_FEASIBLE_SELECTED = "best_feasible_selected"
+
+
+class EvaluationBudgetExceededError(RuntimeError):
+    """Report a callback batch rejected before exceeding its hard row cap.
+
+    Retain completed counts and the best captured feasible scalar-objective candidate when a new
+    batch exceeds its limit. Reserve an entire batch before invoking the callback, so rejected rows
+    do not contribute model work.
+
+    The evaluation budget is a maximum number of design rows sent to each callback kind.
+    An incumbent is the best feasible design captured so far.
+
+    Attributes
+    ----------
+    channel : str
+        Callback kind, ``objective`` or ``constraints``, whose next batch exceeded its row limit.
+    requested_rows : int
+        Number of rows in the rejected batch; none of these rows were invoked.
+    rows, batches : dict[str, int]
+        Actual boundary work already invoked by this accounted solver call.
+    status : OptimizationStatus
+        Always MAX_EVALUATIONS, a run termination rather than invalid callback data.
+    incumbent_point : FloatArray | None
+        Best captured feasible scalar-objective point, or None when unavailable.
+    incumbent_objective : float | None
+        Raw objective at that point, before any solver merit transformation.
+    """
+
+    def __init__(
+        self,
+        channel: str,
+        requested_rows: int,
+        rows: dict[str, int],
+        batches: dict[str, int],
+        incumbent: tuple[FloatArray, float] | None = None,
+    ) -> None:
+        """Capture nonconverged run evidence without invoking another model row."""
+        self.channel = channel
+        self.requested_rows = requested_rows
+        self.rows = rows.copy()
+        self.batches = batches.copy()
+        self.status = OptimizationStatus.MAX_EVALUATIONS
+        self.success = False
+        self.incumbent_point = None if incumbent is None else incumbent[0].copy()
+        self.incumbent_objective = None if incumbent is None else incumbent[1]
+        super().__init__(f"evaluation_budget exceeded for {channel}.")
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -104,6 +161,11 @@ class EvaluationCounts(ImmutableArrayRecord):
 
     Report callback row counts, batch counts, derivative work, and subproblem counts.
     Separate units let callers distinguish batched model work from solver derivative estimates.
+
+    Two sources fill these fields. The accounting boundary of a point solver, the
+    ``account_evaluations`` decorator, owns the four row and batch fields: it counts the design
+    rows that reach the user callbacks and replaces any value that the solver reported. The solver
+    reports the derivative and subproblem fields, which the boundary keeps unchanged.
 
     Attributes
     ----------
@@ -122,9 +184,8 @@ class EvaluationCounts(ImmutableArrayRecord):
     subproblems : int
         Number of solver subproblems reported by the method.
     objective_batches, constraint_batches : int | None
-            Actual callback invocations for each callback kind, or None when the solver does not
-            provide
-        this evidence.
+        Actual callback invocations for each callback kind, or None when the solver does not
+        provide this evidence.
     """
 
     objective: int = 0
@@ -141,8 +202,8 @@ class ObjectiveEvaluation(ImmutableArrayRecord):
     """Detailed evaluation information for a single point.
 
     Retain raw objective columns, the scalarized base objective, constraints, and merit
-    contributions for one design.
-    The decomposition explains why the final scalar can differ from the raw objective.
+    contributions for one design. The decomposition explains why the final scalar can differ from
+    the raw objective.
 
     Attributes
     ----------
@@ -247,9 +308,8 @@ class IterationRecord(ImmutableArrayRecord):
     """Common point-and-objective trace record.
 
     Store the completed iteration identifier, selected design, scalar value, and optional evaluation
-    decomposition.
-    The method defines selection timing, so interpret the design with its method-specific transition
-    record.
+    decomposition. The method defines selection timing, so interpret the design with its
+    method-specific transition record.
 
     Attributes
     ----------
@@ -299,6 +359,12 @@ class GradientIteration(IterationRecord):
     describe the accepted endpoint. Retaining ``starting_point`` makes each record
     interpretable even when intermediate iterations are omitted.
 
+    A descent direction ``d`` decreases the scalar to first order: ``d @ gradient < 0``.
+    Steepest descent, conjugate gradient, quasi-Newton, and modified Newton project the method
+    direction onto the bounds and then check this sign. When the projected direction is not a
+    descent direction, they replace it with the projected negative gradient. ``descent_fallback``
+    records this replacement.
+
     Attributes
     ----------
     gradient : FloatArray
@@ -312,6 +378,10 @@ class GradientIteration(IterationRecord):
     starting_point : FloatArray
         Design before the step, shape (n_variables,). Required so every retained
         record describes a complete transition even when history is sparse.
+    descent_fallback : bool
+        True when the projected method direction was not a descent direction, so the step used
+        the projected negative gradient instead. Methods without this projection check, such as
+        trust region and limited-memory BFGS, keep False.
     """
 
     starting_point: FloatArray
@@ -319,6 +389,7 @@ class GradientIteration(IterationRecord):
     search_direction: FloatArray
     step_size: float
     line_search: LineSearchResult | None = None
+    descent_fallback: bool = False
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
@@ -364,9 +435,8 @@ class OptimizationResult(ImmutableArrayRecord):
     """Base result shared by every optimizer and generic plotter.
 
     Retain the selected design, objective, termination evidence, completed work counts, and optional
-    histories.
-    A returned candidate does not establish global optimality; success follows the selected method
-    stopping rules.
+    histories. A returned candidate does not establish global optimality; success follows the
+    selected method stopping rules.
 
     Attributes
     ----------
@@ -399,27 +469,54 @@ class OptimizationResult(ImmutableArrayRecord):
         Scalar value at ``initial_point`` under the method's evaluation policy.
     history : tuple[IterationRecord, ...]
         Ordered iteration or evaluation records.
-    objective_log : object | None
+    objective_log : ObjectiveLog | None
         Optional exact objective call history retained by a wrapper.
-    constraint_log : object | None
+    constraint_log : ConstraintLog | None
         Optional exact constraint call history retained by a wrapper.
     feasibility_result : OptimizationResult | None
         Optional auxiliary violation-minimization result with its termination evidence.
         Its problem uses violation as the objective; its feasible flag does not certify original
         residuals.
-    feasibility_options : object | None
+    feasibility_options : FeasibleStartOptions | None
         Effective scoped preparation policy retained when feasible-start recovery ran.
     feasible : bool | None
         Final bound and configured constraint feasibility when verified by the
         callback-accounted route; None means the route did not certify it.
-    merit_function : Callable | None
-        Saved evaluation policy with one sample per row for subsequent landscape plots.
-        These later evaluations are outside the completed optimization counts.
-    evaluation_options : object | None
-        Saved scalarization/penalty policy used by merit_function.
-    backend_result : object | None
-        Underlying solver output retained by adapters, including available
-        multipliers, derivatives or populations. Its fields remain solver-specific.
+    evaluation_options : EvaluationOptions | None
+        Scalarization and constraint-merit policy of the method that produced ``point``.
+        :meth:`merit_function` rebuilds the merit from this policy and ``problem``.
+        None means that the route did not record a policy.
+    backend_result : OptimizeResult | None
+        SciPy output retained by the SciPy adapters, including available multipliers,
+        derivatives, or populations. Its fields depend on the SciPy method.
+    elapsed_seconds : float | None
+        Nonnegative wall-clock time of the solver call in seconds, measured with
+        ``time.perf_counter``. The accounting boundary of a point solver measures the whole call,
+        including its final feasibility check; least-squares solvers measure their own loop.
+        A nested solver result keeps its own time. The time includes the user callbacks, so it
+        depends on the model cost and on the machine load. None means that the route did not
+        measure it.
+    initial_rng_state : Mapping[str, Any] | None
+        State of the random number generator (RNG) of a stochastic method, copied from
+        ``bit_generator.state`` before the first random draw of the method. A bit generator is
+        the NumPy object that produces the raw random bits of a ``Generator``. Its state is a
+        mapping with the bit-generator name, such as ``"PCG64"``, and its counters. To replay
+        the run, create a bit generator of the recorded type, assign
+        ``dict(initial_rng_state)`` to its ``state``, and pass
+        ``numpy.random.Generator(bit_generator)`` as ``rng`` with the same problem and options.
+        This replay is exact only when every draw comes from that bit state. A step that
+        spawns a child generator draws from the seed sequence of the generator, which the bit
+        state does not record. SciPy quasi-Monte Carlo (QMC) samplers spawn children, for
+        example Latin-hypercube sampling or the ``"sobol"`` and ``"halton"`` initial
+        populations of SciPy differential evolution. Replay such a run with a full copy of the
+        generator made before the solve, ``designopt.core.sampling.copy_generator(rng)``, or
+        with the same integer seed. None means that the method drew no random values itself,
+        or that a custom solver recorded no state. Nested results, such as ``inner_result``,
+        ``search_result``, ``refinement_result``, and ``feasibility_result``, record their own
+        states. In a ``solve`` workflow whose ``FeasibleStartOptions`` has no ``rng``, integer
+        recovery draws first from the generator that it shares with the solver. The
+        ``initial_rng_state`` of its ``feasibility_result`` is then the start state of the
+        whole run, and the solver result records the later state at which the solver started.
     """
 
     problem: OptimizationProblem
@@ -434,14 +531,15 @@ class OptimizationResult(ImmutableArrayRecord):
     initial_point: FloatArray
     initial_objective_value: float
     history: tuple[IterationRecord, ...] = field(default_factory=tuple)
-    objective_log: object | None = None
-    constraint_log: object | None = None
+    objective_log: ObjectiveLog | None = None
+    constraint_log: ConstraintLog | None = None
     feasibility_result: OptimizationResult | None = None
-    feasibility_options: object | None = None
+    feasibility_options: FeasibleStartOptions | None = None
     feasible: bool | None = None
-    merit_function: Callable[[object], FloatArray] | None = None
-    evaluation_options: object | None = None
-    backend_result: object | None = field(default=None, metadata={"immutable": "opaque"})
+    evaluation_options: EvaluationOptions | None = None
+    backend_result: OptimizeResult | None = field(default=None, metadata={"immutable": "opaque"})
+    elapsed_seconds: float | None = None
+    initial_rng_state: Mapping[str, Any] | None = None
 
     def __post_init__(self) -> None:
         """Fill an omitted solver status with status, then freeze the record fields.
@@ -452,6 +550,57 @@ class OptimizationResult(ImmutableArrayRecord):
         if self.solver_status is None:
             object.__setattr__(self, "solver_status", self.status)
         ImmutableArrayRecord.__post_init__(self)
+
+    def merit_function(self, points: ArrayLike) -> FloatArray:
+        """Evaluate the merit of this result's method at design rows.
+
+        A merit value combines the objective columns into one scalar (scalarization) and adds the
+        configured constraint terms. This method builds an
+        :class:`~designopt.point.evaluation.ObjectiveEvaluator` from ``problem`` and
+        ``evaluation_options`` and evaluates the supplied rows. Landscape plots use it for their
+        backgrounds.
+
+        The merit is rebuilt from the saved policy instead of being stored as a function. Thus the
+        result and its policy cannot disagree, and the merit adds no local function to the
+        result. For a method that reports its evaluator scalar, ``merit_function(point)`` equals
+        ``objective_value``.
+
+        Each call runs the objective and constraint callbacks of ``problem`` again. In a result
+        that a point solver or ``solve`` returns, ``problem`` holds the caller's callbacks, not
+        the counted callbacks of the run. These evaluations are therefore outside the completed
+        optimization counts and the evaluation budget. This also holds for the retained results
+        of a ``solve`` workflow: ``search_result``, ``refinement_result``, and a recovery
+        ``feasibility_result``, whose objective is the aggregate violation of the caller's
+        constraints. The ``inner_result`` records of the augmented Lagrangian and penalty methods
+        are an exception: their subproblems call the counted callbacks of the run, so their merit
+        can raise ``EvaluationBudgetExceededError`` after the run used its whole budget.
+
+        Parameters
+        ----------
+        points : array_like
+            Design points with one sample per row, or one design vector, inside the problem
+            dimension.
+
+        Returns
+        -------
+        ndarray of shape (n_samples,)
+            Merit value of each design row. Values are finite, or positive infinity where a
+            configured barrier rejects a design.
+
+        Raises
+        ------
+        ValueError
+            ``evaluation_options`` is None, so the result records no merit policy, or a callback
+            output violates the evaluation rules.
+        """
+        if self.evaluation_options is None:
+            raise ValueError(
+                "this result records no evaluation_options, so its merit policy is unknown."
+            )
+        # The evaluation module imports this module, so import it when the merit is requested.
+        from designopt.point.evaluation import ObjectiveEvaluator
+
+        return ObjectiveEvaluator(self.problem, self.evaluation_options).values(points)
 
     @property
     def converged(self) -> bool:
@@ -588,17 +737,24 @@ class LinearProgrammingResult(OptimizationResult):
     External linear program adapters can use the same record without supplying a simplex pivot
     trace.
 
-    A slack value measures the remaining allowance in an inequality.
+    A slack value measures the remaining allowance in an inequality or a variable bound.
     Phase I seeks a feasible basis; Phase II minimizes the original linear objective.
+    Every linear program solver in this package uses one slack layout, so results from the HiGHS
+    adapter and the Python simplex can be compared entry by entry.
 
     Attributes
     ----------
     slack_values : FloatArray
-        Slack values associated with the linear program result.
+        Slack at the returned design, shape ``(n_inequalities + 2 * n_variables,)``.
+        The entries are, in order: ``b - A @ x`` for each inequality row, ``x - lower`` for each
+        variable, and ``upper - x`` for each variable. A nonnegative entry means that the row or
+        bound holds. An infinite bound gives an infinite slack entry.
     phase_one_status : OptimizationStatus | None
-        Termination status of the initial simplex feasibility phase, or None when unavailable.
+        Termination status of the initial simplex feasibility phase. None means unavailable:
+        the solver did not run this phase, or it does not report a separate phase result.
     phase_two_status : OptimizationStatus | None
-        Termination status of the objective optimization phase, or None when unavailable.
+        Termination status of the objective optimization phase. None means unavailable:
+        the solver did not reach this phase, or it does not report a separate phase result.
     """
 
     slack_values: FloatArray
@@ -607,12 +763,144 @@ class LinearProgrammingResult(OptimizationResult):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
+class BayesianOptimizationResult(OptimizationResult):
+    """Return the observation data, best candidate, and fitted Bayesian surrogate.
+
+    A surrogate is a model fitted to the observations; here it is a Gaussian process (GP). success
+    and converged require a feasible objective-threshold result. useful_completion can also describe
+    a finite feasible candidate at a budget or no-new-design stop. Accumulated observations and
+    initial_points are independent of acquisition-history thinning. Missing initial or model
+    evidence remains None rather than an inferred empty observation. selected_observation_index
+    identifies one complete objective/constraint record. Repeated coordinates do not identify
+    interchangeable observations.
+
+    This record lives in the common results module, not in the Bayesian method module. The
+    accounting boundary checks every result against this type. Thus the accounting module does
+    not depend on the Bayesian method module, and the two modules form no import cycle.
+
+    Attributes
+    ----------
+    useful_completion : bool
+        Finite feasible incumbent (best candidate so far) from threshold, iteration-limit, or
+        no-new-design completion. This can be true when success is false at a budget limit.
+    success : bool
+        Whether a feasible objective threshold was reached and certified.
+    converged : bool
+        Whether the same feasible objective-threshold certificate was reached.
+    evaluated_points : FloatArray
+        Accumulated evaluated designs, shape (n_evaluated, n_variables).
+    evaluated_objectives : FloatArray
+        Observed scalar objectives aligned with all evaluated_points.
+    evaluated_constraints : ConstraintValues
+        Constraint residuals aligned with all evaluated_points.
+    selected_observation_index : int
+        Zero-based row containing the returned design, objective, and constraints.
+        Coordinate equality does not replace this observation identity.
+    selected_constraints : ConstraintValues
+        One-row constraint evidence from selected_observation_index, preserving
+        each source tolerance. This property does not invoke a model callback.
+    objective_threshold : float
+        Effective objective target used to certify success. A mapped wrapper can
+        withdraw threshold success when the selected raw observation rejects the design.
+    constraint_tolerance : float | None
+        Effective global feasibility override. None preserves source tolerances.
+    surrogate : object
+        Objective surrogate refitted using all accumulated observations. The solver stores a
+        ``GaussianProcess``; plots need only its ``predict`` method.
+    initial_surrogate : object | None
+        Objective surrogate fitted to the initial design of experiments, before
+        the first acquisition iteration.
+    initial_points : FloatArray | None
+        Initial design-of-experiments points, shape (n_initial, n_variables),
+        independent of history thinning. None means this evidence is unavailable.
+    """
+
+    evaluated_points: FloatArray
+    evaluated_objectives: FloatArray
+    evaluated_constraints: ConstraintValues
+    selected_observation_index: int
+    surrogate: object
+    initial_surrogate: object | None = None
+    initial_points: FloatArray | None = None
+    useful_completion: bool = False
+    objective_threshold: float = -np.inf
+    constraint_tolerance: float | None = None
+
+    def __post_init__(self) -> None:
+        """Fill the solver status, then validate the selected complete observation.
+
+        Run the common result initialization first. It fills an omitted ``solver_status`` with
+        ``status`` and freezes the record fields. The ``slots=True`` dataclass decorator replaces
+        the class object, so zero-argument ``super()`` is unreliable; call the base initializer by
+        name. Then require an existing observation row matching the returned design and objective.
+        Exact matching checks record identity rather than numerical proximity; repeated noisy
+        observations must remain distinguishable.
+
+        Raises
+        ------
+        TypeError
+            If ``selected_observation_index`` is not an integer.
+        ValueError
+            If the index does not identify an existing observation that matches the returned
+            design and objective.
+        """
+        OptimizationResult.__post_init__(self)
+        index = validate_integer(
+            self.selected_observation_index, "selected_observation_index", minimum=0
+        )
+        if (
+            index >= len(self.evaluated_points)
+            or index >= len(self.evaluated_objectives)
+            or index >= self.evaluated_constraints.sample_count
+        ):
+            raise ValueError("selected_observation_index must identify an existing observation.")
+        if not np.array_equal(self.point, self.evaluated_points[index]) or (
+            self.objective_value != self.evaluated_objectives[index]
+        ):
+            raise ValueError("selected_observation_index must match the returned observation.")
+
+    @property
+    def selected_constraints(self) -> ConstraintValues:
+        """Return the selected observation's residuals with their source tolerances.
+
+        Preserve one-row sample-major inequality and equality groups. Reading
+        retained evidence avoids fresh noisy measurements and coordinate matching.
+
+        Returns
+        -------
+        ConstraintValues
+            Inequality and equality residuals of shape ``(1, n_group_constraints)`` with the
+            tolerances of ``evaluated_constraints``.
+        """
+        index = self.selected_observation_index
+        return ConstraintValues(
+            self.evaluated_constraints.inequality[index : index + 1],
+            self.evaluated_constraints.equality[index : index + 1],
+            inequality_tolerance=self.evaluated_constraints.inequality_tolerance,
+            equality_tolerance=self.evaluated_constraints.equality_tolerance,
+        )
+
+    @property
+    def converged(self) -> bool:
+        """Return whether a successful feasible objective threshold was reached.
+
+        Require success and OBJECTIVE_THRESHOLD status together.
+        Budget completion with a useful candidate remains separate from convergence.
+
+        Returns
+        -------
+        bool
+            True only for a successful OBJECTIVE_THRESHOLD result.
+        """
+        return self.success and self.status is OptimizationStatus.OBJECTIVE_THRESHOLD
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class ParetoIteration(ImmutableArrayRecord):
     """One multiobjective population and its current nondominated archive.
 
     Retain the updated population, violation values, and feasible nondominated archive for one
-    generation.
-    A design is nondominated when no competitor is no worse in every minimized objective
+    generation. A design is nondominated when no competitor is no worse in every minimized objective
     and strictly better in at least one objective. Equal values in other objectives do not prevent
     dominance.
 
@@ -702,13 +990,13 @@ class MultiobjectiveOptimizationResult(ImmutableArrayRecord):
     final_population_constraints : ConstraintValues
         Constraint residuals aligned with the final population rows.
     initial_feasible_design : FloatArray
-            Starting candidate after optional feasibility preparation; inspect retained feasibility
+        Starting candidate after optional feasibility preparation; inspect retained feasibility
         evidence before certification.
     history : tuple[ParetoIteration, ...]
         Ordered iteration or evaluation records.
-    objective_log : object | None
+    objective_log : ObjectiveLog | None
         Optional exact objective call history retained by a wrapper.
-    constraint_log : object | None
+    constraint_log : ConstraintLog | None
         Optional exact constraint call history retained by a wrapper.
     constraint_violation_feasible : float | None
         Optional violation objective value from initial feasibility preparation.
@@ -716,6 +1004,17 @@ class MultiobjectiveOptimizationResult(ImmutableArrayRecord):
         Optional auxiliary violation-minimization result with its termination evidence.
         Its problem uses violation as the objective; its feasible flag does not certify original
         residuals.
+    feasibility_options : FeasibleStartOptions | None
+        Effective scoped preparation policy retained when feasible-start recovery ran.
+    elapsed_seconds : float | None
+        Nonnegative wall-clock time of the solver call in seconds, measured with
+        ``time.perf_counter`` by the accounting boundary. None means that the route did not
+        measure it.
+    initial_rng_state : Mapping[str, Any] | None
+        State of the random number generator (RNG) of the Pareto search, copied from
+        ``bit_generator.state`` before its first random draw. The replay rule and its limits
+        are those of :attr:`OptimizationResult.initial_rng_state`. A recovery
+        ``feasibility_result`` records its own state.
     """
 
     problem: OptimizationProblem
@@ -733,11 +1032,13 @@ class MultiobjectiveOptimizationResult(ImmutableArrayRecord):
         default_factory=lambda: np.empty((0, 0), dtype=np.float64)
     )
     history: tuple[ParetoIteration, ...] = field(default_factory=tuple)
-    objective_log: object | None = None
-    constraint_log: object | None = None
+    objective_log: ObjectiveLog | None = None
+    constraint_log: ConstraintLog | None = None
     constraint_violation_feasible: float | None = None
     feasibility_result: OptimizationResult | None = None
-    feasibility_options: object | None = None
+    feasibility_options: FeasibleStartOptions | None = None
+    elapsed_seconds: float | None = None
+    initial_rng_state: Mapping[str, Any] | None = None
 
     @property
     def converged(self) -> bool:

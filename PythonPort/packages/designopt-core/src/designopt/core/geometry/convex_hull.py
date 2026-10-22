@@ -97,7 +97,9 @@ class HullConsistencyError(ValueError):
 class ConvexPolytope(ImmutableArrayRecord):
     """Store a full-dimensional convex hull and its outward facet equations.
 
-    A point lies inside when it satisfies every facet inequality.
+    A point lies inside when it satisfies every facet inequality. The caller must supply the
+    complete facet set of the hull, as :func:`convex_hull` does. Construction checks only that
+    each facet agrees with the points; it does not check that the facets close the hull.
 
     Parameters
     ----------
@@ -105,7 +107,7 @@ class ConvexPolytope(ImmutableArrayRecord):
         Finite hull-generator points with shape ``(n_points, n_dimensions)``.
     facets : array_like of int
         Vertex indices starting at zero for the first point, with one row per facet
-        (boundary face).
+        (boundary face). The rows must contain every facet of the hull.
     equations : array_like
         Outward hyperplane coefficients ``[normal, offset]``. Interior points satisfy
         ``point @ normal + offset <= 0``.
@@ -136,6 +138,14 @@ class ConvexPolytope(ImmutableArrayRecord):
     position of the stored plane, ``-(vertex @ normal + offset)``, and the largest projection
     of a stored point. Every stored point therefore classifies inside by construction. The two
     positions differ by at most the allowance, because the checks above bound both residuals.
+
+    The checks are local: each facet plane must pass through its own vertices and keep every
+    stored point inside. A facet set with a missing facet passes these checks, because each
+    remaining plane is still correct. Classification then accepts points beyond the missing
+    facet, so the region can be larger than the hull or unbounded. A full completeness check
+    would have to recompute the hull, which repeats the Qhull work of :func:`convex_hull`.
+    Construct the polytope with :func:`convex_hull`, or supply facets from a complete hull
+    computation.
     """
 
     points: FloatArray
@@ -152,8 +162,6 @@ class ConvexPolytope(ImmutableArrayRecord):
             self.facets, name="facets", ndim=2, minimum=0, maximum=points.shape[0] - 1
         )
         equations = as_samples(self.equations, name="equations")
-        if facets.ndim != 2 or equations.ndim != 2:
-            raise ValueError("facets and equations must be matrices")
         if equations.shape[1] != points.shape[1] + 1 or facets.shape[0] != equations.shape[0]:
             raise ValueError("facet arrays are inconsistent with hull dimension")
         if points.shape[1] == 0 or facets.shape[0] == 0 or facets.shape[1] != points.shape[1]:
@@ -248,7 +256,14 @@ class ConvexPolytope(ImmutableArrayRecord):
         inside : numpy.ndarray
             Inclusive hull-membership labels.
         score : numpy.ndarray
-            Maximum outward facet projection; negative values lie inside.
+            Maximum outward facet projection; negative values lie inside. The score does not
+            include the tolerance.
+
+        Raises
+        ------
+        ValueError
+            If the samples are not finite, their width differs from :attr:`dimension`, or
+            ``tolerance`` is negative or not finite.
         """
 
         points = as_samples(samples)
@@ -305,9 +320,10 @@ class ConvexPolytope(ImmutableArrayRecord):
             solver returns another status. NaN is inconclusive; it does not prove that the
             query is outside the hull.
 
-        A query is inside when it can be represented as a convex combination of ``points``.
-        Scores are ``-1`` for feasible, ``1`` for infeasible, and NaN when the linear solver
-        returns another status.
+        Raises
+        ------
+        ValueError
+            As for :func:`is_in_convex_hull_linear_programming`.
         """
 
         return is_in_convex_hull_linear_programming(
@@ -396,6 +412,11 @@ def compute_convex_hull(points: object) -> tuple[IntArray, float]:
         (boundary face).
     measure : float
         Hull length, area, volume, or hypervolume.
+
+    Raises
+    ------
+    ValueError, HullConsistencyError
+        As for :func:`convex_hull`.
 
     Notes
     -----
@@ -500,6 +521,11 @@ def find_convex_hull_facet_normal_inside(
     measure : float
         Hull measure in the input coordinate units.
 
+    Raises
+    ------
+    ValueError, HullConsistencyError
+        As for :func:`convex_hull` and :func:`find_facet_reference_point_normal`.
+
     Notes
     -----
     The mean of full-dimensional hull generators lies inside their convex hull. Compare
@@ -534,11 +560,18 @@ def find_triangulation_facets(
     Returns
     -------
     facets : numpy.ndarray
-        Sorted unique facets obtained by deleting one vertex from each simplex.
+        Sorted unique facets obtained by deleting one vertex from each simplex, with shape
+        ``(n_facets, n_simplex_vertices - 1)``. An empty triangulation keeps this column
+        count and has zero rows.
     is_free_boundary : numpy.ndarray
         True for facets occurring in exactly one simplex.
     boundary_vertices : numpy.ndarray
         Sorted unique vertex indices belonging to free-boundary facets.
+
+    Raises
+    ------
+    ValueError
+        If the indices are not a nonnegative integer matrix with at least two columns.
     """
 
     simplices = as_integer_array(simplex_indices, name="simplex_indices", ndim=2, minimum=0)
@@ -551,7 +584,7 @@ def find_triangulation_facets(
             for selection in combinations(range(simplices.shape[1]), simplices.shape[1] - 1)
         ],
         dtype=np.int64,
-    )
+    ).reshape(-1, simplices.shape[1] - 1)
     unique, counts = np.unique(facet_rows, axis=0, return_counts=True)
     free = np.asarray(counts == 1, dtype=np.bool_)
     boundary = np.unique(unique[free]).astype(np.int64, copy=False)
@@ -595,6 +628,12 @@ def is_in_convex_hull_with_facet_normal(
     score : numpy.ndarray
         Maximum tolerance-adjusted facet deficit, or the variant aggregate score. Each
         deficit is the negative inward projection minus its applicable tolerance.
+
+    Raises
+    ------
+    ValueError
+        If the arrays are not finite, the facet matrices differ in shape, the query width
+        differs, or ``tolerance`` is negative or not finite.
     """
 
     references = as_samples(facet_points)
@@ -628,16 +667,15 @@ def is_in_convex_hull_linear_programming(
     tolerance: float = 1e-9,
     options: Mapping[str, object] | None = None,
 ) -> tuple[BoolArray, FloatArray]:
-    """Classify points by solving for nonnegative point weights, called barycentric weights, that
-    sum to one.
+    """Classify points by solving for convex-combination weights of the hull points.
 
-    Such weights express a point as a convex combination, including in lower-dimensional convex
-    sets.
+    Nonnegative point weights that sum to one are barycentric weights. They express a point as
+    a convex combination of the hull points, including in lower-dimensional convex sets.
 
     Parameters
     ----------
     hull_points, query_points : array_like
-        Hull generators and queries stored with one sample per row with equal widths.
+        Finite hull generators and queries, one sample per row, with equal widths.
     tolerance : float, default=1e-9
         Nonnegative linear-feasibility tolerance.
     options : mapping, optional
@@ -649,12 +687,24 @@ def is_in_convex_hull_linear_programming(
         True when the solver finds nonnegative weights representing the query.
         False for infeasible or inconclusive solver outcomes.
     score : numpy.ndarray
-        Categorical ``-1`` for feasible, ``1`` for infeasible, and NaN for another solver status.
-        NaN is inconclusive; it does not prove that the query is outside the hull.
+        Categorical ``-1`` for feasible, ``1`` for infeasible, and NaN for another solver
+        status. NaN is inconclusive; it does not prove that the query is outside the hull.
 
+    Raises
+    ------
+    ValueError
+        If the hull has no point or no column, a point is not finite, the widths differ, or
+        ``tolerance`` is negative or not finite.
+
+    Notes
+    -----
     Generators may form a segment, plane, or a single point in the space of the supplied
-    coordinates. Facet construction is not required. Solver options are fixed for the operation,
-    and the feasibility tolerance is bounded below by 1e-10.
+    coordinates. Facet construction is not required. Each query solves one feasibility linear
+    program: find ``w >= 0`` with ``sum_j w_j * (p_j - p_0) = q - p_0`` and
+    ``sum_j w_j = 1``. Subtracting the first point ``p_0`` makes the constraints independent of
+    the coordinate origin. Solver options are fixed for the operation, and the feasibility
+    tolerance is bounded below by 1e-10. A supplied ``primal_feasibility_tolerance`` option
+    takes precedence over ``tolerance``.
     """
 
     generators = as_samples(hull_points, name="hull_points")

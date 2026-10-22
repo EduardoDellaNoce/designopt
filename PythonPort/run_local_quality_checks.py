@@ -1,13 +1,17 @@
-"""Check style, types, build inputs, documentation, and current dependencies.
+"""Check style, types, build inputs, documentation, and dependency directions.
 
 Run each static checker on the current source, so uncommitted changes are included.
-Each checker runs in its own process tree and writes its output to ``logs/<check>.log``
-below the artifact folder (default ``artifacts/local-quality``). The first failing check
-stops the run. ``local-quality-report.json`` records each outcome and its duration.
-These checks do not run the behavior tests; run ``run_all_tests.py`` separately.
+Each checker runs in its own process tree. Its output appears on the console while it runs
+and is also saved in ``logs/<check>.log`` below the artifact folder. The default artifact
+folder is a new ``artifacts/YYYY-MM-DD-HH-MM-SS_local-quality`` folder for each run. The
+first failing check stops the run. ``local-quality-report.json`` records each outcome and
+its duration. These checks do not run the behavior tests; run ``run_all_tests.py``
+separately.
 
-Import Linter checks intentional dependency directions. The calculated graph checks
-cycles from the imports present in the current source.
+This runner is the one definition of the static checks; the Nox ``quality`` session calls
+it in a locked environment. Import Linter checks the intentional dependency directions
+that ``pyproject.toml`` declares. A preceding check confirms that Import Linter reads the
+source of this workspace.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -26,13 +30,14 @@ from tooling.qualification import (
     StageDefinition,
     StageExecutor,
     StageResult,
+    dated_artifact_root,
     qualification_environment,
     qualification_storage,
     run_stage,
+    stage_status,
 )
 
 PYTHON_ROOT = Path(__file__).resolve().parent
-DEFAULT_ARTIFACT_ROOT = PYTHON_ROOT / "artifacts" / "local-quality"
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -41,7 +46,15 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Run DesignOpt static checks. Run run_all_tests.py separately."
     )
-    parser.add_argument("artifact_root", nargs="?", type=Path, default=DEFAULT_ARTIFACT_ROOT)
+    parser.add_argument(
+        "artifact_root",
+        nargs="?",
+        type=Path,
+        help=(
+            "Folder for the report and the check logs "
+            "(default: a new artifacts/YYYY-MM-DD-HH-MM-SS_local-quality folder)."
+        ),
+    )
     return parser
 
 
@@ -70,12 +83,12 @@ def quality_commands() -> tuple[StageDefinition, ...]:
             (sys.executable, "-m", "tooling.repository_policy"),
         ),
         StageDefinition("mypy", "Strict type checks", (sys.executable, "-m", "mypy")),
-        StageDefinition("import-contracts", "Intentional dependency directions", (str(console),)),
         StageDefinition(
-            "architecture",
-            "Calculated dependency cycles",
+            "import-sources",
+            "Import contracts read this workspace",
             (sys.executable, "-m", "tooling.architecture"),
         ),
+        StageDefinition("import-contracts", "Intentional dependency directions", (str(console),)),
     )
 
 
@@ -97,18 +110,27 @@ def main(
     Returns
     -------
     int
-        Zero when all checks pass. A failing check stops later checks and returns its status.
+        Zero when all checks pass. A check that does not pass stops later checks and returns
+        its nonzero process status, otherwise one, for example after a failed process
+        cleanup or an incomplete log. Two when the new default run folder already exists.
 
     Notes
     -----
     Private execution storage holds temporary files and is removed on every exit path.
-    The report is written even when a check raises or the run is cancelled; it then records
-    the exception under ``terminal_failure`` and does not pass.
+    The report is written after that removal, even when a check raises or the run is
+    cancelled; it then records the exception under ``terminal_failure`` and does not pass.
     """
 
     options = _parser().parse_args(argv)
-    artifact_root = options.artifact_root.resolve()
-    artifact_root.mkdir(parents=True, exist_ok=True)
+    explicit_root = options.artifact_root is not None
+    artifact_root = (
+        options.artifact_root if explicit_root else dated_artifact_root("local-quality")
+    ).resolve()
+    try:
+        artifact_root.mkdir(parents=True, exist_ok=explicit_root)
+    except FileExistsError:
+        print(f"Run folder {artifact_root} already exists; start the run again.", file=sys.stderr)
+        return 2
     execute = run_stage if stage_executor is None else stage_executor
     results: list[StageResult] = []
     return_code = 1
@@ -126,14 +148,10 @@ def main(
                     timeout_seconds=definition.timeout_seconds,
                     log_file=artifact_root / "logs" / f"{definition.stage_id}.log",
                 )
-                status = (
-                    "timed_out"
-                    if result.status == "timed_out"
-                    else ("passed" if result.return_code == 0 else "failed")
-                )
+                status = stage_status(result)
                 results.append(replace(result, stage_id=definition.stage_id, status=status))
-                if result.return_code != 0:
-                    return_code = result.return_code if result.return_code is not None else 1
+                if status != "passed":
+                    return_code = result.return_code or 1
                     break
             else:
                 return_code = 0

@@ -17,7 +17,14 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
-from designopt.core import CallableMapping, DeficitScoringPolicy, DesignEvaluation
+from designopt.core import (
+    CallableMapping,
+    DeficitScoringPolicy,
+    DesignEvaluation,
+    RequirementSpace,
+    deficit_to_label_score,
+    measure_to_deficit,
+)
 from designopt.core.arrays import FloatArray
 from designopt.sso import (
     CompensationScoring,
@@ -27,11 +34,8 @@ from designopt.sso import (
     MeasureDeficitOptions,
     ModelWorkLimitError,
     ModelWorkPolicy,
-    RequirementSpace,
-    deficit_to_label_score,
     evaluate,
     label_evaluation,
-    measure_to_deficit,
 )
 
 
@@ -266,8 +270,13 @@ class _BoundaryPredictor:
 
 
 @pytest.mark.parametrize("physical", [False, True])
-def test_outside_boundary_predictions_have_strict_positive_deficits(physical: bool) -> None:
-    """A separate validity requirement rejects an outside boundary prediction."""
+def test_out_of_range_fast_forward_row_is_rejected_with_positive_infinity(physical: bool) -> None:
+    """A prediction outside the trusted range gets ``+inf`` in every column of its group.
+
+    The boundary prediction 0 would satisfy its requirement with deficit 0, but the query 2
+    lies outside the training range [0, 1]. The raw deficit keeps the predicted margin, and
+    the evaluation reports the row as model rejected.
+    """
     evaluator = FastForwardEvaluator(
         physical_model=_BoundaryPredictor() if physical else None,
         performance_model=None if physical else _BoundaryPredictor(),
@@ -275,17 +284,25 @@ def test_outside_boundary_predictions_have_strict_positive_deficits(physical: bo
     )
     result = evaluator.evaluate(np.array([[2.0]]))
     deficit = result.physical_feasibility_deficit if physical else result.performance_deficit
-    np.testing.assert_allclose(deficit, [[0.0, 1.0]], atol=1e-12)
+    raw = (
+        result.metadata.raw_physical_feasibility_deficit
+        if physical
+        else result.metadata.raw_performance_deficit
+    )
     validity = (
         result.metadata.physical_prediction_range_valid
         if physical
         else result.metadata.performance_prediction_range_valid
     )
+    assert deficit.shape == (1, 1)
+    assert np.isposinf(deficit[0, 0])
+    np.testing.assert_allclose(raw, [[0.0]], atol=1e-12)
     np.testing.assert_array_equal(validity, [False])
+    np.testing.assert_array_equal(result.model_rejected, [True])
 
 
-def test_outside_policy_preserves_disabled_requirements() -> None:
-    """Raw unbounded requirements remain neutral while model validity rejects."""
+def test_out_of_range_rejection_also_covers_disabled_requirements() -> None:
+    """Range rejection overrides a neutral unbounded requirement; the raw deficit keeps it."""
     evaluator = FastForwardEvaluator(
         performance_model=_BoundaryPredictor(),
         performance_lower=-np.inf,
@@ -294,9 +311,7 @@ def test_outside_policy_preserves_disabled_requirements() -> None:
     )
     result = evaluator.evaluate(np.array([[2.0]]))
     assert np.isneginf(result.metadata.raw_performance_deficit[0, 0])
-    assert np.isneginf(result.performance_deficit[0, 0])
-    assert result.performance_deficit[0, 1] > 0
-    assert not np.any(np.isposinf(result.performance_deficit))
+    assert np.isposinf(result.performance_deficit[0, 0])
 
 
 class _Prediction:
@@ -311,18 +326,17 @@ class _Prediction:
 
 
 @pytest.mark.parametrize("channel", ["performance_model", "physical_model"])
-@pytest.mark.parametrize("check_range", [False, True])
-def test_fast_forward_rejects_prediction_width_that_disagrees_with_training(
-    channel: str, check_range: bool
+def test_fast_forward_range_check_rejects_prediction_width_that_disagrees_with_training(
+    channel: str,
 ) -> None:
-    """Stored response columns must describe the returned quantity in either model group."""
+    """The trusted range needs training columns that describe the predicted quantities."""
     predictor = _Prediction()
     predictor.measures = np.array([[-4.0, -1.0], [-4.0, -1.0]])
     evaluator = FastForwardEvaluator(
         **{channel: predictor},
-        treat_designs_outside_prediction_range_as_bad=check_range,
+        treat_designs_outside_prediction_range_as_bad=True,
     )
-    with pytest.raises(ValueError, match=r"aligned|schema"):
+    with pytest.raises(ValueError, match="aligned"):
         evaluator.evaluate(np.array([[0.5]]))
 
 
@@ -341,8 +355,8 @@ def test_fast_forward_range_rejects_nonfinite_training_measures(
         evaluator.evaluate(np.array([[0.5]]))
 
 
-def test_fast_forward_preserves_raw_deficits_and_separate_range_validity() -> None:
-    """The explicit rejection requirement leaves predicted margins unchanged."""
+def test_fast_forward_preserves_raw_deficits_and_range_masks() -> None:
+    """Only the out-of-range row is rejected; the raw deficits keep both predicted margins."""
     result = FastForwardEvaluator(
         performance_model=_Prediction(),
         performance_deficit_options=MeasureDeficitOptions(normalization_factor=1.0),
@@ -350,9 +364,7 @@ def test_fast_forward_preserves_raw_deficits_and_separate_range_validity() -> No
     ).evaluate(np.array([[0.5], [2.0]]))
     np.testing.assert_allclose(result.metadata.raw_performance_deficit, [[-4], [-4]], atol=1e-12)
     np.testing.assert_array_equal(result.metadata.performance_prediction_range_valid, [True, False])
-    np.testing.assert_allclose(result.performance_deficit[:, 0], [-4, -4], atol=1e-12)
-    assert np.isneginf(result.performance_deficit[0, 1])
-    assert result.performance_deficit[1, 1] > 0
+    np.testing.assert_allclose(result.performance_deficit, [[-4.0], [np.inf]], atol=1e-12)
 
 
 def test_empty_trusted_range_errors_by_default_and_reject_all_is_explicit() -> None:
@@ -366,7 +378,7 @@ def test_empty_trusted_range_errors_by_default_and_reject_all_is_explicit() -> N
         np.array([[0.5]])
     )
     np.testing.assert_array_equal(result.metadata.performance_prediction_range_valid, [False])
-    assert result.performance_deficit[0, -1] > 0
+    assert np.isposinf(result.performance_deficit[0, 0])
     predictor.measures = np.ones((1, 1))
     with pytest.raises(ValueError, match="aligned"):
         FastForwardEvaluator(**options, empty_prediction_range_policy="reject_all").evaluate(

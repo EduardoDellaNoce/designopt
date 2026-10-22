@@ -19,16 +19,16 @@ import numpy as np
 import openpyxl
 import pytest
 
-from designopt.core import InputLimits
+from designopt.core import DesignEvaluation, InputLimits
+from designopt.core.arrays import FloatArray
+from designopt.core.geometry import Box
 from designopt.sso import (
     BatchCase,
     BatchSsoResult,
-    Box,
     BoxSsoOptions,
     ComponentLayout,
     ComponentSsoOptions,
     CutDiagnostics,
-    DesignEvaluation,
     GeometryWorkPolicy,
     LeannessPolicy,
     OptimizationPhase,
@@ -49,7 +49,6 @@ from designopt.sso.batch import (
     iter_batch_sso_stochastic_analysis,
     sso_stochastic_options,
 )
-from designopt.sso.models import FloatArray
 
 
 class BatchEvaluator:
@@ -197,14 +196,14 @@ def test_generic_stream_delivers_completed_cases_with_matched_random_starts() ->
         return scale * rng.uniform(size=3)
 
     cases = (BatchCase("first", "", {}), BatchCase("second", "first", {}))
-    stream = iter_batch(cases, runner, fixed_options={"scale": 2.0}, seed=6)
+    stream = iter_batch(cases, runner, fixed_options={"scale": 2.0}, rng=6)
     assert not executed
     first = next(stream)
     assert len(executed) == 1
     second = next(stream)
     np.testing.assert_allclose(first.result, second.result, atol=1e-12)
     stream.close()
-    aggregate = run_batch(cases, runner, fixed_options={"scale": 2.0}, seed=6)
+    aggregate = run_batch(cases, runner, fixed_options={"scale": 2.0}, rng=6)
     np.testing.assert_allclose(aggregate.runs[0].result, first.result, atol=1e-12)
 
 
@@ -222,7 +221,7 @@ def test_generic_stream_retains_completed_output_before_later_failure() -> None:
     stream = iter_batch(
         (BatchCase("first", "", {"fail": False}), BatchCase("variant", "first", {"fail": True})),
         runner,
-        seed=6,
+        rng=6,
     )
     first = next(stream)
     assert first.result == 4
@@ -272,7 +271,7 @@ def test_case_aware_factory_creates_independent_evaluator_configuration() -> Non
         del rng, value
         return float(evaluator.evaluate(np.array([[0.5]])).performance_deficit[0, 0])
 
-    result = run_batch(cases, runner, evaluator_factory=factory, seed=3)
+    result = run_batch(cases, runner, evaluator_factory=factory, rng=3)
     np.testing.assert_allclose([run.result for run in result.runs], [-2.0, -4.0], atol=1e-12)
 
 
@@ -443,7 +442,7 @@ def test_batch_sso_returns_best_design_and_run_results() -> None:
         np.array([0.0, 0.0]),
         np.array([-1.0, -1.0]),
         np.array([1.0, 1.0]),
-        seed=7,
+        rng=7,
     )
     assert isinstance(result, BatchSsoResult)
     assert result.cases == cases
@@ -477,7 +476,7 @@ def test_unknown_sso_options_fail_instead_of_becoming_noops() -> None:
             np.array([0.0]),
             np.array([-1.0]),
             np.array([1.0]),
-            seed=1,
+            rng=1,
         )
 
 
@@ -551,7 +550,7 @@ def test_typed_stream_preflights_all_options_before_first_factory() -> None:
         [0],
         [1],
         evaluator_factory=factory,
-        seed=6,
+        rng=6,
     )
     with pytest.raises(ValueError, match="unknown_option") as caught:
         next(stream)
@@ -638,7 +637,7 @@ def test_typed_stream_preserves_aggregate_results_and_explicit_trace_retention(
     }
     if component:
         options.update(use_padding=False, use_shape_samples_exploration=False)
-    kwargs = dict(component_layout=layout, fixed_options=options, seed=6)
+    kwargs = dict(component_layout=layout, fixed_options=options, rng=6)
     aggregate = batch_sso_stochastic_analysis(
         cases, AcceptedEvaluator(), domain, [0], [1], **kwargs
     )
@@ -736,7 +735,6 @@ def test_option_facade_binds_callback_payloads_and_independent_save_flags() -> N
             "SaveIterationDesignScoreData": True,
             "SaveIterationIsUsefulData": False,
             "SaveIterationCandidateBoxBeforeTrimData": True,
-            "RandomStream": 17,
             "LoggingLevel": "debug",
         },
     )
@@ -748,9 +746,6 @@ def test_option_facade_binds_callback_payloads_and_independent_save_flags() -> N
     assert not options.save_is_useful
     assert options.save_candidate_box_before_trim
     assert not options.save_candidate_box_after_trim
-    assert not options.save_labels
-    assert not options.save_spaces
-    assert options.random_state == 17
     assert options.logging_level == "debug"
 
 
@@ -931,7 +926,6 @@ def test_box_iteration_retains_only_requested_trace_fields() -> None:
     assert record.box_before_trim is not None
     assert record.evaluated_samples is None
     assert record.evaluation is None
-    assert record.labels is None
     assert record.is_good_performance is None
     assert record.is_acceptable is None
     assert record.is_useful is None
@@ -1089,7 +1083,8 @@ def test_component_save_all_and_common_sampler_are_consumed() -> None:
 def test_hit_and_run_options_reach_the_sampler_parameters() -> None:
     """A one-element RegionLimitLineSearchOptions sequence sets boundary_refinement_steps.
 
-    A zero refinement count is invalid, so the walk-limit error shows that the value arrived.
+    A zero refinement count is invalid, so the error that names boundary_refinement_steps shows
+    that the value arrived.
     """
 
     regions = (PlanarRegion(Box(np.zeros(1), np.ones(1))).generated([[0.2], [0.8]]),)
@@ -1116,5 +1111,5 @@ def test_hit_and_run_options_reach_the_sampler_parameters() -> None:
     assert regions[0].classify(sampled.samples).is_inside.all()
     invalid = configured([0]).candidate_sampler
     assert invalid is not None
-    with pytest.raises(ValueError, match="walk limits"):
+    with pytest.raises(ValueError, match="boundary_refinement_steps"):
         invalid(regions, layout, 2, np.random.default_rng(5))

@@ -460,7 +460,7 @@ def test_callback_programs_probe_within_domain_and_report_all_model_work(
     assert result.counts.objective_batches == batches["objective"]
     assert result.counts.constraint_batches == batches["constraints"]
     np.testing.assert_array_equal(
-        result.problem.constraints.evaluate([[18.0], [19.0]]).feasible(), [True, False]
+        result.problem.evaluate_constraints([[18.0], [19.0]]).feasible(), [True, False]
     )
 
 

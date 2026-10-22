@@ -2,7 +2,7 @@
 
 Fit on training partitions and predict held-out rows in their original order.
 Minimize the configured loss in original response units.
-Default partitions and scores remain deterministic (reproducible for the same inputs) and
+Default partitions and scores are deterministic (reproducible for the same inputs) and
 unweighted.
 
 A validation fold is a group of observations withheld from fitting and then used to
@@ -46,16 +46,22 @@ class ModelSelectionPolicy(ImmutableArrayRecord):
         and scoring_options. Returns one finite scalar loss, minimized by search.
     scoring_options : mapping, optional
         Keyword options for the scorer.
-    sample_weights, output_weights : ndarray, optional
+    sample_weight, output_weights : ndarray, optional
         Nonnegative weights for default mean squared error (MSE) across observations and outputs.
         Explicit scorer owns its own weighting through scoring_options.
 
+    Raises
+    ------
+    ValueError
+        If both ``partition`` and ``splitter`` are supplied, or ``scoring_options`` is
+        supplied without a ``scorer``.
+
     Notes
     -----
-    Omission preserves deterministic (reproducible for the same inputs) modulo folds and uniformly
-    weighted raw
-    MSE. Partition/splitter and custom scoring are validated before candidate
-    fitting; callback errors propagate as configuration or data errors.
+    Without a partition, splitter, or scorer, the policy uses deterministic
+    (reproducible for the same inputs) modulo folds and the uniformly weighted raw MSE.
+    Partition/splitter and custom scoring are validated before candidate fitting;
+    callback errors propagate as configuration or data errors.
 
     Keep grouped observations in the same held-out fold. Reconstruct predictions in
     original row order before scoring, so observation and output weights remain aligned.
@@ -73,7 +79,7 @@ class ModelSelectionPolicy(ImmutableArrayRecord):
     splitter: SelectionSplitter | None = None
     scorer: SelectionScorer | None = None
     scoring_options: Mapping[str, object] = field(default_factory=dict)
-    sample_weights: FloatArray | None = None
+    sample_weight: FloatArray | None = None
     output_weights: FloatArray | None = None
 
     def __post_init__(self) -> None:
@@ -91,15 +97,18 @@ class ModelSelectionPolicy(ImmutableArrayRecord):
         Parameters
         ----------
         x, y : ndarray
-            Accepted finite sample-major (one row per sample) training data.
+            Accepted finite sample-major (one row per sample) training data. A splitter
+            receives copies.
         folds : int
-            Default deterministic (reproducible for the same inputs) fold count when no partition is
-            supplied.
+            Fold count of the default modulo partition, used when neither a partition nor
+            a splitter is supplied. Row ``i`` joins fold ``i % folds``, so the default is
+            deterministic (reproducible for the same inputs). At least 2.
 
         Returns
         -------
         tuple
-            Training/validation integer indices in accepted observation order.
+            At least two (training, validation) pairs of int64 index vectors in accepted
+            observation order. Every row appears in exactly one validation vector.
 
         Raises
         ------
@@ -165,18 +174,22 @@ class ModelSelectionPolicy(ImmutableArrayRecord):
         Returns
         -------
         float
-            Finite minimized loss.
+            Finite loss; smaller is better. The default MSE is nonnegative.
 
         Raises
         ------
         ValueError
-            If weights or callback loss violate the declared scoring input and result rules.
+            If the matrices are not finite and aligned, a weight vector is misaligned,
+            negative, non-finite, or all zero, or the loss is not a finite scalar.
 
         Notes
         -----
         A loss is a scalar measure of prediction error. An out-of-fold prediction
         excludes its observation from training.
-        The scoring rules require a finite scalar and valid nonnegative weights.
+        The default loss is ``sum_i sum_j a_i * b_j * (true_ij - predicted_ij)**2``. The
+        row weights ``a`` and output weights ``b`` are each normalized to sum to one, so
+        the loss is a weighted mean of squared errors in original response units. Rows
+        and outputs with zero weight do not enter the sum.
         """
         true = _real_numeric_array(true, "model_selection true")
         predicted = _real_numeric_array(predicted, "model_selection predicted")
@@ -196,7 +209,7 @@ class ModelSelectionPolicy(ImmutableArrayRecord):
             return float(value)
         weights = []
         for source, length, name in (
-            (self.sample_weights, true.shape[0], "sample_weights"),
+            (self.sample_weight, true.shape[0], "sample_weight"),
             (self.output_weights, true.shape[1], "output_weights"),
         ):
             values = np.ones(length) if source is None else _real_numeric_array(source, name)

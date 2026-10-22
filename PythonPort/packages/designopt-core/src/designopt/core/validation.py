@@ -4,8 +4,11 @@ Type hints annotate expected Python value types; they do not enforce array conte
 
 Functions that return true or false, called predicates, check binary labels, component
 partitions, and design boxes. They report malformed input without raising conversion errors. The
-checks enforce numeric domains and shape
-relationships before callers use the data.
+checks enforce numeric domains and shape relationships before callers use the data.
+
+``validate_integer`` checks one integer control value, such as a count, a work limit, or a
+seed. The DesignOpt packages call it instead of keeping private copies of this rule: a value of
+the wrong type raises ``TypeError``, and an integer below its minimum raises ``ValueError``.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -23,6 +26,18 @@ from designopt.core.arrays import as_integer_array
 def _real_array(value: object) -> np.ndarray:
     """Convert a value to an array, using object storage for ragged numeric containers.
 
+    Parameters
+    ----------
+    value : object
+        Candidate array data of any type.
+
+    Returns
+    -------
+    numpy.ndarray
+        ``numpy.asarray(value)``, or an object array when NumPy cannot build a regular array.
+
+    Notes
+    -----
     An object array retains malformed entries so the calling predicate can reject their
     shape or data type. This fallback does not certify that the entries are real numbers.
     """
@@ -33,17 +48,104 @@ def _real_array(value: object) -> np.ndarray:
 
 
 def _is_numeric(array: np.ndarray) -> bool:
-    """Check whether the array stores real numeric values."""
+    """Check whether an array has a real numeric data type.
+
+    Parameters
+    ----------
+    array : numpy.ndarray
+        Array to inspect. Only its data type is read.
+
+    Returns
+    -------
+    bool
+        True for integer and real floating-point data types. False for Boolean, complex,
+        text, and object data types.
+    """
     return np.issubdtype(array.dtype, np.number) and not np.iscomplexobj(array)
 
 
+def validate_integer(value: object, name: str, *, minimum: int | None = None) -> int:
+    """Check one integer control value and return it as a built-in ``int``.
+
+    A Python ``int`` or a NumPy integer scalar of at least ``minimum`` is valid. The function
+    returns the value as a built-in ``int``, so later arithmetic and stored records do not depend
+    on a NumPy integer width. Use it for counts, work limits, retention limits, and seeds.
+
+    Parameters
+    ----------
+    value : object
+        Candidate value of any type. The check decides whether it is an integer.
+    name : str
+        Argument or field name used in the error messages.
+    minimum : int, optional
+        Inclusive lower bound. ``0`` requires a nonnegative integer and ``1`` a positive
+        integer. ``None`` accepts every integer.
+
+    Returns
+    -------
+    int
+        ``value`` as a built-in integer, in ``[minimum, +inf)`` when ``minimum`` is given.
+
+    Raises
+    ------
+    TypeError
+        If ``value`` is a Boolean or is not a Python or NumPy integer. A float such as ``3.0``
+        is the wrong type, even when its value is a whole number.
+    ValueError
+        If ``value`` is an integer below ``minimum``.
+
+    Notes
+    -----
+    The two error types separate two caller mistakes. A wrong type, such as text, ``None``, or
+    ``2.5``, is the wrong kind of object. A wrong value, such as ``-1`` for a count, is the right
+    kind with a number outside the domain. Python built-in functions use the same convention.
+
+    Python treats ``True`` and ``False`` as the integers 1 and 0, because ``bool`` is a subclass
+    of ``int``. A truth value is not a count, so the check rejects Python and NumPy Booleans
+    explicitly. NumPy integer scalars are valid, because counts often come from arrays. Floats
+    are rejected without a whole-number test. A fractional value therefore cannot become a
+    different count through silent truncation.
+    """
+
+    if minimum is None:
+        requirement = "an integer"
+    elif minimum == 0:
+        requirement = "a nonnegative integer"
+    elif minimum == 1:
+        requirement = "a positive integer"
+    else:
+        requirement = f"an integer of at least {minimum}"
+    if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)):
+        raise TypeError(f"{name} must be {requirement}; received {type(value).__name__}")
+    integer = int(value)
+    if minimum is not None and integer < minimum:
+        raise ValueError(f"{name} must be {requirement}; received {integer}")
+    return integer
+
+
 def _nonnegative_integer(value: object) -> int | None:
-    """Return an exact nonnegative scalar integer. If the input is invalid, return ``None``."""
+    """Return a nonnegative integer from ``validate_integer``, or ``None`` for an invalid value.
+
+    Parameters
+    ----------
+    value : object
+        Candidate dimension count.
+
+    Returns
+    -------
+    int or None
+        The value as a built-in integer in ``[0, +inf)``, or ``None`` when it is not a
+        nonnegative integer.
+
+    Notes
+    -----
+    The predicates below report an invalid dimension as a message instead of an exception, so
+    this helper converts both error types of ``validate_integer`` into ``None``.
+    """
     try:
-        array = as_integer_array(value, name="integer", ndim=0, minimum=0)
+        return validate_integer(value, "n_dimension", minimum=0)
     except (TypeError, ValueError):
         return None
-    return int(array)
 
 
 def is_binary_label_array(value: object) -> bool:
@@ -59,8 +161,11 @@ def is_binary_label_array(value: object) -> bool:
     bool
         Whether every entry is Boolean or a finite numeric zero or one.
 
+    Notes
+    -----
     Boolean arrays of any shape are accepted. Otherwise the array must have a real numeric NumPy
-    data type (dtype) and contain only finite zeros and ones. This predicate never raises merely
+    data type (dtype) and contain only finite zeros and ones. An empty numeric array is
+    accepted, because it has no entry outside the label set. This predicate never raises merely
     because ``value`` cannot be converted to a numeric array.
     """
 
@@ -77,19 +182,20 @@ def is_valid_component_index(
     n_dimension: object = None,
     require_complete_partition: object = True,
 ) -> tuple[bool, str]:
-    """Check component index groups starting at zero for the first variable for valid entries that
-    never occur in more than one group.
+    """Check that component index groups are valid, disjoint, and optionally complete.
 
-    When a complete partition is required, verify that the groups cover the declared design
-    dimensions.
+    A component is a group of design-variable indices. Indices start at zero for the first
+    variable. Groups that never share an index and together cover every variable form a
+    partition. When a complete partition is required, verify that the groups cover the
+    declared design dimensions.
 
     Parameters
     ----------
     component_index : sequence of array_like
         Component groups containing finite nonnegative integer indices.
     n_dimension : int, optional
-        Expected number of design variables. If omitted, it is inferred as one plus the
-        maximum index.
+        Expected nonnegative number of design variables. If omitted, it is inferred as one
+        plus the maximum index.
     require_complete_partition : bool, default=True
         Whether every index in ``range(n_dimension)`` must occur exactly once.
 
@@ -100,7 +206,20 @@ def is_valid_component_index(
         requested.
     message : str
         Empty on success; otherwise a human-readable explanation identifying invalid,
-        duplicate, extra, or missing indices.
+        duplicate, extra, or missing indices. A missing-index message lists at most the
+        first 20 missing indices.
+
+    Raises
+    ------
+    TypeError
+        If a group has the NumPy ``timedelta64`` data type, which the integer check rejects.
+
+    Notes
+    -----
+    This predicate reports other malformed input, such as text, ragged groups, or non-integer
+    values, in ``message``. An empty group is invalid. The missing-index search walks the
+    sorted present indices, so it does not allocate the full index range of a large declared
+    dimension.
     """
 
     if not isinstance(require_complete_partition, (bool, np.bool_)):
@@ -163,15 +282,16 @@ def is_valid_design_box(
     design_box : array_like
         Candidate matrix whose first row contains lower bounds and second row upper bounds.
     n_dimension : int, optional
-        Required column count. When omitted, the matrix width is used.
+        Required nonnegative column count. When omitted, the matrix width is used.
 
     Returns
     -------
     is_valid : bool
         Whether the value is a real finite ``(2, n_dimension)`` matrix with inclusive
-        ``lower <= upper`` bounds.
+        ``lower <= upper`` bounds. Equal bounds, which fix a variable, are valid.
     message : str
-        Empty on success, otherwise a diagnostic string.
+        Empty on success, otherwise a diagnostic string. This predicate does not raise for
+        malformed input.
     """
 
     box = _real_array(design_box)
@@ -194,4 +314,9 @@ def is_valid_design_box(
     return True, ""
 
 
-__all__ = ["is_binary_label_array", "is_valid_component_index", "is_valid_design_box"]
+__all__ = [
+    "is_binary_label_array",
+    "is_valid_component_index",
+    "is_valid_design_box",
+    "validate_integer",
+]

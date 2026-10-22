@@ -27,12 +27,11 @@ from designopt.sso.family import (
     CommonDesignOptions,
     CommonDesignResult,
     ConstraintPenaltyPolicy,
-    FamilyRegionQuery,
-    OptimizationResult,
     RandomGroupingOptions,
     ScoreGroupingMethod,
     SearchCache,
     SearchOutcome,
+    SubproblemResult,
     all_inclusive_bounds,
     box_commonality,
     clique_compatible_groups,
@@ -48,19 +47,35 @@ from designopt.sso.family import (
     validate_component_commonality,
     worst_incompatible_score_groups,
 )
-from designopt.sso.regions import BoundingBoxRegion, CandidateRegion, RegionQuery
+from designopt.sso.regions import (
+    BoundingBoxRegion,
+    CandidateRegion,
+    ConvexHullRegion,
+    RegionClassification,
+    RegionQuery,
+)
 
 
 @dataclass(frozen=True)
 class BoxRegion:
-    """Small test region implementing the candidate-region required interface."""
+    """Small family adapter: one exact box that implements the RegionQuery members."""
 
     lower_bounds: NDArray[np.float64]
     upper_bounds: NDArray[np.float64]
 
-    def contains(self, designs: NDArray[np.float64]) -> NDArray[np.bool_]:
-        """Classify designs against the interval bounds."""
-        return np.all((designs >= self.lower_bounds) & (designs <= self.upper_bounds), axis=1)
+    @property
+    def bounds(self) -> Box:
+        """Return the box as the declared domain."""
+        return Box(self.lower_bounds, self.upper_bounds)
+
+    @property
+    def membership_box(self) -> Box:
+        """Return the box; classify accepts no design outside it."""
+        return self.bounds
+
+    def classify(self, designs: NDArray[np.float64]) -> RegionClassification:
+        """Classify designs against the box, inclusively."""
+        return RegionClassification(*self.bounds.classify(designs))
 
 
 def interval_score(
@@ -100,34 +115,26 @@ def analytical_interval_region(
 
 @dataclass(frozen=True, slots=True)
 class IntervalRegion:
-    """One-dimensional candidate interval inside common design bounds."""
+    """One-dimensional candidate interval inside the common design domain [0, 3]."""
 
     feasible_lower: float
     feasible_upper: float
 
     @property
-    def lower_bounds(self) -> FloatArray:
-        """Return the shared design-space lower bound."""
-
-        return np.array([0.0])
+    def bounds(self) -> Box:
+        """Return the shared design domain."""
+        return Box([0.0], [3.0])
 
     @property
-    def upper_bounds(self) -> FloatArray:
-        """Return the shared design-space upper bound."""
+    def membership_box(self) -> Box:
+        """Return the domain, which contains the interval."""
+        return self.bounds
 
-        return np.array([3.0])
-
-    def classify(self, designs: FloatArray) -> tuple[NDArray[np.bool_], FloatArray]:
+    def classify(self, designs: FloatArray) -> RegionClassification:
         """Return exact interval membership and signed boundary score."""
-
         values = np.asarray(designs, dtype=np.float64)[:, 0]
         score = np.maximum(self.feasible_lower - values, values - self.feasible_upper)
-        return score <= 0.0, score
-
-    def contains(self, designs: FloatArray) -> NDArray[np.bool_]:
-        """Return interval membership for the candidate-region required interface."""
-
-        return self.classify(designs)[0]
+        return RegionClassification(score <= 0.0, score)
 
 
 class ThresholdRegion:
@@ -135,17 +142,14 @@ class ThresholdRegion:
 
     def __init__(self, scale: float) -> None:
         """Set the score scale independently of the physical membership boundary."""
-        self.lower_bounds = np.array([0.0])
-        self.upper_bounds = np.array([1.0])
+        self.bounds = Box([0.0], [1.0])
+        self.membership_box = self.bounds
         self.scale = scale
 
-    def contains(self, samples: np.ndarray) -> np.ndarray:
-        """Return membership from the physical threshold, independently of score scale."""
-        return (samples[:, 0] >= 0.0) & (samples[:, 0] <= 0.5)
-
-    def classify(self, samples: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    def classify(self, samples: np.ndarray) -> RegionClassification:
         """Return physical membership and the signed distance times its scale."""
-        return self.contains(samples), (samples[:, 0] - 0.5) * self.scale
+        inside = (samples[:, 0] >= 0.0) & (samples[:, 0] <= 0.5)
+        return RegionClassification(inside, (samples[:, 0] - 0.5) * self.scale)
 
 
 @dataclass(frozen=True)
@@ -153,22 +157,18 @@ class PhysicalInterval:
     """Reject x above .8 independently of the satisfying performance ranking score."""
 
     @property
-    def lower_bounds(self) -> FloatArray:
-        """Return the one-dimensional domain lower bound."""
-        return np.array([0.0])
+    def bounds(self) -> Box:
+        """Return the one-dimensional design domain."""
+        return Box([0.0], [1.0])
 
     @property
-    def upper_bounds(self) -> FloatArray:
-        """Return the one-dimensional domain upper bound."""
-        return np.array([1.0])
+    def membership_box(self) -> Box:
+        """Return the domain, which contains the accepted interval [0, 0.8]."""
+        return self.bounds
 
-    def contains(self, designs: FloatArray) -> np.ndarray:
-        """Return physical membership independently of the performance score."""
-        return designs[:, 0] <= 0.8
-
-    def classify(self, designs: FloatArray) -> tuple[np.ndarray, FloatArray]:
+    def classify(self, designs: FloatArray) -> RegionClassification:
         """Return authoritative physical membership and a satisfying performance score."""
-        return self.contains(designs), np.full(len(designs), -1.0)
+        return RegionClassification(designs[:, 0] <= 0.8, np.full(len(designs), -1.0))
 
 
 def _propose_invalid(
@@ -178,7 +178,7 @@ def _propose_invalid(
     upper: FloatArray,
     constraint: Callable[[FloatArray], FloatArray] | None,
     **options: object,
-) -> OptimizationResult:
+) -> SubproblemResult:
     """Return x=.9 after checking that numerical collaborators receive finite values.
 
     The deliberately fabricated solver cost cannot qualify the proposal. The family workflow
@@ -188,7 +188,7 @@ def _propose_invalid(
     assert np.isfinite(objective(proposal))
     if constraint is not None:
         assert np.all(np.isfinite(constraint(proposal)))
-    return OptimizationResult(proposal, -100.0)
+    return SubproblemResult(proposal, -100.0)
 
 
 def _return_constraint_point(
@@ -198,12 +198,12 @@ def _return_constraint_point(
     upper: FloatArray,
     constraint: Callable | None,
     **options: object,
-) -> OptimizationResult:
+) -> SubproblemResult:
     """Return .95 if .5 violates the active constraint."""
     point = np.array([0.5])
     if constraint is not None and np.any(constraint(point) > 0):
         point = np.array([0.95])
-    return OptimizationResult(point, objective(point))
+    return SubproblemResult(point, objective(point))
 
 
 def _family_fixture() -> list[BoundingBoxRegion]:
@@ -300,9 +300,15 @@ def test_component_bounds_and_common_design_edge_contracts() -> None:
     )
 
 
-def test_disjoint_sampling_proposals_do_not_certify_empty_common_region() -> None:
-    """Proposal boxes can be disjoint while both memberships admit the midpoint."""
-    regions = [
+def test_regions_without_membership_boxes_need_a_bounded_partner() -> None:
+    """An unbounded intersection raises; a bounded partner region lets the search proceed.
+
+    Both analytical regions accept every design, also outside their declared bounds [0, 1], so
+    neither has a membership box. Their disjoint proposal boxes prove nothing. Alone, they leave
+    the search box unbounded. With the box region [2, 3], the search box is [2, 3], and the
+    analytical region accepts the witness 2.5 outside its own declared bounds.
+    """
+    unbounded = [
         AnalyticalRegion(
             Box([0], [1]),
             score_function=lambda points: -np.ones(points.shape[0]),
@@ -316,22 +322,56 @@ def test_disjoint_sampling_proposals_do_not_certify_empty_common_region() -> Non
             consider_sampling_box=False,
         ),
     ]
-    bounds = common_bounds(regions)
-    assert bounds is not None
-    np.testing.assert_allclose(bounds, [[0], [1]], atol=1e-12)
+    with pytest.raises(ValueError, match="membership_box"):
+        find_common_design(unbounded)
+    bounded = BoundingBoxRegion(Box([0], [3]), Box([2], [3]))
     result = find_common_design(
-        regions, CommonDesignOptions(known_designs=[[0.5]], check_score_optimization=False)
+        [unbounded[0], bounded],
+        CommonDesignOptions(known_designs=[[2.5]], check_score_optimization=False),
     )
     assert result.feasible
+    np.testing.assert_allclose(result.design, [2.5], atol=1e-12)
+    np.testing.assert_allclose([result.lower_bounds, result.upper_bounds], [[2], [3]], atol=1e-12)
+
+
+def test_disjoint_fitted_boxes_in_one_domain_are_certified_infeasible() -> None:
+    """Fitted boxes [0, 0.2]^3 and [0.6, 1]^3 share the domain [0, 1]^3 but no design."""
+    domain = Box(np.zeros(3), np.ones(3))
+    regions = [
+        BoundingBoxRegion(domain, Box(np.zeros(3), np.full(3, 0.2))),
+        BoundingBoxRegion(domain, Box(np.full(3, 0.6), np.ones(3))),
+    ]
+    result = find_common_design(regions, CommonDesignOptions(rng=np.random.default_rng(0)))
+    assert result.certified_infeasible
+    assert result.evaluations == 0
+
+
+def test_hull_facet_tolerance_keeps_a_wedge_tip_box_uncertified() -> None:
+    """The hull accepts (-0.05, 0), 50 times its 1e-3 facet tolerance outside its vertex box.
+
+    The thin wedge (0, 0), (1, 0.01), (1, -0.01) has facets through its tip with slope 0.01. A
+    point 0.05 before the tip violates them by only 0.0005. The small box around (-0.05, 0) lies
+    outside the vertex box, but the two regions share that point, so no certificate is allowed.
+    """
+    domain = Box([-1.0, -1.0], [2.0, 2.0])
+    wedge = np.array([[0.0, 0.0], [1.0, 0.01], [1.0, -0.01]])
+    hull = ConvexHullRegion.fit(
+        domain, wedge, np.ones(3, dtype=bool), classification_tolerance=1e-3
+    )
+    tip_box = BoundingBoxRegion(domain, Box([-0.06, -0.01], [-0.04, 0.01]))
+    result = find_common_design(
+        [hull, tip_box],
+        CommonDesignOptions(known_designs=[[-0.05, 0.0]], check_score_optimization=False),
+    )
     assert not result.certified_infeasible
-    np.testing.assert_allclose(result.design, [0.5], atol=1e-12)
+    assert result.feasible
 
 
 def test_family_and_region_query_protocols_accept_concrete_boxes() -> None:
-    """Built-in regions satisfy the documented shared membership query input and result rules."""
+    """Built-in regions and a small adapter satisfy the shared membership query members."""
     region = _family_fixture()[0]
     assert isinstance(region, RegionQuery)
-    assert not isinstance(region, FamilyRegionQuery)
+    assert isinstance(BoxRegion(np.array([0.0]), np.array([1.0])), RegionQuery)
     assert find_common_design(
         [region],
         CommonDesignOptions(
@@ -348,7 +388,7 @@ def test_common_design_uses_active_samples_and_can_stop_before_optimization() ->
         analytical_interval_region(np.array([0.0]), np.array([2.0]), 0.5, 1.5, np.empty((0, 1))),
     )
 
-    def unexpected_optimizer(*args: object, **kwargs: object) -> OptimizationResult:
+    def unexpected_optimizer(*args: object, **kwargs: object) -> SubproblemResult:
         raise AssertionError("score optimization should have been skipped")
 
     result = find_common_design(
@@ -377,13 +417,13 @@ def test_common_design_binds_optimizer_score_and_constraint_options() -> None:
         constraint: Callable[[NDArray[np.float64]], NDArray[np.float64]] | None,
         *,
         marker: int,
-    ) -> OptimizationResult:
+    ) -> SubproblemResult:
         observed_markers.add(marker)
         np.testing.assert_allclose(initial_design, [0.75])
         np.testing.assert_allclose([lower_bounds, upper_bounds], [[0.0], [2.0]])
         assert constraint is not None
         assert constraint(initial_design)[0] <= 0.0
-        return OptimizationResult(initial_design, objective(initial_design), "injected")
+        return SubproblemResult(initial_design, objective(initial_design), "injected")
 
     result = find_common_design(
         regions,
@@ -449,9 +489,9 @@ def test_failed_refinement_preserves_feasible_incumbent(proposal: list[float]) -
         lower: FloatArray,
         upper: FloatArray,
         constraint: Callable | None,
-    ) -> OptimizationResult:
+    ) -> SubproblemResult:
         """Return the controlled unsuccessful refinement."""
-        return OptimizationResult(np.array(proposal), -100)
+        return SubproblemResult(np.array(proposal), -100)
 
     result = find_common_design(
         [region],
@@ -559,12 +599,12 @@ def test_score_optimizer_receives_finite_placeholders_for_engineering_signals() 
         upper: FloatArray,
         constraint: Callable[[FloatArray], FloatArray] | None,
         **options: object,
-    ) -> OptimizationResult:
+    ) -> SubproblemResult:
         """Record the solver-facing objective and constraint values at the midpoint."""
         assert constraint is not None
         received["constraint"] = constraint(np.array([0.5]))
         received["objective"] = objective(np.array([0.5]))
-        return OptimizationResult(initial, objective(initial))
+        return SubproblemResult(initial, objective(initial))
 
     find_common_design(
         [AnalyticalRegion(Box([0], [1]))],
@@ -583,11 +623,13 @@ def test_score_optimizer_receives_finite_placeholders_for_engineering_signals() 
 
 
 @pytest.mark.parametrize("stop", ["row-cap", "cancellation"])
-def test_common_design_stops_keep_the_configured_iteration_budget(stop: str) -> None:
-    """A score-row cap or cancellation preserves the seven-iteration budget field.
+def test_common_design_stops_report_the_effective_generation_limit(stop: str) -> None:
+    """A score-row cap or cancellation keeps the generation limit in effect, two, as budget.
 
-    One scored row has a positive deficit, so stopping retains an unresolved search result.
-    Evaluation count records actual row work; it must not replace the configured iteration limit.
+    The supplied ``maxiter=2`` replaces ``maximum_iterations=7`` as the generation limit of the
+    default differential-evolution search. One scored row has a positive deficit, so stopping
+    retains an unresolved search result. Evaluation count records actual row work; it must not
+    replace the generation limit.
     """
     scored_rows = []
 
@@ -601,14 +643,14 @@ def test_common_design_stops_keep_the_configured_iteration_budget(stop: str) -> 
         CommonDesignOptions(
             known_designs=[[0.25], [0.5], [0.75]],
             check_existing_samples=False,
-            check_score_optimization=False,
             maximum_iterations=7,
+            score_optimizer_options={"maxiter": 2},
             maximum_evaluations=1 if stop == "row-cap" else 3,
             cancellation=(lambda: bool(scored_rows)) if stop == "cancellation" else None,
             score_function=score,
         ),
     )
-    assert result.budget == 7
+    assert result.budget == 2
     assert result.evaluations == 1
     assert not result.feasible and not result.certified_infeasible
     assert result.reason == ("maximum-evaluations" if stop == "row-cap" else "cancelled")
@@ -785,6 +827,21 @@ def test_multidimensional_box_grouping_exposes_shared_bounds() -> None:
     assert grouping.assignment.groups == (0, 0, 1)
     assert grouping.bounds.shape == (2, 2, 2)
     np.testing.assert_allclose(grouping.bounds[:, :, 0], [[0.5, 0.25], [1.0, 1.0]])
+
+
+def test_box_grouping_reports_the_exact_intersection_of_kept_boxes() -> None:
+    """A later coordinate drops box B, so B no longer sets the group's lower bound.
+
+    With A = [0, 3] x [2, 3], B = [2, 3] x [0, 1], and C = A, the first coordinate chooses the
+    endpoint 2 from B, and the second keeps only A and C. Their intersection is [0, 3] x [2, 3].
+    """
+    # Each box is (lower vector, upper vector); the stack has shape (2, n_dimensions, n_variants).
+    a_box, b_box = ([0.0, 2.0], [3.0, 3.0]), ([2.0, 0.0], [3.0, 1.0])
+    boxes = np.stack([np.array(box) for box in (a_box, b_box, a_box)], axis=2)
+    grouping = group_boxes(boxes, ((0, 1),))[0]
+    assert grouping.assignment.groups == (0, 1, 0)
+    np.testing.assert_allclose(grouping.bounds[:, :, 0], [[0.0, 2.0], [3.0, 3.0]])
+    np.testing.assert_allclose(grouping.bounds[:, :, 1], [[2.0, 0.0], [3.0, 1.0]])
 
 
 def test_box_commonality_and_grouping_match_each_component_independently() -> None:
@@ -1026,12 +1083,17 @@ def test_clique_random_and_score_heuristics_return_feasible_covers() -> None:
         assert len(result.designs) == 2
         for variant, group in enumerate(result.assignment.groups):
             witness = np.asarray(result.designs[group])[None, :]
-            assert regions[variant].contains(witness)[0]
+            assert regions[variant].classify(witness).is_inside[0]
     assert clique.diagnostics.requested_method == "repeat-search"
     assert clique.diagnostics.selected_method == "repeat-search"
     assert clique.diagnostics.number_product_variants == 3
     assert clique.diagnostics.number_component_variants == 2
     assert clique.diagnostics.elapsed_seconds is not None
+    # A completed result keeps a read-only snapshot of the counters.
+    with pytest.raises(AttributeError, match="snapshot"):
+        clique.diagnostics.cache_hits = 0
+    with pytest.raises(AttributeError, match="snapshot"):
+        del clique.diagnostics.cache_hits
 
 
 @pytest.mark.parametrize(
@@ -1063,10 +1125,11 @@ def test_canonical_group_labels_keep_witnesses_with_their_variants(group: object
     """Group discovery order may differ from variant-first canonical label order."""
     regions = _family_fixture()
     if group is random_compatible_groups:
+        # Fixed fractions of the envelope: rows 0.1, 0.8, and 0.85 in the first envelope [0, 1].
         result = group(
             regions,
             options=RandomGroupingOptions(number_samples=3),
-            sampler=lambda low, high, n, rng: np.array([[0.1], [0.8], [0.85]]),
+            sampler=lambda low, high, n, rng: low + np.array([[0.1], [0.8], [0.85]]) * (high - low),
         )
     else:
         result = group(regions, common_design=_intersection_finder)
@@ -1123,7 +1186,7 @@ def test_clique_auto_selection_is_exercised_for_every_method() -> None:
         assert result.diagnostics.requested_method == "auto"
         assert result.diagnostics.selected_method == expected
         for variant, group in enumerate(result.assignment.groups):
-            assert regions[variant].contains(np.asarray(result.designs[group])[None, :])[0]
+            assert regions[variant].classify(result.designs[group][None, :]).is_inside[0]
 
 
 def test_clique_accepts_complete_common_design_options() -> None:
@@ -1287,38 +1350,13 @@ def test_clique_fallback_counts_completed_passes_including_cached_queries(
     assert repeated.diagnostics.cache_hits > first.diagnostics.cache_hits
 
 
-@pytest.mark.parametrize("method", ["pure-backtracking", "depth-level", "repeat-search"])
 @pytest.mark.parametrize("stop", ["query-cap", "cancellation"])
-def test_clique_interrupted_before_singleton_query_does_not_count_fallback(
-    method: str,
-    stop: str,
-    singleton_witness_problem: tuple[tuple[BoundingBoxRegion, ...], Callable],
-) -> None:
-    """An operation stopped before its singleton query reports no completed fallback pass."""
-    regions, finder = singleton_witness_problem
-    result = clique_compatible_groups(
-        regions,
-        common_design=finder,
-        options=CliqueSearchOptions(
-            method=method,
-            maximum_common_design_evaluations=0 if stop == "query-cap" else None,
-            cancellation=(lambda: True) if stop == "cancellation" else None,
-        ),
-    )
-    assert not result.complete
-    assert result.diagnostics.singleton_fallbacks == 0
-
-
-@pytest.mark.parametrize("method", ["pure-backtracking", "depth-level", "repeat-search"])
-@pytest.mark.parametrize("stop", ["query-cap", "cancellation"])
-def test_clique_interrupted_at_singleton_admission_does_not_count_fallback(
-    method: str, stop: str
-) -> None:
+def test_clique_interrupted_at_singleton_admission_does_not_count_fallback(stop: str) -> None:
     """A completed pair proof followed by denied singleton admission produces no fallback count.
 
     The two admitted intervals [0.2, 0.3] and [0.7, 0.8] are disjoint inside a shared proposal box.
     Their joint search supplies a manual infeasibility certificate. A one-query cap or cancellation
-    then stops the first singleton query within each selected clique method.
+    then stops the first singleton query. A stop before the singleton query cannot count either.
     """
     sites = np.array([[0.25], [0.75]])
     regions = tuple(
@@ -1350,7 +1388,6 @@ def test_clique_interrupted_at_singleton_admission_does_not_count_fallback(
         regions,
         common_design=finder,
         options=CliqueSearchOptions(
-            method=method,
             maximum_common_design_evaluations=1 if stop == "query-cap" else None,
             cancellation=(lambda: joint_completed) if stop == "cancellation" else None,
         ),
@@ -1396,6 +1433,25 @@ def test_random_grouping_empty_input_returns_no_groups_or_designs() -> None:
     empty = random_compatible_groups(())
     assert empty.assignment.groups == ()
     assert empty.designs == ()
+
+
+def test_random_grouping_samples_small_boxes_in_a_large_domain() -> None:
+    """Boxes [0.4, 0.5]^5 and [0.45, 0.55]^5 in the domain [0, 1]^5 form one group.
+
+    Samples from the proposal envelope [0.4, 0.55]^5 hit the shared box [0.45, 0.5]^5 with
+    probability (1/3)^5, about 41 of the 10,000 default samples. The domain itself would give
+    probability 0.05^5, about 3e-7 per sample.
+    """
+    domain = Box(np.zeros(5), np.ones(5))
+    regions = [
+        BoundingBoxRegion(domain, Box(np.full(5, 0.40), np.full(5, 0.50))),
+        BoundingBoxRegion(domain, Box(np.full(5, 0.45), np.full(5, 0.55))),
+    ]
+    result = random_compatible_groups(regions, rng=np.random.default_rng(0))
+    assert result.complete
+    assert result.assignment.groups == (0, 0)
+    assert all(region.classify(result.designs[0][None, :]).is_inside[0] for region in regions)
+    np.testing.assert_allclose(result.bounds[0], [np.full(5, 0.45), np.full(5, 0.5)])
 
 
 def test_random_grouping_forwards_sampler_options() -> None:
@@ -1563,7 +1619,7 @@ def test_oversized_sampler_is_rejected_before_region_classification(batch_kind: 
     class UnqueriedRegion(ThresholdRegion):
         """Fail if oversized rows cross the sampler validation boundary."""
 
-        def classify(self, samples: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        def classify(self, samples: np.ndarray) -> RegionClassification:
             """An invalid sampler batch must not reach native region classification."""
             pytest.fail("oversized sampler reached region classification")
 
@@ -1593,14 +1649,14 @@ def test_score_heuristic_removes_worst_and_forwards_options() -> None:
         constraint: Callable[[FloatArray], FloatArray] | None,
         *,
         marker: int,
-    ) -> OptimizationResult:
+    ) -> SubproblemResult:
         del initial, constraint
         markers.append(marker)
         candidates = np.array([[0.75], [2.5]])
         candidates = candidates[np.all((candidates >= lower) & (candidates <= upper), axis=1)]
         costs = np.array([objective(candidate) for candidate in candidates])
         index = int(np.argmin(costs))
-        return OptimizationResult(candidates[index], float(costs[index]), marker)
+        return SubproblemResult(candidates[index], float(costs[index]), marker)
 
     options = CommonDesignOptions(
         check_existing_samples=False,

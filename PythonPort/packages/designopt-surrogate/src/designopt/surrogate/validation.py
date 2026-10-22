@@ -72,6 +72,23 @@ generator through calling code.
 class CrossValidationFold(ImmutableArrayRecord):
     """Training, validation, model, prediction, and metrics for one fold.
 
+    Parameters
+    ----------
+    fold : int
+        Zero-based fold index.
+    design_training, measure_training : ndarray
+        Rows used to fit this fold's model.
+    design_validation, measure_validation : ndarray
+        Withheld rows of this fold.
+    model : TrainableModel
+        Model fitted without the withheld rows.
+    predicted_measure_validation : ndarray of shape (n_validation, n_outputs)
+        Predicted means of the withheld rows.
+    metrics : RegressionMetrics
+        Metrics of the withheld rows, with the diagnostic weights when supplied.
+
+    Notes
+    -----
     A fold is a group withheld from this training fit and then used to assess its
     predictions.
     """
@@ -90,8 +107,28 @@ class CrossValidationFold(ImmutableArrayRecord):
 class CrossValidationResult(ImmutableArrayRecord):
     """Out-of-fold predictions, fold details, and the fitted all-data model.
 
-    ``folds`` is empty when ``save_only_performance_metrics`` is true.  Fold
-    metrics remain available through ``fold_metrics`` in either mode, and the compact
+    Parameters
+    ----------
+    predictions : ndarray of shape (n_samples, n_outputs)
+        Out-of-fold predicted means in the original row order.
+    true_measures : ndarray of shape (n_samples, n_outputs)
+        Supplied measures.
+    fold_index : ndarray of int64, shape (n_samples,)
+        Zero-based fold of each row.
+    metrics : RegressionMetrics
+        Metrics of all out-of-fold predictions.
+    model : TrainableModel
+        Model refitted to all rows after validation.
+    fold_metrics : tuple of RegressionMetrics
+        Metrics of each fold, in fold order.
+    folds : tuple of CrossValidationFold
+        Fold records. Empty when ``save_only_performance_metrics`` is true.
+    save_only_performance_metrics : bool
+        The requested record mode.
+
+    Notes
+    -----
+    Fold metrics remain available through ``fold_metrics`` in either mode. The compact
     output keeps the same result type.
 
     An out-of-fold prediction comes from a model trained without that observation's
@@ -116,6 +153,30 @@ class UncertaintyThresholdResult(ImmutableArrayRecord):
     It remains None with ``status='NoErrorsObserved'`` when all checked labels agree.
     ``tested_rows``, ``error_count``, and ``tested_absolute_score_range`` describe
     the checked sample. This evidence does not certify unchecked designs.
+
+    Parameters
+    ----------
+    threshold : float or None
+        Largest absolute predicted score among misclassified rows, or None.
+    validation_designs : ndarray of shape (n_rows, n_dimensions)
+        Checked designs.
+    evaluated_measures, predicted_measures : ndarray of shape (n_rows, n_outputs)
+        Observed measures and predicted means.
+    evaluated_score, predicted_score : ndarray of shape (n_rows,)
+        Ranking scores from the observed and predicted deficits. An observed rejection
+        (``+inf`` measure) gives a positive-infinity score.
+    evaluated_label, predicted_label : ndarray of bool, shape (n_rows,)
+        True when the row satisfies the requirements.
+    is_misclassified : ndarray of bool, shape (n_rows,)
+        True where the two labels differ.
+    status : {"ObservedErrors", "NoErrorsObserved"}
+        Whether any row was misclassified.
+    tested_rows, error_count : int
+        Checked rows and misclassified rows.
+    tested_absolute_score_range : tuple of float
+        Smallest and largest absolute predicted score among checked rows.
+    conversion_policy, scoring_policy : policy or None
+        The policies used, with the frozen normalization.
     """
 
     threshold: float | None
@@ -139,6 +200,28 @@ class UncertaintyThresholdResult(ImmutableArrayRecord):
 class UncertaintyValidationIteration(ImmutableArrayRecord):
     """New bottom-up evaluations made during one score-stratified batch.
 
+    Parameters
+    ----------
+    iteration : int
+        One-based batch number.
+    evaluated_samples : ndarray of shape (n_batch, n_dimensions)
+        Candidates evaluated in this batch.
+    performance, physical_feasibility : ndarray or None
+        Bottom-up response groups of the batch. None when the mapping did not return
+        the group.
+    mapping_metadata : object or None
+        Bottom-up mapping metadata of the batch.
+    predicted_deficit : ndarray of shape (n_batch, n_outputs)
+        Predicted deficits of the batch.
+    predicted_score, evaluated_score : ndarray of shape (n_batch,)
+        Predicted and observed ranking scores.
+    predicted_label, evaluated_label : ndarray of bool, shape (n_batch,)
+        Predicted and observed satisfaction labels.
+    checked_indices : ndarray of int64, shape (n_batch,)
+        Positions of the batch in the score-sorted candidate pool.
+
+    Notes
+    -----
     Score stratification selects candidates across ordered score ranks rather than
     assuming error changes monotonically.
     """
@@ -169,6 +252,38 @@ class UncertaintyScoreSearchResult(ImmutableArrayRecord):
     ``evaluation_budget`` records the caller's physical-row budget.
     ``evaluation_batch_size`` bounds physical rows per mapping call. Candidate
     prediction remains separate from expensive physical evaluation.
+
+    Parameters
+    ----------
+    threshold : float or None
+        Largest absolute predicted score among observed errors, or None.
+    sampling_box : Box
+        Box from which the candidates were drawn.
+    candidate_designs : ndarray of shape (candidate_count, n_dimensions)
+        Candidates sorted by absolute predicted score.
+    predicted_deficit : ndarray of shape (candidate_count, n_outputs)
+        Predicted deficits, in sorted order.
+    predicted_score : ndarray of shape (candidate_count,)
+        Predicted ranking scores, in sorted order.
+    predicted_label : ndarray of bool, shape (candidate_count,)
+        Predicted satisfaction labels, in sorted order.
+    evaluated_score : ndarray of shape (candidate_count,)
+        Observed scores of checked candidates. NaN marks an unchecked candidate.
+    evaluated_label : ndarray of float, shape (candidate_count,)
+        Observed labels of checked candidates as 1.0 (satisfied) or 0.0. NaN marks an
+        unchecked candidate, so the array uses float storage.
+    iterations : tuple of UncertaintyValidationIteration
+        One record per evaluation batch.
+    status : {"ObservedErrors", "NoErrorsObserved"}
+        Whether any checked candidate was misclassified.
+    tested_rows, error_count : int
+        Checked candidates and misclassified candidates.
+    tested_absolute_score_range : tuple of float
+        Smallest and largest absolute predicted score among checked candidates.
+    candidate_count, evaluation_budget, evaluation_batch_size : int
+        The requested pool size, row budget, and batch size.
+    conversion_policy, scoring_policy : policy or None
+        The policies used, with the frozen normalization.
     """
 
     threshold: float | None
@@ -199,7 +314,7 @@ def cross_validate(
     data_validation_partition: int | Sequence[int] | NDArray[np.integer] = 5,
     save_only_performance_metrics: bool = False,
     shuffle: bool = True,
-    rng: np.random.Generator | None = None,
+    rng: np.random.Generator | int | None = None,
     logging_level: int | str | None = None,
     n_predictors: int | None = None,
     training_weights: FloatArray | None = None,
@@ -207,7 +322,11 @@ def cross_validate(
     fit_metadata: FitMetadataPolicy | None = None,
     fit_adapter: FitAdapter | None = None,
 ) -> CrossValidationResult:
-    """Fit deterministic (reproducible for the same inputs) folds without depending on scikit-learn.
+    """Estimate out-of-fold prediction error with reproducible folds.
+
+    Without ``rng``, the folds are deterministic (reproducible for the same inputs). An
+    integer ``rng`` seed is also reproducible. The function does not depend on
+    scikit-learn.
 
     Parameters
     ----------
@@ -231,17 +350,20 @@ def cross_validate(
     shuffle : bool, default=True
         Randomize sample order before assigning balanced scalar-count folds.
         Explicit assignment vectors are never shuffled.
-    rng : numpy.random.Generator, optional
-        Generator used only for shuffled scalar-count folds. Omission uses a
-        new generator seeded with :data:`CROSS_VALIDATION_PARTITION_SEED` so
-        the partition is reproducible across calls.
+    rng : numpy.random.Generator | int | None
+        Generator used only for shuffled scalar-count folds. Omission uses a new
+        generator seeded with :data:`CROSS_VALIDATION_PARTITION_SEED`, so the
+        partition is reproducible across calls. An integer seed creates a new
+        generator through ``numpy.random.default_rng``.
     logging_level : int, str, or None, optional
         Standard logging severity used for one progress message per fold. No
         progress messages are emitted when omitted or ``"off"``. An invalid value
         raises ``ValueError``, as in the learning trainers.
     training_weights : ndarray, optional
-        Observation vector or covariance matrix passed to each fit. Covariance
-        matrices are subset on both training-row axes; final fitting uses all rows.
+        Observation vector or covariance matrix passed to each fit as the keyword
+        ``sample_weight``. Covariance matrices are subset on both training-row axes;
+        final fitting uses all rows. The model's ``fit`` must accept ``sample_weight``,
+        as every built-in weighted model does; otherwise supply ``fit_adapter``.
     diagnostic_weights : ndarray of shape (n_samples,), optional
         Independent nonnegative reporting weights, subset for fold metrics.
         Every held-out fold must contain positive diagnostic weight mass.
@@ -259,19 +381,28 @@ def cross_validate(
     Returns
     -------
     CrossValidationResult
-        Out-of-fold predictions in original sample order, normalized zero-based (first index is 0)
-        fold indices, aggregate and fold metrics, optional fold records, and a
-        model refitted to all supplied data.
+        Out-of-fold predictions in original sample order, normalized zero-based
+        (first index is 0) fold indices, aggregate and fold metrics, optional fold
+        records, and a model refitted to all supplied data.
 
-    A scalar partition specification creates that many balanced folds.  A
-    one-dimensional integer specification assigns each sample to a fold;
-    arbitrary positive labels are normalized in first-appearance order.
+    Raises
+    ------
+    ValueError
+        If the data are not finite paired matrices, the partition is invalid, the
+        weights are misaligned or invalid, a fold has no positive diagnostic weight,
+        ``logging_level`` is invalid, or a fold prediction is malformed.
+    TypeError
+        If ``save_only_performance_metrics`` is not Boolean.
 
     Notes
     -----
     Assign or validate folds, fit each training subset, and write held-out predictions
     back to their original rows. Subset training weights and diagnostic weights
     independently. Fit a final model to all observations after validation.
+
+    A scalar partition specification creates that many balanced folds. A
+    one-dimensional integer specification assigns each sample to a fold;
+    arbitrary positive labels are normalized in first-appearance order.
 
     A fold is a group withheld from fitting and then used to assess predictions.
     Repeating the fit across withheld folds is cross-validation. Predictions for a fold
@@ -298,7 +429,7 @@ def cross_validate(
         number_folds = int(partition)
         if not 2 <= number_folds <= x.shape[0]:
             raise ValueError("partition count must be between two and the sample count")
-        generator = np.random.default_rng(CROSS_VALIDATION_PARTITION_SEED) if rng is None else rng
+        generator = np.random.default_rng(CROSS_VALIDATION_PARTITION_SEED if rng is None else rng)
         order = generator.permutation(x.shape[0]) if shuffle else np.arange(x.shape[0])
         folds = np.empty(x.shape[0], dtype=np.int64)
         folds[order] = np.arange(x.shape[0]) % number_folds
@@ -352,8 +483,21 @@ def cross_validate(
     def fit_rows(indices: np.ndarray) -> TrainableModel:
         """Fit a fresh model with metadata selected on both covariance axes.
 
+        Parameters
+        ----------
+        indices : ndarray of int
+            Rows of the training data to fit.
+
+        Returns
+        -------
+        TrainableModel
+            A new model from ``model_factory``, fitted to the selected rows.
+
+        Notes
+        -----
         An adapter is a function supplied by the caller to fit the model with its
-        selected data.
+        selected data. Without one, the model's ``fit`` receives the weights as
+        ``sample_weight`` and the metadata as ``fit_metadata``, and only when they exist.
         Matrix weights require selection on both row axes to preserve observation
         pairing.
         """
@@ -365,27 +509,13 @@ def cross_validate(
         selected_metadata = metadata.subset(indices, x.shape[0])
         model = model_factory()
         if fit_adapter is not None:
-            model = fit_adapter(model, x[indices], y[indices], weights, selected_metadata)
-        elif (
-            weights is None
-            and not selected_metadata.static_options
-            and not selected_metadata.row_metadata
-        ):
-            model = model.fit(x[indices], y[indices])
-        else:
-            from inspect import signature
-
-            parameters = signature(model.fit).parameters
-            keywords: dict[str, object] = {}
-            if weights is not None:
-                weight_name = (
-                    "sample_weights" if "sample_weights" in parameters else "sample_weight"
-                )
-                keywords[weight_name] = weights
-            if selected_metadata.static_options or selected_metadata.row_metadata:
-                keywords["fit_metadata"] = selected_metadata
-            model = model.fit(x[indices], y[indices], **keywords)
-        return model
+            return fit_adapter(model, x[indices], y[indices], weights, selected_metadata)
+        keywords: dict[str, object] = {}
+        if weights is not None:
+            keywords["sample_weight"] = weights
+        if selected_metadata.static_options or selected_metadata.row_metadata:
+            keywords["fit_metadata"] = selected_metadata
+        return model.fit(x[indices], y[indices], **keywords)
 
     predictions = np.empty_like(y)
     fold_records: list[CrossValidationFold] = []
@@ -404,7 +534,7 @@ def cross_validate(
         metrics = regression_metrics(
             y[held_out],
             fold_prediction,
-            sample_weights=None if diagnostics is None else diagnostics[held_out],
+            sample_weight=None if diagnostics is None else diagnostics[held_out],
             n_predictors=predictors,
         )
         fold_metrics.append(metrics)
@@ -429,7 +559,7 @@ def cross_validate(
         metrics=regression_metrics(
             y,
             predictions,
-            sample_weights=diagnostics,
+            sample_weight=diagnostics,
             n_predictors=n_predictors
             if n_predictors is not None
             else getattr(fitted, "n_predictors", None),
@@ -461,8 +591,9 @@ def _frozen_conversion(
     Returns
     -------
     DeficitConversionPolicy
-        Policy with one fixed normalization factor per output. A policy that already
-        uses fixed normalization is returned unchanged.
+        Policy with one fixed normalization factor per output and
+        ``reject_positive_infinity=True``. A policy that already has both settings is
+        returned unchanged.
 
     Notes
     -----
@@ -470,6 +601,10 @@ def _frozen_conversion(
     Inferring separate divisors for observations and predictions would change their scale.
     Resolve the divisor from the observed reference once, then reuse it for both scores.
     This keeps classification comparisons and error thresholds in common normalized units.
+    An evaluated measure of ``+inf`` is the bottom-up model's rejection signal, so the policy
+    rejects it in every column, whatever the limits. Predictions and retained training
+    measures are finite, so this rule changes only evaluated deficits. The returned policy
+    therefore reproduces every deficit that the caller computes with it.
     """
     conversion = policy or DeficitConversionPolicy(
         lower_limit=lower_limits, upper_limit=upper_limits
@@ -477,6 +612,8 @@ def _frozen_conversion(
     if conversion.normalize_with_measure:
         _, factor = conversion.convert(_real_numeric_array(reference, "normalization_reference"))
         conversion = replace(conversion, normalization_factor=factor, normalize_with_measure=False)
+    if not conversion.reject_positive_infinity:
+        conversion = replace(conversion, reject_positive_infinity=True)
     return conversion
 
 
@@ -507,10 +644,10 @@ def validate_uncertainty_threshold(
     lower_limits, upper_limits : array_like, optional
         Inclusive measure limits accepted by :func:`measure_to_deficit`; NaN
         retains its unavailable-limit marker semantics.
-
     conversion_policy : DeficitConversionPolicy, optional
         Normalization and directional limit weights. If supplied, override the limit
-        arguments. Freeze normalization to the observed reference.
+        arguments. Freeze normalization to the observed reference. The policy used and
+        returned sets ``reject_positive_infinity=True``.
     scoring_policy : DeficitScoringPolicy, optional
         Requirement weights and aggregation applied to every data source.
     normalization_reference : ndarray, optional
@@ -526,11 +663,11 @@ def validate_uncertainty_threshold(
         when no error is observed. Counts and the checked absolute-score range
         describe the supplied validation sample.
 
-    A missing threshold means no error boundary was observed. It does not imply
-    that unchecked predictions are reliable. Use physical evaluation by default
-    when a caller requires a fidelity decision. For an observed threshold, treat
-    abs(score) <= threshold as uncertain. This envelope does not certify
-    unsampled designs.
+    Raises
+    ------
+    ValueError
+        If the designs are not finite, the measures contain NaN or are misaligned, the
+        prediction is malformed or has another shape, or a policy rejects the data.
 
     Notes
     -----
@@ -538,8 +675,14 @@ def validate_uncertainty_threshold(
     then compare inclusive classifications. Take the largest absolute predicted score
     among errors. No observed error leaves the threshold unavailable.
 
-    Misclassification means observed and predicted responses produce different inside-
-    or-outside labels.
+    A missing threshold means no error boundary was observed. It does not imply
+    that unchecked predictions are reliable. Use physical evaluation by default
+    when a caller requires a fidelity decision. For an observed threshold, treat
+    abs(score) <= threshold as uncertain. This envelope does not certify
+    unsampled designs.
+
+    Misclassification means observed and predicted responses produce different
+    inside-or-outside labels.
     A fixed normalization reference supplies one common divisor for both sources. The
     error envelope bounds observed error scores only.
     """
@@ -573,7 +716,6 @@ def validate_uncertainty_threshold(
     scoring = scoring_policy or DeficitScoringPolicy()
     predicted_deficit, _ = conversion.convert(prediction)
     evaluated_deficit, _ = conversion.convert(evaluated)
-    evaluated_deficit[np.isposinf(evaluated)] = np.inf
     predicted_label, predicted_score = scoring.score(predicted_deficit)
     evaluated_label, evaluated_score = scoring.score(evaluated_deficit)
     misclassified = predicted_label != evaluated_label
@@ -610,7 +752,7 @@ def find_uncertainty_score(
     sampling_options: Mapping[str, object] | None = None,
     number_candidate_samples: int = 100_000,
     evaluation_batch_size: int = 64,
-    rng: np.random.Generator | None = None,
+    rng: np.random.Generator | int | None = None,
     maximum_evaluations: int = 500,
     conversion_policy: DeficitConversionPolicy | None = None,
     scoring_policy: DeficitScoringPolicy | None = None,
@@ -624,7 +766,7 @@ def find_uncertainty_score(
         Evaluator used for a bounded score-stratified candidate subset. Available
         response groups must be real and contain no NaN. Signed infinities retain
         their physical-response meaning; predictions and training data stay finite.
-    model : SurrogateModel
+    model : RetainedPredictionModel
         Fitted model retaining aligned training designs and measures.
     lower_limits, upper_limits : array_like
         Inclusive limits used consistently for training, predicted, and
@@ -639,22 +781,23 @@ def find_uncertainty_score(
         Keyword arguments forwarded to ``sampling_function``.
     number_candidate_samples : int, default=100000
         Positive candidate-pool size. The result keeps the sorted pool and five
-        aligned score arrays, about ``8 * number_candidate_samples * (n_dimensions
-        + n_outputs + 5)`` bytes.
+        aligned score arrays, about
+        ``8 * number_candidate_samples * (n_dimensions + n_outputs + 5)`` bytes.
     evaluation_batch_size : int, default=64
         Maximum physical rows per bottom-up mapping call. This controls batch
         storage independently of the total physical-evaluation budget.
-    rng : numpy.random.Generator, optional
+    rng : numpy.random.Generator | int | None
         Random source for candidate sampling; a new default generator is created
         when omitted.
-
+        An integer seed creates a new generator through ``numpy.random.default_rng``.
     maximum_evaluations : int, default=500
         Hard expensive-row budget over the candidate pool; unchecked results are
         NaN. No observed misclassification returns threshold None and an explicit
         status. The default limits cost; it is not a statistical guarantee.
     conversion_policy : DeficitConversionPolicy, optional
         Normalization and directional limit weights. If supplied, override the limit
-        arguments. Freeze normalization to the observed reference.
+        arguments. Freeze normalization to the observed reference. The policy used and
+        returned sets ``reject_positive_infinity=True``.
     scoring_policy : DeficitScoringPolicy, optional
         Requirement weights and aggregation applied to every data source.
     normalization_reference : ndarray, optional
@@ -671,21 +814,28 @@ def find_uncertainty_score(
         entries in both evaluated arrays remain NaN. Checked rows without errors
         report ``NoErrorsObserved`` and leave the threshold unavailable.
 
-    Candidates are sorted by absolute predicted score and up to
-    ``maximum_evaluations`` (default 500) evenly spaced ranks are evaluated.
-    Every candidate is checked when the pool fits that budget. This makes no
-    monotone-error assumption. The threshold is the maximum observed error
-    score, or None if none is observed, consistent with the standalone validator.
-    An unavailable threshold must not imply trust: use physical evaluation by
-    default. Any empirical trust policy requires an explicit caller decision.
-    Unchecked NaN rows report coverage explicitly. This finite-sample diagnostic
-    does not certify unsampled designs.
+    Raises
+    ------
+    ValueError
+        If a count is not a positive integer, ``measure_choice`` names no response
+        group, the model data, sampler output, predictions, or mapping outputs are
+        invalid, or the evaluated and predicted widths differ.
+    TypeError
+        If the mapping result has an unsupported form.
 
     Notes
     -----
     Sort candidates by absolute predicted score and evaluate bounded, evenly spaced
     ranks. Compare observed and predicted labels on the shared score scale without
     assuming errors vary monotonically.
+
+    Up to ``maximum_evaluations`` (default 500) evenly spaced ranks are evaluated.
+    Every candidate is checked when the pool fits that budget. The threshold is the
+    maximum observed error score, or None if none is observed, consistent with the
+    standalone validator. An unavailable threshold must not imply trust: use physical
+    evaluation by default. Any empirical trust policy requires an explicit caller
+    decision. Unchecked NaN rows report coverage explicitly. This finite-sample
+    diagnostic does not certify unsampled designs.
 
     Score stratification selects evenly spaced positions across ordered absolute
     predicted scores.
@@ -719,7 +869,7 @@ def find_uncertainty_score(
         training_designs,
         train_label if np.any(train_label) else None,
     )
-    generator = np.random.default_rng() if rng is None else rng
+    generator = np.random.default_rng(rng)
     candidates = _draw_box_sample(
         sampling_function, sampling_box, number_candidate_samples, generator, sampling_options
     )
@@ -752,7 +902,6 @@ def find_uncertainty_score(
         if measures.shape[1] != predicted_measures.shape[1]:
             raise ValueError("evaluated and predicted measure widths must match")
         deficit, _ = conversion.convert(measures)
-        deficit[np.isposinf(measures)] = np.inf
         label_batch, score_batch = scoring.score(deficit)
         evaluated_label[check] = label_batch
         evaluated_score[check] = score_batch

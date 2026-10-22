@@ -49,11 +49,12 @@ def style_axes(axes: Axes, *, font_size: float = 11.0, grid: bool = True) -> Axe
     Returns
     -------
     matplotlib.axes.Axes
-        The same modified axes.
+        The same modified axes, so the caller can pass it to another operation.
 
-    Set tick and label sizes and increase the title size. Apply the optional translucent grid
-    and resize existing legend text. Return the same axes so the caller can pass it to another
-    operation.
+    Notes
+    -----
+    Set tick and x/y label sizes to ``font_size`` and the title size to ``font_size + 1``.
+    Apply the optional translucent grid (opacity 0.25) and resize existing legend text.
     """
     axes.tick_params(labelsize=font_size)
     axes.xaxis.label.set_fontsize(font_size)
@@ -228,8 +229,10 @@ def legend_valid(
     ValueError
         If handles and labels have different lengths.
 
-    Omit detached artists, ``None`` artists, and empty labels. If no valid pair remains, return
-    ``None``. Otherwise, pass ``legend_options`` to :meth:`matplotlib.axes.Axes.legend`.
+    Notes
+    -----
+    Omit detached artists, ``None`` artists, and empty labels; a detached artist no longer
+    belongs to a figure. Pass ``legend_options`` to :meth:`matplotlib.axes.Axes.legend`.
     """
 
     if len(handles) != len(labels):
@@ -261,11 +264,14 @@ def set_figure_size(
     figure : matplotlib.figure.Figure
         Figure to resize.
     size : sequence of float
-        Positive width and height.
+        Two positive finite values: width and height.
     units : str, default="inches"
-        Inches, centimetres, millimetres, or pixels.
+        Inches, centimetres, millimetres, or pixels. Accepted spellings include ``"in"``,
+        ``"cm"``, ``"mm"``, ``"px"``, and the full singular and plural names, in any letter
+        case.
     position : sequence of float, optional
-        graphical user interface (GUI)-window x/y location in the same units.
+        Two finite x/y coordinates of the window in the same units. The window belongs to
+        the graphical user interface (GUI) of the Matplotlib display implementation.
 
     Returns
     -------
@@ -277,10 +283,10 @@ def set_figure_size(
     ValueError
         If size or position has an invalid shape or finite range, or units is unsupported.
 
-    Provide positive width and height in inches, centimetres, millimetres, or pixels through
-    ``size``. Pixel conversion uses the figure's dots-per-inch (DPI) setting. Provide x and y
-    window coordinates in the same units through ``position``. If the selected Matplotlib
-    display implementation supports window movement, apply the position. Return the same figure.
+    Notes
+    -----
+    The position is applied only when the selected Matplotlib display implementation supports
+    window movement. A noninteractive canvas keeps its size change and ignores the position.
     """
 
     values = np.asarray(size, dtype=float).reshape(-1)
@@ -308,7 +314,7 @@ def _set_figure_position(
     position: Sequence[float],
     units: str,
 ) -> None:
-    """Set the graphical user interface (GUI) window position when the backend supports movement.
+    """Move the graphical user interface (GUI) window when the display backend supports it.
 
     Parameters
     ----------
@@ -437,26 +443,17 @@ def save_print_figure(
     size: Sequence[float] | None = None,
     position: Sequence[float] | None = None,
     color: object = "white",
-    renderer: str | None = None,
     paper_type: str = "A4",
-    paper_position_mode: str = "manual",
     paper_orientation: str = "current",
     print_format: Iterable[str] = ("png",),
     resolution: int | None = None,
-    content_type: str = "auto",
-    page_layout: str = "figure",
-    eps_level: int = 3,
-    eps_preview: bool = True,
     eps_bounding_box: str = "tight",
-    eps_color_space: str = "rgb",
     figure_options: Mapping[str, object] | None = None,
 ) -> tuple[Path, ...]:
-    """Save a figure using supported portable print controls.
+    """Save a figure using a portable set of export controls.
 
-    Validate controls before changing the figure. After a failed export, restore figure size,
-    background color, and properties selected through ``figure_options``. Preserve completed files.
-    Supported graphical user interface (GUI) window movement can remain after failure.
-    Successful exports retain the selected figure settings.
+    Validate controls before changing the figure. Successful exports retain the selected
+    figure settings. A failed export restores the figure settings; the Notes give the details.
 
     Parameters
     ----------
@@ -472,28 +469,18 @@ def save_print_figure(
         Two-value physical graphical user interface (GUI)-window origin.
     color : color-like, default="white"
         Figure background color applied before export.
-    renderer : {"auto"}, optional
-        Portable automatic renderer; nondefault requests are rejected.
     paper_type : str, default="A4"
         Nonempty paper name used for oriented Encapsulated PostScript (EPS) output.
-    paper_position_mode : {"manual", "auto"}, default="manual"
-        Only ``"manual"`` is supported through this portable interface.
     paper_orientation : {"current", "portrait", "landscape"}, default="current"
         Orientation used for EPS output when not ``"current"``.
     print_format : iterable of str, default=("png",)
-        Requested portable raster/vector formats. Case and leading dots are ignored.
+        Requested formats: ``"jpg"`` (or ``"jpeg"``), ``"png"``, ``"tif"`` (or ``"tiff"``),
+        ``"tif-compressed"``, ``"pdf"``, ``"eps"``, and ``"svg"``. Case and leading dots are
+        ignored.
     resolution : int, optional
         Pixel-image dots per inch (DPI); ``None`` or zero uses the current figure DPI.
-    content_type, page_layout : str
-        Only ``"auto"`` content and ``"figure"`` layout are supported.
-    eps_level : {2, 3}, default=3
-        Nondefault language-level requests are rejected.
-    eps_preview : bool, default=True
-        Nondefault preview requests are rejected.
     eps_bounding_box : {"tight", "loose"}, default="tight"
-        Bounding-box mode used for EPS output.
-    eps_color_space : {"rgb", "cmyk"}, default="rgb"
-        Nondefault color-space requests are rejected.
+        Bounding-box mode used for EPS output. ``"loose"`` requires EPS output.
     figure_options : mapping, optional
         Properties applied through :meth:`Figure.set` before saving.
 
@@ -504,10 +491,8 @@ def save_print_figure(
 
     Raises
     ------
-    TypeError
-        If eps_preview is not Boolean.
     ValueError
-        If an option or destination is invalid or requests an unsupported portable control.
+        If an option, a format, or a destination is invalid.
     OSError
         If filesystem staging or replacement fails.
     BaseExceptionGroup
@@ -515,53 +500,35 @@ def save_print_figure(
 
     Notes
     -----
-    Nondefault renderer, content type, page layout, paper-position mode, EPS language level,
-    preview and color-space requests are rejected because Matplotlib cannot implement those
-    controls through this application programming interface (API). Matplotlib format, DPI,
-    bounding-box and EPS orientation controls affect the exported file. Reopenable figure files and
-    Enhanced Metafile (EMF) saved files are intentionally not created. All formats render to
-    temporary files before committing completed outputs. Handled rendering or commit failures
-    preserve prior destination bytes and remove newly created outputs. Recovery failures retain
-    backups as described by :func:`designopt.core.io.outputs.staged_output_files`. A failed
-    export restores figure size, background color, and properties selected through
-    ``figure_options``. Supported GUI window movement can remain after export failure.
-    The exporter stores those property values for recovery but does not store the GUI window
-    position.
+    Print controls for renderer, content type, page layout, paper-position mode,
+    EPS language level, EPS preview, EPS color space, and black-and-white EPS output
+    (``eps-b&w``) have no counterpart in the Matplotlib export interface, so this function does
+    not offer them. For grayscale EPS output, give the artists gray colors and request
+    ``"eps"``. Matplotlib format, DPI, bounding-box and EPS orientation controls affect the
+    exported file. Reopenable figure files and Enhanced Metafile (EMF) saved files are intentionally
+    not created.
+
+    All formats render to temporary files before committing completed outputs. Handled
+    rendering or commit failures preserve prior destination bytes and remove newly created
+    outputs. Recovery failures retain backups as described by
+    :func:`designopt.core.io.outputs.staged_output_files`. A failed export restores figure
+    size, background color, and properties selected through ``figure_options``. The exporter
+    does not store the window position of the graphical user interface (GUI), so a supported
+    window movement can remain after an export failure.
     """
 
-    normalized_content = content_type.casefold()
-    if normalized_content not in {"auto", "image", "vector"}:
-        raise ValueError("content_type must be 'auto', 'image', or 'vector'")
-    normalized_layout = page_layout.casefold().replace("full-page", "fillpage")
-    if normalized_layout not in {"figure", "bestfit", "fillpage"}:
-        raise ValueError("page_layout must be 'figure', 'bestfit', or 'fillpage'")
     normalized_orientation = paper_orientation.casefold()
     if normalized_orientation not in {"current", "portrait", "landscape"}:
         raise ValueError("paper_orientation must be 'current', 'portrait', or 'landscape'")
-    if paper_position_mode.casefold() not in {"manual", "auto"}:
-        raise ValueError("paper_position_mode must be 'manual' or 'auto'")
     if not isinstance(paper_type, str) or not paper_type:
         raise ValueError("paper_type must be nonempty text")
-    if renderer is not None:
-        normalized_renderer = renderer.casefold()
-        if normalized_renderer not in {"auto", "agg", "opengl", "painters"}:
-            raise ValueError("renderer is not supported")
-        if normalized_content != "auto":
-            raise ValueError("renderer and a non-auto content_type cannot be combined")
     if resolution is not None and (
         isinstance(resolution, bool) or not isinstance(resolution, int) or resolution < 0
     ):
         raise ValueError("resolution must be a nonnegative integer or None")
-    if eps_level not in {2, 3}:
-        raise ValueError("eps_level must be 2 or 3")
-    if not isinstance(eps_preview, bool):
-        raise TypeError("eps_preview must be boolean")
     normalized_bbox = eps_bounding_box.casefold()
     if normalized_bbox not in {"tight", "loose"}:
         raise ValueError("eps_bounding_box must be 'tight' or 'loose'")
-    normalized_color_space = eps_color_space.casefold()
-    if normalized_color_space not in {"rgb", "cmyk"}:
-        raise ValueError("eps_color_space must be 'rgb' or 'cmyk'")
 
     aliases = {
         "jpeg": "jpg",
@@ -571,41 +538,15 @@ def save_print_figure(
     print_values = (print_format,) if isinstance(print_format, str) else tuple(print_format)
     normalized_formats = tuple(str(item).casefold().lstrip(".") for item in print_values)
     requested = tuple(aliases.get(item, item) for item in normalized_formats)
-    supported = {"jpg", "png", "tif", "tif-compressed", "pdf", "eps", "eps-b&w", "svg"}
+    supported = {"jpg", "png", "tif", "tif-compressed", "pdf", "eps", "svg"}
     invalid = set(requested) - supported
     if invalid:
         raise ValueError(f"unsupported figure formats: {sorted(invalid)}")
     requested = tuple(dict.fromkeys(requested))
-    if "eps-b&w" in requested:
-        raise ValueError("eps-b&w is unsupported; supply grayscale artist colors and request eps")
-    if normalized_layout != "figure" and "pdf" not in requested:
-        raise ValueError("page_layout bestfit and fillpage require PDF output")
-    has_eps = bool({"eps", "eps-b&w"}.intersection(requested))
-    eps_changed = (
-        eps_level != 3
-        or not eps_preview
-        or normalized_bbox != "tight"
-        or normalized_color_space != "rgb"
-    )
-    if eps_changed and not has_eps:
+    if normalized_bbox != "tight" and "eps" not in requested:
         raise ValueError("EPS-specific options require EPS output")
-    if normalized_color_space == "cmyk" and "eps-b&w" in requested:
-        raise ValueError("CMYK cannot be combined with black-and-white EPS output")
     if not requested:
         raise ValueError("at least one print format is required")
-
-    unsupported = {
-        "renderer": renderer is not None and renderer.casefold() != "auto",
-        "content_type": normalized_content != "auto",
-        "page_layout": normalized_layout != "figure",
-        "paper_position_mode": paper_position_mode.casefold() != "manual",
-        "eps_level": eps_level != 3,
-        "eps_preview": not eps_preview,
-        "eps_color_space": normalized_color_space != "rgb",
-    }
-    for name, changed in unsupported.items():
-        if changed:
-            raise ValueError(f"{name} is unsupported by the portable exporter")
     if not np.all(np.isfinite(to_rgba(cast(Any, color)))):
         raise ValueError("color must contain finite channels")
 
@@ -676,11 +617,10 @@ def save_gif_video_3d_azimuth_rotation(
     video_writer_profile: str = "Motion JPEG 2000",
     video_writer_options: Mapping[str, object] | Sequence[object] | None = None,
 ) -> Path | tuple[Path, ...]:
-    """Save a full azimuth rotation as an animated Graphics Interchange Format (GIF) file, video,
-    or both.
+    """Save one full azimuth rotation of a 3-D axes as an animated image, a video, or both.
 
-    Capture successive camera views within the frame limit. Restore the caller's view after
-    success or failure.
+    The animated image uses the Graphics Interchange Format (GIF). Capture successive camera
+    views within the frame limit. Restore the caller's view after success or failure.
 
     Parameters
     ----------
@@ -727,6 +667,17 @@ def save_gif_video_3d_azimuth_rotation(
     output files before any destination is replaced. Handled rendering or commit failures
     preserve prior output bytes and remove newly created outputs, using
     :func:`designopt.core.io.outputs.staged_output_files`.
+
+    The frame count is ``round(duration * frames_per_second)``. Frame ``k`` uses azimuth
+    ``start + 360 * k / frame_count`` degrees, so the last frame stops one step before the
+    start view and a looping animation does not repeat a frame. The view keeps the original
+    roll and vertical axis.
+
+    The GIF option names are case-insensitive. ``LoopCount`` (or
+    ``loop``) sets the repeat count, and an infinite count becomes 0, which loops forever.
+    ``DelayTime`` gives the frame delay in seconds and overrides ``duration`` in milliseconds;
+    the default delay is ``round(1000 / frames_per_second)`` milliseconds. Other options pass
+    to Pillow.
     """
 
     if not save_gif and not save_video:
@@ -766,8 +717,7 @@ def save_gif_video_3d_azimuth_rotation(
         selected.azim,
         selected.roll,
     )
-    # Matplotlib accepts vertical_axis in view_init but provides no corresponding
-    # getter.
+    # Matplotlib accepts vertical_axis in view_init but provides no corresponding getter.
     # Preserve the stored selection to restore the original camera view.
     vertical_axis = ("x", "y", "z")[getattr(selected, "_vertical_axis", 2)]
     start_azimuth = original_azimuth if initial_azimuth is None else initial_azimuth
@@ -903,8 +853,27 @@ def _option_mapping(
     value: Mapping[str, object] | Sequence[object] | None,
     name: str,
 ) -> dict[str, object]:
-    """Convert dictionary-like options or ordered name/value pairs into one checked
-    dictionary.
+    """Convert a mapping or a name/value sequence to one dictionary.
+
+    Parameters
+    ----------
+    value : mapping, sequence, or None
+        Dictionary-like options, an ordered sequence ``(name1, value1, name2, value2, ...)``,
+        or None for no options.
+    name : str
+        Argument name used in errors.
+
+    Returns
+    -------
+    dict
+        New dictionary of the options. For a sequence, a repeated name keeps its last value.
+
+    Raises
+    ------
+    ValueError
+        If a sequence has an odd length or a name that is not text.
+    TypeError
+        If ``value`` is text or another type that is neither a mapping nor a sequence.
     """
 
     if value is None:

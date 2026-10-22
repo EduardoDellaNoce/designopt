@@ -12,7 +12,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import pickle
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from pathlib import Path
 from typing import cast
 
@@ -24,7 +24,6 @@ from numpy.typing import ArrayLike
 from examples.application_examples.quadrotor_uav import (
     QuadrotorResult,
     battery_cost,
-    component_physical_feasibility,
     drone_individual_design_model,
     esc_cost,
     frame_cost,
@@ -32,7 +31,6 @@ from examples.application_examples.quadrotor_uav import (
     propeller_cost,
     quadrotor_uav_model,
     reference_design,
-    refresh_component_catalogues,
     run,
 )
 
@@ -84,41 +82,21 @@ def _write_catalogue(
 
 
 @pytest.fixture
-def component_catalogues(tmp_path: Path) -> Iterator[Path]:
-    """Provide component boxes containing all-two designs, then release cached geometry.
+def component_catalogues(tmp_path: Path) -> Path:
+    """Provide component boxes that contain all-two designs.
 
     Inward normals bound every coordinate between one and five.
     Temporary files in the catalogue format supply the public catalogue input.
     """
-    try:
-        for component, (_, properties) in _CATALOGUE_PROPERTIES.items():
-            width = len(properties)
-            _write_catalogue(
-                tmp_path,
-                component,
-                np.vstack((np.ones((width, width)), np.full((width, width), 5.0))),
-                np.vstack((np.eye(width), -np.eye(width))),
-            )
-        yield tmp_path
-    finally:
-        refresh_component_catalogues()
-
-
-def _write_motor_hull(path: Path, lower: float, *, repeat: int = 1) -> None:
-    """Write axis-aligned inward facet normals for a controlled motor catalogue.
-
-    Each lower plane points in the positive axis direction. Upper planes point inward.
-    Repeated facets preserve the same geometric classification.
-    """
-    points = np.vstack([np.full((3, 3), lower), np.full((3, 3), 5.0 if lower == 3.0 else 3.0)])
-    normals = np.vstack([np.eye(3), -np.eye(3)])
-    _write_catalogue(
-        path.parent,
-        "motor",
-        np.tile(points, (repeat, 1)),
-        np.tile(normals, (repeat, 1)),
-        file=path,
-    )
+    for component, (_, properties) in _CATALOGUE_PROPERTIES.items():
+        width = len(properties)
+        _write_catalogue(
+            tmp_path,
+            component,
+            np.vstack((np.ones((width, width)), np.full((width, width), 5.0))),
+            np.vstack((np.eye(width), -np.eye(width))),
+        )
+    return tmp_path
 
 
 def test_reference_design_has_clearance_geometry_and_feasible_components() -> None:
@@ -287,38 +265,8 @@ def test_finite_real_scalar_exponent_preserves_manual_fleet_quantity_scaling(
     np.testing.assert_allclose(fleet.performance[:, 5:], single.performance[:, 5:], rtol=1e-12)
 
 
-def test_component_catalogue_can_be_injected_and_refreshed(tmp_path: Path) -> None:
-    """A portable square catalogue determines feasibility and reloads after edits."""
-
-    from examples.application_examples.quadrotor_uav import (
-        component_physical_feasibility,
-        refresh_component_catalogues,
-    )
-
-    normals = np.array([[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]])
-    try:
-        _write_catalogue(
-            tmp_path,
-            "frame",
-            np.array([[1.0, 0.0], [3.0, 0.0], [0.0, 1.0], [0.0, 3.0]]),
-            normals,
-        )
-        assert component_physical_feasibility("frame", [[2.0, 2.0]], data_folder=tmp_path)[0] <= 0.0
-        _write_catalogue(
-            tmp_path,
-            "frame",
-            np.array([[1.0, 0.0], [1.5, 0.0], [0.0, 1.0], [0.0, 1.5]]),
-            normals,
-        )
-        refresh_component_catalogues()
-        assert component_physical_feasibility("frame", [[2.0, 2.0]], data_folder=tmp_path)[0] > 0.0
-    finally:
-        refresh_component_catalogues()
-
-
 def test_system_and_fleet_use_all_injected_component_catalogues(tmp_path: Path) -> None:
     """Controlled box hulls give formula-based signed distances in both model entry points."""
-
     two_dimensional_points = np.array([[1.0, 0.0], [3.0, 0.0], [0.0, 1.0], [0.0, 3.0]])
     two_dimensional_normals = np.array([[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]])
     three_dimensional_points = np.array(
@@ -359,40 +307,6 @@ def test_system_and_fleet_use_all_injected_component_catalogues(tmp_path: Path) 
     )
     np.testing.assert_allclose(system.physical_feasibility, expected, atol=1e-12)
     np.testing.assert_allclose(fleet.physical_feasibility, expected, atol=1e-12)
-
-
-def test_catalogue_replacement_changes_feasibility_at_the_same_path(tmp_path: Path) -> None:
-    """A file replacement changes the classified design without manual cache clearing.
-
-    Planes at one and three contain the design. Raising the lower plane to three rejects it.
-    """
-    catalogue = tmp_path / "motor_facets.csv"
-    _write_motor_hull(catalogue, 1.0)
-    before = component_physical_feasibility("motor", [[2.0, 2.0, 2.0]], data_folder=tmp_path)
-    # A replacement with extra redundant facets changes file size deterministically.
-    _write_motor_hull(catalogue, 3.0, repeat=2)
-    after = component_physical_feasibility("motor", [[2.0, 2.0, 2.0]], data_folder=tmp_path)
-    np.testing.assert_allclose(before, [-1.0], atol=1e-10)
-    np.testing.assert_allclose(after, [1.0], atol=1e-10)
-
-
-def test_alternate_catalogues_and_returned_results_remain_independent(tmp_path: Path) -> None:
-    """Separate directories classify the same design independently.
-
-    Changing a returned score cannot replace cached facet geometry.
-    """
-    first = tmp_path / "first"
-    second = tmp_path / "second"
-    first.mkdir()
-    second.mkdir()
-    _write_motor_hull(first / "motor_facets.csv", 1.0)
-    _write_motor_hull(second / "motor_facets.csv", 3.0)
-    accepted = component_physical_feasibility("motor", [[2.0, 2.0, 2.0]], data_folder=first)
-    rejected = component_physical_feasibility("motor", [[2.0, 2.0, 2.0]], data_folder=second)
-    accepted[:] = 99.0
-    replay = component_physical_feasibility("motor", [[2.0, 2.0, 2.0]], data_folder=first)
-    np.testing.assert_allclose(rejected, [1.0], atol=1e-10)
-    np.testing.assert_allclose(replay, [-1.0], atol=1e-10)
 
 
 def test_quadrotor_result_snapshot_is_owned_equal_and_pickle_readonly() -> None:

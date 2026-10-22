@@ -34,6 +34,29 @@ class _OptimizerConvergenceError(RuntimeError):
 def _real_numeric_array(value: object, name: str) -> FloatArray:
     """Reject nonnumeric or complex observations before converting their dtype.
 
+    Parameters
+    ----------
+    value : array_like
+        Candidate observations of any shape. Integer and real floating-point values are
+        accepted. NaN and infinite values pass this check; callers that need finite data
+        check them separately.
+    name : str
+        Argument name used in the error message.
+
+    Returns
+    -------
+    ndarray of float64
+        Array with the same shape as ``value``. NumPy does not copy a float64 input, so
+        the result can share memory with ``value``.
+
+    Raises
+    ------
+    ValueError
+        If ``value`` is complex or has a nonnumeric dtype. NumPy does not count Boolean
+        arrays as numeric, so Boolean input is rejected too.
+
+    Notes
+    -----
     Dtype is NumPy's name for the numeric storage type used by an array.
     Converting accepted inputs to the required floating-point type is type coercion.
     Reject complex values first so coercion cannot discard imaginary components.
@@ -47,13 +70,29 @@ def _real_numeric_array(value: object, name: str) -> FloatArray:
 def _column_mean_scale(values: FloatArray) -> tuple[FloatArray, FloatArray]:
     """Compute unit-invariant column means and population standard deviations.
 
-    Scaling before averaging and squaring avoids losing small nonconstant
-    columns to underflow. Exactly constant columns use a unit divisor.
+    Parameters
+    ----------
+    values : ndarray of shape (n_rows, n_columns)
+        Finite real matrix with at least one row.
 
-    Population standard deviation uses the full supplied column count rather than a
-    sample correction.
-    Underflow occurs when a nonzero computed magnitude is too small for its floating-
-    point storage.
+    Returns
+    -------
+    mean : ndarray of shape (n_columns,)
+        Column means.
+    scale : ndarray of shape (n_columns,)
+        Positive column standard deviations. An exactly constant column gets scale 1.
+
+    Notes
+    -----
+    Divide each column by its largest magnitude, average and square the scaled
+    values, and multiply the result back by that magnitude. Scaling before averaging
+    and squaring avoids losing small nonconstant columns to underflow. Underflow occurs
+    when a nonzero computed magnitude is too small for its floating-point storage.
+    An all-zero column uses the divisor 1. An exactly constant column uses scale 1, so
+    standardization never divides by zero.
+
+    The population standard deviation divides by the row count ``n_rows``, not by
+    ``n_rows - 1``. It applies no sample correction.
     """
     magnitude = np.max(np.abs(values), axis=0)
     divisor = np.where(magnitude == 0.0, 1.0, magnitude)
@@ -64,9 +103,28 @@ def _column_mean_scale(values: FloatArray) -> tuple[FloatArray, FloatArray]:
 
 
 def _matrix(value: FloatArray, name: str) -> FloatArray:
-    """Normalize a finite vector or matrix to a sample-major (one row per sample) two-dimensional
-    array.
+    """Convert a finite vector or matrix to a two-dimensional sample-major array.
 
+    Parameters
+    ----------
+    value : array_like of shape (n_rows,) or (n_rows, n_columns)
+        Finite real values.
+    name : str
+        Argument name used in the error message.
+
+    Returns
+    -------
+    ndarray of float64, shape (n_rows, n_columns)
+        Sample-major matrix: one row per sample. A vector becomes one column.
+
+    Raises
+    ------
+    ValueError
+        If ``value`` is complex, nonnumeric, not one- or two-dimensional, or contains
+        NaN or infinite values.
+
+    Notes
+    -----
     A vector gains one output column. The new length-one axis is a singleton dimension.
     """
     array = _real_numeric_array(value, name)
@@ -83,9 +141,31 @@ def _training_matrices(
 ) -> tuple[FloatArray, FloatArray]:
     """Filter paired design/measure matrices to rows finite in every column.
 
-    Raise ``ValueError`` when the arrays are not paired sample-major matrices or no row is finite.
-    Every model family applies this rule to each update batch, so an update cannot
-    report success without adding a finite row.
+    Parameters
+    ----------
+    design_samples : ndarray of shape (n_samples, n_dimensions)
+        Real training designs. Sample-major means one row per sample.
+    measures : ndarray of shape (n_samples, n_measures) or (n_samples,)
+        Real responses paired row-for-row with ``design_samples``. A vector becomes
+        one column.
+
+    Returns
+    -------
+    designs : ndarray of shape (n_finite, n_dimensions)
+        Rows of ``design_samples`` whose design and response values are all finite.
+    responses : ndarray of shape (n_finite, n_measures)
+        The paired response rows. ``n_finite`` is at least 1.
+
+    Raises
+    ------
+    ValueError
+        If the arrays are complex or nonnumeric, are not paired sample-major matrices,
+        or no row is finite in every column.
+
+    Notes
+    -----
+    Every model family applies this rule to each fit and update batch. An update
+    therefore cannot report success without adding a finite row.
     """
     x = _real_numeric_array(design_samples, "design_samples")
     y = _real_numeric_array(measures, "measures")
@@ -121,6 +201,11 @@ def _appended_training_matrices(
     -------
     tuple of ndarray
         Combined sample-major (one row per sample) designs and measures with matching widths.
+
+    Raises
+    ------
+    ValueError
+        If the new batch has no finite row or its widths differ from the fitted widths.
     """
     x, y = _training_matrices(design_samples, measures)
     if previous_designs is None or previous_measures is None:
@@ -134,12 +219,27 @@ def _appended_training_matrices(
 class Prediction(ImmutableArrayRecord):
     """Mean predictions and optional marginal standard deviations.
 
+    Parameters
+    ----------
+    mean : ndarray of shape (n_samples, n_outputs) or (n_samples,)
+        Finite predicted means. A vector becomes one output column.
+    standard_deviation : ndarray or None, default=None
+        Finite nonnegative deviations with the shape of ``mean``. None means that
+        uncertainty is unavailable.
+    uncertainty_kind : {"response", "latent"} or None, default=None
+        Name of the uncertainty quantity. Response uncertainty includes observation
+        noise; latent uncertainty excludes it. None means not named.
+
+    Raises
+    ------
+    ValueError
+        If an array is not finite, the shapes differ, a deviation is negative, or
+        ``uncertainty_kind`` is not a supported name.
+
     Notes
     -----
     Mean and deviation matrices pair each design row with each output column. None means
-    uncertainty is unavailable; a numeric zero deviation means a deterministic (reproducible for the
-    same inputs)
-    prediction.
+    uncertainty is unavailable; a numeric zero deviation means a deterministic prediction.
 
     Marginal uncertainty describes each output separately rather than joint output
     correlations.
@@ -240,6 +340,9 @@ def select_prediction(
 
     Raises
     ------
+    ValueError
+        If numeric indices are not finite integers, or if a Boolean mask is not a
+        vector with one entry per output.
     IndexError
         If any requested output index is outside the available range.
 
@@ -278,19 +381,21 @@ def validate_prediction_batch(
     prediction : Prediction
         Independently validated prediction value returned by a collaborator.
     expected_rows : int
-        Number of requested query rows, including zero for a known-width batch.
+        Nonnegative number of requested query rows. Zero is valid for an empty batch.
     expected_columns : int, optional
-        Required response width when the consumer knows its required array dimensions.
+        Required number of output columns. None skips the column check.
 
     Returns
     -------
     Prediction
-        The accepted immutable (cannot be changed) prediction.
+        The same prediction object, unchanged. Its fields are immutable (cannot be
+        changed).
 
     Raises
     ------
     ValueError
-        If the prediction batch is not aligned with the requested required array dimensions.
+        If ``prediction`` is not a :class:`Prediction`, its mean does not have
+        ``expected_rows`` rows, or its mean does not have ``expected_columns`` columns.
     """
     if not isinstance(prediction, Prediction):
         raise ValueError("prediction_batch must be a Prediction")
@@ -324,8 +429,20 @@ def predict_measures(
         Selected mean and optional standard-deviation columns, each with
         ``n_samples`` rows.
 
+    Raises
+    ------
+    ValueError
+        If ``design_samples`` is not a finite real vector or matrix, if the model does
+        not return a :class:`Prediction` with ``n_samples`` rows, or if
+        ``measure_index`` is invalid as described in :func:`select_prediction`.
+    IndexError
+        If ``measure_index`` requests an unavailable output column.
+
     Notes
     -----
+    Errors raised by the model's own ``predict`` or ``predict_selected`` propagate
+    unchanged.
+
     A model that provides ``predict_selected(design_samples, measure_index)`` computes only the
     selected outputs. The built-in Gaussian-process and scikit-learn adapters provide it, so
     they skip backend work for zero selected outputs. Other predictors receive the minimal
@@ -344,15 +461,27 @@ def predict_measures(
 
 
 class PredictionModel(Protocol):
-    """Minimal finite sample-major (one row per sample) prediction capability.
+    """Minimal finite sample-major prediction capability.
 
     A Python Protocol specifies required methods without requiring inheritance.
-    Matching the required members is called structural typing. Sample-
-    major means one row per design.
+    Matching the required members is called structural typing. Sample-major means
+    one row per design.
     """
 
     def predict(self, design_samples: FloatArray) -> Prediction:
-        """Return one prediction row per design."""
+        """Return one prediction row per design.
+
+        Parameters
+        ----------
+        design_samples : ndarray of shape (n_samples, n_dimensions)
+            Finite sample-major query designs: one row per design.
+
+        Returns
+        -------
+        Prediction
+            Finite means with ``n_samples`` rows and one column per output, plus optional
+            nonnegative standard deviations of the same shape.
+        """
         ...
 
 
@@ -399,13 +528,25 @@ class TrainableModel(PredictionModel, Protocol):
     """Prediction capability with paired-data fitting.
 
     A Python Protocol specifies the fitting and prediction methods without requiring
-    inheritance.
-    Matching the required members is called structural typing.
+    inheritance. Matching the required members is called structural typing.
     Paired data keeps each design and its observed response in corresponding rows.
     """
 
     def fit(self, design_samples: FloatArray, measures: FloatArray) -> Self:
-        """Fit paired sample-major (one row per sample) designs and responses."""
+        """Fit paired sample-major designs and responses.
+
+        Parameters
+        ----------
+        design_samples : ndarray of shape (n_samples, n_dimensions)
+            Training designs. Sample-major means one row per sample.
+        measures : ndarray of shape (n_samples, n_measures) or (n_samples,)
+            Training responses paired row-for-row with ``design_samples``.
+
+        Returns
+        -------
+        Self
+            The fitted model instance.
+        """
         ...
 
 
@@ -413,18 +554,31 @@ class RetainedPredictionModel(PredictionModel, Protocol):
     """Prediction capability with readable accepted training observations.
 
     A Python Protocol specifies readable training arrays and prediction methods without
-    requiring inheritance.
-    Matching the required members is called structural typing.
+    requiring inheritance. Matching the required members is called structural typing.
     """
 
     @property
     def design_samples(self) -> FloatArray | None:
-        """Return paired sample-major (one row per sample) input designs, or None before fitting."""
+        """Return the accepted input designs, or None before fitting.
+
+        Returns
+        -------
+        ndarray of shape (n_samples, n_dimensions) or None
+            Finite training designs that the model accepted, one row per sample.
+            None before fitting.
+        """
         ...
 
     @property
     def measures(self) -> FloatArray | None:
-        """Return paired sample-major (one row per sample) responses, or None before fitting."""
+        """Return the paired responses, or None before fitting.
+
+        Returns
+        -------
+        ndarray of shape (n_samples, n_measures) or None
+            Finite training responses aligned with :attr:`design_samples`, one row per
+            sample. None before fitting.
+        """
         ...
 
 
@@ -432,12 +586,26 @@ class UpdatingModel(TrainableModel, Protocol):
     """Fitted models supporting appended observations.
 
     A Python Protocol specifies required methods without requiring inheritance.
-    Matching the required members is called structural typing. Updating
-    adds new paired observations to training data.
+    Matching the required members is called structural typing. Updating adds new
+    paired observations to the training data.
     """
 
     def update(self, design_samples: FloatArray, measures: FloatArray) -> Self:
-        """Append compatible observations and return the updated model."""
+        """Append compatible observations and return the updated model.
+
+        Parameters
+        ----------
+        design_samples : ndarray of shape (n_new_samples, n_dimensions)
+            New training designs, one row per sample, with the fitted input width.
+        measures : ndarray of shape (n_new_samples, n_measures) or (n_new_samples,)
+            New responses paired row-for-row with ``design_samples``, with the fitted
+            output width.
+
+        Returns
+        -------
+        Self
+            The updated model instance.
+        """
         ...
 
 
@@ -453,13 +621,13 @@ class SurrogateModel(UpdatingModel, Protocol):
 
     @property
     def design_samples(self) -> FloatArray | None:
-        """Return fitted sample-major (one row per sample) input designs, or ``None`` before
-        fitting.
+        """Return the fitted input designs, or ``None`` before fitting.
 
         Returns
         -------
         ndarray of shape (n_training_samples, n_dimensions) or None
-            A copy or stored view of the accepted finite training designs.
+            A copy or stored view of the accepted finite training designs. The array is
+            sample-major: one row per sample.
         """
         ...
 
@@ -475,12 +643,13 @@ class SurrogateModel(UpdatingModel, Protocol):
         ...
 
     def fit(self, design_samples: FloatArray, measures: FloatArray) -> Self:
-        """Fit the model from paired sample-major (one row per sample) training data.
+        """Fit the model from paired sample-major training data.
 
         Parameters
         ----------
         design_samples : ndarray of shape (n_samples, n_dimensions)
-            Training designs; rows containing NaN or infinite data may be discarded.
+            Training designs, one row per sample (sample-major). Rows containing NaN or
+            infinite data may be discarded.
         measures : ndarray of shape (n_samples, n_measures) or (n_samples,)
             Training responses paired row-for-row with ``design_samples``.
 
@@ -524,18 +693,9 @@ class SurrogateModel(UpdatingModel, Protocol):
         Returns
         -------
         Prediction
-            Means and optional standard deviations of shape
-            ``(n_samples, n_measures)``.
+            Means and optional standard deviations of shape ``(n_samples, n_measures)``.
         """
         ...
-
-
-def _positive_integer(value: int, name: str) -> int:
-    """Validate a non-Boolean positive integer option."""
-
-    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-        raise ValueError(f"{name} must be a positive integer")
-    return value
 
 
 __all__ = [

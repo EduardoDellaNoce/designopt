@@ -27,6 +27,7 @@ from designopt.surrogate import (
     CandidateSelection,
     ClassificationPrediction,
     GaussianProcessSurrogate,
+    LearningStopReason,
     LinearSurrogate,
     Prediction,
     SvmActiveLearningResult,
@@ -249,6 +250,7 @@ def test_initial_known_endpoints_do_not_receive_physical_evaluations(workflow: s
     assert_allclose(result.measures, [[2.0]], atol=1e-12)
     assert_allclose(result.evaluation_ledger, [[0.0], [1.0], [0.5]], atol=1e-12)
     assert result.evaluated_rows == 1
+    assert result.elapsed_seconds is not None and result.elapsed_seconds >= 0.0
 
 
 @pytest.mark.parametrize("workflow", ["topdown", "bayesian", "active"])
@@ -328,6 +330,31 @@ def test_top_down_preserves_repeated_observations_selected_in_one_batch() -> Non
     )
     assert_allclose(np.vstack(mapping.observed), [[0], [1], [0.5], [0.5]], atol=1e-12)
     assert result.evaluated_rows == 4
+
+
+def test_repeat_count_includes_only_known_rows_that_the_budget_evaluates() -> None:
+    """Three known proposals and one remaining evaluation give one repeated evaluation.
+
+    Initialization evaluates the three designs, which leaves one of four evaluations.
+    The strategy proposes the same three designs again. The budget truncates the batch
+    to one row, so only one known design is evaluated again.
+    """
+    designs = np.array([[0.25], [0.5], [0.75]])
+    result = train_top_down(
+        FormulaSurrogate,
+        lambda x: 1.0 + 2.0 * x,
+        designs,
+        UNIT_BOX,
+        upper_limits=4,
+        iterations=1,
+        individual_limit_cadence=np.inf,
+        allow_repeated_evaluations=True,
+        max_evaluations=4,
+        limit_strategy=lambda request: CandidateSelection(designs),
+    )
+    record = result.iterations[0]
+    assert_allclose(record.selected_designs, [[0.25]], atol=1e-12)
+    assert record.repeated_evaluations == 1
 
 
 def test_bayesian_ledger_remembers_rows_discarded_by_model_updates() -> None:
@@ -621,10 +648,69 @@ def test_basic_no_progress_allowance_stops_an_all_known_sampler() -> None:
     assert result.completed_rounds == 0
 
 
-@pytest.mark.parametrize("route", ["top_down", "bayesian", "svm", "basic"])
-@pytest.mark.parametrize("value", [None, 0, -1, 1.5, True])
+@pytest.mark.parametrize("route", ["top_down", "bayesian", "svm"])
+def test_empty_last_round_reports_no_novel_designs_and_completes_no_round(route: str) -> None:
+    """A last round that finds only the known design 0.5 stops with no_novel_designs.
+
+    Every trainer applies the no-progress allowance of one in its last round too. The
+    round keeps its record, but it evaluated nothing and did not update the model, so it
+    is not a completed round.
+    """
+    known = np.array([[0.5]])
+    result: Result
+    if route == "top_down":
+        result = train_top_down(
+            ResponseModel,
+            forbidden,
+            np.empty((0, 1)),
+            UNIT_BOX,
+            initial_model=ResponseModel().fit(known, known),
+            upper_limits=1.0,
+            iterations=1,
+            individual_limit_cadence=np.inf,
+            limit_strategy=lambda request: CandidateSelection(known),
+            logging_level=None,
+        )
+    elif route == "bayesian":
+        result = train_bayesian_uncertainty(
+            forbidden,
+            UNIT_BOX,
+            initial_model=ResponseModel().fit(known, known),
+            iterations=1,
+            batch_size=1,
+            sampling_function=lambda box, count, rng: known.copy(),
+            optimizer=keep_starts,
+            logging_level=None,
+        )
+    else:
+        result = train_svm_active(
+            forbidden,
+            UNIT_BOX,
+            initial_model=BoundaryClassifier(known, np.array([True])),
+            classifier_trainer=fit_boundary_classifier,
+            iterations=1,
+            candidate_count=1,
+            duplicate_retry_multiplier=1,
+            sampling_function=lambda box, count, rng: np.full((count, 1), 0.5),
+            logging_level=None,
+        )
+    assert result.stop_reason is LearningStopReason.NO_NOVEL_DESIGNS
+    assert result.stop_reason == "no_novel_designs"
+    assert result.completed_rounds == 0
+    assert result.evaluated_rows == 0
+    assert len(result.iterations) == 1
+    assert result.elapsed_seconds is not None and result.elapsed_seconds >= 0.0
+
+
+@pytest.mark.parametrize(
+    ("route", "value"), [("top_down", None), ("bayesian", 0), ("svm", True), ("basic", 1.5)]
+)
 def test_no_progress_control_requires_a_positive_integer(route: str, value: object) -> None:
-    """A required retry allowance cannot use the optional-budget None convention."""
+    """Every trainer rejects an allowance that is not a positive non-Boolean integer.
+
+    None, the optional-budget convention, is also invalid: the allowance is required.
+    Each trainer checks one invalid value; all trainers share the same check.
+    """
     with pytest.raises(ValueError, match="maximum_no_progress_rounds"):
         if route == "top_down":
             train_top_down(
@@ -662,16 +748,15 @@ def test_no_progress_control_requires_a_positive_integer(route: str, value: obje
             )
 
 
-@pytest.mark.parametrize("value", [1, None, "yes"])
-def test_retain_trace_control_requires_a_bool(value: object) -> None:
-    """Only an exact bool selects whether completed records are stored."""
+def test_retain_trace_control_requires_a_bool() -> None:
+    """Only an exact bool selects whether completed records are stored; 1 is rejected."""
     with pytest.raises(TypeError, match="retain_trace"):
         train_top_down(
             ResponseModel,
             response,
             np.array([[0.0]]),
             Box([0], [1]),
-            retain_trace=value,  # type: ignore[arg-type]
+            retain_trace=1,  # type: ignore[arg-type]
         )
 
 

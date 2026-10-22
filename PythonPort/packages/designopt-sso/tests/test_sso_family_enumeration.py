@@ -465,8 +465,8 @@ def test_commonality_validity_mask_boundaries_preserve_sharing_restrictions(
     assert {assignment.groups for assignment in result} == expected
 
 
-def test_assignment_filter_accepts_validity_candidates_and_cadence() -> None:
-    """Direct candidate filtering applies validity masks and supports the configured cadence."""
+def test_assignment_filter_applies_validity_masks_to_candidates() -> None:
+    """Direct candidate filtering keeps the candidates that the validity mask permits."""
 
     patterns = np.array([[1, 1, 0], [0, 1, 1]], dtype=bool)
     candidates = (
@@ -479,7 +479,6 @@ def test_assignment_filter_accepts_validity_candidates_and_cadence() -> None:
         is_valid=np.array([True, False]),
         assignment_schemes=candidates,
         unspecified_are_invalid=False,
-        cadence_removal=1,
     )
     assert result == (candidates[0], candidates[2])
 
@@ -513,7 +512,7 @@ def test_assignment_filter_transform_and_block_reordering() -> None:
     """Pattern restrictions retain supported assignments and their grouped vectors."""
 
     patterns = np.array([[1, 1, 0], [0, 0, 1]], dtype=bool)
-    schemes = assignment_schemes_from_commonality(patterns, cadence_removal=1)
+    schemes = assignment_schemes_from_commonality(patterns)
     assert tuple(item.groups for item in schemes) == ((0, 0, 1), (0, 1, 2))
     transformed = vectors_for_assignment_scheme(
         patterns,

@@ -19,12 +19,12 @@ from typing import Protocol, cast
 
 import numpy as np
 
-from designopt.core.arrays import ImmutableArrayRecord
+from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord
 
 from ._component_regions import _numeric_region_measure, _require_trimming_capabilities
-from ._geometry_policy import GeometryEvidence, GeometryUnavailableError
 from ._sample_contracts import _trim_inputs
-from .models import BoolArray, FloatArray, TrimmingPasses
+from .geometry_policy import GeometryEvidence, GeometryUnavailableError
+from .models import TrimmingPasses
 from .regions import (
     CandidateRegion,
     ComponentLayout,
@@ -60,7 +60,8 @@ class ComponentTrimResult(ImmutableArrayRecord):
         Requested excluded rows still inside the selected product region.
     final_viable_inside, final_nonexcluded_inside : int | None
         Full-product population counts after the selected pass, including
-        no-cut searches. Required by the built-in optimal result chooser.
+        no-cut searches. The built-in pass chooser requires them and
+        ``residual_exclusions``.
     candidates_proposed, candidates_completed : int
         Candidate descriptions produced and candidate cuts actually considered,
         respectively. Their difference is unprocessed proposed work.
@@ -148,7 +149,20 @@ class CutDiagnostics(ImmutableArrayRecord):
         return self._measured()[1]
 
     def _measured(self) -> tuple[float, float]:
-        """Return the two measures; replace a measuring function by its values."""
+        """Return the two measures; replace a measuring function by its values.
+
+        Returns
+        -------
+        tuple[float, float]
+            ``(component_measure, total_measure)``. Component trimming gives a finite
+            nonnegative component measure and an unchecked product that can overflow to
+            ``+inf`` or NaN.
+
+        Raises
+        ------
+        TrimmingGeometryUnavailableError
+            If the measuring function cannot build the trial region.
+        """
         if callable(self.measures):
             object.__setattr__(self, "measures", tuple(self.measures()))
         return cast(tuple[float, float], self.measures)
@@ -158,8 +172,20 @@ class CutCostStrategy(Protocol):
     """Rank cuts proposed within one component; larger values are preferred."""
 
     def __call__(self, diagnostic: CutDiagnostics) -> tuple[float, ...]:
-        """Rank one proposed cut by ordered criteria. At the first unequal criterion, prefer the
-        larger value.
+        """Rank one proposed cut by ordered criteria.
+
+        At the first unequal criterion, the cut with the larger value wins.
+
+        Parameters
+        ----------
+        diagnostic : CutDiagnostics
+            Observed consequences of one cut proposed within one component.
+
+        Returns
+        -------
+        tuple[float, ...]
+            Nonempty tuple of finite criteria. Component trimming raises ``ValueError`` for an
+            empty tuple or a value that is not finite.
         """
         ...
 
@@ -168,7 +194,20 @@ class ComponentChoiceStrategy(Protocol):
     """Rank the best proposals from different components."""
 
     def __call__(self, diagnostic: CutDiagnostics) -> tuple[float, ...]:
-        """Rank one component cut proposal. Prefer larger values."""
+        """Rank one component cut proposal. Prefer larger values.
+
+        Parameters
+        ----------
+        diagnostic : CutDiagnostics
+            Observed consequences of the best cut proposed for one component.
+
+        Returns
+        -------
+        tuple[float, ...]
+            Nonempty tuple of finite criteria; at the first unequal criterion, the larger value
+            wins. Component trimming raises ``ValueError`` for an empty tuple or a value that
+            is not finite.
+        """
         ...
 
 
@@ -180,7 +219,21 @@ class OptimalComponentChoiceStrategy(Protocol):
         incumbent: ComponentTrimResult | None,
         candidate: ComponentTrimResult,
     ) -> bool:
-        """Return whether a candidate trimming pass should replace the best result so far."""
+        """Return whether a candidate trimming pass should replace the best result so far.
+
+        Parameters
+        ----------
+        incumbent : ComponentTrimResult or None
+            Best pass selected so far, or ``None`` before the first selection.
+        candidate : ComponentTrimResult
+            Result of the pass just completed.
+
+        Returns
+        -------
+        bool
+            True to replace ``incumbent`` with ``candidate``. Component trimming raises
+            ``TypeError`` for a result that is not a Python or NumPy Boolean.
+        """
         ...
 
 
@@ -236,7 +289,36 @@ def _diagnostic_ranking(
     *,
     volume: float,
 ) -> tuple[float, ...]:
-    """Convert minimum-cost criteria to ranks where larger values are preferred."""
+    """Convert named and custom criteria to ranks where larger values are preferred.
+
+    The named criteria describe costs to minimize. Each named criterion maps to a count or
+    measure whose larger value is better and whose order matches the cost order. For example,
+    ``"NumberInsideExclude"`` ranks by excluded rows removed, which orders cuts as the cost
+    "excluded rows still inside" does. A custom criterion returns a cost, which is
+    negated. Names ignore case, underscores, and hyphens.
+
+    Parameters
+    ----------
+    diagnostic : CutDiagnostics
+        Consequences of one candidate cut.
+    selection_criteria : Sequence[SelectionCriterion]
+        Nonempty ordered criteria: ``"NumberInsideViable"``, ``"NumberViable"``,
+        ``"NumberInsideExclude"``, ``"NumberExclude"``, ``"NumberInsideNotExclude"``,
+        ``"VolumeInsideViable"``, or a function that returns one finite cost.
+    volume : float
+        Measure used for ``"VolumeInsideViable"``.
+
+    Returns
+    -------
+    tuple[float, ...]
+        One finite rank per criterion, compared in order with larger values preferred.
+
+    Raises
+    ------
+    ValueError
+        If the criteria are empty, a name is unknown, or a custom cost is not one finite
+        value.
+    """
 
     values = {
         "numberinsideviable": float(diagnostic.viable_inside),
@@ -271,6 +353,7 @@ def preserve_viable_cut_cost(
     selection_criteria: Sequence[SelectionCriterion] | None = None,
 ) -> tuple[float, ...]:
     """Rank cuts lexicographically while prioritizing viable samples.
+
     Lexicographic ranking compares criteria in order. The first unequal criterion determines which
     cut wins.
 
@@ -313,8 +396,7 @@ def balanced_component_choice(
 
     The default prioritizes full-product viable retention, product exclusion
     removal, then component-local removal and retention counts.
-    ``selection_criteria`` follows
-    :func:`preserve_viable_cut_cost`.
+    ``selection_criteria`` follows :func:`preserve_viable_cut_cost`.
     Lexicographic ranking compares criteria in order. The first unequal criterion determines which
     cut wins.
 
@@ -328,10 +410,9 @@ def balanced_component_choice(
     Returns
     -------
     tuple[float, ...]
-        Finite rank values, compared in listed order with larger values preferred: global viable
-        retention,
-        global excluded removal, local excluded removal, local viable retention,
-        then local nonexcluded retention under the default policy.
+        Finite rank values, compared in listed order with larger values preferred. The default
+        order is global viable retention, global excluded removal, local excluded removal, local
+        viable retention, and then local nonexcluded retention.
     """
 
     if selection_criteria is None:
@@ -355,20 +436,21 @@ def choose_component_trim_result(
     *,
     selection_criteria: Sequence[SelectionCriterion] = (
         "NumberInsideViable",
+        "NumberInsideExclude",
         "NumberInsideNotExclude",
     ),
 ) -> bool:
     """Choose whether a complete trimming pass replaces the best result so far.
 
-    ``incumbent=None`` always accepts the candidate. Otherwise final full-product
-    counts are ranked lexicographically; cut-history length never adds weight.
+    ``incumbent=None`` always accepts the candidate. Otherwise the final full-product
+    counts of each pass are ranked lexicographically; cut-history length never adds weight.
     The incumbent is the selected result before this comparison.
     Lexicographic ranking compares entries in order and uses the first unequal entry.
+    An exact tie keeps the incumbent.
 
-    Returns
-    -------
-    bool
-        True when ``candidate`` is preferred.
+    The default criteria keep the most viable rows inside the product, then
+    leave the fewest excluded rows inside, then keep the most nonexcluded rows inside.
+    :func:`trim_components` uses this rule when ``optimal_choice`` is ``None``.
 
     Parameters
     ----------
@@ -377,32 +459,53 @@ def choose_component_trim_result(
     candidate : ComponentTrimResult
         Candidate result being compared with the best result so far.
     selection_criteria : Sequence[SelectionCriterion]
-        Ordered named criteria or custom functions that return scalar costs.
+        Ordered criterion names or custom functions. The names, compared without
+        letter case, underscores, or hyphens, are ``NumberInsideViable`` (viable rows inside,
+        more is better), ``NumberInsideExclude`` (excluded rows inside, fewer is better),
+        ``NumberInsideNotExclude`` (nonexcluded rows inside, more is better), and
+        ``VolumeInsideViable`` (product of the component measures, larger is better).
+        A custom function receives one ``ComponentTrimResult`` and returns one finite cost;
+        a smaller cost is better.
+
+    Returns
+    -------
+    bool
+        True when ``candidate`` is preferred.
+
+    Raises
+    ------
+    ValueError
+        If the criteria are empty or unknown, a custom cost is not one finite value, or a
+        compared result lacks ``final_viable_inside``, ``residual_exclusions``, or
+        ``final_nonexcluded_inside``.
     """
 
     def ranking(result: ComponentTrimResult) -> tuple[float, ...]:
-        """Aggregate a pass into its configured lexicographic ranking.
+        """Convert the configured criteria to ranks of one pass, larger values preferred.
 
         Parameters
         ----------
         result : ComponentTrimResult
-            Complete trimming pass whose retained-sample counts and component
-            measures are aggregated for comparison.
+            Complete trimming pass with its final population counts and component
+            measures.
 
         Returns
         -------
         tuple[float, ...]
-            Stable rank positions used to balance selections across components.
+            One rank per criterion, in criterion order. The excluded-row count and custom
+            costs are negated, so a larger rank is always better.
         """
-        if result.final_viable_inside is None or result.final_nonexcluded_inside is None:
+        if (
+            result.final_viable_inside is None
+            or result.final_nonexcluded_inside is None
+            or result.residual_exclusions is None
+        ):
             raise ValueError("component choice requires final population counts")
-        viable = float(result.final_viable_inside)
-        nonexcluded = float(result.final_nonexcluded_inside)
-        volume = float(np.prod(result.component_measure))
         values = {
-            "numberinsideviable": viable,
-            "numberinsidenotexclude": nonexcluded,
-            "volumeinsideviable": volume,
+            "numberinsideviable": float(result.final_viable_inside),
+            "numberinsideexclude": -float(result.residual_exclusions),
+            "numberinsidenotexclude": float(result.final_nonexcluded_inside),
+            "volumeinsideviable": float(np.prod(result.component_measure)),
         }
         ranked: list[float] = []
         for criterion in selection_criteria:
@@ -430,500 +533,35 @@ def _strategy_ranking(
     name: str,
 ) -> tuple[float, ...]:
     """Validate a strategy's nonempty finite lexicographic ranking.
+
     Lexicographic comparison uses the first unequal entry, after comparing entries in their listed
     order.
+
+    Parameters
+    ----------
+    strategy : callable
+        Ranking strategy called with ``diagnostic``.
+    diagnostic : CutDiagnostics
+        Consequences of one candidate cut.
+    name : str
+        Strategy name used in the error message.
+
+    Returns
+    -------
+    tuple[float, ...]
+        The nonempty finite ranking.
+
+    Raises
+    ------
+    ValueError
+        If the ranking is empty or contains a value that is not finite.
+    TrimmingGeometryUnavailableError
+        If the strategy reads a measure whose trial geometry is unavailable.
     """
     ranking = strategy(diagnostic)
     if not ranking or any(not np.isfinite(value) for value in ranking):
         raise ValueError(f"{name} must return a nonempty finite tuple")
     return ranking
-
-
-def _candidate_selection(
-    candidate_count: int,
-    ineligible: object | None,
-    criteria: Sequence[SelectionCriterion],
-    cost: Callable[[SelectionCriterion, np.ndarray], FloatArray],
-) -> int | None:
-    """Select the lowest lexicographic cost among eligible candidates.
-    Lexicographic comparison uses the first unequal cost, after comparing costs in their listed
-    order.
-    """
-    if candidate_count == 0:
-        return None
-    unavailable = (
-        np.zeros(candidate_count, dtype=bool)
-        if ineligible is None
-        else np.asarray(ineligible, dtype=bool).reshape(-1)
-    )
-    if unavailable.shape != (candidate_count,):
-        raise ValueError("ineligible_candidate must have one value per candidate")
-    tied = np.ones(candidate_count, dtype=bool) if np.all(unavailable) else ~unavailable
-    for criterion in criteria:
-        active = np.flatnonzero(tied)
-        if active.size <= 1:
-            break
-        values = np.asarray(cost(criterion, active), dtype=float).reshape(-1)
-        if values.shape != (active.size,) or np.any(~np.isfinite(values)):
-            raise ValueError("selection criteria must return one finite cost per candidate")
-        keep = values == np.min(values)
-        tied[active] = keep
-    selected = np.flatnonzero(tied)
-    return None if selected.size == 0 else int(selected[0])
-
-
-def _sample_region_measure(points: FloatArray, selected: BoolArray) -> float:
-    """Estimate selected-region bounding volume times selected row fraction."""
-    if not np.any(selected):
-        return 0.0
-    lower = np.min(points[selected], axis=0)
-    upper = np.max(points[selected], axis=0)
-    in_box = np.all((points >= lower) & (points <= upper), axis=1)
-    density = float(int(np.count_nonzero(selected)) / max(1, int(np.count_nonzero(in_box))))
-    return density * float(np.prod(upper - lower))
-
-
-def _named_removal_cost(
-    criterion: str,
-    points: FloatArray,
-    viable: BoolArray,
-    exclude: BoolArray,
-    inside_component: BoolArray,
-    inside_all: BoolArray,
-    removal: BoolArray,
-) -> np.ndarray:
-    """Reduce a named trimming criterion over active removal candidates.
-
-    A membership mask with one column applies to every candidate column. Its column axis has length
-    one, a singleton dimension.
-    NumPy expands that compatible axis during array operations; this is broadcasting.
-
-    Parameters
-    ----------
-    criterion : str
-        Criterion name, ignoring case and underscores.
-    points : FloatArray
-        Full sample matrix used by the optional retained-volume estimate.
-    viable, exclude, inside_all : BoolArray
-        Row masks for viability, exclusion, and membership in all components.
-    inside_component : BoolArray
-        Membership columns aligned with candidates, or one broadcast column
-        when all candidates trim the same component.
-    removal : BoolArray
-        One removal-mask column per active candidate.
-
-    Returns
-    -------
-    numpy.ndarray
-        Negative integer counts or retained-volume estimates, minimized by the caller.
-    """
-    name = criterion.casefold().replace("_", "")
-    if name == "numberinsideviable":
-        return -np.sum((viable & inside_all)[:, None] & ~removal, axis=0)
-    if name == "numberviable":
-        return -np.sum(viable[:, None] & inside_component & ~removal, axis=0)
-    if name == "numberinsideexclude":
-        return -np.sum((exclude & inside_all)[:, None] & removal, axis=0)
-    if name == "numberexclude":
-        return -np.sum(exclude[:, None] & inside_component & removal, axis=0)
-    if name == "numberinsidenotexclude":
-        return -np.sum(inside_component & (~exclude)[:, None] & ~removal, axis=0)
-    if name == "volumeinsideviable":
-        return np.asarray(
-            [
-                -_sample_region_measure(points, viable & inside_all & ~removal[:, index])
-                for index in range(removal.shape[1])
-            ]
-        )
-    raise ValueError(f"unknown selection criterion: {criterion}")
-
-
-def component_trimming_cost(
-    samples: object,
-    is_viable: object,
-    is_exclude: object,
-    is_inside_component: object,
-    is_inside_all: object,
-    removal_candidates: object,
-    ineligible_candidate: object | None = None,
-    *,
-    selection_criteria: Sequence[SelectionCriterion] = (
-        "NumberInsideViable",
-        "NumberInsideExclude",
-        "NumberExclude",
-        "NumberViable",
-        "NumberInsideNotExclude",
-    ),
-) -> int | None:
-    """Choose one component-local removal using prioritized named criteria.
-
-    Apply criteria in order and retain only candidates tied at the lowest current cost.
-    Later criteria receive that active subset. Stop when one candidate remains; final ties keep the
-    first original index.
-    This ordered comparison is lexicographic selection. It prevents a later criterion from
-    outweighing an earlier decision.
-
-    Parameters
-    ----------
-    samples : object
-        Values with samples on the first axis.
-    is_viable : object
-        Boolean mask identifying viable sample rows.
-    is_exclude : object
-        Boolean mask selecting sample rows that may be excluded.
-    is_inside_component : object
-        One-dimensional Boolean membership mask with shape ``(n_samples,)``
-        for the component being trimmed.
-    is_inside_all : object
-        Boolean mask identifying rows inside every component region.
-    removal_candidates : object
-        Boolean matrix with shape ``(n_samples, n_candidates)``. Each column marks rows removed by
-        one candidate.
-        A one-dimensional mask supplies one candidate.
-    ineligible_candidate : object | None
-        Boolean mask with one entry per removal candidate. ``None`` makes every candidate eligible.
-        If any candidate is eligible, exclude marked candidates. If all are marked, rank every
-        candidate as a fallback.
-    selection_criteria : Sequence[SelectionCriterion]
-        Ordered named criteria or callbacks returning finite costs with shape ``(n_active,)``.
-        Smaller costs are preferred.
-        A callback receives only candidates still tied under preceding criteria, as described below.
-
-    Returns
-    -------
-    int | None
-        Zero-based index of the selected removal candidate, or ``None`` when no candidates exist.
-        An index does not certify eligibility when every candidate was marked ineligible.
-
-    Notes
-    -----
-    A custom criterion receives ``(samples, is_viable, is_exclude, is_inside_component,
-    is_inside_all, removal)``.
-    The first argument retains every sample row. The four membership/label masks have shape
-    ``(n_samples,)``.
-    ``removal`` contains only active candidate columns and has shape ``(n_samples, n_active)``.
-    Return one finite minimum cost per active column. A single scalar cannot rank multiple active
-    candidates.
-    Diagnostic ranking helpers accept scalar diagnostic costs; this selector accepts candidate-wise
-    minimum costs directly.
-
-    The default first maximizes jointly retained viable rows, then joint excluded removal and local
-    excluded removal.
-    Local viable retention and local nonexcluded retention break later ties.
-    ``VolumeInsideViable`` estimates a retained bounding volume times the retained row fraction
-    within that box.
-    This sample-based proxy does not certify the region's geometric measure.
-    """
-
-    points = np.asarray(samples, dtype=float)
-    viable = np.asarray(is_viable, dtype=bool).reshape(-1)
-    exclude = np.asarray(is_exclude, dtype=bool).reshape(-1)
-    inside_component = np.asarray(is_inside_component, dtype=bool).reshape(-1)
-    inside_all = np.asarray(is_inside_all, dtype=bool).reshape(-1)
-    removal = np.asarray(removal_candidates, dtype=bool)
-    rows = points.shape[0] if points.ndim == 2 else -1
-    if rows < 0 or any(
-        value.shape != (rows,) for value in (viable, exclude, inside_component, inside_all)
-    ):
-        raise ValueError("sample masks must match the sample matrix")
-    if removal.ndim == 1:
-        removal = removal[:, None]
-    if removal.ndim != 2 or removal.shape[0] != rows:
-        raise ValueError("removal_candidates must contain one row per sample")
-
-    def cost(criterion: SelectionCriterion, active: np.ndarray) -> FloatArray:
-        """Return candidate costs for the active selection criterion.
-
-        Parameters
-        ----------
-        criterion : SelectionCriterion
-            Name or function or object that can be called that selects the criterion.
-        active : np.ndarray
-            One-dimensional zero-based indices of candidates still tied under
-            preceding criteria.
-
-        Returns
-        -------
-        FloatArray
-            One cost per active candidate under the requested criterion.
-        """
-        current = removal[:, active]
-        if callable(criterion):
-            return np.asarray(
-                criterion(
-                    points,
-                    viable,
-                    exclude,
-                    inside_component,
-                    inside_all,
-                    current,
-                ),
-                dtype=float,
-            )
-        return _named_removal_cost(
-            criterion, points, viable, exclude, inside_component[:, None], inside_all, current
-        )
-
-    return _candidate_selection(
-        removal.shape[1],
-        ineligible_candidate,
-        selection_criteria,
-        cost,
-    )
-
-
-def component_trimming_component_choice(
-    samples: object,
-    component_indices: Sequence[object],
-    is_viable: object,
-    is_exclude: object,
-    is_inside_component: object,
-    component_removal: object,
-    ineligible_candidate: object | None = None,
-    *,
-    selection_criteria: Sequence[SelectionCriterion] = (
-        "NumberInsideViable",
-        "NumberInsideExclude",
-        "NumberExclude",
-        "NumberViable",
-        "NumberInsideNotExclude",
-    ),
-) -> int | None:
-    """Choose which component should perform a proposed removal.
-
-    Compare costs in order, keeping only lowest-cost ties for each later criterion.
-    Stop when one component remains; final ties keep the first original component index.
-    This lexicographic selection gives earlier scientific priorities precedence over later
-    priorities.
-
-    Parameters
-    ----------
-    samples : object
-        Values with samples on the first axis.
-    component_indices : Sequence[object]
-        Zero-based indices selecting entries from the corresponding array or component sequence.
-    is_viable : object
-        Boolean mask identifying viable sample rows.
-    is_exclude : object
-        Boolean mask selecting sample rows that may be excluded.
-    is_inside_component : object
-        Boolean matrix with shape ``(n_samples, n_components)``.
-    component_removal : object
-        Boolean removal matrix with shape ``(n_samples, n_components)``. Each column describes one
-        component proposal.
-    ineligible_candidate : object | None
-        Boolean mask with one entry per component candidate. ``None`` makes every component
-        eligible.
-        If any candidate is eligible, exclude marked candidates. If all are marked, rank every
-        candidate as a fallback.
-    selection_criteria : Sequence[SelectionCriterion]
-        Ordered named criteria or callbacks returning finite costs with shape ``(n_active,)``.
-        Smaller costs are preferred.
-        Each later criterion sees only component proposals tied under preceding criteria.
-
-    Returns
-    -------
-    int | None
-        Zero-based component index selected for the next action, or ``None`` when no candidates
-        exist.
-        An index does not certify eligibility when every candidate was marked ineligible.
-
-    Notes
-    -----
-    A custom criterion receives ``(samples, component_indices, is_viable, is_exclude, membership,
-    removal)``.
-    ``samples`` keeps every row. The two label masks have shape ``(n_samples,)``.
-    ``component_indices`` contains the variable-index groups for active components only, in
-    active-column order.
-    ``membership`` and ``removal`` both have shape ``(n_samples, n_active)``.
-    Return one finite minimum cost per active component. A single scalar cannot rank multiple active
-    components.
-    This callback layout differs from the component-local and complete-pass selectors; each exposes
-    its own candidate evidence.
-
-    The default first preserves full-product viable rows, then favors full-product and
-    component-local exclusion removal.
-    Component-local viable and nonexcluded retention break later ties.
-    The joint membership calculation requires each row to belong to every component before the
-    proposed removal.
-    """
-
-    points = np.asarray(samples, dtype=float)
-    viable = np.asarray(is_viable, dtype=bool).reshape(-1)
-    exclude = np.asarray(is_exclude, dtype=bool).reshape(-1)
-    inside_component = np.asarray(is_inside_component, dtype=bool)
-    removal = np.asarray(component_removal, dtype=bool)
-    rows = points.shape[0] if points.ndim == 2 else -1
-    if (
-        rows < 0
-        or viable.shape != (rows,)
-        or exclude.shape != (rows,)
-        or inside_component.ndim != 2
-        or inside_component.shape[0] != rows
-        or removal.shape != inside_component.shape
-        or len(component_indices) != inside_component.shape[1]
-    ):
-        raise ValueError("component arrays must have compatible sample and component shapes")
-    inside_all = np.all(inside_component, axis=1)
-
-    def cost(criterion: SelectionCriterion, active: np.ndarray) -> FloatArray:
-        """Return candidate costs for the active selection criterion.
-
-        Parameters
-        ----------
-        criterion : SelectionCriterion
-            Name or function or object that can be called that selects the criterion.
-        active : np.ndarray
-            One-dimensional zero-based indices of candidates still tied under
-            preceding criteria.
-
-        Returns
-        -------
-        FloatArray
-            One cost per active candidate under the requested criterion.
-        """
-        current_inside = inside_component[:, active]
-        current_removal = removal[:, active]
-        if callable(criterion):
-            selected_indices = tuple(component_indices[index] for index in active)
-            return np.asarray(
-                criterion(
-                    points,
-                    selected_indices,
-                    viable,
-                    exclude,
-                    current_inside,
-                    current_removal,
-                ),
-                dtype=float,
-            )
-        return _named_removal_cost(
-            criterion, points, viable, exclude, current_inside, inside_all, current_removal
-        )
-
-    return _candidate_selection(
-        removal.shape[1],
-        ineligible_candidate,
-        selection_criteria,
-        cost,
-    )
-
-
-def component_trimming_optimal_choice(
-    samples: object,
-    component_indices: Sequence[object],
-    is_viable: object,
-    is_exclude: object,
-    is_inside_component: Sequence[object],
-    *,
-    selection_criteria: Sequence[SelectionCriterion] = (
-        "NumberInsideViable",
-        "NumberInsideNotExclude",
-    ),
-) -> int | None:
-    """Select the best supplied complete component-trimming pass by prioritized criteria.
-
-    Prefer passes containing at least one jointly inside sample.
-    If every pass lacks such a row, rank all passes as a fallback.
-    Apply minimum-cost criteria in order to tied passes; final ties keep the first supplied index.
-    This lexicographic comparison preserves the precedence of each scientific priority.
-
-    Parameters
-    ----------
-    samples : object
-        Values with samples on the first axis.
-    component_indices : Sequence[object]
-        Zero-based indices selecting entries from the corresponding array or component sequence.
-    is_viable : object
-        Boolean mask identifying viable sample rows.
-    is_exclude : object
-        Boolean mask selecting sample rows that may be excluded.
-    is_inside_component : Sequence[object]
-        One Boolean ``(n_samples, n_components)`` matrix per trimming-pass candidate.
-    selection_criteria : Sequence[SelectionCriterion]
-        Ordered named criteria or callbacks returning finite costs with shape ``(n_active,)``.
-        Smaller costs are preferred.
-        Each later criterion receives only passes tied under preceding criteria.
-
-    Returns
-    -------
-    int | None
-        Zero-based index of the selected supplied pass, or ``None`` when no candidates exist.
-        If all passes lack jointly inside samples, the returned index identifies a fallback, not an
-        eligible witness.
-
-    Notes
-    -----
-    A custom criterion receives ``(samples, component_indices, is_viable, is_exclude,
-    memberships)``.
-    The sample matrix and component-index groups retain their complete input scope.
-    The label masks have shape ``(n_samples,)``.
-    ``memberships`` is a tuple for active passes only; each entry has shape ``(n_samples,
-    n_components)``.
-    Return one finite minimum cost per active pass. A single scalar cannot rank multiple active
-    passes.
-    The default preserves jointly inside viable rows, then jointly inside nonexcluded rows.
-    These counts describe the supplied evaluated population, not all possible designs in the
-    retained regions.
-    """
-
-    points = np.asarray(samples, dtype=float)
-    viable = np.asarray(is_viable, dtype=bool).reshape(-1)
-    exclude = np.asarray(is_exclude, dtype=bool).reshape(-1)
-    rows = points.shape[0] if points.ndim == 2 else -1
-    candidates = tuple(np.asarray(value, dtype=bool) for value in is_inside_component)
-    if rows < 0 or viable.shape != (rows,) or exclude.shape != (rows,):
-        raise ValueError("sample masks must match the sample matrix")
-    if any(
-        value.ndim != 2 or value.shape[0] != rows or value.shape[1] != len(component_indices)
-        for value in candidates
-    ):
-        raise ValueError("each candidate must contain one membership column per component")
-    inside_all = (
-        np.column_stack([np.all(candidate, axis=1) for candidate in candidates])
-        if candidates
-        else np.empty((rows, 0), dtype=bool)
-    )
-    ineligible = ~np.any(inside_all, axis=0)
-
-    def cost(criterion: SelectionCriterion, active: np.ndarray) -> FloatArray:
-        """Return candidate costs for the active selection criterion.
-
-        Parameters
-        ----------
-        criterion : SelectionCriterion
-            Name or function or object that can be called that selects the criterion.
-        active : np.ndarray
-            One-dimensional zero-based indices of candidates still tied under
-            preceding criteria.
-
-        Returns
-        -------
-        FloatArray
-            One cost per active candidate under the requested criterion.
-        """
-        current = inside_all[:, active]
-        if callable(criterion):
-            selected = tuple(candidates[index] for index in active)
-            return np.asarray(
-                criterion(points, component_indices, viable, exclude, selected),
-                dtype=float,
-            )
-        name = criterion.casefold().replace("_", "")
-        if name == "numberinsideviable":
-            return -np.sum(viable[:, None] & current, axis=0)
-        if name == "numberinsidenotexclude":
-            return -np.sum((~exclude)[:, None] & current, axis=0)
-        if name == "volumeinsideviable":
-            return np.asarray(
-                [
-                    -_sample_region_measure(points, viable & current[:, index])
-                    for index in range(current.shape[1])
-                ]
-            )
-        raise ValueError(f"unknown selection criterion: {criterion}")
-
-    return _candidate_selection(len(candidates), ineligible, selection_criteria, cost)
 
 
 def _region_removal_proposals(
@@ -1045,6 +683,26 @@ def _refresh_region_evidence(
     An update with empty supporting data is accepted only when its geometry is representable,
     its outer domain is unchanged, and it preserves every supplied row's initial
     membership. Subsequent proposals and rankings use these refreshed objects.
+
+    Parameters
+    ----------
+    regions : Sequence[CandidateRegion]
+        Component regions in layout order.
+    local_points : Sequence[FloatArray]
+        Component-coordinate rows of each component, with the same row count.
+    initial_inside : BoolArray, shape (n_samples, n_components)
+        Initial membership of each row in each component.
+
+    Returns
+    -------
+    tuple[CandidateRegion, ...]
+        Refreshed regions; a region whose update fails or changes a membership is kept as
+        given.
+
+    Raises
+    ------
+    ValueError
+        If an update changes the region bounds.
     """
     refreshed_regions = list(regions)
     for component, (region, local) in enumerate(zip(regions, local_points, strict=True)):
@@ -1102,7 +760,29 @@ class _TrimWork:
 def _product_measures(
     component: int, region: CandidateRegion, current: Sequence[CandidateRegion]
 ) -> tuple[float, float]:
-    """Return the measure of ``region`` and the product measure with it replacing ``component``."""
+    """Return the measure of ``region`` and the product measure with it replacing ``component``.
+
+    Parameters
+    ----------
+    component : int
+        Zero-based index of the replaced component.
+    region : CandidateRegion
+        Proposed region of that component.
+    current : Sequence[CandidateRegion]
+        Current component regions.
+
+    Returns
+    -------
+    tuple[float, float]
+        Finite nonnegative component measure, and nonnegative product measure. The product
+        is not checked: it can overflow to ``+inf``, or become NaN when an overflowed partial
+        product meets a zero measure.
+
+    Raises
+    ------
+    ValueError
+        If a region measure is not a finite nonnegative real scalar.
+    """
     region_measure = _numeric_region_measure(region)
     total_measure = float(
         np.prod(
@@ -1129,7 +809,30 @@ def _cut_diagnostic(
     ``component_inside`` is the component membership with the cut, and ``combined_inside``
     the joint membership of all components before it. ``measures`` holds the region measures
     or a function that computes them (see :class:`CutDiagnostics`). ``viable`` and ``exclude``
-    mark the protected rows and the rejected rows of the pass.
+    mark the protected rows and the rows listed in any removal order of the call.
+
+    Parameters
+    ----------
+    component : int
+        Zero-based index of the cut component.
+    cut : object
+        Proposed cut.
+    measures : tuple[float, float] | Callable[[], tuple[float, float]]
+        Measures, or a function that computes them on first use.
+    component_inside : BoolArray, shape (n_samples,)
+        Membership in the cut component after the cut.
+    combined_inside : BoolArray, shape (n_samples,)
+        Joint membership of all components before the cut.
+    viable : BoolArray, shape (n_samples,)
+        Protected rows.
+    exclude : BoolArray, shape (n_samples,)
+        Rows listed in any removal order.
+
+    Returns
+    -------
+    CutDiagnostics
+        Product counts from ``combined_inside & component_inside`` and local counts from
+        ``component_inside`` alone.
     """
     inside = combined_inside & component_inside
     excluded_inside = int(np.count_nonzero(inside & exclude))
@@ -1154,6 +857,20 @@ def _measure_on_demand(
 
     The function raises ``TrimmingGeometryUnavailableError`` when the trial geometry is
     unavailable. ``regions`` holds the component regions before the proposal.
+
+    Parameters
+    ----------
+    trial : _TrialRegion
+        Trial builder of the proposal.
+    component : int
+        Zero-based index of the proposal component.
+    regions : Sequence[CandidateRegion]
+        Component regions before the proposal.
+
+    Returns
+    -------
+    Callable[[], tuple[float, float]]
+        Function that returns the component and product measures.
     """
 
     def measures() -> tuple[float, float]:
@@ -1173,6 +890,25 @@ def _proposal_ranking(
 
     The trial application records the unavailable reason in the shared work (see
     ``_apply_region_trimming``), so the proposal leaves the search as an unavailable trial does.
+
+    Parameters
+    ----------
+    strategy : CutCostStrategy | ComponentChoiceStrategy
+        Ranking strategy.
+    diagnostic : CutDiagnostics
+        Consequences of the proposal.
+    name : str
+        Strategy name used in error messages.
+
+    Returns
+    -------
+    tuple[float, ...] | None
+        Nonempty finite ranking, or ``None`` for unavailable trial geometry.
+
+    Raises
+    ------
+    ValueError
+        If the ranking is empty or not finite.
     """
     try:
         return _strategy_ranking(strategy, diagnostic, name)
@@ -1183,6 +919,7 @@ def _proposal_ranking(
 def _component_trim_pass(
     points: FloatArray,
     viable: BoolArray,
+    exclude: BoolArray,
     column: np.ndarray,
     regions: Sequence[CandidateRegion],
     layout: ComponentLayout,
@@ -1201,6 +938,10 @@ def _component_trim_pass(
         Full-design samples, with one design per row.
     viable : BoolArray
         Rows whose joint component membership must be protected.
+    exclude : BoolArray
+        Rows listed in any removal order of the call, with one entry per sample. Every pass
+        counts exclusions against this one mask, so passes with different
+        orders are compared on the same rows.
     column : numpy.ndarray
         Ordered zero-based indices of rejected rows to process.
     regions : sequence of CandidateRegion
@@ -1248,8 +989,6 @@ def _component_trim_pass(
     Candidate counters remain available when detailed cut history is disabled.
     """
     current = list(regions)
-    exclude = np.zeros(points.shape[0], dtype=bool)
-    exclude[column] = True
     inside_component = initial_component_inside.copy()
     combined_inside = np.all(inside_component, axis=1)
     selected_cuts: list[object | None] = [None] * len(regions)
@@ -1382,6 +1121,7 @@ def _component_trim_pass(
         np.asarray([_numeric_region_measure(region) for region in current], dtype=float),
         tuple(selected_cuts),
         tuple(selected_diagnostics),
+        residual_exclusions=int(np.count_nonzero(combined_inside & exclude)),
         final_viable_inside=int(np.count_nonzero(combined_inside & viable)),
         final_nonexcluded_inside=int(np.count_nonzero(combined_inside & ~exclude)),
         trimming_geometry_evidence=tuple(work.trimming_unavailable),
@@ -1403,6 +1143,7 @@ def trim_components(
     controls: ComponentTrimmingControls = _DEFAULT_TRIMMING_CONTROLS,
 ) -> ComponentTrimResult:
     """Greedily trim a Cartesian product of component regions.
+
     A Cartesian product contains all combinations of local component designs.
     An anchor is an initially viable row inside the product that an extra pass must retain.
     Each pass processes one rejected-row order, making a greedy cut choice at each row.
@@ -1415,7 +1156,8 @@ def trim_components(
     is_viable : array-like of bool, shape (n_samples,)
         Designs to preserve when selecting cuts.
     order : array-like of int, shape (n_remove,) or (n_remove, n_orders)
-        Zero-based rejected-sample orders.
+        Zero-based rejected-sample orders. A row listed in any order is an excluded row.
+        Cut diagnostics and every pass count exclusions against this one set of rows.
     regions : sequence of CandidateRegion
         Current regions ordered like ``layout.indices``.
     layout : ComponentLayout
@@ -1430,8 +1172,9 @@ def trim_components(
         ``optimal_choice(incumbent, candidate)`` returns whether a pass should replace the current
         selection.
         ``incumbent`` is ``None`` before the first selection. The return must be Boolean.
-        ``None`` uses full-product viable retention, excluded removal, then nonexcluded retention in
-        that order. An exact tie keeps the incumbent, the pass found first.
+        ``None`` uses :func:`choose_component_trim_result` with its default criteria:
+        full-product viable retention, fewest excluded rows inside, then nonexcluded retention.
+        An exact tie keeps the incumbent, the pass found first.
     passes : TrimmingPasses, default=TrimmingPasses.REDUCED
         SINGLE tries all supplied orders without an anchor. FULL then repeats those orders for every
         viable anchor.
@@ -1447,6 +1190,17 @@ def trim_components(
     -------
     ComponentTrimResult
         Best read-only region tuple, measures, cuts, and cut diagnostics.
+
+    Raises
+    ------
+    TypeError
+        If ``controls`` is not ``ComponentTrimmingControls``, or ``optimal_choice`` returns a
+        value that is not Boolean.
+    ValueError
+        If samples, labels, or orders are invalid, ``passes`` is a string that names no
+        ``TrimmingPasses`` value, the region and component counts differ, a region lacks the
+        trimming methods, or a ranking strategy returns an empty tuple or a value that is not
+        finite.
 
     Notes
     -----
@@ -1482,7 +1236,6 @@ def trim_components(
     for region in regions:
         _require_trimming_capabilities(region)
     best_regions = tuple(regions)
-    best_score = (-1, -1, -np.inf)
     best_cuts: tuple[object | None, ...] = tuple(None for _ in regions)
     best_diagnostics: tuple[CutDiagnostics, ...] = ()
     best_result: ComponentTrimResult | None = None
@@ -1517,6 +1270,10 @@ def trim_components(
             int(np.count_nonzero(np.all(initial_component_inside, axis=1))),
         )
     initial_inside = np.all(initial_component_inside, axis=1)
+    # One exclusion mask for the whole call: a row listed in any order is excluded. Every pass
+    # is ranked on these rows, so orders that list different rows remain comparable.
+    excluded = np.zeros(points.shape[0], dtype=bool)
+    excluded[removal.reshape(-1)] = True
     anchors = np.flatnonzero(viable & initial_inside)
     processed_anchors = np.zeros(anchors.size, dtype=bool)
     anchor: int | None = None
@@ -1530,6 +1287,7 @@ def trim_components(
             candidate_result, ranking, combined_inside = _component_trim_pass(
                 points,
                 viable,
+                excluded,
                 column,
                 regions,
                 layout,
@@ -1543,17 +1301,14 @@ def trim_components(
             if ranking > anchor_best_score:
                 anchor_best_score = ranking
                 anchor_best_inside = combined_inside
-            # An exact tie keeps the incumbent pass (first-tie rule).
-            replace_best = (
-                ranking > best_score
-                if optimal_choice is None
-                else optimal_choice(best_result, candidate_result)
+            # One rule selects the best pass. An exact tie keeps the incumbent pass.
+            replace_best = (optimal_choice or choose_component_trim_result)(
+                best_result, candidate_result
             )
             if not isinstance(replace_best, (bool, np.bool_)):
                 raise TypeError("optimal_choice must return bool")
             if replace_best:
                 best_regions = candidate_result.regions
-                best_score = ranking
                 best_cuts = candidate_result.cuts
                 best_diagnostics = candidate_result.diagnostics
                 best_result = candidate_result
@@ -1570,8 +1325,6 @@ def trim_components(
             break
         anchor = int(anchors[next_anchor[0]])
     measures = np.asarray([_numeric_region_measure(region) for region in best_regions], dtype=float)
-    excluded = np.zeros(points.shape[0], dtype=bool)
-    excluded[removal.reshape(-1)] = True
     inside = np.all(
         np.column_stack(
             [
@@ -1646,8 +1399,7 @@ def component_trimming_leanness(
     Offer each rejected sample still inside the product to every component in turn.
     Consider individual cuts that remove non-kept rows and preserve all protected kept rows.
     Attempt to combine the safe cuts. If their combined geometry is unavailable, loses a protected
-    row,
-    or retains the rejected target, apply the first individually safe trial instead.
+    row, or retains the rejected target, apply the first individually safe trial instead.
     The accepted geometry can therefore remove fewer rows than the union of proposed removal masks.
     If no safe cut exists, leave that component unchanged for the rejected sample.
 
@@ -1722,6 +1474,26 @@ def _component_leanness_pass(
     then cover both stages.
     Unavailable proposal arithmetic preserves the affected component and records
     work.trimming_unavailable. Other available component proposals still run.
+
+    Parameters
+    ----------
+    samples, is_keep, order, component_indices, regions
+        As in :func:`component_trimming_leanness`.
+    collect_diagnostics : bool, default=True
+        If True, return one :class:`CutDiagnostics` per applied cut.
+    work : _TrimWork | None, optional
+        Work counters to update. ``None`` creates new counters.
+
+    Returns
+    -------
+    tuple[tuple[CandidateRegion, ...], tuple[CutDiagnostics, ...]]
+        Leaner regions in component order, and the applied-cut diagnostics (empty when not
+        collected).
+
+    Raises
+    ------
+    ValueError
+        If the samples, mask, order, or region count are inconsistent.
     """
 
     points = np.asarray(samples)
@@ -1853,7 +1625,34 @@ def _leanness_diagnostics(
     component_inside: BoolArray,
     regions: Sequence[CandidateRegion],
 ) -> CutDiagnostics:
-    """Describe one applied leanness cut with the shared cut-diagnostics fields."""
+    """Describe one applied leanness cut with the shared cut-diagnostics fields.
+
+    In a leanness cut, the kept rows play the role of viable rows and every other row the
+    role of excluded rows. ``viable_inside`` counts kept rows inside the cut component; the
+    other counts use ``inside``. The component-local count fields keep their default zero.
+
+    Parameters
+    ----------
+    component : int
+        Zero-based index of the cut component.
+    cut : object
+        Applied cut.
+    proposal : CandidateRegion
+        Region of the component after the cut.
+    inside : BoolArray, shape (n_samples,)
+        Joint membership after the cut.
+    keep : BoolArray, shape (n_samples,)
+        Kept rows.
+    component_inside : BoolArray, shape (n_samples,)
+        Membership in the cut component after the cut.
+    regions : Sequence[CandidateRegion]
+        Component regions before the cut.
+
+    Returns
+    -------
+    CutDiagnostics
+        Counts and measured values of the cut.
+    """
     excluded_inside = int(np.count_nonzero(inside & ~keep))
     return CutDiagnostics(
         component,

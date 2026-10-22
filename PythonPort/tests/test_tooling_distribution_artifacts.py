@@ -1,6 +1,6 @@
-"""Check release archive identity, pair completeness, checksums, and project discovery.
+"""Check archive identity, pair completeness, project discovery, and the source candidate.
 
-Use controlled filenames, archive bytes, and project metadata to test the release rules.
+Use controlled filenames, source files, and project metadata to test the package rules.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -8,7 +8,6 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-import hashlib
 import runpy
 from pathlib import Path
 
@@ -16,13 +15,7 @@ import pytest
 from packaging.version import Version
 
 import noxfile
-from tooling.distributions import (
-    artifact_identity,
-    discover_distributions,
-    matching_artifact_pairs,
-    verified_archives,
-    write_checksums,
-)
+from tooling.distributions import artifact_identity, discover_distributions, matching_artifact_pairs
 
 
 @pytest.mark.parametrize(
@@ -163,47 +156,17 @@ def test_candidate_snapshot_uses_current_and_added_source(tmp_path: Path) -> Non
     assert runpy.run_path(str(snapshot / "calculation.py"))["calculate"]() == 5
 
 
-def _archives(folder: Path) -> list[Path]:
-    """Write two controlled archives with distinct bytes."""
-    folder.mkdir()
-    paths = [folder / "first-1.0-py3-none-any.whl", folder / "first-1.0.tar.gz"]
-    for path in paths:
-        path.write_bytes(f"bytes of {path.name}".encode())
-    return paths
-
-
-def test_checksum_file_records_the_sha256_digest_of_each_archive(tmp_path: Path) -> None:
-    archives = _archives(tmp_path / "distributions")
-    write_checksums(tmp_path / "distributions", archives)
-    expected = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in archives}
-    assert verified_archives(tmp_path / "distributions") == expected
-    wheel = "first-1.0-py3-none-any.whl"
-    lines = (tmp_path / "distributions/SHA256SUMS").read_bytes().split(b"\n")
-    assert lines[0] == f"{expected[wheel]}  {wheel}".encode()
-
-
 @pytest.mark.parametrize(
-    ("change", "message"),
-    [
-        ("archive-bytes", "differ"),
-        ("missing-archive", "missing"),
-        ("path-entry", "invalid line"),
-        ("empty-list", "no archives"),
-    ],
+    "authored",
+    ['title: "Controlled software"\n', 'title: "Controlled software"\nversion: "0.9"\n'],
 )
-def test_checksum_verification_rejects_a_changed_candidate(
-    tmp_path: Path, change: str, message: str
-) -> None:
-    folder = tmp_path / "distributions"
-    archives = _archives(folder)
-    checksums = write_checksums(folder, archives)
-    if change == "archive-bytes":
-        archives[0].write_bytes(b"changed")
-    elif change == "missing-archive":
-        archives[1].unlink()
-    elif change == "path-entry":
-        checksums.write_text(f"{'0' * 64}  ../outside.whl\n", encoding="utf-8")
-    else:
-        checksums.write_text("", encoding="utf-8")
-    with pytest.raises(ValueError, match=message):
-        verified_archives(folder)
+def test_citation_rendering_uses_candidate_version(authored: str) -> None:
+    rendered = noxfile.render_citation(authored, "2.1.0")
+    assert 'title: "Controlled software"' in rendered
+    assert 'version: "2.1.0"' in rendered
+    assert 'version: "0.9"' not in rendered
+
+
+def test_citation_rendering_rejects_ambiguous_version_fields() -> None:
+    with pytest.raises(ValueError, match="duplicate version"):
+        noxfile.render_citation('version: "1.0"\nversion: "1.1"\n', "2.0")

@@ -10,7 +10,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from threading import Event, get_ident
+from threading import Event, Lock, get_ident
 
 import numpy as np
 import pytest
@@ -21,11 +21,8 @@ from xray_domains import (
     zero_measure_domain,
 )
 
-from designopt.sso import (
-    DesignEvaluation,
-    DesignVariable,
-    XRayDomain,
-)
+from designopt.core import DesignEvaluation
+from designopt.sso.xray import DesignVariable, XRayDomain, XRaySession
 from designopt.xray import create_xray_gui
 
 
@@ -83,13 +80,14 @@ def test_controller_retains_initial_evaluator_failure() -> None:
 
 
 def test_controller_retains_refresh_failure() -> None:
-    """A fresh evaluation failure returns no projections and retains its supplied exception."""
+    """A failed evaluation keeps the earlier projections drawn and retains its exception."""
     evaluator = _SwitchableEvaluator()
     domain = XRayDomain(evaluator, metadata_variables(), number_samples_per_plot=8)
     controller = create_xray_gui(domain, show=False)
     try:
+        retained = controller.runtime.projections
         evaluator.fail = True
-        assert controller.refresh() == ()
+        assert controller.refresh() == retained
         assert controller.last_error is evaluator.error
     finally:
         controller.close()
@@ -133,6 +131,60 @@ def test_async_startup_uses_worker_and_exposes_cancel() -> None:
     finally:
         release.set()
         controller.close()
+
+
+def test_session_accepts_a_new_controller_only_after_the_earlier_worker_returns() -> None:
+    """A second controller cannot call the model while an earlier worker still runs it.
+
+    Two events control the model: the worker sets ``entered`` inside its model call and then
+    waits for ``release``. A replacement while the first window is open, and a new controller
+    after the native window close, both raise RuntimeError. After the release, a new
+    controller works, and the model never ran twice at the same time.
+    """
+    entered, release = Event(), Event()
+    lock = Lock()
+    calls = {"active": 0, "most": 0}
+
+    def measure(samples: np.ndarray) -> np.ndarray:
+        """Count simultaneous calls and hold the worker call until the test releases it."""
+        with lock:
+            calls["active"] += 1
+            calls["most"] = max(calls["most"], calls["active"])
+        try:
+            entered.set()
+            if not release.wait(5):
+                raise RuntimeError("test model was not released")
+            return np.zeros((len(samples), 1))
+        finally:
+            with lock:
+                calls["active"] -= 1
+
+    domain = zero_measure_domain()
+    domain.evaluator = measure
+    session = XRaySession(domain)
+    first = create_xray_gui(domain, session, show=False, synchronous_initial=False)
+    handle = first.active_job
+    try:
+        assert handle is not None
+        assert entered.wait(5)
+        with pytest.raises(RuntimeError, match="still runs"):
+            create_xray_gui(domain, session, show=False)
+        assert first.active_job == handle
+        canvas = first.figure.canvas
+        canvas.callbacks.process("close_event", CloseEvent("close_event", canvas))
+        with pytest.raises(RuntimeError, match="still runs"):
+            create_xray_gui(domain, session, show=False)
+        release.set()
+        assert first.job_service.wait(handle, 5)
+        second = create_xray_gui(domain, session, show=False)
+        try:
+            assert second.ready
+        finally:
+            second.close()
+        assert calls["most"] == 1
+    finally:
+        release.set()
+        first.close()
 
 
 def test_native_close_shuts_down_the_job_service() -> None:

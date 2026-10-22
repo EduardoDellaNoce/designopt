@@ -20,13 +20,17 @@ inside every member region. For three variants::
 Modules, by concept:
 
 - :mod:`.assignments`: count, enumerate, restrict, filter, and pack assignments.
-- :mod:`.common_design`: find a witness for a variant subset; region capabilities.
+- :mod:`.common_design`: find a witness for a variant subset; membership-box bounds.
 - :mod:`.grouping`: cover all variants with witnessed groups.
 - :mod:`.component_optimization`: optimize assignments and their shared continuous designs.
 - :mod:`.assignment_genetic`: the integer genetic algorithm over assignments.
 - :mod:`.boxes`: exact sharing and optimization when every solution space is a box.
 - :mod:`.search_adapters`: continuous solvers and qualification of their proposals.
 - :mod:`.search_state`: result records, search outcomes, and the reusable search cache.
+
+Every workflow accepts regions that implement :class:`~designopt.sso.regions.base.RegionQuery`:
+``bounds``, ``membership_box``, and ``classify``. A membership box contains every design that its
+region accepts, so an empty intersection of membership boxes proves that a group is infeasible.
 
 A common-design search ends with one of three outcomes: a verified witness, a proof of
 infeasibility, or a search miss, which proves nothing. Only a proof prunes larger groups.
@@ -81,12 +85,9 @@ from designopt.sso.family.boxes import (
     optimize_box_product_family_exhaustive,
 )
 from designopt.sso.family.common_design import (
-    CandidateRegion,
     CommonDesignFinder,
     CommonDesignOptions,
     ConstraintPenaltyPolicy,
-    FamilyRegionQuery,
-    ScoredFamilyRegionQuery,
     all_inclusive_bounds,
     common_bounds,
     component_cumulative_score,
@@ -120,10 +121,10 @@ from designopt.sso.family.search_state import (
     ExhaustiveFamilyResult,
     FamilyOptimizationCandidate,
     MetaheuristicFamilyResult,
-    OptimizationResult,
     SearchCache,
     SearchDiagnostics,
     SearchOutcome,
+    SubproblemResult,
 )
 
 __all__: list[str] = [
@@ -140,7 +141,6 @@ __all__: list[str] = [
     "BoxCommonality",
     "BoxExhaustiveResult",
     "BoxGrouping",
-    "CandidateRegion",
     "CliqueGroupingResult",
     "CliqueSearchOptions",
     "CliqueSelectionMethod",
@@ -153,17 +153,15 @@ __all__: list[str] = [
     "ConstraintPenaltyPolicy",
     "ExhaustiveFamilyResult",
     "FamilyOptimizationCandidate",
-    "FamilyRegionQuery",
     "GroupingSampler",
     "IntervalGrouping",
     "MetaheuristicFamilyResult",
-    "OptimizationResult",
     "RandomGroupingOptions",
     "ScoreGroupingMethod",
-    "ScoredFamilyRegionQuery",
     "SearchCache",
     "SearchDiagnostics",
     "SearchOutcome",
+    "SubproblemResult",
     "all_assignment_schemes",
     "all_binary_vectors",
     "all_commonality_patterns",

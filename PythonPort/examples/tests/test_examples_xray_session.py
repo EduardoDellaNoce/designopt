@@ -1,9 +1,10 @@
-"""Check workbook-configured car-crash projections, box optimization, and exports.
+"""Check workbook-configured car-crash projections, box optimization, and failure signals.
 
 The X-Ray session example reads a car-crash problem from a workbook, evaluates every requested
 projection without a display, and can optimize the solution box and export its evidence.
-Crash formulas give the expected deficits. Archived numeric evidence must equal the session
-results. Optimization and export are slow, so they run in the dedicated slow-test group.
+Crash formulas give the expected deficits. A failed model run must raise its own error.
+Optimization is slow, so it runs in the dedicated slow-test group. The X-Ray application tests
+check the export files.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -11,7 +12,6 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-import csv
 from itertools import combinations
 from pathlib import Path
 
@@ -66,6 +66,25 @@ def test_headless_run_parses_workbook_and_evaluates_all_projections() -> None:
         )
 
 
+def test_export_run_raises_the_model_error_instead_of_returning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failing model stops an export run with its own error and writes no export folder.
+
+    The application controller keeps a model error for its window. The script raises it, so a
+    failed request never returns as a result.
+    """
+
+    def failing_model(samples: np.ndarray, parameters: np.ndarray) -> np.ndarray:
+        """Raise the controlled model failure for every design batch."""
+        raise RuntimeError("controlled car-crash failure")
+
+    monkeypatch.setattr(example, "_car_crash_5d_evaluator", failing_model)
+    with pytest.raises(RuntimeError, match="controlled car-crash failure"):
+        example.run(save_directory=tmp_path)
+    assert list(tmp_path.iterdir()) == []
+
+
 @pytest.mark.slow
 def test_optimize_updates_the_retained_solution_box() -> None:
     """Requesting optimization retains a box Solution Space Optimization (SSO) trace.
@@ -107,77 +126,3 @@ def test_optimize_updates_the_retained_solution_box() -> None:
     for projection in result.session.projections:
         np.testing.assert_allclose(projection.solution_box.lower, result.domain.solution_box.lower)
         np.testing.assert_allclose(projection.solution_box.upper, result.domain.solution_box.upper)
-
-
-@pytest.mark.slow
-def test_save_directory_writes_the_full_restored_export_bundle(tmp_path: Path) -> None:
-    """save_directory produces per-axis images, a results table, and an archive."""
-    result = example.run(save_directory=tmp_path, rng=np.random.default_rng(3))
-    assert result.saved_directory is not None
-    folder = result.saved_directory
-    assert (folder / "projections.png").is_file()
-    assert (folder / "data.npz").is_file()
-    assert (folder / "results.csv").is_file()
-    axis_images = list(folder.glob("plot_axis_x-*_y-*.png"))
-    assert len(axis_images) == len(
-        {projection.dimensions for projection in result.session.projections}
-    )
-
-    with np.load(folder / "data.npz") as archive:
-        assert "projection_0_requirement_violated" in archive.files
-        assert "projection_0_performance_deficit" in archive.files
-        for index, projection in enumerate(result.session.projections):
-            np.testing.assert_allclose(
-                archive[f"projection_{index}_samples"], projection.samples, rtol=1e-12
-            )
-            np.testing.assert_allclose(
-                archive[f"projection_{index}_performance_deficit"],
-                projection.performance_deficit,
-                rtol=1e-12,
-            )
-            np.testing.assert_array_equal(
-                archive[f"projection_{index}_requirement_violated"],
-                projection.requirement_violated,
-            )
-            np.testing.assert_array_equal(
-                archive[f"projection_{index}_is_good"], projection.is_good
-            )
-
-    with (folder / "results.csv").open(encoding="utf-8") as stream:
-        rows = list(csv.reader(stream))
-    header = rows[0]
-    expected_samples = np.vstack([projection.samples for projection in result.session.projections])
-    assert expected_samples.shape[0] > 0
-    assert len(rows) - 1 == expected_samples.shape[0]
-    assert {
-        "F_1",
-        "F_2",
-        "m",
-        "d1c",
-        "d2c",
-        "deficit_E_rem",
-        "deficit_a_max",
-        "deficit_order",
-        "classification",
-    } <= set(header)
-    classification = header.index("classification")
-    design_columns = [header.index(item.name) for item in result.domain.variables]
-    exported_samples = np.array(
-        [[float(row[column]) for column in design_columns] for row in rows[1:]]
-    )
-    np.testing.assert_allclose(exported_samples, expected_samples, rtol=1e-12, atol=1e-12)
-    expected_deficits = np.vstack([item.performance_deficit for item in result.session.projections])
-    deficit_columns = [
-        header.index(f"deficit_{item.name}") for item in result.domain.quantities_of_interest
-    ]
-
-    exported_deficits = np.array(
-        [[float(row[column]) for column in deficit_columns] for row in rows[1:]]
-    )
-    np.testing.assert_allclose(exported_deficits, expected_deficits, rtol=1e-12, atol=1e-12)
-    expected_labels = [
-        "Good" if good else "Bad"
-        for projection in result.session.projections
-        for good in projection.is_good
-    ]
-    assert [row[classification] for row in rows[1:]] == expected_labels

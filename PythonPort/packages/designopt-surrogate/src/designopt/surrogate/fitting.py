@@ -3,8 +3,8 @@
 Subset or append row metadata with the corresponding training rows.
 Separate static options from row data and route weights to the selected estimator fit keyword.
 
-Metadata is additional observation data or fitting controls, such as weights and row-
-specific offsets.
+Metadata is additional observation data or fitting controls, such as weights and
+row-specific offsets.
 A scikit-learn pipeline applies several processing steps before its final estimator.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
@@ -36,6 +36,12 @@ class FitMetadataPolicy(ImmutableArrayRecord):
     sample_weight_parameter : str, optional
         Explicit estimator fit keyword for observation weights. Omission routes
         to the final pipeline step when present, otherwise ``sample_weight``.
+
+    Raises
+    ------
+    ValueError
+        If a key appears in both mappings, or ``sample_weight_parameter`` is not a
+        nonempty string.
 
     Notes
     -----
@@ -149,6 +155,11 @@ class FitMetadataPolicy(ImmutableArrayRecord):
         -------
         dict
             Static options, row metadata, and requested observation weights.
+
+        Raises
+        ------
+        ValueError
+            If the weight keyword already names a static option or row metadata.
 
         Notes
         -----

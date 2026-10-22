@@ -1,13 +1,18 @@
-"""Evaluate truss designs with variable materials, tube dimensions, or node positions.
+"""Evaluate truss designs with variable tube dimensions, materials, or node positions.
 
-Return displacement, mass, stress, buckling, and available physical-feasibility measures. Supply
-geometry as data to reusable models instead of duplicating solver scripts. Each design uses the
-direct-stiffness solver with its material or geometry values. Fixed geometry can be prepared
-once while each design rebuilds material stiffness.
+Return displacement, mass, stress, buckling, and physical-feasibility measures as a
+:class:`~designopt.core.mapping.MappingResult`, so an evaluator can serve directly as a
+mapping. Supply geometry as data to reusable models instead of duplicating solver scripts. Each
+design uses the direct-stiffness solver with its material or geometry values. The tube
+evaluators prepare the fixed geometry once per call; each design rebuilds material stiffness.
+
+A design that the model cannot evaluate keeps ``+inf`` in every performance column and in its
+structural-rejection physical-feasibility column. The other designs in the batch keep their
+responses. This is a model rejection signal.
 
 Supported input domain: ordinary engineering magnitudes in double precision, the same domain as
-:mod:`designopt.truss.analysis`. Formulas are written in their plain form. A response that is not
-finite raises ValueError that names the quantity.
+:mod:`designopt.truss.analysis`. Formulas are written in their plain form. A performance value
+that is not finite raises ValueError that names the quantity.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -16,12 +21,10 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 import numpy as np
 from numpy.typing import NDArray
-from scipy.integrate import trapezoid
-from scipy.interpolate import PchipInterpolator
 
 from designopt.core.arrays import (
     FloatArray,
@@ -33,7 +36,6 @@ from designopt.core.arrays import (
 from designopt.core.mapping import MappingResult
 from designopt.truss.analysis import (
     TrussDesignRejectedError,
-    TrussGeometry,
     TrussModel,
     _element_values,
     _validate_connectivity,
@@ -41,7 +43,6 @@ from designopt.truss.analysis import (
     prepare_truss_geometry,
 )
 
-type MaterialEstimator = Callable[[FloatArray], FloatArray]
 type MaterialFeasibilityEstimator = Callable[[FloatArray, FloatArray], FloatArray]
 
 
@@ -108,244 +109,52 @@ class TrussApplicationDefinition(ImmutableArrayRecord):
         ImmutableArrayRecord.__post_init__(self)
 
 
-@dataclass(frozen=True, slots=True, eq=False)
-class TrussBarEvaluation(ImmutableArrayRecord):
-    """Store performance and physical-feasibility deficits for truss-bar designs.
-
-    Attributes
-    ----------
-    performance : ndarray
-        Displacement, mass, stress-ratio, and buckling-ratio data, with one design per row.
-    physical_feasibility : ndarray
-        Tube-geometry deficits and optional material feasibility scores. Nonpositive values
-        satisfy the corresponding feasibility condition.
-    performance_names : tuple[str, ...]
-        Names aligned with performance columns; an empty tuple omits metadata.
-
-    Raises
-    ------
-    ValueError
-        If response arrays are not finite, row counts differ, or supplied names do not match
-        columns.
-
-    Notes
-    -----
-    A separate performance or feasibility output group is a channel. A signed feasibility
-    difference is a deficit: positive violates its condition and nonpositive satisfies it. These
-    deficits are distinct from force-balance residuals in the equilibrium solver.
-    """
-
-    performance: FloatArray
-    physical_feasibility: FloatArray
-    performance_names: tuple[str, ...] = ()
-
-    def __post_init__(self) -> None:
-        """Retain finite channels in independent copies with one design per row."""
-        performance = as_samples(self.performance, name="performance")
-        feasibility = as_samples(self.physical_feasibility, name="physical_feasibility")
-        if performance.shape[0] != feasibility.shape[0]:
-            raise ValueError("physical_feasibility rows must match performance")
-        if self.performance_names and len(self.performance_names) != performance.shape[1]:
-            raise ValueError("performance_names must describe each performance column")
-        object.__setattr__(self, "performance", performance)
-        object.__setattr__(self, "physical_feasibility", feasibility)
-        ImmutableArrayRecord.__post_init__(self)
-
-    def to_mapping_result(self) -> MappingResult:
-        """Return finite measures and column metadata for core evaluators.
-
-        Returns
-        -------
-        MappingResult
-            Performance, physical feasibility, and names accepted by the core evaluation interface.
-
-        Notes
-        -----
-        Keep physical feasibility separate from performance. Core evaluators apply their own
-        performance requirements and combine the resulting deficits with these physical conditions.
-        """
-        return MappingResult(self.performance, self.physical_feasibility, self.performance_names)
-
-
-@dataclass(frozen=True, slots=True, eq=False)
-class PreparedTrussApplication(ImmutableArrayRecord):
-    """Retain fixed geometry for reuse across separately evaluated design batches.
-
-    Pass the record as ``prepared=`` to the three tube evaluators.
-
-    Parameters
-    ----------
-    definition : TrussApplicationDefinition
-        Geometry, supports, and loads. Coordinates must be finite and fixed.
-
-    Attributes
-    ----------
-    geometry : TrussGeometry
-        Read-only geometry derived from the definition, including its support-specific rigidity
-        check.
-
-    Raises
-    ------
-    TrussDesignRejectedError
-        If an element is numerically zero length or supports leave an unresolved mechanism.
-    ValueError
-        If coordinates are not finite.
-
-    Notes
-    -----
-    Geometry assembly maps, lengths, supports, and the material-independent rigidity check are
-    prepared once. Every material design still rebuilds its stiffness matrix and factorization.
-    """
-
-    definition: TrussApplicationDefinition
-    geometry: TrussGeometry = field(init=False)
-
-    def __post_init__(self) -> None:
-        """Prepare validated fixed geometry without retaining material state."""
-        unit = np.ones(_number_elements(self.definition))
-        object.__setattr__(
-            self, "geometry", prepare_truss_geometry(_model(self.definition, unit, unit))
-        )
-        ImmutableArrayRecord.__post_init__(self)
-
-
-def two_bar_continuous_stiffness(
-    designs: object,
-    *,
-    lengths: tuple[float, float],
-    interpolation_points: int,
-) -> FloatArray:
-    """Evaluate two parallel bars whose modulus and area vary along their lengths.
-
-    Parameters
-    ----------
-    designs : array_like of shape (n_samples, 4 * n_divisions)
-        Four positive blocks: Young's modulus and cross-sectional area for bar one, followed
-        by modulus and area for bar two. Control values are equally spaced along each bar.
-        One control value per block gives a constant profile.
-    lengths : tuple[float, float]
-        Positive finite bar lengths.
-    interpolation_points : int
-        At least two uniformly spaced integration points per bar. More points increase
-        quadrature work and can resolve narrow low-rigidity regions better.
-        No error bound is returned. Repeat with a finer grid and check stiffness stability.
-
-    Returns
-    -------
-    ndarray of shape (n_samples,)
-        Equivalent axial stiffness of the two parallel bars, in force-per-length units.
-
-    Raises
-    ------
-    ValueError
-        If designs, lengths, or integration count are invalid, or the stiffness is not finite.
-
-    Notes
-    -----
-    Axial rigidity is the product ``E(x) A(x)`` of modulus and area. Compliance is extension per
-    unit axial force: ``c = integral(1 / (E(x) A(x)), x, 0, L)``. Stiffness is ``1 / c``.
-    Parallel bars share one extension, so their forces and stiffnesses add.
-
-    The control values are interpolated with one cubic segment per interval. Slopes are chosen
-    so that each segment keeps the monotonic shape of its control values and adds no new
-    extrema; this is shape-preserving piecewise cubic Hermite interpolation (PCHIP). The
-    compliance integral uses the trapezoidal rule on ``interpolation_points`` uniform points.
-    """
-    samples = _positive_samples(designs, block_count=4)
-    modulus_1, area_1, modulus_2, area_2 = np.split(samples, 4, axis=1)
-    return _parallel_stiffness(
-        (modulus_1, modulus_2),
-        (area_1, area_2),
-        lengths=lengths,
-        interpolation_points=interpolation_points,
-    )
-
-
-def two_bar_continuous_area_stiffness(
-    designs: object,
-    *,
-    lengths: tuple[float, float],
-    young_moduli: tuple[float, float],
-    interpolation_points: int,
-) -> FloatArray:
-    """Evaluate two parallel bars with varying area and constant Young's moduli.
-
-    Parameters
-    ----------
-    designs : array_like of shape (n_samples, 2 * n_divisions)
-        Positive area blocks for bars one and two, at equally spaced control points.
-    lengths, young_moduli : tuple[float, float]
-        Positive bar lengths and constant moduli.
-    interpolation_points : int
-        At least two uniformly spaced integration points per bar. More points increase
-        quadrature work and can resolve narrow low-rigidity regions better.
-        No error bound is returned. Repeat with a finer grid and check stiffness stability.
-
-    Returns
-    -------
-    ndarray of shape (n_samples,)
-        Equivalent parallel axial stiffness, in force-per-length units.
-
-    Raises
-    ------
-    ValueError
-        If designs, lengths, moduli, or integration count are invalid, or the stiffness is not
-        finite.
-
-    Notes
-    -----
-    This is :func:`two_bar_continuous_stiffness` with a constant modulus profile on each bar.
-    """
-    samples = _positive_samples(designs, block_count=2)
-    area_1, area_2 = np.split(samples, 2, axis=1)
-    moduli = _element_values(young_moduli, 2, "young_moduli")
-    return _parallel_stiffness(
-        (np.full_like(area_1, moduli[0]), np.full_like(area_2, moduli[1])),
-        (area_1, area_2),
-        lengths=lengths,
-        interpolation_points=interpolation_points,
-    )
-
-
 def evaluate_truss_bar_properties(
     designs: object,
     definition: TrussApplicationDefinition,
     *,
     material_feasibility_estimator: MaterialFeasibilityEstimator | None = None,
-    prepared: PreparedTrussApplication | None = None,
-) -> TrussBarEvaluation:
+) -> MappingResult:
     """Evaluate variable tube geometry and material properties per truss bar.
 
     Parameters
     ----------
     designs : array_like of shape (n_samples, 5 * n_elements)
-        Positive consecutive ``radius, thickness, modulus, density, yield_strength`` values
-        for every element. Radius and thickness use length units.
-        Modulus and yield strength use force-per-area units.
-        Density uses mass per volume. Keep all units consistent with the definition.
+        Positive finite consecutive ``radius, thickness, modulus, density, yield_strength``
+        values for every element. Radius and thickness use length units. Modulus and yield
+        strength use force-per-area units. Density uses mass per volume. Keep all units
+        consistent with the definition.
     definition : TrussApplicationDefinition
-        Fixed geometry, connectivity, loads, and supports.
+        Fixed geometry, connectivity, loads, and supports. Coordinates must be finite.
     material_feasibility_estimator : callable, optional
         Called as ``estimator(modulus, density)`` for each design and must return one finite
         score per element. Nonpositive scores satisfy the material conditions. Only ``None``
         omits this output group; a callable object whose Boolean value is false still counts.
-    prepared : PreparedTrussApplication, optional
-        Reuse fixed-geometry checks across calls. Its definition must match ``definition``.
 
     Returns
     -------
-    TrussBarEvaluation
-        Performance columns are scalar load-direction displacement, total mass, absolute
-        stress/yield-strength ratios, and compression/buckling ratios. Feasibility starts
-        with ``thickness - radius`` and optionally appends material scores.
+    MappingResult
+        ``performance`` has shape ``(n_samples, 2 + 2 * n_elements)``: scalar load-direction
+        displacement, total mass, absolute stress/yield-strength ratios, and
+        compression/buckling ratios. ``physical_feasibility`` starts with one
+        ``thickness - radius`` deficit per element, optionally appends one material score
+        per element, and ends with one structural-rejection column. ``metadata`` is the tuple
+        of performance column names from :func:`truss_performance_names` with
+        ``normalized_stress=True``. A design whose tube has ``thickness > radius`` in any
+        element, or whose equilibrium is rejected
+        (:class:`~designopt.truss.analysis.TrussDesignRejectedError`), has ``+inf`` in every
+        performance column and in the structural-rejection column. An evaluated design has
+        ``-inf`` (satisfied) in the structural-rejection column. The other designs keep their
+        responses.
 
     Raises
     ------
     ValueError
-        If the design layout is invalid, a tube has ``thickness >= 2 * radius``, the material
-        estimator returns an invalid result, or a response is not finite.
+        If the design layout is invalid, the material estimator returns an invalid result, or
+        a performance value of an evaluated design is not finite.
     TrussDesignRejectedError
-        If geometry or equilibrium cannot establish a usable physical response.
+        If the fixed geometry has a zero-length element or its supports leave a mechanism.
+        This geometry is shared by every design, so the whole call fails.
 
     Notes
     -----
@@ -361,6 +170,22 @@ def evaluate_truss_bar_properties(
     The Euler estimate treats each element as an ideal straight elastic column with pinned
     ends. It is separate from the axial equilibrium solve and does not model post-buckling.
     The factored area formula avoids subtracting nearly equal squared radii for thin walls.
+
+    A wall thicker than the outer radius has no physical tube. Its inner radius ``r - t`` is
+    negative, so the formulas above would describe a fictitious annulus, and ``t >= 2 r``
+    would even give a nonpositive area. Such a design therefore skips the section formulas
+    and the solve. Its positive ``thickness - radius`` deficit and its ``+inf`` performance
+    report it as infeasible. A wall exactly equal to the radius is a solid bar and is
+    evaluated.
+
+    The structural-rejection column carries every model rejection in physical feasibility.
+    The ``+inf`` performance row alone is not a reliable signal: a lower-only performance
+    limit, such as a minimum displacement, counts ``+inf`` as satisfied unless the conversion
+    rejects positive infinity. A rejected equilibrium solve can have no other positive
+    deficit, because its walls and material scores can be valid. The column is a deficit
+    (nonpositive satisfies), so ``+inf`` rejects the design for every performance-limit
+    direction. Evaluated designs use ``-inf``, the neutral value of a satisfied deficit: the
+    check has no margin to report, and the value does not change the worst deficit of the row.
     """
     number_elements = _number_elements(definition)
     samples = _positive_samples(designs, block_count=5 * number_elements)
@@ -371,7 +196,6 @@ def evaluate_truss_bar_properties(
     )
     return _evaluate_tubes(
         definition,
-        _prepared_geometry(definition, prepared),
         radius,
         thickness,
         modulus,
@@ -388,110 +212,47 @@ def evaluate_truss_bar_properties_fixed_material(
     density: object,
     yield_strength: object,
     material_feasibility_estimator: MaterialFeasibilityEstimator | None = None,
-    prepared: PreparedTrussApplication | None = None,
-) -> TrussBarEvaluation:
+) -> MappingResult:
     """Evaluate radius/thickness/modulus designs with fixed density and yield strength.
 
     Parameters
     ----------
     designs : array_like of shape (n_samples, 3 * n_elements)
-        Positive ``radius, thickness, modulus`` triplets. Radius and thickness use length units.
-        Modulus uses force-per-area units.
+        Positive finite ``radius, thickness, modulus`` triplets, one per element. Radius and
+        thickness use length units. Modulus uses force-per-area units.
     definition : TrussApplicationDefinition
-        Truss geometry and boundary conditions.
+        Truss geometry and boundary conditions. Coordinates must be finite.
     density, yield_strength : array_like
-        Positive scalar, per-element vector, or sample-by-element matrix.
-        Density uses mass per volume; yield strength uses force per area.
-        Scalar and per-element values are validated even for an empty design batch.
+        Positive finite scalar, per-element vector, or sample-by-element matrix. Density uses
+        mass per volume; yield strength uses force per area. Scalar and per-element values are
+        validated even for an empty design batch.
     material_feasibility_estimator : callable, optional
-        As in :func:`evaluate_truss_bar_properties`.
-    prepared : PreparedTrussApplication, optional
         As in :func:`evaluate_truss_bar_properties`.
 
     Returns
     -------
-    TrussBarEvaluation
-        The responses of :func:`evaluate_truss_bar_properties` with these fixed properties.
+    MappingResult
+        The measures, rejection rows, and metadata of :func:`evaluate_truss_bar_properties`
+        with these fixed properties.
 
     Raises
     ------
     ValueError
-        If designs, fixed properties, or supplied scores are invalid, or a response is not
-        finite.
+        If designs, fixed properties, or supplied scores are invalid, or a performance value
+        of an evaluated design is not finite.
     TrussDesignRejectedError
-        If geometry or equilibrium cannot establish a usable physical response.
+        If the fixed geometry has a zero-length element or its supports leave a mechanism.
     """
     number_elements = _number_elements(definition)
     radius, thickness, modulus = _tube_triplets(designs, number_elements)
     rows = len(radius)
     return _evaluate_tubes(
         definition,
-        _prepared_geometry(definition, prepared),
         radius,
         thickness,
         modulus,
         _element_property(density, rows, number_elements, "density"),
         _element_property(yield_strength, rows, number_elements, "yield_strength"),
-        material_feasibility_estimator,
-    )
-
-
-def evaluate_truss_bar_properties_dependent_material(
-    designs: object,
-    definition: TrussApplicationDefinition,
-    *,
-    density_estimator: MaterialEstimator,
-    yield_strength_estimator: MaterialEstimator,
-    material_feasibility_estimator: MaterialFeasibilityEstimator | None = None,
-    prepared: PreparedTrussApplication | None = None,
-) -> TrussBarEvaluation:
-    """Evaluate tube designs whose density and yield strength depend on modulus.
-
-    Parameters
-    ----------
-    designs : array_like of shape (n_samples, 3 * n_elements)
-        Positive radius, thickness, and modulus triplets. Radius and thickness use length units.
-        Modulus uses force-per-area units.
-    definition : TrussApplicationDefinition
-        Truss geometry and boundary conditions.
-    density_estimator, yield_strength_estimator : callable
-        Functions called once with the full ``(n_samples, n_elements)`` modulus matrix.
-        Each returns positive finite scalar, per-element, or sample-by-element properties.
-        Density uses mass-per-volume units; yield strength uses force-per-area units.
-    material_feasibility_estimator : callable, optional
-        As in :func:`evaluate_truss_bar_properties`.
-    prepared : PreparedTrussApplication, optional
-        As in :func:`evaluate_truss_bar_properties`.
-
-    Returns
-    -------
-    TrussBarEvaluation
-        The responses of :func:`evaluate_truss_bar_properties` with the estimated properties.
-
-    Raises
-    ------
-    ValueError
-        If designs or estimated properties are invalid, or a response is not finite.
-    TrussDesignRejectedError
-        If geometry or equilibrium cannot establish a usable physical response.
-
-    Notes
-    -----
-    Each estimator receives the complete modulus matrix in one call (vectorized evaluation).
-    """
-    number_elements = _number_elements(definition)
-    radius, thickness, modulus = _tube_triplets(designs, number_elements)
-    rows = len(radius)
-    return _evaluate_tubes(
-        definition,
-        _prepared_geometry(definition, prepared),
-        radius,
-        thickness,
-        modulus,
-        _element_property(density_estimator(modulus), rows, number_elements, "density_estimator"),
-        _element_property(
-            yield_strength_estimator(modulus), rows, number_elements, "yield_strength_estimator"
-        ),
         material_feasibility_estimator,
     )
 
@@ -504,8 +265,7 @@ def evaluate_movable_node_truss(
     young_moduli: object,
     density: object | None = None,
     moments_of_inertia: object | None = None,
-    available_measures_only: bool = False,
-) -> FloatArray:
+) -> MappingResult:
     """Evaluate displacement, mass, stress, and buckling for movable nodes.
 
     Parameters
@@ -517,38 +277,47 @@ def evaluate_movable_node_truss(
     definition : TrussApplicationDefinition
         Base geometry, connectivity, loads, and supports. Use consistent length and force units.
     cross_section_areas, young_moduli : array_like
-        Positive scalar or one value per element. Areas use length squared. Young's modulus uses
-        force per area.
+        Positive finite scalar or one value per element. Areas use length squared. Young's
+        modulus uses force per area.
     density, moments_of_inertia : array_like, optional
-        Positive scalar or per-element values used for mass and Euler buckling. Density uses mass
-        per volume; the second moment of area uses length to the fourth power.
-    available_measures_only : bool, default=False
-        Omit unavailable mass and buckling columns. Use :func:`truss_performance_names`
-        with the same availability flags for column metadata. The default keeps explicit
-        ``-inf`` markers for unavailable measures.
+        Positive finite scalar or per-element values used for mass and Euler buckling. Density
+        uses mass per volume; the second moment of area uses length to the fourth power. When
+        a value is absent, its output columns are omitted.
 
     Returns
     -------
-    ndarray of shape (n_samples, n_measures)
-        Load-direction displacement, total mass, absolute stresses, and nonnegative
-        compression/buckling-load ratios. The first column is ``dot(force, displacement) /
-        norm(force)`` over the complete load case and is zero for zero load. Tension has zero
-        buckling demand. Mass is ``-inf`` when density is absent; every buckling value is
-        ``-inf`` when inertia is absent. A row whose geometry or equilibrium is rejected
-        (:class:`TrussDesignRejectedError`) is ``+inf``; other rows keep their responses.
+    MappingResult
+        ``performance`` holds the load-direction displacement, the total mass (only with
+        ``density``), the absolute stress of each element, and the nonnegative
+        compression/buckling-load ratio of each element (only with ``moments_of_inertia``).
+        The first column is ``dot(force, displacement) / norm(force)`` over the complete load
+        case and is zero for zero load. Tension has zero buckling demand. ``metadata`` is the
+        tuple of the returned performance column names. ``physical_feasibility`` has one
+        structural-rejection column: ``-inf`` (satisfied) when geometry and equilibrium are
+        accepted, and ``+inf`` (violated) when they are rejected
+        (:class:`~designopt.truss.analysis.TrussDesignRejectedError`). A rejected row also
+        has ``+inf`` in every performance column. The other rows keep their responses.
 
     Raises
     ------
     ValueError
-        If inputs are malformed or an available response is not finite.
+        If inputs are malformed or a performance value of an evaluated design is not finite.
 
     Notes
     -----
     Fill the NaN coordinates from each design row, prepare that geometry, and solve equilibrium.
     The Euler load is ``pi**2 * E * I / L**2``; the buckling ratio is compression force divided
-    by this load. The ``-inf`` markers are neutral for upper-bound requirements. Only known
-    structural failures become ``+inf`` rejection rows. Out-of-range arithmetic raises, so it
-    cannot masquerade as a physical rejection.
+    by this load.
+
+    A node that collapses onto another node or a geometry that leaves a mechanism has no
+    physical response. The ``+inf`` performance row alone is not a reliable signal: a
+    lower-only performance limit, such as a minimum displacement, counts ``+inf`` as
+    satisfied unless the conversion rejects positive infinity. The physical-feasibility
+    column is a deficit (nonpositive satisfies), so ``+inf`` rejects the design for every
+    performance-limit direction. Accepted rows use ``-inf``, the neutral value of a satisfied
+    deficit: the check has no margin to report, and the value does not change the worst
+    deficit of the row. Out-of-range arithmetic raises, so it cannot masquerade as a physical
+    rejection.
 
     Examples
     --------
@@ -573,8 +342,14 @@ def evaluate_movable_node_truss(
         if moments_of_inertia is None
         else _element_values(moments_of_inertia, number_elements, "moments_of_inertia")
     )
-    names = truss_performance_names(definition)
-    output = np.empty((len(samples), len(names)), dtype=np.float64)
+    # Keep the names of the measures that the supplied properties make available.
+    all_names = truss_performance_names(definition)
+    available = np.ones(len(all_names), dtype=np.bool_)
+    available[1] = element_density is not None
+    available[2 + number_elements :] = moments is not None
+    names = tuple(name for name, kept in zip(all_names, available, strict=True) if kept)
+    performance = np.full((len(samples), len(names)), np.inf)
+    structural_rejection = np.full((len(samples), 1), -np.inf)
     for index, sample in enumerate(samples):
         positions = base.copy()
         positions[variable_mask] = sample
@@ -590,38 +365,25 @@ def evaluate_movable_node_truss(
             geometry = prepare_truss_geometry(model)
             result = analyze_truss(model, geometry=geometry)
         except TrussDesignRejectedError:
-            output[index] = np.inf
+            structural_rejection[index] = np.inf
             continue
         lengths = geometry.lengths
-        mass = -np.inf if element_density is None else np.sum(element_density * lengths * areas)
-        compression = np.maximum(result.axial_forces[:, 0], 0.0)
-        buckling = (
-            np.full(number_elements, -np.inf)
-            if moments is None
-            else compression * lengths**2 / (np.pi**2 * moduli * moments)
-        )
-        output[index] = np.concatenate(
-            (
-                [_load_direction_displacement(result.displacements, definition.node_forces)],
-                [mass],
-                np.abs(result.stress),
-                buckling,
-            )
-        )
-        _require_finite_performance(output[index], names)
-    if available_measures_only:
-        keep = np.ones(len(names), dtype=np.bool_)
-        keep[1] = density is not None
-        keep[2 + number_elements :] = moments_of_inertia is not None
-        return output[:, keep]
-    return output
+        displacement = _load_direction_displacement(result.displacements, definition.node_forces)
+        measures = [np.array([displacement])]
+        if element_density is not None:
+            measures.append(np.array([np.sum(element_density * lengths * areas)]))
+        measures.append(np.abs(result.stress))
+        if moments is not None:
+            compression = np.maximum(-result.axial_force, 0.0)
+            measures.append(compression * lengths**2 / (np.pi**2 * moduli * moments))
+        performance[index] = np.concatenate(measures)
+        _require_finite_performance(performance[index], names)
+    return MappingResult(performance, structural_rejection, names)
 
 
 def truss_performance_names(
     definition: TrussApplicationDefinition,
     *,
-    include_mass: bool = True,
-    include_buckling: bool = True,
     normalized_stress: bool = False,
 ) -> tuple[str, ...]:
     """Return names aligned with displacement, mass, stress, and buckling output columns.
@@ -630,40 +392,40 @@ def truss_performance_names(
     ----------
     definition : TrussApplicationDefinition
         Source connectivity that determines the element count.
-    include_mass, include_buckling : bool, default=True
-        Include names for the corresponding available measures.
     normalized_stress : bool, default=False
         Name dimensionless stress-to-yield ratios when True; otherwise name physical stresses.
 
     Returns
     -------
     tuple[str, ...]
-        Column names in application output order, with element indices starting at zero.
+        ``displacement_in_load_direction``, ``mass``, one stress name per element, and one
+        ``buckling_ratio`` name per element, with element indices starting at zero.
 
     Notes
     -----
-    The first scalar displacement column is present even for zero load. Disable mass/buckling
-    names when requesting only available movable-truss measures and their corresponding optional
-    properties are absent. Tube models normalize stress by yield strength; set
-    ``normalized_stress=True`` for their ratio names. Movable models use physical stress names.
+    The tube models return exactly this layout with ``normalized_stress=True``. The
+    movable-node model uses physical stress names and omits the mass and buckling columns
+    whose properties are absent; its result metadata holds the names of the returned columns.
     """
-    names = ["displacement_in_load_direction"]
-    if include_mass:
-        names.append("mass")
+    names = ["displacement_in_load_direction", "mass"]
     stress_name = "stress_to_yield_ratio" if normalized_stress else "stress"
     names.extend(f"{stress_name}[{index}]" for index in range(_number_elements(definition)))
-    if include_buckling:
-        names.extend(f"buckling_ratio[{index}]" for index in range(_number_elements(definition)))
+    names.extend(f"buckling_ratio[{index}]" for index in range(_number_elements(definition)))
     return tuple(names)
 
 
 def two_bar_definition(*, load: float = -60_000.0) -> TrussApplicationDefinition:
-    """Return the planar two-bar truss structure.
+    """Return the planar two-bar structure with a vertical load at its free node.
 
     Parameters
     ----------
     load : float, default=-60000
-        Vertical force applied to the free node; negative acts downward.
+        Finite vertical force applied to the free node; negative acts downward.
+
+    Raises
+    ------
+    ValueError
+        If ``load`` is not finite.
 
     Returns
     -------
@@ -685,107 +447,117 @@ def two_bar_definition(*, load: float = -60_000.0) -> TrussApplicationDefinition
 
 def _evaluate_tubes(
     definition: TrussApplicationDefinition,
-    geometry: TrussGeometry,
     radius: FloatArray,
     thickness: FloatArray,
     modulus: FloatArray,
     density: FloatArray,
     yield_strength: FloatArray,
     material_feasibility_estimator: MaterialFeasibilityEstimator | None,
-) -> TrussBarEvaluation:
+) -> MappingResult:
     """Evaluate tube designs given as sample-by-element property matrices.
 
-    All property arguments have shape ``(n_samples, n_elements)`` and hold validated positive
-    finite values. The formulas are documented in :func:`evaluate_truss_bar_properties`.
-    The tube formulas do not need the equilibrium solve, so one array operation evaluates
-    them for all designs. Each design then needs its own :func:`analyze_truss` call.
-    Designs are checked in row order, so the first invalid design raises its error.
+    Parameters
+    ----------
+    definition : TrussApplicationDefinition
+        Fixed geometry, connectivity, loads, and supports. Coordinates must be finite.
+    radius, thickness, modulus, density, yield_strength : ndarray of shape (n_samples, n_elements)
+        Validated positive finite tube and material properties, one row per design.
+    material_feasibility_estimator : callable or None
+        Called as ``estimator(modulus_row, density_row)``; it must return one finite score per
+        element. ``None`` omits the material columns.
+
+    Returns
+    -------
+    MappingResult
+        The record described in :func:`evaluate_truss_bar_properties`, which also documents
+        the formulas and the rejection rule.
+
+    Raises
+    ------
+    ValueError
+        If the estimator returns an invalid result or a performance value of an evaluated
+        design is not finite.
+    TrussDesignRejectedError
+        If the fixed geometry has a zero-length element or its supports leave a mechanism.
+
+    Notes
+    -----
+    The steps are:
+
+    1. Prepare the fixed geometry once. Its rigidity does not depend on the materials.
+    2. Store the ``thickness - radius`` deficits of every design.
+    3. Keep the designs whose walls are no thicker than their radii. Evaluate their section
+       formulas in one array operation, because they do not need the equilibrium solve.
+    4. Solve equilibrium for each kept design. A rejected solve keeps the ``+inf`` row.
+       Mark each accepted solve as satisfied (``-inf``) in the structural-rejection column;
+       every other design keeps ``+inf`` there.
+    5. Call the material-feasibility estimator for every design, when one is supplied. It
+       depends only on the materials, so it also scores designs with an invalid tube.
     """
     names = truss_performance_names(definition, normalized_stress=True)
     number_samples, number_elements = radius.shape
     material_columns = 0 if material_feasibility_estimator is None else number_elements
-    performance = np.empty((number_samples, len(names)), dtype=np.float64)
-    feasibility = np.empty((number_samples, number_elements + material_columns), dtype=np.float64)
+    # Step 1: fixed geometry. Unit areas and moduli only build a model; they do not matter.
+    unit = np.ones(number_elements)
+    geometry = prepare_truss_geometry(_model(definition, unit, unit))
     lengths = geometry.lengths
-    invalid_tube = np.any(thickness >= 2.0 * radius, axis=1)
-    area = np.pi * thickness * (2.0 * radius - thickness)
-    inertia = area * (radius**2 + (radius - thickness) ** 2) / 4.0
-    euler_load = np.pi**2 * modulus * inertia / lengths**2
-    mass = np.sum(density * area * lengths, axis=1)
+    # Step 2: wall-thickness deficits. Positive values have no physical tube. The last
+    # column is the structural rejection; it stays +inf until a design's solve is accepted.
+    feasibility = np.empty(
+        (number_samples, number_elements + material_columns + 1), dtype=np.float64
+    )
     feasibility[:, :number_elements] = thickness - radius
-    for index in range(number_samples):
-        if invalid_tube[index]:
-            raise ValueError("tube thickness must be below twice the radius for a positive area")
-        elastic_modulus = modulus[index]
-        result = analyze_truss(_model(definition, area[index], elastic_modulus), geometry=geometry)
+    feasibility[:, -1] = np.inf
+    # Step 3: section formulas for the designs with a physical tube in every element.
+    performance = np.full((number_samples, len(names)), np.inf)
+    valid = np.flatnonzero(np.all(thickness <= radius, axis=1))
+    outer, wall = radius[valid], thickness[valid]
+    area = np.pi * wall * (2.0 * outer - wall)
+    inertia = area * (outer**2 + (outer - wall) ** 2) / 4.0
+    euler_load = np.pi**2 * modulus[valid] * inertia / lengths**2
+    mass = np.sum(density[valid] * area * lengths, axis=1)
+    # Step 4: one equilibrium solve per kept design.
+    for position, index in enumerate(valid.tolist()):
+        try:
+            result = analyze_truss(
+                _model(definition, area[position], modulus[index]), geometry=geometry
+            )
+        except TrussDesignRejectedError:
+            continue
+        feasibility[index, -1] = -np.inf
         performance[index] = np.concatenate(
             (
                 [_load_direction_displacement(result.displacements, definition.node_forces)],
-                [mass[index]],
+                [mass[position]],
                 np.abs(result.stress) / yield_strength[index],
-                np.maximum(result.axial_forces[:, 0], 0.0) / euler_load[index],
+                np.maximum(-result.axial_force, 0.0) / euler_load[position],
             )
         )
         _require_finite_performance(performance[index], names)
-        if material_feasibility_estimator is not None:
+    # Step 5: material scores.
+    if material_feasibility_estimator is not None:
+        for index in range(number_samples):
             score = as_float_array(
-                material_feasibility_estimator(elastic_modulus, density[index]),
+                material_feasibility_estimator(modulus[index], density[index]),
                 name="material_feasibility_estimator",
             ).reshape(-1)
             if score.size != number_elements or np.any(~np.isfinite(score)):
                 raise ValueError(
                     "material_feasibility_estimator must return one finite score per element"
                 )
-            feasibility[index, number_elements:] = score
-    return TrussBarEvaluation(performance, feasibility, names)
-
-
-def _parallel_stiffness(
-    moduli: tuple[FloatArray, FloatArray],
-    areas: tuple[FloatArray, FloatArray],
-    *,
-    lengths: tuple[float, float],
-    interpolation_points: int,
-) -> FloatArray:
-    """Integrate the compliance of two bars with varying rigidity and add their stiffnesses.
-
-    ``moduli`` and ``areas`` hold one ``(n_samples, n_control_points)`` profile matrix per bar.
-    The method is documented in :func:`two_bar_continuous_stiffness`.
-    """
-    length_values = _element_values(lengths, 2, "lengths")
-    if (
-        isinstance(interpolation_points, (bool, np.bool_))
-        or not isinstance(interpolation_points, (int, np.integer))
-        or interpolation_points < 2
-    ):
-        raise ValueError("interpolation_points must be an integer of at least two")
-    fine = np.linspace(0.0, 1.0, interpolation_points)
-    stiffness = np.zeros(moduli[0].shape[0], dtype=np.float64)
-    for length, modulus, area in zip(length_values, moduli, areas, strict=True):
-        rigidity = _interpolate_profiles(modulus, fine) * _interpolate_profiles(area, fine)
-        stiffness += 1.0 / (length * trapezoid(1.0 / rigidity, fine, axis=1))
-    if not np.all(np.isfinite(stiffness)):
-        raise ValueError("continuous stiffness is not finite")
-    return stiffness
-
-
-def _interpolate_profiles(controls: FloatArray, coordinates: FloatArray) -> FloatArray:
-    """Evaluate each row of equally spaced control values at unit-interval coordinates.
-
-    Rows with two or more control values use PCHIP (see :func:`two_bar_continuous_stiffness`).
-    One control value gives a constant profile. The result has shape
-    ``(n_samples, coordinates.size)``.
-    """
-    if controls.shape[1] == 1:
-        return np.repeat(controls, coordinates.size, axis=1)
-    knots = np.linspace(0.0, 1.0, controls.shape[1])
-    return np.asarray(PchipInterpolator(knots, controls, axis=1)(coordinates), dtype=np.float64)
+            feasibility[index, number_elements:-1] = score
+    return MappingResult(performance, feasibility, names)
 
 
 def _model(
     definition: TrussApplicationDefinition, area: FloatArray, modulus: FloatArray
 ) -> TrussModel:
-    """Combine a fixed-coordinate application definition with element areas and moduli."""
+    """Combine a fixed-coordinate definition with element areas and moduli into a model.
+
+    ``area`` and ``modulus`` hold one positive finite value per element. Return the validated
+    :class:`~designopt.truss.analysis.TrussModel`; its construction raises ValueError for
+    invalid values.
+    """
     return TrussModel(
         definition.node_positions,
         definition.connectivity,
@@ -801,26 +573,25 @@ def _number_elements(definition: TrussApplicationDefinition) -> int:
     return int(definition.connectivity.shape[0])
 
 
-def _prepared_geometry(
-    definition: TrussApplicationDefinition, prepared: PreparedTrussApplication | None
-) -> TrussGeometry:
-    """Return the prepared geometry for ``definition``, preparing it when none is supplied.
-
-    Raises ValueError when a supplied record was prepared for a different definition.
-    """
-    if prepared is None:
-        return PreparedTrussApplication(definition).geometry
-    if prepared.definition != definition:
-        raise ValueError("prepared definition must match geometry, supports and loads")
-    return prepared.geometry
-
-
 def _load_direction_displacement(displacements: FloatArray, forces: FloatArray) -> float:
     """Return the displacement along the complete load vector, or zero when unloaded.
 
-    The value is ``dot(force, displacement) / norm(force)`` over all nodes. Force times
-    displacement is work, so this gives one distance along the load even when several nodes
-    are loaded.
+    Parameters
+    ----------
+    displacements, forces : ndarray of shape (n_nodes, dimension)
+        Solved nodal displacements and applied nodal forces.
+
+    Returns
+    -------
+    float
+        ``dot(force, displacement) / norm(force)`` over all nodal coordinates, in length
+        units. It is zero when every force is zero.
+
+    Notes
+    -----
+    Force times displacement is work, so dividing the work by the load magnitude gives one
+    distance along the load even when several nodes are loaded. A zero load has no direction,
+    so the value is zero instead of a division by zero.
     """
     force = forces.reshape(-1)
     magnitude = float(np.linalg.norm(force))
@@ -830,17 +601,52 @@ def _load_direction_displacement(displacements: FloatArray, forces: FloatArray) 
 
 
 def _require_finite_performance(row: FloatArray, names: tuple[str, ...]) -> None:
-    """Raise ValueError that names the first performance value that is NaN or ``+inf``.
+    """Raise ValueError that names the first performance value that is not finite.
 
-    ``-inf`` passes, because it marks an unavailable movable-node measure.
+    Parameters
+    ----------
+    row : ndarray of shape (n_measures,)
+        Performance measures of one evaluated design.
+    names : tuple[str, ...]
+        Performance column names aligned with ``row``.
+
+    Raises
+    ------
+    ValueError
+        If any value in ``row`` is NaN or infinite. The message names the first such column.
+
+    Notes
+    -----
+    An evaluated design has passed the geometry and equilibrium checks, so a value that is
+    not finite is a numeric range failure, not a model rejection. Raising keeps this failure
+    separate from the ``+inf`` rejection signal.
     """
-    invalid = np.flatnonzero(np.isnan(row) | np.isposinf(row))
+    invalid = np.flatnonzero(~np.isfinite(row))
     if invalid.size:
         raise ValueError(f"truss performance {names[invalid[0]]} is not finite")
 
 
 def _tube_triplets(designs: object, number_elements: int) -> FloatArray:
-    """Split radius, thickness, and modulus design triplets into sample-by-element matrices."""
+    """Split radius, thickness, and modulus design triplets into sample-by-element matrices.
+
+    Parameters
+    ----------
+    designs : array_like of shape (n_samples, 3 * number_elements)
+        Positive finite ``radius, thickness, modulus`` triplets, one triplet per element.
+    number_elements : int
+        Number of truss elements.
+
+    Returns
+    -------
+    ndarray of shape (3, n_samples, number_elements)
+        Radius, thickness, and modulus matrices, in this order along the first axis.
+
+    Raises
+    ------
+    ValueError
+        If ``designs`` is not a two-dimensional array of positive finite values with three
+        values per element.
+    """
     samples = _positive_samples(designs, block_count=3 * number_elements)
     if samples.shape[1] != 3 * number_elements:
         raise ValueError("designs must contain radius, thickness, and modulus per element")
@@ -848,9 +654,25 @@ def _tube_triplets(designs: object, number_elements: int) -> FloatArray:
 
 
 def _positive_samples(value: object, *, block_count: int) -> FloatArray:
-    """Validate positive finite design rows that divide into ``block_count`` equal blocks.
+    """Validate positive finite design rows whose length is a multiple of ``block_count``.
 
-    ``value`` must be two-dimensional, one design per row. Raises ValueError otherwise.
+    Parameters
+    ----------
+    value : array_like of shape (n_samples, n_columns)
+        Design matrix, one design per row.
+    block_count : int
+        Positive number that must divide ``n_columns``.
+
+    Returns
+    -------
+    ndarray of shape (n_samples, n_columns)
+        Validated ``float64`` designs.
+
+    Raises
+    ------
+    ValueError
+        If ``value`` is not two-dimensional, has no columns, has a column count that is not a
+        multiple of ``block_count``, or holds a value that is not finite or not positive.
     """
     samples = as_samples(value, name="designs")
     if samples.shape[1] == 0 or samples.shape[1] % block_count != 0 or np.any(samples <= 0.0):
@@ -861,9 +683,31 @@ def _positive_samples(value: object, *, block_count: int) -> FloatArray:
 def _element_property(value: object, rows: int, columns: int, name: str) -> FloatArray:
     """Repeat a positive property to a ``(rows, columns)`` sample-by-element matrix.
 
-    ``value`` is a positive finite scalar, a per-element vector, or the complete matrix.
+    Parameters
+    ----------
+    value : float or array_like
+        Positive finite scalar, per-element vector of shape ``(columns,)``, or complete
+        matrix of shape ``(rows, columns)``.
+    rows, columns : int
+        Number of designs and number of elements.
+    name : str
+        Argument name used in error messages.
+
+    Returns
+    -------
+    ndarray of shape (rows, columns)
+        Property value of each element in each design.
+
+    Raises
+    ------
+    ValueError
+        If a value is not finite or not positive, or the shape is none of the three accepted
+        forms.
+
+    Notes
+    -----
     Scalar and vector values are checked before repetition, so an invalid value fails even
-    when ``rows`` is zero. Raises ValueError that names ``name``.
+    when ``rows`` is zero.
     """
     array = as_float_array(value, name=name)
     if np.any(~np.isfinite(array)) or np.any(array <= 0.0):

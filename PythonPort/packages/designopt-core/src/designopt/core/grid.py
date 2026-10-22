@@ -65,9 +65,8 @@ def compute_design_space_grid_value(
 ) -> tuple[FloatArray | tuple[FloatArray, FloatArray], DesignSpaceGridData]:
     """Evaluate a supplied function on a structured grid with one to three free dimensions.
 
-    Single-point dimensions use their midpoint. The role selects how returned values represent
-    an objective, inequalities, or equalities. A channel is one separate output group, stored
-    with one row per grid point.
+    The role selects how returned values represent an objective, inequalities, or equalities.
+    A channel is one separate output group, stored with one row per grid point.
 
     The supplied function is a callback, invoked by this grid evaluator for the caller. Calling
     it once with all grid points is vectorized evaluation. Additional data describing those
@@ -80,7 +79,9 @@ def compute_design_space_grid_value(
     design_space : Box
         Axis-aligned bounds for the full design vector.
     number_points : int or sequence of int, default=100
-        Positive grid count for each free dimension.
+        Positive grid count for each free dimension, as one value for all or one value per
+        free dimension. Two or more points span the bounds, including both ends; one point
+        lies at the midpoint.
     fixed_variables : array_like, optional
         One value per design dimension. NaN marks a free dimension; finite entries fix a
         dimension within its bounds. Exactly one to three dimensions must remain free.
@@ -96,10 +97,15 @@ def compute_design_space_grid_value(
     Returns
     -------
     grid : numpy.ndarray or tuple of numpy.ndarray
-        Coordinate grids with the scalar output in the final axis. Constraints return
-        separate inequality and equality grids.
+        Structured array whose final axis holds the free coordinates followed by the scalar
+        output. Constraints return separate inequality and equality grids; an absent or
+        zero-column equality group gives coordinates only. With two or three free dimensions,
+        the grid axes follow ``numpy.meshgrid`` ``"xy"`` indexing. The first axis runs along
+        does: the first axis runs along the second free dimension and the second axis along
+        the first free dimension.
     data : DesignSpaceGridData
-        Flattened evaluated points, raw outputs with one sample per row, and metadata.
+        Flattened evaluated points, raw outputs with one sample per row, and metadata. The
+        rows follow the flattened grid order.
 
     Raises
     ------
@@ -190,8 +196,8 @@ def compute_design_space_grid_value(
         Parameters
         ----------
         values : numpy.ndarray
-            Scalar output matrix with one sample per row with one row per grid point. An
-            empty second dimension requests coordinates without an output group.
+            Scalar output matrix with one row per grid point. A matrix with zero columns
+            requests coordinates without an output group.
 
         Returns
         -------

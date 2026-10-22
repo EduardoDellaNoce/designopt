@@ -15,20 +15,17 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from designopt.core.arrays import FloatArray
+from designopt.core.geometry import Box
+
 from ._sample_contracts import _points
-from .models import (
-    Box,
-    ComponentSamplingStrategy,
-    ComponentSsoOptions,
-    FloatArray,
-    ShapeType,
-    coerce_box,
-)
+from .models import ComponentSamplingStrategy, ComponentSsoOptions, ShapeType, coerce_box
 from .regions import (
     CandidateRegion,
     ComponentLayout,
     PlanarRegion,
     SamplingControls,
+    SamplingLimitError,
     SamplingResult,
     sample_individual_feasible,
 )
@@ -43,7 +40,7 @@ class _SamplerCounts:
     ----------
     proposals, batches : int
         Completed sampler proposals and batches in each sampler's reported units.
-        Independent component sampling reports local component rows. Padding
+        Candidate samplers report component-region membership tests. Padding
         supplements report complete design rows. Simple shape completion reports
         generated local rows.
 
@@ -80,7 +77,21 @@ def _combined_sampling_box(
     regions: Sequence[CandidateRegion],
     layout: ComponentLayout,
 ) -> Box:
-    """Assemble component sampling boxes into one full-design box."""
+    """Assemble component sampling boxes into one full-design box.
+
+    Parameters
+    ----------
+    regions : Sequence[CandidateRegion]
+        Component regions in layout order.
+    layout : ComponentLayout
+        Full-design coordinates of each component; together they cover every coordinate once.
+
+    Returns
+    -------
+    Box
+        Full-design box whose coordinates of component ``i`` equal the sampling box of
+        ``regions[i]``.
+    """
     lower = np.empty(layout.dimension, dtype=float)
     upper = np.empty(layout.dimension, dtype=float)
     for region, indices in zip(regions, layout.indices, strict=True):
@@ -90,7 +101,26 @@ def _combined_sampling_box(
 
 
 def _numeric_region_measure(region: CandidateRegion) -> float:
-    """Return a numeric optimization measure for generated or unconstrained regions."""
+    """Return a numeric optimization measure for generated or unconstrained regions.
+
+    A region without a measure (``None``) uses the measure of its sampling box, so growth and
+    trimming can compare it with measured regions.
+
+    Parameters
+    ----------
+    region : CandidateRegion
+        Component region.
+
+    Returns
+    -------
+    float
+        Finite nonnegative measure.
+
+    Raises
+    ------
+    ValueError
+        If the measure is not a finite nonnegative real scalar.
+    """
 
     measure = region.measure
     raw = np.asarray(region.sampling_box.measure if measure is None else measure)
@@ -103,7 +133,18 @@ def _numeric_region_measure(region: CandidateRegion) -> float:
 
 
 def _component_measures(regions: Sequence[CandidateRegion]) -> FloatArray:
-    """Return numeric component measures, using sampling-box measure when unavailable."""
+    """Return numeric component measures, using sampling-box measure when unavailable.
+
+    Parameters
+    ----------
+    regions : Sequence[CandidateRegion]
+        Component regions.
+
+    Returns
+    -------
+    FloatArray, shape (n_components,)
+        Finite nonnegative measure of each region; see :func:`_numeric_region_measure`.
+    """
     return np.asarray([_numeric_region_measure(region) for region in regions], dtype=float)
 
 
@@ -184,6 +225,7 @@ def sample_component_shapes(
     controls: ShapeSamplingControls = _DEFAULT_SHAPE_CONTROLS,
 ) -> SamplingResult:
     """Assemble full-design points from component boundary definitions.
+
     Complement coordinates are the design variables outside the component whose boundary is being
     sampled.
     ADVANCED samples a full design inside the current component regions, then
@@ -223,11 +265,15 @@ def sample_component_shapes(
 
     Raises
     ------
-    RuntimeError
+    SamplingLimitError
         If ``controls.candidate_controls.maximum_evaluations`` is smaller than
-        ``n_rows * n_components`` for one component's complement rows. Every candidate
-        sampler receives this pre-check, because separate rejection sampling of each
-        component needs at least that many proposals.
+        ``n_rows * n_components`` for one component's complement rows, or if the candidate
+        sampler raises it. Every candidate sampler receives this pre-check, because each
+        accepted complete design needs one membership test per component. The error's
+        ``attempted_count`` and ``batches`` include the work of the earlier components of
+        this call, so a caller can charge all completed work.
+    TypeError
+        If ``controls`` is not ``ShapeSamplingControls``.
     ValueError
         If complementary sampling returns invalid rows.
 
@@ -235,10 +281,9 @@ def sample_component_shapes(
     -----
     These rows describe geometry and receive no new model evaluations.
     ADVANCED isolates one component's boundary evidence while keeping its
-    complements inside their regions. SIMPLE can use fewer full-design rows
-    and less sampling work by combining evidence. Their different completions
-    can lead to different trimmed regions. Neither policy certifies performance
-    requirements for these constructed rows.
+    complements inside their regions. SIMPLE can use fewer full-design rows and less sampling
+    work by combining evidence. Their different completions can lead to different trimmed
+    regions. Neither policy certifies performance requirements for these constructed rows.
     """
 
     if not isinstance(controls, ShapeSamplingControls):
@@ -293,21 +338,38 @@ def sample_component_shapes(
         if points.shape[0] == 0:
             continue
         if proposal_limit is not None and points.shape[0] * len(layout.indices) > proposal_limit:
-            raise RuntimeError("shape complements exceed maximum_evaluations")
-        sampled = controls.candidate_sampler(
-            regions,
-            layout,
-            points.shape[0],
-            rng,
-            controls=controls.candidate_controls,
-        )
+            raise SamplingLimitError(
+                "shape complements exceed maximum_evaluations",
+                attempted_count=work.proposals,
+                batches=work.batches,
+                accepted_count=0,
+                requested_count=points.shape[0],
+                limit="maximum_evaluations",
+            )
+        try:
+            sampled = controls.candidate_sampler(
+                regions,
+                layout,
+                points.shape[0],
+                rng,
+                controls=controls.candidate_controls,
+            )
+        except SamplingLimitError as error:
+            # Report the work of this whole call, not only of the stopped sampler call.
+            raise SamplingLimitError(
+                str(error),
+                attempted_count=work.proposals + error.attempted_count,
+                batches=work.batches + error.batches,
+                accepted_count=error.accepted_count,
+                requested_count=error.requested_count,
+                limit=error.limit,
+                component=error.component,
+            ) from error
         work.charge(sampled.attempted_count, sampled.batches)
         complements = _points(
             sampled.samples, layout.dimension, "candidate_sampler shape complements"
         ).copy()
-        if complements.shape != (points.shape[0], layout.dimension) or np.any(
-            ~np.isfinite(complements)
-        ):
+        if complements.shape[0] != points.shape[0]:
             raise ValueError("candidate_sampler returned invalid shape complements")
         if np.any(complements < sampling_box.lower) or np.any(complements > sampling_box.upper):
             raise ValueError("candidate_sampler shape complements must lie inside sampling_box")
@@ -344,8 +406,8 @@ def _initial_component_regions(
     Returns
     -------
     regions, initial : tuple
-        Validated regions in component order and the initial box or region
-        tuple retained for the result.
+        Validated regions in component order and the initial box or region tuple retained for
+        the result.
 
     Raises
     ------
@@ -410,7 +472,20 @@ def _initial_component_regions(
 
 
 def _require_trimming_capabilities(region: CandidateRegion) -> None:
-    """Require geometry, construction, update, and trimming methods needed by components."""
+    """Require geometry, construction, update, and trimming methods needed by components.
+
+    Parameters
+    ----------
+    region : CandidateRegion
+        Candidate component region.
+
+    Raises
+    ------
+    TypeError
+        If a custom region lacks a geometry change or containment hook.
+    ValueError
+        If the region lacks a required method or attribute.
+    """
     validate_geometry_comparable(region)
     methods = ("classify", "expanded", "initialize_from_box", "propose_trimming", "apply_trimming")
     if not all(callable(getattr(region, name, None)) for name in methods):

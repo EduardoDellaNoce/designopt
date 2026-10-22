@@ -12,11 +12,12 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from designopt.core import DesignEvaluation
+from designopt.core.arrays import FloatArray
+from designopt.core.geometry import Box
 from designopt.sso import (
-    Box,
     ComponentLayout,
     ComponentSsoOptions,
-    DesignEvaluation,
     LeannessPolicy,
     PlanarRegion,
     RegionDefinition,
@@ -27,7 +28,7 @@ from designopt.sso import (
     optimize_components,
     sample_component_shapes,
 )
-from designopt.sso.models import FloatArray
+from designopt.sso.regions import SamplingLimitError
 
 
 def _regions_with_excluded_shapes() -> tuple[PlanarRegion, PlanarRegion]:
@@ -215,7 +216,7 @@ def test_advanced_complement_cap_applies_to_a_custom_candidate_sampler(
     )
     if not completes:
         # Two boundary rows in each of two components need at least four proposals.
-        with pytest.raises(RuntimeError, match="maximum_evaluations"):
+        with pytest.raises(SamplingLimitError, match="maximum_evaluations"):
             sample_component_shapes(*arguments, controls=controls)
         return
     shapes = sample_component_shapes(*arguments, controls=controls)

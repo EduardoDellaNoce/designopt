@@ -1,5 +1,4 @@
-"""Define options, configured function input and result rules, and records for solution space
-optimization (SSO).
+"""Define options, function interfaces, and records of solution space optimization (SSO).
 
 Box and component workflows exchange these option objects, iteration records, and processed metric
 series.
@@ -22,6 +21,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -29,29 +29,24 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 import numpy as np
 
-from designopt.core import DeficitScoringPolicy
-from designopt.core import DesignEvaluation as DesignEvaluation
-from designopt.core import RequirementSpace as RequirementSpace
-from designopt.core.arrays import BoolArray as BoolArray
-from designopt.core.arrays import FloatArray as FloatArray
-from designopt.core.arrays import ImmutableArrayRecord
-from designopt.core.arrays import IntArray as IntArray
-from designopt.core.geometry import Box as Box
+from designopt.core import DeficitScoringPolicy, DesignEvaluation, RequirementSpace
+from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, IntArray
+from designopt.core.geometry import Box
 
-from ._geometry_policy import GeometryEvidence, GeometryWorkPolicy
-from ._work import ModelWorkPolicy, ModelWorkSummary
+from .geometry_policy import GeometryEvidence, GeometryWorkPolicy
+from .model_work import ModelWorkPolicy, ModelWorkSummary
 
 if TYPE_CHECKING:
-    from .box import BoxTrimmingControls, BoxTrimResult
-    from .component import (
+    from ._component_regions import ShapeSamplingControls
+    from ._component_trimming import (
         ComponentChoiceStrategy,
         ComponentTrimmingControls,
         ComponentTrimResult,
         CutCostStrategy,
         CutDiagnostics,
         OptimalComponentChoiceStrategy,
-        ShapeSamplingControls,
     )
+    from .box import BoxTrimmingControls, BoxTrimResult
     from .regions import (
         CandidateRegion,
         ComponentLayout,
@@ -61,8 +56,60 @@ if TYPE_CHECKING:
     )
 
 type Schedule = int | tuple[int, ...]
-_LOGGING_LEVELS = ("all", "trace", "debug", "info", "warn", "error", "off")
 _DEFAULT_TOTAL_ITERATIONS = 40
+
+
+def _resolve_logging_level(value: int | str | None) -> int | None:
+    """Convert a ``logging_level`` option value to a standard logging severity threshold.
+
+    A severity is the importance number of a log record in the Python :mod:`logging` module,
+    for example ``logging.DEBUG`` (10), ``logging.INFO`` (20), or ``logging.WARNING`` (30).
+    A threshold is the lowest severity that is written.
+
+    Parameters
+    ----------
+    value : int, str, or None
+        Integer severity, used as given, or a case-insensitive standard level name, such as
+        ``"debug"``, ``"info"``, ``"warning"``, or ``"error"``. ``None`` and ``"off"`` disable
+        every record. Booleans are not severities.
+
+    Returns
+    -------
+    int or None
+        Severity threshold, or ``None`` when records are disabled. This function does not
+        change a logger or write a record.
+
+    Raises
+    ------
+    TypeError
+        If ``value`` is not an integer, a string, or ``None``.
+    ValueError
+        If a string is neither ``"off"`` nor a level name that :mod:`logging` knows.
+
+    Notes
+    -----
+    The names come from :func:`logging.getLevelNamesMapping`, so a name registered with
+    :func:`logging.addLevelName` is also accepted. ``designopt.surrogate`` converts its
+    ``logging_level`` with the same value rule, so one value means one severity in both
+    packages. An integer is always a standard severity, so ``1`` is a threshold below
+    ``logging.DEBUG``, not a position in a list of levels. The names ``all`` and ``trace``
+    are not standard level names, so they raise ``ValueError`` unless a program registers them.
+    """
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        raise TypeError("logging_level must be a logging severity integer, a level name, or None")
+    if isinstance(value, int):
+        return value
+    if value.casefold() == "off":
+        return None
+    severity = logging.getLevelNamesMapping().get(value.upper())
+    if severity is None:
+        raise ValueError(
+            "logging_level must be a standard logging level name, such as 'debug', 'info', "
+            "'warning', or 'error', or 'off'"
+        )
+    return severity
 
 
 def _coerce_enum[EnumT: StrEnum](value: object, enum_type: type[EnumT]) -> EnumT:
@@ -71,6 +118,23 @@ def _coerce_enum[EnumT: StrEnum](value: object, enum_type: type[EnumT]) -> EnumT
     An enum is a fixed set of named choices.
 
     Hyphens and underscores are treated equivalently.
+
+    Parameters
+    ----------
+    value : object
+        Enum member, or text that matches a member name or value without regard to case.
+    enum_type : type[EnumT]
+        String enumeration to convert to.
+
+    Returns
+    -------
+    EnumT
+        The matching member.
+
+    Raises
+    ------
+    TypeError
+        If ``value`` matches no member.
     """
     if isinstance(value, enum_type):
         return value
@@ -99,7 +163,32 @@ class GrowthAdaptationStrategy(Protocol):
         dimension: int,
         acceptable_fraction_of_increase: float,
     ) -> float:
-        """Return a multiplicative growth-rate factor from purity and volume-growth data."""
+        """Return a multiplicative growth-rate factor from purity and volume-growth data.
+
+        Purity is the acceptable fraction of the last evaluated sample.
+
+        Parameters
+        ----------
+        purity : float
+            Observed purity, clipped to ``[minimum_purity_for_adaptation,
+            maximum_purity_for_adaptation]``. Adaptive growth requires the upper clip limit to
+            be below one, so ``purity`` lies in ``[0, 1)``.
+        target_purity : float
+            Desired purity, ``target_accepted_fraction``, in ``(0, 1]``.
+        dimension : int
+            Positive number of design variables.
+        acceptable_fraction_of_increase : float
+            Estimated acceptable fraction of the volume that growth added, in ``[0, 1]`` when
+            both measures are finite and the measure grew. NaN marks unavailable evidence: the
+            measure did not change, or the measure arithmetic was not finite.
+
+        Returns
+        -------
+        float
+            Finite nonnegative factor. The SSO run raises ``ValueError`` for any other value.
+            It then clips the factor to ``[minimum_growth_factor, maximum_growth_factor]`` and
+            multiplies the growth rate by it.
+        """
         ...
 
 
@@ -114,7 +203,29 @@ class TrimmingOrderStrategy(Protocol):
         mode: TrimmingOrderMode,
         rng: np.random.Generator,
     ) -> IntArray:
-        """Return zero-based removal orders for the excluded sample rows."""
+        """Return zero-based removal orders for the excluded sample rows.
+
+        Parameters
+        ----------
+        is_exclude : array-like of bool, shape (n_samples,)
+            Rows that trimming may remove: the rows that are not acceptable, or the rows that
+            are not useful for leanness trimming.
+        score : array-like of float, shape (n_samples,)
+            Design score aligned with ``is_exclude``. ``+inf`` marks an explicit requirement
+            rejection.
+        mode : TrimmingOrderMode
+            Ordering policy. Ordinary trimming passes ``CommonSsoOptions.trimming_order``;
+            leanness trimming passes ``TrimmingOrderMode.LOW_TO_HIGH``.
+        rng : numpy.random.Generator
+            Random number generator of the run. Only random orders use it.
+
+        Returns
+        -------
+        IntArray
+            Zero-based sample indices: one removal order as a vector, or one order per matrix
+            column. The trimmer raises ``ValueError`` for an index outside
+            ``[0, n_samples)``.
+        """
         ...
 
 
@@ -137,7 +248,38 @@ class BoxTrimmingStrategy(Protocol):
         passes: TrimmingPasses,
         controls: BoxTrimmingControls,
     ) -> tuple[Box, float] | BoxTrimResult:
-        """Return a contained box and finite nonnegative measure, with optional search evidence."""
+        """Return a contained box and finite nonnegative measure, with optional search evidence.
+
+        Parameters
+        ----------
+        samples : array-like, shape (n_samples, n_variables)
+            Evaluated designs, one sample per row.
+        is_viable : array-like of bool, shape (n_samples,)
+            Rows that are acceptable and useful; the trim should keep them when possible.
+        order : array-like of int, shape (n_removals,) or (n_removals, n_orders)
+            Zero-based indices of the rows to remove, in greedy order. Each column is one
+            order.
+        candidate_box : Box
+            Box before trimming.
+        measure : callable
+            Box measure, called as ``measure(box, viable_fraction)``.
+        slack : float
+            Fraction in ``[0, 1]`` that places a cut between the nearest viable coordinate
+            and the removed coordinate.
+        passes : TrimmingPasses
+            Order and anchor passes to try.
+        controls : BoxTrimmingControls
+            Pass cap that the trimmer must honor.
+
+        Returns
+        -------
+        tuple[Box, float] or BoxTrimResult
+            Trimmed box inside ``candidate_box`` and its measure. With a pass cap, return a
+            :class:`BoxTrimResult` that reports ``passes_completed`` and ``search_complete``.
+            Box SSO raises ``ValueError`` for a box outside ``candidate_box``, a measure that
+            is not finite and nonnegative, or, with a pass cap, missing or invalid pass
+            evidence.
+        """
         ...
 
 
@@ -157,7 +299,34 @@ class ComponentSamplingStrategy(Protocol):
         *,
         controls: SamplingControls,
     ) -> SamplingResult:
-        """Generate full-design candidate samples and padding diagnostics."""
+        """Generate full-design candidate samples and padding diagnostics.
+
+        Parameters
+        ----------
+        regions : Sequence[CandidateRegion]
+            Current candidate regions in component order.
+        layout : ComponentLayout
+            Zero-based mapping from each component to its full-design variables.
+        number_samples : int
+            Positive number of candidate designs to return.
+        rng : numpy.random.Generator
+            Random number generator of the run.
+        controls : SamplingControls
+            Proposal cap and padding cap that the sampler must honor.
+
+        Returns
+        -------
+        SamplingResult
+            Exactly ``number_samples`` designs inside every component region and inside the
+            design space, padding rows inside the combined sampling box, and the proposal
+            work. Component SSO raises ``ValueError`` for rows that break these rules.
+
+        Raises
+        ------
+        SamplingLimitError
+            If the proposal or batch budget runs out before the sample is full. Component SSO
+            charges the reported work and stops with ``work-limit``.
+        """
         ...
 
 
@@ -165,8 +334,7 @@ class ComponentTrimmingStrategy(Protocol):
     """Trim a sequence of component candidate regions.
 
     Component SSO always calls a component trimmer with these keywords. ``controls`` carries
-    the pass cap, the geometric work limit, and the diagnostics retention choice, which the
-    trimmer must honor.
+    the pass cap and the diagnostics retention choice, which the trimmer must honor.
     """
 
     def __call__(
@@ -183,16 +351,50 @@ class ComponentTrimmingStrategy(Protocol):
         passes: TrimmingPasses,
         controls: ComponentTrimmingControls,
     ) -> ComponentTrimResult:
-        """Trim component regions using aligned sample labels and removal orders."""
+        """Trim component regions using aligned sample labels and removal orders.
+
+        Parameters
+        ----------
+        samples : array-like, shape (n_samples, layout.dimension)
+            Evaluated full designs, one sample per row.
+        is_viable : array-like of bool, shape (n_samples,)
+            Rows that are acceptable and useful; the trim should keep them when possible.
+        order : array-like of int, shape (n_removals,) or (n_removals, n_orders)
+            Zero-based removal orders of the rows that are not acceptable.
+        regions : Sequence[CandidateRegion]
+            Current candidate regions in component order.
+        layout : ComponentLayout
+            Zero-based mapping from each component to its full-design variables.
+        cut_cost : CutCostStrategy
+            Ranking of the cuts proposed within one component; larger is preferred.
+        component_choice : ComponentChoiceStrategy
+            Ranking of the best cuts of different components; larger is preferred.
+        optimal_choice : OptimalComponentChoiceStrategy or None
+            Rule that chooses the best complete pass. ``None`` selects
+            :func:`choose_component_trim_result`.
+        passes : TrimmingPasses
+            Order and anchor passes to try.
+        controls : ComponentTrimmingControls
+            Pass cap and diagnostics retention choice that the trimmer must honor.
+
+        Returns
+        -------
+        ComponentTrimResult
+            One region per component with the input local bounds, inside the input region,
+            and finite nonnegative component measures. Component SSO raises ``ValueError``
+            for a result that breaks these rules or, with a pass cap, lacks valid pass
+            evidence. For a custom trimmer, component SSO recomputes the residual exclusion
+            and retained-row counts from the returned regions.
+        """
         ...
 
 
 class ComponentShapeStrategy(Protocol):
     """Generate full-design samples that define component boundaries.
 
-    Component SSO always passes ``controls`` with the shape-row cap, the candidate sampler,
-    and its controls. The strategy returns its rows and sampling work in a ``SamplingResult``
-    with no padding rows.
+    Component SSO always passes ``controls`` with the candidate sampler and its controls.
+    The strategy returns its rows and sampling work in a ``SamplingResult`` with no padding
+    rows.
     """
 
     def __call__(
@@ -205,7 +407,36 @@ class ComponentShapeStrategy(Protocol):
         *,
         controls: ShapeSamplingControls,
     ) -> SamplingResult:
-        """Generate full-design points that define component-region boundaries."""
+        """Generate full-design points that define component-region boundaries.
+
+        Parameters
+        ----------
+        regions : Sequence[CandidateRegion]
+            Current candidate regions in component order.
+        layout : ComponentLayout
+            Zero-based mapping from each component to its full-design variables.
+        sampling_box : Box
+            Combined sampling box of the current regions. Every returned row must lie in it.
+        shape_type : ShapeType
+            Shape-sample construction of the current phase.
+        rng : numpy.random.Generator
+            Random number generator of the run.
+        controls : ShapeSamplingControls
+            Candidate sampler and its controls (proposal cap, no padding) for complement
+            coordinates.
+
+        Returns
+        -------
+        SamplingResult
+            Shape rows with ``layout.dimension`` columns, no padding rows, and the sampling
+            work. Component SSO raises ``ValueError`` for padding rows or for rows outside
+            ``sampling_box``.
+
+        Raises
+        ------
+        SamplingLimitError
+            If the proposal budget of the candidate sampler runs out.
+        """
         ...
 
 
@@ -213,7 +444,20 @@ class CandidateRegionFactory(Protocol):
     """Construct one configured component region from its local design domain."""
 
     def __call__(self, bounds: Box) -> TrimmableCandidateRegion:
-        """Construct a configured region before its initial box is applied."""
+        """Construct a configured region before its initial box is applied.
+
+        Parameters
+        ----------
+        bounds : Box
+            Local design domain of one component: the design-space limits of its variables.
+
+        Returns
+        -------
+        TrimmableCandidateRegion
+            Configured region with exactly these bounds. Component SSO then calls its
+            ``initialize_from_box`` method with the initial box. It raises ``ValueError`` when
+            the region bounds differ from ``bounds``.
+        """
         ...
 
 
@@ -273,7 +517,7 @@ class ProjectionEvaluation(ImmutableArrayRecord):
     design_space : Box
         Lower and upper bounds for each design coordinate.
     solution_box : Box
-        Axis-aligned lower and upper limits in design-variable order.
+        Solution box whose coordinates outside the projection pair bound the samples.
     model_rejected : np.ndarray of bool or None
         Explicit model rejection for each row. None means this evidence is unavailable.
         Rejected rows have no ordinary violation category, even when requirements are inactive.
@@ -422,8 +666,7 @@ class DesignLabels(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True)
 class IterationTimings:
-    """Wall-clock contributions recorded for one solution space optimization (SSO) iteration, in
-    seconds.
+    """Wall-clock seconds of each step of one solution space optimization (SSO) iteration.
 
     Attributes
     ----------
@@ -477,8 +720,7 @@ class IterationTimings:
 
 @dataclass(frozen=True, slots=True, eq=False)
 class SsoIterationRecord(ImmutableArrayRecord):
-    """Common retained state and metrics for one stochastic solution space optimization (SSO)
-    iteration.
+    """Common retained state and metrics of one solution space optimization (SSO) iteration.
 
     Count and measure fields are always populated.  Optional arrays and
     evaluation objects are ``None`` when their corresponding save option was
@@ -514,9 +756,8 @@ class SsoIterationRecord(ImmutableArrayRecord):
         Evaluated designs with shape ``(n_samples, n_variables)``, or ``None``
         when sample retention is disabled.
     evaluation : DesignEvaluation | None
-        Aligned performance and physical-feasibility deficits.
-    labels : DesignLabels | None
-        Display labels aligned with the corresponding labels entries.
+        Aligned performance and physical-feasibility deficits and the evaluator output,
+        retained by ``save_evaluation``.
     evaluation_output : object | None
         Raw evaluator output retained for this iteration, or ``None`` when disabled.
     design_score : FloatArray | None
@@ -554,7 +795,6 @@ class SsoIterationRecord(ImmutableArrayRecord):
     purity: float
     evaluated_samples: FloatArray | None = None
     evaluation: DesignEvaluation | None = None
-    labels: DesignLabels | None = None
     evaluation_output: object | None = None
     design_score: FloatArray | None = None
     is_good_performance: BoolArray | None = None
@@ -569,15 +809,18 @@ class SsoIterationRecord(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class BoxIterationRecord(SsoIterationRecord):
-    """One box solution space optimization (SSO) iteration with candidate geometry before and after
-    trimming.
+    """One box solution space optimization (SSO) iteration with geometry around trimming.
+
+    The record holds the candidate box before and after trimming.
 
     Attributes
     ----------
     box_before_trim : Box | None
-        Axis-aligned lower and upper limits in design-variable order.
+        Grown candidate box before trimming. ``None`` unless
+        ``save_candidate_box_before_trim`` is True.
     box_after_trim : Box | None
-        Axis-aligned lower and upper limits in design-variable order.
+        Candidate box after trimming and any per-iteration leanness. ``None`` unless
+        ``save_candidate_box_after_trim`` is True.
     interval_size_before_trim : FloatArray
         Per-design-variable candidate-box side lengths before trimming, with
         shape ``(n_variables,)``.  Always recorded, unlike ``box_before_trim``.
@@ -594,8 +837,9 @@ class BoxIterationRecord(SsoIterationRecord):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class ComponentIterationRecord(SsoIterationRecord):
-    """One component solution space optimization (SSO) iteration with per-component and padding
-    diagnostics.
+    """One component solution space optimization (SSO) iteration with its diagnostics.
+
+    The record holds per-component and padding diagnostics.
 
     Attributes
     ----------
@@ -606,9 +850,11 @@ class ComponentIterationRecord(SsoIterationRecord):
     padding_samples : FloatArray | None
         Rejected or auxiliary padding designs with one sample per row.
     sampling_box_before_trim : Box | None
-        Axis-aligned lower and upper limits in design-variable order.
+        Full-design box assembled from the component sampling boxes before trimming.
+        ``None`` unless ``save_sampling_box_before_trim`` is True.
     sampling_box_after_trim : Box | None
-        Axis-aligned lower and upper limits in design-variable order.
+        Full-design box assembled from the component sampling boxes after trimming.
+        ``None`` unless ``save_sampling_box_after_trim`` is True.
     candidate_regions_before_trim : tuple[object, ...] | None
         Component regions before trimming, in component order.
     candidate_regions_after_trim : tuple[object, ...] | None
@@ -679,7 +925,15 @@ class SsoOptimizationResult(ImmutableArrayRecord):
     options : CommonSsoOptions
         Validated or pending scoped workflow options.
     initial_rng_state : Mapping[str, Any]
-        Random-state input used to make operations that draw random samples reproducible.
+        ``bit_generator.state`` of the run's random number generator (RNG) before the first
+        draw. A bit generator is the NumPy object that produces the raw random bits of a
+        ``Generator``. Assign ``dict(initial_rng_state)`` to the ``state`` of a new bit
+        generator of the recorded type and pass ``numpy.random.Generator(bit_generator)`` as
+        ``rng`` to replay the run with the same inputs. The replay is exact only when every
+        draw comes from that bit state. A sampler that spawns a child generator, such as a
+        SciPy quasi-Monte Carlo sampler, draws from the seed sequence, which the bit state
+        does not record; replay such a run with a full copy of the generator made before the
+        call, ``designopt.core.sampling.copy_generator(rng)``, or with the same integer seed.
     iterations : tuple[SsoIterationRecord, ...]
         Chronological read-only optimization iteration records.
     model_work : ModelWorkSummary
@@ -700,7 +954,8 @@ class SsoTerminationReason(StrEnum):
 
     ``geometry-unavailable`` means requested growth, trimming, or leanness arithmetic
     could not preserve representable geometry. Safe available work is retained.
-    This reason differs from ``work-limit``, which reports an exhausted work budget.
+    This reason differs from ``work-limit``, which reports an exhausted work budget:
+    model rows, sampler proposals or batches, trimming passes, or geometry work.
     An unavailable trimming search cannot certify convergence.
     An incomplete trim does not stop a run. A run that then reaches its iteration limit or
     its evaluation limit reports ``work-limit`` or ``geometry-unavailable`` instead of
@@ -726,7 +981,7 @@ class BoxOptimizationResult(SsoOptimizationResult):
     Attributes
     ----------
     candidate_box : Box
-        Axis-aligned lower and upper limits in design-variable order.
+        Final candidate box, after the configured final leanness.
     iterations : tuple[BoxIterationRecord, ...]
         Chronological read-only optimization iteration records.
     termination_reason : SsoTerminationReason
@@ -771,6 +1026,12 @@ class ComponentOptimizationResult(SsoOptimizationResult):
         Trimming and leanness failures retained across all executed iterations.
         An unavailable proposal leaves its trim incomplete. The run keeps the safe regions
         and continues.
+    sampler_proposals, sampler_batches : int
+        Sampler work of the whole run, summed in each sampler's declared units. A candidate
+        sampler reports component-region membership tests; padding supplements report
+        generated complete design rows; simple shape completion reports generated local
+        rows. The totals include the work of an iteration that a sampling limit stopped,
+        which has no iteration record.
     """
 
     candidate_regions: tuple[object, ...]
@@ -781,11 +1042,14 @@ class ComponentOptimizationResult(SsoOptimizationResult):
     final_component_measure: FloatArray | None = None
     final_geometry_evidence: tuple[GeometryEvidence, ...] = ()
     trimming_geometry_evidence: tuple[GeometryEvidence, ...] = ()
+    sampler_proposals: int = 0
+    sampler_batches: int = 0
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class CommonSsoOptions:
     """Options common to box and component stochastic optimization.
+
     Stochastic optimization draws random samples. Exploration grows regions; consolidation refines
     them without growth.
     Purity is the fraction of acceptable evaluated rows. A budget specifies the maximum evaluated
@@ -875,18 +1139,19 @@ class CommonSsoOptions:
         Read-only performance and physical-deficit ranking policies. Satisfaction labels are derived
         directly from deficits, independently of configured function score signs.
     model_work : ModelWorkPolicy
-        Hard operation-total actual underlying-model row policy. Logical design
-        budgets remain separate; the unrestricted default is preserved.
+        Hard cap on the actual underlying-model rows of the whole run, including the rows of
+        nested evaluator calls. An evaluator's own ``model_work`` cap limits only each of its
+        calls. Logical design budgets remain separate; the default sets no cap.
     trimming_order : TrimmingOrderMode
         Ordering used to propose exclusions. The default, ``BOTH``, evaluates
         independently stable ascending and descending score orders. Equal scores
         preserve their original sample order in both directions. The better outcome
         is kept.
-    random_state : int, numpy.random.Generator, or None
-        Seed or reusable generator.  An explicit method argument takes
-        precedence.
-    logging_level : str or int
-        Logging threshold from ``all`` through ``off``, or 1--7.
+    logging_level : int, str, or None, default="info"
+        Lowest severity of the progress records that the run writes. Give a standard
+        :mod:`logging` severity, such as ``logging.INFO`` (20), or its case-insensitive
+        name, such as ``"debug"``, ``"info"``, ``"warning"``, or ``"error"``. ``None`` and
+        ``"off"`` disable every record, including warnings. See Notes.
 
     Notes
     -----
@@ -923,9 +1188,28 @@ class CommonSsoOptions:
     and leaving no consolidation iterations.
 
     Retention flags deliberately default to false to keep traces compact.
-    Grouped ``save_samples``, ``save_evaluation``, ``save_labels``, and
-    ``save_spaces`` flags are Python conveniences that enable their related
-    independent fields.
+    Each retention flag retains one record field. ``save_evaluation`` retains the
+    complete :class:`~designopt.core.DesignEvaluation`, the only record of the raw deficits,
+    and also fills ``evaluation_output``.
+
+    A run writes live progress records to the ``designopt.sso.box`` or
+    ``designopt.sso.component`` logger while it works. Each iteration writes its label counts
+    at DEBUG after it labels its sample, and its purity and measure at INFO after it records
+    the iteration. An iteration that a limit stops before it is recorded writes no INFO record.
+    WARNING records report three conditions: an iteration that keeps the prior geometry
+    because its sample is unsuitable for trimming; a run that ends with an invalid sample
+    after no iteration found an acceptable design; and, in component runs only, a candidate
+    or shape sampler that raises ``SamplingLimitError``. The sampler-cap check before
+    sampling stops a component run without a record. ``logging_level`` is a
+    severity threshold: the run writes a record only when the record severity is at least the
+    threshold. A severity is the importance number of a record in :mod:`logging`, so this
+    option uses the standard integers and names, as ``designopt.surrogate`` does. The threshold
+    only selects records. It does not change any search decision or result.
+    The library adds no log handlers, which follows the :mod:`logging` convention for
+    libraries. The application therefore decides what is displayed: the logger level and the
+    handlers still filter each written record. By default, Python displays only WARNING and
+    higher records. Call ``logging.basicConfig(level=logging.INFO)`` to display the INFO
+    progress records.
     """
 
     requirement_space: RequirementSpace = RequirementSpace.OMEGA_2
@@ -962,9 +1246,7 @@ class CommonSsoOptions:
     trimming_order: TrimmingOrderMode = TrimmingOrderMode.BOTH
     growth_adaptation: GrowthAdaptationStrategy | None = None
     trimming_orderer: TrimmingOrderStrategy | None = None
-    # Independent retention controls.  The four grouped
-    # fields below remain as backwards-compatible Python conveniences; a
-    # grouped field enables its corresponding independent controls.
+    # Retention controls; each one retains one iteration-record field.
     save_evaluated_samples: bool = False
     save_evaluation_output: bool = False
     save_design_score: bool = False
@@ -972,12 +1254,8 @@ class CommonSsoOptions:
     save_is_physically_feasible: bool = False
     save_is_acceptable: bool = False
     save_is_useful: bool = False
-    save_samples: bool = False
     save_evaluation: bool = False
-    save_labels: bool = False
-    save_spaces: bool = False
-    random_state: int | np.random.Generator | None = None
-    logging_level: str | int = "info"
+    logging_level: int | str | None = "info"
 
     def __post_init__(self) -> None:
         """Validate constructor fields, normalize their values, and copy changeable data."""
@@ -1064,30 +1342,11 @@ class CommonSsoOptions:
             "save_is_physically_feasible",
             "save_is_acceptable",
             "save_is_useful",
-            "save_samples",
             "save_evaluation",
-            "save_labels",
-            "save_spaces",
         ):
             if not isinstance(getattr(self, name), bool):
                 raise TypeError(f"{name} must be bool")
-        if self.random_state is not None and not isinstance(
-            self.random_state,
-            (int, np.random.Generator),
-        ):
-            raise TypeError("random_state must be an integer seed, Generator, or None")
-        if isinstance(self.random_state, bool):
-            raise TypeError("random_state integer seeds cannot be boolean")
-        if not isinstance(self.logging_level, (str, int)) or isinstance(
-            self.logging_level,
-            bool,
-        ):
-            raise TypeError("logging_level must be a logging level name or integer")
-        if isinstance(self.logging_level, str):
-            if self.logging_level.casefold() not in _LOGGING_LEVELS:
-                raise ValueError(f"logging_level must be one of {_LOGGING_LEVELS}")
-        elif not 1 <= self.logging_level <= len(_LOGGING_LEVELS):
-            raise ValueError("numeric logging_level must lie between 1 and 7")
+        _resolve_logging_level(self.logging_level)
         for name in ("number_samples", "exploration_samples", "consolidation_samples"):
             value = getattr(self, name)
             if value is not None and not isinstance(value, int):
@@ -1123,60 +1382,31 @@ class CommonSsoOptions:
         )
         return _schedule_value(self.number_samples if schedule is None else schedule, iteration)
 
-    def random_generator(
-        self,
-        rng: np.random.Generator | None = None,
-    ) -> np.random.Generator:
-        """Resolve the explicit generator before the configured random state.
+    def allows_logging(self, severity: int) -> bool:
+        """Return whether the ``logging_level`` threshold admits a record of one severity.
+
+        A severity is the importance number of a log record in the Python :mod:`logging`
+        module, such as ``logging.DEBUG`` (10), ``logging.INFO`` (20), or ``logging.WARNING``
+        (30).
 
         Parameters
         ----------
-        rng : numpy.random.Generator, optional
-            Generator supplied by the current optimization call.
-
-        Returns
-        -------
-        numpy.random.Generator
-            ``rng`` if supplied, the configured generator if present, or a new
-            generator constructed from the configured integer seed/``None``.
-        """
-
-        if rng is not None:
-            return rng
-        if isinstance(self.random_state, np.random.Generator):
-            return self.random_state
-        return np.random.default_rng(self.random_state)
-
-    def allows_logging(self, event_level: str) -> bool:
-        """Return whether the configured threshold admits an event.
-
-        Parameters
-        ----------
-        event_level : {"trace", "debug", "info", "warn", "error"}
-            Severity to test, case insensitive.
+        severity : int
+            Standard :mod:`logging` severity of the record to test.
 
         Returns
         -------
         bool
-            Whether the event should be emitted.
+            True when ``logging_level`` is enabled and ``severity`` is at least its
+            threshold. False when ``logging_level`` is ``None`` or ``"off"``.
 
-        Raises
-        ------
-        ValueError
-            If ``event_level`` is not a supported event severity.
+        Notes
+        -----
+        This test only selects the records that the run writes. The logger level and the
+        application handlers still decide which written records are displayed.
         """
-
-        normalized = event_level.casefold()
-        if normalized not in _LOGGING_LEVELS[1:-1]:
-            raise ValueError("event_level must be trace, debug, info, warn, or error")
-        threshold = (
-            _LOGGING_LEVELS.index(self.logging_level.casefold())
-            if isinstance(self.logging_level, str)
-            else self.logging_level - 1
-        )
-        return (
-            threshold < len(_LOGGING_LEVELS) - 1 and _LOGGING_LEVELS.index(normalized) >= threshold
-        )
+        threshold = _resolve_logging_level(self.logging_level)
+        return threshold is not None and severity >= threshold
 
     def _check_iteration_limits(self) -> None:
         """Reject a total iteration limit that disagrees with another phase-limit source.
@@ -1271,7 +1501,18 @@ class CommonSsoOptions:
         return exploration, max(0, total - exploration)
 
     def _phase_schedule(self, phase: OptimizationPhase) -> Schedule:
-        """Return the effective sample schedule for ``phase``."""
+        """Return the effective sample schedule for ``phase``.
+
+        Parameters
+        ----------
+        phase : OptimizationPhase
+            Exploration or consolidation.
+
+        Returns
+        -------
+        Schedule
+            The phase schedule, or ``number_samples`` when the phase has none.
+        """
         schedule = (
             self.exploration_samples
             if phase is OptimizationPhase.EXPLORATION
@@ -1345,8 +1586,7 @@ class ComponentSsoOptions(CommonSsoOptions):
     ``None`` for ``maximum_padding`` means no explicit cap; ``None`` for a
     strategy selects the package default.  Shape samples can be enabled and
     labelled useful independently in exploration and consolidation.  Region
-    snapshots are ``None`` unless their retention flags (or ``save_spaces``)
-    are enabled.
+    snapshots are ``None`` unless their retention flags are enabled.
     Padding rows supplement region construction without new model evaluations. Shape rows describe
     component boundaries.
     A factory is a function that creates a configured candidate-region object from its local design
@@ -1364,7 +1604,9 @@ class ComponentSsoOptions(CommonSsoOptions):
         ``SamplingControls.maximum_evaluations``. A proposal is one candidate-region membership
         test, not a model evaluation. The same cap applies to each call that completes shape
         rows. Before each call, component SSO stops with ``work-limit`` when
-        ``number_samples * n_components`` exceeds the cap. ``None`` sets no cap.
+        ``number_samples * n_components`` exceeds the cap. A rejection sampler that reaches
+        the cap, or its batch limit, raises ``SamplingLimitError``; component SSO then also
+        stops with ``work-limit`` and keeps the completed iterations. ``None`` sets no cap.
     use_padding : bool
         If true, include generated padding rows as acceptable, non-useful
         evidence during component trimming.
@@ -1418,14 +1660,14 @@ class ComponentSsoOptions(CommonSsoOptions):
         Optional strategy that trims component regions while preserving viable full-design rows.
         Component SSO calls it with ``controls=ComponentTrimmingControls(...)``.
     optimal_choice : OptimalComponentChoiceStrategy | None
-        Optional strategy for choosing among eligible trimming candidates.
+        Optional strategy that chooses the best complete trimming pass. ``None`` selects
+        ``choose_component_trim_result`` with its default criteria.
     cut_cost : CutCostStrategy | None
-        Optional function or object that can be called assigning a cost to each proposed component
-        cut.
+        Optional function that ranks the cuts proposed within one component; larger rankings
+        are preferred. ``None`` selects :func:`designopt.sso.preserve_viable_cut_cost`.
     component_choice : ComponentChoiceStrategy | None
-        Optional function or object that can be called that ranks the best cut proposed for each
-        component;
-        ``None`` selects balanced component choice.
+        Optional function that ranks the best cut proposed for each component; ``None``
+        selects :func:`designopt.sso.balanced_component_choice`.
     geometry_work : GeometryWorkPolicy
         Scoped geometric comparison cell limit used for convergence,
         repeatable trimming ties, and custom-result containment.
@@ -1569,7 +1811,22 @@ class ComponentSsoOptions(CommonSsoOptions):
 
 
 def _validate_schedule(schedule: Schedule, name: str, *, positive: bool = False) -> None:
-    """Validate a nonempty scalar or repeat-last integer schedule."""
+    """Validate a nonempty scalar or repeat-last integer schedule.
+
+    Parameters
+    ----------
+    schedule : Schedule
+        Integer, or nonempty sequence of integers whose last entry repeats.
+    name : str
+        Option name used in the error message.
+    positive : bool, default=False
+        If True, require entries of at least one; otherwise of at least zero.
+
+    Raises
+    ------
+    ValueError
+        If the schedule is empty or an entry is not an integer in the required range.
+    """
     values: Sequence[int] = (schedule,) if isinstance(schedule, int) else schedule
     minimum = 1 if positive else 0
     if len(values) == 0 or any(
@@ -1580,7 +1837,25 @@ def _validate_schedule(schedule: Schedule, name: str, *, positive: bool = False)
 
 
 def _schedule_value(schedule: Schedule, iteration: int) -> int:
-    """Return a schedule entry, repeating the final entry when necessary."""
+    """Return a schedule entry, repeating the final entry when necessary.
+
+    Parameters
+    ----------
+    schedule : Schedule
+        Validated integer schedule.
+    iteration : int
+        Zero-based iteration index within its phase.
+
+    Returns
+    -------
+    int
+        ``schedule[iteration]``, the last entry for a later iteration, or the scalar schedule.
+
+    Raises
+    ------
+    ValueError
+        If ``iteration`` is negative.
+    """
     if iteration < 0:
         raise ValueError("iteration must be nonnegative")
     if isinstance(schedule, int):
@@ -1589,7 +1864,20 @@ def _schedule_value(schedule: Schedule, iteration: int) -> int:
 
 
 def _evaluations_for_iterations(schedule: Schedule, iterations: int) -> int:
-    """Return total evaluations consumed by ``iterations`` schedule entries."""
+    """Return total evaluations consumed by ``iterations`` schedule entries.
+
+    Parameters
+    ----------
+    schedule : Schedule
+        Validated nonnegative sample schedule.
+    iterations : int
+        Nonnegative number of iterations.
+
+    Returns
+    -------
+    int
+        Sum of the first ``iterations`` entries, repeating the last entry.
+    """
     if isinstance(schedule, int):
         return schedule * iterations
     specified = min(iterations, len(schedule))
@@ -1598,7 +1886,22 @@ def _evaluations_for_iterations(schedule: Schedule, iterations: int) -> int:
 
 
 def _iterations_within_budget(schedule: Schedule, budget: int) -> int:
-    """Return the largest whole-iteration count fitting an evaluation budget."""
+    """Return the largest whole-iteration count fitting an evaluation budget.
+
+    An iteration counts only when its whole sample batch fits the remaining budget.
+
+    Parameters
+    ----------
+    schedule : Schedule
+        Validated positive sample schedule.
+    budget : int
+        Nonnegative evaluation budget.
+
+    Returns
+    -------
+    int
+        Largest ``k`` with ``_evaluations_for_iterations(schedule, k) <= budget``.
+    """
     if isinstance(schedule, int):
         return budget // schedule
     used = 0
@@ -1628,10 +1931,9 @@ def _empty_float_matrix() -> FloatArray:
 class BoxRunMetrics(ImmutableArrayRecord):
     """Aligned one-dimensional time series derived from a box result.
 
-    Every array has ``n_iterations`` rows.  Measures use the measure
-    configured function's units, normalized measures and change ratios are
-    dimensionless, and all time series are in seconds.  Per-design-variable
-    series have shape ``(n_iterations, n_variables)``.
+    Every array has ``n_iterations`` rows. Measures use the units of the configured measure
+    function, normalized measures and change ratios are dimensionless, and all time series
+    are in seconds. Per-design-variable series have shape ``(n_iterations, n_variables)``.
 
     Change ratios divide each iteration by its predecessor, with a zero
     predecessor for the first iteration; the first entry is therefore

@@ -1,7 +1,7 @@
 """Tutorial 06: minimize one design objective and retain the search history.
 
-Steepest descent follows the negative gradient and uses a line search to select accepted
-steps.
+Steepest descent follows the negative gradient and uses a line search to select accepted steps.
+The known minimum ``[1, -2]`` with objective zero is the analytic reference.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -9,21 +9,57 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+from pathlib import Path
+
+import matplotlib.pyplot as plt
 import numpy as np
 
+from designopt.core.arrays import FloatArray
 from designopt.point.methods.steepest_descent import steepest_descent
 from designopt.point.options import LocalOptions
+from designopt.point.plotting import (
+    PlotResult,
+    plot_point_line_search_progress,
+    plot_point_optimization_results,
+)
 from designopt.point.problem import Bounds, OptimizationProblem
 from designopt.point.results import OptimizationResult
 
+#: Analytic minimum of the lesson objective.
+TARGET = (1.0, -2.0)
 
-def run() -> OptimizationResult:
+
+def objective(points: FloatArray) -> FloatArray:
+    """Return the squared distance from the known minimum for each design row.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, 2)
+        Design matrix with one sample per row.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Nonnegative objective values with a unique zero at ``[1, -2]``.
+    """
+    return np.sum((points - np.array(TARGET)) ** 2, axis=1)
+
+
+def run(*, figure_folder: str | Path | None = None) -> OptimizationResult:
     """Minimize squared distance from ``[1, -2]`` and return the retained search trace.
 
     Start steepest descent at ``[4, 3]`` within ``[-5, 5] ** 2``. Permit at most 40 iterations.
     The negative gradient gives the search direction, and the line search chooses each
-    accepted
-    step.
+    accepted step.
+
+    Parameters
+    ----------
+    figure_folder : str or pathlib.Path, optional
+        Existing folder that receives two Portable Network Graphics (PNG) files from the
+        library views. ``dashboard.png`` shows the design and objective histories with the
+        objective contour and surface. ``line_search.png`` shows the trial steps of the
+        first line search along its search direction. Omitted draws no figure. Each figure
+        is closed after saving, also after an error.
 
     Returns
     -------
@@ -31,41 +67,47 @@ def run() -> OptimizationResult:
         Final design and objective, termination status, evaluation counts, and
         accepted iterations and line-search trials. Finite-difference probes count
         toward evaluations but are not individually retained by this direct application
-        programming
-        interface (API).
+        programming interface (API).
 
     Notes
     -----
     The gradient contains objective derivatives with respect to the coordinates.
     Finite-difference probes estimate those derivatives by evaluating nearby designs.
     The trace is the sequence of retained search records.
+    For this objective the gradient ``2 * (x - [1, -2])`` points directly away from the
+    minimum, so the first exact line search can reach it in one step. An objective with
+    unequal curvature along its axes makes steepest descent zigzag instead.
     """
-
-    def objective(points: np.ndarray) -> np.ndarray:
-        """Return squared distance from the known optimum for each design row.
-
-        Parameters
-        ----------
-        points : ndarray of shape (n_samples, 2)
-            Design matrix with one sample per row.
-
-        Returns
-        -------
-        ndarray of shape (n_samples,)
-            Nonnegative objective values with a unique zero at ``[1, -2]``.
-        """
-
-        return np.sum((points - np.array([1.0, -2.0])) ** 2, axis=1)
-
     problem = OptimizationProblem(
         objective=objective,
         bounds=Bounds(np.array([-5.0, -5.0]), np.array([5.0, 5.0])),
         initial_design=np.array([[4.0, 3.0]]),
         name="Paraboloid",
     )
-    return steepest_descent(problem, options=LocalOptions(max_iterations=40))
+    result = steepest_descent(problem, options=LocalOptions(max_iterations=40))
+    if figure_folder is not None:
+        folder = Path(figure_folder)
+        dashboard = plot_point_optimization_results(result)
+        try:
+            dashboard.figure.savefig(folder / "dashboard.png", dpi=150)
+        finally:
+            plt.close(dashboard.figure)
+        line_search = plot_point_line_search_progress(result, 0)
+        if not isinstance(line_search, PlotResult):
+            raise TypeError("a static line-search view must return a PlotResult")
+        try:
+            line_search.figure.savefig(folder / "line_search.png", dpi=150)
+        finally:
+            plt.close(line_search.figure)
+    return result
 
 
 if __name__ == "__main__":
     result = run()
+    # Independent checks: the gradient 2 * (x - target) vanishes at the minimum.
+    gradient = 2.0 * (result.point - np.array(TARGET))
     print(result.status.value, result.point, result.objective_value)
+    print(f"Analytic minimum {list(TARGET)} with objective 0")
+    print(f"Distance to the minimum {np.linalg.norm(result.point - np.array(TARGET)):.2e}")
+    print(f"Gradient norm at the returned point {np.linalg.norm(gradient):.2e}")
+    print(f"Objective evaluations {result.counts.objective}")

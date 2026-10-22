@@ -29,8 +29,8 @@ from matplotlib.contour import QuadContourSet
 from matplotlib.figure import Figure
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 
-from designopt.core.arrays import ImmutableArrayRecord
-from designopt.point.problem import _as_real_array, _as_real_scalar, normalize_constraint_matrix
+from designopt.core.arrays import ImmutableArrayRecord, as_float_array
+from designopt.point.problem import _as_real_scalar, normalize_constraint_matrix
 from designopt.point.results import (
     OptimizationResult,
     PopulationIteration,
@@ -127,12 +127,11 @@ class ProgressStyleOptions(ImmutableArrayRecord):
         Dictionary-like settings for sectioning trials and other saved line-search phases.
     backtracking_point : Mapping[str, object] | None
         Dictionary-like settings for sufficient-decrease backtracking trials, including Armijo
-        records.
-        If omitted, use sectioning_point overrides while keeping the distinct backtracking category.
+        records. If omitted, use sectioning_point overrides while keeping the distinct backtracking
+        category.
     accepted_point : Mapping[str, object] | None
         Dictionary-like settings for the selected design-update step, including a zero no-motion
-        fallback.
-        The plot distinguishes criterion satisfaction from the selected fallback.
+        fallback. The plot distinguishes criterion satisfaction from the selected fallback.
     stage_scatter : Mapping[str, object] | None
         Dictionary-like setting names and values. Shared marker options for every
         algorithm-stage scatter, applied before the stage-specific defaults.
@@ -297,9 +296,9 @@ class PlotOptions(ImmutableArrayRecord):
     show_grid : bool | str
         True shows the axes grid and False hides it. ``"minor"`` also enables minor gridlines.
     axis_font_size : float
-        Font size, in points, applied to axis tick labels and axis labels.
+        Font size, in points, applied to axis tick labels and axis labels. Finite and positive.
     title_font_size : float
-        Font size, in points, applied to the axes title.
+        Font size, in points, applied to the axes title. Finite and positive.
 
     Notes
     -----
@@ -436,6 +435,16 @@ def _finite_limits(lower: float, upper: float) -> tuple[float, float]:
 
     Keep unequal limits unchanged.
     For equal limits, add a half-width of five percent of ``max(1, abs(lower))``.
+
+    Parameters
+    ----------
+    lower, upper : float
+        Finite display limits with ``lower <= upper``.
+
+    Returns
+    -------
+    tuple[float, float]
+        Display limits with ``lower < upper``.
     """
     if lower != upper:
         return lower, upper
@@ -451,12 +460,25 @@ def _design_limits(
 ) -> tuple[float, float]:
     """Return finite display limits from problem bounds and recorded designs.
 
-    Two finite bounds are the display interval.
-    An infinite bound is replaced by the history extreme on that side, padded by five percent of
-    the history range.
-    Equal limits, from a fixed bound or a constant history, widen by the ``_finite_limits`` span.
-    If ``use_design_space_limits`` is false, use the history range with the same widening.
-    Grid callers clip sample points to the actual domain. These limits affect the figure only.
+    Two finite bounds are the display interval. An infinite bound is replaced by the history extreme
+    on that side, padded by five percent of the history range. Equal limits, from a fixed bound or a
+    constant history, widen by the ``_finite_limits`` span. If ``use_design_space_limits`` is false,
+    use the history range with the same widening. Grid callers clip sample points to the actual
+    domain. These limits affect the figure only.
+
+    Parameters
+    ----------
+    result : OptimizationResult
+        Result whose ``point_history`` (initial design, then retained designs) is finite.
+    coordinate : int
+        Design coordinate index.
+    use_design_space_limits : bool
+        True prefers the problem bounds; False uses only the recorded history.
+
+    Returns
+    -------
+    tuple[float, float]
+        Finite display limits with ``lower < upper``.
     """
     history = result.point_history[:, coordinate]
     history_lower, history_upper = float(np.min(history)), float(np.max(history))
@@ -486,18 +508,27 @@ def _set_design_axis_limits(
 
 
 def _plot_objective(result: OptimizationResult) -> Callable[[np.ndarray], object]:
-    """Select the saved optimization merit callback or the configured objective.
+    """Select the merit of the saved evaluation policy or the configured objective.
 
-    If a merit callback was retained, return that callback.
-    Otherwise return the problem objective.
-    A merit value combines objectives into one scalar and applies the saved constraint penalty
-    policy.
-    The result's ``evaluation_options`` records this policy.
+    If the result records ``evaluation_options``, return its ``merit_function`` method, which
+    rebuilds the merit from that policy and the problem. Otherwise return the problem objective. A
+    merit value combines objectives into one scalar and applies the saved constraint penalty policy.
     Later landscape evaluations can call user callbacks again without changing completed solver
-    counts.
-    Recorded scalar histories follow the method's evaluation policy at their full designs.
+    counts. Recorded scalar histories follow the method's evaluation policy at their full designs.
+
+    Parameters
+    ----------
+    result : OptimizationResult
+        Result whose background landscape is plotted.
+
+    Returns
+    -------
+    Callable[[np.ndarray], object]
+        Function of a sample-major design matrix that returns one value per row.
     """
-    return result.merit_function if result.merit_function is not None else result.problem.objective
+    if result.evaluation_options is not None:
+        return result.merit_function
+    return result.problem.objective
 
 
 def _objective_grid(
@@ -521,8 +552,34 @@ def _objective_grid(
 
     The grid is a fixed coordinate slice. A projected path instead represents full recorded designs.
     When omitted coordinates change, a path point's recorded scalar can differ from its background
-    value.
-    The result's ``evaluation_options`` documents the saved scalarization and penalty policy.
+    value. The result's ``evaluation_options`` documents the saved scalarization and penalty policy.
+
+    Parameters
+    ----------
+    result : OptimizationResult
+        Result that supplies the problem, the initial design, and the plotted scalar.
+    first, second : int
+        Design coordinates on the x and y axes.
+    resolution : int
+        Number of grid positions per coordinate, at least two.
+    use_design_space_limits : bool
+        True spans the display limits from the bounds; False spans the recorded history.
+    evaluate_objective : bool
+        False skips all callback calls and returns zeros.
+
+    Returns
+    -------
+    x_grid, y_grid : np.ndarray
+        Coordinate grids inside the bounds, shape (resolution, resolution).
+    values : np.ndarray
+        Finite scalar values on the grid, shape (resolution, resolution).
+
+    Raises
+    ------
+    TypeError
+        ``resolution`` is not an integer.
+    ValueError
+        ``resolution`` is below two, or the scalar is not one finite value per grid point.
     """
     if isinstance(resolution, bool) or not isinstance(resolution, (int, np.integer)):
         raise TypeError("contour_resolution must be an integer.")
@@ -545,7 +602,7 @@ def _objective_grid(
     grid[:, first] = x_grid.reshape(-1)
     grid[:, second] = y_grid.reshape(-1)
     values = (
-        _as_real_array(_plot_objective(result)(grid), name="objective").reshape(-1)
+        as_float_array(_plot_objective(result)(grid), name="objective").reshape(-1)
         if evaluate_objective
         else np.zeros(grid.shape[0])
     )
@@ -595,11 +652,30 @@ def _constraint_grids(
     Use an explicit callback or the problem's constraint evaluator.
     Normalize inequalities and equalities into separate matrices with one row per sample.
     Represent an absent constraint kind with zero columns.
+
+    Parameters
+    ----------
+    result : OptimizationResult
+        Result whose problem supplies the default constraint evaluator.
+    points : np.ndarray
+        Grid designs, shape (n_points, n_variables).
+    constraints : Callable[[np.ndarray], object] | None
+        Callback returning inequalities or an ``(inequality, equality)`` pair, or None to use
+        every constraint source of the problem.
+
+    Returns
+    -------
+    tuple[np.ndarray, np.ndarray]
+        Finite inequality and equality residuals, each with n_points rows.
+
+    Raises
+    ------
+    ValueError
+        The callback returns a tuple of another length or a residual group that cannot align
+        with the grid rows.
     """
     if constraints is None:
-        if result.problem.constraints is None:
-            return np.empty((points.shape[0], 0)), np.empty((points.shape[0], 0))
-        values = result.problem.constraints.evaluate(points)
+        values = result.problem.evaluate_constraints(points)
         return values.inequality, values.equality
     raw = constraints(points)
     if isinstance(raw, tuple):
@@ -629,9 +705,9 @@ def _plot_constraint_boundaries(
 ) -> None:
     """Draw the zero contour of every inequality and equality residual column.
 
-    ``residuals`` holds the inequality and equality matrices from ``_constraint_grids``.
-    Each has one row per grid point.
-    The zero level of a residual is the boundary of its feasible region on this coordinate slice.
+    ``residuals`` holds the inequality and equality matrices from ``_constraint_grids``. Each has
+    one row per grid point. The zero level of a residual is the boundary of its feasible region on
+    this coordinate slice.
     """
     for values, options in zip(residuals, (inequality_options, equality_options), strict=True):
         for index in range(values.shape[1]):
@@ -654,6 +730,22 @@ def _history_renderer(renderer: str) -> HistoryRenderer:
     A renderer is the drawing routine used for a data series.
     Line, step, and stem routines connect or mark samples differently; logarithmic routines
     change axis scales.
+
+    Parameters
+    ----------
+    renderer : str
+        ``"line"``, ``"stairs"``, ``"stem"``, ``"semilogx"``, ``"semilogy"``, or ``"loglog"``,
+        in any letter case.
+
+    Returns
+    -------
+    HistoryRenderer
+        Lowercase renderer name.
+
+    Raises
+    ------
+    ValueError
+        The name is not supported.
     """
     normalized = renderer.casefold()
     supported = {"line", "stairs", "stem", "semilogx", "semilogy", "loglog"}
@@ -674,6 +766,29 @@ def _plot_history(
 
     Treat each value column as a separate history with one row per x coordinate.
     Dispatch to the selected Matplotlib line, step, stem, or logarithmic plotting function.
+
+    Parameters
+    ----------
+    axis : Axes
+        Target axes.
+    x_values : np.ndarray
+        Iteration identifiers or other x coordinates, shape (n_points,).
+    y_values : np.ndarray
+        One history, shape (n_points,), or several, shape (n_points, n_series).
+    line_type : HistoryRenderer
+        Normalized renderer name. ``"stairs"`` draws post steps.
+    options : Mapping[str, object] | None
+        Matplotlib artist options for every series.
+
+    Returns
+    -------
+    tuple[Artist, ...]
+        Created artists; a stem series adds its marker, stem, and baseline artists.
+
+    Raises
+    ------
+    ValueError
+        ``y_values`` does not have one row per x value.
     """
     x = np.asarray(x_values, dtype=np.float64).reshape(-1)
     y = np.asarray(y_values, dtype=np.float64)
@@ -737,6 +852,27 @@ def _population_start(
     Prefer the record's starting population.
     Otherwise use the initial population for iteration one or the preceding consecutive generation.
     Reject sparse transitions when their starting population cannot be reconstructed.
+
+    Parameters
+    ----------
+    result : PopulationOptimizationResult
+        Result that supplies the initial population.
+    frames : Sequence[PopulationIteration]
+        Retained generation records, in history order.
+    frame : int
+        Index into ``frames``.
+
+    Returns
+    -------
+    np.ndarray
+        Population before the generation of ``frames[frame]``, shape (n_population,
+        n_variables).
+
+    Raises
+    ------
+    ValueError
+        Sparse history removed the preceding generation and the record keeps no starting
+        population, so the plot would show a population that the solver did not use.
     """
     record = frames[frame]
     if record.starting_population is not None:
@@ -757,6 +893,25 @@ def _finalize_plot(
     Require a supplied save resolution to be ``"figure"`` or finite and positive.
     If a save path is supplied, create its directory and export the figure.
     Close the figure only when saving occurred and the close option is enabled.
+
+    Parameters
+    ----------
+    result : PlotResult
+        Figure and axes of a finished plot.
+    options : PlotOptions | None
+        Styles and save settings, or None to return ``result`` unchanged.
+    default_filename : str
+        File name used when ``save_path`` has no suffix and therefore names a folder.
+
+    Returns
+    -------
+    PlotResult
+        ``result``, after styling and optional saving.
+
+    Raises
+    ------
+    ValueError
+        The save resolution ``dpi`` is not ``"figure"`` and not finite and positive.
     """
 
     if options is None:

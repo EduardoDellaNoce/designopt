@@ -176,7 +176,8 @@ class Ellipsoid(ImmutableArrayRecord):
         samples : array_like
             Points stored with one sample per row with one column per dimension.
         tolerance : float, default=0.0
-            Nonnegative allowance applied to the boundary comparison.
+            Nonnegative finite allowance applied to the boundary comparison, in units of the
+            squared normalized radius.
 
         Returns
         -------
@@ -185,6 +186,12 @@ class Ellipsoid(ImmutableArrayRecord):
         score : numpy.ndarray
             Signed normalized-radius deficit, negative inside and positive outside,
             independent of ``tolerance``.
+
+        Raises
+        ------
+        ValueError
+            If ``tolerance`` is negative or not finite, or as for
+            :meth:`normalized_radius_squared`.
         """
 
         if tolerance < 0.0 or not np.isfinite(tolerance):
@@ -212,6 +219,12 @@ def ellipse_2d(center: object, semi_axes: object, theta: float = 0.0) -> Ellipso
     Ellipsoid
         Two-dimensional ellipse geometry. Use :meth:`Ellipsoid.normalized_radius_squared`
         to evaluate sample points.
+
+    Raises
+    ------
+    ValueError
+        If ``theta`` is not a finite real scalar, the center is not two finite values, or
+        the semi-axes are not two positive finite values.
     """
 
     angle = as_float_array(theta, name="theta", ndim=0)
@@ -249,6 +262,12 @@ def ellipsoid_3d(
     Ellipsoid
         Three-dimensional ellipsoid geometry. Use :meth:`Ellipsoid.normalized_radius_squared`
         to evaluate sample points.
+
+    Raises
+    ------
+    ValueError
+        If an angle is not finite, the center is not three finite values, or the semi-axes
+        are not three positive finite values.
     """
 
     angles = as_float_array([alpha, beta, gamma], name="rotation angles")
@@ -282,6 +301,12 @@ def circle_2d(center: object, radius: object) -> Ellipsoid:
     -------
     Ellipsoid
         Circle geometry.
+
+    Raises
+    ------
+    ValueError
+        If the center is not two finite values or the radius is not a positive finite
+        scalar.
     """
 
     radius_value = float(as_float_array(radius, name="radius", ndim=0))
@@ -304,6 +329,12 @@ def sphere_3d(center: object, radius: object) -> Ellipsoid:
     -------
     Ellipsoid
         Sphere geometry.
+
+    Raises
+    ------
+    ValueError
+        If the center is not three finite values or the radius is not a positive finite
+        scalar.
     """
 
     radius_value = float(as_float_array(radius, name="radius", ndim=0))

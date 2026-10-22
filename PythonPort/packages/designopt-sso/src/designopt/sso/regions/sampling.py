@@ -3,7 +3,10 @@
 Uniform rejection sampling retains inside proposals and can preserve rejected rows as padding.
 Individual sampling assembles accepted local rows into complete designs. Hit-and-run sampling
 proposes points along approximate retained chords inside proposal boxes.
-Rejection samplers stop at their proposal-batch and proposal-count budgets.
+Rejection samplers stop at their proposal-batch and proposal-count budgets. A sampler that
+reaches a budget before it fills the sample raises :class:`SamplingLimitError` with the
+completed work. The proposal unit of every budget and count is one component-region membership
+test.
 Supported numeric domain: ordinary engineering magnitudes in double precision, with plain
 formulas. The package README section "Supported numeric domain" lists the errors outside it.
 
@@ -27,8 +30,9 @@ from designopt.core.arrays import (
 )
 from designopt.core.geometry import Box
 from designopt.core.regions import region_limit_line_search, select_max_distance
+from designopt.core.validation import validate_integer
 
-from .base import CandidateRegion, SamplingMethod, _optional_count, _strict_logical
+from .base import CandidateRegion, SamplingMethod, _strict_logical
 from .layout import ComponentLayout
 
 
@@ -38,6 +42,18 @@ def _validate_region_dimensions(
     """Require each region and its sampling box to match its component width.
 
     Callers check first that ``regions`` has one entry per layout component.
+
+    Parameters
+    ----------
+    regions : Sequence[CandidateRegion]
+        Component regions in layout order.
+    layout : ComponentLayout
+        Coordinates of each component.
+
+    Raises
+    ------
+    ValueError
+        If a region or its sampling box has a dimension other than its component width.
     """
     for region, indices in zip(regions, layout.indices, strict=True):
         if region.bounds.dimension != indices.size or region.sampling_box.dimension != indices.size:
@@ -45,9 +61,72 @@ def _validate_region_dimensions(
 
 
 def _check_sampling_cancelled(cancellation: Callable[[], bool] | None) -> None:
-    """Stop cooperatively before an owned proposal batch or direction step."""
+    """Stop cooperatively before an owned proposal batch or direction step.
+
+    Parameters
+    ----------
+    cancellation : Callable[[], bool] | None
+        Function that returns True to stop, or ``None`` for no cancellation.
+
+    Raises
+    ------
+    RuntimeError
+        If ``cancellation`` returns True.
+    """
     if cancellation is not None and cancellation():
         raise RuntimeError("region sampling cancelled")
+
+
+class SamplingLimitError(RuntimeError):
+    """Report a rejection sampler that reached a work budget before it filled the sample.
+
+    A rejection sampler draws proposals and keeps the ones inside the regions. It can use its
+    proposal cap or its batch limit before it has accepted ``requested_count`` rows. It then
+    raises this error, which keeps the completed work, so a caller can charge that work and
+    stop with a work-limit status. Cancellation and invalid inputs raise other errors.
+
+    Parameters
+    ----------
+    message : str
+        Description of the exhausted budget.
+    attempted_count : int
+        Proposals completed before the stop, in the unit of
+        :attr:`SamplingControls.maximum_evaluations`: one component-region membership test.
+    batches : int
+        Proposal batches completed before the stop.
+    accepted_count : int
+        Accepted rows when the sampler stopped: complete designs for
+        :func:`sample_all_feasible`, local rows of the stopped component for
+        :func:`sample_individual_feasible`.
+    requested_count : int
+        Rows that the caller requested, ``number_samples``.
+    limit : str
+        Exhausted budget: ``"maximum_evaluations"``, ``"maximum_evaluations_per_component"``,
+        or ``"maximum_batches"``.
+    component : int or None
+        Zero-based component that could not fill its rows in independent sampling; ``None``
+        for complete-design sampling.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        attempted_count: int,
+        batches: int,
+        accepted_count: int,
+        requested_count: int,
+        limit: str,
+        component: int | None = None,
+    ) -> None:
+        """Keep the message and the completed-work counts listed in the class parameters."""
+        super().__init__(message)
+        self.attempted_count = attempted_count
+        self.batches = batches
+        self.accepted_count = accepted_count
+        self.requested_count = requested_count
+        self.limit = limit
+        self.component = component
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -55,7 +134,7 @@ class SamplingResult(ImmutableArrayRecord):
     """Generated samples, padding-generation diagnostics, and proposal work.
 
     ``samples`` and ``padding_samples`` both have ``layout.dimension`` columns.
-    ``attempted_count`` counts generated proposals and ``batches`` counts
+    ``attempted_count`` counts proposals and ``batches`` counts
     proposal batches or completed chains, depending on the sampler.
     Candidate samplers return feasible samples. Shape samplers return boundary-shape rows
     and no padding rows.
@@ -67,7 +146,12 @@ class SamplingResult(ImmutableArrayRecord):
     padding_samples : FloatArray
         Rejected or auxiliary padding designs with one sample per row.
     attempted_count : int
-        Number of proposals generated by the sampler, including rejected rows.
+        Proposals of the sampler, including rejected rows. The rejection samplers count one
+        unit per component-region membership test, the unit of
+        :attr:`SamplingControls.maximum_evaluations`. A complete-design proposal of
+        :func:`sample_all_feasible` therefore counts once per component. Fresh padding fillers
+        of :func:`sample_individual_feasible` count one unit per component row. Hit-and-run
+        counts its seed candidates and direction draws.
     batches : int
         Number of proposal batches or completed chains, depending on the sampler.
     """
@@ -91,26 +175,28 @@ class SamplingControls:
     ----------
     maximum_evaluations : int or None, default=None
         Hard cap on proposals in one sampler call, in the unit of
-        ``SamplingResult.attempted_count``. A proposal is one candidate-region membership test,
-        not a model evaluation. ``None`` sets no cap.
+        ``SamplingResult.attempted_count``. A proposal is one component-region membership test,
+        not a model evaluation. A complete-design proposal therefore costs one unit per
+        component. ``None`` sets no cap.
     maximum_padding : int or None, default=None
         Hard cap on returned padding rows. ``None`` returns every padding row that the sampler
         retains. Zero requests no padding.
 
     Raises
     ------
+    TypeError
+        If ``maximum_evaluations`` or ``maximum_padding`` is neither an integer nor ``None``.
     ValueError
-        If ``maximum_evaluations`` is not a positive integer or ``None``, or if
-        ``maximum_padding`` is not a nonnegative integer or ``None``.
+        If ``maximum_evaluations`` is below one or ``maximum_padding`` is negative.
 
     Notes
     -----
     Component SSO applies one pre-check to every sampler. It stops with ``work-limit``
     before the sampler call when ``number_samples * n_components`` exceeds
-    ``maximum_evaluations``. Separate rejection sampling of each component needs at least
-    that many proposals, because each component must accept ``number_samples`` local rows.
-    The rule does not depend on how the sampler is wrapped. It is conservative for a sampler
-    that proposes complete designs, which can need fewer proposals.
+    ``maximum_evaluations``. Both rejection samplers need at least that many membership tests:
+    each accepted complete design passed one test per component, and independent sampling
+    accepts ``number_samples`` local rows in every component. The rule does not depend on how
+    the sampler is wrapped.
     """
 
     maximum_evaluations: int | None = None
@@ -118,8 +204,10 @@ class SamplingControls:
 
     def __post_init__(self) -> None:
         """Require each cap to be an integer in its documented range or None."""
-        _optional_count(self.maximum_evaluations, "maximum_evaluations", 1)
-        _optional_count(self.maximum_padding, "maximum_padding", 0)
+        for name, minimum in (("maximum_evaluations", 1), ("maximum_padding", 0)):
+            value = getattr(self, name)
+            if value is not None:
+                object.__setattr__(self, name, validate_integer(value, name, minimum=minimum))
 
 
 # Shared default of the built-in samplers. The record is frozen, so sharing it is safe.
@@ -127,7 +215,23 @@ _DEFAULT_SAMPLING_CONTROLS = SamplingControls()
 
 
 def _require_sampling_controls(controls: object) -> SamplingControls:
-    """Return ``controls`` after checking that it is a ``SamplingControls`` record."""
+    """Return ``controls`` after checking that it is a ``SamplingControls`` record.
+
+    Parameters
+    ----------
+    controls : object
+        Candidate control record.
+
+    Returns
+    -------
+    SamplingControls
+        The same record.
+
+    Raises
+    ------
+    TypeError
+        If ``controls`` is not a ``SamplingControls`` record.
+    """
     if not isinstance(controls, SamplingControls):
         raise TypeError("controls must be SamplingControls")
     return controls
@@ -254,6 +358,9 @@ def sample_all_feasible(
     With uniform proposals, conditioning on acceptance gives a uniform distribution over the
     retained region.
 
+    Each complete-design proposal is tested against all ``k`` component regions, so it costs
+    ``k`` units of the proposal count: ``n`` proposals report ``attempted_count = k * n``.
+
     Parameters
     ----------
     regions : sequence of CandidateRegion
@@ -265,11 +372,12 @@ def sample_all_feasible(
     rng : numpy.random.Generator
         Generator used for every proposal.
     controls : SamplingControls, default=SamplingControls()
-        ``maximum_evaluations`` caps the total count of complete-design proposals. Refills use
-        only the remaining needed rows and the remaining allowance. ``maximum_padding`` caps
-        the rejected complete designs retained as padding. ``None`` keeps all rejected rows
-        encountered before the last accepted row. Retained padding memory grows with the number
-        of rejected proposals.
+        ``maximum_evaluations`` caps the total count of membership tests, ``k`` per
+        complete-design proposal. Refills use only the remaining needed rows and the remaining
+        allowance; a remaining allowance below ``k`` admits no further proposal.
+        ``maximum_padding`` caps the rejected complete designs retained as padding. ``None``
+        keeps all rejected rows encountered before the last accepted row. Retained padding
+        memory grows with the number of rejected proposals.
     maximum_batches : int, default=1000
         Hard proposal-batch limit.
     sample_design_space : bool, default=False
@@ -288,8 +396,16 @@ def sample_all_feasible(
 
     Raises
     ------
+    TypeError
+        ``number_samples`` or ``maximum_batches`` is not an integer.
+    ValueError
+        ``number_samples`` is negative, ``maximum_batches`` is below one, or the regions do not
+        match a complete layout.
+    SamplingLimitError
+        ``maximum_evaluations`` or ``maximum_batches`` is reached before ``number_samples`` rows
+        are accepted. The error keeps the completed counts. It is a ``RuntimeError``.
     RuntimeError
-        If limits are reached before collecting ``number_samples`` rows.
+        ``cancellation`` stops the sampling.
     """
 
     if len(regions) != len(layout.indices):
@@ -299,7 +415,7 @@ def sample_all_feasible(
     sample_design_space = _strict_logical(sample_design_space, "sample_design_space")
     maximum_evaluations = _require_sampling_controls(controls).maximum_evaluations
     maximum_padding = controls.maximum_padding
-    _validate_sampling_limits(number_samples, maximum_batches)
+    number_samples, maximum_batches, _ = _validate_sampling_limits(number_samples, maximum_batches)
     if cancellation is not None and not callable(cancellation):
         raise TypeError("cancellation must be callable or None")
     base_sampler = _sample_uniform if sampler is None else sampler
@@ -324,11 +440,15 @@ def sample_all_feasible(
         lower[indices] = box.lower
         upper[indices] = box.upper
     proposal_box = Box(lower, upper)
+    # One complete-design proposal is one membership test in each of the k component regions.
+    tests_per_proposal = len(regions)
+    limit = "maximum_batches"
     while need > 0 and batches < maximum_batches:
         batch_size = need
         if maximum_evaluations is not None:
-            batch_size = min(batch_size, maximum_evaluations - attempted)
+            batch_size = min(batch_size, (maximum_evaluations - attempted) // tests_per_proposal)
         if batch_size <= 0:
+            limit = "maximum_evaluations"
             break
         _check_sampling_cancelled(cancellation)
         points = _sample_from_method(
@@ -353,12 +473,19 @@ def sample_all_feasible(
             rejected.append(padding_rows)
             rejected_count += padding_rows.shape[0]
         need -= take
-        attempted += batch_size
+        attempted += batch_size * tests_per_proposal
         batches += 1
+    if need:
+        raise SamplingLimitError(
+            "candidate-region sampling limit reached before filling the sample",
+            attempted_count=attempted,
+            batches=batches,
+            accepted_count=number_samples - need,
+            requested_count=number_samples,
+            limit=limit,
+        )
     samples = np.vstack(accepted) if accepted else np.empty((0, layout.dimension), dtype=float)
     padding = np.vstack(rejected) if rejected else np.empty((0, layout.dimension), dtype=float)
-    if need:
-        raise RuntimeError("candidate-region sampling limit reached before filling the sample")
     return SamplingResult(samples, padding, attempted, batches)
 
 
@@ -402,13 +529,15 @@ def sample_individual_feasible(
         Random generator used for sampling. Sampling advances its state.
     controls : SamplingControls, default=SamplingControls()
         ``maximum_evaluations`` is a hard operation total that counts local proposals across
-        all components and padding completion. ``maximum_padding`` caps the retained padding
-        rows. ``None`` retains every rejected row before the last accepted row of each
-        component. Retained padding memory grows with the number of rejected proposals.
+        all components and padding completion. Each local proposal is one membership test of
+        its component region; each fresh padding filler counts one unit per component row.
+        ``maximum_padding`` caps the retained padding rows. ``None`` retains every rejected
+        row before the last accepted row of each component. Retained padding memory grows
+        with the number of rejected proposals.
     maximum_batches : int
         Maximum proposal batches permitted for each component.
     maximum_evaluations_per_component : int | None
-        Additional optional proposal cap for each component.
+        Additional optional proposal cap for each component, in the same unit.
     sample_design_space : bool
         Sample each outer design box instead of its current proposal box. Region membership still
         determines accepted rows.
@@ -428,9 +557,20 @@ def sample_individual_feasible(
 
     Raises
     ------
+    TypeError
+        ``number_samples`` or ``maximum_batches`` is not an integer, or
+        ``maximum_evaluations_per_component`` is neither an integer nor None.
+    ValueError
+        ``number_samples`` is negative, ``maximum_batches`` or
+        ``maximum_evaluations_per_component`` is below one, or the regions do not match the
+        layout.
+    SamplingLimitError
+        A component reaches ``maximum_evaluations``, ``maximum_evaluations_per_component``, or
+        ``maximum_batches`` before it accepts ``number_samples`` rows. The error keeps the
+        completed counts of the whole operation and names the component. It is a
+        ``RuntimeError``.
     RuntimeError
-        If a component cannot supply enough feasible points within its limits.
-
+        ``cancellation`` stops the sampling.
     """
 
     if len(regions) != len(layout.indices):
@@ -446,7 +586,9 @@ def sample_individual_feasible(
     sample_design_space = _strict_logical(sample_design_space, "sample_design_space")
     maximum_evaluations = _require_sampling_controls(controls).maximum_evaluations
     maximum_padding = controls.maximum_padding
-    _validate_sampling_limits(number_samples, maximum_batches, maximum_evaluations_per_component)
+    number_samples, maximum_batches, maximum_evaluations_per_component = _validate_sampling_limits(
+        number_samples, maximum_batches, maximum_evaluations_per_component
+    )
     if cancellation is not None and not callable(cancellation):
         raise TypeError("cancellation must be callable or None")
     base_sampler = _sample_uniform if sampler is None else sampler
@@ -463,21 +605,26 @@ def sample_individual_feasible(
     attempted_total = 0
     batches_total = 0
     attempted_components: list[int] = []
-    for region, indices in zip(regions, layout.indices, strict=True):
+    for component, (region, indices) in enumerate(zip(regions, layout.indices, strict=True)):
         accepted: list[FloatArray] = []
         need = number_samples
         attempted = 0
         batches = 0
         rejected: list[FloatArray] = []
         rejected_count = 0
+        limit = "maximum_batches"
         while need and batches < maximum_batches:
             batch_size = need
             if maximum_evaluations is not None:
                 batch_size = min(batch_size, maximum_evaluations - attempted_total - attempted)
+                if batch_size <= 0:
+                    limit = "maximum_evaluations"
+                    break
             if maximum_evaluations_per_component is not None:
                 batch_size = min(batch_size, maximum_evaluations_per_component - attempted)
-            if batch_size <= 0:
-                break
+                if batch_size <= 0:
+                    limit = "maximum_evaluations_per_component"
+                    break
             box = region.bounds if sample_design_space else region.sampling_box
             _check_sampling_cancelled(cancellation)
             points = _sample_from_method(
@@ -503,7 +650,15 @@ def sample_individual_feasible(
             attempted += batch_size
             batches += 1
         if need:
-            raise RuntimeError("candidate-region sampling limit reached before filling the sample")
+            raise SamplingLimitError(
+                "candidate-region sampling limit reached before filling the sample",
+                attempted_count=attempted_total + attempted,
+                batches=batches_total + batches,
+                accepted_count=number_samples - need,
+                requested_count=number_samples,
+                limit=limit,
+                component=component,
+            )
         samples[:, indices] = np.vstack(accepted)
         component_padding = (
             np.vstack(rejected) if rejected else np.empty((0, indices.size), dtype=float)
@@ -560,7 +715,29 @@ def _sample_uniform(
     rng: np.random.Generator,
     **options: object,
 ) -> FloatArray:
-    """Draw uniform box samples and reject unsupported keyword options."""
+    """Draw uniform box samples and reject unsupported keyword options.
+
+    Parameters
+    ----------
+    box : Box
+        Finite box to sample.
+    number_samples : int
+        Nonnegative number of rows.
+    rng : numpy.random.Generator
+        Generator advanced by the draw.
+    **options : object
+        Must be empty; the uniform sampler has no options.
+
+    Returns
+    -------
+    FloatArray, shape (number_samples, box.dimension)
+        Independent uniform rows in ``[box.lower, box.upper)``.
+
+    Raises
+    ------
+    ValueError
+        If any keyword option is given.
+    """
     if options:
         unknown = ", ".join(sorted(options))
         raise ValueError(f"uniform sampler does not accept options: {unknown}")
@@ -571,18 +748,47 @@ def _validate_sampling_limits(
     number_samples: int,
     maximum_batches: int,
     maximum_evaluations_per_component: int | None = None,
-) -> None:
+) -> tuple[int, int, int | None]:
     """Validate the requested row count and the sampler's own batch and component caps.
 
     ``SamplingControls`` validates the caller's proposal and padding caps when it is built.
+    The callers use the returned built-in integers, so a NumPy integer input such as
+    ``np.int8(64)`` cannot overflow in the attempt and row arithmetic.
+
+    Parameters
+    ----------
+    number_samples : int
+        Requested accepted rows, zero or more.
+    maximum_batches : int
+        Positive cap on proposal batches.
+    maximum_evaluations_per_component : int or None, optional
+        Positive cap on membership tests of one component, or None for no cap.
+
+    Returns
+    -------
+    tuple[int, int, int | None]
+        ``number_samples``, ``maximum_batches``, and ``maximum_evaluations_per_component`` as
+        built-in integers. The component cap stays None when no cap is given.
+
+    Raises
+    ------
+    TypeError
+        A count is not an integer, or the component cap is neither an integer nor None.
+    ValueError
+        ``number_samples`` is negative, or a cap is below one.
     """
-    for value, name, minimum in (
-        (number_samples, "number_samples", 0),
-        (maximum_batches, "maximum_batches", 1),
-    ):
-        if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
-            raise ValueError(f"{name} must be an integer not less than {minimum}")
-    _optional_count(maximum_evaluations_per_component, "maximum_evaluations_per_component", 1)
+    component_cap = (
+        None
+        if maximum_evaluations_per_component is None
+        else validate_integer(
+            maximum_evaluations_per_component, "maximum_evaluations_per_component", minimum=1
+        )
+    )
+    return (
+        validate_integer(number_samples, "number_samples", minimum=0),
+        validate_integer(maximum_batches, "maximum_batches", minimum=1),
+        component_cap,
+    )
 
 
 def sample_set_hit_and_run(
@@ -684,8 +890,9 @@ def sample_set_hit_and_run(
         selections. Random chooses distinct chain indices without that coverage
         preference. Neither guarantees independent uniform finite-walk output.
     selection_strategy : callable, optional
-        Custom selector returning ``number_samples`` distinct zero-based
-        indices into the candidate-chain rows.
+        Custom selector returning ``number_samples`` distinct zero-based integer
+        indices into the candidate-chain rows. Real values must be exact integers;
+        a value such as ``0.9`` raises ``ValueError`` instead of being truncated.
     selection_distance_options : sequence or mapping, optional
         Name-value controls for maximum-distance selection, including
         normalization, SciPy metric name, and metric keyword arguments.
@@ -705,6 +912,8 @@ def sample_set_hit_and_run(
     ------
     RuntimeError
         If no feasible seed can be found.
+    TypeError
+        If ``number_samples``, ``number_candidate_samples``, or a walk limit is not an integer.
     ValueError
         If limits, layout, strategy options, or caller-supplied configured function outputs are
         invalid, or if ``controls.maximum_evaluations`` is set. The default chord locator also
@@ -724,29 +933,20 @@ def sample_set_hit_and_run(
     distribution. Disconnected or narrow geometry can restrict exploration.
     """
 
-    if (
-        isinstance(number_samples, bool)
-        or not isinstance(number_samples, int)
-        or number_samples < 0
-    ):
-        raise ValueError("number_samples must be a nonnegative integer")
+    number_samples = validate_integer(number_samples, "number_samples", minimum=0)
     if _require_sampling_controls(controls).maximum_evaluations is not None:
         raise ValueError(
             "sample_set_hit_and_run does not support controls.maximum_evaluations; "
             "its walk budgets limit the work"
         )
-    if (
-        isinstance(steps_per_sample, bool)
-        or not isinstance(steps_per_sample, int)
-        or steps_per_sample <= 0
-        or isinstance(maximum_direction_attempts, bool)
-        or not isinstance(maximum_direction_attempts, int)
-        or maximum_direction_attempts <= 0
-        or isinstance(boundary_refinement_steps, bool)
-        or not isinstance(boundary_refinement_steps, int)
-        or boundary_refinement_steps <= 0
-    ):
-        raise ValueError("walk limits must be positive")
+    # Walk limits: transitions per chain, attempts per transition, and chord bisections.
+    steps_per_sample = validate_integer(steps_per_sample, "steps_per_sample", minimum=1)
+    maximum_direction_attempts = validate_integer(
+        maximum_direction_attempts, "maximum_direction_attempts", minimum=1
+    )
+    boundary_refinement_steps = validate_integer(
+        boundary_refinement_steps, "boundary_refinement_steps", minimum=1
+    )
     if len(regions) != len(layout.indices):
         raise ValueError("region and component counts differ")
     if not layout.require_complete:
@@ -755,12 +955,7 @@ def sample_set_hit_and_run(
     chain_count = (
         10 * number_samples if number_candidate_samples is None else number_candidate_samples
     )
-    if (
-        isinstance(chain_count, bool)
-        or not isinstance(chain_count, int)
-        or chain_count < number_samples
-    ):
-        raise ValueError("number_candidate_samples must be an integer at least number_samples")
+    chain_count = validate_integer(chain_count, "number_candidate_samples", minimum=number_samples)
     if not isinstance(selection, str):
         raise TypeError("selection must be str")
     criterion = selection.casefold().replace("-", "_")
@@ -872,10 +1067,7 @@ def sample_set_hit_and_run(
             chains[chain_index] = current
             batches += 1
         if selection_strategy is not None:
-            selected = np.asarray(
-                selection_strategy(seeds, chains, number_samples, rng),
-                dtype=int,
-            ).reshape(-1)
+            selected = _selection_indices(selection_strategy(seeds, chains, number_samples, rng))
         elif criterion == "random":
             selected = rng.choice(chain_count, number_samples, replace=False)
         else:
@@ -895,6 +1087,38 @@ def sample_set_hit_and_run(
             raise ValueError("selection_strategy returned invalid candidate indices")
         samples[:, indices] = chains[selected]
     return SamplingResult(samples, np.empty((0, layout.dimension)), attempted, batches)
+
+
+def _selection_indices(value: object) -> IntArray:
+    """Return the candidate-row indices of a custom selection strategy as an integer vector.
+
+    Parameters
+    ----------
+    value : object
+        Strategy output: integer indices, or real values that are exact integers.
+
+    Returns
+    -------
+    IntArray
+        Flattened ``int64`` indices. The caller checks their count, range, and uniqueness.
+
+    Raises
+    ------
+    ValueError
+        The output contains a value that is not an exact integer, such as ``0.9``.
+
+    Notes
+    -----
+    A cast to an integer type truncates toward zero, so ``[0.9, 1.9]`` would silently select
+    rows ``[0, 1]``. Converting without a type and then checking the values keeps such an output
+    an error instead of a different selection.
+    """
+    raw = np.asarray(value).reshape(-1)
+    if raw.dtype.kind in "iu":
+        return raw.astype(np.int64)
+    if raw.dtype.kind != "f" or not np.all(np.isfinite(raw)) or np.any(raw != np.rint(raw)):
+        raise ValueError("selection_strategy must return integer candidate indices")
+    return raw.astype(np.int64)
 
 
 def _region_chord(

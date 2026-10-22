@@ -14,17 +14,14 @@ from pathlib import Path
 
 import pytest
 
-from tooling.documentation_policy import (
-    check_documented_extras_exist_in_project_metadata,
-    check_python_markdown_local_links_and_anchors_resolve,
-)
+from tooling.documentation_policy import check_python_markdown_local_links_and_anchors_resolve
 from tooling.repository import copy_workspace_source
 
 
-def test_repository_headings_get_github_duplicate_suffixes(tmp_path: Path) -> None:
-    """Verify GitHub heading targets without certifying literal attribute syntax.
+def test_repository_headings_get_gitlab_duplicate_suffixes(tmp_path: Path) -> None:
+    """Verify GitLab heading targets without certifying literal attribute syntax.
 
-    GitHub numbers a repeated heading and keeps ``{#custom}`` as heading text.
+    GitLab numbers a repeated heading and keeps ``{#custom}`` as heading text.
     """
     headings = "# Setup\n# Setup\n# Input {#custom}\n\n"
     document = tmp_path / "guide.md"
@@ -34,6 +31,21 @@ def test_repository_headings_get_github_duplicate_suffixes(tmp_path: Path) -> No
     check_python_markdown_local_links_and_anchors_resolve(tmp_path)
     document.write_text(headings + "[d](#custom)\n", encoding="utf-8")
     with pytest.raises(ValueError, match="custom"):
+        check_python_markdown_local_links_and_anchors_resolve(tmp_path)
+
+
+def test_heading_anchor_drops_symbols_and_merges_hyphens_as_gitlab_does(tmp_path: Path) -> None:
+    """Verify GitLab's anchor steps on a heading with a symbol, inline code, and spaced hyphen.
+
+    Manual derivation: lowercase "inputs - outputs + x"; remove "+"; replace each space with
+    a hyphen, "inputs---outputs--x"; merge the hyphen runs, "inputs-outputs-x".
+    """
+    heading = "# Inputs - outputs + `x`\n\n"
+    document = tmp_path / "guide.md"
+    document.write_text(heading + "[jump](#inputs-outputs-x)\n", encoding="utf-8")
+    check_python_markdown_local_links_and_anchors_resolve(tmp_path)
+    document.write_text(heading + "[jump](#inputs---outputs-+-x)\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="inputs---outputs"):
         check_python_markdown_local_links_and_anchors_resolve(tmp_path)
 
 
@@ -61,16 +73,6 @@ def test_document_without_links_is_valid(tmp_path: Path) -> None:
     """Verify that a standalone document needs no unrelated link to pass link validation."""
     (tmp_path / "guide.md").write_text("# Standalone guide\n", encoding="utf-8")
     check_python_markdown_local_links_and_anchors_resolve(tmp_path)
-
-
-def test_undeclared_installation_extra_is_diagnosed(tmp_path: Path) -> None:
-    """Verify that installation guidance reports an extra absent from project metadata."""
-    (tmp_path / "pyproject.toml").write_text(
-        "[project.optional-dependencies]\nio=[]\n", encoding="utf-8"
-    )
-    (tmp_path / "guide.md").write_text("Install designopt[unknown].\n", encoding="utf-8")
-    with pytest.raises(ValueError, match="unknown"):
-        check_documented_extras_exist_in_project_metadata(tmp_path)
 
 
 def test_documentation_scan_accepts_a_relative_root(tmp_path: Path) -> None:

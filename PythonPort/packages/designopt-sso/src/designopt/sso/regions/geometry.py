@@ -19,11 +19,12 @@ from scipy.optimize import linprog
 from scipy.spatial import ConvexHull, QhullError
 
 from designopt.core.arrays import FloatArray
+from designopt.core.validation import validate_integer
 
-from .._geometry_policy import GeometryEvidence as GeometryEvidence
-from .._geometry_policy import GeometryUnavailableError as GeometryUnavailableError
-from .._geometry_policy import GeometryWorkPolicy as GeometryWorkPolicy
-from .base import CandidateRegion, GeometryComparable, _positive_integer
+from ..geometry_policy import GeometryEvidence as GeometryEvidence
+from ..geometry_policy import GeometryUnavailableError as GeometryUnavailableError
+from ..geometry_policy import GeometryWorkPolicy as GeometryWorkPolicy
+from .base import CandidateRegion, GeometryComparable
 from .bounding_box import BoundingBoxRegion
 from .convex_hull import ConvexHullRegion
 from .corner import CornerRemovalRegion, _corner_partition_axes
@@ -57,18 +58,55 @@ def validate_geometry_comparable(region: CandidateRegion) -> None:
 
 
 def _work_policy(policy: GeometryWorkPolicy, maximum_cells: int | None) -> GeometryWorkPolicy:
-    """Resolve the shared geometry policy or an explicit single-operation cap."""
+    """Resolve the shared geometry policy or an explicit single-operation cap.
+
+    Parameters
+    ----------
+    policy : GeometryWorkPolicy
+        Shared geometry work policy.
+    maximum_cells : int | None
+        Positive cell cap of this one operation, or ``None`` to keep the policy cap.
+
+    Returns
+    -------
+    GeometryWorkPolicy
+        ``policy``, or a copy with ``maximum_cells`` replaced.
+
+    Raises
+    ------
+    TypeError
+        If ``policy`` is not a ``GeometryWorkPolicy`` or ``maximum_cells`` is not an integer.
+    ValueError
+        If ``maximum_cells`` is below one.
+    """
     if not isinstance(policy, GeometryWorkPolicy):
         raise TypeError("policy must be GeometryWorkPolicy")
     return (
         policy
         if maximum_cells is None
-        else replace(policy, maximum_cells=_positive_integer(maximum_cells, "maximum_cells"))
+        else replace(
+            policy, maximum_cells=validate_integer(maximum_cells, "maximum_cells", minimum=1)
+        )
     )
 
 
 def _sorted_rows(values: FloatArray) -> FloatArray:
-    """Return unique rows in canonical lexicographic coordinate order."""
+    """Return unique rows in canonical lexicographic coordinate order.
+
+    Each coordinate is first rounded to 12 decimal places, so rows that differ only by
+    rounding error usually become one row. Two values on opposite sides of a rounding
+    boundary still differ after rounding.
+
+    Parameters
+    ----------
+    values : FloatArray, shape (n_rows, n_columns)
+        Finite rows.
+
+    Returns
+    -------
+    FloatArray, shape (n_unique, n_columns)
+        Rounded unique rows in increasing lexicographic order.
+    """
     return np.unique(np.round(values, 12), axis=0)
 
 
@@ -77,6 +115,16 @@ def _grid_rows(axes: tuple[np.ndarray, ...]) -> np.ndarray:
 
     Rows follow ``itertools.product`` order: the last axis changes fastest.
     The result has shape ``(prod(axis sizes), len(axes))`` and the dtype of the axis values.
+
+    Parameters
+    ----------
+    axes : tuple[numpy.ndarray, ...]
+        One vector of values per axis.
+
+    Returns
+    -------
+    numpy.ndarray, shape (prod(axis sizes), len(axes))
+        Every combination, one per row.
     """
     grids = np.meshgrid(*axes, indexing="ij")
     return np.stack([grid.ravel() for grid in grids], axis=1)

@@ -26,8 +26,7 @@ def extract_fields(
     collision: str = "error",
     defaults: Mapping[str, object] | None = None,
 ) -> dict[str, object]:
-    """Copy references to selected field values and apply the configured missing-field and
-    collision policies.
+    """Copy references to selected field values under explicit missing and collision policies.
 
     The source is a dictionary-like mapping of field names to values. A reference retains the
     same Python object instead of making an independent copy. Selection and renaming change
@@ -80,11 +79,17 @@ def extract_fields(
     KeyError
         If missing="error" encounters an absent requested field.
 
+    Warns
+    -----
+    UserWarning
+        If missing="warning" meets an absent field, or collision="warning" meets an occupied
+        destination.
+
     Notes
     -----
-    Resolve explicit fields first, then matching prefixes, then nested fields.
-    This order makes collision handling deterministic. Warning and overwrite policies retain
-    the last selected value. Warning policies also emit a UserWarning.
+    Resolve explicit fields first, then matching prefixes, then nested fields. This order makes
+    collision handling deterministic. Warning and overwrite policies retain the last selected
+    value.
     """
     if not isinstance(source, Mapping):
         raise TypeError("source must be a mapping")
@@ -136,6 +141,27 @@ def extract_fields(
 def _names(values: Sequence[str], name: str) -> tuple[str, ...]:
     """Validate an ordered collection of field names and reject a single string.
 
+    Parameters
+    ----------
+    values : sequence of str
+        Candidate field names.
+    name : str
+        Argument name used in errors.
+
+    Returns
+    -------
+    tuple of str
+        The names in their supplied order.
+
+    Raises
+    ------
+    TypeError
+        If ``values`` is a string or not a sequence.
+    ValueError
+        If a name is not a nonempty string.
+
+    Notes
+    -----
     A string is one field name here; treating it as a sequence would incorrectly select
     individual characters.
     """
@@ -148,10 +174,33 @@ def _names(values: Sequence[str], name: str) -> tuple[str, ...]:
 
 
 def _put(output: dict[str, object], name: str, value: object, policy: str) -> None:
-    """Apply the configured policy when a destination field already exists.
+    """Store one field and apply the configured policy when the destination already exists.
 
-    Reject the collision, warn and replace, or replace silently. One shared decision keeps
-    explicit, prefixed, and nested selection consistent when they resolve to the same name.
+    Parameters
+    ----------
+    output : dict
+        Result dictionary, changed in place.
+    name : str
+        Destination field name.
+    value : object
+        Value stored by reference.
+    policy : {"error", "warning", "overwrite"}
+        Collision response: reject the collision, warn and replace, or replace silently.
+
+    Raises
+    ------
+    ValueError
+        If the destination exists and ``policy`` is ``"error"``.
+
+    Warns
+    -----
+    UserWarning
+        If the destination exists and ``policy`` is ``"warning"``.
+
+    Notes
+    -----
+    One shared decision keeps explicit, prefixed, and nested selection consistent when they
+    resolve to the same name.
     """
     if name in output:
         if policy == "error":
@@ -164,8 +213,27 @@ def _put(output: dict[str, object], name: str, value: object, policy: str) -> No
 def _missing(name: str, policy: str) -> None:
     """Apply the configured policy when a selected source field is absent.
 
-    Raise KeyError, emit UserWarning, or retain no field. A shared missing-field policy applies
-    equally to explicit selection and requested nested mappings.
+    Parameters
+    ----------
+    name : str
+        Name of the absent field.
+    policy : {"error", "warning", "ignore"}
+        Missing-field response: raise, warn, or retain no field silently.
+
+    Raises
+    ------
+    KeyError
+        If ``policy`` is ``"error"``.
+
+    Warns
+    -----
+    UserWarning
+        If ``policy`` is ``"warning"``.
+
+    Notes
+    -----
+    A shared missing-field policy applies equally to explicit selection and requested nested
+    mappings. No policy adds a placeholder value for the absent field.
     """
     if policy == "error":
         raise KeyError(name)

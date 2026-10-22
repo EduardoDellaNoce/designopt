@@ -8,14 +8,16 @@ Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
-from dataclasses import replace
+import pickle
 
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
-from designopt.point.adapters import scipy_minimize
-from designopt.point.evaluation import ObjectiveEvaluator
+from designopt.core.arrays import FloatArray
+from designopt.point import LocalOptions, solve
+from designopt.point.adapters import ScipyMinimizeOptions, scipy_minimize
+from designopt.point.evaluation import EvaluationOptions, ObjectiveEvaluator
 from designopt.point.problem import (
     Bounds,
     ConstraintValues,
@@ -24,7 +26,17 @@ from designopt.point.problem import (
     OptimizationProblem,
     normalize_constraint_matrix,
 )
-from designopt.point.results import IterationRecord, LineSearchIteration
+from designopt.point.results import IterationRecord, LineSearchIteration, OptimizationResult
+
+
+def _two_objectives(points: FloatArray) -> FloatArray:
+    """Return the objective columns x**2 and (x - 1)**2 for each design row."""
+    return np.column_stack((points[:, 0] ** 2, (points[:, 0] - 1.0) ** 2))
+
+
+def _weighted_sum(values: FloatArray) -> FloatArray:
+    """Weight the first objective column ten times more than the second."""
+    return 10.0 * values[:, 0] + values[:, 1]
 
 
 def test_bounds_clip_contains_and_maximum_step() -> None:
@@ -60,7 +72,10 @@ def test_constraint_values_validate_shared_sample_count() -> None:
 
 
 def test_linear_constraints_are_combined_with_nonlinear_constraints() -> None:
-    """The common evaluator sees both coefficient and callback residuals."""
+    """The common evaluator sees both coefficient and callback residuals.
+
+    The problem keeps each source in its own field, exactly as supplied.
+    """
 
     linear = LinearConstraints(
         dimension=2,
@@ -76,26 +91,12 @@ def test_linear_constraints_are_combined_with_nonlinear_constraints() -> None:
         constraints=nonlinear,
         linear_constraints=linear,
     )
+    assert problem.constraints is nonlinear
+    assert problem.linear_constraints is linear
     _, records = ObjectiveEvaluator(problem).evaluate(np.array([[0.75, 0.25]]))
     assert records[0].constraints is not None
     assert_allclose(records[0].constraints.inequality, np.array([[0.0]]))
     assert_allclose(records[0].constraints.equality, np.array([[0.5]]))
-
-
-def test_constraint_composition_survives_dataclass_replacement() -> None:
-    """Replacing unrelated problem fields preserves each residual without duplicate composition."""
-    problem = OptimizationProblem(
-        lambda x: x[:, 0],
-        [[0.2]],
-        Bounds([0.0], [1.0]),
-        linear_constraints=LinearConstraints(
-            dimension=1, inequality_matrix=np.array([[1.0]]), inequality_rhs=np.array([0.5])
-        ),
-    )
-    renamed = replace(replace(problem, name="first"), name="second")
-    np.testing.assert_allclose(
-        renamed.constraints.evaluate([[0.2]]).inequality, [[-0.3]], atol=1e-12
-    )
 
 
 @pytest.mark.parametrize("channel", ["inequality", "equality", "combined"])
@@ -154,9 +155,9 @@ def test_composed_sources_keep_their_feasibility_tolerance(
     problem = OptimizationProblem(
         lambda points: points[:, 0] ** 2, [[0.0]], Bounds([-1.0], [1.0]), nonlinear, linear
     )
-    assert not problem.constraints.evaluate([[0.0]]).feasible()[0]
-    assert problem.constraints.evaluate([[0.0]]).violation(None)[0] == pytest.approx(9.999e-5)
-    result = scipy_minimize(problem, options={"maxiter": 2})
+    assert not problem.evaluate_constraints([[0.0]]).feasible()[0]
+    assert problem.evaluate_constraints([[0.0]]).violation(None)[0] == pytest.approx(9.999e-5)
+    result = scipy_minimize(problem, options=ScipyMinimizeOptions(scipy_options={"maxiter": 2}))
     assert not result.success
     assert result.feasible is False
 
@@ -189,6 +190,25 @@ def test_domain_qualification_checks_integers_without_repairing_points() -> None
     assert problem.domain_contains(samples).tolist() == [True, False, False]
     assert samples[1, 0] == pytest.approx(0.5, abs=1e-12)
     assert problem.domain_contains(np.empty((0, 2))).shape == (0,)
+
+
+def test_pickled_solve_result_keeps_its_merit() -> None:
+    """A result whose callbacks are module-level functions survives pickle with its merit.
+
+    The merit 10 * x**2 + (x - 1)**2 has its minimum 10/11 at x = 1/11. The result stores the
+    evaluation policy, not a local function, so the restored result rebuilds the same merit.
+    """
+    problem = OptimizationProblem(_two_objectives, [[0.8]], Bounds([-2.0], [2.0]))
+    evaluation = EvaluationOptions(scalarizer=_weighted_sum)
+    result = solve(problem, "quasi-newton", options=LocalOptions(evaluation=evaluation))
+    restored = pickle.loads(pickle.dumps(result))
+    assert isinstance(restored, OptimizationResult)
+    grid = np.linspace(-1.0, 1.0, 5).reshape(-1, 1)
+    np.testing.assert_array_equal(restored.merit_function(grid), result.merit_function(grid))
+    assert restored.merit_function(restored.point)[0] == pytest.approx(
+        restored.objective_value, abs=1e-15
+    )
+    assert restored.objective_value == pytest.approx(10.0 / 11.0, abs=1e-8)
 
 
 def test_array_records_have_exact_value_equality() -> None:

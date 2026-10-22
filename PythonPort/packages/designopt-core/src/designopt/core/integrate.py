@@ -52,12 +52,18 @@ class RungeKuttaMethod(StrEnum):
 
         Raises
         ------
+        TypeError
+            If ``value`` is neither a member nor a string.
         ValueError
             If the name is unknown.
         """
 
         if isinstance(value, cls):
             return value
+        if not isinstance(value, str):
+            raise TypeError(
+                f"Runge-Kutta method must be RungeKuttaMethod or str, not {type(value).__name__}"
+            )
         for member in cls:
             if member.value.casefold() == value.casefold():
                 return member
@@ -132,19 +138,27 @@ def integrate_runge_kutta(
 
     Raises
     ------
+    TypeError
+        If ``method`` is neither a :class:`RungeKuttaMethod` member nor a string.
     ValueError
         If times, state, external input, derivatives, or auxiliary outputs have invalid
-        shapes or contain nonfinite (NaN or infinite) values, or if auxiliary output is
-        returned inconsistently.
+        shapes or contain nonfinite (NaN or infinite) values, if auxiliary output is
+        returned inconsistently, if ``evaluate_auxiliary_outputs`` is neither Boolean nor
+        None, or if ``method`` names no supported method.
 
     Notes
     -----
     Use exactly the intervals in ``time_values``. Do not estimate integration error or refine
-    intervals adaptively. Hold external inputs at the previous output-time value throughout each
-    interval's internal stages. For a single-time state-only request, return the initial state
-    without calling the supplied function. If auxiliary output is requested explicitly, validate
-    that channel without validating an unused derivative. If numerical overflow or divergence
+    intervals adaptively. Over each interval ``[t_i, t_(i+1)]``, every internal stage uses the
+    external input row of the interval start ``t_i``: the input is held constant, a
+    zero-order hold. For a single-time state-only request, return the initial state without
+    calling the supplied function. If auxiliary output is requested explicitly, validate that
+    channel without validating an unused derivative. If numerical overflow or divergence
     occurs, raise ``ValueError`` instead of returning infinity.
+
+    With stages ``k_s = f(y_i + h * sum_r A[s, r] * k_r, t_i + c[s] * h)`` and step
+    ``h = t_(i+1) - t_i``, the update is ``y_(i+1) = y_i + h * sum_s b[s] * k_s``. A method of
+    order ``p`` has a local error proportional to ``h**(p+1)`` for a smooth solution.
     """
 
     times = as_vector(time_values, name="time_values")
@@ -210,7 +224,24 @@ def _invoke(
     input_value: FloatArray | None,
     time: float,
 ) -> object:
-    """Call the ordinary differential equation (ODE) with or without its external-input argument."""
+    """Call the ordinary differential equation (ODE) with or without its external-input argument.
+
+    Parameters
+    ----------
+    function : callable
+        The supplied ODE function.
+    state : numpy.ndarray
+        State vector passed first.
+    input_value : numpy.ndarray or None
+        External input row passed second, or None to omit the argument.
+    time : float
+        Evaluation time passed last.
+
+    Returns
+    -------
+    object
+        Raw result: ``f(state, time)`` or ``f(state, input_value, time)``.
+    """
     return function(state, time) if input_value is None else function(state, input_value, time)
 
 

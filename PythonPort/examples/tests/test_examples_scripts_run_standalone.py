@@ -1,9 +1,7 @@
-"""Run tutorials and examples as standalone Python scripts in the dedicated slow-test
-group.
+"""Run tutorials and examples as standalone Python scripts in the dedicated slow-test group.
 
 Use the Agg plotting implementation and a temporary working directory.
-Direct execution runs each module's main block, which import-based checks do not
-execute.
+Direct execution runs each module's main block, which import-based checks do not execute.
 Capture process output to explain any failure.
 
 pytest.mark.parametrize runs a test once for each specified input case.
@@ -25,7 +23,8 @@ import pytest
 EXAMPLES_ROOT = Path(__file__).resolve().parents[1]
 REPO_ROOT = EXAMPLES_ROOT.parent
 
-TUTORIAL_SCRIPTS = sorted((EXAMPLES_ROOT / "tutorials").glob("tutorial_*.py"))
+# Every script in the tutorials folder: the numbered lessons and starting_recipes.py.
+TUTORIAL_SCRIPTS = sorted((EXAMPLES_ROOT / "tutorials").glob("*.py"))
 
 # Discover walkthroughs in both problem categories for the dedicated slow-test group.
 EXAMPLE_SCRIPTS = sorted(
@@ -37,8 +36,9 @@ EXAMPLE_SCRIPTS = sorted(
 
 
 def _run_script(path: Path) -> subprocess.CompletedProcess[str]:
-    """Run ``path`` as a subprocess (a separate process started by this program) with a
-    non-interactive plotting implementation.
+    """Run ``path`` in a separate process with a non-interactive plotting implementation.
+
+    A process that this program starts is a subprocess.
 
     Parameters
     ----------
@@ -48,8 +48,7 @@ def _run_script(path: Path) -> subprocess.CompletedProcess[str]:
     Returns
     -------
     subprocess.CompletedProcess[str]
-        Completed process with captured standard output and standard error for failure
-        reporting.
+        Completed process with captured standard output and standard error for failure reporting.
     """
 
     env = dict(os.environ)
@@ -78,7 +77,7 @@ def _assert_runs_cleanly(script: Path) -> None:
 @pytest.mark.slow
 @pytest.mark.parametrize("script", TUTORIAL_SCRIPTS, ids=lambda path: path.stem)
 def test_tutorial_runs_cleanly(script: Path) -> None:
-    """Each of the nine tutorials completes without error when run directly."""
+    """Each tutorial lesson and the starting recipes complete without error when run directly."""
 
     _assert_runs_cleanly(script)
 

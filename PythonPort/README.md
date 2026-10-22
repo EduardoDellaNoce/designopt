@@ -35,7 +35,7 @@ Checking this answer is stronger than checking termination alone.
 For constrained problems, also evaluate the final physical residuals.
 If the outcome is budget-limited or infeasible, inspect it before using its design.
 
-A stochastic search depends on random sampling. Pass a seeded generator to reproduce it:
+A stochastic search depends on random sampling. Pass an integer seed as `rng` to reproduce it:
 
 ```python
 from designopt.point import DifferentialEvolutionOptions
@@ -43,9 +43,7 @@ from designopt.point import DifferentialEvolutionOptions
 result = solve(
     problem,
     "differential-evolution",
-    options=DifferentialEvolutionOptions(
-        generator=np.random.default_rng(7), population_size=30, max_iterations=100
-    ),
+    options=DifferentialEvolutionOptions(rng=7, population_size=30, max_iterations=100),
 )
 assert result.objective_value < 1e-4  # Exact floating-point output varies.
 ```
@@ -117,9 +115,10 @@ python -m pip install . ./packages/designopt-core ./packages/designopt-point ./p
 
 For point optimization alone, pass `./packages/designopt-core` and
 `./packages/designopt-point` together. Core offers optional `io`, `colors`, and
-`all` extras. The umbrella includes all of them by default; its existing
-`designopt[io]`, `designopt[colors]`, and `designopt[all]` spellings remain valid.
+`all` extras. The umbrella always installs core with all of them, so the umbrella
+declares no extras of its own.
 Only the surrogate component requires scikit-learn.
+Every component that uses SciPy requires SciPy 1.12 or later, before 2 (`scipy>=1.12,<2`).
 Every component and the X-Ray application require Matplotlib 3.11 or later, before 4 (`matplotlib>=3.11,<4`).
 Matplotlib before 3.11 cannot draw a three-dimensional polygon collection, such as a surface, with `facecolor="none"`.
 
@@ -131,11 +130,16 @@ This lets separate wheels contribute `designopt.*` packages without sharing sour
 
 - Design collections have shape `(n_samples, n_dimensions)`.
 - Python indices are zero-based: the first index is 0.
-- Stochastic APIs, whose results can vary with random sampling, accept an explicit `numpy.random.Generator`. Where the
-  argument is optional, omitting it draws a fresh unseeded generator; the only
-  documented exception is
-  `designopt.surrogate.validation.cross_validate`, whose fold partition falls
-  back to `CROSS_VALIDATION_PARTITION_SEED` so reported metrics are reproducible.
+- Stochastic entry points, whose results can vary with random sampling, take one random-generator argument named
+  `rng`: a `numpy.random.Generator`, a nonnegative integer seed, or `None`. `numpy.random.default_rng` converts it.
+  A Generator is used directly, an integer seed creates a new seeded generator, and `None` draws fresh
+  operating-system entropy. Operators and strategy callbacks that a running method calls with its own generator,
+  such as genetic-algorithm operators and candidate samplers, also name it `rng` but require a Generator.
+  Two documented defaults differ: the fold partition of
+  `designopt.surrogate.validation.cross_validate` falls back to `CROSS_VALIDATION_PARTITION_SEED`, so reported
+  metrics are reproducible, and `CascadeForwardSurrogate.rng` defaults to the seed 0.
+  The Monte Carlo `estimate_measure` of planar and corner SSO regions takes an integer `seed` instead,
+  because the count and the seed also identify its cached estimate.
 - Shared array aliases (`FloatArray`, `BoolArray`, `IntArray`) and coercion
   helpers live in `designopt.core.arrays`; integer arrays use `numpy.int64`.
   An alias gives an array type a reusable name. Coercion converts accepted inputs to the required array type.
@@ -193,8 +197,8 @@ The distributions follow domain boundaries:
 - The application may use SSO and core, but not the unrelated point,
   surrogate, or truss modules.
 
-These are executable rules in `pyproject.toml`, checked by import-linter and by
-the local lint stage. Users can install one component or use the umbrella for
+These are executable rules in `pyproject.toml`, checked by import-linter in
+the local static quality checks. Users can install one component or use the umbrella for
 the complete family.
 
 ## Development and releases
@@ -204,9 +208,10 @@ From `PythonPort`, run both commands against the same source before review:
 
 ```shell
 uv run python run_local_quality_checks.py
-uv run python run_all_tests.py --fail-on-skips --junit-file artifacts/test-results.xml
+uv run python run_all_tests.py --fail-on-skips
 ```
 
+Each run keeps its reports in a new `artifacts/YYYY-MM-DD-HH-MM-SS_<lane>/` folder.
 [CONTRIBUTING.md](CONTRIBUTING.md) explains component ownership, test rules, local checks, and the release process.
 [SECURITY.md](SECURITY.md) explains vulnerability reporting and trust boundaries.
 

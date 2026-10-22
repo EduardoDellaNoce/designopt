@@ -2,6 +2,168 @@
 
 ## Unreleased
 
+- Behavior change: integer controls use the core rule `designopt.core.validation.validate_integer`. A Boolean, a
+  float, text, or another non-integer raises `TypeError` instead of `ValueError`. An integer below the minimum raises
+  `ValueError`. The rule applies to `GaussianProcessSurrogate` (`maximum_model_selection_fits`, `optimizer_starts`,
+  `model_selection_folds`), `PolynomialSurrogate` (`degree`, `maximum_terms`), `polynomial_exponents`
+  (`n_dimensions`, `degree`, `maximum_terms`), the acquisition-sampler candidate count `NumberOfCandidates`,
+  `batch_trial_size` of the optimal-acquisition samplers, and the sampler `measure_index`. NumPy integers are now
+  accepted for `maximum_model_selection_fits`, `optimizer_starts`, `model_selection_folds`, `degree`,
+  `maximum_terms`, `n_dimensions`, and `measure_index`; the models store them as built-in `int` values. Before,
+  these controls rejected NumPy integers with `ValueError`. The private
+  `designopt.surrogate.model_protocols._positive_integer` is removed.
+- Typing: `lower_limit` and `upper_limit` of the acquisition samplers are annotated `numpy.typing.ArrayLike | None`
+  instead of `object`, as their documentation already stated. Calls are unchanged.
+- Interface change (no alias): the package root `designopt.surrogate` imports every listed name when it is imported.
+  This is an eager import. The lazy-loading hooks (the module-level `__getattr__` and `__dir__` and the
+  `_EXPORT_MODULES` map) are removed. One literal `__all__` lists the root names; strict type checking reads it.
+  Plots are no longer root names, and importing the root does not import Matplotlib. Import
+  `plot_cross_validation_predictions`, `plot_data_scatter_full`, `plot_surrogate_sections`, and
+  `plot_top_down_iteration_progress` from `designopt.surrogate.plotting`; the four `plot_classifier_*` functions from
+  `designopt.surrogate.classifier_plotting`; and `plot_surrogate_boundary` from
+  `designopt.surrogate.boundary_plotting`. scikit-learn still loads only when a function first needs one of its
+  models.
+- Import time (fresh processes, median of 9 paired runs on the development machine, where
+  `import numpy, scipy.optimize` takes 0.84 s). The comparison root is a lazy (PEP 562) root rebuilt over the current
+  modules, so only the root design differs; it is not the exact earlier root. `import designopt.surrogate` takes
+  0.94 s, against 0.004 s for the lazy root. The typical import
+  `from designopt.surrogate import LinearSurrogate, cross_validate` takes 1.01 s, against 0.95 s. Requesting every
+  root name takes 1.00 s, against 1.41 s, because the root no longer loads Matplotlib. Medians of cases that do the
+  same work differ by up to about 0.07 s between runs; for example, the typical import contains the root import.
+- Interface change (no alias): `CascadeForwardSurrogate.random_state` is renamed `rng`, the random-generator name of
+  every DesignOpt package. New option: it accepts a NumPy `Generator` as well as a nonnegative integer seed (default
+  0, unchanged weights) or `None`. A wrong type now raises `TypeError`; before, it raised `ValueError`. A negative seed
+  now raises `ValueError` at construction instead of at the first fit. The scikit-learn wrappers keep scikit-learn's
+  own `random_state` parameter.
+- New option: every trainer, sampler, and validator with an `rng` parameter accepts an integer seed as well as a
+  `Generator` or `None`, converted by `numpy.random.default_rng`: `train_active`, `train_bayesian_uncertainty`,
+  `train_svm_active`, `train_top_down`, `train_top_down_mapping`, `cross_validate`, `find_uncertainty_score`, and the
+  six regional samplers `sample_limit_random`, `sample_exploration_random`, `sample_limit_line_search`,
+  `sample_exploration_line_search`, `sample_limit_optimal_acquisition`, and `sample_exploration_optimal_acquisition`.
+  A supplied Generator gives the same draws as before.
+  `cross_validate` keeps its fixed fallback seed `CROSS_VALIDATION_PARTITION_SEED` for `rng=None`.
+- Behavior change: every trainer applies `maximum_no_progress_rounds` in every round, including the last one. A run
+  whose last round evaluates no new design and reaches the allowance now reports `no_novel_designs` in
+  `train_top_down` and `train_top_down_mapping` too. Before, top-down training reported `iterations_completed` in that
+  case, unlike the Bayesian, classifier, and basic trainers. This removes the top-down no-progress exception of the
+  last requesting round; that round remains the final round for snapshots.
+- Behavior change: `completed_rounds` counts only rounds that evaluated at least one design and updated the model, in
+  `train_top_down`, `train_top_down_mapping`, `train_bayesian_uncertainty`, and `train_svm_active`, as
+  `train_active` already did. A round that requested designs but evaluated none still keeps its record in the trace,
+  but no longer counts. Results with empty rounds therefore report smaller `completed_rounds` values.
+- New: `LearningStopReason`, a string enumeration (`StrEnum`) exported from `designopt.surrogate`. Every learning
+  result reports `stop_reason` as one of its values. The values equal the previous strings, so comparisons such as
+  `result.stop_reason == "evaluation_budget"` still hold.
+- New: `elapsed_seconds` on `ActiveLearningResult`, `BayesianUncertaintyResult`, `TopDownActiveLearningResult`, and
+  `SvmActiveLearningResult`. It holds the wall-clock time of the whole trainer call, measured with
+  `time.perf_counter`, including initialization and, for `train_top_down_mapping`, initial sampling. It is None
+  only in a record that a caller builds directly.
+- New: `train_top_down` accepts `logging_level` (default `"info"`) and `logger`. It reports the start and the end of
+  each round that requests proposals, and the completed rounds with the stop reason at the end, as the Bayesian and
+  classifier trainers do. `train_top_down_mapping` forwards its `logging_level` and `logger`; its completion record
+  now comes from `train_top_down` with the same message.
+- Removal: the `save_models` parameter of `train_top_down`, `train_top_down_mapping`, and
+  `train_bayesian_uncertainty`, and the `save_models` field of `TopDownActiveLearningResult` and
+  `BayesianUncertaintyOptions`. They duplicated a snapshot mode. Pass
+  `snapshot_policy=ActiveLearningSnapshotPolicy(SnapshotMode.FULL_MODELS)` and read `snapshot_policy.mode` instead.
+- Removal: the module `designopt.surrogate.models`, which only re-exported the model families and loaded all of them.
+  Import the names from `designopt.surrogate` or from their defining modules: `cascade_models`
+  (`CascadeForwardSurrogate`), `gaussian_process` (`GaussianProcessSurrogate`, `gaussian_process_search_surrogate`,
+  and the `GaussianKernel*` and `GaussianBasis*` types), `linear_models`, `nonlinear_models`
+  (`NonlinearSurrogate`, `NonlinearModelFunction`, `quadratic_response`), `polynomial_models` (`PolynomialSurrogate`,
+  `polynomial_exponents`, `polynomial_features`), and `model_protocols` (`FitFailureKind`, `Prediction`,
+  `SurrogateModel`, `predict_measures`, `select_prediction`).
+- Removal: `cascade_forward_network_surrogate`, which forwarded every argument unchanged. Construct
+  `CascadeForwardSurrogate` directly with the same keywords.
+- Removal: `uniform_candidate_sampler`. `LimitCandidateStrategy` and `ExplorationCandidateStrategy` now default to
+  `uniform_design_box_sampler`, which draws the same pool from the same generator, so seeded results are unchanged.
+  The `CandidateSampler` protocol takes its three arguments by position.
+- Behavior change: `GaussianProcessSurrogate` accepts only the documented kernel and basis names, spelled exactly.
+  The undocumented aliases `"rbf"`, the kernel names such as `"squaredexponential"` and
+  `"ardsquaredexponential"`, the basis names `"none"` and `"purequadratic"`, and other case or separator variants
+  now raise `ValueError`. Single-scale kernel names silently became per-coordinate (ARD) fits here.
+- Behavior change (interface): observation weights have one name, `sample_weight`, as in scikit-learn.
+  `LinearSurrogate.fit` and `LinearSurrogate.update`, `regression_metrics`, and the `ModelSelectionPolicy` field
+  used `sample_weights` before. `cross_validate` now passes its `training_weights` to every model as
+  `sample_weight` instead of inspecting the `fit` signature. A custom model whose `fit` uses another keyword needs a
+  `fit_adapter`.
+- Behavior change: `GaussianProcessSurrogate` (`optimizer_starts`, `maximum_model_selection_fits`) and
+  `PolynomialSurrogate` (`maximum_terms`) accept NumPy integers, because the package now has one positive-integer
+  check. Before, these options raised `ValueError` for a NumPy integer, whereas the samplers accepted one.
+- Behavior change: `ExplorationCandidateStrategy` uses the package's one region-membership rule. Its selections are
+  unchanged. A request with `region_lower` above `region_upper` now raises `ValueError`; before, no design counted as
+  a member, and the strategy fell back silently.
+- Behavior change: `NonlinearSurrogate` no longer repeats SciPy's own checks of `method`, `tr_solver`, and `loss`.
+  An invalid value now raises SciPy's `ValueError` when `fit` runs instead of at construction. The fit still keeps the
+  prior parameters and never falls back on it. Unknown option names and invalid tolerances still raise at
+  construction, because SciPy accepts them silently.
+- Packaging: the scikit-learn imports no longer wrap a missing dependency in a custom `ImportError` message.
+  scikit-learn is a required dependency, so a broken installation raises Python's own `ModuleNotFoundError`.
+- Behavior change: `train_top_down` and `train_top_down_mapping` skip a round for which the cadences schedule no
+  candidate request, because no strategy was asked for a design. Such a round makes no record and does not count toward
+  `maximum_no_progress_rounds`. Before, it was recorded as an empty round and, with the default allowance of one,
+  stopped the run with `no_novel_designs`. For example, limit sampling off with exploration every third round now
+  runs rounds 3 and 6 of 6 instead of stopping after round 1. The last round that requests proposals is the final
+  round for snapshots. The acquisition-state update still runs on skipped rounds.
+  Seeded runs with unscheduled rounds can therefore evaluate more designs.
+- Behavior change (interface): the six regional samplers (`sample_limit_random`, `sample_exploration_random`,
+  `sample_limit_line_search`, `sample_exploration_line_search`, `sample_limit_optimal_acquisition`, and
+  `sample_exploration_optimal_acquisition`) return a `CandidateSelection` instead of a design matrix. Read the
+  designs from `.designs`. The record carries sampling evidence: region membership and fallback for
+  exploration, and the acquisition value and the combined optimizer result for the optimized routes. Fields that a
+  sampler does not compute are `None`. `RegionalCandidateStrategy` returns that record unchanged. Before, it replaced
+  the evidence with acquisition 0 and `used_region_fallback=False`, also after a fallback.
+- Behavior change (interface): `RegionalCandidateStrategy` always passes `evaluation_ledger` and
+  `allow_repeated_evaluations` to its sampler and no longer has `with_evaluation_context`. Before, only the six
+  maintained functions themselves received the ledger, so a `functools.partial` around one of them lost it, proposed
+  known designs, and could stop the run with `no_novel_designs`. Custom regional samplers must accept both keywords.
+  They can return a `CandidateSelection` or a bare design matrix, whose evidence is then unavailable.
+- Behavior change (interface): `CandidateSelection` moved to `designopt.surrogate.acquisition` and is still exported
+  from `designopt.surrogate`. Its `acquisition` is optional (`None` means not computed), and `used_region_fallback`
+  is `bool | None` with default `None` (not reported). Built-in strategies still report `False` when they did not fall
+  back. `TopDownIteration.acquisition` stores NaN instead of 0 for an evaluated design without an acquisition value.
+- Behavior change: Gaussian-process kernel and basis search fits each scoring fold with
+  `fit_failure_action="error"`. Before, a fold fit that failed numerically fell back to a squared-exponential kernel,
+  and the search stored that kernel's score under the candidate's name, so a failing kernel could be selected. A
+  candidate that cannot be fitted now scores infinity. If no candidate can be fitted, the search raises
+  `RuntimeError`. The final fit keeps the configured `fit_failure_action`. Selections can change.
+  `model_selection_fit_count` includes the scoring fits that failed.
+- Fix: `maximum_model_selection_fits` counts only the scoring fits that run plus the final fit. Before, a search with
+  fewer than two folds, for example with one training row, was charged one scoring fold per candidate that never ran
+  and could be rejected with a sufficient budget.
+- Fix: a Gaussian process with a callable kernel copies the returned matrix before it adds noise. Before, a kernel
+  that returned a cached array had its diagonal raised on every fit (1, then 1.2, then 1.4 for noise 0.2), and a
+  read-only array made the fit fail. The copy costs one extra matrix allocation per callable-kernel evaluation.
+- Behavior change: `hyperparameter_search_surrogate` and the scikit-learn factories with `parameter_space` set
+  `error_score="raise"` unless `search_options` supplies another value. A candidate setting whose fit fails now stops
+  the search with its error. Before, scikit-learn's default (`nan`) only warned and returned a fitted model, which hid
+  an invalid setting. Pass `error_score=numpy.nan` to skip failing settings.
+- Fix: `scipy_uncertainty_optimizer` and `scipy_internal_acquisition_optimizer` accept a fixed box, whose lower and
+  upper bounds are equal. SciPy then returns no iteration count or status, which raised `AttributeError`. The result
+  now reports `optimizer_iterations=None` and omits the missing status codes.
+- Fix: with repeats allowed, `repeated_evaluations` in top-down and Bayesian records counts only the known designs that
+  the round evaluates. Before, it also counted known proposals that the evaluation budget dropped.
+- Fix: `NonlinearSurrogate` raises `ValueError` when its optimizer returns a parameter vector whose shape differs from
+  the initial parameters, under either `fit_failure_action` and whatever the reported success. Before, the fit
+  installed a successful result, lost the prior fit, and prediction failed later. A failed result was treated as
+  nonconvergence. A complex or nonnumeric parameter vector now also raises `ValueError` when the optimizer reports failure.
+- Behavior change: `scipy_internal_acquisition_optimizer` rejects a constraint with a SciPy method that ignores
+  constraints, such as L-BFGS-B. It accepts SLSQP (the default), trust-constr, COBYLA, and COBYQA. The check runs
+  before any acquisition call. Before, SciPy only warned and the constraint had no effect.
+- Fix: `gaussian_misclassification_probability` divides by every positive deviation, including subnormal ones. Before,
+  deviations below the smallest normal float64 were raised to it, which changed the probability. Scaling the mean,
+  limits, and deviation by a power of two now leaves the probability unchanged.
+- Behavior change: `validate_uncertainty_threshold` and `find_uncertainty_score` use and record a `conversion_policy`
+  with `reject_positive_infinity=True`. Both already rejected an evaluated `+inf` measure in every column, by
+  patching the deficits after the conversion. The recorded policy did not contain that rule, so converting the
+  evaluated measures with it did not reproduce the deficits of such rows. Labels, scores, and thresholds are
+  unchanged.
+- Behavior change: the package requires SciPy 1.12 or later (`scipy>=1.12,<2`) instead of 1.11.4. SciPy 1.12 also passes
+  the `intermediate_result` record to `differential_evolution` callbacks, so the point SciPy adapters can record
+  backend observations without extra objective calls.
+- Packaging: the wheel and sdist builds ignore `.gitignore` (`[tool.hatch.build] ignore-vcs = true`). The explicit
+  package list defines the build inputs, so a subpackage named like an ignored folder (for example `lib/`) can no
+  longer drop out of the archives silently.
 - Behavior change: `designopt-surrogate` requires Matplotlib 3.11 or later (`matplotlib>=3.11,<4`) instead of 3.8.
   Matplotlib before 3.11 cannot draw a three-dimensional polygon collection, such as a surface, with
   `facecolor="none"`.

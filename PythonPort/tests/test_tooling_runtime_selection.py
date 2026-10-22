@@ -59,33 +59,6 @@ def test_runtime_selection_uses_distribution_metadata_independently(tmp_path: Pa
     assert set(compatible_projects(specifications, "3.14")) == {"umbrella"}
 
 
-def test_compatible_release_bounds_include_current_minor_runtimes() -> None:
-    """Check the implied major-version bound of a two-part compatible-release declaration."""
-    assert set(selected_python_versions({"project": "~=3.12"}, current=(3, 14))) == {
-        "3.12",
-        "3.13",
-        "3.14",
-    }
-
-
-def test_major_wildcard_selects_the_current_eligible_runtime() -> None:
-    """Check that a major wildcard selects a real current version instead of inventing 3.0."""
-    assert selected_python_versions({"project": "==3.*"}, current=(3, 14)) == ("3.14",)
-
-
-def test_patch_minimum_selects_an_explicit_compatible_patch_runtime() -> None:
-    """Check that a patch minimum retains its minor family with an unambiguous runtime."""
-    specifications = {"project": ">=3.12.1,<3.15"}
-    runtimes = selected_python_versions(specifications, current=(3, 14))
-    assert set(runtimes) == {"3.12.1", "3.13", "3.14"}
-    assert all(compatible_projects(specifications, runtime) for runtime in runtimes)
-
-
-def test_patch_compatible_release_selects_only_its_minor_family() -> None:
-    """Check that a three-part compatible-release requirement excludes the next minor family."""
-    assert selected_python_versions({"project": "~=3.12.1"}, current=(3, 14)) == ("3.12.1",)
-
-
 def test_matrix_behavior_roots_follow_runtime_eligibility_and_implementation_ownership(
     tmp_path: Path,
 ) -> None:

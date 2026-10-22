@@ -1,10 +1,10 @@
-"""Fit a surrogate to noisy data, search a solution box, and check its noise-free
-feasibility.
+"""Fit a surrogate to noisy data, search a solution box, and check it on the true system.
+
+The check uses the noise-free system, so it measures the real feasibility of the box.
 
 Generate reproducible measurements and cross-validate a linear fast-forward model.
-Find a feasible seed with margin from the requirement boundaries, then grow a box using
-the
-surrogate.
+Find a feasible seed with margin from the requirement
+boundaries, then grow a box using the surrogate.
 Draw separate validation samples and evaluate the noise-free system.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
@@ -36,11 +36,9 @@ FloatArray = NDArray[np.float64]
 class DataToSolutionSpaceResult(ImmutableArrayRecord):
     """Store fitted-model checks, seed optimization, box search, and independent validation.
 
-    Cross-validation evaluates predictions on withheld data. Separate noise-free samples
-    estimate
-    feasibility of the returned region.
-    Solution Space Optimization (SSO) records the candidate box and sampled search
-    history.
+    Cross-validation evaluates predictions on withheld data.
+    Separate noise-free samples estimate feasibility of the returned region.
+    Solution Space Optimization (SSO) records the candidate box and sampled search history.
 
     Attributes
     ----------
@@ -49,9 +47,8 @@ class DataToSolutionSpaceResult(ImmutableArrayRecord):
     optimum : MappedOptimizationResult
         Point-optimization result used to seed the initially zero-volume box.
     solution_space : BoxOptimizationResult
-        Final box Solution Space Optimization (SSO) result, including the candidate box
-        and sampled
-        trace.
+        Final box Solution Space Optimization (SSO) result,
+        including the candidate box and sampled trace.
     validation_purity : float
         Fraction of an independent, uniformly sampled validation set whose
         noise-free measures satisfy both performance intervals.
@@ -64,8 +61,7 @@ class DataToSolutionSpaceResult(ImmutableArrayRecord):
 
 
 def noise_free_system(designs: FloatArray) -> FloatArray:
-    """Return two affine (a weighted sum plus a constant) performance measures for each
-    three-variable design.
+    """Return two affine performance measures for each three-variable design.
 
     An affine measure combines a constant with weighted design variables.
     The two different weight vectors constrain different directions in design space.
@@ -158,29 +154,28 @@ def training_data(
 
 def run(
     *,
-    seed: int = 4,
+    rng: np.random.Generator | int | None = 4,
     sso_iterations: int = 8,
     sso_samples: int = 200,
     validation_samples: int = 5_000,
 ) -> DataToSolutionSpaceResult:
-    """Generate measurements, fit a model, search a box, and return independent validation
-    evidence.
+    """Generate measurements, fit a model, search a box, and validate it independently.
 
-    Cross-validate a linear surrogate and optimize a feasible seed with margin from
-    requirement
-    limits.
-    Use stochastic (using random samples or choices) Solution Space Optimization (SSO)
-    to grow a box from that seed.
+    Cross-validate a linear surrogate and optimize a
+    feasible seed with margin from requirement limits.
+    Use Solution Space Optimization (SSO) to grow a box from that seed.
+    SSO is stochastic: it uses random samples and choices.
     Check new samples against the noise-free system rather than the learned surrogate.
-    The purity estimates sampled feasibility and does not prove robust feasibility
-    throughout the
-    box.
+    The purity estimates sampled feasibility and does
+    not prove robust feasibility throughout the box.
 
     Parameters
     ----------
-    seed : int, default=4
-        Seed for the single random generator shared by data generation,
-        cross-validation, SSO, and independent validation.
+    rng : numpy.random.Generator, int, or None, default=4
+        Source of the single random number generator (RNG) shared by data generation,
+        cross-validation, SSO, and independent validation, converted once by
+        ``numpy.random.default_rng``. An integer seed gives a reproducible run, a Generator
+        is used directly and advances, and None draws fresh operating-system entropy.
     sso_iterations : int, default=8
         Total number of box-optimization iterations. Half are assigned to
         exploration and the remainder to consolidation.
@@ -202,7 +197,7 @@ def run(
 
     Cross-validation assesses predictions on observation groups withheld from their
     corresponding training fits.
-    The seed sets the random-generator initial state. Monte Carlo validation estimates
+    ``rng`` sets the random-generator initial state. Monte Carlo validation estimates
     use random samples.
     """
 
@@ -210,7 +205,7 @@ def run(
         raise TypeError("validation_samples must be a positive integer")
     if validation_samples <= 0:
         raise ValueError("validation_samples must be a positive integer")
-    generator = np.random.default_rng(seed)
+    generator = np.random.default_rng(rng)
     designs, measures = training_data(rng=generator)
     cross_validation = cross_validate(
         LinearSurrogate,

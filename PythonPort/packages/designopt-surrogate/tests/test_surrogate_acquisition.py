@@ -15,6 +15,7 @@ from collections.abc import Callable
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose
+from scipy.special import ndtr
 
 from designopt.core.geometry import Box
 from designopt.surrogate import (
@@ -141,6 +142,23 @@ def test_tail_interval_probability_preserves_representable_mass() -> None:
     assert_allclose(positive, negative, rtol=1e-12, atol=0.0)
 
 
+@pytest.mark.parametrize("scale", [1.0, 2.0**-1024])
+def test_misclassification_probability_is_invariant_to_a_binary_scale(scale: float) -> None:
+    """Scaling the mean, limits, and deviation by a power of two keeps the probability.
+
+    The mean 0 lies inside [-s, 2s] with deviation s, so the risk is the probability of
+    falling outside: Phi(-1) + Phi(-2). The scale 2**-1024 makes s subnormal, below the
+    smallest normal float64 2**-1022. Powers of two scale exactly, so both scales give
+    the standardized distances -1 and 2.
+    """
+    probability = gaussian_misclassification_probability(
+        Prediction(np.array([[0.0]]), np.array([[scale]])),
+        np.array([-scale]),
+        np.array([2.0 * scale]),
+    )
+    assert_allclose(probability, [ndtr(-1.0) + ndtr(-2.0)], rtol=1e-12, atol=0.0)
+
+
 def test_gaussian_inside_complement_retains_multioutput_far_tail_mass() -> None:
     """Each output falls below -9 with the standard normal probability Phi(-9).
 
@@ -185,6 +203,46 @@ def test_builtin_optimizers_report_useful_iteration_limited_candidates(backend: 
     assert result.status_codes
     assert result.predictor_rows > 0
     assert np.all(box.classify(accepted_optimizer_designs(result, box))[0])
+
+
+@pytest.mark.parametrize("backend", ["uncertainty", "internal"])
+def test_scipy_optimizers_return_the_only_design_of_a_fixed_box(backend: str) -> None:
+    """A box with equal bounds holds one design, and both SciPy optimizers return it.
+
+    SciPy skips the optimization when every bound is fixed and reports no iteration
+    count, so the result reports the count as unavailable.
+    """
+    box = Box([0.5], [0.5])
+    rng = np.random.default_rng(0)
+
+    def acquisition(designs: np.ndarray) -> np.ndarray:
+        """Return a constant acquisition value for every design."""
+        return np.ones(designs.shape[0])
+
+    if backend == "uncertainty":
+        result = scipy_uncertainty_optimizer(acquisition, box, np.array([[0.5]]), rng)
+    else:
+        result = scipy_internal_acquisition_optimizer(acquisition, box, np.array([0.5]), None, rng)
+    assert_allclose(result.designs, [[0.5]], atol=0.0)
+    assert result.optimizer_iterations is None
+
+
+def test_internal_optimizer_rejects_a_method_that_ignores_constraints() -> None:
+    """L-BFGS-B ignores constraints, so a constrained request fails before any acquisition."""
+
+    def acquisition(designs: np.ndarray) -> np.ndarray:
+        """Fail if the optimizer evaluates the acquisition."""
+        raise AssertionError("acquisition was evaluated")
+
+    with pytest.raises(ValueError, match="ignores constraints"):
+        scipy_internal_acquisition_optimizer(
+            acquisition,
+            Box([0.0], [1.0]),
+            np.array([0.5]),
+            lambda designs: designs[:, 0] - 0.25,
+            np.random.default_rng(0),
+            method="L-BFGS-B",
+        )
 
 
 def test_directional_line_optimizer_refines_acquisition_starts() -> None:

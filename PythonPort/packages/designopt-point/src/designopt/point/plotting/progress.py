@@ -87,9 +87,10 @@ def plot_objective_value_progress_nd(
     show_contour : bool
         Whether to draw the objective contour background.
     contour_levels : int | Sequence[float]
-        Number or locations of contour levels to draw.
+        Positive number of contour levels, or the level values in increasing order, as
+        Matplotlib ``contour`` accepts them.
     contour_resolution : int
-        Number of grid samples per plotted design dimension.
+        Number of grid samples per plotted design dimension, at least two.
     contour_use_design_space_limits : bool
         Evaluate contours over problem bounds instead of history limits.
     include_legend : bool
@@ -119,7 +120,8 @@ def plot_objective_value_progress_nd(
         Zero-based (first index is 0) coordinate projections to draw; defaults to every unordered
         pair.
     panel_budget : int | None
-        Maximum total panels, including objective history. Extra pairs are omitted.
+        Positive maximum of total panels, including objective history, or None for no limit.
+        Extra pairs are omitted.
 
     Returns
     -------
@@ -129,27 +131,20 @@ def plot_objective_value_progress_nd(
 
     Notes
     -----
-    Use unordered coordinate pairs unless explicit pairs select other projections.
-    Hold coordinates outside each contour pair at their initial values.
-    Each background is a fixed coordinate slice; the path projects full recorded designs onto that
-    pair.
-    When omitted coordinates change, recorded scalar values generally differ from the background at
-    the same projected coordinates.
+    Use unordered coordinate pairs unless explicit pairs select other projections. Hold coordinates
+    outside each contour pair at their initial values. Each background is a fixed coordinate slice;
+    the path projects full recorded designs onto that pair. When omitted coordinates change,
+    recorded scalar values generally differ from the background at the same projected coordinates.
     Point colors and the objective-history panel show scalar values for the full recorded designs.
     Backgrounds prefer the saved ``result.merit_function`` and otherwise evaluate the problem
-    objective.
-    A merit value combines objectives into one scalar and applies the saved constraint penalty
-    policy.
-    See :class:`~designopt.point.results.OptimizationResult` for the ``evaluation_options``
-    contract.
-    Recorded scalar histories follow the method's evaluation policy at the full recorded designs.
-    Background evaluations can call user callbacks again; they do not alter completed solver counts.
-    The objective panel uses retained iteration numbers.
-    A panel budget limits coordinate views while keeping the objective history.
-    Animation reveals the trajectory and, for population results, the corresponding retained
-    populations.
-    Frame indices select stored states; axes and iteration captions use the saved
-    completed-iteration identifiers.
+    objective. A merit value combines objectives into one scalar and applies the saved constraint
+    penalty policy. See :class:`~designopt.point.results.OptimizationResult` for the
+    ``evaluation_options`` contract. Recorded scalar histories follow the method's evaluation policy
+    at the full recorded designs. Background evaluations can call user callbacks again; they do not
+    alter completed solver counts. The objective panel uses retained iteration numbers. A panel
+    budget limits coordinate views while keeping the objective history. Animation reveals the
+    trajectory and, for population results, the corresponding retained populations. Frame indices
+    select stored states; axes and iteration captions use the saved completed-iteration identifiers.
     Sparse retention therefore does not renumber completed solver work.
     """
 
@@ -404,9 +399,10 @@ def plot_constraint_optimization_progress(
     show_constraint_boundaries : bool
         Draw zero contours for every nonlinear inequality and equality residual.
     contour_levels : int | Sequence[float]
-        Number or locations of contour levels to draw.
+        Positive number of contour levels, or the level values in increasing order, as
+        Matplotlib ``contour`` accepts them.
     contour_resolution : int
-        Number of grid samples per plotted design dimension.
+        Number of grid samples per plotted design dimension, at least two.
     contour_use_design_space_limits : bool
         Evaluate contours over problem bounds instead of history limits.
     use_design_space_as_axis_limits : bool
@@ -434,33 +430,25 @@ def plot_constraint_optimization_progress(
 
     Notes
     -----
-    Use retained constraint records to calculate raw aggregate violation.
-    Sum positive inequality residuals and absolute equality residuals with zero tolerance allowance.
-    A positive raw aggregate can coexist with feasibility accepted under nonzero source tolerances.
-    Residual units and scaling affect this sum; it need not equal the solver merit or recovery
-    objective.
-    Recovery instead squares equality residuals. The displayed measure preserves the recorded
-    residual values.
-    Two-variable results show spatial progress beside objective and violation histories.
+    Use retained constraint records to calculate raw aggregate violation. Sum positive inequality
+    residuals and absolute equality residuals with zero tolerance allowance. A positive raw
+    aggregate can coexist with feasibility accepted under nonzero source tolerances. Residual units
+    and scaling affect this sum; it need not equal the solver merit or recovery objective. Recovery
+    instead squares equality residuals. The displayed measure preserves the recorded residual
+    values. Two-variable results show spatial progress beside objective and violation histories.
     Other dimensions support static history panels only. Animation requires exactly two variables.
-    Optional boundaries are zero contours of each constraint residual.
-    Backgrounds prefer the saved ``result.merit_function`` and otherwise evaluate the problem
-    objective.
-    A merit value combines objectives into one scalar and applies the saved constraint penalty
-    policy.
-    See :class:`~designopt.point.results.OptimizationResult` for the ``evaluation_options``
-    contract.
+    Optional boundaries are zero contours of each constraint residual. Backgrounds prefer the saved
+    ``result.merit_function`` and otherwise evaluate the problem objective. A merit value combines
+    objectives into one scalar and applies the saved constraint penalty policy. See
+    :class:`~designopt.point.results.OptimizationResult` for the ``evaluation_options`` contract.
     Recorded scalar histories follow the method's evaluation policy at the full recorded designs.
     Background evaluations can call user callbacks again; they do not alter completed solver counts.
     The reference arrow starts at ten percent of each coordinate span above the lower display
-    corner.
-    Let ``d`` run from that corner to the second retained path point and let ``s`` contain the
-    display spans.
-    The arrow displacement is ``arrow_scale * s * d / ||d||``; a zero direction gives zero
-    displacement.
-    This arrow remains fixed across animation frames and does not connect accepted iterates.
-    With unequal spans, component-wise stretching can change the arrow's direction in design units.
-    The method name labels the figure; it does not start a solver.
+    corner. Let ``d`` run from that corner to the second retained path point and let ``s`` contain
+    the display spans. The arrow displacement is ``arrow_scale * s * d / ||d||``; a zero direction
+    gives zero displacement. This arrow remains fixed across animation frames and does not connect
+    accepted iterates. With unequal spans, component-wise stretching can change the arrow's
+    direction in design units. The method name labels the figure; it does not start a solver.
     """
 
     records = tuple(item for item in result.history if isinstance(item, ConstrainedIteration))
@@ -495,7 +483,7 @@ def plot_constraint_optimization_progress(
             levels=contour_levels,
             **_artist_options({}, styles.contour),
         )
-    if show_constraint_boundaries and result.problem.constraints is not None:
+    if show_constraint_boundaries and result.problem.has_constraints:
         points = np.column_stack((x_grid.reshape(-1), y_grid.reshape(-1)))
         _plot_constraint_boundaries(
             spatial_axis,
@@ -641,9 +629,8 @@ def _constraint_history_plot(
     """Plot recorded objective values and aggregate constraint violations.
 
     Draw objective values associated with retained constraint records beside their aggregate
-    violations.
-    Use each record's stored iteration identifier for both channels.
-    Complete records keep objective and violation evidence attached to the same design.
+    violations. Use each record's stored iteration identifier for both channels. Complete records
+    keep objective and violation evidence attached to the same design.
 
     Parameters
     ----------

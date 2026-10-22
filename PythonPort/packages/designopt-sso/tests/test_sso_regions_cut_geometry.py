@@ -17,8 +17,8 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
+from designopt.core.geometry import Box
 from designopt.sso import (
-    Box,
     ConvexHullRegion,
     CornerCut,
     CornerRemovalRegion,
@@ -289,6 +289,19 @@ def test_explicit_measure_estimates_preserve_cached_meaning() -> None:
     assert region.measure == pytest.approx(scalar, abs=1e-12)
     with pytest.raises(ValueError, match="maximum_evaluations"):
         region.estimate_measure(1001, maximum_evaluations=1000)
+
+
+def test_measure_of_a_region_with_many_evidence_rows_stays_available() -> None:
+    """20,000 evidence rows ask for 200,000 samples; the property uses its 100,000-row bound.
+
+    The cut x >= y keeps half of the unit square. The Monte Carlo standard error with 100,000
+    samples is about 0.0016, so the estimate lies well within 0.01 of the area 0.5.
+    """
+    evidence = np.random.default_rng(5).random((20_000, 2))
+    region = PlanarRegion(Box([0, 0], [1, 1])).generated(
+        evidence, [PlanarCut([0, 0], [1, -1], [1, 1])]
+    )
+    assert region.measure == pytest.approx(0.5, abs=0.01)
 
 
 def test_redundancy_pruning_preserves_lower_dimensional_geometry() -> None:

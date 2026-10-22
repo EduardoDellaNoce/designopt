@@ -1,16 +1,13 @@
-"""Evaluate vectorized optimization benchmarks and expose their named benchmark collection and its
-descriptive data.
+"""Evaluate vectorized optimization benchmarks and expose their named benchmark collection.
 
 Each scalar benchmark returns one value per input row. Composite benchmarks return one column for
-each objective.
-A one-dimensional input represents one design. Mathematical benchmarks validate finite inputs and
-required coordinate counts.
-Their formulas evaluate the supplied coordinates directly; registered design bounds are separate
-metadata. Metadata describe the benchmark rather than its evaluated response. The named collection
-of benchmarks is a registry. Evaluating several design rows in one call is vectorization.
-The engineering model also validates positive physical inputs.
-Selected NumPy expressions need local casts to state their known float-array output types.
-A cast tells a static type checker the result type. It does not change the returned value.
+each objective. A one-dimensional input represents one design. Mathematical benchmarks validate
+finite inputs and required coordinate counts. Their formulas evaluate the supplied coordinates
+directly; registered design bounds are separate metadata. Metadata describe the benchmark rather
+than its evaluated response. The named collection of benchmarks is a registry. Evaluating several
+design rows in one call is vectorization. The engineering model also validates positive physical
+inputs. Selected NumPy expressions need local casts to state their known float-array output types. A
+cast tells a static type checker the result type. It does not change the returned value.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -33,9 +30,25 @@ def _samples(value: FloatArray, dimensions: int | None = None) -> FloatArray:
     """Validate a finite benchmark input with one sample per row and optional width.
 
     Convert a one-dimensional design to one row. Reject NaN or infinite values, arrays with more
-    than two
-    dimensions, or a required-width mismatch. Keeping samples in rows prevents accidental coordinate
-    transposes.
+    than two dimensions, or a required-width mismatch. Keeping samples in rows prevents accidental
+    coordinate transposes.
+
+    Parameters
+    ----------
+    value : FloatArray
+        One design vector, shape (n_variables,), or design rows, shape (n_samples, n_variables).
+    dimensions : int | None
+        Required number of coordinates per row, or None to accept any width.
+
+    Returns
+    -------
+    FloatArray
+        Finite design rows, shape (n_samples, n_variables).
+
+    Raises
+    ------
+    ValueError
+        The input has more than two dimensions, holds NaN or infinity, or has another width.
     """
     points = as_float_array(value, name="points")
     if points.ndim == 1:
@@ -1033,7 +1046,24 @@ def _hartman_terms(
 
     Calculate weighted squared distances from every center, exponentiate their negatives, and sum
     with center coefficients. This evaluates Gaussian-shaped contributions for each sample without a
-    loop over samples.
+    loop over samples. For row x the result is ``sum_i c_i * exp(-sum_j a_ij * (x_j - p_ij)**2)``.
+
+    Parameters
+    ----------
+    points : FloatArray
+        Finite design rows, shape (n_samples, n_variables).
+    weights : FloatArray
+        Nonnegative distance weights ``a``, shape (n_centers, n_variables).
+    centers : FloatArray
+        Center coordinates ``p``, shape (n_centers, n_variables).
+    coefficients : FloatArray
+        Term coefficients ``c``, shape (n_centers,).
+
+    Returns
+    -------
+    FloatArray
+        Sum of the weighted terms for each row, shape (n_samples,). With nonnegative weights and
+        positive coefficients, each value lies in ``[0, sum(c)]``; far rows underflow to zero.
     """
 
     distances = points[:, None, :] - centers[None, :, :]
@@ -1270,10 +1300,9 @@ def perm0db(points: FloatArray, *, beta: float = 10.0) -> FloatArray:
 def permdb(points: FloatArray, *, beta: float = 0.5) -> FloatArray:
     """Evaluate the Perm d, beta benchmark.
 
-    Scale coordinates by their one-based (first index is 1) indices, then form
-    coefficient-weighted power residuals
-    relative to one. Sum squared residual totals across powers. The index scaling places the
-    zero-residual design at the coordinate-index vector.
+    Scale coordinates by their one-based (first index is 1) indices, then form coefficient-weighted
+    power residuals relative to one. Sum squared residual totals across powers. The index scaling
+    places the zero-residual design at the coordinate-index vector.
 
     Parameters
     ----------
@@ -1511,12 +1540,11 @@ class BenchmarkDefinition(ImmutableArrayRecord):
 
     Store a benchmark callback, design bounds, desired output limits, and compensation-coordinate
     flags. Array fields are normalized and made read-only so registered benchmark entries remain
-    stable when
-    shared by callers. The callback evaluates the objective; the metadata does not constrain its
-    input automatically.
+    stable when shared by callers. The callback evaluates the objective; the metadata does not
+    constrain its input automatically.
 
-    Each entry holds a display name, the vectorized benchmark function, the
-    design-space bounds, the desired output limits, and the A-space mask.
+    Each entry holds a display name, the vectorized benchmark function, the design-space bounds,
+    the desired output limits, and the A-space mask.
 
     Attributes
     ----------
@@ -1596,8 +1624,7 @@ def _def(
 
     Convert registered benchmark values to floating-point arrays, then construct a read-only
     BenchmarkDefinition. Centralizing this conversion gives each registered benchmark entry the same
-    array
-    representation.
+    array representation.
     """
 
     return BenchmarkDefinition(
@@ -1615,8 +1642,7 @@ def _uniform(bound: float, dimensions: int) -> FloatArray:
     """Return a constant bound vector repeated across ``dimensions`` variables.
 
     Fill a floating-point vector with one bound value per coordinate. Registered benchmark entries
-    use this
-    representation when all coordinates have the same bound.
+    use this representation when all coordinates have the same bound.
     """
 
     return np.full(dimensions, bound, dtype=np.float64)
@@ -2141,9 +2167,8 @@ def get_benchmark(name: str) -> BenchmarkDefinition:
     """Look up one named benchmark collection entry by its registry key.
 
     Return the registered read-only definition for the exact key. Raise KeyError if the key is
-    absent. Dictionary lookup uses the exact registered benchmark name
-    without modifying the
-    selected benchmark.
+    absent. Dictionary lookup preserves the registered benchmark naming convention without
+    modifying the selected benchmark.
 
     Parameters
     ----------

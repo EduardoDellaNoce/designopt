@@ -28,11 +28,26 @@ from designopt.surrogate.model_protocols import (
 class LinearSurrogate:
     """Fit ordinary or weighted linear least-squares models to multiple outputs.
 
+    Parameters
+    ----------
+    include_intercept : bool, default=True
+        Add a constant column to the design matrix.
+
+    Attributes
+    ----------
+    design_samples, measures : ndarray or None
+        Accepted finite training data, one row per sample. None before fitting.
+    coefficients : ndarray or None
+        Fitted coefficient matrix of shape ``(n_terms, n_measures)``. With an
+        intercept, row 0 holds the constant terms and ``n_terms = n_dimensions + 1``.
+        None before fitting.
+
+    Notes
+    -----
     Least squares minimizes squared differences between predicted and observed
-    responses.
-    An intercept adds a constant term; each other coefficient multiplies one design
-    coordinate. A weighted sum plus a constant is an affine map. Without the intercept,
-    the map is linear and sends a zero input to a zero response.
+    responses. An intercept adds a constant term; each other coefficient multiplies one
+    design coordinate. A weighted sum plus a constant is an affine map. Without the
+    intercept, the map is linear and sends a zero input to a zero response.
     """
 
     include_intercept: bool = True
@@ -46,18 +61,18 @@ class LinearSurrogate:
         design_samples: FloatArray,
         measures: FloatArray,
         *,
-        sample_weights: FloatArray | None = None,
+        sample_weight: FloatArray | None = None,
     ) -> Self:
         """Fit an ordinary or weighted multi-output linear model.
 
         Parameters
         ----------
         design_samples : ndarray of shape (n_samples, n_dimensions)
-            Sample-major (one row per sample) training designs. Rows with NaN or infinite data are
-            removed.
+            Sample-major (one row per sample) training designs. Rows with NaN or
+            infinite data are removed.
         measures : ndarray of shape (n_samples, n_measures) or (n_samples,)
             Responses paired with the training designs.
-        sample_weights : ndarray, optional
+        sample_weight : ndarray, optional
             Nonnegative row weights of shape ``(n_samples,)`` or a symmetric
             positive-semidefinite matrix of shape ``(n_samples, n_samples)``.
             Every supplied weight must be finite, including discarded rows.
@@ -76,6 +91,12 @@ class LinearSurrogate:
         -----
         Build the linear design matrix with the configured intercept. Apply observation
         or matrix weights, then solve least squares for all output coefficients.
+        Vector weights are rescaled so the mean positive weight is 1, and matrix weights
+        are divided by their largest magnitude. A common positive factor does not change
+        the weighted least-squares solution. A weight matrix ``W`` enters through a factor
+        ``R = sqrt(diag(eigenvalues)) @ eigenvectors.T`` with ``R^T R = W``, so the fit
+        minimizes ``r^T W r`` for each output residual ``r``. When the weighted design matrix is
+        rank deficient, :func:`numpy.linalg.lstsq` returns the minimum-norm solution.
 
         The intercept is the constant response term. Least squares minimizes squared
         differences between predictions and observations.
@@ -94,19 +115,19 @@ class LinearSurrogate:
         if x.shape[0] == 0:
             raise ValueError("no finite training samples are available")
         design = np.column_stack((np.ones(x.shape[0]), x)) if self.include_intercept else x
-        if sample_weights is not None:
-            weights = _real_numeric_array(sample_weights, "sample_weights")
+        if sample_weight is not None:
+            weights = _real_numeric_array(sample_weight, "sample_weight")
             if np.any(~np.isfinite(weights)):
-                raise ValueError("sample_weights must be finite for every supplied observation")
+                raise ValueError("sample_weight must be finite for every supplied observation")
             if weights.ndim == 1:
                 if weights.shape != (raw_x.shape[0],):
-                    raise ValueError("sample_weights vector must match the original sample count")
+                    raise ValueError("sample_weight vector must match the original sample count")
                 if np.any(weights < 0):
-                    raise ValueError("sample_weights must be nonnegative")
+                    raise ValueError("sample_weight must be nonnegative")
                 weights = weights[valid]
                 if np.any(~np.isfinite(weights)) or np.any(weights < 0) or not np.any(weights > 0):
                     raise ValueError(
-                        "sample_weights must be finite, nonnegative, and contain a positive entry"
+                        "sample_weight must be finite, nonnegative, and contain a positive entry"
                     )
                 weights = weights / np.max(weights)
                 root_weights = np.sqrt(weights / np.mean(weights[weights > 0]))
@@ -114,16 +135,16 @@ class LinearSurrogate:
                 target = y * root_weights[:, None]
             elif weights.ndim == 2:
                 if weights.shape != (raw_x.shape[0], raw_x.shape[0]):
-                    raise ValueError("sample_weights matrix must be square with one row per sample")
+                    raise ValueError("sample_weight matrix must be square with one row per sample")
                 weights = weights[np.ix_(valid, valid)]
                 if np.any(~np.isfinite(weights)):
-                    raise ValueError("sample_weights matrix must be finite and symmetric")
+                    raise ValueError("sample_weight matrix must be finite and symmetric")
                 magnitude = np.max(np.abs(weights))
                 if magnitude == 0.0:
-                    raise ValueError("sample_weights matrix must be nonzero")
+                    raise ValueError("sample_weight matrix must be nonzero")
                 weights = weights / magnitude
                 if not np.allclose(weights, weights.T, rtol=1e-12, atol=1e-14):
-                    raise ValueError("sample_weights matrix must be symmetric")
+                    raise ValueError("sample_weight matrix must be symmetric")
                 eigenvalues, eigenvectors = np.linalg.eigh(weights)
                 tolerance = (
                     np.finfo(float).eps
@@ -132,13 +153,13 @@ class LinearSurrogate:
                 )
                 if np.any(eigenvalues < -tolerance) or not np.any(eigenvalues > tolerance):
                     raise ValueError(
-                        "sample_weights matrix must be positive semidefinite and nonzero"
+                        "sample_weight matrix must be positive semidefinite and nonzero"
                     )
                 root_matrix = np.sqrt(np.maximum(eigenvalues, 0.0))[:, None] * eigenvectors.T
                 design = root_matrix @ design
                 target = root_matrix @ y
             else:
-                raise ValueError("sample_weights must be a vector or square matrix")
+                raise ValueError("sample_weight must be a vector or square matrix")
         else:
             target = y
         self.coefficients = np.linalg.lstsq(design, target, rcond=None)[0]
@@ -152,7 +173,7 @@ class LinearSurrogate:
         design_samples: FloatArray,
         measures: FloatArray,
         *,
-        sample_weights: FloatArray | None = None,
+        sample_weight: FloatArray | None = None,
     ) -> Self:
         """Append observations and refit the weighted linear model.
 
@@ -162,7 +183,7 @@ class LinearSurrogate:
             New sample-major (one row per sample) training designs.
         measures : ndarray of shape (n_new_samples, n_measures) or (n_new_samples,)
             New output observations.
-        sample_weights : ndarray, optional
+        sample_weight : ndarray, optional
             Weights passed to :meth:`fit` for the combined data set.
 
         Returns
@@ -192,12 +213,20 @@ class LinearSurrogate:
                 raise ValueError("new data dimensions must match the fitted data")
             x = np.vstack((self.design_samples, x))
             y = np.vstack((self.measures, y))
-        return self.fit(x, y, sample_weights=sample_weights)
+        return self.fit(x, y, sample_weight=sample_weight)
 
     @property
     def n_predictors(self) -> int | None:
         """Return the fitted linear predictor count, excluding the intercept.
 
+        Returns
+        -------
+        int or None
+            Number of design columns used as predictors, a nonnegative integer equal to
+            ``n_dimensions``. None before fitting.
+
+        Notes
+        -----
         The intercept is the constant response term; it does not count as an input
         predictor.
         """
@@ -209,7 +238,7 @@ class LinearSurrogate:
         Parameters
         ----------
         design_samples : ndarray of shape (n_samples, n_dimensions)
-            Query designs matching the fitted design width.
+            Finite query designs matching the fitted design width.
 
         Returns
         -------
@@ -220,6 +249,8 @@ class LinearSurrogate:
         ------
         RuntimeError
             If the model has not been fitted.
+        ValueError
+            If the queries are not finite or their width differs from the fitted width.
 
         Notes
         -----

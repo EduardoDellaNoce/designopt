@@ -25,7 +25,24 @@ from designopt.core.plotting.colors import sso_color
 
 
 def _box_array(box: object) -> np.ndarray:
-    """Coerce a box to a finite ``(2, dimension)`` bound array."""
+    """Coerce a box to a finite ``(2, dimension)`` bound array.
+
+    Parameters
+    ----------
+    box : object
+        Object with ``lower`` and ``upper`` vectors, or a two-row array with the lower bounds
+        first.
+
+    Returns
+    -------
+    numpy.ndarray, shape (2, dimension)
+        Finite ordered bounds with ``dimension >= 1``.
+
+    Raises
+    ------
+    ValueError
+        If the shape is wrong, a bound is not finite, or a lower bound exceeds its upper bound.
+    """
     if hasattr(box, "lower") and hasattr(box, "upper"):
         values = np.vstack((box.lower, box.upper))
     else:
@@ -52,6 +69,7 @@ def plot_box(
     **kwargs: object,
 ) -> tuple[Artist, ...]:
     """Plot a closed box or a selected one-to-three-dimensional projection.
+
     Matplotlib calls plotted lines, patches, and collections Artist objects.
 
     Parameters
@@ -71,13 +89,22 @@ def plot_box(
         first one to three coordinates.
     **kwargs : object
         Matplotlib line, patch, or collection properties. These override the
-        generated color, opacity, and line-width defaults; ``y_value`` (or
-        ``YValue``) sets the vertical coordinate of a one-dimensional box.
+        generated color, opacity, and line-width defaults; ``y_value`` sets the
+        vertical coordinate of a one-dimensional box, default 0.
 
     Returns
     -------
     tuple[Artist, ...]
         Artists created for the selected one-, two-, or three-dimensional box view.
+
+    Raises
+    ------
+    ValueError
+        If ``box`` does not hold finite ordered lower and upper rows, ``dimensions`` is
+        empty or holds repeated or invalid indices, ``alpha`` lies outside ``[0, 1]``,
+        ``line_width`` is not finite and positive, or ``y_value`` is not a finite scalar.
+    TypeError
+        If a three-dimensional view is requested on axes without 3-D support.
     """
 
     values = _box_array(box)
@@ -97,7 +124,7 @@ def plot_box(
     selected_color = color or "black"
     style = dict(cast(dict[str, Any], kwargs))
     if dimension == 1:
-        y_value = np.asarray(style.pop("y_value", style.pop("YValue", 0.0)))
+        y_value = np.asarray(style.pop("y_value", 0.0))
         if (
             y_value.ndim != 0
             or not np.issubdtype(y_value.dtype, np.number)
@@ -178,11 +205,10 @@ def plot_intervals(
 ) -> tuple[Artist, ...]:
     """Plot design intervals and their design-space ranges.
 
-    The single-box route can
-    normalize each variable independently, draw the design-space and interval
-    verticals, connect both interval boundaries, and annotate all four values.
-    The older multi-box Python route remains available as a compact comparison.
-    ``domain`` is shorthand for both design-space bounds.
+    The single-box view can normalize each variable
+    independently, draw the design-space and interval verticals, connect both interval
+    boundaries, and annotate all four values. The multi-box view draws several boxes on
+    shared axes as a compact comparison. ``domain`` is shorthand for both design-space bounds.
     A corridor is the pair of lines connecting lower and upper bounds across variables.
     These lines show how interval endpoints vary between variables. They do not add shaded area.
 
@@ -191,7 +217,9 @@ def plot_intervals(
     axes : Axes
         Matplotlib axes supplied by the caller. The function draws into these axes.
     boxes : Sequence[object] | object
-        Ordered box collection aligned with the corresponding variants or runs.
+        One box, as a ``Box`` or a two-row lower/upper array, or a nonempty sequence of
+        boxes aligned with the corresponding variants or runs. Every box needs finite
+        ordered bounds.
     domain : object | None
         Outer design-space box or a two-row array of lower and upper bounds.
     labels : Sequence[str] | None
@@ -232,6 +260,14 @@ def plot_intervals(
     tuple[Artist, ...]
         Interval, corridor, design-space, and annotation artists in creation order.
 
+    Raises
+    ------
+    ValueError
+        If ``boxes`` is neither one valid box nor a nonempty sequence of valid boxes, or if
+        the boxes and ``domain`` differ in dimension. An invalid input draws nothing.
+    TypeError
+        If ``boxes`` contains values that cannot be read as numbers.
+
     Notes
     -----
     In the single-box view, normalization maps each value to ``(value - lower) / (upper - lower)``.
@@ -243,8 +279,10 @@ def plot_intervals(
     try:
         single = _box_array(boxes)
     except (TypeError, ValueError):
-        if not isinstance(boxes, Sequence) or len(boxes) == 0:
-            return ()
+        # The input is not one valid box. Only a nonempty sequence of boxes remains valid;
+        # report the original error for anything else instead of drawing nothing.
+        if not isinstance(boxes, Sequence) or isinstance(boxes, str) or len(boxes) == 0:
+            raise
         arrays = [_box_array(box) for box in boxes]
         single_input = False
     else:
@@ -318,7 +356,41 @@ def _plot_single_interval_box(
     design_intervals_options: dict[str, Any] | None,
     extra_line_options: dict[str, Any],
 ) -> tuple[Artist, ...]:
-    """Render the single-box interval visualization."""
+    """Render the single-box interval view of :func:`plot_intervals`.
+
+    Each variable gets one vertical line for its design-space range and one for its interval.
+    With ``normalize``, each variable is scaled to ``[0, 1]`` over its design-space range.
+
+    Parameters
+    ----------
+    axes : Axes
+        Matplotlib axes to draw into.
+    intervals : numpy.ndarray, shape (2, n_variables)
+        Finite ordered interval bounds inside the design-space bounds.
+    reference : numpy.ndarray | None
+        Design-space bounds from ``domain``, or ``None``.
+    labels, normalize, design_space_lower_bound, design_space_upper_bound, label_options
+        As in :func:`plot_intervals`; ``labels`` holds the variable labels.
+    text_formatting, text_options, plot_corridor, line_options, corridor_options
+        As in :func:`plot_intervals`.
+    design_space_options, design_intervals_options
+        As in :func:`plot_intervals`.
+    extra_line_options : dict[str, Any]
+        Common line properties that override ``line_options``.
+
+    Returns
+    -------
+    tuple[Artist, ...]
+        The created lines and text artists.
+
+    Raises
+    ------
+    ValueError
+        If a design-space lower bound is not below its upper bound, an interval leaves the
+        design space, or the label count differs from the dimension.
+    TypeError
+        If ``text_formatting`` is not text.
+    """
 
     dimension = intervals.shape[1]
     lower_source = reference[0] if reference is not None else intervals[0]
@@ -410,6 +482,27 @@ def _interval_bound(
 
     A scalar bound is explicitly repeated for every design coordinate. This is scalar replication.
     Supplied vectors must already have the required length.
+
+    Parameters
+    ----------
+    supplied : object | None
+        Scalar or vector bound, or ``None`` to use ``default``.
+    default : numpy.ndarray
+        Bound used when ``supplied`` is ``None``.
+    dimension : int
+        Number of design variables.
+    name : str
+        Bound name, ``"lower"`` or ``"upper"``, used in the error message.
+
+    Returns
+    -------
+    numpy.ndarray, shape (dimension,)
+        Finite bound vector.
+
+    Raises
+    ------
+    ValueError
+        If the bound is not a finite scalar or a finite vector of length ``dimension``.
     """
 
     values = np.asarray(default if supplied is None else supplied, dtype=float)

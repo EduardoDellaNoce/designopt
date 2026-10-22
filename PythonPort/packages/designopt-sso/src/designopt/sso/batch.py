@@ -4,11 +4,11 @@ Batch tables use exact ``ID`` and ``ReferenceID`` columns to identify cases. Eve
 an option.
 Python snake-case names and public CamelCase names map to typed solution space optimization
 (SSO) options.
-By default, cases receive separate copies of one baseline random-generator state.
-An explicit SSO batch seed overrides each case's random_state. Without that seed, explicit case
-states control their starts and can differ. Matched starts support controlled comparisons.
-Matching initial states does not ensure identical later draws when cases consume randomness
-differently.
+Every case receives a separate full copy of one starting random generator, built from the batch
+``rng``. Giving compared cases the same random stream is called common random numbers; matched
+starts therefore support controlled comparisons. Matching initial states does not ensure
+identical later draws when cases consume randomness differently. The SSO options hold no random
+state, so a case cannot set its own generator.
 Snake-case names join lowercase words with underscores. CamelCase names join words with capital
 letters.
 A typed options object stores validated named fields instead of unrestricted option keys.
@@ -19,7 +19,6 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-import copy
 import csv
 import re
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -31,15 +30,24 @@ from typing import Any, Protocol, cast
 
 import numpy as np
 
-from designopt.core import DesignEvaluator
+from designopt.core import DesignEvaluator, RequirementSpace
 from designopt.core.arrays import ImmutableArrayRecord
+from designopt.core.geometry import Box
 from designopt.core.input_limits import InputLimits
 from designopt.core.io import (
     iter_bounded_worksheet_rows,
     parse_spreadsheet_value,
     preflight_workbook_worksheets,
 )
+from designopt.core.sampling import copy_generator
 
+from ._component_orchestration import optimize_components, postprocess_components
+from ._component_trimming import (
+    balanced_component_choice,
+    choose_component_trim_result,
+    preserve_viable_cut_cost,
+    trim_components,
+)
 from .box import (
     box_measure_volume,
     growth_rate_adaptation_volume,
@@ -49,16 +57,7 @@ from .box import (
     trim_box,
     trimming_order,
 )
-from .component import (
-    balanced_component_choice,
-    choose_component_trim_result,
-    optimize_components,
-    postprocess_components,
-    preserve_viable_cut_cost,
-    trim_components,
-)
 from .models import (
-    Box,
     BoxOptimizationResult,
     BoxRunMetrics,
     BoxSsoOptions,
@@ -66,7 +65,6 @@ from .models import (
     ComponentRunMetrics,
     ComponentSsoOptions,
     LeannessPolicy,
-    RequirementSpace,
     TrimmingOrderMode,
     TrimmingPasses,
 )
@@ -88,7 +86,8 @@ class BatchCase(ImmutableArrayRecord):
     reference_id : str
         Identifier of the comparison reference case; empty means none.
     options : Mapping[str, object]
-        Validated or pending scoped workflow options.
+        Case option names and parsed values, not yet validated. A ``None`` value is a blank
+        cell and inherits the fixed option.
     """
 
     id: str
@@ -116,7 +115,19 @@ class CaseEvaluatorFactory(Protocol):
     """
 
     def __call__(self, case: BatchCase) -> DesignEvaluator:
-        """Return a fresh design evaluator configured for ``case``."""
+        """Return a fresh design evaluator configured for ``case``.
+
+        Parameters
+        ----------
+        case : BatchCase
+            Batch case that the evaluator serves.
+
+        Returns
+        -------
+        DesignEvaluator
+            New evaluator that this case alone uses. The batch runner raises ``TypeError``
+            for a result that does not implement ``DesignEvaluator``.
+        """
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -207,7 +218,23 @@ class BatchSsoRun(ImmutableArrayRecord):
 
 
 def _parse_value(value: object, *, limits: InputLimits) -> object:
-    """Parse one spreadsheet value, mapping blank cells/strings to ``None``."""
+    """Parse one spreadsheet value, mapping blank cells/strings to ``None``.
+
+    A blank cell means "not given" for this case, so the case inherits the fixed option.
+
+    Parameters
+    ----------
+    value : object
+        Raw cell value from the comma-separated values (CSV) reader or the workbook reader.
+    limits : InputLimits
+        Text-length, literal-depth, and literal-element limits for the parsed value.
+
+    Returns
+    -------
+    object
+        ``None`` for an empty or whitespace-only cell. Otherwise the value converted by
+        :func:`designopt.core.io.parse_spreadsheet_value`.
+    """
     if value is None:
         return None
     if isinstance(value, str) and not value.strip():
@@ -219,8 +246,27 @@ def _csv_rows(
     path: Path,
     limits: InputLimits,
 ) -> tuple[list[str], list[dict[str, object]]]:
-    """Read a UTF-8-with-byte order mark (BOM)-compatible comma-separated values (CSV) into headers
-    and row mappings.
+    """Read a comma-separated values (CSV) batch table into headers and row mappings.
+
+    The file is decoded as UTF-8. A leading byte order mark (BOM), which some spreadsheet
+    programs write, is removed.
+
+    Parameters
+    ----------
+    path : Path
+        Existing CSV file.
+    limits : InputLimits
+        Column, row, cell, and text-length limits. The row and cell counts include the header.
+
+    Returns
+    -------
+    tuple[list[str], list[dict[str, object]]]
+        Header names in file order and one ``{header: cell text}`` mapping per data row.
+
+    Raises
+    ------
+    ValueError
+        If a limit is exceeded or a row width differs from the header width.
     """
     with path.open(newline="", encoding="utf-8-sig") as stream:
         reader = csv.DictReader(stream)
@@ -262,7 +308,30 @@ def _workbook_rows(
     path: Path,
     limits: InputLimits,
 ) -> tuple[list[str], list[dict[str, object]]]:
-    """Read the active Excel sheet in value-only mode and close the workbook."""
+    """Read the active Excel sheet in value-only mode and close the workbook.
+
+    Value-only mode returns the cached result of each formula and never evaluates a formula.
+
+    Parameters
+    ----------
+    path : Path
+        Existing ``.xlsx`` or ``.xlsm`` file.
+    limits : InputLimits
+        Worksheet, column, row, cell, and text-length limits.
+
+    Returns
+    -------
+    tuple[list[str], list[dict[str, object]]]
+        Header names from the first row and one ``{header: cell value}`` mapping per later
+        row. An empty sheet gives two empty lists.
+
+    Raises
+    ------
+    ImportError
+        If the optional ``openpyxl`` dependency is absent.
+    ValueError
+        If a limit is exceeded or a row width differs from the header width.
+    """
     try:
         from openpyxl import load_workbook
     except ImportError as error:
@@ -379,7 +448,25 @@ def read_batch_cases(
 
 
 def _validate_batch_cases(cases: object) -> tuple[BatchCase, ...]:
-    """Construct and validate a batch-case sequence before any run starts."""
+    """Construct and validate a batch-case sequence before any run starts.
+
+    Parameters
+    ----------
+    cases : object
+        Candidate sequence of ``BatchCase`` records. A string is rejected.
+
+    Returns
+    -------
+    tuple[BatchCase, ...]
+        The cases in input order.
+
+    Raises
+    ------
+    TypeError
+        If ``cases`` is not a sequence or an item is not a ``BatchCase``.
+    ValueError
+        If case IDs repeat or a nonempty ``reference_id`` names no case.
+    """
 
     if isinstance(cases, (str, bytes)) or not isinstance(cases, Sequence):
         raise TypeError("cases must be a sequence of BatchCase instances")
@@ -402,6 +489,23 @@ def _create_evaluator(
     """Call the factory with the case and require a design evaluator result.
 
     Factory failures propagate unchanged.
+
+    Parameters
+    ----------
+    factory : CaseEvaluatorFactory
+        Function that receives one case and returns its isolated evaluator.
+    case : BatchCase
+        Case passed to ``factory``.
+
+    Returns
+    -------
+    DesignEvaluator
+        Evaluator returned by ``factory``.
+
+    Raises
+    ------
+    TypeError
+        If the factory result does not implement ``DesignEvaluator``.
     """
 
     evaluator = factory(case)
@@ -416,19 +520,13 @@ def iter_batch(
     *,
     fixed_options: Mapping[str, object] | None = None,
     evaluator_factory: CaseEvaluatorFactory | None = None,
-    seed: int | None = None,
+    rng: np.random.Generator | int | None = None,
 ) -> Iterator[BatchRun]:
-    """Yield generic cases with isolated evaluators and identical random number generator (RNG)
-    starts.
+    """Yield generic cases with isolated evaluators and identical random-generator starts.
 
     ``case.options`` overrides ``fixed_options``.  ``runner`` is called with
-    keyword arguments ``evaluator`` and ``rng`` plus the merged options.  A new
-    generator seeded with ``seed`` is created per case.
-
-    Yields
-    -------
-    BatchRun
-        One complete runner output paired with its case, in input order.
+    keyword arguments ``evaluator`` and ``rng`` plus the merged options.  Each case receives
+    a full copy of one starting random number generator (RNG) built from ``rng``.
 
     Parameters
     ----------
@@ -440,8 +538,18 @@ def iter_batch(
         Options applied to every batch case before case-specific overrides.
     evaluator_factory : CaseEvaluatorFactory | None
         Optional factory that creates an evaluator per case. It receives the current case.
-    seed : int | None
-        Random-state input used to make operations that draw random samples reproducible.
+    rng : numpy.random.Generator | int | None
+        Source of the common starting generator, converted once by
+        ``numpy.random.default_rng``. Each case receives a full copy of that generator, made
+        with ``designopt.core.sampling.copy_generator``, so every case starts from the same
+        state and a supplied Generator does not advance.
+        An integer seed reproduces the starts across invocations. None draws fresh
+        operating-system entropy once for the whole batch.
+
+    Yields
+    ------
+    BatchRun
+        One complete runner output paired with its case, in input order.
 
     Raises
     ------
@@ -461,7 +569,7 @@ def iter_batch(
 
     processed = _validate_batch_cases(cases)
     fixed = {} if fixed_options is None else dict(fixed_options)
-    baseline = np.random.default_rng(seed)
+    baseline = np.random.default_rng(rng)
     for case in processed:
         options = {
             **fixed,
@@ -471,7 +579,7 @@ def iter_batch(
             evaluator = (
                 None if evaluator_factory is None else _create_evaluator(evaluator_factory, case)
             )
-            result = runner(evaluator=evaluator, rng=_batch_generator(None, baseline), **options)
+            result = runner(evaluator=evaluator, rng=copy_generator(baseline), **options)
             completed = BatchRun(case, result)
         except Exception as error:
             error.add_note(f"batch case ID: {case.id}")
@@ -497,7 +605,7 @@ def batch_sso_stochastic_analysis(
         postprocess_components
     ),
     input_limits: InputLimits | None = None,
-    seed: int | None = None,
+    rng: np.random.Generator | int | None = None,
 ) -> BatchSsoResult:
     """Run reproducible box or component solution space optimization (SSO) batches.
 
@@ -523,10 +631,13 @@ def batch_sso_stochastic_analysis(
         Convert full optimization results into scientific metric summaries.
     input_limits : InputLimits or None
         Limits for input comma-separated values (CSV) or workbook tables.
-    seed : int or None
-        A non-None seed initializes every case independently and overrides its
-        prepared ``random_state``. ``None`` uses each explicit case state, or a
-        copy of the common baseline state when that case state is also None.
+    rng : numpy.random.Generator | int | None
+        Source of the common starting generator, converted once by
+        ``numpy.random.default_rng``. Each case receives a full copy of that generator, made
+        with ``designopt.core.sampling.copy_generator``, so every case starts from the same
+        state and a supplied Generator does not advance.
+        An integer seed reproduces the starts across invocations. None draws fresh
+        operating-system entropy once for the whole batch.
 
     Returns
     -------
@@ -542,13 +653,13 @@ def batch_sso_stochastic_analysis(
 
     Notes
     -----
-    Every case option is validated before model work. By default, cases start from
-    separate copies of one baseline random number generator (RNG) state. An explicit
-    batch seed takes precedence over every prepared case ``random_state``.
-    Without a batch seed, each explicit case state controls that case; supplied generators
-    are copied. Different case states can intentionally remove matching.
-    Matched starts control initial sampling variation, not later random-draw sequences.
-    Use an explicit seed or case state to reproduce starts across batch invocations.
+    Every case option is validated before model work. Every case starts from a separate
+    full copy of one random number generator (RNG) built from ``rng``. A full copy
+    (``designopt.core.sampling.copy_generator``) keeps the seed sequence as well as the bit
+    state. Samplers such as Latin-hypercube sampling spawn child generators from the seed
+    sequence, so those draws match too. Matched starts control initial sampling variation,
+    not later random-draw sequences. Pass an integer ``rng`` to reproduce the starts across
+    batch invocations.
     Optimizer progress remains live.
     This aggregate retains all completed traces for later scientific analysis.
     Use :func:`iter_batch_sso_stochastic_analysis` to process cases immediately or
@@ -573,7 +684,7 @@ def batch_sso_stochastic_analysis(
         component_optimizer=component_optimizer,
         component_postprocessor=component_postprocessor,
         input_limits=input_limits,
-        seed=seed,
+        rng=rng,
     ):
         processed.append(completed.case)
         solutions.append(completed.solution_space)
@@ -590,7 +701,7 @@ def run_batch(
     *,
     fixed_options: Mapping[str, object] | None = None,
     evaluator_factory: CaseEvaluatorFactory | None = None,
-    seed: int | None = None,
+    rng: np.random.Generator | int | None = None,
 ) -> BatchResult:
     """Run generic batch cases and retain every complete result.
 
@@ -604,8 +715,13 @@ def run_batch(
         Options supplied to every case before its own overrides.
     evaluator_factory : callable or None
         Factory that receives each case and produces its evaluator.
-    seed : int or None
-        Identical independent random number generator starts for each case.
+    rng : numpy.random.Generator | int | None
+        Source of the common starting generator, converted once by
+        ``numpy.random.default_rng``. Each case receives a full copy of that generator, made
+        with ``designopt.core.sampling.copy_generator``, so every case starts from the same
+        state and a supplied Generator does not advance.
+        An integer seed reproduces the starts across invocations. None draws fresh
+        operating-system entropy once for the whole batch.
 
     Returns
     -------
@@ -632,7 +748,7 @@ def run_batch(
                 runner,
                 fixed_options=fixed_options,
                 evaluator_factory=evaluator_factory,
-                seed=seed,
+                rng=rng,
             )
         )
     )
@@ -682,7 +798,6 @@ _OPTION_NAME_ALIASES = {
     "save_iteration_candidate_spaces_before_trim_data": "save_candidate_regions_before_trim",
     "save_iteration_candidate_spaces_after_trim_data": "save_candidate_regions_after_trim",
     "save_iteration_all_data": "save_all",
-    "random_stream": "random_state",
     "sampling_method_function": "sampler",
     "growth_adaptation_factor_function": "growth_adaptation",
     "trimming_order_function": "trimming_orderer",
@@ -749,8 +864,8 @@ _NESTED_CALLBACK_OPTIONS = {
 }
 
 # The workflow passes these values to callbacks. Batch callback options cannot set them,
-# so one source owns each work cap and the random generator. Each value names the batch
-# SSO option that sets the corresponding value.
+# so one source owns each work cap and the random generator. Each value names the SSO option
+# or call argument that sets the corresponding value.
 _WORKFLOW_CALLBACK_VALUES: Mapping[str, str] = {
     "controls": "the SSO cap options",
     "maximum_passes": "maximum_trimming_passes",
@@ -758,13 +873,12 @@ _WORKFLOW_CALLBACK_VALUES: Mapping[str, str] = {
     "maximum_padding": "maximum_padding",
     "geometry_work": "geometry_work",
     "retain_diagnostics": "save_trimming_diagnostics",
-    "rng": "random_state",
+    "rng": "the rng argument of the optimizer or batch call",
 }
 
 _CALLBACK_OPTION_ALIASES = {
     "trimming_passes": "passes",
     "random_stream": "rng",
-    "random_state": "rng",
     "use3_d_operations": "use_3d_operations",
     "max_number_padding_samples": "maximum_padding",
     "use_design_space_for_sampling": "sample_design_space",
@@ -780,13 +894,47 @@ _CALLBACK_OPTION_ALIASES = {
 
 
 def _snake_case(name: str) -> str:
-    """Normalize snake_case or CamelCase option spelling and apply public aliases."""
+    """Normalize Python and CamelCase option spellings and apply public aliases.
+
+    Parameters
+    ----------
+    name : str
+        Option name in snake case or CamelCase, such as ``"UseAdaptiveGrowthRate"``.
+
+    Returns
+    -------
+    str
+        Lower-case snake-case name, replaced by its Python option name when the given
+        name differs, such as ``"adaptive_growth"``.
+    """
     normalized = re.sub(r"(?<!^)(?=[A-Z])", "_", name).casefold()
     return _OPTION_NAME_ALIASES.get(normalized, normalized)
 
 
 def _enum_value(name: str, value: object) -> object:
-    """Coerce known string-valued public options to their enum input and result rules."""
+    """Coerce spreadsheet-style option values to the typed values of the option records.
+
+    An infinite evaluation or pass limit becomes ``None``, which means "no limit" in the
+    option records. Known text values become their enumeration members; hyphens are read as
+    underscores, and ``"score"`` selects both trimming orders.
+
+    Parameters
+    ----------
+    name : str
+        Normalized snake-case option name.
+    value : object
+        Raw option value.
+
+    Returns
+    -------
+    object
+        The converted value, or ``value`` unchanged when no rule applies.
+
+    Raises
+    ------
+    ValueError
+        If a text value names no member of its enumeration.
+    """
     if (
         name
         in {
@@ -825,7 +973,39 @@ def _build_options[OptionsT: (BoxSsoOptions, ComponentSsoOptions)](
     fixed: Mapping[str, object],
     specific: Mapping[str, object],
 ) -> OptionsT:
-    """Merge, normalize, bind configured functions, and validate one typed option object."""
+    """Merge, normalize, bind configured functions, and validate one typed option object.
+
+    A case value replaces the fixed value of the same normalized name. A blank (``None``) case
+    value keeps the fixed value, or the option default when no fixed value exists. ``SaveAll``
+    turns on every retention flag of the selected workflow. A ``...Options`` entry binds its
+    keywords to the configured function (sampler, trimmer, or factory) with
+    :func:`_configure_callback`; a component padding sampler is also bound into the default
+    candidate sampler.
+
+    Parameters
+    ----------
+    option_type : type[BoxSsoOptions] | type[ComponentSsoOptions]
+        Option record to construct.
+    fixed : Mapping[str, object]
+        Options applied to every case.
+    specific : Mapping[str, object]
+        Case options that override ``fixed``.
+
+    Returns
+    -------
+    BoxSsoOptions | ComponentSsoOptions
+        Validated option record of ``option_type``.
+
+    Raises
+    ------
+    ValueError
+        If an option name is unknown, configured function options set a value that the
+        workflow passes, or an option validator rejects a value.
+    TypeError
+        If options are given for a value that cannot be called, or an option validator
+        rejects a value. An invalid option value raises ``ValueError`` or ``TypeError``,
+        depending on the option and the value.
+    """
     accepted = {field.name for field in fields(option_type) if field.init}
     inherited_names = {_snake_case(name) for name in fixed}
     combined = {
@@ -924,11 +1104,7 @@ def _build_options[OptionsT: (BoxSsoOptions, ComponentSsoOptions)](
             save_is_physically_feasible=True,
             save_is_acceptable=True,
             save_is_useful=True,
-            # Preserve the earlier interface's grouped inspection values.
-            save_samples=True,
             save_evaluation=True,
-            save_labels=True,
-            save_spaces=True,
         )
         if option_type is BoxSsoOptions:
             values.update(
@@ -955,8 +1131,7 @@ def sso_stochastic_options(
     options: Mapping[str, object] | None = None,
     **keywords: object,
 ) -> BoxSsoOptions | ComponentSsoOptions:
-    """Build validated box or component solution space optimization (SSO) options from either naming
-    style.
+    """Build validated solution space optimization (SSO) options from batch-table names.
 
     Python field names and public CamelCase names are both accepted.
     Configured function ``...Options`` values are saved in closures, keeping the
@@ -973,15 +1148,28 @@ def sso_stochastic_options(
     solution_space_type : {"box", "component"}
         Option subclass to construct, case insensitive.
     options : mapping, optional
-        Base option names and values.
+        Base option names and values. A ``None`` value is blank and keeps the option
+        default, as an empty batch cell does. Use ``"off"``, not ``None``, to disable
+        ``LoggingLevel`` records.
     **keywords : object
-        Values overriding duplicate keys in ``options``.
+        Values overriding duplicate keys in ``options``, with the same blank ``None`` rule.
 
     Returns
     -------
     BoxSsoOptions or ComponentSsoOptions
         Fully validated option object with configured function options captured in
         closures.
+
+    Raises
+    ------
+    ValueError
+        If ``solution_space_type`` is not ``"box"`` or ``"component"``, an option name is
+        unknown, configured function options set a value that the workflow passes, or an
+        option validator rejects a value.
+    TypeError
+        If options are given for a value that cannot be called, or an option validator
+        rejects a value. An invalid option value raises ``ValueError`` or ``TypeError``,
+        depending on the option and the value.
     """
 
     supplied = {**dict(options or {}), **keywords}
@@ -999,6 +1187,20 @@ def _callback_keywords(
     callback_name: str = "callback",
 ) -> dict[str, object] | None:
     """Normalize a mapping or a flat name/value sequence of options for a configured function.
+
+    Parameters
+    ----------
+    raw_options : object
+        Mapping of option names to values, or a flat sequence of name/value pairs such as
+        ``("Passes", "full", "Slack", 0.1)``.
+    callback_name : str, default="callback"
+        Configured function name used for aliases and error messages.
+
+    Returns
+    -------
+    dict[str, object] | None
+        Normalized snake-case keywords, or ``None`` when ``raw_options`` is neither a mapping
+        nor a name/value sequence.
 
     Raises
     ------
@@ -1080,6 +1282,30 @@ def _configure_callback(
     keyword of the same name, such as ``passes`` or ``slack``. Options cannot set a value
     that the workflow passes, such as ``controls``, a work cap, or ``rng``. A sequence that is
     not name/value pairs is appended to the positional arguments.
+
+    Parameters
+    ----------
+    callback : object
+        Configured function to wrap.
+    raw_options : object
+        ``None`` or an empty sequence (no binding), a mapping, a name/value sequence, or a
+        positional sequence.
+    callback_name : str, default="callback"
+        Configured function name used for aliases and error messages.
+
+    Returns
+    -------
+    object
+        ``callback`` unchanged when there are no options; otherwise a wrapper with the same
+        name and documentation that applies the bound options on every call.
+
+    Raises
+    ------
+    TypeError
+        If options are given for a value that cannot be called, or ``raw_options`` is neither
+        a mapping nor a sequence.
+    ValueError
+        If an option sets a value that the workflow passes.
     """
 
     if raw_options is None or (
@@ -1103,8 +1329,8 @@ def _configure_callback(
         Returns
         -------
         dict[str, object]
-            Configured function wrapper with nested function or object that can be called options
-            bound recursively.
+            ``mapping``, changed in place: each nested ``...Options`` entry is removed, and its
+            target configured function is replaced by a wrapper that binds those options.
         """
         for options_name, target_name in _NESTED_CALLBACK_OPTIONS.items():
             if options_name not in mapping:
@@ -1127,7 +1353,20 @@ def _configure_callback(
 
         @wraps(configured_callback)
         def configured_keywords(*args: object, **kwargs: object) -> object:
-            """Invoke the configured function; bound options replace equal workflow keywords."""
+            """Invoke the configured function; bound options replace equal workflow keywords.
+
+            Parameters
+            ----------
+            *args : object
+                Positional arguments supplied by the workflow at call time.
+            **kwargs : object
+                Workflow keywords; a bound option of the same name replaces one.
+
+            Returns
+            -------
+            object
+                Value returned by the configured function.
+            """
             return configured_callback(*args, **{**kwargs, **keywords})
 
         return configured_keywords
@@ -1156,27 +1395,6 @@ def _configure_callback(
     raise TypeError("callback options must be a mapping or a sequence")
 
 
-def _batch_generator(
-    seed: int | None,
-    random_state: int | np.random.Generator | None,
-) -> np.random.Generator:
-    """Construct a case generator from a seed or copied generator state.
-
-    A non-None seed takes precedence. Otherwise, copy a supplied generator or initialize
-    from the selected integer state. If both inputs are None, create an unseeded generator.
-    Copying prevents case draws from advancing the supplied generator's starting state.
-    """
-
-    if seed is not None:
-        return np.random.default_rng(seed)
-    if isinstance(random_state, np.random.Generator):
-        bit_generator_type = type(random_state.bit_generator)
-        bit_generator = bit_generator_type()
-        bit_generator.state = copy.deepcopy(random_state.bit_generator.state)
-        return np.random.Generator(bit_generator)
-    return np.random.default_rng(random_state)
-
-
 def iter_batch_sso_stochastic_analysis(
     cases: Sequence[BatchCase] | str | Path,
     evaluator: DesignEvaluator,
@@ -1194,7 +1412,7 @@ def iter_batch_sso_stochastic_analysis(
         postprocess_components
     ),
     input_limits: InputLimits | None = None,
-    seed: int | None = None,
+    rng: np.random.Generator | int | None = None,
     retain_optimization_results: bool = True,
 ) -> Iterator[BatchSsoRun]:
     """Yield reproducible box or component solution space optimization (SSO) analyses.
@@ -1226,10 +1444,13 @@ def iter_batch_sso_stochastic_analysis(
         Converts each component optimization result to its batch metrics.
     input_limits : InputLimits or None, optional
         Limits used only when ``cases`` is a comma-separated values (CSV) or workbook path.
-    seed : int, optional
-        A non-None seed initializes every case independently and overrides its
-        prepared ``random_state``. ``None`` uses each explicit case state, or a
-        copy of the common baseline state when that case state is also None.
+    rng : numpy.random.Generator | int | None
+        Source of the common starting generator, converted once by
+        ``numpy.random.default_rng``. Each case receives a full copy of that generator, made
+        with ``designopt.core.sampling.copy_generator``, so every case starts from the same
+        state and a supplied Generator does not advance.
+        An integer seed reproduces the starts across invocations. None draws fresh
+        operating-system entropy once for the whole batch.
     retain_optimization_results : bool, default=True
         Include each full optimization trace. Explicit ``False`` retains final
         spaces and metrics while yielding ``None`` for the trace. Optimization
@@ -1251,13 +1472,12 @@ def iter_batch_sso_stochastic_analysis(
     -----
     First advancement validates every case's options before any model work.
     Subsequent advancement runs one case. Completed traces are not accumulated.
-    An explicit batch seed overrides each prepared case ``random_state``.
-    Without that seed, an explicit case state controls its start; a case with no state
-    receives a copy of the common baseline state. Supplied generators are copied.
-    The default therefore matches initial random number generator (RNG) states across cases.
-    Different explicit case states can remove matching. Matched starts do not guarantee
-    identical later draws when cases consume randomness differently. Use an explicit seed
-    or case state to reproduce starts across batch invocations.
+    Every case receives a full copy (``designopt.core.sampling.copy_generator``) of one
+    starting random number generator (RNG) built from ``rng``, so all cases start from the
+    same state. Giving compared cases the same random stream is called common random
+    numbers. Matched starts do not guarantee identical later draws when cases consume
+    randomness differently. Pass an integer ``rng`` to reproduce the starts across batch
+    invocations.
     Retain yielded records for later sample-level analysis, or retain only metrics
     for comparison plots. Metrics-only retention removes later trace analysis;
     it does not reduce search thoroughness or change the optimized result.
@@ -1267,10 +1487,8 @@ def iter_batch_sso_stochastic_analysis(
     if not isinstance(retain_optimization_results, bool):
         raise TypeError("retain_optimization_results must be Boolean")
 
-    processed = (
-        read_batch_cases(cases, limits=input_limits)
-        if isinstance(cases, (str, Path))
-        else _validate_batch_cases(cases)
+    processed = _validate_batch_cases(
+        read_batch_cases(cases, limits=input_limits) if isinstance(cases, (str, Path)) else cases
     )
     if not isinstance(evaluator, DesignEvaluator):
         raise TypeError("evaluator must implement the DesignEvaluator protocol")
@@ -1279,7 +1497,6 @@ def iter_batch_sso_stochastic_analysis(
         np.asarray(design_space_lower, dtype=float),
         np.asarray(design_space_upper, dtype=float),
     )
-    processed = _validate_batch_cases(processed)
     prepared_options = []
     for case in processed:
         try:
@@ -1292,7 +1509,7 @@ def iter_batch_sso_stochastic_analysis(
             error.add_note(f"batch case ID: {case.id}")
             raise
         prepared_options.append(prepared)
-    baseline = np.random.default_rng(seed)
+    baseline = np.random.default_rng(rng)
     for case, prepared in zip(processed, prepared_options, strict=True):
         try:
             current_evaluator = (
@@ -1301,16 +1518,12 @@ def iter_batch_sso_stochastic_analysis(
                 else _create_evaluator(evaluator_factory, case)
             )
             if component_layout is None:
-                box_options = cast(BoxSsoOptions, prepared)
-                generator = _batch_generator(
-                    seed, baseline if box_options.random_state is None else box_options.random_state
-                )
                 box_result = box_optimizer(
                     current_evaluator,
                     initial_design,
                     design_space,
-                    options=box_options,
-                    rng=generator,
+                    options=cast(BoxSsoOptions, prepared),
+                    rng=copy_generator(baseline),
                 )
                 completed = BatchSsoRun(
                     case,
@@ -1320,20 +1533,13 @@ def iter_batch_sso_stochastic_analysis(
                 )
                 del box_result
             else:
-                component_options = cast(ComponentSsoOptions, prepared)
-                generator = _batch_generator(
-                    seed,
-                    baseline
-                    if component_options.random_state is None
-                    else component_options.random_state,
-                )
                 component_result = component_optimizer(
                     current_evaluator,
                     initial_design,
                     design_space,
                     component_layout,
-                    options=component_options,
-                    rng=generator,
+                    options=cast(ComponentSsoOptions, prepared),
+                    rng=copy_generator(baseline),
                 )
                 completed = BatchSsoRun(
                     case,

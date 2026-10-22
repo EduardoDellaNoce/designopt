@@ -24,7 +24,25 @@ from designopt.core.validation import is_binary_label_array as _is_binary_array
 
 
 def _labels(value: object, name: str) -> BoolArray:
-    """Validate binary values and convert them to Boolean labels with the same shape."""
+    """Validate binary values and convert them to Boolean labels with the same shape.
+
+    Parameters
+    ----------
+    value : array_like
+        Boolean labels or finite numeric zeros and ones, of any shape.
+    name : str
+        Argument name used in errors.
+
+    Returns
+    -------
+    numpy.ndarray
+        Boolean array with the input shape; numeric one becomes True.
+
+    Raises
+    ------
+    ValueError
+        If an entry is not Boolean and not a finite numeric zero or one.
+    """
     array = np.asarray(value)
     if not _is_binary_array(array):
         raise ValueError(f"{name} must contain only boolean or binary labels")
@@ -35,10 +53,14 @@ def _labels(value: object, name: str) -> BoolArray:
 class ConfusionMatrix(ImmutableArrayRecord):
     """Store the four binary classification masks and calculate their counts.
 
-    The masks are mutually exclusive and together cover every label entry.
+    :func:`confusion_matrix` creates this record. The masks are mutually exclusive and
+    together cover every label entry.
 
-    Each field is a Boolean array with the original label shape. The masks are mutually
-    exclusive and together cover all label entries.
+    Parameters
+    ----------
+    true_positive, true_negative, false_positive, false_negative : numpy.ndarray of bool
+        Membership masks with the original label shape. ``true_positive`` marks entries with
+        expected and predicted positive labels, and so on.
     """
 
     true_positive: BoolArray
@@ -106,16 +128,25 @@ class ConfusionMatrix(ImmutableArrayRecord):
 class ClassificationMetrics:
     """Store binary classification ratios and correlation measures.
 
-    Precision is the fraction of predicted positives that are correct. Recall is the fraction of
-    expected positives detected; specificity is the fraction of expected negatives rejected. F1
-    is the harmonic mean of precision and recall. Balanced accuracy averages recall and
-    specificity. Matthews correlation compares both binary label vectors.
+    Precision is the fraction of predicted positives that are correct. Recall, also called
+    sensitivity, is the fraction of expected positives detected; specificity is the fraction of
+    expected negatives rejected. F1 is the harmonic mean of precision and recall. Balanced
+    accuracy averages recall and specificity. Matthews correlation compares both binary label
+    vectors.
 
-    An undefined zero denominator produces NaN instead of a numeric score.
+    Parameters
+    ----------
+    accuracy, precision, recall, specificity, f1_score, balanced_accuracy : float
+        Ratios in ``[0, 1]``, or NaN when undefined.
+    false_positive_rate, false_negative_rate : float
+        Error rates in ``[0, 1]``, or NaN when undefined.
+    matthews_correlation : float
+        Matthews correlation coefficient in ``[-1, 1]``, or NaN when undefined.
 
-    Attributes are accuracy, positive precision, recall/sensitivity, specificity, F1 score,
-    balanced accuracy, false-positive rate, false-negative rate, and Matthews correlation
-    coefficient. Any ratio with a zero denominator is represented by NaN.
+    Notes
+    -----
+    A ratio with a zero denominator has no participating samples, so it is NaN instead of a
+    numeric score. Balanced accuracy is NaN when recall or specificity is NaN.
     """
 
     accuracy: float
@@ -142,7 +173,11 @@ def confusion_matrix(expected: object, predicted: object) -> ConfusionMatrix:
     ConfusionMatrix
         Four membership masks with the original shape.
 
-    Both inputs may be Boolean or finite numeric 0/1 arrays and must have equal shapes.
+    Raises
+    ------
+    ValueError
+        If an input contains a value other than a Boolean or a finite numeric zero or one,
+        or the shapes differ.
     """
     truth = _labels(expected, "expected")
     estimate = _labels(predicted, "predicted")
@@ -157,7 +192,22 @@ def confusion_matrix(expected: object, predicted: object) -> ConfusionMatrix:
 
 
 def _ratio(numerator: float, denominator: float) -> float:
-    """Divide the counts. If the denominator is zero, return NaN."""
+    """Divide the counts. If the denominator is zero, return NaN.
+
+    Parameters
+    ----------
+    numerator : float
+        Count expression of one metric. It is nonnegative, except for the Matthews
+        correlation numerator, which can be negative.
+    denominator : float
+        Nonnegative count expression of the same metric.
+
+    Returns
+    -------
+    float
+        ``numerator / denominator``, or NaN for a zero denominator. NaN marks a metric with no
+        participating samples: it is undefined, not zero.
+    """
     return numerator / denominator if denominator else np.nan
 
 
@@ -193,21 +243,30 @@ def _count_ratio(name: str, numerator: FloatArray, denominator: FloatArray) -> F
 
 
 def classification_metrics(expected: object, predicted: object) -> ClassificationMetrics:
-    """Calculate binary classification metrics from equally shaped expected and predicted label
-    arrays.
+    """Calculate binary classification metrics from expected and predicted label arrays.
 
     Parameters
     ----------
     expected, predicted : array_like
-        Equally shaped binary label arrays.
+        Equally shaped Boolean or finite numeric 0/1 label arrays.
 
     Returns
     -------
     ClassificationMetrics
-        Metrics calculated from all array entries together.
+        Metrics calculated from the counts of all array entries together. Undefined metrics
+        are NaN.
 
-    Returns a :class:`ClassificationMetrics` record. Counts are aggregated over every array
-    element, and undefined metrics are NaN.
+    Raises
+    ------
+    ValueError
+        As for :func:`confusion_matrix`.
+
+    Notes
+    -----
+    Let ``tp``, ``tn``, ``fp``, and ``fn`` be the true/false positive and negative counts. The
+    Matthews correlation coefficient is then:
+
+    ``(tp*tn - fp*fn) / sqrt((tp+fp) * (tp+fn) * (tn+fp) * (tn+fn))``
     """
     matrix = confusion_matrix(expected, predicted)
     tp = float(matrix.true_positive_count)

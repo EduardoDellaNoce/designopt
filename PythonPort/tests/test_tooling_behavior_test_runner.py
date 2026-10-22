@@ -1,5 +1,9 @@
 """Check the behavior test runner and its per-file timing hook with small controlled suites.
 
+Each controlled suite has its own root ``conftest.py`` that loads the strict-skip policy, as
+``PythonPort/conftest.py`` does. Each runner call names its timing and JUnit files below the
+test's temporary folder, so no run writes into the workspace ``artifacts`` folder.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -17,19 +21,35 @@ from tooling.pytest_timing import FileTiming
 
 
 def _suite(root: Path, files: dict[str, str]) -> Path:
-    """Write controlled test files and a pytest configuration that makes ``root`` the root."""
+    """Write controlled test files, a pytest configuration, and a policy-loading conftest.
+
+    The configuration makes ``root`` the pytest root folder, so the root conftest of the
+    controlled suite applies instead of the workspace one.
+    """
     root.mkdir(parents=True)
     (root / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    (root / "conftest.py").write_text(
+        'pytest_plugins = ("tooling.pytest_policy",)\n', encoding="utf-8"
+    )
     for name, source in files.items():
         (root / name).write_text(source, encoding="utf-8")
     return root
 
 
+def _outputs(folder: Path) -> list[str]:
+    """Return runner arguments that put the timing and JUnit reports in ``folder``."""
+    return [
+        "--timing-file",
+        str(folder / "timing.json"),
+        "--junit-file",
+        str(folder / "junit.xml"),
+    ]
+
+
 @pytest.mark.parametrize(("source", "expected"), [("assert True", 0), ("assert False", 1)])
 def test_runner_returns_the_pytest_status(tmp_path: Path, source: str, expected: int) -> None:
     suite = _suite(tmp_path / "suite", {"test_case.py": f"def test_case():\n    {source}\n"})
-    arguments = [str(suite), "--timing-file", str(tmp_path / "timing.json")]
-    assert run_all_tests.main(arguments) == expected
+    assert run_all_tests.main([str(suite), *_outputs(tmp_path)]) == expected
 
 
 @pytest.mark.parametrize(("strict", "expected"), [(False, 5), (True, 0)])
@@ -40,7 +60,7 @@ def test_strict_run_ignores_ambient_test_selection(
     monkeypatch.delenv("DESIGNOPT_QUALIFICATION", raising=False)
     monkeypatch.setenv("PYTEST_ADDOPTS", "-k absent")
     suite = _suite(tmp_path / "suite", {"test_case.py": "def test_case():\n    pass\n"})
-    arguments = [str(suite), "--timing-file", str(tmp_path / "timing.json")]
+    arguments = [str(suite), *_outputs(tmp_path)]
     assert run_all_tests.main([*arguments, *(["--fail-on-skips"] if strict else [])]) == expected
 
 
@@ -52,9 +72,9 @@ def test_runner_records_each_test_file(tmp_path: Path) -> None:
             "test_beta.py": "def test_three():\n    pass\n",
         },
     )
-    timing = tmp_path / "reports" / "timing.json"
-    assert run_all_tests.main([str(suite), "--timing-file", str(timing)]) == 0
-    rows = json.loads(timing.read_text(encoding="utf-8"))["files"]
+    reports = tmp_path / "reports"
+    assert run_all_tests.main([str(suite), *_outputs(reports)]) == 0
+    rows = json.loads((reports / "timing.json").read_text(encoding="utf-8"))["files"]
     assert {Path(row["file"]).name: row["tests"] for row in rows} == {
         "test_alpha.py": 2,
         "test_beta.py": 1,
@@ -90,7 +110,7 @@ def test_runner_returns_124_after_the_suite_deadline(tmp_path: Path) -> None:
         tmp_path / "suite",
         {"test_block.py": "import threading\n\ndef test_block():\n    threading.Event().wait()\n"},
     )
-    arguments = [str(suite), "--timeout-seconds", "1", "--timing-file", str(tmp_path / "t.json")]
+    arguments = [str(suite), "--timeout-seconds", "1", *_outputs(tmp_path)]
     assert run_all_tests.main(arguments) == 124
 
 
@@ -101,6 +121,6 @@ def test_coverage_data_is_written_beside_the_xml_report(tmp_path: Path) -> None:
     )
     reports = tmp_path / "reports"
     arguments = [str(suite), "--coverage-xml", str(reports / "coverage.xml")]
-    assert run_all_tests.main([*arguments, "--timing-file", str(reports / "timing.json")]) == 0
+    assert run_all_tests.main([*arguments, *_outputs(reports)]) == 0
     assert (reports / "coverage.xml").is_file()
     assert (reports / ".coverage").is_file()

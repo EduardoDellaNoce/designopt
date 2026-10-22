@@ -103,6 +103,31 @@ def test_run_directory_rejects_parent_traversal(tmp_path: Path) -> None:
         create_run_directory(tmp_path, "../escape")
 
 
+@pytest.mark.parametrize("target_exists", [True, False], ids=["existing-target", "missing-target"])
+def test_run_archive_entry_rejects_a_redirected_results_folder(
+    tmp_path: Path, target_exists: bool
+) -> None:
+    """A link from root/RESULTS to a folder outside the root must not receive a run directory.
+
+    A link whose target is missing, a dangling link, raises the same ``ValueError``.
+    """
+    root = tmp_path / "root"
+    outside = tmp_path / "outside"
+    root.mkdir()
+    if target_exists:
+        outside.mkdir()
+    with _directory_link(outside, root / "RESULTS"):
+        with (
+            pytest.raises(ValueError, match="RESULTS"),
+            RunArchive("case", root=root, start_logging=False),
+        ):
+            pass
+        if target_exists:
+            assert list(outside.iterdir()) == []
+        else:
+            assert not outside.exists()
+
+
 def test_run_archive_captures_logging_and_restores_console_streams(tmp_path: Path) -> None:
     logger = logging.Logger("run-archive-capture", level=logging.INFO)
     original_stdout = sys.stdout

@@ -22,17 +22,28 @@ from xray_domains import (
     RadialDeficits,
     constant_measure_domain,
     editing_controller,
+    metadata_variables,
 )
 
-from designopt.sso import (
-    BoxSsoOptions,
-    DesignVariable,
-    QuantityOfInterest,
-    XRayDomain,
-    XRaySession,
-)
+from designopt.core import DesignEvaluation
+from designopt.sso import BoxSsoOptions
+from designopt.sso.xray import DesignVariable, QuantityOfInterest, XRayDomain, XRaySession
 from designopt.xray import XRayController, XRayRenderPolicy, create_xray_gui
 from designopt.xray._export import _staged_export
+
+
+class _SwitchableDeficits(RadialDeficits):
+    """Return radial deficits until the test sets ``fail``; then raise a model error."""
+
+    def __init__(self) -> None:
+        """Start with a working model."""
+        self.fail = False
+
+    def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
+        """Raise the controlled failure when requested; otherwise return radial deficits."""
+        if self.fail:
+            raise RuntimeError("model unavailable")
+        return super().evaluate(samples)
 
 
 def _finish(controller: XRayController) -> None:
@@ -69,6 +80,72 @@ def test_controller_exports_current_projection_evidence(tmp_path: Path) -> None:
                     projection.performance_deficit,
                     atol=1e-12,
                 )
+    finally:
+        controller.close()
+
+
+def test_saved_figure_and_archive_always_show_the_same_projection_rows(tmp_path: Path) -> None:
+    """A failed evaluation keeps eight rows drawn and archived; a failed save keeps them usable.
+
+    The model fails at the second evaluation. The figure keeps the eight retained rows, and the
+    archive stores the same eight rows. A failed save changes no evidence, so selection still
+    works.
+    """
+    model = _SwitchableDeficits()
+    controller = create_xray_gui(
+        XRayDomain(model, metadata_variables(), number_samples_per_plot=8),
+        show=False,
+        render_policy=XRayRenderPolicy(render_dpi=40, export_dpi=20),
+    )
+    try:
+        model.fail = True
+        controller.refresh()
+        assert isinstance(controller.last_error, RuntimeError)
+        axes = controller.axes[(0, 1)]
+        drawn_rows = sum(len(collection.get_offsets()) for collection in axes.collections)
+        folder = controller.save(tmp_path)
+        with np.load(folder / "data.npz") as archive:
+            assert archive["projection_0_samples"].shape[0] == drawn_rows == 8
+        blocked = tmp_path / "blocked"
+        blocked.write_bytes(b"not a folder")
+        assert controller.save_safely(blocked) is None
+        assert controller.last_error is not None
+        assert controller.select_nearest((0, 1), 5.0, 0.0) is not None
+    finally:
+        controller.close()
+
+
+@pytest.mark.parametrize("failure", ["artist option", "math text", "pair edit"])
+def test_figure_that_cannot_show_the_retained_projections_blocks_saving(
+    tmp_path: Path, failure: str
+) -> None:
+    """A redraw that cannot show the retained projections makes ``ready`` False and blocks saving.
+
+    An invalid artist option fails while the projection artists are made. Invalid math text in
+    a legend label fails only while the canvas draws. A desired-pair edit leaves the figure with
+    axes for the earlier pair. Each failure is stored in ``last_error``, and ``save`` raises
+    before it writes anything.
+    """
+    variables = (*metadata_variables(), DesignVariable("z", 0, 1, 0.2, 0.8))
+    controller = create_xray_gui(
+        XRayDomain(RadialDeficits(), variables, desired_pairs=((0, 1),), number_samples_per_plot=8),
+        show=False,
+        render_policy=XRayRenderPolicy(render_dpi=40, export_dpi=20),
+    )
+    try:
+        assert controller.ready
+        if failure == "artist option":
+            controller.domain.configure(plot_options_good={"invalid_artist_option": 1})
+        elif failure == "math text":
+            controller.domain.configure(plot_options_good={"label": r"$\unknowncommand$"})
+        else:
+            controller.domain.set_plot_desired_pairs(((1, 2),))
+        controller.refresh(evaluate=failure == "pair edit")
+        assert controller.last_error is not None
+        assert not controller.ready
+        with pytest.raises(ValueError, match="does not show"):
+            controller.save(tmp_path / "unwritten")
+        assert not (tmp_path / "unwritten").exists()
     finally:
         controller.close()
 
@@ -113,8 +190,8 @@ def test_gui_discard_recovers_combined_save_and_preserves_manual_geometry(tmp_pa
 def test_save_sanitizes_and_disambiguates_axis_image_names(tmp_path: Path) -> None:
     """Variable names cannot create paths or overwrite another axis export.
 
-    Keep all six projection pairs. Export at 72 dots per inch (DPI), because filename safety
-    does not depend on image resolution.
+    Keep all six projection pairs. Draw at 40 and export at 20 dots per inch (DPI), because
+    filename safety does not depend on image resolution and small images save quickly.
     """
 
     variables = (
@@ -136,7 +213,7 @@ def test_save_sanitizes_and_disambiguates_axis_image_names(tmp_path: Path) -> No
         runtime,
         show=False,
         rng=np.random.default_rng(4),
-        render_policy=XRayRenderPolicy(export_dpi=72),
+        render_policy=XRayRenderPolicy(render_dpi=40, export_dpi=20),
     )
     try:
         folder = controller.save(tmp_path)

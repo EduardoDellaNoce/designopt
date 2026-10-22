@@ -1,29 +1,30 @@
 """Minimize a bounded scalar objective with nonlinear conjugate gradients.
 
 The solver starts from one continuous design and returns the final design, status, counts, and
-retained transitions.
-It reuses the preceding search direction, with a coefficient computed from the current and previous
-gradients.
-If the proposed direction does not decrease the local linear model, the recurrence restarts with
-steepest descent.
+retained transitions. It reuses the preceding search direction, with a coefficient computed from the
+current and previous gradients. If the proposed direction does not decrease the local linear model,
+the recurrence restarts with steepest descent.
 
-The first direction is -g_0. Subsequently beta_k = (g_k.T g_k)/(g_(k-1).T
-g_(k-1)) and d_k = -g_k + beta_k*d_(k-1). A non-descent direction (d_k.T g_k
->= 0) restarts with beta_k = 0 and d_k = -g_k.
+The first direction is -g_0. Subsequently beta_k = (g_k.T g_k)/(g_(k-1).T g_(k-1)) and d_k = -g_k +
+beta_k*d_(k-1). A non-descent direction (d_k.T g_k >= 0) restarts with beta_k = 0 and d_k = -g_k.
 The Fletcher--Reeves coefficient uses squared gradient norms. A negligible denominator produces a
-zero coefficient.
-A custom conjugacy_coefficient_function can replace that formula.
-The preceding direction is the direction used after bound projection and optional normalization.
+zero coefficient. A custom conjugacy_coefficient_function can replace that formula. The preceding
+direction d_(k-1) is the direction after bound projection and before optional normalization. The
+Fletcher--Reeves coefficient assumes that unnormalized scale: on a quadratic with exact line
+searches, it makes successive directions conjugate. Normalization therefore rescales only the copy
+passed to the line search, and the line-search multiplier absorbs the scale.
 
 Bound projection removes outward components and can select projected steepest descent.
-Golden-section search selects a step along the feasible ray.
-The gradient differentiates the ObjectiveEvaluator scalar, including configured constraint terms.
-The default stopping test measures absolute objective change. It does not prove stationarity or
-global optimality.
-Stationarity requires no first-order decrease along directions permitted by the bounds.
-Each retained record stores starting_point, its gradient, the final direction, and the accepted
-endpoint point.
-The restarted flag records the recurrence descent check. Bound projection is a separate safeguard.
+Golden-section search selects a step along the feasible ray. The gradient differentiates the
+ObjectiveEvaluator scalar, including configured constraint terms. The default stopping test measures
+absolute objective change. It does not prove stationarity or global optimality. Stationarity
+requires no first-order decrease along directions permitted by the bounds. When the objective-change
+test fires, one more gradient g at the accepted design x decides the status: CONVERGED if the
+infinity norm of x - clip(x - g) is at most gradient_tolerance, otherwise STALLED, which is not a
+success. An accepted step that cannot change the stored coordinates reports
+NO_REPRESENTABLE_PROGRESS. Each retained record stores starting_point, its gradient, the final
+direction, and the accepted endpoint point. The restarted flag records the recurrence descent check.
+Bound projection is a separate safeguard.
 
 Examples
 --------
@@ -54,6 +55,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from designopt.core.arrays import FloatArray, as_float_array
 from designopt.point._accounting import account_evaluations
 from designopt.point.evaluation import ObjectiveEvaluator
 from designopt.point.line_search import golden_section_search
@@ -69,12 +71,7 @@ from designopt.point.methods._gradient import (
     _validated_line_search,
 )
 from designopt.point.options import LocalOptions
-from designopt.point.problem import (
-    FloatArray,
-    OptimizationProblem,
-    _as_real_array,
-    _as_real_scalar,
-)
+from designopt.point.problem import OptimizationProblem, _as_real_scalar
 from designopt.point.results import (
     EvaluationCounts,
     GradientIteration,
@@ -90,12 +87,13 @@ class ConjugateGradientIteration(GradientIteration):
 
     The record describes one accepted transition and separates recurrence restart from bound
     projection. The coefficient multiplies the preceding projected direction; a descent failure
-    resets it to zero.
+    resets it to zero. With ``normalize_direction=True`` the retained ``search_direction`` is the
+    unit-length line-search copy, while the recurrence uses the unnormalized projected direction.
 
     Attributes
     ----------
     conjugacy_coefficient : float
-        Coefficient multiplying the preceding search direction. Zero for the
+        Coefficient multiplying the preceding unnormalized projected direction. Zero for the
         first step and after an explicit non-descent restart.
     restarted : bool
         Whether a previous direction existed and the unprojected conjugate
@@ -131,8 +129,8 @@ def fletcher_reeves_coefficient(current_gradient: object, previous_gradient: obj
         norm. Returns ``0.0`` for a negligible denominator or NaN or infinite ratio.
     """
 
-    current = _as_real_array(current_gradient, name="current_gradient").reshape(-1)
-    previous = _as_real_array(previous_gradient, name="previous_gradient").reshape(-1)
+    current = as_float_array(current_gradient, name="current_gradient").reshape(-1)
+    previous = as_float_array(previous_gradient, name="previous_gradient").reshape(-1)
     denominator = float(previous @ previous)
     if denominator <= np.finfo(np.float64).eps or not np.isfinite(denominator):
         return 0.0
@@ -154,18 +152,22 @@ def conjugate_gradient(
 
     Use one initial continuous design with finite lower and upper bounds. The Fletcher--Reeves
     recurrence combines the current negative gradient with the preceding projected direction. A
-    failed descent check restarts the recurrence before bounded line search.
+    failed descent check restarts the recurrence before bounded line search. When the stop rule
+    fires, one more gradient decides the status: CONVERGED if the projected gradient norm is at
+    most ``options.gradient_tolerance``, otherwise STALLED.
 
     A recurrence computes the new direction from the preceding direction.
     The conjugacy coefficient weights that preceding direction.
     Projection removes components pointing outside a reached bound.
+    The recurrence keeps the unnormalized projected direction; ``normalize_direction`` rescales
+    only the line-search copy.
 
     Parameters
     ----------
     problem : OptimizationProblem
         Optimization problem defining the objective, constraints, and bounds.
     options : LocalOptions | None
-        Evaluation, line-search, convergence, and iteration controls;
+        Evaluation, line-search, stop-rule, stationarity, and iteration controls;
         :class:`LocalOptions` defaults are used when omitted.
     conjugacy_coefficient_function : ConjugacyCoefficientFunction
         Callback computing the conjugacy coefficient from the current and
@@ -176,22 +178,26 @@ def conjugate_gradient(
         Return a finite step_size within ``[0, maximum_step]``.
         The selected multiplier is used even if the search reports nonconvergence.
     gradient_function : GradientFunction | None
-        Optional ``(scalar, copied_point, relative_step) -> gradient`` callback.
+        Optional ``(scalar, copied_point) -> gradient`` callback.
         Differentiate the complete evaluator scalar, including configured
         scalarization and constraint terms. Return one finite real component
         per design variable; the result is flattened to shape ``(n_variables,)``.
         If omitted, use bound-aware finite differences.
     convergence_function : ConvergenceFunction | None
-        Optional ``(previous_value, next_value, iteration) -> bool`` callback.
-        Values are consecutive evaluator scalars; iteration starts at one.
-        Return true to request convergence. Search-failure and final feasibility
-        checks can override that decision.
+        Optional ``(previous_value, next_value, iteration) -> bool`` callback that replaces
+        the objective-change rule. Values are consecutive evaluator scalars; iteration starts
+        at one. Return true to request a stop. The projected-gradient check then decides
+        between CONVERGED and STALLED. Search-failure and final feasibility checks can override
+        that decision.
 
     Returns
     -------
     GradientOptimizationResult
         Final design/objective, termination status, evaluation counts, and
-        conjugate-gradient direction history.
+        conjugate-gradient direction history. Each retained ``search_direction`` is the
+        line-search direction, normalized when requested. ``counts.gradient`` includes the
+        stationarity gradient when the stop rule fires. ``success`` is true only for
+        CONVERGED at a feasible design.
     """
 
     options = LocalOptions() if options is None else options
@@ -208,7 +214,12 @@ def conjugate_gradient(
     for iteration in range(1, options.max_iterations + 1):
         # Differentiate the scalar objective at the start of this step.
         gradient = _gradient(
-            evaluator.scalar, current, options.gradient_step, gradient_function, problem.bounds
+            evaluator.scalar,
+            current,
+            options.gradient_step,
+            gradient_function,
+            problem.bounds,
+            value_at_point=current_value,
         )
         gradient_evaluations += 1
         conjugacy_coefficient = (
@@ -230,7 +241,12 @@ def conjugate_gradient(
             direction = -gradient
             conjugacy_coefficient = 0.0
         # Keep the search ray inside the box before selecting a step length.
-        direction = _project_direction(direction, gradient, current, problem.bounds)
+        direction, descent_fallback = _project_direction(
+            direction, gradient, current, problem.bounds
+        )
+        # The recurrence needs the projected direction at its own scale. Normalize only the
+        # line-search copy; the line-search multiplier absorbs the scale.
+        recurrence_direction = direction
         direction = _normalize_if_requested(direction, options.normalize_direction)
         # A zero projected direction means no first-order decrease is possible: stationarity.
         if not np.any(direction):
@@ -240,7 +256,12 @@ def conjugate_gradient(
         maximum_step = float(problem.bounds.maximum_step(current, direction)[0])
         search = (
             golden_section_search(
-                evaluator.scalar, current, direction, maximum_step, options=options.line_search
+                evaluator.scalar,
+                current,
+                direction,
+                maximum_step,
+                options=options.line_search,
+                starting_value=current_value,
             )
             if line_search is None
             else line_search(evaluator.scalar, current, direction, maximum_step)
@@ -249,6 +270,7 @@ def conjugate_gradient(
         next_point = problem.bounds.clip(current + search.step_size * direction)[0]
         next_values, records = evaluator.evaluate(next_point)
         next_value = float(next_values[0])
+        unchanged = np.array_equal(next_point, current)
         # Record both ends of the step before advancing the current iterate.
         history.append(
             ConjugateGradientIteration(
@@ -261,6 +283,7 @@ def conjugate_gradient(
                 search_direction=direction if options.retain_derivatives else np.empty(0),
                 step_size=search.step_size,
                 line_search=search if options.retain_line_search else None,
+                descent_fallback=descent_fallback,
                 conjugacy_coefficient=float(conjugacy_coefficient),
                 restarted=restarted,
             )
@@ -274,19 +297,43 @@ def conjugate_gradient(
             options.objective_tolerance,
             convergence_function,
         )
-        previous_gradient, previous_direction = gradient, direction
+        previous_gradient, previous_direction = gradient, recurrence_direction
         current, current_value = next_point, next_value
         if options.stop_callback is not None and options.stop_callback(history[-1]):
             status = OptimizationStatus.STOPPED
             message = "Stopped by callback."
             break
-        if search.step_size == 0.0 and not search.converged:
+        if unchanged and search.step_size == 0.0 and not search.converged:
             status = OptimizationStatus.NO_FEASIBLE_STEP
             message = "Line search failed to find an improving feasible step."
             break
+        if unchanged:
+            status = OptimizationStatus.NO_REPRESENTABLE_PROGRESS
+            message = "The accepted nonstationary step cannot change stored coordinates."
+            break
         if converged:
-            status = OptimizationStatus.CONVERGED
-            message = "Objective change is within tolerance."
+            # The stop rule measures progress only. One more gradient at the accepted
+            # design decides whether the stop is also first-order stationary.
+            final_gradient = _gradient(
+                evaluator.scalar,
+                current,
+                options.gradient_step,
+                gradient_function,
+                problem.bounds,
+                value_at_point=current_value,
+            )
+            gradient_evaluations += 1
+            projected_mapping = current - problem.bounds.clip(current - final_gradient)[0]
+            stationarity = float(np.linalg.norm(projected_mapping, ord=np.inf))
+            if stationarity <= options.gradient_tolerance:
+                status = OptimizationStatus.CONVERGED
+                message = "Stop rule met and projected gradient is within gradient_tolerance."
+            else:
+                status = OptimizationStatus.STALLED
+                message = (
+                    "Stop rule met, but the projected gradient norm "
+                    f"{stationarity:.3g} exceeds gradient_tolerance."
+                )
             break
     return GradientOptimizationResult(
         problem=problem,

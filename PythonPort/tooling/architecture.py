@@ -1,8 +1,19 @@
-"""Calculate workspace dependency edges and reject cycles between distributions.
+"""Check that the import-contract check reads the selected workspace source.
 
-Use Grimp's current-source import graph. Derive distribution ownership from metadata.
-Keep intentional dependency direction rules in the import-linter configuration.
-No persisted edge inventory is required.
+Import Linter (the ``lint-imports`` command) checks the dependency directions that
+``pyproject.toml`` declares, for example that no library imports the X-Ray application. It
+finds each package through Python's import search path, the folders that Python searches
+when it imports a module. If the active environment installed another checkout, Import
+Linter would check that other source and its verdict would not describe this workspace.
+
+This module compares the folder from which Python imports each declared import root with the
+``src`` folder of its workspace project. The static quality runner calls it before
+``lint-imports``. An editable installation, which imports directly from the working source
+tree, satisfies the check.
+
+The declared contracts allow only upward edges toward ``designopt.core`` and the X-Ray edges
+to SSO and core, so a dependency cycle between distributions cannot pass them. A separate
+cycle check is therefore unnecessary.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -12,64 +23,32 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
-import json
-from collections.abc import Iterable, Mapping, Sequence
-from graphlib import CycleError, TopologicalSorter
+from collections.abc import Sequence
 from pathlib import Path
-
-import grimp
 
 from tooling.workspace import WorkspaceProject, discover_workspace
 
 
-def distribution_dependencies(
-    owners: Mapping[str, str], imports: Mapping[str, Iterable[str]]
-) -> dict[str, set[str]]:
-    """Return distribution dependencies from import ownership and direct module imports.
-
-    Match each module to its most specific owned import root.
-    Ignore dependencies within a distribution and imports outside the workspace.
-    A distribution is an installable Python project with independent metadata.
-    """
-    edges: dict[str, set[str]] = {owner: set() for owner in owners.values()}
-    roots = sorted(owners, key=len, reverse=True)
-
-    def owner_of(module: str) -> str | None:
-        """Resolve one module using the most specific declared import root."""
-        return next(
-            (owners[root] for root in roots if module == root or module.startswith(root + ".")),
-            None,
-        )
-
-    for module, dependencies in imports.items():
-        source = owner_of(module)
-        if source is None:
-            continue
-        for dependency in dependencies:
-            destination = owner_of(dependency)
-            if destination is not None and destination != source:
-                edges[source].add(destination)
-    return edges
-
-
-def dependency_cycle(edges: Mapping[str, Iterable[str]]) -> tuple[str, ...]:
-    """Return a dependency cycle, or an empty tuple when all distributions are acyclic.
-
-    Python's topological sorter orders nodes whose dependencies can be satisfied.
-    A cycle prevents that ordering because every member waits for another member.
-    """
-    try:
-        TopologicalSorter(edges).prepare()
-    except CycleError as error:
-        return tuple(str(node) for node in error.args[1])
-    return ()
-
-
 def _check_source_locations(projects: Sequence[WorkspaceProject]) -> None:
-    """Reject imports that do not resolve to the selected workspace's source projects.
+    """Reject import roots that do not resolve to the selected workspace's source projects.
 
-    Grimp uses Python's import search path. Editable workspace installation makes
-    that path refer to current source. This guard prevents checking another checkout.
+    Parameters
+    ----------
+    projects : sequence of WorkspaceProject
+        Buildable workspace projects with their declared import roots, such as
+        ``designopt.core``.
+
+    Raises
+    ------
+    ValueError
+        If Python would import an import root from a folder other than
+        ``<project>/src/<import path>``. The message names the import root.
+
+    Notes
+    -----
+    ``importlib.util.find_spec`` returns the locations from which Python would load a
+    package without running the package body. A namespace package, such as ``designopt``,
+    can list several locations; the expected source folder must be one of them.
     """
     for project in projects:
         for root in project.import_roots:
@@ -84,46 +63,40 @@ def _check_source_locations(projects: Sequence[WorkspaceProject]) -> None:
                 raise ValueError(f"Install the selected workspace in editable mode: {root}")
 
 
-def workspace_dependencies(root: Path) -> dict[str, set[str]]:
-    """Calculate distribution edges from the selected workspace's current source imports.
-
-    Require an editable workspace installation and at least one source project.
-    Grimp scans import syntax without executing library module bodies.
-    Derived ownership connects each import edge to its distribution.
-    """
-    projects = tuple(
-        project
-        for project in discover_workspace(root)
-        if project.buildable and project.import_roots
-    )
-    owners = {name: project.name for project in projects for name in project.import_roots}
-    if not owners:
-        raise ValueError("Architecture discovery found no source projects")
-    _check_source_locations(projects)
-    packages = sorted({name.split(".", 1)[0] for name in owners})
-    graph = grimp.build_graph(packages[0], *packages[1:], cache_dir=None)
-    imports = {module: graph.find_modules_directly_imported_by(module) for module in graph.modules}
-    return distribution_dependencies(owners, imports)
-
-
 def main(argv: Sequence[str] | None = None) -> int:
-    """Print calculated dependency edges and return failure when a cycle exists."""
+    """Check the import locations of the workspace source projects and return a status.
+
+    Parameters
+    ----------
+    argv : sequence of str or None, optional
+        Command-line arguments. ``--root`` selects the workspace; it defaults to the folder
+        that contains ``tooling``. None reads the process arguments.
+
+    Returns
+    -------
+    int
+        Zero when every import root resolves to its workspace source folder. One when the
+        workspace has no source project, when discovery fails, or when an import root
+        resolves elsewhere; the printed message names the reason.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
     options = parser.parse_args(argv)
     try:
-        edges = workspace_dependencies(options.root.resolve())
-    except (ImportError, OSError, ValueError) as error:
-        print(json.dumps({"error": str(error)}, indent=2))
-        return 1
-    cycle = dependency_cycle(edges)
-    print(
-        json.dumps(
-            {"dependencies": {key: sorted(value) for key, value in edges.items()}, "cycle": cycle},
-            indent=2,
+        projects = tuple(
+            project
+            for project in discover_workspace(options.root.resolve())
+            if project.buildable and project.import_roots
         )
-    )
-    return int(bool(cycle))
+        if not projects:
+            raise ValueError("Workspace discovery found no source projects")
+        _check_source_locations(projects)
+    except (ImportError, OSError, ValueError) as error:
+        print(f"Import source check failed: {error}")
+        return 1
+    roots = sorted(root for project in projects for root in project.import_roots)
+    print(f"Import Linter reads the selected workspace source for: {', '.join(roots)}")
+    return 0
 
 
 if __name__ == "__main__":

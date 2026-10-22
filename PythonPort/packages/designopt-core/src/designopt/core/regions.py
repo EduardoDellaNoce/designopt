@@ -63,18 +63,35 @@ def closest_points_with_different_labels(
     distance_options : mapping, optional
         Additional metric-specific keyword arguments.
     maximum_pairwise_distances : int | None, default=1000000
-        Maximum distance values stored in one block. ``None`` explicitly requests the
-        historical dense matrix.
+        Positive maximum count of distance values stored in one block. ``None`` stores the
+        complete matrix of opposite-class distances in one block.
     degenerate_distance_policy : {"error", "euclidean", "pseudoinverse"}, default="error"
         Explicit policy for singular pooled scale or covariance. A pseudoinverse inverts
         nonzero covariance directions while leaving unresolved directions zero. This is
-        supported for Mahalanobis only; Euclidean replaces the metric.
+        supported for Mahalanobis only; ``"euclidean"`` replaces the metric.
 
     Returns
     -------
     numpy.ndarray
         Boolean selection mask. For every point in each class, its nearest point in the
         opposite class is marked. A single-class input returns an all-false mask.
+
+    Raises
+    ------
+    ValueError
+        If samples are not finite, labels are not one Boolean per row,
+        ``maximum_pairwise_distances`` is not a positive integer or None, or the metric
+        settings are invalid or singular under ``"error"``.
+    TypeError
+        If ``distance_options`` is not a mapping or None.
+    DistanceMetricError
+        If a distance is undefined or not representable.
+
+    Notes
+    -----
+    The block size changes memory use, not the result: each block uses the same fixed metric
+    parameters, and running minima keep the nearest point found so far. A tie keeps the
+    point with the lower index.
     """
 
     points = as_samples(samples)
@@ -165,19 +182,25 @@ def boundary_samples(
     metrics : sequence of str
         Distance metrics combined into the estimate.
     maximum_pairwise_distances : int | None, default=1000000
-        Maximum distance values stored in one metric block. ``None`` explicitly requests the
-        historical dense matrices.
+        Positive maximum count of distance values stored in one metric block. ``None``
+        stores each complete distance matrix in one block.
     degenerate_distance_policy : {"error", "euclidean", "pseudoinverse"}, default="error"
         Explicit singular-metric policy forwarded to each boundary selection.
 
     Returns
     -------
     numpy.ndarray
-        Boolean boundary-selection mask.
+        Boolean mask equal to the union of the :func:`closest_points_with_different_labels`
+        selections for ``metrics``. The defaults combine Euclidean, standardized Euclidean,
+        city-block, Chebyshev, and Mahalanobis distance.
 
-    Returns a Boolean mask equal to the union of :func:`closest_points_with_different_labels`
-    selections for ``metrics``. The defaults combine Euclidean, standardized Euclidean,
-    city-block, Chebyshev, and Mahalanobis distance.
+    Raises
+    ------
+    ValueError
+        If an input or a metric setting is invalid, as for
+        :func:`closest_points_with_different_labels`.
+    DistanceMetricError
+        If a distance is undefined or not representable.
     """
 
     points = as_samples(samples)
@@ -276,13 +299,30 @@ def prepare_distance_metric(
     Returns
     -------
     metric : str
-        Effective metric, including an explicitly selected Euclidean fallback.
+        Effective metric in lower case, including an explicitly selected Euclidean fallback.
+        The misspelling ``"chebychev"`` becomes ``"chebyshev"``.
     options : dict
         Fixed options suitable for scipy.spatial.distance.cdist.
 
+    Raises
+    ------
+    ValueError
+        If ``metric`` is not nonempty text, the policy is unknown, or the samples are not
+        finite. Also if a supplied ``V`` has the wrong shape or a variance that is not
+        positive and finite. Also if a supplied ``VI`` has the wrong shape, is not finite or
+        symmetric, or is not positive definite. Under ``"pseudoinverse"``, a positive
+        semidefinite ``VI`` is accepted. Also if an estimate is singular and the policy does
+        not resolve it: ``"error"``, or ``"pseudoinverse"`` with a standardized Euclidean
+        variance or a non-finite covariance.
+    TypeError
+        If ``distance_options`` is not a mapping or None.
+
+    Notes
+    -----
     User-supplied ``V`` and ``VI`` values remain authoritative. Otherwise the standardized
     variance or covariance inverse is derived exactly once from all reference and query rows
-    participating in a selection operation.
+    participating in a selection operation. The variance and covariance use the unbiased
+    ``n - 1`` divisor. Fewer than two rows give a zero estimate, which counts as singular.
     """
 
     if not isinstance(metric, str) or not metric:
@@ -361,11 +401,11 @@ def select_max_distance(
     distance_options: Mapping[str, object] | None = None,
     degenerate_distance_policy: str = "error",
 ) -> IntArray:
-    """Select query rows by repeatedly maximizing their nearest distance to references and
-    previously selected rows.
+    """Select query rows one at a time, each farthest from the references and earlier choices.
 
-    Each selection expands the reference set. Fixed metric parameters preserve the distance
-    scale throughout the selection.
+    Each step chooses the query row whose nearest distance to the current reference set is
+    largest. The chosen row then joins the reference set. Fixed metric parameters preserve the
+    distance scale throughout the selection.
 
     Normalization subtracts a coordinate offset and multiplies by a scale, an affine
     transformation. The next row is chosen from current distances without planning later
@@ -393,14 +433,22 @@ def select_max_distance(
     Returns
     -------
     numpy.ndarray
-        Query-row indices starting at zero for the first row in selection order, with each
-        choice made from the current reference set. Each chosen row maximizes its minimum
-        distance to references and earlier selections.
+        ``n_select`` distinct query-row indices starting at zero, in selection order. Each
+        chosen row maximizes its minimum distance to references and earlier selections.
+        A tie selects the lowest index.
 
     Raises
     ------
+    ValueError
+        If the widths differ, ``n_select`` is not an integer in ``[0, n_query]``, a point is
+        not finite, or the metric settings are invalid.
     DistanceMetricError
         If an implementation distance is undefined or unrepresentable.
+
+    Notes
+    -----
+    With no reference rows, every query row starts at infinite distance, so the first choice
+    is query row zero.
     """
 
     query_points = as_samples(query)
@@ -461,10 +509,11 @@ def sort_min_distance(
     distance_options: Mapping[str, object] | None = None,
     degenerate_distance_policy: str = "error",
 ) -> tuple[IntArray, FloatArray]:
-    """Construct paths by repeatedly choosing the nearest unvisited sample and select the path with
-    the smallest maximum segment.
+    """Order samples along a nearest-neighbor path with the smallest longest segment.
 
-    Try the configured starting rows. Each path visits every sample once.
+    From each tested starting row, build a path that repeatedly moves to the nearest unvisited
+    sample. Each path visits every sample once. Return the path whose longest segment is
+    shortest.
 
     Choosing the nearest available row at each step is a greedy rule: it uses the current choice
     without planning future segments. Comparing the tested starts improves this heuristic but
@@ -489,13 +538,15 @@ def sort_min_distance(
     Returns
     -------
     order : numpy.ndarray
-        Row order starting at zero for the first row of the best path from the tested
-        starts.
+        Row indices, starting at zero, of the best path from the tested starts.
     path_distance : numpy.ndarray
-        Distance from the preceding row; the first entry is zero.
+        Nonnegative distance from the preceding row; the first entry is zero.
 
     Raises
     ------
+    ValueError
+        If ``n_initial_points`` is not an integer, a point is not finite, or the metric
+        settings are invalid.
     DistanceMetricError
         If any implementation distance is undefined or unrepresentable.
 
@@ -503,7 +554,9 @@ def sort_min_distance(
     -----
     The default tries every input row. Reduce ``n_initial_points`` to bound traversal work at a
     possible cost in path quality. The effective count is clipped to the available rows, which
-    are tried in their given order.
+    are tried in their given order. Equal longest segments keep the earlier start, and equal
+    nearest distances choose the lower row index. The full pairwise distance matrix is kept in
+    memory, so memory grows with the square of the row count.
 
     Examples
     --------
@@ -607,18 +660,29 @@ def region_limit_line_search(
         Refined endpoint with a changed state. Rows without a sampled change are NaN.
         If ``region_criterion`` is absent, return ``None``.
 
+    Raises
+    ------
+    TypeError
+        If ``first_search`` is not a string.
+    ValueError
+        If the point and direction shapes disagree with the design space, a point or
+        direction is not finite, an initial point lies outside the design space,
+        ``max_iterations`` is not positive, ``first_search`` names no strategy, ``tolerance``
+        is not positive and finite, or the criterion does not return one Boolean per sample.
+
     Notes
     -----
-    Repeatedly halving the detected interval is bisection.
-    It preserves the endpoint states and narrows their bracket to the tolerance or iteration limit.
-    The initial state can be true or false.
-    Endpoint names refer to agreement with that initial state.
+    Repeatedly halving the detected interval is bisection. It preserves the endpoint states and
+    narrows their bracket to the tolerance or iteration limit. The initial state can be true or
+    false. Endpoint names refer to agreement with that initial state.
 
     To interpret the bracket as the nearest boundary, membership must change only once along
-    the bounded ray.
-    Multiple crossings or narrow intervals can lie between probes.
-    The search can then skip an earlier transition or miss every transition.
-    No sampled state change does not prove constant membership along the ray.
+    the bounded ray. Multiple crossings or narrow intervals can lie between probes. The search
+    can then skip an earlier transition or miss every transition. No sampled state change does
+    not prove constant membership along the ray.
+
+    Steps are measured in units of each direction vector, so the point at step ``s`` is
+    ``initial + s * direction``. A zero direction has a box-boundary step of zero.
     """
 
     initial = as_samples(initial_points)
@@ -629,6 +693,8 @@ def region_limit_line_search(
         raise ValueError("initial points must lie inside the design space")
     if max_iterations < 1:
         raise ValueError("max_iterations must be positive")
+    if not isinstance(first_search, str):
+        raise TypeError(f"first_search must be a string, not {type(first_search).__name__}")
     if first_search.casefold() not in {"bracketing", "linear", "none"}:
         raise ValueError("first_search must be 'bracketing', 'linear', or 'none'")
     if tolerance is not None and (not np.isfinite(tolerance) or tolerance <= 0.0):
@@ -707,11 +773,11 @@ def grow_positive_label_region(
     metric: str = "euclidean",
     degenerate_distance_policy: str = "error",
 ) -> tuple[FloatArray, BoolArray]:
-    """Move labeled samples radially relative to the positive-sample centroid, the mean of their
-    coordinate vectors.
+    """Grow and shrink samples radially about the positive-sample centroid, then relabel them.
 
-    Use normalized box coordinates for displacements and nearest-sample labeling so coordinate
-    units do not change the result.
+    The centroid is the mean of the positive samples' coordinate vectors. Use normalized box
+    coordinates for displacements and nearest-sample labeling so coordinate units do not
+    change the result.
 
     Parameters
     ----------
@@ -733,22 +799,32 @@ def grow_positive_label_region(
     Returns
     -------
     expanded_samples : numpy.ndarray
-        Unique original, outward-grown, and inward-shrunk points.
+        Unique original, outward-grown, and inward-shrunk points in physical coordinates,
+        sorted by ``numpy.unique``.
     expanded_labels : numpy.ndarray
-        Labels based on normalized distance to the nearest original positive sample.
+        True where the normalized distance to the nearest original positive sample is at
+        most ``growth_rate``.
+
+    Raises
+    ------
+    ValueError
+        If the sample width differs from ``design_space``, a sample lies outside it, a label
+        vector is invalid, no label is true, ``growth_rate`` is negative or not finite, or the
+        metric settings are invalid.
+    DistanceMetricError
+        If a labeling distance is undefined or not representable.
 
     Notes
     -----
-    Divide each centroid offset by the sum of its absolute coordinates to form a radial direction.
-    This sum is the L1 or Manhattan norm. Each nonzero direction has L1 norm one.
-    An unrestricted ray move therefore has L1 length ``growth_rate``.
-    Its Euclidean length can be smaller.
-    A direction [0.5, 0.5] with growth_rate 0.2 moves by [0.1, 0.1].
-    Box boundaries shorten moves, and points at the centroid keep zero displacement.
+    Divide each centroid offset by the sum of its absolute coordinates to form a radial
+    direction. This sum is the L1 or Manhattan norm. Each nonzero direction has L1 norm one.
+    An unrestricted ray move therefore has L1 length ``growth_rate``. Its Euclidean length can
+    be smaller. A direction [0.5, 0.5] with growth_rate 0.2 moves by [0.1, 0.1]. Box
+    boundaries shorten moves, and points at the centroid keep zero displacement.
 
     Compare each expanded point with its nearest original positive sample under ``metric``.
-    The same ``growth_rate`` is the acceptance threshold for that separate distance calculation.
-    Changing ``metric`` can change labels without changing the radial moves.
+    The same ``growth_rate`` is the acceptance threshold for that separate distance
+    calculation. Changing ``metric`` can change labels without changing the radial moves.
 
     Replacing coordinates below or above an allowed interval with its nearest endpoint is
     clipping. Coordinatewise clipping is the Euclidean projection onto an axis-aligned box: it
@@ -845,7 +921,26 @@ def _nearest_distances(
 
 
 def _labels(value: object, size: int) -> BoolArray:
-    """Require one Boolean label for each sample."""
+    """Require one Boolean label for each sample.
+
+    Parameters
+    ----------
+    value : array_like
+        Candidate label vector.
+    size : int
+        Number of samples.
+
+    Returns
+    -------
+    numpy.ndarray
+        Boolean vector with ``size`` entries.
+
+    Raises
+    ------
+    ValueError
+        If the labels do not have a Boolean data type, are not one-dimensional, or have
+        another length. Numeric zeros and ones are rejected; convert them to Boolean first.
+    """
     labels = np.asarray(value)
     if labels.dtype != np.bool_ or labels.ndim != 1 or labels.size != size:
         raise ValueError("labels must be a boolean vector with one entry per sample")
@@ -853,7 +948,31 @@ def _labels(value: object, size: int) -> BoolArray:
 
 
 def _criterion_state(criterion: RegionCriterion, samples: FloatArray) -> BoolArray:
-    """Extract the primary region-predicate output and require Boolean state values."""
+    """Extract the primary region-predicate output and require Boolean state values.
+
+    Parameters
+    ----------
+    criterion : callable
+        Region predicate called once with all ``samples``. A tuple result stores the
+        membership mask first; later entries are ignored.
+    samples : numpy.ndarray
+        Points to classify, one per row.
+
+    Returns
+    -------
+    numpy.ndarray
+        Flattened Boolean membership vector with one entry per sample.
+
+    Raises
+    ------
+    ValueError
+        If the mask does not have a Boolean data type or has another entry count.
+
+    Notes
+    -----
+    Requiring a Boolean data type keeps a numeric score, such as a signed distance, from being
+    read as a membership state.
+    """
     value = criterion(samples)
     if isinstance(value, tuple):
         value = value[0]

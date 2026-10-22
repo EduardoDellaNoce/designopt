@@ -1,9 +1,8 @@
-"""Check that the core and X-Ray workbook policies reject the same unsafe archive metadata.
+"""Check that the X-Ray workbook reader's archive limits reject unsafe archive metadata.
 
-designopt.core validates workbook archive members against a limits object. designopt.sso passes
-its X-Ray resource limits to the same validator. Controlled ZIP entries exercise duplicate
-names, encryption, expanded size, and compression ratio. These checks reject unsafe archives
-before a reader expands workbook data.
+The X-Ray workbook reader passes its ``InputLimits`` to the shared designopt.core archive
+validator. Controlled ZIP entries exercise duplicate names, encryption, expanded size, and
+compression ratio. These checks reject unsafe archives before a reader expands workbook data.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -17,15 +16,11 @@ import pytest
 
 from designopt.core import InputLimits
 from designopt.core.io import validate_archive_members
-from designopt.sso import XRayResourceLimits
 
 
-@pytest.mark.parametrize("limits", [InputLimits(), XRayResourceLimits()])
 @pytest.mark.parametrize("problem", ["duplicate", "encrypted", "expanded", "compression"])
-def test_archive_metadata_rejects_unsafe_entries(
-    limits: InputLimits | XRayResourceLimits,
-    problem: str,
-) -> None:
+def test_archive_metadata_rejects_unsafe_entries(problem: str) -> None:
+    limits = InputLimits()
     member = ZipInfo("xl/worksheets/sheet1.xml")
     member.file_size = 10
     member.compress_size = 10

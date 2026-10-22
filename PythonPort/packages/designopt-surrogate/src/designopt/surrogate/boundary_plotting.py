@@ -47,41 +47,43 @@ def plot_surrogate_boundary(
     model : RetainedPredictionModel
         Fitted model whose retained designs define the plotting bounds.
     performance_limit : float
-        Predicted measure level to locate.
+        Finite predicted measure level to locate. Only the three-dimensional route
+        checks finiteness. In one or two dimensions, a NaN or infinite level finds no
+        crossing and returns the empty result described below.
     measure_index : int, default=0
         Zero-based prediction column used for the boundary.
     fixed_variables : array_like, optional
         One value per design variable. NaN marks a free coordinate; one, two, or
         three coordinates must be free. All coordinates are free when omitted.
     interpolation_points : int, default=100
-        Number of grid coordinates along each free dimension; must be at least
-        two. The model predicts ``interpolation_points ** k`` designs for ``k`` free
+        Number of grid coordinates along each free dimension; must be at least two.
+        The model predicts ``interpolation_points ** k`` designs for ``k`` free
         coordinates. With three free coordinates and the default, this is one million
         predictions and about ``8 * 10**6 * (n_dimensions + 16)`` bytes of grid arrays.
     y_value : float, default=0.0
         Vertical coordinate used for the one-dimensional crossing markers.
+    domain_bounds : ndarray of shape (2, n_dimensions), optional
+        Finite ordered plotting bounds; defaults to training-data extrema.
     **artist_options : object
         Keyword properties forwarded to :meth:`Axes.plot` in one dimension,
         :meth:`Axes.contour` in two dimensions, or
         :class:`~mpl_toolkits.mplot3d.art3d.Poly3DCollection` in three.
 
-    domain_bounds : ndarray of shape (2, n_dimensions), optional
-        Finite ordered plotting bounds; defaults to training-data extrema.
-
     Returns
     -------
     tuple of matplotlib.artist.Artist
-        Created crossing-marker lines for one free dimension, the 2-D contour
-        set, or a one-element tuple holding the
-        three-dimensional isosurface collection. The tuple can be empty when the
-        requested level is not crossed.
+        One free dimension: the crossing-marker line, which has no points when the
+        level is not crossed. Two: the contour set, or an empty tuple when the
+        sampled prediction does not reach the level. Three: the isosurface
+        collection, which has no polygons when the level is not crossed.
 
     Raises
     ------
     RuntimeError
         If the model has no fitted design samples.
     ValueError
-        If interpolation_points, fixed_variables, domain_bounds, or the surface level is invalid.
+        If interpolation_points, fixed_variables, or domain_bounds is invalid, or if
+        the level is not finite with three free coordinates.
     IndexError
         If measure_index is outside the model prediction columns.
 

@@ -37,8 +37,8 @@ class ModelParameterSnapshotter[T](Protocol):
         Parameters
         ----------
         model : T
-            Fitted pre-update regression or classification model selected by
-            the snapshot policy; no unused fit/update capability is required.
+            Fitted pre-update regression or classification model selected by the
+            snapshot policy. The snapshotter needs no fit or update capability.
 
         Returns
         -------
@@ -65,13 +65,13 @@ class SnapshotMode(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class ActiveLearningSnapshotPolicy:
-    """Deterministic (reproducible for the same inputs) retention policy for pre-update
-    active-learning state.
+    """Choose the pre-update active-learning state that round records retain.
 
     ``METRICS_ONLY`` retains no extra model state and is the default.
-    ``PARAMETERS`` calls ``parameter_snapshotter`` at selected
-    iterations. ``CHECKPOINTS`` deep-copies full models at its interval, while
-    ``FULL_MODELS`` copies the full model at every iteration.
+    ``PARAMETERS`` calls ``parameter_snapshotter`` at selected iterations.
+    ``CHECKPOINTS`` deep-copies full models at its interval, while ``FULL_MODELS``
+    copies the full model at every iteration. The policy is deterministic
+    (reproducible for the same inputs): the same settings retain the same rounds.
 
     Parameters
     ----------
@@ -87,6 +87,16 @@ class ActiveLearningSnapshotPolicy:
         event of the final round already carries its snapshot.
     parameter_snapshotter : ModelParameterSnapshotter, optional
         Required only for ``PARAMETERS`` mode and rejected for other modes.
+
+    Raises
+    ------
+    TypeError
+        If ``mode`` is not a :class:`SnapshotMode`, ``cadence`` is not an integer
+        (Booleans are rejected), or ``retain_final`` is not Boolean.
+    ValueError
+        If ``cadence`` is not positive, if ``parameter_snapshotter`` is missing in
+        ``PARAMETERS`` mode or supplied in another mode, or if ``FULL_MODELS`` mode
+        has ``cadence`` other than 1 or ``retain_final=False``.
 
     Notes
     -----
@@ -139,16 +149,22 @@ class ActiveLearningSnapshotPolicy:
         Parameters
         ----------
         iteration : int
-            One-based iteration being recorded.
-        actual_final : bool, default=False
-            Whether this is the actual final round, including early termination.
+            One-based iteration being recorded, from 1 to ``total_iterations``.
         total_iterations : int
             Nonnegative total number of requested iterations.
+        actual_final : bool, default=False
+            Whether this is the actual final round, including early termination.
 
         Returns
         -------
         bool
             ``True`` when the configured policy retains this iteration.
+
+        Raises
+        ------
+        ValueError
+            If either count is not an integer, ``total_iterations`` is negative, or
+            ``iteration`` lies outside ``1..total_iterations``.
 
         Notes
         -----
@@ -176,19 +192,30 @@ class ActiveLearningSnapshotPolicy:
 
 
 def _resolve_snapshot_policy(
-    save_models: bool,
     snapshot_policy: ActiveLearningSnapshotPolicy | None,
 ) -> ActiveLearningSnapshotPolicy:
-    """Resolve save_models and the snapshot policy to one effective retention policy."""
+    """Return the effective snapshot policy of a trainer.
 
-    if not isinstance(save_models, bool):
-        raise TypeError("save_models must be bool")
+    Parameters
+    ----------
+    snapshot_policy : ActiveLearningSnapshotPolicy or None
+        Requested policy. None selects the default metrics-only policy.
+
+    Returns
+    -------
+    ActiveLearningSnapshotPolicy
+        The requested policy, or a new default policy.
+
+    Raises
+    ------
+    TypeError
+        If ``snapshot_policy`` is neither a policy nor None.
+    """
+
     if snapshot_policy is not None and not isinstance(
         snapshot_policy, ActiveLearningSnapshotPolicy
     ):
         raise TypeError("snapshot_policy must be ActiveLearningSnapshotPolicy or None")
-    if save_models:
-        return ActiveLearningSnapshotPolicy(SnapshotMode.FULL_MODELS)
     return ActiveLearningSnapshotPolicy() if snapshot_policy is None else snapshot_policy
 
 
@@ -267,16 +294,25 @@ class _RoundHistory[R]:
         The newest record when it carries pre-update model state and ``retain_final`` is
         true. Otherwise None.
     completed_rounds : int
-        Number of completed rounds, also when no record is stored.
+        Number of completed rounds, also when no record is stored. A completed round
+        evaluated at least one design and updated the model.
 
     Notes
     -----
     The trainers decide finality before each update, so the record of the final round
     already carries its snapshot when it reaches the sink. After the run,
     ``final_checkpoint`` is therefore the final round's record, or None in metrics-only
-    mode, with ``retain_final=False``, or when no round completes.
+    mode, with ``retain_final=False``, or when no round runs. A final round that
+    evaluated nothing still keeps its checkpoint, although it does not count as
+    completed.
     The trace is the sequence of completed-round records; streaming passes each record to
     a caller function as it completes.
+
+    A round that requested designs but evaluated none still produces a record. The record
+    shows what the round requested and why nothing was evaluated. The round does not
+    count as completed, because it neither added an observation nor changed the model.
+    Every trainer uses this one definition, so ``completed_rounds`` equals the number of
+    model updates after the initial fit.
     """
 
     retain_trace: bool
@@ -286,17 +322,21 @@ class _RoundHistory[R]:
     final_checkpoint: R | None = None
     completed_rounds: int = 0
 
-    def add(self, record: R, *, has_snapshot: bool = False) -> None:
-        """Count, store, and stream one completed round record.
+    def add(self, record: R, *, evaluated: bool, has_snapshot: bool = False) -> None:
+        """Store and stream one round record, and count it when the round completed.
 
         Parameters
         ----------
         record : R
-            Immutable record of the completed round.
+            Immutable record of the round.
+        evaluated : bool
+            The round evaluated at least one design and updated the model. Only such a
+            round increases ``completed_rounds``.
         has_snapshot : bool, default=False
             The record carries pre-update parameters or a model copy.
         """
-        self.completed_rounds += 1
+        if evaluated:
+            self.completed_rounds += 1
         if self.retain_trace:
             self.records.append(record)
         self.final_checkpoint = record if self.retain_final and has_snapshot else None

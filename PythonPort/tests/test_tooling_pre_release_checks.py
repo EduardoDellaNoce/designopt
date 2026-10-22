@@ -9,17 +9,23 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+import errno
+import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
-from collections.abc import Callable
+from collections.abc import Buffer, Callable, Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
+from typing import IO
 
 import pytest
 
 from tooling import qualification as checks
-from tooling.distributions import discover_distributions, write_checksums
+from tooling.distributions import discover_distributions
+from tooling.process_tree import owned_process
 from tooling.workspace import discover_workspace
 
 Executor = Callable[..., checks.StageResult]
@@ -29,7 +35,7 @@ def _executor(return_codes: dict[str, int] | None = None, *, archives: bool = Tr
     """Return a stage executor that writes a log and returns a controlled status.
 
     The ``artifacts`` stage also writes one wheel and one source archive per workspace
-    distribution and their ``SHA256SUMS``, as the Nox package session does.
+    distribution, as the Nox package session does.
     """
 
     def execute(
@@ -49,14 +55,11 @@ def _executor(return_codes: dict[str, int] | None = None, *, archives: bool = Tr
             versions = {
                 project.name: project.version for project in discover_workspace(checks.PYTHON_ROOT)
             }
-            files = []
             for distribution in discover_distributions(checks.PYTHON_ROOT):
                 stem = f"{distribution.name.replace('-', '_')}-{versions[distribution.name]}"
                 for suffix in ("-py3-none-any.whl", ".tar.gz"):
                     path = folder / (stem + suffix)
                     path.write_bytes(f"controlled {path.name}".encode())
-                    files.append(path)
-            write_checksums(folder, files)
         return checks.StageResult(
             name=name,
             command=command,
@@ -72,33 +75,82 @@ def _report(root: Path) -> dict[str, object]:
     return json.loads((root / "pre-release-report.json").read_text(encoding="utf-8"))
 
 
-def test_passing_stages_with_verified_archives_pass_the_package_checks(tmp_path: Path) -> None:
+def test_passing_stages_with_a_complete_archive_set_pass_the_package_checks(
+    tmp_path: Path,
+) -> None:
     assert checks.main(["--artifact-root", str(tmp_path)], stage_executor=_executor()) == 0
     report = _report(tmp_path)
     assert report["package_checks_passed"] is True
     assert report["support_qualified"] is False
-    assert {item["file"] for item in report["artifacts"]} == {
-        path.name for path in (tmp_path / "distributions").iterdir() if path.name != "SHA256SUMS"
-    }
+    assert set(report["archives"]) == {path.name for path in (tmp_path / "distributions").iterdir()}
 
 
-def test_changed_archive_bytes_fail_the_package_checks(tmp_path: Path) -> None:
-    def execute(*arguments: object, **options: object) -> checks.StageResult:
-        result = _executor()(*arguments, **options)
-        if Path(str(options["log_file"])).stem == "artifacts":
-            next((tmp_path / "distributions").glob("*.whl")).write_bytes(b"changed")
-        return result
-
-    assert checks.main(["--artifact-root", str(tmp_path)], stage_executor=execute) == 1
-    report = _report(tmp_path)
-    assert report["package_checks_passed"] is False
-    assert "differ" in str(report["artifact_error"])
-
-
-def test_missing_checksums_fail_the_package_checks(tmp_path: Path) -> None:
+def test_missing_archives_fail_the_package_checks(tmp_path: Path) -> None:
     executor = _executor(archives=False)
     assert checks.main(["--artifact-root", str(tmp_path)], stage_executor=executor) == 1
     assert _report(tmp_path)["package_checks_passed"] is False
+
+
+def _storage_with_failed_cleanup(root: Path) -> Callable[..., AbstractContextManager[Path]]:
+    """Return a replacement for the private execution storage whose removal always fails.
+
+    The removal fails after success and after an exception, as a real cleanup runs on every
+    exit path.
+    """
+
+    @contextmanager
+    def storage(parent: Path | None = None, **_options: object) -> Iterator[Path]:
+        root.mkdir()
+        try:
+            yield root
+        finally:
+            raise PermissionError("controlled cleanup failure")
+
+    return storage
+
+
+def test_cleanup_failure_cannot_leave_a_passed_package_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Every stage passes, but removing the private execution folder fails afterward.
+
+    The final report and the success message come only after that removal, so the report
+    records the failure and cannot pass.
+    """
+
+    storage = _storage_with_failed_cleanup(tmp_path / "execution")
+    monkeypatch.setattr(checks, "qualification_storage", storage)
+    artifacts = tmp_path / "artifacts"
+    with pytest.raises(PermissionError, match="controlled cleanup failure"):
+        checks.main(["--artifact-root", str(artifacts)], stage_executor=_executor())
+    report = _report(artifacts)
+    assert report["passed"] is False
+    assert report["package_checks_passed"] is False
+    assert report["terminal_failure"]["type"] == "PermissionError"
+    assert "Pre-release checks passed" not in capsys.readouterr().out
+
+
+def test_cleanup_failure_after_an_interrupted_stage_records_both_failures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stage raises, and then removing the private execution folder also fails.
+
+    The final report keeps the stage error, records the cleanup failure, and cannot pass.
+    """
+
+    def interrupted(*_arguments: object, **_options: object) -> checks.StageResult:
+        raise RuntimeError("controlled stage failure")
+
+    storage = _storage_with_failed_cleanup(tmp_path / "execution")
+    monkeypatch.setattr(checks, "qualification_storage", storage)
+    artifacts = tmp_path / "artifacts"
+    with pytest.raises(PermissionError, match="controlled cleanup failure"):
+        checks.main(["--artifact-root", str(artifacts)], stage_executor=interrupted)
+    report = _report(artifacts)
+    assert report["passed"] is False
+    assert report["terminal_failure"]["type"] == "PermissionError"
+    assert report["stages"][0]["status"] == "infrastructure_failed"
+    assert "controlled stage failure" in report["stages"][0]["error"]
 
 
 def test_failed_stage_stops_the_run_and_keeps_its_log(tmp_path: Path) -> None:
@@ -126,13 +178,21 @@ def test_run_with_every_stage_skipped_is_a_diagnostic_that_cannot_pass(tmp_path:
     assert all(stage["status"] == "skipped" for stage in report["stages"])
 
 
-def test_unknown_stage_name_replaces_an_earlier_passed_report(tmp_path: Path) -> None:
-    (tmp_path / "pre-release-report.json").write_text('{"package_checks_passed": true}\n')
+def test_unknown_stage_name_writes_a_report_that_cannot_pass(tmp_path: Path) -> None:
     arguments = ["--artifact-root", str(tmp_path), "--skip-stage", "not-a-stage"]
     assert checks.main(arguments, stage_executor=_executor()) == 2
     report = _report(tmp_path)
     assert report["package_checks_passed"] is False
     assert all(stage["status"] == "not_run" for stage in report["stages"])
+
+
+def test_artifact_folder_with_an_earlier_report_is_refused(tmp_path: Path) -> None:
+    """An earlier report stays unchanged, and no stage runs, so it cannot mix with this run."""
+    earlier = '{"package_checks_passed": true}\n'
+    (tmp_path / "pre-release-report.json").write_text(earlier, encoding="utf-8")
+    assert checks.main(["--artifact-root", str(tmp_path)], stage_executor=_executor()) == 2
+    assert (tmp_path / "pre-release-report.json").read_text(encoding="utf-8") == earlier
+    assert not (tmp_path / "logs").exists()
 
 
 @pytest.mark.parametrize(
@@ -153,7 +213,9 @@ def test_interrupted_stage_is_recorded_before_the_exception_propagates(
     assert report["stages"][0]["status"] == status
 
 
-def test_stage_deadline_returns_124_and_keeps_the_log(tmp_path: Path) -> None:
+def test_stage_deadline_returns_124_and_keeps_the_output_on_console_and_in_log(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     command = (
         sys.executable,
         "-c",
@@ -166,6 +228,85 @@ def test_stage_deadline_returns_124_and_keeps_the_log(tmp_path: Path) -> None:
     assert result.status == "timed_out"
     assert result.return_code == 124
     assert "started" in log_file.read_text(encoding="utf-8")
+    assert "started" in capsys.readouterr().out
+
+
+def test_stage_whose_output_cannot_be_logged_is_an_infrastructure_failure(tmp_path: Path) -> None:
+    """The command succeeds, but its output cannot be saved, so the stage cannot pass.
+
+    The log is the evidence of a stage. The controlled log opens on a device where each
+    write fails, as on a full disk.
+    """
+
+    class FullDevice(io.BytesIO):
+        """Accept the opening of a stage log, then reject each write."""
+
+        def write(self, data: Buffer, /) -> int:
+            raise OSError(errno.ENOSPC, "controlled full device")
+
+    class LogOnFullDevice(Path):
+        """Name a stage log whose binary writing goes to the full device."""
+
+        def open(
+            self,
+            mode: str = "r",
+            buffering: int = -1,
+            encoding: str | None = None,
+            errors: str | None = None,
+            newline: str | None = None,
+        ) -> IO[bytes] | IO[str]:
+            if mode == "wb":
+                return FullDevice()
+            return super().open(mode, buffering, encoding, errors, newline)
+
+    result = checks.run_stage(
+        "Unsaved output",
+        (sys.executable, "-c", "print('evidence')"),
+        dict(os.environ),
+        timeout_seconds=60,
+        log_file=LogOnFullDevice(tmp_path / "logs" / "unsaved.log"),
+    )
+    assert result.status == "infrastructure_failed"
+    assert result.return_code == 0
+    assert result.error is not None
+    assert "log write failed" in result.error
+
+
+def test_command_that_cannot_start_returns_127(tmp_path: Path) -> None:
+    result = checks.run_stage(
+        "Missing command",
+        ("designopt-command-that-does-not-exist",),
+        dict(os.environ),
+        timeout_seconds=60,
+        log_file=tmp_path / "logs" / "missing.log",
+    )
+    assert result.status == "failed"
+    assert result.return_code == 127
+
+
+def test_process_cleanup_timeout_is_an_infrastructure_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cleanup deadline is an ``OSError`` subclass, but it must not read as exit status 127."""
+
+    @contextmanager
+    def cleanup_times_out(
+        command: Sequence[str], *, cwd: Path, env: Mapping[str, str], stdout: int | None = None
+    ) -> Iterator[subprocess.Popen[bytes]]:
+        with owned_process(command, cwd=cwd, env=env, stdout=stdout) as process:
+            yield process
+        raise TimeoutError("controlled cleanup deadline")
+
+    monkeypatch.setattr(checks, "owned_process", cleanup_times_out)
+    result = checks.run_stage(
+        "Clean exit",
+        (sys.executable, "-c", "pass"),
+        dict(os.environ),
+        timeout_seconds=60,
+        log_file=tmp_path / "logs" / "clean.log",
+    )
+    assert result.status == "infrastructure_failed"
+    assert result.return_code is None
 
 
 def test_stages_run_with_private_storage_outside_the_artifact_folder(tmp_path: Path) -> None:
@@ -190,8 +331,6 @@ def test_stages_run_with_private_storage_outside_the_artifact_folder(tmp_path: P
         assert temporary.is_relative_to(scratch)
         assert not temporary.is_relative_to(artifacts)
         assert environment["TMPDIR"] == environment["TMP"] == environment["TEMP"]
-        if "--envdir" in command:
-            assert Path(command[command.index("--envdir") + 1]) == observed["root"]
         return execute_controlled(
             name, command, environment, timeout_seconds=timeout_seconds, log_file=log_file
         )
@@ -213,13 +352,10 @@ def test_package_verdict_requires_every_required_stage_and_a_complete_archive_se
         for definition in checks.stage_commands(Path("controlled"))
     ]
     archives = [
-        {"file": name}
-        for name in (
-            "first-1.0-py3-none-any.whl",
-            "first-1.0.tar.gz",
-            "second-2.0-py3-none-any.whl",
-            "second-2.0.tar.gz",
-        )
+        "first-1.0-py3-none-any.whl",
+        "first-1.0.tar.gz",
+        "second-2.0-py3-none-any.whl",
+        "second-2.0.tar.gz",
     ]
     release = checks.RELEASE_QUALIFICATION_MODE
     projects = ("first", "second")

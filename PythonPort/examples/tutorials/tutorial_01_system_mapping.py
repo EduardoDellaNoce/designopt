@@ -1,7 +1,6 @@
 """Tutorial 01: predict model outputs for multiple design rows in one call.
 
-A bottom-up mapping converts design variables and shared parameters into performance
-measures.
+A bottom-up mapping converts design variables and shared parameters into performance measures.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -21,8 +20,7 @@ def euclidean_distance(designs: FloatArray, target: FloatArray) -> FloatArray:
     """Return each design's Euclidean distance from the shared target point.
 
     Subtract the target from every row and take the Euclidean vector norm.
-    The output retains one column to satisfy the mapping interface for one performance
-    measure.
+    The output retains one column to satisfy the mapping interface for one performance measure.
 
     Parameters
     ----------
@@ -35,8 +33,7 @@ def euclidean_distance(designs: FloatArray, target: FloatArray) -> FloatArray:
     -------
     ndarray of shape (n_samples, 1)
         One Euclidean distance (L2 norm) per design. The retained singleton column
-        satisfies the
-        bottom-up mapping interface for one performance measure.
+        satisfies the bottom-up mapping interface for one performance measure.
 
     Notes
     -----
@@ -74,9 +71,15 @@ def run() -> FloatArray:
         parameter_mode="single",
     )
     result = mapping.response(np.array([[0.0, 0.0, 0.0], [1.0, 1.0, 1.0], [2.0, 1.0, 1.0]]))
-    assert result.performance is not None
+    if result.performance is None:
+        raise RuntimeError("the distance mapping must return a performance column")
     return result.performance
 
 
 if __name__ == "__main__":
+    print("Mapped distances:")
     print(run())
+    # Hand calculation: |[0,0,0] - [1,1,1]| = sqrt(3), the target itself gives 0,
+    # and [2,1,1] differs from the target by 1 in one coordinate.
+    print("Hand-computed distances [sqrt(3), 0, 1]:")
+    print(np.array([[np.sqrt(3.0)], [0.0], [1.0]]))

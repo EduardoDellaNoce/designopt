@@ -1,8 +1,7 @@
 """Find a candidate box inside a spherical region and validate it with independent samples.
 
-Optimization and validation use separate random generators. The validation fraction
-describes
-sampled feasibility.
+Optimization and validation use separate random generators.
+The validation fraction describes sampled feasibility.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -10,29 +9,29 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+import logging
+
 import numpy as np
 
-from designopt.sso import Box, BoxSsoOptions, MappingEvaluator, optimize_box
+from designopt.core.geometry import Box
+from designopt.sso import BoxSsoOptions, MappingEvaluator, optimize_box
 
 
 def run() -> tuple[Box, float]:
     """Search for a box inside the unit sphere and return an independent validation fraction.
 
     Squared distance from the origin defines acceptable designs by ``sum(x**2) <= 1``.
-    Solution Space Optimization (SSO) searches inside ``[-1.25, 1.25] ** 3`` with a seeded (using a
-    specified random-generator initial value)
-    generator.
+    Solution Space Optimization (SSO) searches inside ``[-1.25, 1.25] ** 3``.
+    Its random generator starts from a fixed seed, the initial generator value, so the box repeats.
     A second generator draws validation samples from the returned box.
-    Finite samples support an empirical result; they cannot prove that every point is
-    feasible.
+    Finite samples support an empirical result; they cannot prove that every point is feasible.
 
     Returns
     -------
     solution : Box
         Candidate three-dimensional axis-aligned solution box.
     validation_purity : float
-        Fraction of 10,000 independent uniform box samples inside the unit
-        sphere.
+        Fraction of 10,000 independent uniform box samples inside the unit sphere.
 
     Notes
     -----
@@ -67,6 +66,9 @@ def run() -> tuple[Box, float]:
 
 
 if __name__ == "__main__":
+    # The library writes progress records but adds no log handlers.
+    # Display the INFO records, one per iteration, while the search runs.
+    logging.basicConfig(level=logging.INFO)
     solution, validation_purity = run()
     print(solution.as_array())
     print(f"validation purity: {validation_purity:.4f}")

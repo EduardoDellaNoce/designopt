@@ -12,7 +12,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import pickle
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import fields, is_dataclass
 from typing import Any
 
@@ -21,21 +21,16 @@ import pytest
 from numpy.typing import NDArray
 
 from designopt.core.arrays import ImmutableArrayRecord
-from designopt.sso import (
-    DesignLabels,
-    DesignVariable,
-    QuantityOfInterest,
-    XRayDomain,
-    XRaySession,
-)
+from designopt.sso import DesignLabels
 from designopt.sso.family import (
     AssignmentScheme,
     BoxCommonality,
     BoxGrouping,
     CommonDesignResult,
     IntervalGrouping,
-    OptimizationResult,
+    SubproblemResult,
 )
+from designopt.sso.xray import DesignVariable, QuantityOfInterest, XRayDomain, XRaySession
 
 
 def _arrays_in(value: object) -> list[NDArray[Any]]:
@@ -55,39 +50,57 @@ def _arrays_in(value: object) -> list[NDArray[Any]]:
     return []
 
 
+type _CallerArray = Callable[[object], NDArray[Any]]
+
+
 @pytest.mark.parametrize(
-    "record",
+    "build",
     [
-        CommonDesignResult(
+        lambda caller: CommonDesignResult(
             True,
-            np.array([0.5]),
+            caller([0.5]),
             0.0,
             1,
-            lower_bounds=np.array([0.0]),
-            upper_bounds=np.array([1.0]),
-            certificate={"witnesses": [np.array([0.5])]},
+            lower_bounds=caller([0.0]),
+            upper_bounds=caller([1.0]),
+            certificate={"witnesses": [caller([0.5])]},
         ),
-        OptimizationResult(np.array([0.5]), 0.0),
-        IntervalGrouping(AssignmentScheme((0,)), np.array([[0.0], [1.0]])),
-        BoxCommonality(np.array([[True]]), np.array([[0.0]]), np.array([[1.0]])),
-        BoxGrouping(AssignmentScheme((0,)), np.array([[[0.0]], [[1.0]]])),
+        lambda caller: SubproblemResult(caller([0.5]), 0.0),
+        lambda caller: IntervalGrouping(AssignmentScheme((0,)), caller([[0.0], [1.0]])),
+        lambda caller: BoxCommonality(caller([[True]]), caller([[0.0]]), caller([[1.0]])),
+        lambda caller: BoxGrouping(AssignmentScheme((0,)), caller([[[0.0]], [[1.0]]])),
     ],
-    ids=lambda record: type(record).__name__,
+    ids=[
+        "CommonDesignResult",
+        "SubproblemResult",
+        "IntervalGrouping",
+        "BoxCommonality",
+        "BoxGrouping",
+    ],
 )
-def test_family_records_store_owning_read_only_arrays_before_and_after_pickle(
-    record: ImmutableArrayRecord,
+def test_family_records_store_independent_read_only_arrays_before_and_after_pickle(
+    build: Callable[[_CallerArray], ImmutableArrayRecord],
 ) -> None:
+    """Stored arrays are read-only and share no memory with the caller's arrays."""
+    sources: list[NDArray[Any]] = []
+
+    def caller(values: object) -> NDArray[Any]:
+        """Create one caller-owned array and remember it."""
+        sources.append(np.array(values))
+        return sources[-1]
+
+    record = build(caller)
     for stored in (record, pickle.loads(pickle.dumps(record))):
         arrays = _arrays_in(stored)
         assert arrays
         assert all(not array.flags.writeable for array in arrays)
-        assert all(array.flags.owndata for array in arrays)
+        assert not any(np.shares_memory(array, source) for array in arrays for source in sources)
 
 
-def test_optimization_result_retains_the_optimizer_output_identity() -> None:
+def test_subproblem_result_retains_the_optimizer_output_identity() -> None:
     """The documented optimizer payload remains a caller-owned object."""
     optimizer_output = {"raw": np.array([2.0])}
-    result = OptimizationResult(np.array([0.0]), 0.0, optimizer_output)
+    result = SubproblemResult(np.array([0.0]), 0.0, optimizer_output)
     assert result.output is optimizer_output
 
 

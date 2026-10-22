@@ -1,31 +1,28 @@
 """Minimize unconstrained residuals with adaptive Levenberg-Marquardt damping.
 
-Accept one initial point and a residual model with optional analytic Jacobian.
-Return the accepted design, residual vector, half-squared cost, counts, and
-model-agreement records.
-Accept a trial only when its true cost decreases and its agreement ratio
-exceeds the configured threshold.
-If a trial is rejected, retain the current point and its residual
-linearization.
-Check the residual gradient before reporting convergence.
+Accept one initial point and a residual model with optional analytic Jacobian. Return the accepted
+design, residual vector, half-squared cost, counts, and model-agreement records. Accept a trial only
+when its true cost decreases and its agreement ratio exceeds the configured threshold. If a trial is
+rejected, retain the current point and its residual linearization. Check the residual gradient
+before reporting convergence.
 
-The model ``r(x+p) ≈ r + Jp`` gives ``(J.T@J + damping*I)p = -J.T@r``.
-Solve the equivalent augmented least-squares model ``[J; sqrt(damping)*I] p ≈
-[-r; 0]``.
-This calculation avoids forming the normal equations and supports
-rank-deficient Jacobians.
-Large damping gives shorter steps close to gradient descent; small damping
-approaches Gauss-Newton.
-Compare actual cost reduction with reduction predicted by the undamped residual
-model.
-Poor agreement increases damping, and good agreement decreases it.
-Isotropic damping applies one scale to all coordinates, so callers must choose
-suitable variable units.
+The model ``r(x+p) ≈ r + Jp`` gives ``(J.T@J + damping*I)p = -J.T@r``. Solve the equivalent
+augmented least-squares model ``[J; sqrt(damping)*I] p ≈ [-r; 0]``. This calculation avoids forming
+the normal equations and supports rank-deficient Jacobians. Large damping gives shorter steps close
+to gradient descent; small damping approaches Gauss-Newton. Compare actual cost reduction with
+reduction predicted by the undamped residual model. Poor agreement increases damping, and good
+agreement decreases it. Isotropic damping applies one scale to all coordinates, so callers must
+choose suitable variable units.
 
 Rank deficiency means fewer independent rows or columns than the smaller matrix dimension.
 Normal equations multiply by J.T and can worsen numerical conditioning. Ill-conditioning means
 small input errors can cause large solution changes.
 Isotropic damping uses the same added curvature in every coordinate.
+
+This solver has no design bounds and no ``evaluation_budget``: a
+LeastSquaresProblem holds neither, and no accounting boundary wraps the solver.
+Its own evaluator counts the residual and Jacobian work; ``max_iterations`` limits the attempts.
+The result's ``elapsed_seconds`` is the wall-clock time of this solver loop.
 
 Examples
 --------
@@ -48,9 +45,11 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from dataclasses import dataclass
+from time import perf_counter
 
 import numpy as np
 
+from designopt.core.arrays import FloatArray
 from designopt.point.least_squares import (
     LeastSquaresOptions,
     LeastSquaresProblem,
@@ -58,7 +57,7 @@ from designopt.point.least_squares import (
     _LeastSquaresEvaluator,
     _residual_cost,
 )
-from designopt.point.problem import FloatArray, _normalize_real_fields
+from designopt.point.problem import _normalize_real_fields
 from designopt.point.results import GradientIteration, OptimizationStatus, _retain_history
 
 
@@ -66,16 +65,12 @@ from designopt.point.results import GradientIteration, OptimizationStatus, _reta
 class LevenbergMarquardtOptions(LeastSquaresOptions):
     """Configure Levenberg-Marquardt damping and inherited least-squares controls.
 
-    Default initial_damping=1e-3 lies between minimum_damping=1e-15 and
-    maximum_damping=1e15.
-    Require all three damping values positive and finite.
-    If the agreement ratio is below 0.25, multiply damping by damping_increase,
-    default 4.
-    If the ratio is above 0.75, multiply damping by damping_decrease, default 0.5.
-    Clamp damping to the configured limits.
-    acceptance_threshold defaults to 1e-4 and must lie in [0, 0.25).
-    Rejected attempts at maximum damping stop without success.
-    LeastSquaresOptions supplies iteration, gradient, step, numerical Jacobian, and
+    Default initial_damping=1e-3 lies between minimum_damping=1e-15 and maximum_damping=1e15.
+    Require all three damping values positive and finite. If the agreement ratio is below 0.25,
+    multiply damping by damping_increase, default 4. If the ratio is above 0.75, multiply damping by
+    damping_decrease, default 0.5. Clamp damping to the configured limits. acceptance_threshold
+    defaults to 1e-4 and must lie in [0, 0.25). Rejected attempts at maximum damping stop without
+    success. LeastSquaresOptions supplies iteration, gradient, step, numerical Jacobian, and
     retention controls.
 
     Damping penalizes squared step length in the residual linearization.
@@ -124,14 +119,11 @@ class LevenbergMarquardtOptions(LeastSquaresOptions):
 class LevenbergMarquardtIteration(GradientIteration):
     """Record one damped residual trial and its cost-model agreement.
 
-    residuals, jacobian, and gradient belong to starting_point.
-    search_direction reaches trial_point, while point stores the accepted endpoint.
-    step_size is one on acceptance and zero on rejection; a rejected point equals
-    its start.
-    damping generated the trial, and next_damping is the updated control.
-    predicted_reduction uses the undamped residual model.
-    actual_reduction and agreement_ratio use the true trial cost, including
-    rejected trials.
+    residuals, jacobian, and gradient belong to starting_point. search_direction reaches
+    trial_point, while point stores the accepted endpoint. step_size is one on acceptance and zero
+    on rejection; a rejected point equals its start. damping generated the trial, and next_damping
+    is the updated control. predicted_reduction uses the undamped residual model. actual_reduction
+    and agreement_ratio use the true trial cost, including rejected trials.
     """
 
     residuals: FloatArray
@@ -149,17 +141,13 @@ class LevenbergMarquardtIteration(GradientIteration):
 def levenberg_marquardt(
     problem: LeastSquaresProblem, *, options: LevenbergMarquardtOptions | None = None
 ) -> LeastSquaresResult:
-    """Minimize half the squared residual norm with adaptive Levenberg-Marquardt
-    damping.
+    """Minimize half the squared residual norm with adaptive Levenberg-Marquardt damping.
 
-    Use the supplied options or their defaults and the problem's analytic or
-    numerical residual Jacobian.
-    Solve an augmented least-squares model to penalize long steps without forming
-    normal equations.
-    Accept only a decreasing trial with sufficient actual-to-predicted agreement.
-    Return the retained endpoint, residuals, counts, and accepted/rejected model
-    records.
-    A sufficiently small residual gradient is required for convergence.
+    Use the supplied options or their defaults and the problem's analytic or numerical residual
+    Jacobian. Solve an augmented least-squares model to penalize long steps without forming normal
+    equations. Accept only a decreasing trial with sufficient actual-to-predicted agreement. Return
+    the retained endpoint, residuals, counts, and accepted/rejected model records. A sufficiently
+    small residual gradient is required for convergence.
 
     Damping adds a penalty on squared step length to the linear residual model. This stabilization
     by an added penalty is regularization.
@@ -173,14 +161,18 @@ def levenberg_marquardt(
     options : LevenbergMarquardtOptions | None
         Residual-gradient convergence, numerical differentiation, damping, and history controls.
 
+    The solver has no design bounds and no ``evaluation_budget``; ``max_iterations`` limits
+    its work.
+
     Returns
     -------
     LeastSquaresResult
-        Residual vector and half-squared cost, callback counts, and read-only
+        Residual vector and half-squared cost, callback counts, elapsed time, and read-only
         model-agreement records for all retained accepted or rejected attempts.
     """
     if not isinstance(problem, LeastSquaresProblem):
         raise TypeError("levenberg_marquardt requires LeastSquaresProblem.")
+    started = perf_counter()
     options = LevenbergMarquardtOptions() if options is None else options
     if not isinstance(options, LevenbergMarquardtOptions):
         raise TypeError("options must be LevenbergMarquardtOptions.")
@@ -253,7 +245,7 @@ def levenberg_marquardt(
                 step_accepted=accepted,
             )
         )
-        _retain_history(history, options.history_stride)
+        _retain_history(history, options.history_stride, options.history_limit)
         completed_iterations = iteration
         small_step = np.linalg.norm(step) <= options.step_tolerance * (
             1.0 + np.linalg.norm(current)
@@ -295,4 +287,5 @@ def levenberg_marquardt(
         n_iterations=completed_iterations,
         counts=evaluator.counts(),
         history=tuple(history),
+        elapsed_seconds=perf_counter() - started,
     )

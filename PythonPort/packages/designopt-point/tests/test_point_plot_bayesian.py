@@ -10,7 +10,6 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -24,20 +23,6 @@ from point_plot_fixtures import bayesian_stage_result
 from designopt.point.methods.bayesian_optimization import BayesianOptions, bayesian_optimization
 from designopt.point.plotting import PlotOptions, plot_bayesian, plot_bayesian_progress_1d
 from designopt.point.problem import OptimizationProblem
-
-
-@pytest.fixture(autouse=True)
-def owned_figures() -> Iterator[None]:
-    """Close only the figures that the current test creates.
-
-    Cleanup runs after success or failure. Figures that existed before the test stay open.
-    """
-    existing = set(plt.get_fignums())
-    try:
-        yield
-    finally:
-        for number in set(plt.get_fignums()) - existing:
-            plt.close(number)
 
 
 def test_acquisition_uses_an_independent_nonnegative_scale() -> None:
@@ -153,7 +138,7 @@ def test_invalid_requests_and_the_snapshot_save_hook() -> None:
             max_iterations=1,
             initial_evaluations=3,
             trial_batch_size=2,
-            generator=np.random.default_rng(32),
+            rng=np.random.default_rng(32),
         ),
     )
     with pytest.raises(ValueError, match="one design variable"):

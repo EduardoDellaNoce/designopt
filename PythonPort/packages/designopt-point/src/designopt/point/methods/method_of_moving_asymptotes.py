@@ -1,31 +1,20 @@
 """Solve smooth constrained problems with the Method of Moving Asymptotes (MMA).
 
-Accept one continuous initial design, finite bounds, configured residuals, and
-optional derivative/subproblem callbacks.
-Return accepted endpoints, evaluator objectives, actual residuals, counts, and
-iteration records.
-Use SciPy sequential least squares programming (SLSQP) for each subproblem
-unless a callback replaces it.
-The public mma_subproblem solves one subproblem from its approximation coefficients
-with the same solver path.
-Final feasibility and default stationarity verification qualify convergence
-after objective stagnation.
-The stationarity check searches linearized feasible directions for significant first-order objective
-decrease.
+Accept one continuous initial design, finite bounds, configured residuals, and optional
+derivative/subproblem callbacks. Return accepted endpoints, evaluator objectives, actual residuals,
+counts, and iteration records. Use SciPy sequential least squares programming (SLSQP) for each
+subproblem unless a callback replaces it. The public mma_subproblem solves one subproblem from its
+approximation coefficients with the same solver path. Final feasibility and default stationarity
+verification qualify convergence after objective stagnation. The stationarity check searches
+linearized feasible directions for significant first-order objective decrease.
 
-Approximate each objective/inequality row by sum(p/(U-x) + q/(x-L)) + r.
-Match its current value and gradient; positive derivatives contribute to p and
-negative derivatives to q.
-After two steps, shrink asymptote distances for changing motion signs and relax
-them otherwise.
-Move bounds keep candidates away from the reciprocal poles, where a denominator
-becomes zero.
-Linearize equalities about the current point.
-Fixed coordinates retain their bound value and use a finite unit asymptote
-span.
-Bound-aware numerical derivatives are zero for fixed coordinates, so their
-reciprocal arithmetic remains defined.
-The approximations describe local behavior and do not certify global
+Approximate each objective/inequality row by sum(p/(U-x) + q/(x-L)) + r. Match its current value and
+gradient; positive derivatives contribute to p and negative derivatives to q. After two steps,
+shrink asymptote distances for changing motion signs and relax them otherwise. Move bounds keep
+candidates away from the reciprocal poles, where a denominator becomes zero. Linearize equalities
+about the current point. Fixed coordinates retain their bound value and use a finite unit asymptote
+span. Bound-aware numerical derivatives are zero for fixed coordinates, so their reciprocal
+arithmetic remains defined. The approximations describe local behavior and do not certify global
 optimality.
 
 Examples
@@ -57,32 +46,29 @@ from functools import partial
 from typing import Any
 
 import numpy as np
+from numpy.typing import ArrayLike
 from scipy.optimize import minimize
 
-from designopt.core.arrays import ImmutableArrayRecord
-from designopt.core.numdiff import DerivativePolicy
+from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
+from designopt.core.validation import validate_integer
 from designopt.point._accounting import account_evaluations
-from designopt.point.methods._constrained import (
-    ConstraintConvergence,
+from designopt.point.differentiation import DerivativePolicy
+from designopt.point.methods._gradient import (
     GradientFunction,
+    _gradient,
+    _single_initial_point,
+)
+from designopt.point.methods.constrained import (
+    ConstraintConvergence,
     JacobianFunction,
     StationarityOptions,
     _constrained_has_converged,
     _constrained_result,
     _jacobians,
     _objective_evaluator,
-    _objective_gradient,
     _required_constraints,
-    _single_initial,
 )
-from designopt.point.options import _validate_integer
-from designopt.point.problem import (
-    Bounds,
-    FloatArray,
-    OptimizationProblem,
-    _as_real_array,
-    _normalize_real_fields,
-)
+from designopt.point.problem import Bounds, OptimizationProblem, _normalize_real_fields
 from designopt.point.results import (
     ConstrainedIteration,
     ConstrainedOptimizationResult,
@@ -94,16 +80,13 @@ from designopt.point.results import (
 
 @dataclass(frozen=True, slots=True, eq=False)
 class MmaOptions(ImmutableArrayRecord):
-    """Configure Method of Moving Asymptotes (MMA) local approximations and subproblem
-    solves.
+    """Configure Method of Moving Asymptotes (MMA) local approximations and subproblem solves.
 
-    Default to 1000 iterations, tolerance=1e-6, and initial_asymptote_fraction=1.
-    Use asymptote_update=0.7 to shrink changing-sign motion and its inverse power
-    for relaxation.
-    Default asymptote_relaxation_exponent=0.5 controls that relaxation.
-    move_limit_fraction=0.1 keeps move bounds strictly inside asymptotes.
-    Allow 200 iterations in the default reciprocal subproblem solver.
-    StationarityOptions verifies feasible local descent before accepting a
+    Default to 1000 iterations, tolerance=1e-6, and initial_asymptote_fraction=1. Use
+    asymptote_update=0.7 to shrink changing-sign motion and its inverse power for relaxation.
+    Default asymptote_relaxation_exponent=0.5 controls that relaxation. move_limit_fraction=0.1
+    keeps move bounds strictly inside asymptotes. Allow 200 iterations in the default reciprocal
+    subproblem solver. StationarityOptions verifies feasible local descent before accepting a
     stagnation-based convergence claim.
 
     An asymptote is a coordinate where a reciprocal model term would diverge.
@@ -120,11 +103,12 @@ class MmaOptions(ImmutableArrayRecord):
         linear programs. Enable verification by default.
     history_stride : int
         Retain the first and latest completed iterations, and every history_stride iterations.
+        A positive integer.
     history_limit : int | None
         Positive optional limit on retained records. Keep the latest selected records.
         Retention does not change counts or completed iterations.
     max_iterations : int
-        Maximum number of algorithm iterations.
+        Maximum number of algorithm iterations. A nonnegative integer.
     tolerance : float
         Absolute objective-change convergence tolerance.
     initial_asymptote_fraction : float
@@ -132,16 +116,16 @@ class MmaOptions(ImmutableArrayRecord):
         point, as a fraction of the variable's bounded range.
     asymptote_update : float
         Shrink factor for changing motion signs. Otherwise, relax distances
-        by (1/asymptote_update)**asymptote_relaxation_exponent.
+        by (1/asymptote_update)**asymptote_relaxation_exponent. Strictly between zero and one.
     asymptote_relaxation_exponent : float
         Exponent controlling how aggressively the asymptote distance is
-        relaxed based on the sign-change history of the design variables.
+        relaxed based on the sign-change history of the design variables. Finite and positive.
     move_limit_fraction : float
         Fraction blending each asymptote toward the current point to form a move bound;
         larger fractions give smaller allowable moves.
     subproblem_max_iterations : int
         Maximum number of iterations allowed when solving the convex,
-        separable MMA subproblem at each outer iteration.
+        separable MMA subproblem at each outer iteration. A positive integer.
     stop_callback : StopCallback | None
         Optional callback called after each iteration. Return true to request termination.
     """
@@ -178,11 +162,11 @@ class MmaOptions(ImmutableArrayRecord):
             raise TypeError("derivative_policy must be DerivativePolicy")
         if not isinstance(self.stationarity, StationarityOptions):
             raise TypeError("stationarity must be StationarityOptions")
-        _validate_integer(self.history_stride, "history_stride", 1)
+        validate_integer(self.history_stride, "history_stride", minimum=1)
         if self.history_limit is not None:
-            _validate_integer(self.history_limit, "history_limit", 1)
-        _validate_integer(self.max_iterations, "max_iterations", 0)
-        _validate_integer(self.subproblem_max_iterations, "subproblem_max_iterations", 1)
+            validate_integer(self.history_limit, "history_limit", minimum=1)
+        validate_integer(self.max_iterations, "max_iterations", minimum=0)
+        validate_integer(self.subproblem_max_iterations, "subproblem_max_iterations", minimum=1)
         if self.tolerance < 0.0 or not np.isfinite(self.tolerance):
             raise ValueError("tolerance must be finite and nonnegative.")
         if self.initial_asymptote_fraction <= 0.0 or not np.isfinite(
@@ -223,10 +207,12 @@ class MmaSubproblemResult(ImmutableArrayRecord):
     point : FloatArray
         Candidate design with shape ``(n_variables,)``, in absolute design coordinates.
     objective_value : float
-        Reciprocal approximation objective at ``point``; NaN when ``point`` is not finite.
+        Reciprocal approximation objective at ``point``; NaN when ``point`` is not finite or
+        lies outside the subproblem bounds, where the approximation is not a valid model.
     success : bool
-        SciPy SLSQP success flag, false for a non-finite candidate. A custom
-        ``subproblem_solver`` reports no flag, so its finite design gives True.
+        SciPy SLSQP success flag, false for a non-finite candidate or a candidate outside the
+        subproblem bounds. A custom ``subproblem_solver`` reports no flag, so its finite design
+        inside the bounds gives True.
     message : str
         SciPy SLSQP termination message; empty for a custom ``subproblem_solver``.
     """
@@ -247,17 +233,13 @@ def method_of_moving_asymptotes(
     subproblem_solver: MmaSubproblemSolver | None = None,
     convergence_function: ConstraintConvergence | None = None,
 ) -> ConstrainedOptimizationResult:
-    """Solve a smooth constrained objective with Method of Moving Asymptotes (MMA)
-    approximations.
+    """Solve a smooth constrained objective with Method of Moving Asymptotes (MMA) approximations.
 
-    Use one continuous initial point, finite bounds, and analytic or bounded
-    numerical gradients/Jacobians.
-    Construct reciprocal objective and inequality rows with linearized equalities.
-    Solve them using SciPy sequential least squares programming (SLSQP) unless
-    subproblem_solver replaces it.
-    Return accepted endpoints, actual residuals, counts, and retained outer
-    history.
-    Adaptive asymptotes control reciprocal curvature and the region of each local
+    Use one continuous initial point, finite bounds, and analytic or bounded numerical
+    gradients/Jacobians. Construct reciprocal objective and inequality rows with linearized
+    equalities. Solve them using SciPy sequential least squares programming (SLSQP) unless
+    subproblem_solver replaces it. Return accepted endpoints, actual residuals, counts, and retained
+    outer history. Adaptive asymptotes control reciprocal curvature and the region of each local
     approximation.
 
     An asymptote is a coordinate where a reciprocal model term would diverge.
@@ -306,10 +288,10 @@ def method_of_moving_asymptotes(
     options = MmaOptions() if options is None else options
     constraints = _required_constraints(problem)
     evaluator = _objective_evaluator(problem)
-    current = _single_initial(problem)
+    current = _single_initial_point(problem)
     initial_objective_value = evaluator.scalar(current)
     current_objective_value = initial_objective_value
-    current_constraints = constraints.evaluate(current)
+    current_constraints = constraints(current)
     asymptote_span = np.where(problem.bounds.width > 0.0, problem.bounds.width, 1.0)
     previous_one = current.copy()
     previous_two = current.copy()
@@ -320,8 +302,13 @@ def method_of_moving_asymptotes(
     message = "Maximum iterations reached."
     for iteration in range(1, options.max_iterations + 1):
         evaluator.gradient_evaluations += 1
-        objective_gradient = _objective_gradient(
-            evaluator.scalar, current, gradient_function, problem.bounds, options.derivative_policy
+        objective_gradient = _gradient(
+            evaluator.scalar,
+            current,
+            options.derivative_policy.gradient_relative_step,
+            gradient_function,
+            problem.bounds,
+            value_at_point=current_objective_value,
         )
         inequality_jacobian, equality_jacobian = _jacobians(
             problem, current, jacobian_function, options.derivative_policy
@@ -384,7 +371,7 @@ def method_of_moving_asymptotes(
             raise ValueError("subproblem_solver returned non-finite values.")
         candidate = problem.bounds.clip(candidate_raw)[0]
         next_objective_value = evaluator.scalar(candidate)
-        next_constraints = constraints.evaluate(candidate)
+        next_constraints = constraints(candidate)
         history.append(
             ConstrainedIteration(
                 iteration=iteration,
@@ -447,12 +434,32 @@ def _reciprocal_value(
 ) -> float:
     """Evaluate one separable reciprocal Method of Moving Asymptotes (MMA) row.
 
-    Sum upper- and lower-asymptote terms, add the row constant, and apply
-    multiplier.
-    Use multiplier=-1 to adapt a residual to SciPy's nonnegative inequality
-    convention.
-    The caller must keep point strictly between the asymptotes to avoid reciprocal
-    poles.
+    Sum upper- and lower-asymptote terms, add the row constant, and apply multiplier. Use
+    multiplier=-1 to adapt a residual to SciPy's nonnegative inequality convention. The caller must
+    keep point strictly between the asymptotes to avoid reciprocal poles.
+
+    The row value is ``multiplier * (sum(p / (U - x) + q / (x - L)) + r)``, with p, q, and r
+    the row's positive, negative, and constant coefficients.
+
+    Parameters
+    ----------
+    point : FloatArray
+        Design vector strictly between the asymptotes, shape (n_variables,).
+    row : int
+        Row of the coefficient arrays: 0 is the objective, later rows are inequalities.
+    positive, negative : FloatArray
+        Nonnegative coefficients p and q, shape (n_rows, n_variables).
+    constant : FloatArray
+        Row constants r, shape (n_rows,).
+    lower_asymptote, upper_asymptote : FloatArray
+        Asymptotes L and U, shape (n_variables,), with ``L < x < U``.
+    multiplier : float
+        Sign factor, 1 or -1.
+
+    Returns
+    -------
+    float
+        Approximated row value at ``point``.
     """
 
     value = np.sum(
@@ -473,6 +480,23 @@ def _linearized_equality(
     Add initial_residual to gradient dotted with point-center.
     This first-order model preserves the original residual value and derivative at
     center.
+
+    Parameters
+    ----------
+    point : FloatArray
+        Design vector, shape (n_variables,).
+    initial_residual : float
+        Equality residual at ``center``.
+    gradient : FloatArray
+        Residual gradient at ``center``, shape (n_variables,).
+    center : FloatArray
+        Linearization point, shape (n_variables,).
+
+    Returns
+    -------
+    float
+        ``initial_residual + gradient @ (point - center)``; zero means the linearized
+        equality holds.
     """
 
     return initial_residual + float(gradient @ (point - center))
@@ -503,6 +527,29 @@ def _solve_reciprocal_subproblem(
     ``ftol`` and at most ``max_iterations`` iterations. A ``subproblem_solver`` receives the
     reciprocal objective, a copy of ``initial``, the bounds, the SciPy constraint
     dictionaries, and ``tolerance`` instead.
+
+    Parameters
+    ----------
+    initial : FloatArray
+        Current design and solver start, shape (n_variables,).
+    positive, negative : FloatArray
+        Nonnegative reciprocal coefficients, shape (1 + n_inequalities, n_variables).
+    constant : FloatArray
+        Row constants, shape (1 + n_inequalities,).
+    lower_asymptote, upper_asymptote : FloatArray
+        Asymptotes, shape (n_variables,), strictly outside ``[lower, upper]``.
+    lower, upper : FloatArray
+        Move bounds of the subproblem, shape (n_variables,).
+    equality_values : FloatArray
+        Equality residuals at ``initial``, shape (n_equalities,).
+    equality_gradients : FloatArray
+        Equality gradients at ``initial``, shape (n_equalities, n_variables).
+    tolerance : float
+        Positive solver tolerance.
+    max_iterations : int
+        Positive SLSQP iteration limit.
+    subproblem_solver : MmaSubproblemSolver | None
+        Custom solver, or None for SciPy SLSQP.
 
     Returns
     -------
@@ -577,16 +624,16 @@ def _solve_reciprocal_subproblem(
 
 
 def mma_subproblem(
-    initial_design: object,
-    positive_coefficients: object,
-    negative_coefficients: object,
-    constants: object,
-    lower_asymptote: object,
-    upper_asymptote: object,
-    lower_bound: object,
-    upper_bound: object,
-    equality_initial_values: object | None = None,
-    equality_gradients: object | None = None,
+    initial_design: ArrayLike,
+    positive_coefficients: ArrayLike,
+    negative_coefficients: ArrayLike,
+    constants: ArrayLike,
+    lower_asymptote: ArrayLike,
+    upper_asymptote: ArrayLike,
+    lower_bound: ArrayLike,
+    upper_bound: ArrayLike,
+    equality_initial_values: ArrayLike | None = None,
+    equality_gradients: ArrayLike | None = None,
     *,
     options: MmaOptions | None = None,
     subproblem_solver: MmaSubproblemSolver | None = None,
@@ -608,34 +655,37 @@ def mma_subproblem(
 
     Parameters
     ----------
-    initial_design : object
+    initial_design : array_like
         One initial design vector, flattened to the subproblem dimension.
-    positive_coefficients : object
+    positive_coefficients : array_like
         Nonnegative matrix of terms divided by ``upper_asymptote - x``; row zero is the
         objective and later rows are inequalities. One vector means the objective only.
-    negative_coefficients : object
+    negative_coefficients : array_like
         Matching nonnegative terms divided by ``x - lower_asymptote``.
-    constants : object
+    constants : array_like
         One additive constant for every objective/inequality row.
-    lower_asymptote, upper_asymptote : object
+    lower_asymptote, upper_asymptote : array_like
         Per-variable asymptotes strictly below and above the subproblem bounds.
-    lower_bound, upper_bound : object
+    lower_bound, upper_bound : array_like
         Per-variable subproblem bounds.
-    equality_initial_values : object | None
+    equality_initial_values : array_like or None
         Equality residuals at ``initial_design``; omitted means no equalities.
-    equality_gradients : object | None
+    equality_gradients : array_like or None
         Matrix with one first-order equality gradient per residual.
     options : MmaOptions | None
         Source of ``tolerance`` and ``subproblem_max_iterations``. ``None`` uses the
         :class:`MmaOptions` defaults, 1e-6 and 200.
     subproblem_solver : MmaSubproblemSolver | None
         Optional replacement solver with the call of the ``subproblem_solver`` argument of
-        :func:`method_of_moving_asymptotes`. It must return a finite design vector.
+        :func:`method_of_moving_asymptotes`. It must return a finite design vector with one
+        value per design variable. A returned design outside the subproblem bounds gives
+        ``success=False``.
 
     Returns
     -------
     MmaSubproblemResult
         Candidate design, approximation objective, and solver success evidence.
+        ``success`` requires a finite candidate inside ``[lower_bound, upper_bound]``.
         Inspect ``success`` before using the candidate.
 
     Raises
@@ -643,47 +693,53 @@ def mma_subproblem(
     TypeError
         If ``options`` is not ``MmaOptions`` or ``None``.
     ValueError
-        If shapes are incompatible, coefficients are not finite, the bounds do not lie
-        strictly inside the asymptotes, or a ``subproblem_solver`` returns a non-finite design.
+        If shapes are incompatible, coefficients are not finite, a positive or negative
+        coefficient is below zero, the bounds do not lie strictly inside the asymptotes, the
+        candidate does not have one value per design variable, or a ``subproblem_solver``
+        returns a non-finite design.
     """
 
     options = MmaOptions() if options is None else options
     if not isinstance(options, MmaOptions):
         raise TypeError("options must be MmaOptions or None.")
-    initial = _as_real_array(initial_design, name="initial_design").reshape(-1)
+    initial = as_float_array(initial_design, name="initial_design").reshape(-1)
     bounds = Bounds(
-        _as_real_array(lower_bound, name="lower_bound"),
-        _as_real_array(upper_bound, name="upper_bound"),
+        as_float_array(lower_bound, name="lower_bound"),
+        as_float_array(upper_bound, name="upper_bound"),
     )
     if initial.size != bounds.dimension:
         raise ValueError("initial_design and subproblem bounds have incompatible dimensions.")
-    lower = _as_real_array(lower_asymptote, name="lower_asymptote").reshape(-1)
-    upper = _as_real_array(upper_asymptote, name="upper_asymptote").reshape(-1)
+    lower = as_float_array(lower_asymptote, name="lower_asymptote").reshape(-1)
+    upper = as_float_array(upper_asymptote, name="upper_asymptote").reshape(-1)
     if lower.size != initial.size or upper.size != initial.size:
         raise ValueError("asymptotes must contain one value per design variable.")
     if np.any(lower >= bounds.lower) or np.any(upper <= bounds.upper):
         raise ValueError("subproblem bounds must lie strictly inside the asymptotes.")
-    positive = _as_real_array(positive_coefficients, name="positive_coefficients")
-    negative = _as_real_array(negative_coefficients, name="negative_coefficients")
+    positive = as_float_array(positive_coefficients, name="positive_coefficients")
+    negative = as_float_array(negative_coefficients, name="negative_coefficients")
     if positive.ndim == 1:
         positive = positive.reshape(1, -1)
     if negative.ndim == 1:
         negative = negative.reshape(1, -1)
-    constant = _as_real_array(constants, name="constants").reshape(-1)
+    constant = as_float_array(constants, name="constants").reshape(-1)
     expected = (constant.size, initial.size)
     if positive.shape != expected or negative.shape != expected or constant.size < 1:
         raise ValueError("MMA coefficient arrays have incompatible shapes.")
     if not all(np.all(np.isfinite(value)) for value in (positive, negative, constant)):
         raise ValueError("MMA coefficients must contain only finite values.")
+    # A negative reciprocal coefficient makes its term concave, so the subproblem loses the
+    # convexity that MMA relies on. The constants only shift each row and can have any sign.
+    if np.any(positive < 0.0) or np.any(negative < 0.0):
+        raise ValueError("MMA positive and negative coefficients must be nonnegative.")
     equality_values = (
         np.empty(0, dtype=np.float64)
         if equality_initial_values is None
-        else _as_real_array(equality_initial_values, name="equality_initial_values").reshape(-1)
+        else as_float_array(equality_initial_values, name="equality_initial_values").reshape(-1)
     )
     equality_matrix = (
         np.empty((0, initial.size), dtype=np.float64)
         if equality_gradients is None
-        else _as_real_array(equality_gradients, name="equality_gradients")
+        else as_float_array(equality_gradients, name="equality_gradients")
     )
     if equality_matrix.ndim == 1 and equality_matrix.size:
         equality_matrix = equality_matrix.reshape(1, -1)
@@ -705,10 +761,15 @@ def mma_subproblem(
         max_iterations=options.subproblem_max_iterations,
         subproblem_solver=subproblem_solver,
     )
-    point = _as_real_array(candidate, name="subproblem design").reshape(-1)
+    point = as_float_array(candidate, name="subproblem design").reshape(-1)
+    if point.size != initial.size:
+        raise ValueError("subproblem candidate must contain one value per design variable.")
     finite = bool(np.all(np.isfinite(point)))
     if subproblem_solver is not None and not finite:
         raise ValueError("subproblem_solver returned non-finite values.")
+    # The reciprocal model is a valid convex approximation only inside the subproblem bounds,
+    # which lie strictly inside the asymptotes. A candidate outside them is not a solution.
+    inside = finite and bool(np.all(bounds.contains(point)))
     objective_value = (
         _reciprocal_value(
             point,
@@ -720,7 +781,7 @@ def mma_subproblem(
             upper_asymptote=upper,
             multiplier=1.0,
         )
-        if finite
+        if inside
         else float("nan")
     )
-    return MmaSubproblemResult(point, objective_value, success and finite, message)
+    return MmaSubproblemResult(point, objective_value, success and inside, message)

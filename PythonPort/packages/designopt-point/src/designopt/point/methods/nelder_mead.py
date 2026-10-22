@@ -1,26 +1,18 @@
 """Minimize a bounded scalar objective with Nelder-Mead simplex updates.
 
-Accept one continuous starting design, finite bounds, and no general
-constraints.
-Return the best retained vertex, actual counts, and simplex/trial history.
-Normalize free coordinates to [0, 1] and exclude fixed coordinates.
-Mirror trial coordinates repeatedly into the box.
-If the initial simplex cannot fit the evaluation budget, return its best
-evaluated vertex and MAX_EVALUATIONS.
-Require both small normalized simplex diameter and small objective spread for
-convergence.
-This convergence check does not certify stationarity.
+Accept one continuous starting design, finite bounds, and no general constraints. Return the best
+retained vertex, actual counts, and simplex/trial history. Normalize free coordinates to [0, 1] and
+exclude fixed coordinates. Mirror trial coordinates repeatedly into the box. If the initial simplex
+cannot fit the evaluation budget, return its best evaluated vertex and MAX_EVALUATIONS. Require both
+small normalized simplex diameter and small objective spread for convergence. This convergence check
+does not certify stationarity.
 
-A simplex has d+1 vertices for d free coordinates.
-Reflect its worst vertex through the centroid of the other vertices.
-Expand a good reflection, contract an unsuccessful reflection, and shrink after
-a failed contraction.
-The configurable coefficients default to (1, 2, 1/2, 1/2).
-This derivative-free simplex is a geometric search object, distinct from
-linear-programming simplex.
-If mirroring causes numerical rank loss before geometric convergence, rebuild
-inward coordinate vertices at the current scale.
-Bounds and rebuilding change the classical unconstrained method.
+A simplex has d+1 vertices for d free coordinates. Reflect its worst vertex through the centroid of
+the other vertices. Expand a good reflection, contract an unsuccessful reflection, and shrink after
+a failed contraction. The configurable coefficients default to (1, 2, 1/2, 1/2). This
+derivative-free simplex is a geometric search object, distinct from linear-programming simplex. If
+mirroring causes numerical rank loss before geometric convergence, rebuild inward coordinate
+vertices at the current scale. Bounds and rebuilding change the classical unconstrained method.
 
 Rank loss means the vertex differences no longer span all free design directions.
 
@@ -47,11 +39,11 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from designopt.core.arrays import ImmutableArrayRecord
+from designopt.core.arrays import FloatArray, ImmutableArrayRecord
+from designopt.core.validation import validate_integer
 from designopt.point._accounting import account_evaluations
 from designopt.point.evaluation import EvaluationOptions, ObjectiveEvaluator
-from designopt.point.options import _validate_integer
-from designopt.point.problem import FloatArray, OptimizationProblem, _normalize_real_fields
+from designopt.point.problem import OptimizationProblem, _normalize_real_fields
 from designopt.point.results import (
     EvaluationCounts,
     IterationRecord,
@@ -66,20 +58,16 @@ from designopt.point.results import (
 class NelderMeadOptions(ImmutableArrayRecord):
     """Configure bounded Nelder-Mead geometry, budgets, and retained trial records.
 
-    Default to 500 iterations, 10000 objective rows, and initial_step=0.05 of each
-    free bound width.
-    point_tolerance=1e-7 bounds normalized distance from the best vertex;
-    objective_tolerance=1e-10 bounds objective spread.
-    Require both convergence checks.
-    max_evaluations includes simplex initialization.
-    Default reflection, expansion, contraction, and shrink are 1, 2, 0.5, and 0.5.
-    Require positive reflection, expansion greater than one and reflection, and
-    contraction/shrink strictly between zero and one.
-    history_stride retains the first, latest, and stride-aligned updates; callbacks
-    receive every completed update.
-    evaluation configures scalarization.
-    These controls change geometric exploration and stopping without requiring
-    derivatives.
+    Default to 500 iterations, 10000 objective rows, and initial_step=0.05 of each free bound width.
+    point_tolerance=1e-7 bounds normalized distance from the best vertex; objective_tolerance=1e-10
+    bounds objective spread. Require both convergence checks. max_evaluations includes simplex
+    initialization. Default reflection, expansion, contraction, and shrink are 1, 2, 0.5, and 0.5.
+    Require positive reflection, expansion greater than one and reflection, and contraction/shrink
+    strictly between zero and one. history_stride retains the first, latest, and stride-aligned
+    updates; callbacks receive every completed update. history_limit (None or positive) keeps only
+    the most recent retained updates; counts and n_iterations still include every update. evaluation
+    configures scalarization. These controls change geometric exploration and stopping without
+    requiring derivatives.
     """
 
     max_iterations: int = 500
@@ -92,6 +80,7 @@ class NelderMeadOptions(ImmutableArrayRecord):
     contraction: float = 0.5
     shrink: float = 0.5
     history_stride: int = 1
+    history_limit: int | None = None
     evaluation: EvaluationOptions = field(default_factory=EvaluationOptions)
     stop_callback: StopCallback | None = None
 
@@ -109,9 +98,11 @@ class NelderMeadOptions(ImmutableArrayRecord):
             A simplex control has an unsupported type or value.
         """
         _normalize_real_fields(self)
-        _validate_integer(self.max_iterations, "max_iterations", 0)
-        _validate_integer(self.max_evaluations, "max_evaluations", 1)
-        _validate_integer(self.history_stride, "history_stride", 1)
+        validate_integer(self.max_iterations, "max_iterations", minimum=0)
+        validate_integer(self.max_evaluations, "max_evaluations", minimum=1)
+        validate_integer(self.history_stride, "history_stride", minimum=1)
+        if self.history_limit is not None:
+            validate_integer(self.history_limit, "history_limit", minimum=1)
         for name in ("point_tolerance", "objective_tolerance"):
             if not np.isfinite(getattr(self, name)) or getattr(self, name) < 0.0:
                 raise ValueError(f"{name} must be finite and nonnegative.")
@@ -135,15 +126,12 @@ class NelderMeadOptions(ImmutableArrayRecord):
 class NelderMeadIteration(IterationRecord):
     """Record the simplex before and after one completed bounded update.
 
-    starting_simplex and simplex use physical coordinates; simplex_objectives
-    aligns with the latter.
-    trial_points and trial_objectives separately retain evaluated proposals,
-    including rejected proposals.
-    operation identifies reflection, expansion, inside/outside contraction, shrink,
-    partial_shrink, or rebuild.
-    simplex_diameter is the largest normalized distance from the best vertex after
-    the update.
-    All arrays are read-only copies of the recorded state of the geometric search state.
+    starting_simplex and simplex use physical coordinates; simplex_objectives aligns with the
+    latter. trial_points and trial_objectives separately retain evaluated proposals, including
+    rejected proposals. operation identifies reflection, expansion, inside/outside contraction,
+    shrink, partial_shrink, or rebuild. simplex_diameter is the largest normalized distance from the
+    best vertex after the update. All arrays are read-only copies of the recorded state of the
+    geometric search state.
     """
 
     starting_simplex: FloatArray
@@ -161,15 +149,11 @@ def nelder_mead(
 ) -> OptimizationResult:
     """Minimize a scalarized objective with a bounded, mirrored Nelder-Mead simplex.
 
-    Use one continuous starting point and finite bounds without general
-    constraints.
-    Return the best retained vertex, exact objective counts, and geometric/trial
-    records.
-    Mirror proposals into normalized free coordinates and rebuild a rank-deficient
-    simplex when needed.
-    Require both small vertex spread and small objective spread for convergence.
-    These derivative-free stopping checks do not establish first-order
-    stationarity.
+    Use one continuous starting point and finite bounds without general constraints. Return the best
+    retained vertex, exact objective counts, and geometric/trial records. Mirror proposals into
+    normalized free coordinates and rebuild a rank-deficient simplex when needed. Require both small
+    vertex spread and small objective spread for convergence. These derivative-free stopping checks
+    do not establish first-order stationarity.
 
     A geometric simplex has one more vertex than free coordinates.
     Its centroid is the mean of the selected vertices.
@@ -194,8 +178,8 @@ def nelder_mead(
     problem.require_continuous("nelder_mead")
     if problem.initial_design.shape[0] != 1:
         raise ValueError("nelder_mead requires exactly one initial design.")
-    if problem.constraints is not None:
-        raise ValueError("nelder_mead does not support nonlinear constraints.")
+    if problem.has_constraints:
+        raise ValueError("nelder_mead does not support constraints.")
     lower, width = problem.bounds.lower, problem.bounds.width
     if not np.all(np.isfinite(lower)) or not np.all(np.isfinite(width)):
         raise ValueError("nelder_mead requires finite bounds and widths.")
@@ -227,6 +211,21 @@ def nelder_mead(
         Append the physical design and value to the shared current-trial logs.
         Mirroring preserves finite-box queries while changing the unconstrained trial
         geometry.
+
+        The mirror map is ``1 - abs(mod(u, 2) - 1)``. It reflects a coordinate repeatedly at
+        0 and 1, so every finite input maps into ``[0, 1]``.
+
+        Parameters
+        ----------
+        candidate : FloatArray
+            Trial in normalized free coordinates, shape (n_free,); any finite values.
+
+        Returns
+        -------
+        candidate : FloatArray
+            Mirrored trial in ``[0, 1]``, shape (n_free,).
+        objective : float
+            Evaluator scalar at the corresponding physical design.
         """
         candidate = 1.0 - np.abs(np.remainder(candidate, 2.0) - 1.0)
         point = initial_point.copy()
@@ -338,7 +337,7 @@ def nelder_mead(
                     simplex_diameter=diameter,
                 )
             )
-            _retain_history(history, options.history_stride)
+            _retain_history(history, options.history_stride, options.history_limit)
             completed = iteration
             if options.stop_callback is not None and options.stop_callback(history[-1]):
                 status, message = OptimizationStatus.STOPPED, "Stopped by callback."

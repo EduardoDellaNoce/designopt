@@ -24,7 +24,7 @@ from matplotlib.collections import PathCollection
 from matplotlib.lines import Line2D
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 
-from designopt.point.problem import _as_real_array
+from designopt.core.arrays import as_float_array
 from designopt.point.results import GradientIteration, OptimizationResult
 
 from .animation import AnimationController, AnimationOptions, plot_create_gif_video_slider
@@ -71,13 +71,12 @@ def plot_gradients(result: OptimizationResult) -> PlotResult:
 
     Notes
     -----
-    Filter retained records to gradient iterations.
-    Plot Euclidean gradient norms and accepted line-search step sizes against their recorded
-    iteration numbers.
-    Each gradient belongs to its record starting_point, before the accepted design update.
-    A raw gradient can remain nonzero at a bound-constrained optimum because the box blocks descent.
-    Projected stationarity tests only feasible descent directions. The norm curve is diagnostic
-    evidence, not an optimality certificate.
+    Filter retained records to gradient iterations. Plot Euclidean gradient norms and accepted
+    line-search step sizes against their recorded iteration numbers. Each gradient belongs to its
+    record starting_point, before the accepted design update. A raw gradient can remain nonzero at a
+    bound-constrained optimum because the box blocks descent. Projected stationarity tests only
+    feasible descent directions. The norm curve is diagnostic evidence, not an optimality
+    certificate.
     """
 
     gradient_steps = _gradient_iterations(result)
@@ -131,13 +130,12 @@ def plot_line_search(
 
     Notes
     -----
-    Select one retained gradient iteration with ordinary Python indexing.
-    Draw stored trial objective values against step sizes, in trial order, and mark the selected
-    design-update step.
-    The dashed reference does not certify that the line-search criterion was satisfied.
-    A failed search can select a zero step as a no-motion fallback.
-    Missing objective evidence becomes ``NaN`` and is not drawn as a numeric sample.
-    Use :func:`plot_point_line_search_progress` for phase and completion distinctions.
+    Select one retained gradient iteration with ordinary Python indexing. Draw stored trial
+    objective values against step sizes, in trial order, and mark the selected design-update step.
+    The dashed reference does not certify that the line-search criterion was satisfied. A failed
+    search can select a zero step as a no-motion fallback. Missing objective evidence becomes
+    ``NaN`` and is not drawn as a numeric sample. Use :func:`plot_point_line_search_progress` for
+    phase and completion distinctions.
     """
 
     gradient_steps = _gradient_iterations(result)
@@ -267,9 +265,10 @@ def plot_point_gradient_progress(
     show_contour : bool
         Whether to draw the objective contour background.
     contour_levels : int | Sequence[float]
-        Number or locations of contour levels to draw.
+        Positive number of contour levels, or the level values in increasing order, as
+        Matplotlib ``contour`` accepts them.
     contour_resolution : int
-        Number of grid samples per plotted design dimension.
+        Number of grid samples per plotted design dimension, at least two.
     contour_use_design_space_limits : bool
         Evaluate contours over problem bounds instead of history limits.
     use_design_space_as_axis_limits : bool
@@ -292,22 +291,17 @@ def plot_point_gradient_progress(
 
     Notes
     -----
-    The detail panel draws each stored gradient and search direction at the starting point.
-    The path panel reveals accepted points through the selected frame.
-    A gradient measures local scalar increase; the method builds a direction to seek decrease.
-    Curvature, conjugacy, and bound projection can make that direction differ from the negative
-    gradient.
-    Display scaling changes arrow lengths, not their stored values or the method step.
-    A nonzero raw gradient can remain at a bound-constrained optimum when the box blocks descent.
-    Feasible or projected stationarity, rather than raw-gradient length alone, tests those allowed
-    directions.
-    Optional contours apply only to two-variable problems.
-    Backgrounds prefer the saved ``result.merit_function`` and otherwise evaluate the problem
-    objective.
-    A merit value combines objectives into one scalar and applies the saved constraint penalty
-    policy.
-    See :class:`~designopt.point.results.OptimizationResult` for the ``evaluation_options``
-    contract.
+    The detail panel draws each stored gradient and search direction at the starting point. The path
+    panel reveals accepted points through the selected frame. A gradient measures local scalar
+    increase; the method builds a direction to seek decrease. Curvature, conjugacy, and bound
+    projection can make that direction differ from the negative gradient. Display scaling changes
+    arrow lengths, not their stored values or the method step. A nonzero raw gradient can remain at
+    a bound-constrained optimum when the box blocks descent. Feasible or projected stationarity,
+    rather than raw-gradient length alone, tests those allowed directions. Optional contours apply
+    only to two-variable problems. Backgrounds prefer the saved ``result.merit_function`` and
+    otherwise evaluate the problem objective. A merit value combines objectives into one scalar and
+    applies the saved constraint penalty policy. See
+    :class:`~designopt.point.results.OptimizationResult` for the ``evaluation_options`` contract.
     Recorded scalar histories follow the method's evaluation policy at the full recorded designs.
     Background evaluations can call user callbacks again; they do not alter completed solver counts.
     The method name labels the figure; it does not start a solver.
@@ -564,24 +558,20 @@ def plot_point_line_search_progress(
     Notes
     -----
     Select a retained gradient iteration with ordinary Python indexing, including negative indices.
-    Draw saved bracketing, sectioning, and backtracking phases separately.
-    Armijo records use the backtracking category because they test sufficient decrease.
-    Other saved phase names remain distinct instead of being classified as sectioning.
-    Highlight the selected design-update step separately from its trial phase.
-    Failed backtracking retains the accepted zero step, displayed as a no-motion fallback.
-    Its criterion was not satisfied; the rejected trial evidence remains visible.
-    Missing objective values become ``NaN`` so they are not drawn as numeric samples.
-    The optional background evaluates the saved scalar policy along the recorded search direction.
+    Draw saved bracketing, sectioning, and backtracking phases separately. Armijo records use the
+    backtracking category because they test sufficient decrease. Other saved phase names remain
+    distinct instead of being classified as sectioning. Highlight the selected design-update step
+    separately from its trial phase. Failed backtracking retains the accepted zero step, displayed
+    as a no-motion fallback. Its criterion was not satisfied; the rejected trial evidence remains
+    visible. Missing objective values become ``NaN`` so they are not drawn as numeric samples. The
+    optional background evaluates the saved scalar policy along the recorded search direction.
     Backgrounds prefer the saved ``result.merit_function`` and otherwise evaluate the problem
-    objective.
-    A merit value combines objectives into one scalar and applies the saved constraint penalty
-    policy.
-    See :class:`~designopt.point.results.OptimizationResult` for the ``evaluation_options``
-    contract.
-    Recorded scalar histories follow the method's evaluation policy at the full recorded designs.
-    Background evaluations can call user callbacks again; they do not alter completed solver counts.
-    Animation reveals successive evaluations and shows the selected-step reference on the last
-    frame.
+    objective. A merit value combines objectives into one scalar and applies the saved constraint
+    penalty policy. See :class:`~designopt.point.results.OptimizationResult` for the
+    ``evaluation_options`` contract. Recorded scalar histories follow the method's evaluation policy
+    at the full recorded designs. Background evaluations can call user callbacks again; they do not
+    alter completed solver counts. Animation reveals successive evaluations and shows the
+    selected-step reference on the last frame.
     """
 
     gradient_steps = _gradient_iterations(result)
@@ -613,7 +603,7 @@ def plot_point_line_search_progress(
         current_design = np.asarray(step.starting_point, dtype=np.float64).reshape(-1)
         line_steps = np.linspace(0.0, maximum_step, objective_value_along_line_discretization)
         line_designs = current_design + line_steps[:, None] * step.search_direction
-        line_objectives = _as_real_array(
+        line_objectives = as_float_array(
             _plot_objective(result)(line_designs), name="objective"
         ).reshape(-1)
         if line_objectives.size != line_steps.size or np.any(~np.isfinite(line_objectives)):

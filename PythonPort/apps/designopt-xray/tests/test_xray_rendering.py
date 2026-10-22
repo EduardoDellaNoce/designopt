@@ -20,13 +20,8 @@ from xray_domains import (
     zero_measure_domain,
 )
 
-from designopt.sso import (
-    DesignEvaluation,
-    DesignVariable,
-    QuantityOfInterest,
-    XRayDomain,
-    XRayResourceLimits,
-)
+from designopt.core import DesignEvaluation
+from designopt.sso.xray import DesignVariable, QuantityOfInterest, XRayDomain, XRayResourceLimits
 from designopt.xray import XRayRenderPolicy, create_xray_gui
 from designopt.xray.gui import wrap_text_to_limit
 
@@ -57,6 +52,28 @@ def test_color_and_label_options_reach_rendered_artists() -> None:
             for collection in axis.collections
             for color in collection.get_facecolors()
         )
+    finally:
+        controller.close()
+
+
+def test_marker_size_keys_reach_the_bound_lines_and_sample_markers() -> None:
+    """MarkerSize 4 is a marker diameter in points.
+
+    The bound lines keep the diameter 4. The sample scatter markers get the area 4**2 = 16,
+    because a scatter marker size is an area. The controller builds with both options.
+    """
+    domain = zero_measure_domain()
+    domain.configure(plot_options_box={"MarkerSize": 4}, plot_options_good={"MarkerSize": 4})
+    controller = create_xray_gui(domain, show=False)
+    try:
+        axes = controller.axes[(0, 1)]
+        lines = axes.get_lines()
+        assert lines
+        assert all(line.get_markersize() == pytest.approx(4) for line in lines)
+        sizes = [item.get_sizes() for item in axes.collections if len(item.get_offsets())]
+        assert sizes
+        for size in sizes:
+            np.testing.assert_allclose(size, 16, atol=1e-12)
     finally:
         controller.close()
 

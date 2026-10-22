@@ -1,11 +1,9 @@
 """Read bounded Excel workbook data into design and measure matrices.
 
-XML means Extensible Markup Language.
-
 Validate archive metadata and worksheet coordinates before loading cell rows. Coordinate checks
 limit rectangular expansion even when worksheet dimension metadata is absent or incorrect.
-OpenPyXL and safe XML parsing are optional dependencies loaded when workbook operations need
-them.
+OpenPyXL and safe XML (Extensible Markup Language) parsing are optional dependencies loaded
+when workbook operations need them.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -30,11 +28,11 @@ from designopt.core.input_limits import InputLimits
 
 
 class _Worksheet(Protocol):
-    """Define the worksheet methods required from the OpenPyXL application programming interface
-    (API).
+    """Define the worksheet methods that the reader needs from an OpenPyXL worksheet.
 
-    A supplied object needs the listed methods, without inheriting from an OpenPyXL class. This
-    capability-based interface uses structural typing through a Python protocol.
+    OpenPyXL is the Python library that reads Excel workbooks. A supplied object needs the
+    listed methods, without inheriting from an OpenPyXL class. This capability-based
+    interface uses structural typing through a Python protocol.
     """
 
     def iter_rows(self, *, values_only: bool) -> Iterable[Sequence[object]]:
@@ -53,11 +51,11 @@ class _Worksheet(Protocol):
 
 
 class _Workbook(Protocol):
-    """Define the workbook methods required from the OpenPyXL application programming interface
-    (API).
+    """Define the workbook members that the reader needs from an OpenPyXL workbook.
 
-    A supplied object needs the listed members, without inheriting from an OpenPyXL class. This
-    capability-based interface uses structural typing through a Python protocol.
+    OpenPyXL is the Python library that reads Excel workbooks. A supplied object needs the
+    listed members, without inheriting from an OpenPyXL class. This capability-based
+    interface uses structural typing through a Python protocol.
     """
 
     worksheets: Sequence[_Worksheet]
@@ -168,7 +166,10 @@ def read_workbook_model_data(
     In one-sheet mode, ``quantity_columns`` contains unique measure-column indices starting at
     zero for the first column; all remaining columns are design variables. With two sheets, the
     first sheet contains designs and the second measures. Every cell is converted independently
-    to ``float`` and unparseable or empty values become ``NaN``.
+    to ``float``: numbers keep their value, Python Booleans become 1.0 or 0.0, numeric text is
+    parsed by Python ``float`` (including ``inf`` and ``nan``), and unparseable or empty cells
+    become ``NaN``. Trailing wholly blank rows are removed, and short rows are padded with
+    ``NaN``.
 
     Without a supplied loader, import OpenPyXL only when this function is called. Install the
     ``designopt-core[io]`` extra to enable it. A supplied loader controls workbook creation at
@@ -256,8 +257,10 @@ def read_workbook_model_data(
 
 
 def validate_workbook_archive(path: Path, limits: InputLimits) -> None:
-    """Validate the ZIP file archive metadata in an Excel Open Extensible Markup Language (XML)
-    (XLSX) workbook before loading cells.
+    """Validate the ZIP archive metadata of an Excel workbook before loading cells.
+
+    An Excel Open XML workbook (XLSX) is a ZIP archive of XML (Extensible Markup Language)
+    members.
 
     Parameters
     ----------
@@ -305,8 +308,7 @@ class _ArchiveLimits(Protocol):
 
 
 def validate_archive_members(members: Sequence[ZipInfo], limits: _ArchiveLimits) -> None:
-    """Reject duplicate or encrypted ZIP entries and entries above size or compression-ratio
-    limits.
+    """Reject duplicate, encrypted, oversized, or overcompressed ZIP archive entries.
 
     Parameters
     ----------
@@ -328,8 +330,12 @@ def validate_archive_members(members: Sequence[ZipInfo], limits: _ArchiveLimits)
 
     Notes
     -----
-    Worksheet coordinate/Extensible Markup Language (XML) validation is separate; use
-    :func:`preflight_workbook_worksheets` for complete checks before workbook loading.
+    The checks read only the declared metadata, before any member is decompressed. The
+    compression ratio of a member is its declared uncompressed size divided by its compressed
+    size. An empty member has no ratio and passes; a nonempty member with a compressed size
+    of zero has an unbounded ratio and is rejected. Worksheet coordinate and XML (Extensible
+    Markup Language) validation is separate; use :func:`preflight_workbook_worksheets` for
+    complete checks before workbook loading.
     """
     if len(members) > limits.maximum_archive_members:
         raise ValueError(
@@ -441,8 +447,18 @@ def _xml_coordinate(value: str, limits: InputLimits) -> tuple[int, int]:
 
 
 def _xml_cell_coordinate(row: int, column: int) -> str:
-    """Encode a validated cell position as an Excel Open Extensible Markup Language (XML) (XLSX)
-    coordinate.
+    """Encode a validated cell position as an Excel cell coordinate, such as ``B12``.
+
+    Parameters
+    ----------
+    row, column : int
+        Positive row and column positions, starting at one.
+
+    Returns
+    -------
+    str
+        Column letters in bijective base 26 (``A`` to ``Z``, then ``AA``), followed by the
+        row number.
     """
     letters: list[str] = []
     while column:
@@ -452,7 +468,21 @@ def _xml_cell_coordinate(row: int, column: int) -> str:
 
 
 def _check_sheet_extent(rows: int, columns: int, limits: InputLimits) -> None:
-    """Reject worksheet extents above the row, column, or cell budgets, including header rows."""
+    """Reject worksheet extents above the row, column, or cell budgets, including header rows.
+
+    Parameters
+    ----------
+    rows, columns : int
+        Nonnegative rectangular extent, header row included.
+    limits : InputLimits
+        Row, column, and cell budgets.
+
+    Raises
+    ------
+    ValueError
+        If ``rows``, ``columns``, or their product ``rows * columns`` exceeds its budget.
+        The product counts the empty cells inside the rectangle.
+    """
     if rows > limits.maximum_rows:
         raise ValueError("worksheet exceeds maximum_rows")
     if columns > limits.maximum_columns:
@@ -487,11 +517,16 @@ def preflight_workbook_worksheets(
 
     Raises
     ------
+    TypeError
+        If ``limits`` is not an :class:`InputLimits`.
     ValueError
-        If archive/Extensible Markup Language (XML) metadata are invalid or a configured
-        limit is exceeded.
+        If archive or XML (Extensible Markup Language) metadata are invalid, a configured
+        limit is exceeded, or a numeric formula cell has a nonempty cached value that is not
+        a finite number.
     ImportError
         If the optional safe XML parser from ``designopt-core[io]`` is absent.
+    OSError
+        If the file cannot be read.
 
     Notes
     -----
@@ -723,7 +758,25 @@ def iter_bounded_worksheet_rows(
 
 
 def _validate_quantity_columns(value: object) -> tuple[int, ...]:
-    """Require unique, nonnegative, measure-column indices starting at zero for the first column."""
+    """Require unique, nonnegative, measure-column indices starting at zero for the first column.
+
+    Parameters
+    ----------
+    value : int or sequence of int
+        One column index or a sequence of indices. Booleans are not indices.
+
+    Returns
+    -------
+    tuple of int
+        Built-in integer indices in their supplied order.
+
+    Raises
+    ------
+    TypeError
+        If ``value`` is text or neither an integer nor a sequence.
+    ValueError
+        If an entry is a Boolean, not an integer, negative, or repeated.
+    """
     if isinstance(value, bool):
         raise ValueError("quantity_columns must contain nonnegative integer indices")
     if isinstance(value, Integral):
@@ -753,8 +806,7 @@ def _read_numeric_sheet(
     limits: InputLimits,
     info: WorksheetXMLInfo | None = None,
 ) -> tuple[FloatArray, tuple[str, ...]]:
-    """Read bounded worksheet rows into a rectangular numeric matrix and corresponding column
-    names.
+    """Read bounded worksheet rows into a rectangular numeric matrix and its column names.
 
     Parameters
     ----------
@@ -773,7 +825,9 @@ def _read_numeric_sheet(
     -------
     data, names : tuple
         Numeric matrix with one sample per row and one name per column. Trailing wholly
-        blank rows are removed; short rows are padded with NaN cells.
+        blank rows are removed; short rows are padded with NaN cells. An empty or wholly
+        blank sheet gives a ``(0, 0)`` matrix and no names. Missing or empty header names
+        become ``Column1``, ``Column2``, and so on.
 
     Raises
     ------
@@ -832,6 +886,36 @@ def _cell_to_float(value: object, *, maximum_text_length: int) -> float:
 
     Converting an accepted cell value to the required numeric type is coercion. A failed
     conversion produces the unavailable-value marker NaN, meaning not-a-number.
+
+    Parameters
+    ----------
+    value : object
+        Resolved cell value from the worksheet reader. A supplied worksheet loader can
+        produce any type.
+    maximum_text_length : int
+        Largest accepted text length in characters.
+
+    Returns
+    -------
+    float
+        ``float(value)`` for a Python Boolean (1.0 or 0.0), a Python ``int`` or ``float``, or
+        a NumPy number. For text, the value that Python ``float`` parses after white space is
+        removed, which includes ``inf`` and ``nan``. NaN for an empty cell, unparseable text,
+        or another type, such as a date, a NumPy Boolean, or a Python complex number.
+        ``numpy.complex128`` is a subclass of Python ``complex``, so it also gives NaN.
+
+    Raises
+    ------
+    ValueError
+        If a text cell is longer than ``maximum_text_length``.
+    TypeError
+        If ``float`` rejects a NumPy number, such as a ``numpy.timedelta64`` value.
+
+    Warns
+    -----
+    numpy.exceptions.ComplexWarning
+        If ``value`` is another NumPy complex number, such as ``numpy.complex64``. ``float``
+        keeps only its real part.
     """
     if value is None:
         return np.nan

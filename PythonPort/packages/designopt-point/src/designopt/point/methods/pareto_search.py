@@ -1,29 +1,21 @@
-"""Approximate a feasible nondominated archive with evolutionary population
-search.
+"""Approximate a feasible nondominated archive with evolutionary population search.
 
-Accept finite bounds and an objective callback returning at least two columns
-per design row.
-Return feasible archive designs/objectives, final population data, counts,
-stopping evidence, and archive history.
-Minimize the objective columns directly without scalarization.
-Project initial designs and offspring through the problem's design-domain
-rules.
-A nonempty feasible archive can produce success at the iteration budget.
-It does not certify that the complete Pareto front has been found.
+Accept finite bounds and an objective callback returning at least two columns per design row. Return
+feasible archive designs/objectives, final population data, counts, stopping evidence, and archive
+history. Minimize the objective columns directly without scalarization. Project initial designs and
+offspring through the problem's design-domain rules. Success requires the archive-stall stop
+(CONVERGED) and a nonempty feasible archive. An iteration-budget stop reports MAX_ITERATIONS with
+success False; a nonempty archive (``feasible`` True) then still marks usable tradeoffs. Success
+does not certify that the complete Pareto front has been found.
 
-A design dominates another when it is no worse in every objective and
-significantly better in at least one.
-Rank feasible members by Pareto dominance and crowding distance.
-Crowding distance favors objective-space coverage within each rank.
-Rank infeasible members after feasible members using constraint violation.
-Tournament selection, convex crossover, and Gaussian mutation produce
-offspring.
-Rank combined parents and offspring to choose survivors.
-Keep a separate feasible nondominated archive, optionally limited by crowding
-distance.
-Stop after successive archive changes remain within front_tolerance.
-ParetoIteration records the post-selection population, its (n_population,
-n_objectives) values, violations, and updated archive.
+A design dominates another when it is no worse in every objective and significantly better in at
+least one. Rank feasible members by Pareto dominance and crowding distance. Crowding distance favors
+objective-space coverage within each rank. Rank infeasible members after feasible members using
+constraint violation. Tournament selection, convex crossover, and Gaussian mutation produce
+offspring. Rank combined parents and offspring to choose survivors. Keep a separate feasible
+nondominated archive, optionally limited by crowding distance. Stop after successive archive changes
+remain within front_tolerance. ParetoIteration records the post-selection population, its
+(n_population, n_objectives) values, violations, and updated archive.
 
 Examples
 --------
@@ -34,7 +26,7 @@ Examples
 ...     initial_design=[[0.0], [0.5], [1.0]], lower=[0.0], upper=[1.0],
 ... )
 >>> result = pareto_search(problem, options=ParetoSearchOptions(
-...     population_size=4, max_iterations=2, generator=np.random.default_rng(7),
+...     population_size=4, max_iterations=2, rng=7,
 ... ))
 >>> from designopt.point import nondominated_mask
 >>> bool(np.all(nondominated_mask(result.pareto_objectives)))
@@ -47,20 +39,21 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass
 
 import numpy as np
-from numpy.random import Generator, default_rng
+from numpy.random import Generator
+from numpy.typing import ArrayLike
 from scipy.spatial import cKDTree
 
-from designopt.core.arrays import ImmutableArrayRecord
+from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
+from designopt.core.validation import validate_integer
 from designopt.point._accounting import account_evaluations
-from designopt.point.options import _validate_integer
+from designopt.point.options import _validate_rng
 from designopt.point.problem import (
     ConstraintValues,
-    FloatArray,
     OptimizationProblem,
-    _as_real_array,
     _as_real_scalar,
     _normalize_real_fields,
 )
@@ -78,31 +71,30 @@ from designopt.point.results import (
 class ParetoSearchOptions(ImmutableArrayRecord):
     """Configure feasibility-aware nondominated population search.
 
-    Default to 100 members, 100 generations, and the same offspring count as the
-    population.
-    Use crossover_rate=0.8, per-coordinate mutation_rate=0.2, and
-    mutation_scale=0.1 of the bound width.
-    Stop after ten successive archive changes no larger than front_tolerance=1e-6.
-    history_limit and archive_size_limit are absent by default.
-    Archive caps select representative points through crowding distance rather than
-    certifying a complete front.
+    Default to 100 members, 100 generations, and the same offspring count as the population. Use
+    crossover_rate=0.8, per-coordinate mutation_rate=0.2, and mutation_scale=0.1 of the bound width.
+    Stop after ten successive archive changes no larger than front_tolerance=1e-6. history_limit and
+    archive_size_limit are absent by default. Archive caps select representative points through
+    crowding distance rather than certifying a complete front.
 
     Attributes
     ----------
     history_limit : int | None
         Maximum retained iteration records after stride thinning; None retains all selected records.
+        A positive integer when supplied.
     history_stride : int
         Retain first/latest and every stride-th iteration; defaults to the full trace.
+        A positive integer.
     archive_size_limit : int | None
         Optional maximum representative nondominated archive size, selected
         by crowding distance. None retains every nondominated point.
     max_iterations : int
-        Maximum number of algorithm iterations.
+        Maximum number of algorithm iterations. A nonnegative integer.
     population_size : int
-        Number of candidate solutions maintained in the population.
+        Number of candidate solutions maintained in the population. An integer of at least two.
     offspring_size : int | None
         Number of offspring generated per iteration, or ``None`` to match
-        ``population_size``.
+        ``population_size``. A positive integer when supplied.
     crossover_rate : float
         Probability that a pair of parents produces offspring by crossover
         rather than being copied through unchanged.
@@ -110,10 +102,10 @@ class ParetoSearchOptions(ImmutableArrayRecord):
         Per-coordinate probability of random mutation applied to offspring.
     mutation_scale : float
         Standard deviation (relative to the search-space extent) used when
-        drawing mutation perturbations.
+        drawing mutation perturbations. Finite and nonnegative.
     max_stall_iterations : int
         Number of consecutive iterations without front improvement allowed
-        before the search stops.
+        before the search stops. A positive integer.
     front_tolerance : float
         Strict-dominance margin in each raw objective coordinate, also used as
         the maximum front-change distance counted as an unchanged archive.
@@ -122,8 +114,10 @@ class ParetoSearchOptions(ImmutableArrayRecord):
         count as changed. Crowding selection separately normalizes objective spans.
         Scaling an objective changes dominance and stalling; use coherent objective
         scales when choosing this shared tolerance.
-    generator : Generator | None
-        NumPy Generator controlling random draws. Supply a generator rather than an integer seed.
+    rng : Generator | int | None
+        Random generator of the method's draws: a NumPy Generator, a nonnegative integer seed,
+        or None for fresh operating-system entropy. The solver converts it with
+        ``numpy.random.default_rng``. An integer seed creates a new generator at each solve.
     stop_callback : ParetoStopCallback | None
         Optional callback called after each iteration. Return true to request termination.
     """
@@ -139,7 +133,7 @@ class ParetoSearchOptions(ImmutableArrayRecord):
     mutation_scale: float = 0.1
     max_stall_iterations: int = 10
     front_tolerance: float = 1e-6
-    generator: Generator | None = None
+    rng: Generator | int | None = None
     stop_callback: ParetoStopCallback | None = None
 
     def __post_init__(self) -> None:
@@ -155,16 +149,16 @@ class ParetoSearchOptions(ImmutableArrayRecord):
             A Pareto search control has an unsupported type or value.
         """
         _normalize_real_fields(self)
-        _validate_integer(self.history_stride, "history_stride", 1)
+        validate_integer(self.history_stride, "history_stride", minimum=1)
         if self.history_limit is not None:
-            _validate_integer(self.history_limit, "history_limit", 1)
+            validate_integer(self.history_limit, "history_limit", minimum=1)
         if self.archive_size_limit is not None:
-            _validate_integer(self.archive_size_limit, "archive_size_limit", 1)
-        _validate_integer(self.max_iterations, "max_iterations", 0)
-        _validate_integer(self.population_size, "population_size", 2)
+            validate_integer(self.archive_size_limit, "archive_size_limit", minimum=1)
+        validate_integer(self.max_iterations, "max_iterations", minimum=0)
+        validate_integer(self.population_size, "population_size", minimum=2)
         if self.offspring_size is not None:
-            _validate_integer(self.offspring_size, "offspring_size", 1)
-        _validate_integer(self.max_stall_iterations, "max_stall_iterations", 1)
+            validate_integer(self.offspring_size, "offspring_size", minimum=1)
+        validate_integer(self.max_stall_iterations, "max_stall_iterations", minimum=1)
         for name in ("crossover_rate", "mutation_rate"):
             value = getattr(self, name)
             if not 0.0 <= value <= 1.0:
@@ -173,8 +167,7 @@ class ParetoSearchOptions(ImmutableArrayRecord):
             raise ValueError("mutation_scale must be finite and nonnegative.")
         if self.front_tolerance < 0.0 or not np.isfinite(self.front_tolerance):
             raise ValueError("front_tolerance must be finite and nonnegative.")
-        if self.generator is not None and not isinstance(self.generator, Generator):
-            raise TypeError("generator must be a numpy.random.Generator when supplied.")
+        _validate_rng(self.rng)
         if self.stop_callback is not None and not callable(self.stop_callback):
             raise TypeError("stop_callback must be callable when supplied.")
         ImmutableArrayRecord.__post_init__(self)
@@ -184,18 +177,16 @@ class ParetoSearchOptions(ImmutableArrayRecord):
 def pareto_search(
     problem: OptimizationProblem, *, options: ParetoSearchOptions | None = None
 ) -> MultiobjectiveOptimizationResult:
-    """Approximate a bounded feasible Pareto front with evolutionary population
-    comparisons.
+    """Approximate a bounded feasible Pareto front with evolutionary population comparisons.
 
-    Require at least two finite objective columns per evaluated design row.
-    Project supplied and sampled initial designs, rank them by feasibility and
-    dominance, and evolve bounded offspring.
-    Return the feasible nondominated archive, final population, residuals, counts,
-    and generation history.
-    Recheck the returned archive against bounds, integer restrictions, and original residual
-    constraints. Remove rows failing this independent final check.
-    A nonempty archive can report useful success at the iteration budget without
-    proving completeness of the front.
+    Require at least two finite objective columns per evaluated design row. Project supplied and
+    sampled initial designs, rank them by feasibility and dominance, and evolve bounded offspring.
+    Return the feasible nondominated archive, final population, residuals, counts, and generation
+    history. Recheck the returned archive against bounds, integer restrictions, and original
+    residual constraints. Remove rows failing this independent final check. Success requires the
+    archive-stall stop and a nonempty archive after this check. An iteration-budget stop is never a
+    success: it reports MAX_ITERATIONS, and a nonempty archive (``feasible`` True) marks usable
+    tradeoffs without convergence. Success does not prove completeness of the front.
 
     A design dominates another when it is no worse in every objective and better in at least one.
     The archive stores feasible tradeoffs found so far.
@@ -207,7 +198,7 @@ def pareto_search(
         Problem containing the objective, constraints, bounds, and initial design.
     options : ParetoSearchOptions | None
         Population size, generation budget, mutation scale, archive
-        tolerance, and generator controls; source constraints retain their tolerances.
+        tolerance, and random generator controls; source constraints retain their tolerances.
         :class:`ParetoSearchOptions` defaults are used when omitted.
 
     Returns
@@ -215,6 +206,7 @@ def pareto_search(
     MultiobjectiveOptimizationResult
         Nondominated feasible designs/objectives, final population data,
         termination status, evaluation counts, and generation archive history.
+        ``success`` is True only for CONVERGED with a nonempty archive.
     """
 
     options = ParetoSearchOptions() if options is None else options
@@ -224,7 +216,9 @@ def pareto_search(
         raise ValueError("pareto_search requires finite bounds.")
     if problem.initial_design.shape[0] > options.population_size:
         raise ValueError("initial designs cannot exceed population_size.")
-    generator = default_rng() if options.generator is None else options.generator
+    # Convert the rng control once and keep the state before the first draw for replay.
+    generator = np.random.default_rng(options.rng)
+    initial_rng_state = copy.deepcopy(generator.bit_generator.state)
     population = _initial_population(problem, options.population_size, generator)
     objectives = _objective_values(problem, population)
     if objectives.shape[1] < 2:
@@ -345,7 +339,9 @@ def pareto_search(
         archive_designs = archive_designs[qualified].copy()
         archive_objectives = archive_objectives[qualified].copy()
 
-    success = archive_designs.shape[0] > 0 and status is not OptimizationStatus.STOPPED
+    # A budget or callback stop is never a success. A nonempty archive after such a stop
+    # remains usable evidence through the feasible property, not through success.
+    success = archive_designs.shape[0] > 0 and status is OptimizationStatus.CONVERGED
     if archive_designs.shape[0] == 0 and status is OptimizationStatus.CONVERGED:
         status = OptimizationStatus.INFEASIBLE
         message = "No feasible point was found; the Pareto archive is empty."
@@ -366,10 +362,11 @@ def pareto_search(
         final_population_constraints=constraints,
         initial_feasible_design=problem.initial_design.copy(),
         history=tuple(history),
+        initial_rng_state=initial_rng_state,
     )
 
 
-def nondominated_mask(objectives: object, *, tolerance: float = 0.0) -> np.ndarray:
+def nondominated_mask(objectives: ArrayLike, *, tolerance: float = 0.0) -> np.ndarray:
     """Return the minimization nondominance mask for an objective-row matrix.
 
     Require finite rows and a finite nonnegative strict-improvement tolerance.
@@ -384,7 +381,7 @@ def nondominated_mask(objectives: object, *, tolerance: float = 0.0) -> np.ndarr
 
     Parameters
     ----------
-    objectives : object
+    objectives : array_like
         Objective values with one sample per row, one objective per column.
     tolerance : float
         Nonnegative margin for strict improvement. Another row must be no
@@ -398,7 +395,7 @@ def nondominated_mask(objectives: object, *, tolerance: float = 0.0) -> np.ndarr
         row and ``False`` for each dominated row.
     """
 
-    values = _as_real_array(objectives, name="objectives")
+    values = as_float_array(objectives, name="objectives")
     tolerance = _as_real_scalar(tolerance, name="tolerance")
     if values.ndim != 2 or values.shape[1] == 0:
         raise ValueError("objectives must be a nonempty sample-major matrix.")
@@ -423,9 +420,23 @@ def _initial_population(
 ) -> FloatArray:
     """Fill missing initial population rows with bounded uniform samples.
 
-    Append samples to the supplied designs, then project every row through the
-    problem's domain rules.
-    Return population_size rows while preserving valid supplied seeds.
+    Append samples to the supplied designs, then project every row through the problem's domain
+    rules. Return population_size rows while preserving valid supplied seeds.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Problem with finite bounds and at most ``population_size`` initial designs.
+    population_size : int
+        Positive number of population rows.
+    generator : Generator
+        Random generator of the uniform draws.
+
+    Returns
+    -------
+    FloatArray
+        Projected population, shape (population_size, n_variables): the supplied designs
+        first, then the samples. Projection clips to the bounds and rounds integer coordinates.
     """
     remaining = population_size - problem.initial_design.shape[0]
     sampled = generator.uniform(
@@ -442,8 +453,25 @@ def _objective_values(problem: OptimizationProblem, points: FloatArray) -> Float
     For one design, normalize a one-dimensional response to one objective row.
     Reject other shape mismatches or NaN or infinite values and return a copy.
     Each column remains a separate minimization objective.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Problem whose objective callback is evaluated.
+    points : FloatArray
+        Design rows, shape (n_samples, n_variables).
+
+    Returns
+    -------
+    FloatArray
+        Finite objective copy, shape (n_samples, n_objectives).
+
+    Raises
+    ------
+    ValueError
+        The output does not have one row per design or holds NaN or infinity.
     """
-    raw = _as_real_array(problem.objective(points), name="objective")
+    raw = as_float_array(problem.objective(points), name="objective")
     if raw.ndim == 1 and points.shape[0] == 1:
         raw = raw.reshape(1, -1)
     if raw.ndim != 2 or raw.shape[0] != points.shape[0]:
@@ -456,15 +484,23 @@ def _objective_values(problem: OptimizationProblem, points: FloatArray) -> Float
 def _constraint_values(problem: OptimizationProblem, points: FloatArray) -> ConstraintValues:
     """Return evaluated constraint residuals or empty families for every design row.
 
-    If the problem has no constraint callback, use an empty record with the same
-    sample count.
-    Otherwise, preserve the constraint source's feasibility tolerances.
+    Evaluate the linear rows and the nonlinear callbacks of the problem. Without constraint
+    sources, return an empty record with the same sample count. Each residual column keeps the
+    feasibility tolerance of its source.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Problem whose constraint sources are evaluated.
+    points : FloatArray
+        Design rows, shape (n_samples, n_variables).
+
+    Returns
+    -------
+    ConstraintValues
+        Inequality and equality residuals with n_samples rows and per-column tolerances.
     """
-    return (
-        ConstraintValues.empty(points.shape[0])
-        if problem.constraints is None
-        else problem.constraints.evaluate(points)
-    )
+    return problem.evaluate_constraints(points)
 
 
 def _offspring(
@@ -478,10 +514,37 @@ def _offspring(
 ) -> FloatArray:
     """Generate projected offspring from rank-and-crowding tournament parents.
 
-    Apply optional coordinatewise convex crossover and independent Gaussian
-    mutation decisions.
-    Scale mutation deviation by the corresponding design-bound width.
-    Project each completed child to the problem's bounded design domain.
+    Apply optional coordinatewise convex crossover and independent Gaussian mutation decisions.
+    Scale mutation deviation by the corresponding design-bound width. Project each completed child
+    to the problem's bounded design domain.
+
+    For each child, two tournaments select parents a and b. With probability
+    ``crossover_rate`` the child is ``f * a + (1 - f) * b`` with one uniform factor f in
+    ``[0, 1)`` per coordinate; otherwise it is a copy of a. Each coordinate then mutates with
+    probability ``mutation_rate`` by a normal draw with standard deviation
+    ``mutation_scale * width``.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Problem with finite bounds.
+    population : FloatArray
+        Current population, shape (n_population, n_variables).
+    ranks : np.ndarray
+        Integer rank per member, shape (n_population,); lower is better.
+    crowding : FloatArray
+        Crowding value per member, shape (n_population,); larger is better within a rank.
+    offspring_size : int
+        Nonnegative number of children.
+    options : ParetoSearchOptions
+        Crossover rate, mutation rate, and mutation scale.
+    generator : Generator
+        Random generator of every draw.
+
+    Returns
+    -------
+    FloatArray
+        Projected children, shape (offspring_size, n_variables).
     """
     children = np.empty((offspring_size, problem.bounds.dimension), dtype=np.float64)
     for index in range(offspring_size):
@@ -507,6 +570,21 @@ def _tournament(ranks: np.ndarray, crowding: FloatArray, generator: Generator) -
     Prefer lower rank, then larger crowding distance.
     If both comparisons tie, select either member with equal probability.
     This selection favors dominance while preserving objective-space diversity.
+    The two members are drawn with replacement, so they can be the same member.
+
+    Parameters
+    ----------
+    ranks : np.ndarray
+        Integer rank per member, shape (n_population,).
+    crowding : FloatArray
+        Crowding value per member, shape (n_population,).
+    generator : Generator
+        Random generator of the draws.
+
+    Returns
+    -------
+    int
+        Index of the selected member, in ``[0, n_population)``.
     """
     candidates = generator.integers(0, ranks.size, size=2)
     first, second = int(candidates[0]), int(candidates[1])
@@ -525,12 +603,31 @@ def _constrained_ranking(
 ) -> tuple[np.ndarray, FloatArray]:
     """Return member ranks and crowding values with feasible members first.
 
-    Rank feasible rows by successive nondominated fronts and compute crowding
-    within each front.
-    Place infeasible rows after all feasible ranks and order them by constraint
-    violation.
-    Close violation values share a dense rank; their crowding value is negative
-    violation.
+    Rank feasible rows by successive nondominated fronts and compute crowding within each front.
+    Place infeasible rows after all feasible ranks and order them by constraint violation. Close
+    violation values share a dense rank; their crowding value is negative violation.
+
+    Two sorted violations are close when ``numpy.isclose`` accepts them with its default
+    tolerances. A dense rank increases by one at each new violation level, without gaps.
+
+    Parameters
+    ----------
+    objectives : FloatArray
+        Finite objective rows, shape (n_population, n_objectives).
+    constraints : ConstraintValues
+        Residuals of the same rows.
+    constraint_tolerance : float | None
+        Feasibility tolerance for every column, or None to use the tolerance of each source.
+    front_tolerance : float
+        Nonnegative strict-improvement margin of the dominance test.
+
+    Returns
+    -------
+    ranks : np.ndarray
+        Integer rank per row, starting at zero. Infeasible rows rank after every feasible row.
+    crowding : FloatArray
+        Crowding distance of feasible rows (infinite at front boundaries), and the negative
+        violation of infeasible rows.
     """
     feasible = constraints.feasible(constraint_tolerance)
     violation = constraints.violation(constraint_tolerance)
@@ -612,13 +709,12 @@ def _nondominated_ranks(objectives: FloatArray, tolerance: float) -> np.ndarray:
 def _crowding_distance(objectives: FloatArray) -> FloatArray:
     """Compute objective-space crowding for one nondominated front.
 
-    Use the Non-dominated Sorting Genetic Algorithm II (NSGA-II) distance rule.
-    Give boundary members infinite distance and sum normalized neighboring gaps for
-    interior members.
-    Include every positive resolved span, regardless of objective units.
-    Rescale overflowing spans before subtraction to preserve finite normalized gaps.
-    For at most two members, return infinite distance for every member.
-    Larger distance favors wider objective-space coverage within the same rank.
+    Use the Non-dominated Sorting Genetic Algorithm II (NSGA-II) distance rule. Give boundary
+    members infinite distance and sum normalized neighboring gaps for interior members. Include
+    every positive resolved span, regardless of objective units. Rescale overflowing spans before
+    subtraction to preserve finite normalized gaps. For at most two members, return infinite
+    distance for every member. Larger distance favors wider objective-space coverage within the same
+    rank.
 
     Parameters
     ----------
@@ -662,11 +758,30 @@ def _update_archive(
 ) -> tuple[FloatArray, FloatArray]:
     """Merge new feasible observations into the nondominated archive.
 
-    Ignore infeasible new rows and remove duplicate design/objective pairs.
-    Keep only nondominated rows under front_tolerance.
-    If archive_size_limit is exceeded, retain the highest crowding distances with
-    stable ordering.
-    Return copied archive designs and aligned objectives.
+    Ignore infeasible new rows and remove duplicate design/objective pairs. Keep only nondominated
+    rows under front_tolerance. If archive_size_limit is exceeded, retain the highest crowding
+    distances with stable ordering. Return the archive designs and their aligned objectives.
+
+    Parameters
+    ----------
+    archive_designs, archive_objectives : FloatArray
+        Current archive, shapes (n_archive, n_variables) and (n_archive, n_objectives).
+    new_designs, new_objectives : FloatArray
+        New observations, shapes (n_new, n_variables) and (n_new, n_objectives).
+    new_constraints : ConstraintValues
+        Residuals of the new observations.
+    constraint_tolerance : float | None
+        Feasibility tolerance for every column, or None to use the tolerance of each source.
+    front_tolerance : float
+        Nonnegative strict-improvement margin of the dominance test.
+    archive_size_limit : int | None
+        Positive maximum archive size, or None for no limit.
+
+    Returns
+    -------
+    tuple[FloatArray, FloatArray]
+        Archive designs and objectives. When no new row is feasible, these are the input
+        arrays; otherwise they are new copies with at most ``archive_size_limit`` rows.
     """
     feasible = new_constraints.feasible(constraint_tolerance)
     if not np.any(feasible):
@@ -692,7 +807,18 @@ def _front_change(previous: FloatArray, current: FloatArray) -> float:
     Otherwise, take the larger maximum nearest-neighbor Euclidean distance in the two
     directions. Use raw objective coordinates without crowding's per-objective normalization.
     This set-distance check detects archive changes without depending on row
-    ordering.
+    ordering. This set distance is the Hausdorff distance.
+
+    Parameters
+    ----------
+    previous, current : FloatArray
+        Archive objective rows of successive generations, shape (n_archive, n_objectives).
+
+    Returns
+    -------
+    float
+        Nonnegative distance in objective units, or positive infinity when the archive size
+        changed or the previous archive is empty.
     """
     if previous.shape != current.shape or previous.size == 0:
         return np.inf

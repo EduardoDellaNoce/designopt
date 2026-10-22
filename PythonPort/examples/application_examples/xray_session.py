@@ -1,21 +1,16 @@
 """Evaluate and optionally export the five-variable car-crash X-Ray example.
 
-Read examples/application_examples/data/XRayInputCarCrash.xlsx for variables, quantities
-of
-interest, and constant impact speed.
+Read examples/application_examples/data/XRayInputCarCrash.xlsx
+for variables, quantities of interest, and constant impact speed.
 It binds those settings to engineering_applications.car_crash_5d.
-By default, run evaluates two-variable projections directly through XRaySession without
-a display or
-Matplotlib figure.
-If show or save_directory is requested, create the interactive graphical user interface
-(GUI)
-controller.
-Its export includes the combined figure and one Portable Network Graphics (PNG) image
-per projection
-at 300 dots per inch by default.
-The session also provides export_npz and export_results_table for numeric exports
-without the
-application window.
+By default, run evaluates two-variable projections directly
+through XRaySession without a display or Matplotlib figure.
+If show or save_directory is requested, create the
+interactive graphical user interface (GUI) controller.
+Its export includes the combined figure and one Portable Network
+Graphics (PNG) image per projection at 300 dots per inch by default.
+The session also provides export_npz and export_results_table
+for numeric exports without the application window.
 
 A seed sets the initial random-generator state for reproducible samples.
 NPZ is NumPy's archive format for several numeric arrays.
@@ -106,23 +101,20 @@ def run(
     optimize: bool = False,
     save_directory: str | Path | None = None,
     show: bool = False,
-    rng: np.random.Generator | None = None,
+    rng: np.random.Generator | int | None = 7,
 ) -> XRaySessionResult:
     """Evaluate car-crash projections and optionally optimize, display, or export them.
 
-    Use generator seed 7 when rng is omitted. The workbook sets variables, active
-    requirements, and
-    initial bounds.
-    Direct session evaluation avoids figure allocation when neither display nor export
-    is requested.
+    Use generator seed 7 unless rng is supplied. The workbook sets variables, active
+    requirements, and initial bounds.
+    Direct session evaluation avoids figure allocation when neither display nor export is requested.
     Otherwise, use a controller and always close its figures before returning.
 
     Parameters
     ----------
     optimize : bool, default=False
-        Run box Solution Space Optimization (SSO) against the active quantities of
-        interest before
-        export.
+        Run box Solution Space Optimization (SSO) against
+        the active quantities of interest before export.
         Remaining energy and deformation order have upper bounds of zero;
         their unavailable lower limits remove only those bounds. Peak acceleration
         ``max(F1, F2) / mass`` is constrained to ``[0, 320]``. Under the intended collapse
@@ -132,17 +124,25 @@ def run(
         When given, writes a timestamped export folder below this directory.
     show : bool, default=False
         Also build the interactive ``designopt.xray`` Matplotlib graphical user interface (GUI).
-        With a
-        display available and ``__main__`` execution this opens a blocking
+        With a display available and ``__main__`` execution this opens a blocking
         window; tests and runs without a display should leave this ``False``.
-    rng : numpy.random.Generator | None
-        Generator for sampling and optimization. A fixed seed keeps this
-        example's documented output reproducible by default.
+    rng : numpy.random.Generator | int | None, default=7
+        Generator for sampling and optimization: a Generator, an integer seed, or None for
+        fresh operating-system entropy. The fixed default seed keeps this example's
+        documented output reproducible.
 
     Returns
     -------
     XRaySessionResult
         The configured domain, evaluated session, and export folder, if any.
+
+    Raises
+    ------
+    Exception
+        The model or optimizer error of a failed evaluation or optimization. The direct
+        session raises it itself. The controller keeps such an error in ``last_error`` so
+        that a window stays usable; this script raises it, so a failed request never
+        returns as a result.
 
     Notes
     -----
@@ -150,7 +150,7 @@ def run(
     A blocking application window keeps the call active until the window closes.
     """
 
-    generator = np.random.default_rng(7) if rng is None else rng
+    generator = np.random.default_rng(rng)
     domain, session = parse_xray_workbook(WORKBOOK, evaluator=_car_crash_5d_evaluator)
 
     if save_directory is None and not show:
@@ -163,8 +163,13 @@ def run(
 
     controller = create_xray_gui(domain, session, show=False, rng=generator)
     try:
+        # A controller keeps model errors for its window; a script must stop on them.
+        if controller.last_error is not None:
+            raise controller.last_error
         if optimize:
             controller.optimize()
+            if controller.last_error is not None:
+                raise controller.last_error
         saved_directory = controller.save(save_directory) if save_directory is not None else None
         if show:
             controller.show()

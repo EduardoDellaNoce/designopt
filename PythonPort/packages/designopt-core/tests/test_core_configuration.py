@@ -12,9 +12,11 @@ from __future__ import annotations
 import math
 import pickle
 from collections import OrderedDict
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import IntEnum, StrEnum
+from types import MappingProxyType
+from typing import NamedTuple
 
 import numpy as np
 import pytest
@@ -348,6 +350,58 @@ def test_inherited_clone_preserves_custom_mapping_response() -> None:
     cloned = clone_configuration(model)
     assert_allclose(cloned.response(np.array([[0.5]])).performance, [[7]], atol=1e-12)
     assert not capture_configuration(cloned)[1]
+
+
+class _ScaledGains(dict[str, float]):
+    """Return ten times each stored gain, so a rebuilt plain dictionary changes the response."""
+
+    def __getitem__(self, key: str) -> float:
+        return 10.0 * super().__getitem__(key)
+
+
+class _Gain(NamedTuple):
+    """Store the gain as a named field, which a plain tuple does not provide."""
+
+    gain: float
+
+
+def _object_array(item: object) -> np.ndarray:
+    """Return a one-element object array that stores ``item`` unchanged."""
+    array = np.empty(1, dtype=np.object_)
+    array[0] = item
+    return array
+
+
+@pytest.mark.parametrize(
+    ("parameters", "read_gain"),
+    [
+        (_ScaledGains(gain=2.0), lambda values: values["gain"]),
+        (_Gain(20.0), lambda values: values.gain),
+        (MappingProxyType({"gain": 20.0}), lambda values: values["gain"]),
+        (_object_array(_ScaledGains(gain=2.0)), lambda values: values[0]["gain"]),
+    ],
+    ids=["dict-subclass", "named-tuple", "mapping-proxy", "object-array-element"],
+)
+def test_clone_keeps_the_response_and_captured_inputs_of_parameter_containers(
+    parameters: object, read_gain: Callable[[object], float]
+) -> None:
+    """Each container gives the gain 20, so the design x = 1 has the response 20.
+
+    A clone that rebuilt the dictionary subclass as a plain dictionary would return 2, also
+    when the subclass is an element of an object array. A plain tuple has no ``gain`` field.
+    A capture of the clone must equal a capture of the original, so a result computed on the
+    clone is not reported as stale.
+    """
+    mapping = CallableMapping(
+        lambda samples, values: samples * read_gain(values),
+        parameters=parameters,
+        parameter_mode="single",
+    )
+    clone = clone_configuration(mapping)
+    assert_allclose(mapping.response(np.array([[1.0]])).performance, [[20.0]], atol=1e-12)
+    assert_allclose(clone.response(np.array([[1.0]])).performance, [[20.0]], atol=1e-12)
+    status = configuration_status(capture_configuration(clone), capture_configuration(mapping))
+    assert not status["inputs_changed"]
 
 
 def test_clone_rejects_a_different_model_class() -> None:

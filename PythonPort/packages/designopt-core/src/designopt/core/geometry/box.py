@@ -43,6 +43,12 @@ class Box(ImmutableArrayRecord):
         Equal-length finite bound vectors. Fixed dimensions with equal bounds are allowed,
         but every lower bound must be less than or equal to its upper bound.
 
+    Raises
+    ------
+    ValueError
+        If a bound vector is not real, finite, and one-dimensional, the lengths differ, or a
+        lower bound exceeds its upper bound.
+
     Notes
     -----
     Bounds are copied into read-only ``float64`` arrays, including after saving and restoring
@@ -78,15 +84,13 @@ class Box(ImmutableArrayRecord):
     def lengths(self) -> FloatArray:
         """Return nonnegative side lengths calculated as ``upper - lower``.
 
-        A finite pair of opposite-sign bounds can produce an infinite side length through
-        floating-point overflow.
-
         Returns
         -------
         numpy.ndarray
-            One side length per dimension. The returned array is newly allocated and
-            writable. An opposite-sign finite interval wider than float64 can represent has
-            an infinite side length. The module docstring states the supported numeric domain.
+            One side length per dimension, in ``[0, +inf]``. The returned array is newly
+            allocated and writable. A finite pair of opposite-sign bounds wider than float64
+            can represent overflows to an infinite side length. The module docstring states
+            the supported numeric domain.
         """
 
         with np.errstate(over="ignore"):
@@ -134,7 +138,14 @@ class Box(ImmutableArrayRecord):
             Maximum normalized signed bound violation per sample; values are non-positive
             inside and positive outside.
 
-        This method delegates to :func:`points_in_box`.
+        Raises
+        ------
+        ValueError
+            As for :func:`points_in_box`.
+
+        See Also
+        --------
+        points_in_box : Function form of this test, which this method calls.
         """
 
         return points_in_box(samples, self)
@@ -142,12 +153,13 @@ class Box(ImmutableArrayRecord):
     def interpolate(self, unit_samples: object) -> FloatArray:
         """Map unit coordinates to points between the finite bounds.
 
-        A convex combination weights the lower and upper bounds by nonnegative values that sum
-        to one. This avoids explicitly forming a side length that can overflow.
-
         Each coordinate is scaled from the unit interval and shifted to its lower bound. This
         scale-and-translation rule is an affine transformation. Bound vectors apply to all
         sample rows through NumPy broadcasting: compatible shapes expand during arithmetic.
+
+        A convex combination weights the lower and upper bounds by nonnegative values that sum
+        to one. For bounds of opposite sign, it avoids explicitly forming a side length that
+        can overflow.
 
         Parameters
         ----------
@@ -157,9 +169,20 @@ class Box(ImmutableArrayRecord):
         Returns
         -------
         numpy.ndarray
-            In-box samples. Fixed dimensions equal their declared bound.
+            In-box samples. Fixed dimensions equal their declared bound. A unit coordinate of
+            zero gives the lower bound exactly, and one gives the upper bound exactly.
 
-        Convex interpolation avoids overflowing an opposite-sign side length.
+        Raises
+        ------
+        ValueError
+            If the samples are not finite, their width differs from :attr:`dimension`, or a
+            coordinate lies outside ``[0, 1]``.
+
+        Notes
+        -----
+        Dimensions whose bounds have the same sign use ``lower + u * (upper - lower)``, whose
+        side length cannot overflow. Opposite-sign dimensions use the convex combination
+        ``(1 - u) * lower + u * upper``.
         """
 
         unit = as_samples(unit_samples, name="unit_samples")
@@ -227,13 +250,12 @@ class Box(ImmutableArrayRecord):
         return np.asarray(result, dtype=np.float64)
 
     def grown(self, design_space: Box, growth_rate: float) -> Box:
-        """Expand both sides by fractions of the containing design-space widths, then clip the
-        bounds.
+        """Expand both sides by a fraction of the design-space widths, then clip the bounds.
 
         Parameters
         ----------
         design_space : Box
-            Equal-dimensional containing box used to scale and clip growth.
+            Equal-dimensional containing box that scales and clips the growth.
         growth_rate : float
             Nonnegative finite fraction of each design-space side length.
 
@@ -241,6 +263,11 @@ class Box(ImmutableArrayRecord):
         -------
         Box
             Expanded box clipped to ``design_space``.
+
+        Raises
+        ------
+        ValueError
+            As for :func:`grow_box`.
         """
 
         return grow_box(self, design_space, growth_rate)
@@ -326,6 +353,12 @@ def bounding_boxes(samples: object, labels: object | None = None) -> tuple[Box, 
     relaxed : Box
         Each strict face extended to the nearest excluded point whose other coordinates
         project inside the strict box; data extrema are used when no such point exists.
+
+    Raises
+    ------
+    ValueError
+        If the samples are not a finite nonempty matrix with at least one column, the labels
+        are not one Boolean per row, or no sample is included.
     """
 
     points = as_samples(samples)
@@ -369,24 +402,27 @@ def bounding_boxes(samples: object, labels: object | None = None) -> tuple[Box, 
 
 
 def grow_box(box: Box, design_space: Box, growth_rate: float) -> Box:
-    """Expand a box by fractions of the containing design-space widths.
+    """Expand a box by a fraction of the containing design-space widths.
 
-    Clip the expanded bounds to the containing box so the result stays within the design space.
-
-    Replace any proposed bound outside the containing interval with that interval's nearest
-    endpoint. This operation is clipping. It keeps the expanded box inside the design space.
+    Each face moves outward by ``growth_rate`` times the design-space side length of its
+    dimension, independently for both faces. Replace any proposed bound outside the containing
+    interval with that interval's nearest endpoint. This operation is clipping. It keeps the
+    expanded box inside the design space.
 
     Parameters
     ----------
     box, design_space : Box
-        Box to grow and equal-dimensional containing bounds.
+        Box to grow and equal-dimensional containing bounds. ``box`` must lie inside
+        ``design_space``.
     growth_rate : float
-        Nonnegative fraction of each design-space side length.
+        Nonnegative finite fraction of each design-space side length.
 
     Returns
     -------
     Box
-        Grown bounds clipped to ``design_space``.
+        Grown bounds clipped to ``design_space``. A rate of zero returns a copy of ``box``. A
+        rate of one or more returns ``design_space``: a growth of one full side length moves
+        every face inside the design space at least to its design-space bound.
 
     Raises
     ------
@@ -395,9 +431,6 @@ def grow_box(box: Box, design_space: Box, growth_rate: float) -> Box:
         ``design_space``, or a growth rate strictly between zero and one meets a
         ``design_space`` side length that is not finite. The module docstring states the
         supported numeric domain.
-
-    ``growth_rate`` is a nonnegative fraction of the design-space side length applied
-    independently to both faces in every dimension.
     """
 
     if box.dimension != design_space.dimension:

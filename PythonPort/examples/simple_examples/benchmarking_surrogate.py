@@ -1,24 +1,18 @@
 """Compare surrogate classification error under random sampling and active learning.
 
-Fit Gaussian-process (GP) models to selected benchmarks as training sample counts
-increase.
-Random models use nested prefixes of one sample set. Active learning adds points
-selected for
-Gaussian misclassification acquisition.
-Both policies start from paired seeded (using a specified random-generator initial
-value) designs and use the same independent Monte Carlo test set.
-Classify predicted means against the benchmark limits and record the disagreement
-fraction.
-The study compares Random GP and Bayesian-style
-active
-learning.
+Fit Gaussian-process (GP) models to selected benchmarks as training sample counts increase.
+Random models use nested prefixes of one sample set.
+Active learning adds points selected for Gaussian misclassification acquisition.
+Both policies start from the same initial designs and use the same independent Monte Carlo
+test set. A seed, the initial value of a random generator, makes these designs repeatable.
+Classify predicted means against the benchmark limits and record the disagreement fraction.
+The study trains models
+with Random GP and Bayesian-style active learning.
 It does not cover top-down or support vector machine (SVM) active learning.
-This example returns and prints curves without writing intermediate models, archives, or
-convergence
-plots.
+This example returns and prints curves without writing
+intermediate models, archives, or convergence plots.
 
-A Gaussian process models unknown responses using covariance between observed and
-queried designs.
+A Gaussian process models unknown responses using covariance between observed and queried designs.
 Acquisition is a score used to select the next expensive evaluation. Monte Carlo
 estimates use random samples.
 
@@ -42,7 +36,7 @@ from designopt.surrogate.active_learning import (
     gaussian_misclassification_acquisition,
     train_active,
 )
-from designopt.surrogate.models import GaussianProcessSurrogate
+from designopt.surrogate.gaussian_process import GaussianProcessSurrogate
 
 #: Inexpensive single-output benchmarks selected for a short
 #: example study.
@@ -56,9 +50,8 @@ DEFAULT_BUDGETS: tuple[int, ...] = (10, 15, 20, 30)
 class ConvergencePoint(ImmutableArrayRecord):
     """Store classification error at one cumulative training-sample count.
 
-    The error fraction compares predicted-mean labels with benchmark labels on the
-    independent Monte
-    Carlo test set.
+    The error fraction compares predicted-mean labels with
+    benchmark labels on the independent Monte Carlo test set.
 
     Attributes
     ----------
@@ -79,8 +72,7 @@ class ConvergencePoint(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class BenchmarkSurrogateResult(ImmutableArrayRecord):
-    """Store classification-error curves for random sampling and active learning on one
-    benchmark.
+    """Store classification-error curves of random sampling and active learning for a benchmark.
 
     Both policies use the same independent test set. Requested counts select checkpoints.
     Observed counts show whether each policy reached those checkpoints.
@@ -135,11 +127,11 @@ def _error_rate(
     lower: np.ndarray,
     upper: np.ndarray,
 ) -> float:
-    """Return the fraction of test labels that disagree with the surrogate's predicted-mean
-    labels.
+    """Return the fraction of test labels that disagree with the surrogate's labels.
 
-    Predict each test measure, classify it against the limits, and average Boolean
-    disagreements.
+    The surrogate labels come from its predicted means.
+
+    Predict each test measure, classify it against the limits, and average Boolean disagreements.
 
     Parameters
     ----------
@@ -360,18 +352,15 @@ def run_surrogate_sweep(
 ) -> tuple[BenchmarkSurrogateResult, ...]:
     """Return random-sampling and active-learning error curves for each benchmark.
 
-    Sort distinct positive training budgets. Use a common independent test set for both
-    policies.
+    Sort distinct positive training budgets. Use a common independent test set for both policies.
     Give both training generators seed+1 so they start from paired designs.
-    A single seeded (using a specified random-generator initial value) curve illustrates
-    one run. Repeat across seeds to estimate comparison
-    uncertainty.
+    A seed is the initial value of a random generator. One curve shows the run of one seed.
+    Repeat across seeds to estimate the uncertainty of the comparison.
 
     Parameters
     ----------
     benchmark_keys : sequence of str, default=DEFAULT_BENCHMARK_KEYS
-        Keys in the stored benchmark list to sweep; each must have a single
-        desired-output limit.
+        Keys in the stored benchmark list to sweep; each must have a single desired-output limit.
     budgets : sequence of int, default=DEFAULT_BUDGETS
         Distinct positive cumulative training-set sizes for the error curve.
         The implementation sorts them before evaluation.

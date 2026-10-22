@@ -15,11 +15,10 @@ import numpy as np
 import pytest
 from matplotlib.backend_bases import KeyEvent
 
-from designopt.sso import (
-    BoxSsoOptions,
-    DesignEvaluation,
+from designopt.core import DesignEvaluation
+from designopt.sso import BoxSsoOptions, LeannessPolicy
+from designopt.sso.xray import (
     DesignVariable,
-    LeannessPolicy,
     QuantityOfInterest,
     XRayDomain,
     XRayOptimizationResult,
@@ -479,6 +478,39 @@ def test_controller_close_cancels_and_joins_its_active_worker() -> None:
         if release is not None:
             release.join(5)
         controller.close()
+
+
+def test_synchronous_and_background_startup_draw_the_same_samples_from_one_seed() -> None:
+    """Controllers seeded with 11 draw equal first samples with and without a worker.
+
+    Both paths draw one child seed from the controller generator for the computation, so the
+    samples do not depend on whether a display requested background work.
+    """
+    synchronous = create_xray_gui(
+        _session(_DeficitEvaluator(), dimensions=2).domain,
+        show=False,
+        rng=np.random.default_rng(11),
+        synchronous_initial=True,
+    )
+    background = create_xray_gui(
+        _session(_DeficitEvaluator(), dimensions=2).domain,
+        show=False,
+        rng=np.random.default_rng(11),
+        synchronous_initial=False,
+    )
+    try:
+        handle = background.active_job
+        assert handle is not None
+        assert background.job_service.wait(handle, 5)
+        background.poll_jobs()
+        assert background.runtime.projections
+        np.testing.assert_array_equal(
+            background.runtime.projections[0].samples,
+            synchronous.runtime.projections[0].samples,
+        )
+    finally:
+        synchronous.close()
+        background.close()
 
 
 @pytest.mark.parametrize("operation", ["projection", "optimization"])

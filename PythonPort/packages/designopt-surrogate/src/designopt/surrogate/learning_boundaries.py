@@ -6,6 +6,7 @@ Regression responses must be finite. Classification and calibration truth can re
 infinite signals through an explicit scope option. NaN always raises an error.
 Every learning trainer uses the same evaluation-budget and fit-budget stop rule.
 The same rule decides which completed round is the final round.
+``LearningStopReason`` names the rule that stopped a run.
 
 A response channel is one available response group, such as performance or physical
 feasibility.
@@ -19,6 +20,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import Any, Protocol
 
 import numpy as np
@@ -27,6 +29,39 @@ from designopt.core import BottomUpMapping, coerce_mapping_result
 from designopt.core.arrays import FloatArray, ImmutableArrayRecord, IntArray
 from designopt.core.geometry import Box
 from designopt.surrogate.model_protocols import RetainedPredictionModel, _real_numeric_array
+
+
+class LearningStopReason(StrEnum):
+    """Name the rule that stopped an active-learning run.
+
+    Every learning result reports one of these values in ``stop_reason``. The first rule
+    that applies stops the run. A string enumeration (``StrEnum``) is a fixed set of named
+    values that are also strings, so ``result.stop_reason == "evaluation_budget"`` holds
+    and logs show the plain value.
+
+    Attributes
+    ----------
+    ITERATIONS_COMPLETED
+        Every requested round ran.
+    EVALUATION_BUDGET
+        ``max_evaluations`` left no new expensive evaluation for another round.
+    FIT_BUDGET
+        ``maximum_model_fits`` left no model fit for another round.
+    NO_NOVEL_DESIGNS
+        Initialization found no novel design, or ``maximum_no_progress_rounds``
+        consecutive rounds evaluated no new design.
+
+    Notes
+    -----
+    The no-progress rule applies in every round, also in the last one. A run whose last
+    round reaches the allowance therefore reports ``NO_NOVEL_DESIGNS``, not
+    ``ITERATIONS_COMPLETED``: its last request found nothing new to evaluate.
+    """
+
+    ITERATIONS_COMPLETED = "iterations_completed"
+    EVALUATION_BUDGET = "evaluation_budget"
+    FIT_BUDGET = "fit_budget"
+    NO_NOVEL_DESIGNS = "no_novel_designs"
 
 
 class BoxSamplingFunction(Protocol):
@@ -139,7 +174,25 @@ class LearningRunOptions(ImmutableArrayRecord):
 
 
 def _use_performance(measure_choice: str | int) -> bool:
-    """Resolve a measure selector: True selects performance, False physical feasibility."""
+    """Resolve the performance or physical feasibility measure selector.
+
+    Parameters
+    ----------
+    measure_choice : str or int
+        ``1``, ``"performance"``, or ``"solution"`` selects the performance group.
+        ``2`` or ``"physical-feasibility"`` selects the physical-feasibility group.
+        Names ignore case, hyphens, and underscores. Booleans are rejected.
+
+    Returns
+    -------
+    bool
+        True for the performance group, False for the physical-feasibility group.
+
+    Raises
+    ------
+    ValueError
+        If ``measure_choice`` is a Boolean, another integer, or another name.
+    """
 
     if isinstance(measure_choice, bool):
         raise ValueError("measure_choice must select performance or physical feasibility")
@@ -203,7 +256,26 @@ def _evaluate_bottom_up(
 
 
 def _chosen_measure(evaluation: BottomUpEvaluation, use_performance: bool) -> FloatArray:
-    """Select the requested performance or physical response matrix from a bottom-up evaluation."""
+    """Select the requested response group from a bottom-up evaluation.
+
+    Parameters
+    ----------
+    evaluation : BottomUpEvaluation
+        Validated mapping outputs.
+    use_performance : bool
+        True selects ``performance``; False selects ``physical_feasibility``.
+
+    Returns
+    -------
+    ndarray of shape (n_samples, n_outputs)
+        The selected response matrix.
+
+    Raises
+    ------
+    ValueError
+        If the mapping did not return the selected group. An unavailable group is an
+        error, not an empty or zero response.
+    """
     chosen = evaluation.performance if use_performance else evaluation.physical_feasibility
     if chosen is None:
         name = "performance" if use_performance else "physical-feasibility"
@@ -309,8 +381,29 @@ def _draw_box_sample(
 ) -> FloatArray:
     """Draw ``count`` designs from a box sampler and validate them before any evaluation.
 
-    The sampler receives the box, the count, the generator, and the keyword ``options``.
-    Its result must contain exactly ``count`` finite rows inside the box.
+    Parameters
+    ----------
+    sampler : BoxSamplingFunction
+        Called as ``sampler(box, count, rng, **options)``.
+    box : Box
+        Inclusive sampling domain.
+    count : int
+        Positive number of required rows.
+    rng : numpy.random.Generator
+        Random source passed to the sampler.
+    options : mapping, optional
+        Keyword arguments for the sampler.
+
+    Returns
+    -------
+    ndarray of shape (count, box.dimension)
+        Finite float64 designs inside the box.
+
+    Raises
+    ------
+    ValueError
+        If the sampler result is not real, has another shape or row count, is not
+        finite, or leaves the box.
     """
     return _validate_box_sample(
         sampler(box, count, rng, **dict(options or {})),
@@ -321,6 +414,18 @@ def _draw_box_sample(
 
 def _existing_rows(proposed: FloatArray, existing: FloatArray) -> np.ndarray:
     """Mark exact repeated designs without allocating an all-pairs comparison.
+
+    Parameters
+    ----------
+    proposed : ndarray of shape (n_proposed, n_dimensions)
+        Finite proposed designs.
+    existing : ndarray of shape (n_existing, n_dimensions)
+        Finite known designs.
+
+    Returns
+    -------
+    ndarray of bool, shape (n_proposed,)
+        True where a proposed row equals a known row in every coordinate.
 
     Notes
     -----
@@ -338,6 +443,16 @@ def _existing_rows(proposed: FloatArray, existing: FloatArray) -> np.ndarray:
 def _stable_unique_rows(values: FloatArray) -> FloatArray:
     """Keep first occurrences of exactly duplicated sample rows in their original order.
 
+    Parameters
+    ----------
+    values : ndarray of shape (n_rows, n_dimensions)
+        Finite sample rows.
+
+    Returns
+    -------
+    ndarray of shape (n_unique, n_dimensions)
+        The first copy of each distinct row, in the original order.
+
     Notes
     -----
     Select the first index for each exact row value and restore original index order.
@@ -349,10 +464,29 @@ def _stable_unique_rows(values: FloatArray) -> FloatArray:
 def _validated_evaluation_ledger(value: object, design_space: Box) -> FloatArray:
     """Read prior evaluation coordinates without inventing response data.
 
-    None starts an empty ledger. Exact finite coordinate rows identify known designs;
-    nearby coordinates remain distinct. The ledger can retain rows removed by fitting.
-    Historical coordinates can lie outside the current proposal box. The box supplies
-    only the required coordinate width, so narrowed proposal bounds retain prior evidence.
+    Parameters
+    ----------
+    value : array_like of shape (n_known, design_space.dimension) or None
+        Finite coordinates of earlier evaluations. None starts an empty ledger.
+    design_space : Box
+        Current proposal box. Only its dimension is used.
+
+    Returns
+    -------
+    ndarray of shape (n_unique, design_space.dimension)
+        Distinct ledger rows in first-occurrence order.
+
+    Raises
+    ------
+    ValueError
+        If ``value`` is not a finite real matrix with ``design_space.dimension`` columns.
+
+    Notes
+    -----
+    Exact finite coordinate rows identify known designs; nearby coordinates remain
+    distinct. The ledger can retain rows removed by fitting. Historical coordinates can
+    lie outside the current proposal box. The box supplies only the required coordinate
+    width, so narrowed proposal bounds retain prior evidence.
     """
     if value is None:
         return np.empty((0, design_space.dimension), dtype=np.float64)
@@ -371,8 +505,24 @@ def _eligible_evaluation_rows(
 ) -> FloatArray:
     """Keep eligible observations before expensive evaluation.
 
-    Suppress within-batch duplicates and known rows unless repeats are enabled.
-    Enabling repeats retains every proposed observation, including its ordering.
+    Parameters
+    ----------
+    proposed : ndarray of shape (n_proposed, n_dimensions)
+        Proposed designs in selection order.
+    known : ndarray of shape (n_known, n_dimensions)
+        Evaluation ledger.
+    allow_repeats : bool
+        Keep known and repeated proposals when true.
+
+    Returns
+    -------
+    ndarray of shape (n_eligible, n_dimensions)
+        A new array. With repeats, every proposed row in its order. Without repeats,
+        the first copy of each distinct row that the ledger does not contain, in
+        proposal order.
+
+    Notes
+    -----
     A coordinate ledger has no measurements and cannot supply a surrogate fit.
     """
     if allow_repeats:
@@ -405,15 +555,18 @@ def _rows_to_evaluate(
     rows : ndarray of int
         Indices of the proposals to evaluate, in proposal order.
     known_count : int
-        Number of considered proposals that the ledger already contains.
-        Without repeats, each distinct row counts once and is skipped.
-        With repeats, every known proposal counts and is evaluated again.
+        Without repeats, the number of distinct proposals that the ledger already
+        contains; the round skips them. With repeats, the number of evaluated rows that
+        the ledger already contains; the round evaluates them again.
 
     Notes
     -----
     Without repeats, keep the first copy of each distinct row and remove known rows.
     Then truncate the batch to the remaining evaluation budget.
     Returning indices lets a caller keep other per-proposal arrays aligned.
+    With repeats, count known rows after the budget truncation. A known proposal that
+    the budget drops is not evaluated, so counting it would report a repeated
+    evaluation that never happened.
     """
     rows = np.arange(proposed.shape[0])
     if not allow_repeats:
@@ -421,8 +574,8 @@ def _rows_to_evaluate(
         rows = np.sort(first)
     existing = _existing_rows(proposed[rows], known)
     if not allow_repeats:
-        rows = rows[~existing]
-    return rows[:remaining_evaluations], int(np.count_nonzero(existing))
+        return rows[~existing][:remaining_evaluations], int(np.count_nonzero(existing))
+    return rows[:remaining_evaluations], int(np.count_nonzero(existing[:remaining_evaluations]))
 
 
 def _initial_novel_sample(
@@ -436,9 +589,36 @@ def _initial_novel_sample(
 ) -> FloatArray:
     """Return the first eligible initial batch after at most three proposals.
 
+    Parameters
+    ----------
+    sampler : BoxSamplingFunction
+        Initial-design sampler.
+    region : Box
+        Inclusive initial sampling region.
+    count : int
+        Positive number of rows in each proposal.
+    generator : numpy.random.Generator
+        Random source passed to the sampler.
+    options : mapping or None
+        Keyword arguments for the sampler.
+    known : ndarray of shape (n_known, region.dimension)
+        Evaluation ledger.
+    allow_repeats : bool
+        Keep known and repeated proposals when true.
+
+    Returns
+    -------
+    ndarray of shape (n_selected, region.dimension)
+        Eligible rows of the first proposal that has any, with
+        ``1 <= n_selected <= count``. After three proposals without an eligible row,
+        an empty matrix.
+
+    Notes
+    -----
     Validate sampler rows before filtering. A partial novel batch is sufficient.
-    Return an empty sample matrix after exhaustion. Sampling performs no physical
-    evaluation; skipped coordinates consume no expensive-evaluation budget.
+    Sampling performs no physical evaluation; skipped coordinates consume no
+    expensive-evaluation budget. An empty result tells the trainer to stop with
+    ``no_novel_designs``.
     """
     for _ in range(3):
         proposals = _draw_box_sample(sampler, region, count, generator, options)
@@ -449,7 +629,25 @@ def _initial_novel_sample(
 
 
 def _optional_budget(value: int | None, name: str) -> int | None:
-    """Validate a nonnegative integer budget of the current run; None means no budget."""
+    """Validate a nonnegative integer budget of the current run.
+
+    Parameters
+    ----------
+    value : int or None
+        Budget. None means no budget.
+    name : str
+        Argument name used in the error message.
+
+    Returns
+    -------
+    int or None
+        ``value``, unchanged.
+
+    Raises
+    ------
+    ValueError
+        If ``value`` is a Boolean, not an integer, or negative.
+    """
     if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 0):
         raise ValueError(f"{name} must be a nonnegative integer or None")
     return value
@@ -523,6 +721,19 @@ def _learning_run_options(
 def _initial_evaluation_count(options: LearningRunOptions, requested: int) -> int:
     """Return how many of ``requested`` initial rows the evaluation budget permits.
 
+    Parameters
+    ----------
+    options : LearningRunOptions
+        Effective budgets of the run.
+    requested : int
+        Positive number of requested initial rows.
+
+    Returns
+    -------
+    int
+        ``min(requested, maximum_evaluations)``, or ``requested`` without an evaluation
+        budget.
+
     Raises
     ------
     ValueError
@@ -537,13 +748,29 @@ def _initial_evaluation_count(options: LearningRunOptions, requested: int) -> in
 
 
 def _remaining_evaluations(options: LearningRunOptions, evaluated_rows: int) -> int | None:
-    """Return the number of new evaluations the budget still permits; None means no budget."""
+    """Return the number of new evaluations the budget still permits.
+
+    Parameters
+    ----------
+    options : LearningRunOptions
+        Effective budgets of the run.
+    evaluated_rows : int
+        New expensive evaluations already made in the current run.
+
+    Returns
+    -------
+    int or None
+        ``maximum_evaluations - evaluated_rows``, or None without an evaluation budget.
+        Callers use the value as a slice end, so None keeps every row.
+    """
     if options.maximum_evaluations is None:
         return None
     return options.maximum_evaluations - evaluated_rows
 
 
-def _budget_stop_reason(options: LearningRunOptions, evaluated_rows: int, fits: int) -> str | None:
+def _budget_stop_reason(
+    options: LearningRunOptions, evaluated_rows: int, fits: int
+) -> LearningStopReason | None:
     """Return the scientific budget that forbids another learning round, or None.
 
     Parameters
@@ -555,8 +782,8 @@ def _budget_stop_reason(options: LearningRunOptions, evaluated_rows: int, fits: 
 
     Returns
     -------
-    str or None
-        ``"evaluation_budget"`` when no evaluation remains. Otherwise ``"fit_budget"``
+    LearningStopReason or None
+        ``EVALUATION_BUDGET`` when no evaluation remains. Otherwise ``FIT_BUDGET``
         when no fit remains. Otherwise None.
 
     Notes
@@ -566,9 +793,9 @@ def _budget_stop_reason(options: LearningRunOptions, evaluated_rows: int, fits: 
     The evaluation budget takes precedence.
     """
     if options.maximum_evaluations is not None and evaluated_rows >= options.maximum_evaluations:
-        return "evaluation_budget"
+        return LearningStopReason.EVALUATION_BUDGET
     if options.maximum_model_fits is not None and fits >= options.maximum_model_fits:
-        return "fit_budget"
+        return LearningStopReason.FIT_BUDGET
     return None
 
 

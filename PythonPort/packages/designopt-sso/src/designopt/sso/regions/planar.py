@@ -21,6 +21,7 @@ from itertools import combinations, islice
 from math import comb
 
 import numpy as np
+from numpy.typing import ArrayLike
 from scipy.optimize import linprog
 from scipy.spatial import ConvexHull, QhullError
 
@@ -34,8 +35,9 @@ from designopt.core.arrays import (
     as_vector,
 )
 from designopt.core.geometry import Box, grow_box
+from designopt.core.validation import validate_integer
 
-from .._geometry_policy import GeometryUnavailableError
+from ..geometry_policy import GeometryUnavailableError
 from ._planar_geometry import (
     cut_restricts_box,
     normalized_halfspaces,
@@ -53,10 +55,8 @@ from .base import (
     _estimate_measure,
     _extreme_evidence,
     _inside_evidence_box,
-    _integer,
-    _optional_count,
+    _measure_property_count,
     _points,
-    _positive_integer,
     _strict_logical,
     _validate_contained_box,
     _validate_region_fields,
@@ -364,7 +364,8 @@ class PlanarRegion(ImmutableArrayRecord):
     measure_samples : int | None
         Monte Carlo row count; ``None`` uses the configured factor times evidence rows.
     sampling_bounds : Box | None
-        Axis-aligned lower and upper limits in design-variable order.
+        Explicit proposal envelope inside ``bounds``. ``None`` uses the tight box of
+        the inside evidence, or ``bounds`` without evidence.
     normalize_growth_direction : bool
         If true, scale position-based growth directions by the design-domain
         widths before Euclidean normalization.
@@ -465,14 +466,14 @@ class PlanarRegion(ImmutableArrayRecord):
             object.__setattr__(
                 self,
                 "measure_samples",
-                _positive_integer(self.measure_samples, "measure_samples"),
+                validate_integer(self.measure_samples, "measure_samples", minimum=1),
             )
         for name in ("check_redundancy_cadence", "measure_estimation_factor"):
-            object.__setattr__(self, name, _positive_integer(getattr(self, name), name))
+            object.__setattr__(self, name, validate_integer(getattr(self, name), name, minimum=1))
         object.__setattr__(
             self,
             "redundancy_digit_rounding_tolerance",
-            _integer(
+            validate_integer(
                 self.redundancy_digit_rounding_tolerance,
                 "redundancy_digit_rounding_tolerance",
             ),
@@ -574,6 +575,18 @@ class PlanarRegion(ImmutableArrayRecord):
         return value
 
     @property
+    def membership_box(self) -> Box:
+        """Return the box outside which the default :meth:`classify` accepts no point.
+
+        Returns
+        -------
+        Box
+            :attr:`sampling_box`. The default classification, ``include_bounding_box=True``,
+            requires every accepted point to lie in this box, so it contains the region.
+        """
+        return self.sampling_box
+
+    @property
     def active_design(self) -> FloatArray:
         """Return retained definition points currently classified inside.
 
@@ -595,16 +608,27 @@ class PlanarRegion(ImmutableArrayRecord):
         float | None
             Geometric measure. If unavailable, return ``None``.
 
+        Raises
+        ------
+        GeometryUnavailableError
+            An explicit ``measure_samples`` above 100,000 exceeds the default budget of
+            :meth:`estimate_measure`. Its status is ``work-limit``.
+
+        Notes
+        -----
         The Monte Carlo estimate uses a local generator seeded with
         :data:`MEASURE_ESTIMATION_SEED` rather than a caller-supplied one, so
         querying the property is repeatable and free of side effects on any
         caller-supplied generator.
+        The sample count is ``measure_samples`` when set. Otherwise it is
+        ``measure_estimation_factor`` rows per evidence row, at most 100,000, so a large evidence
+        set still gives a value. The bound changes no estimate below 100,000 rows.
         """
         if self._measure_cache is not None:
             return self._measure_cache
         if self.definition is None:
             return None
-        result = self.estimate_measure()
+        result = self.estimate_measure(_measure_property_count(self))
         object.__setattr__(self, "_measure_cache", result.value)
         return result.value
 
@@ -646,6 +670,8 @@ class PlanarRegion(ImmutableArrayRecord):
 
         Raises
         ------
+        TypeError
+            ``number_samples``, ``seed``, or ``maximum_evaluations`` is not an integer.
         ValueError
             Inputs are invalid.
         GeometryUnavailableError
@@ -655,7 +681,7 @@ class PlanarRegion(ImmutableArrayRecord):
 
     def classify(
         self,
-        samples: object,
+        samples: ArrayLike,
         include_bounding_box: bool = True,
         *,
         distance_to_plane_tolerance: float | None = None,
@@ -673,7 +699,7 @@ class PlanarRegion(ImmutableArrayRecord):
 
         Parameters
         ----------
-        samples : object
+        samples : array_like
             Values with samples on the first axis.
         include_bounding_box : bool
             If true, also restrict membership to the tight box around retained
@@ -729,7 +755,7 @@ class PlanarRegion(ImmutableArrayRecord):
 
     def generated(
         self,
-        samples: object,
+        samples: ArrayLike,
         trimming_information: Sequence[PlanarCut] | None = None,
     ) -> PlanarRegion:
         """Replace cuts and definition evidence in a new read-only region.
@@ -739,7 +765,7 @@ class PlanarRegion(ImmutableArrayRecord):
 
         Parameters
         ----------
-        samples : object
+        samples : array_like
             Values with samples on the first axis.
         trimming_information : Sequence[PlanarCut] | None
             Planar cuts for the new region. ``None`` applies no cuts.
@@ -755,17 +781,17 @@ class PlanarRegion(ImmutableArrayRecord):
 
     def update_candidate_space(
         self,
-        samples: object,
-        is_inside: object | None = None,
+        samples: ArrayLike,
+        is_inside: ArrayLike | None = None,
         trimming_information: Sequence[PlanarCut] | None = None,
     ) -> PlanarRegion:
         """Return a new read-only region with updated samples and cuts.
 
         Parameters
         ----------
-        samples : object
+        samples : array_like
             Values with samples on the first axis.
-        is_inside : object | None
+        is_inside : array_like or None
             Planar geometry determines labels from cuts; supplied labels do
             not replace geometric membership.
         trimming_information : Sequence[PlanarCut] | None
@@ -790,7 +816,6 @@ class PlanarRegion(ImmutableArrayRecord):
         definition: RegionDefinition | None = None,
         *,
         prune_redundant: bool = True,
-        parallel_tolerance: float = 1e-10,
         redundancy_tolerance: float = 1e-10,
         detailed_redundancy: bool = True,
     ) -> PlanarRegion:
@@ -804,10 +829,6 @@ class PlanarRegion(ImmutableArrayRecord):
             Evidence associated with the new cuts; ``None`` supplies no new points.
         prune_redundant : bool
             Whether to discard cuts made redundant by the combined geometry.
-        parallel_tolerance : float
-            Accepted direction-difference tolerance. The cheap update pass
-            always uses ``redundancy_digit_rounding_tolerance`` decimal places,
-            so this value does not determine its direction comparisons.
         redundancy_tolerance : float
             Threshold tolerance for cheap parallel dominance in unit-box
             projection coordinates. Detailed checks use the default 1e-10
@@ -822,7 +843,8 @@ class PlanarRegion(ImmutableArrayRecord):
 
         Notes
         -----
-        Cheap pruning compares directions after decimal rounding. Replace a
+        Cheap pruning compares directions after rounding to
+        ``redundancy_digit_rounding_tolerance`` decimal places. Replace a
         matching cut only if the new threshold exceeds its stored threshold by
         more than ``redundancy_tolerance``. Cadence and
         ``perform_detailed_redundancy_check`` control the detailed opportunity.
@@ -858,7 +880,6 @@ class PlanarRegion(ImmutableArrayRecord):
             combined, witnesses = prune_planar_cuts(
                 combined,
                 self.bounds,
-                parallel_tolerance=parallel_tolerance,
                 redundancy_tolerance=redundancy_tolerance,
                 detailed=False,
                 digit_rounding=self.redundancy_digit_rounding_tolerance,
@@ -908,17 +929,17 @@ class PlanarRegion(ImmutableArrayRecord):
         return True
 
     def propose_trimming(
-        self, samples: object, remove_index: int, is_keep: object
+        self, samples: ArrayLike, remove_index: int, is_keep: ArrayLike
     ) -> tuple[BoolArray, tuple[object, ...]]:
         """Propose removals using this region's validated trimming options.
 
         Parameters
         ----------
-        samples : object
+        samples : array_like
             All sample rows currently inside this component, in local coordinates.
         remove_index : int
             Zero-based rejected-row index within samples.
-        is_keep : object
+        is_keep : array_like
             Binary mask selecting retained data from the supplied rows.
 
         Returns
@@ -933,8 +954,8 @@ class PlanarRegion(ImmutableArrayRecord):
 
     def apply_trimming(
         self,
-        samples: object,
-        is_inside: object,
+        samples: ArrayLike,
+        is_inside: ArrayLike,
         information: Sequence[object],
         *,
         trial: bool = False,
@@ -943,9 +964,9 @@ class PlanarRegion(ImmutableArrayRecord):
 
         Parameters
         ----------
-        samples : object
+        samples : array_like
             Local component rows used to refresh definition evidence.
-        is_inside : object
+        is_inside : array_like
             Binary labels after selected removals. They are validated; combined cuts determine
             the returned geometric labels.
         information : sequence of object
@@ -1078,7 +1099,7 @@ class PlanarRegion(ImmutableArrayRecord):
     def convex_hull(
         self,
         tolerance: float = 1e-9,
-        fixed_variables: object | None = None,
+        fixed_variables: ArrayLike | None = None,
         *,
         maximum_candidates: int | None = 100_000,
     ) -> tuple[FloatArray, IntArray, float | None]:
@@ -1089,7 +1110,7 @@ class PlanarRegion(ImmutableArrayRecord):
         tolerance : float
             Nonnegative dimensionless plane tolerance after unit-box normalization.
             Box boundaries use a separate machine-precision tolerance.
-        fixed_variables : object | None
+        fixed_variables : array_like or None
             One value per coordinate. NaN selects a free coordinate. Returned
             vertices contain only free coordinates.
         maximum_candidates : int | None
@@ -1133,7 +1154,10 @@ class PlanarRegion(ImmutableArrayRecord):
             )
         if not np.isfinite(tolerance) or tolerance < 0:
             raise ValueError("tolerance must be finite and nonnegative")
-        _optional_count(maximum_candidates, "maximum_candidates", 1)
+        if maximum_candidates is not None:
+            maximum_candidates = validate_integer(
+                maximum_candidates, "maximum_candidates", minimum=1
+            )
         fixed = (
             np.full(self.bounds.dimension, np.nan)
             if fixed_variables is None
@@ -1238,21 +1262,20 @@ class PlanarRegion(ImmutableArrayRecord):
     def convex_hull_evidence(
         self,
         tolerance: float = 1e-9,
-        fixed_variables: object | None = None,
+        fixed_variables: ArrayLike | None = None,
         *,
         maximum_candidates: int | None = 100_000,
     ) -> PlanarHullEvidence:
         """Return geometry and completion status while retaining this candidate.
 
-        Completed empty regions have zero
-        measure. Limits produce ``None`` vertices, facets, and measure, with an
-        explicit status. Invalid arguments still raise validation errors.
+        Completed empty regions have zero measure. Limits produce ``None`` vertices, facets,
+        and measure, with an explicit status. Invalid arguments still raise validation errors.
 
         Parameters
         ----------
         tolerance : float
             Nonnegative plane tolerance after unit-box normalization.
-        fixed_variables : object or None
+        fixed_variables : array_like or None
             One value per coordinate. NaN marks a free coordinate.
         maximum_candidates : int or None
             Positive intersection-count cap. ``None`` removes this cap.
@@ -1280,8 +1303,8 @@ class PlanarRegion(ImmutableArrayRecord):
 
 
 def planar_cut_candidates(
-    remove: object,
-    keep: object,
+    remove: ArrayLike,
+    keep: ArrayLike,
     *,
     slack: float = 0.5,
 ) -> tuple[PlanarCut, ...]:
@@ -1289,9 +1312,9 @@ def planar_cut_candidates(
 
     Parameters
     ----------
-    remove : object
+    remove : array_like
         One finite rejected vector with shape ``(dimension,)``.
-    keep : object
+    keep : array_like
         Finite retained reference matrix with shape ``(n_keep, dimension)``.
     slack : float
         Interpolation fraction between rejected and retained boundary evidence.
@@ -1339,9 +1362,9 @@ def planar_cut_candidates(
 
 
 def planar_trimming_candidates(
-    samples: object,
+    samples: ArrayLike,
     remove_index: int,
-    is_keep: object,
+    is_keep: ArrayLike,
     *,
     reference_designs: str = "keep",
     trimming_slack: float = 0.5,
@@ -1354,12 +1377,12 @@ def planar_trimming_candidates(
 
     Parameters
     ----------
-    samples : object
+    samples : array_like
         Values with samples on the first axis.
     remove_index : int
         Zero-based index of the target row proposed for removal. Removal is
         not guaranteed; inspect its entries in the returned mask.
-    is_keep : object
+    is_keep : array_like
         One Boolean entry per sample. True identifies preferred keep evidence,
         not a guarantee of survival under every proposed cut.
     reference_designs : str
@@ -1401,6 +1424,9 @@ def planar_trimming_candidates(
     TrimmingGeometryUnavailableError
         A span, distance, projection, anchor, or cut direction is outside the
         floating-point range. Unavailable arithmetic never means an empty proposal.
+    TypeError
+        A setting has the wrong type: a switch is not Boolean, or ``maximum_candidates`` is
+        neither an integer nor None.
     ValueError
         Samples or settings are invalid, or the proposal count exceeds ``maximum_candidates``.
 

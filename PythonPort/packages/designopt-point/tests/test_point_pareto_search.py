@@ -56,7 +56,7 @@ def _pareto_options(seed: int) -> ParetoSearchOptions:
     return ParetoSearchOptions(
         max_iterations=0,
         population_size=4,
-        generator=default_rng(seed),
+        rng=default_rng(seed),
     )
 
 
@@ -114,7 +114,7 @@ def test_near_equal_pareto_vectors_have_an_acyclic_front() -> None:
     result = pareto_search(
         problem,
         options=ParetoSearchOptions(
-            population_size=3, max_iterations=1, generator=np.random.default_rng(42)
+            population_size=3, max_iterations=1, rng=np.random.default_rng(42)
         ),
     )
     assert result.pareto_designs.shape[0] > 0
@@ -165,10 +165,12 @@ def test_pareto_search_returns_a_dedicated_nondominated_archive() -> None:
         options=ParetoSearchOptions(
             max_iterations=4,
             population_size=12,
-            generator=default_rng(44),
+            rng=default_rng(44),
         ),
     )
-    assert result.success
+    # Four generations end at the iteration budget: the archive is usable, not converged.
+    assert result.feasible and not result.success
+    assert result.status is OptimizationStatus.MAX_ITERATIONS
     assert result.pareto_designs.shape[1] == 1
     assert result.pareto_objectives.shape[1] == 2
     assert np.all(nondominated_mask(result.pareto_objectives))
@@ -180,14 +182,17 @@ def test_pareto_search_returns_a_dedicated_nondominated_archive() -> None:
         options=ParetoSearchOptions(
             max_iterations=1,
             population_size=6,
-            generator=default_rng(45),
+            rng=default_rng(45),
         ),
     )
     assert dispatched.pareto_objectives.shape[1] == 2
 
 
 def test_pareto_history_cap_preserves_a_useful_feasible_archive() -> None:
-    """Archive usefulness and completed work are independent of retained generations."""
+    """Archive usefulness and completed work are independent of retained generations.
+
+    The run ends at its iteration budget, so the feasible archive is usable but not a success.
+    """
     front_tolerance = 1e-6
     problem = OptimizationProblem(
         lambda x: np.column_stack((x[:, 0] ** 2, (1.0 - x[:, 0]) ** 2)),
@@ -205,10 +210,11 @@ def test_pareto_history_cap_preserves_a_useful_feasible_archive() -> None:
             max_stall_iterations=20,
             history_limit=1,
             front_tolerance=front_tolerance,
-            generator=np.random.default_rng(31),
+            rng=np.random.default_rng(31),
         ),
     )
-    assert result.success and result.feasible
+    assert result.feasible and not result.success
+    assert result.status is OptimizationStatus.MAX_ITERATIONS
     assert result.n_iterations == 3
     assert len(result.history) <= 1
     assert result.history[-1].iteration == result.n_iterations
@@ -251,7 +257,7 @@ def test_empty_pareto_archive_preserves_callback_stop() -> None:
             population_size=4,
             max_iterations=3,
             stop_callback=lambda iteration: True,
-            generator=np.random.default_rng(2),
+            rng=np.random.default_rng(2),
         ),
     )
     assert result.status is OptimizationStatus.STOPPED

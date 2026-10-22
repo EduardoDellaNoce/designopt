@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import copy
 import logging
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol, cast
@@ -35,10 +36,12 @@ from designopt.surrogate.acquisition import (
     AcquisitionOptimizationResult,
     accepted_optimizer_designs,
 )
+from designopt.surrogate.gaussian_process import GaussianProcessSurrogate
 from designopt.surrogate.learning_boundaries import (
     BottomUpEvaluation,
     BoxSamplingFunction,
     LearningRunOptions,
+    LearningStopReason,
     _budget_stop_reason,
     _chosen_measure,
     _draw_box_sample,
@@ -60,7 +63,6 @@ from designopt.surrogate.learning_boundaries import (
 )
 from designopt.surrogate.learning_snapshots import (
     ActiveLearningSnapshotPolicy,
-    SnapshotMode,
     _capture_model_snapshot,
     _resolve_snapshot_policy,
     _RoundHistory,
@@ -68,14 +70,11 @@ from designopt.surrogate.learning_snapshots import (
 from designopt.surrogate.logging_options import ProgressLog
 from designopt.surrogate.logging_options import logging_level as _logging_level
 from designopt.surrogate.model_protocols import (
+    Prediction,
+    SurrogateModel,
     _acquisition_prediction,
     _real_numeric_array,
     validate_prediction_batch,
-)
-from designopt.surrogate.models import (
-    GaussianProcessSurrogate,
-    Prediction,
-    SurrogateModel,
 )
 
 MeasureFunction = Callable[[FloatArray], FloatArray]
@@ -99,7 +98,7 @@ class ModelFactory(Protocol):
 
         Parameters
         ----------
-        options : object
+        **options : object
             Named constructor settings accepted by the model implementation.
 
         Returns
@@ -113,10 +112,22 @@ class ModelFactory(Protocol):
 def _gaussian_process_model_factory(**options: object) -> SurrogateModel:
     """Build the built-in Gaussian-process default from forwarded options.
 
+    Parameters
+    ----------
+    **options : object
+        Keyword arguments for :class:`GaussianProcessSurrogate`. No options give the
+        documented Gaussian-process defaults.
+
+    Returns
+    -------
+    SurrogateModel
+        New unfitted :class:`GaussianProcessSurrogate`.
+
+    Notes
+    -----
     A Gaussian process predicts a response using covariance between observed and queried
-    designs.
-    The factory creates an unfitted model; keyword options are named constructor
-    arguments.
+    designs. The factory creates an unfitted model; keyword options are named
+    constructor arguments.
     """
 
     return GaussianProcessSurrogate(**cast(dict[str, Any], options))
@@ -152,7 +163,7 @@ class UncertaintyOptimizer(Protocol):
             Designs initiating independent searches.
         rng : numpy.random.Generator
             Random source for stochastic search decisions.
-        options : object
+        **options : object
             Named optimizer settings.
 
         Returns
@@ -172,6 +183,10 @@ def uniform_design_box_sampler(
 ) -> FloatArray:
     """Draw uniformly distributed designs from ``design_space``.
 
+    This is the default initial and candidate sampler of the Bayesian, classifier, and
+    top-down trainers, including the pools of ``LimitCandidateStrategy`` and
+    ``ExplorationCandidateStrategy``.
+
     Parameters
     ----------
     design_space : Box
@@ -181,14 +196,20 @@ def uniform_design_box_sampler(
     rng : numpy.random.Generator
         Generator used for all uniform draws.
     **options : object
-        Reserved protocol options. This implementation rejects every supplied
-        option.
+        Reserved protocol options. This implementation rejects every supplied option.
 
     Returns
     -------
     numpy.ndarray
-        Uniform sample matrix with shape
-        ``(number_samples, design_space.dimension)``.
+        Uniform sample matrix with shape ``(number_samples, design_space.dimension)``.
+        Each coordinate lies in its closed box interval.
+
+    Raises
+    ------
+    TypeError
+        If any option is supplied.
+    ValueError
+        If ``number_samples`` is not positive.
 
     Notes
     -----
@@ -196,8 +217,8 @@ def uniform_design_box_sampler(
     for uniform draws.
 
     The bounds form a box with sides parallel to the coordinate axes.
-    NumPy broadcasting repeats the bound vectors across rows without requiring caller-
-    created copies.
+    NumPy broadcasting repeats the bound vectors across rows without requiring
+    caller-created copies.
     """
 
     if options:
@@ -224,16 +245,16 @@ def scipy_uncertainty_optimizer(
     Parameters
     ----------
     acquisition : callable
-        Vectorized function returning one finite scalar per sample-major (one row per sample)
-        design.
+        Vectorized function returning one finite scalar per design. It receives a
+        sample-major matrix: one row per design.
     design_space : Box
         Bound constraints used for every local optimization.
     starts : numpy.ndarray
-        Starting designs with shape ``(n_starts, design_space.dimension)``.
+        Starting designs with shape ``(n_starts, design_space.dimension)``, inside the
+        box.
     rng : numpy.random.Generator
-        Accepted for the optimizer protocol; this deterministic (reproducible for the same inputs)
-        implementation
-        does not advance it.
+        Accepted for the optimizer protocol. This implementation is deterministic
+        (reproducible for the same inputs) and does not advance it.
     **options : object
         SciPy ``minimize`` controls ``method``, ``tol``, and nested ``options``.
         Any other key is rejected.
@@ -243,12 +264,26 @@ def scipy_uncertainty_optimizer(
     AcquisitionOptimizationResult
         Finite bounded optimizer coordinates, objective values, actual work, and
         independent convergence status. The caller selects nonconvergence policy.
+        ``optimizer_iterations`` is None when any start reports no iteration count, and
+        ``status_codes`` omits starts that report no status. SciPy reports neither on a
+        fixed box, whose lower and upper bounds are equal.
+
+    Raises
+    ------
+    TypeError
+        If an option other than ``method``, ``tol``, or ``options`` is supplied, ``options``
+        is not a mapping, or ``tol`` is not numeric.
+    ValueError
+        If ``starts`` leaves the box, the acquisition returns a non-finite value, or
+        the optimizer returns non-finite or out-of-box designs.
 
     Notes
     -----
     Negate acquisition so SciPy minimization maximizes it. Run bounded local
     optimization independently from each start and keep convergence information separate
     from usable coordinates.
+    On a fixed box SciPy skips the optimization and returns the start. A missing count
+    is reported as unavailable, not as zero and not as a failure.
 
     Acquisition is the score used to rank proposed designs. A vectorized function
     accepts several designs in one call.
@@ -274,7 +309,7 @@ def scipy_uncertainty_optimizer(
     objective_values = np.empty(starts.shape[0])
     converged = True
     predictor_rows = 0
-    optimizer_iterations = 0
+    optimizer_iterations: int | None = 0
     status_codes: list[int] = []
     bounds = list(zip(design_space.lower, design_space.upper, strict=True))
     for index, start in enumerate(starts):
@@ -291,6 +326,11 @@ def scipy_uncertainty_optimizer(
             -------
             float
                 Negative finite acquisition value for ``point``.
+
+            Raises
+            ------
+            ValueError
+                If the acquisition does not return one finite value.
 
             Notes
             -----
@@ -315,8 +355,16 @@ def scipy_uncertainty_optimizer(
         optimized[index] = _real_numeric_array(result.x, "optimizer designs")
         objective_values[index] = float(result.fun)
         converged = converged and bool(result.success)
-        optimizer_iterations += int(result.nit)
-        status_codes.append(int(result.status))
+        # A fixed box has no free coordinate; SciPy then omits ``nit`` and ``status``.
+        iterations = getattr(result, "nit", None)
+        optimizer_iterations = (
+            None
+            if optimizer_iterations is None or iterations is None
+            else optimizer_iterations + int(iterations)
+        )
+        status = getattr(result, "status", None)
+        if status is not None:
+            status_codes.append(int(status))
     result = AcquisitionOptimizationResult(
         optimized,
         objective_values,
@@ -341,8 +389,9 @@ def uniform_box_sampler(
     Parameters
     ----------
     lower_bounds, upper_bounds : numpy.ndarray
-        Bound vectors passed to :meth:`numpy.random.Generator.uniform`. The
-        lower-bound length determines the output width.
+        Finite bound vectors with ``lower_bounds <= upper_bounds`` in every entry,
+        passed to :meth:`numpy.random.Generator.uniform`. The lower-bound length
+        determines the output width.
     number_samples : int
         Positive number of sample rows.
     rng : numpy.random.Generator
@@ -352,6 +401,11 @@ def uniform_box_sampler(
     -------
     numpy.ndarray
         Matrix with shape ``(number_samples, lower_bounds.size)``.
+
+    Raises
+    ------
+    ValueError
+        If ``number_samples`` is a Boolean or not positive.
 
     Notes
     -----
@@ -423,34 +477,41 @@ def gaussian_misclassification_acquisition(
     Parameters
     ----------
     prediction : Prediction
-        Sample-major means and optional aligned standard deviations.
+        Sample-major means and aligned standard deviations: one row per design.
     lower_limits, upper_limits : numpy.ndarray
         One ordered lower and upper limit per prediction column. Infinite values
-        represent absent one-sided limits.
+        represent absent one-sided limits. NaN is rejected.
     exploration_factor : float, default=0.0
         Nonnegative multiplier expanding the standard-deviation band. Positive
         infinity selects pure maximum predictive deviation.
-    **options : object
-        Reserved acquisition options. This implementation rejects every
-        supplied option.
-
     uncertainty_kind : {"response", "latent"}, optional
         Require the prediction metadata to identify this uncertainty quantity.
         Response uncertainty includes observation noise; latent uncertainty
-        describes the fitted noise-free function. Missing deviation is an error.
+        describes the fitted noise-free function.
+    **options : object
+        Reserved acquisition options. This implementation rejects every supplied option.
+
     Returns
     -------
     numpy.ndarray
-        One score per prediction row. Larger values indicate a more promising
-        limit crossing. Unavailable uncertainty raises ValueError.
+        One real score per prediction row. Larger values indicate a more promising
+        limit crossing.
 
-    At factor zero, each bounded output scores the negative distance to its nearest boundary.
-    This applies on either side. An unbounded output contributes zero and can dominate negative
-    scores.
-    Positive infinity requests pure uncertainty.
+    Raises
+    ------
+    TypeError
+        If any option is supplied.
+    ValueError
+        If the prediction has no standard deviation, names another uncertainty kind, the
+        limits are misaligned, NaN, or reversed, or ``exploration_factor`` is negative
+        or NaN.
 
     Notes
     -----
+    At factor zero, each bounded output scores the negative distance to its nearest
+    boundary, on either side. An unbounded output contributes zero and can dominate
+    negative scores. Positive infinity requests pure uncertainty.
+
     For a finite exploration factor k, each output score is ``k*sigma - d``.
     Here sigma is its predictive standard deviation. Distance d is the absolute distance
     from its predicted mean to the nearest finite response boundary.
@@ -459,8 +520,9 @@ def gaussian_misclassification_acquisition(
     return the largest predictive standard deviation instead.
 
     Increasing k expands the uncertainty band around the mean.
-    For a bounded output, a positive margin means this band reaches across the nearest boundary.
-    The margin sign does not indicate whether the mean satisfies the response limits.
+    For a bounded output, a positive margin means this band reaches across the nearest
+    boundary. The margin sign does not indicate whether the mean satisfies the response
+    limits.
     The Gaussian assumption models each uncertain response with a normal distribution.
     This acquisition ranks candidates; it is not a misclassification probability.
     ``gaussian_misclassification_probability`` calculates that separate probability quantity.
@@ -511,21 +573,29 @@ def gaussian_misclassification_probability(
     Parameters
     ----------
     prediction : Prediction
-        Sample-major (one row per sample) surrogate prediction being transformed or scored.
+        Sample-major surrogate prediction (one row per design) with nonnegative
+        standard deviations.
     lower_limits : FloatArray
-        One lower limit per predicted measure.
+        One lower limit per predicted measure. Negative infinity marks an absent limit.
     upper_limits : FloatArray
-        One upper limit per predicted measure.
-
+        One upper limit per predicted measure, not below the lower limit. Positive
+        infinity marks an absent limit.
     uncertainty_kind : {"response", "latent"}, optional
         Require this named uncertainty quantity in the prediction metadata.
-        Missing deviation is an error.
+
     Returns
     -------
-    numpy.ndarray
-        Probability that Gaussian responses reverse the design's mean-based
-        inside-or-outside classification. Assume independent output responses.
-        If uncertainty is unavailable, raise ValueError.
+    numpy.ndarray of shape (n_samples,)
+        Probability in ``[0, 1]`` that Gaussian responses reverse the design's
+        mean-based inside-or-outside classification. Assume independent output
+        responses. An output with zero deviation keeps its mean-based label with
+        certainty.
+
+    Raises
+    ------
+    ValueError
+        If the prediction has no standard deviation, names another uncertainty kind, or
+        the limits are misaligned, NaN, or reversed.
 
     Notes
     -----
@@ -534,9 +604,13 @@ def gaussian_misclassification_probability(
     For an outside mean prediction, return the probability that every output is inside.
     Combine output probabilities under the independent-Gaussian assumption.
     Stable tail and complement formulas preserve small representable probabilities.
+    The standardized distance ``(limit - mean) / deviation`` uses the deviation as given,
+    also when it is subnormal (positive but below the smallest normal float64). Raising
+    such a deviation to a larger floor would shrink the distance and change the
+    probability. A distance that overflows becomes infinite, which is its limit.
 
-    Misclassification means the uncertain response can have a different inside-or-
-    outside label from its predicted mean.
+    Misclassification means the uncertain response can have a different
+    inside-or-outside label from its predicted mean.
     The Gaussian assumption models each uncertain response with a normal distribution.
     Multiplying output probabilities requires the stated independence assumption.
     """
@@ -545,9 +619,12 @@ def gaussian_misclassification_probability(
         prediction, lower_limits, upper_limits, uncertainty_kind
     )
     mean = prediction.mean
-    safe_deviation = np.maximum(deviation, np.finfo(float).tiny)
-    lower_z = (lower[None, :] - mean) / safe_deviation
-    upper_z = (upper[None, :] - mean) / safe_deviation
+    # Divide by every positive deviation, including subnormal ones. Only zero deviations
+    # get the placeholder 1; the deviation == 0 branches below replace their results.
+    safe_deviation = np.where(deviation > 0.0, deviation, 1.0)
+    with np.errstate(over="ignore"):
+        lower_z = (lower[None, :] - mean) / safe_deviation
+        upper_z = (upper[None, :] - mean) / safe_deviation
     probability_inside = np.where(
         lower_z >= 0, ndtr(-lower_z) - ndtr(-upper_z), ndtr(upper_z) - ndtr(lower_z)
     )
@@ -570,6 +647,27 @@ def gaussian_misclassification_probability(
 class ActiveLearningIteration(ImmutableArrayRecord):
     """One selected design and the candidate-pool acquisition values.
 
+    Parameters
+    ----------
+    iteration : int
+        One-based round number. A round with an all-known pool makes no record, so
+        retained numbers can skip values.
+    selected_design : ndarray of shape (n_dimensions,)
+        Evaluated design.
+    selected_measure : ndarray of shape (n_outputs,)
+        Finite measured response of ``selected_design``.
+    acquisition : float
+        Acquisition score of ``selected_design``.
+    candidate_acquisition : ndarray of shape (candidate_count,) or None
+        Scores of the whole pool when ``save_candidate_acquisition`` is true; None
+        otherwise. Without repeats, known candidates hold negative infinity, so they
+        cannot be selected.
+    repeated_evaluations : int, default=0
+        1 when ``selected_design`` was already in the evaluation ledger, otherwise 0.
+        Only a run with repeated evaluations allowed can report 1.
+
+    Notes
+    -----
     Acquisition values are scores used to rank proposed designs for the next expensive
     evaluation.
     """
@@ -586,10 +684,43 @@ class ActiveLearningIteration(ImmutableArrayRecord):
 class ActiveLearningResult(ImmutableArrayRecord):
     """Final model, accumulated training data, and complete selection trace.
 
+    Parameters
+    ----------
+    model : SurrogateModel or None
+        Final fitted model. None when initialization had no novel design.
+    design_samples : ndarray of shape (n_samples, n_dimensions)
+        Initial and selected designs in evaluation order.
+    measures : ndarray of shape (n_samples, n_outputs)
+        Measured responses paired with ``design_samples``. Shape ``(0, 0)`` when
+        initialization had no novel design.
+    iterations : tuple of ActiveLearningIteration
+        Retained round records. Empty when ``retain_trace`` is false.
+    evaluated_rows : int, default=0
+        New expensive evaluations, including initialization.
+    stop_reason : LearningStopReason
+        The rule that stopped the run.
+    model_fits : int, default=0
+        Initial and refit model fits.
+    effective_options : LearningRunOptions or None
+        Effective shared stop controls.
+    proposal_rounds : int, default=0
+        Candidate pools drawn.
+    completed_rounds : int, default=0
+        Rounds that evaluated a selected design and refitted the model.
+    evaluation_ledger : ndarray of shape (n_known, n_dimensions) or None
+        Distinct known coordinates: the supplied ledger and every evaluated design.
+    elapsed_seconds : float or None
+        Wall-clock time of the whole call.
+
+    Notes
+    -----
     The selection trace is the sequence of saved records for completed training rounds.
     ``proposal_rounds`` counts every candidate pool drawn. ``completed_rounds`` counts
-    rounds that evaluated a selected design. An all-known pool counts only as a proposal
-    round. Both counts remain available when the trace is not retained.
+    rounds that evaluated a selected design and refitted the model. An all-known pool
+    counts only as a proposal round. Both counts remain available when the trace is not
+    retained. ``stop_reason`` names the rule that stopped the run. ``elapsed_seconds`` is
+    the wall-clock time of the whole call, including initialization; it is None only in a
+    record that a caller built directly.
     """
 
     model: SurrogateModel | None
@@ -597,12 +728,13 @@ class ActiveLearningResult(ImmutableArrayRecord):
     measures: FloatArray
     iterations: tuple[ActiveLearningIteration, ...]
     evaluated_rows: int = 0
-    stop_reason: str = "iterations_completed"
+    stop_reason: LearningStopReason = LearningStopReason.ITERATIONS_COMPLETED
     model_fits: int = 0
     effective_options: LearningRunOptions | None = None
     proposal_rounds: int = 0
     completed_rounds: int = 0
     evaluation_ledger: FloatArray | None = None
+    elapsed_seconds: float | None = None
 
 
 def train_active(
@@ -616,7 +748,7 @@ def train_active(
     upper_limits: FloatArray,
     iterations: int,
     candidate_count: int = 1_000,
-    rng: np.random.Generator | None = None,
+    rng: np.random.Generator | int | None = None,
     save_candidate_acquisition: bool = False,
     sampling_function: SamplingFunction = uniform_box_sampler,
     acquisition_function: AcquisitionFunction = gaussian_misclassification_acquisition,
@@ -636,12 +768,13 @@ def train_active(
     model_factory : ModelFactory
         Zero-option factory creating a fresh unfitted surrogate for every fit.
     measure_function : callable
-        Vectorized evaluator returning one finite measure row per
-        supplied design; vectors are promoted to one output column.
+        Vectorized evaluator returning one finite measure row per supplied design;
+        vectors are promoted to one output column.
     initial_designs : array_like
-        Nonempty sample-major (one row per sample) starting design matrix.
+        Nonempty finite sample-major (one row per sample) starting design matrix inside
+        the bounds.
     lower_bounds, upper_bounds : array_like
-        Ordered vectors with one entry per design column, passed to the sampling
+        Finite ordered vectors with one entry per design column, passed to the sampling
         function.
     lower_limits, upper_limits : array_like
         Measure limits forwarded to ``acquisition_function``.
@@ -649,9 +782,10 @@ def train_active(
         Nonnegative number of select-evaluate-refit rounds.
     candidate_count : int, default=1000
         Positive number of candidates requested in every round.
-    rng : numpy.random.Generator, optional
+    rng : numpy.random.Generator | int | None
         Random source passed to the sampling function; a new default generator
         is created when omitted.
+        An integer seed creates a new generator through ``numpy.random.default_rng``.
     save_candidate_acquisition : bool, default=False
         Retain every round's complete candidate-score vector when true;
         otherwise iteration records store ``None`` for that field.
@@ -663,10 +797,9 @@ def train_active(
         exploration factor into one finite score per candidate.
     exploration_factor : float, default=0.0
         Value forwarded unchanged to ``acquisition_function``. The default acquisition
-        uses zero to score bounded outputs by negative distance to a response boundary. A positive
-        factor
-        adds predictive deviation; positive infinity requests only maximum deviation.
-
+        uses zero to score bounded outputs by negative distance to a response boundary.
+        A positive factor adds predictive deviation; positive infinity requests only
+        maximum deviation.
     allow_repeated_evaluations : bool, default=False
         Exclude already observed designs, including duplicate initial rows.
         Set True to collect repeated observations of noisy functions.
@@ -695,13 +828,16 @@ def train_active(
     ActiveLearningResult
         Final refitted model, accumulated designs and measures, and one trace
         record per completed round when trace retention is enabled. Each round
-        selects the maximum eligible acquisition score. Effective options and
-        round counts remain available independently of retained history.
+        selects the maximum eligible acquisition score. Effective options,
+        round counts, and the elapsed wall-clock time ``elapsed_seconds`` remain
+        available independently of retained history.
 
     Raises
     ------
     ValueError
         If designs, limits, callback output batches or initialization controls are invalid.
+    TypeError
+        If ``retain_trace`` is not bool.
 
     Notes
     -----
@@ -727,6 +863,7 @@ def train_active(
     They produce no selected-design record or model fit. A novel selection resets
     the allowance. This preserves the basic trainer's accepted-design trace meaning.
     """
+    started = time.perf_counter()
     for name, value, minimum in (
         ("iterations", iterations, 0),
         ("candidate_count", candidate_count, 1),
@@ -734,7 +871,7 @@ def train_active(
         if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
             qualifier = "nonnegative" if minimum == 0 else "positive"
             raise ValueError(f"{name} must be a {qualifier} integer")
-    generator = rng if rng is not None else np.random.default_rng()
+    generator = np.random.default_rng(rng)
     effective = _learning_run_options(
         iterations,
         candidate_count,
@@ -772,9 +909,10 @@ def train_active(
             x,
             np.empty((0, 0)),
             (),
-            stop_reason="no_novel_designs",
+            stop_reason=LearningStopReason.NO_NOVEL_DESIGNS,
             effective_options=effective,
             evaluation_ledger=known,
+            elapsed_seconds=time.perf_counter() - started,
         )
     y = _evaluate_measure(measure_function, x)
     known = _stable_unique_rows(np.vstack((known, x)))
@@ -784,7 +922,7 @@ def train_active(
     history = _RoundHistory[ActiveLearningIteration](retain_trace, trace_sink)
     proposal_rounds = 0
     no_progress = 0
-    stop_reason = "iterations_completed"
+    stop_reason = LearningStopReason.ITERATIONS_COMPLETED
     for iteration in range(1, iterations + 1):
         budget_stop = _budget_stop_reason(effective, evaluated_rows, fits)
         if budget_stop is not None:
@@ -818,7 +956,7 @@ def train_active(
             if np.all(existing):
                 no_progress += 1
                 if no_progress >= maximum_no_progress_rounds:
-                    stop_reason = "no_novel_designs"
+                    stop_reason = LearningStopReason.NO_NOVEL_DESIGNS
                     break
                 continue
             acquisition[existing] = -np.inf
@@ -836,7 +974,8 @@ def train_active(
                 acquisition=float(acquisition[selected_index]),
                 candidate_acquisition=acquisition if save_candidate_acquisition else None,
                 repeated_evaluations=int(np.count_nonzero(_existing_rows(selected, known))),
-            )
+            ),
+            evaluated=True,
         )
         x = np.vstack((x, selected))
         known = _stable_unique_rows(np.vstack((known, selected)))
@@ -856,6 +995,7 @@ def train_active(
         proposal_rounds,
         history.completed_rounds,
         known,
+        elapsed_seconds=time.perf_counter() - started,
     )
 
 
@@ -863,6 +1003,32 @@ def train_active(
 class BayesianUncertaintyOptions:
     """Configuration retained with a Bayesian active-learning result.
 
+    Parameters
+    ----------
+    iterations : int, default=30
+        Nonnegative number of uncertainty-selection rounds.
+    number_initial_evaluations : int, default=10
+        Positive initial batch size without an initial model.
+    measure_choice : str or int, default="performance"
+        Response group that the model fits: ``"performance"`` (or ``1``) or
+        ``"physical-feasibility"`` (or ``2``).
+    initial_region_growth : float, default=0.1
+        Nonnegative finite fraction used to grow a supplied initial region.
+    batch_size : int, default=10
+        Positive number of optimization starts per output and round.
+    snapshot_policy : ActiveLearningSnapshotPolicy
+        Retention policy for pre-update model state.
+
+    Raises
+    ------
+    ValueError
+        If an integer control has the wrong type or sign, ``initial_region_growth`` is
+        negative or not finite, or ``measure_choice`` names no response group.
+    TypeError
+        If ``snapshot_policy`` is not an :class:`ActiveLearningSnapshotPolicy`.
+
+    Notes
+    -----
     Bayesian learning uses a probability model for unknown responses. The saved options
     describe the requested training rounds.
     """
@@ -872,7 +1038,6 @@ class BayesianUncertaintyOptions:
     measure_choice: str | int = "performance"
     initial_region_growth: float = 0.1
     batch_size: int = 10
-    save_models: bool = False
     snapshot_policy: ActiveLearningSnapshotPolicy = field(
         default_factory=ActiveLearningSnapshotPolicy
     )
@@ -888,9 +1053,7 @@ class BayesianUncertaintyOptions:
                 raise ValueError(f"{name} must be a {qualifier} integer")
         if not np.isfinite(self.initial_region_growth) or self.initial_region_growth < 0:
             raise ValueError("initial_region_growth must be nonnegative and finite")
-        policy = _resolve_snapshot_policy(self.save_models, self.snapshot_policy)
-        object.__setattr__(self, "save_models", policy.mode is SnapshotMode.FULL_MODELS)
-        object.__setattr__(self, "snapshot_policy", policy)
+        object.__setattr__(self, "snapshot_policy", _resolve_snapshot_policy(self.snapshot_policy))
         _use_performance(self.measure_choice)
 
 
@@ -898,6 +1061,24 @@ class BayesianUncertaintyOptions:
 class BayesianMeasureSelection(ImmutableArrayRecord):
     """Optimization starts and final selection for one output measure.
 
+    Parameters
+    ----------
+    measure_index : int
+        Zero-based output column.
+    starts : ndarray of shape (batch_size, n_dimensions)
+        Optimization starts drawn by the sampling function.
+    optimized_designs : ndarray of shape (batch_size, n_dimensions)
+        Accepted optimizer designs, one per start.
+    acquisition : ndarray of shape (batch_size,)
+        Predictive standard deviation of this output at each optimized design.
+    selected_design : ndarray of shape (n_dimensions,) or (0, n_dimensions)
+        Eligible optimized design with the largest deviation. The empty
+        ``(0, n_dimensions)`` matrix means every optimized design was already known.
+    optimizer_result : AcquisitionOptimizationResult or None
+        Optimizer evidence. None when the optimizer returned a plain design matrix.
+
+    Notes
+    -----
     Each starting design begins a local search. The largest eligible predicted standard
     deviation selects the new design.
     """
@@ -914,8 +1095,35 @@ class BayesianMeasureSelection(ImmutableArrayRecord):
 class BayesianUncertaintyIteration(ImmutableArrayRecord):
     """One multi-output Bayesian uncertainty-training iteration.
 
+    Parameters
+    ----------
+    iteration : int
+        One-based round number.
+    model_before_update : SurrogateModel or None
+        Deep copy of the pre-update model when the snapshot policy keeps it.
+    selections : tuple of BayesianMeasureSelection
+        One selection per output, in output order.
+    evaluated_designs : ndarray of shape (n_evaluated, n_dimensions)
+        Proposals evaluated in this round, after novelty filtering and budget
+        truncation.
+    performance, physical_feasibility : ndarray or None
+        Bottom-up response groups of the evaluated designs. None when the mapping did
+        not return the group or the round evaluated nothing.
+    mapping_metadata : object or None
+        Bottom-up mapping metadata of the evaluation.
+    model_parameters_before_update : object or None
+        Pre-update parameter snapshot when the snapshot policy keeps it.
+    skipped_repeated_evaluations : int, default=0
+        Distinct proposals that the evaluation ledger already contained and that the
+        round skipped. Zero when repeats are allowed.
+    repeated_evaluations : int, default=0
+        Evaluated designs that the evaluation ledger already contained. Zero when
+        repeats are not allowed.
+
+    Notes
+    -----
     Bayesian learning uses a probability model for unknown responses. This record stores
-    one completed training round.
+    one training round, also a round that evaluated nothing.
     """
 
     iteration: int
@@ -934,15 +1142,60 @@ class BayesianUncertaintyIteration(ImmutableArrayRecord):
 class BayesianUncertaintyResult(ImmutableArrayRecord):
     """Final Gaussian-process model and a reproducible training trace.
 
+    Parameters
+    ----------
+    model : SurrogateModel or None
+        Final model. None when initialization found no eligible design.
+    design_samples : ndarray of shape (n_samples, n_dimensions)
+        Training designs retained by the final model.
+    measures : ndarray of shape (n_samples, n_outputs)
+        Training responses retained by the final model. Shape ``(0, 0)`` when
+        initialization found no eligible design.
+    initial_designs : ndarray of shape (n_initial, n_dimensions)
+        Designs evaluated by initialization. Empty after a resumed model.
+    initial_performance, initial_physical_feasibility : ndarray or None
+        Response groups of the initial designs. None after a resumed model or when the
+        mapping did not return the group.
+    design_space : Box
+        Proposal domain.
+    options : BayesianUncertaintyOptions
+        Validated configuration.
+    initial_rng_state : mapping
+        Random-generator state before the first draw.
+    iterations : tuple of BayesianUncertaintyIteration
+        Retained round records. Empty when ``retain_trace`` is false.
+    evaluated_rows : int, default=0
+        New expensive evaluations, including initialization.
+    stop_reason : LearningStopReason
+        The rule that stopped the run.
+    model_fits : int, default=0
+        Initial fit and model updates in this run.
+    effective_options : LearningRunOptions or None
+        Effective shared stop controls and route options.
+    completed_rounds : int, default=0
+        Rounds that evaluated at least one design and updated the model.
+    evaluation_ledger : ndarray of shape (n_known, n_dimensions) or None
+        Distinct known coordinates: the supplied ledger, the training designs, and every
+        evaluated design.
+    final_checkpoint : BayesianUncertaintyIteration or None
+        Record of the final round with its pre-update state.
+    elapsed_seconds : float or None
+        Wall-clock time of the whole call.
+
+    Notes
+    -----
     A Gaussian process predicts responses from covariance between observed and queried
-    designs.
-    The trace stores training-round records, and the saved generator state describes the
-    random source before training. ``completed_rounds`` counts completed rounds, also
-    when the trace is not retained.
-    final_checkpoint holds the record of the final round, with its pre-update state, when
-    final state retention is enabled. It remains available when iteration history is
-    streamed. Metrics-only mode and retain_final=False leave it unavailable.
-    It is also None when no learning round completes.
+    designs. The trace stores training-round records, and the saved generator state
+    describes the random source before training. ``completed_rounds`` counts rounds
+    that evaluated at least one design and updated the model, also when the trace is not
+    retained. A round without a novel proposal keeps its record but does not count.
+    ``final_checkpoint`` holds the record of the final round, with its pre-update state,
+    when final state retention is enabled. It remains available when iteration history
+    is streamed. Metrics-only mode, ``retain_final=False``, or a run without learning
+    rounds leaves it None.
+    ``stop_reason`` names the rule that stopped the run. ``elapsed_seconds`` is the
+    wall-clock time of the whole call, including initialization; it is None only in a
+    record that a caller built directly.
     """
 
     model: SurrogateModel | None
@@ -956,12 +1209,13 @@ class BayesianUncertaintyResult(ImmutableArrayRecord):
     initial_rng_state: Mapping[str, Any]
     iterations: tuple[BayesianUncertaintyIteration, ...]
     evaluated_rows: int = 0
-    stop_reason: str = "iterations_completed"
+    stop_reason: LearningStopReason = LearningStopReason.ITERATIONS_COMPLETED
     model_fits: int = 0
     effective_options: LearningRunOptions | None = None
     completed_rounds: int = 0
     evaluation_ledger: FloatArray | None = None
     final_checkpoint: BayesianUncertaintyIteration | None = None
+    elapsed_seconds: float | None = None
 
 
 def train_bayesian_uncertainty(
@@ -983,11 +1237,10 @@ def train_bayesian_uncertainty(
     sampling_options: Mapping[str, object] | None = None,
     optimizer: UncertaintyOptimizer = scipy_uncertainty_optimizer,
     optimizer_options: Mapping[str, object] | None = None,
-    save_models: bool = False,
     snapshot_policy: ActiveLearningSnapshotPolicy | None = None,
     logging_level: int | str | None = "info",
     logger: logging.Logger | None = None,
-    rng: np.random.Generator | None = None,
+    rng: np.random.Generator | int | None = None,
     allow_repeated_evaluations: bool = False,
     initial_evaluation_ledger: FloatArray | None = None,
     max_evaluations: int | None = None,
@@ -1002,7 +1255,7 @@ def train_bayesian_uncertainty(
     Parameters
     ----------
     bottom_up_mapping : BottomUpMapping or callable
-        Evaluator returning performance and/or physical-feasibility measures for
+        Evaluator returning finite performance and/or physical-feasibility measures for
         sample-major (one row per sample) designs.
     design_space : Box
         Inclusive domain for initial samples, optimization starts, and selected
@@ -1039,21 +1292,19 @@ def train_bayesian_uncertainty(
         deviation.
     optimizer_options : mapping, optional
         Keyword arguments forwarded to ``optimizer``.
-    save_models : bool, default=False
-        Request full-model snapshots on every iteration. If true,
-        it takes precedence over ``snapshot_policy``.
     snapshot_policy : ActiveLearningSnapshotPolicy, optional
         Policy for metrics only, parameters, periodic checkpoints, or full models. The default
         stores metrics without model parameters or full pre-update models.
+        ``ActiveLearningSnapshotPolicy(SnapshotMode.FULL_MODELS)`` keeps every pre-update model.
         :class:`ActiveLearningSnapshotPolicy` states the memory and run-time cost of each mode.
     logging_level : int, str, or None, default="info"
         Standard logging level, ``"off"``, or ``None``.
     logger : logging.Logger, optional
         Destination logger; defaults to a module-level logger.
-    rng : numpy.random.Generator, optional
+    rng : numpy.random.Generator | int | None
         Random source for sampling. A new generator is created when omitted and
         its pre-training state is retained in the result.
-
+        An integer seed creates a new generator through ``numpy.random.default_rng``.
     allow_repeated_evaluations : bool, default=False
         Exclude already observed designs, including duplicate initial rows.
         Set True to collect repeated observations of noisy functions.
@@ -1085,8 +1336,9 @@ def train_bayesian_uncertainty(
     -------
     BayesianUncertaintyResult
         Final updated model, retained training data, initialization outputs,
-        reproducibility state, and per-output optimization traces. Duplicate
-        proposals are evaluated once unless repeated evaluations are enabled.
+        reproducibility state, per-output optimization traces, the stop reason, and the
+        elapsed wall-clock time. Duplicate proposals are evaluated once unless repeated
+        evaluations are enabled.
 
     Raises
     ------
@@ -1094,13 +1346,14 @@ def train_bayesian_uncertainty(
         If configuration, designs, predictions or mapping outputs are invalid.
     RuntimeError
         If nonconvergence="error" rejects a reported optimizer outcome.
-
-    One independently optimized design is proposed per model output on every
-    iteration. Callbacks and options are built-in Python callables and keyword
-    mappings.
+    TypeError
+        If ``snapshot_policy`` or ``retain_trace`` has the wrong type.
 
     Notes
     -----
+    One independently optimized design is proposed per model output on every
+    iteration. The callables and keyword mappings of this function configure each step.
+
     Optimize predictive standard deviation separately for each output, then choose
     eligible bounded proposals. Evaluate the selected bottom-up response group and
     update the model with actual observations. Retain round counts even when model
@@ -1118,22 +1371,22 @@ def train_bayesian_uncertainty(
     record as it completes.
     """
 
+    started = time.perf_counter()
     if nonconvergence not in {"use_candidate", "error"}:
         raise ValueError("nonconvergence must be use_candidate or error")
-    resolved_snapshot_policy = _resolve_snapshot_policy(save_models, snapshot_policy)
+    resolved_snapshot_policy = _resolve_snapshot_policy(snapshot_policy)
     options = BayesianUncertaintyOptions(
         iterations,
         number_initial_evaluations,
         measure_choice,
         initial_region_growth,
         batch_size,
-        resolved_snapshot_policy.mode is SnapshotMode.FULL_MODELS,
         resolved_snapshot_policy,
     )
     progress = ProgressLog(
         logging.getLogger(__name__) if logger is None else logger, _logging_level(logging_level)
     )
-    generator = np.random.default_rng() if rng is None else rng
+    generator = np.random.default_rng(rng)
     initial_rng_state = copy.deepcopy(generator.bit_generator.state)
     use_performance = _use_performance(measure_choice)
     model_settings = dict(model_options or {})
@@ -1191,9 +1444,10 @@ def train_bayesian_uncertainty(
                 options,
                 initial_rng_state,
                 (),
-                stop_reason="no_novel_designs",
+                stop_reason=LearningStopReason.NO_NOVEL_DESIGNS,
                 effective_options=effective,
                 evaluation_ledger=known,
+                elapsed_seconds=time.perf_counter() - started,
             )
         initial_evaluation = _evaluate_bottom_up(bottom_up_mapping, initial_designs)
         measures = _chosen_measure(initial_evaluation, use_performance)
@@ -1211,7 +1465,7 @@ def train_bayesian_uncertainty(
         retain_trace, trace_sink, resolved_snapshot_policy.retain_final
     )
     no_progress = 0
-    stop_reason = "iterations_completed"
+    stop_reason = LearningStopReason.ITERATIONS_COMPLETED
     for iteration in range(1, iterations + 1):
         budget_stop = _budget_stop_reason(effective, evaluated_rows, fits)
         if budget_stop is not None:
@@ -1243,12 +1497,19 @@ def train_bayesian_uncertainty(
                     Captured zero-based output column for the current selection.
                 current_model : SurrogateModel, optional
                     Captured fitted model used for this iteration.
+                output_count : int, optional
+                    Captured number of model outputs; the prediction must have this width.
 
                 Returns
                 -------
                 numpy.ndarray
-                    Predictive standard deviation for ``index`` at every
+                    Nonnegative predictive standard deviation for ``index`` at every
                     candidate row.
+
+                Raises
+                ------
+                ValueError
+                    If the prediction is misaligned or has no standard deviation.
 
                 Notes
                 -----
@@ -1346,11 +1607,12 @@ def train_bayesian_uncertainty(
                 0 if allow_repeated_evaluations else known_count,
                 known_count if allow_repeated_evaluations else 0,
             ),
+            evaluated=bool(proposed.shape[0]),
             has_snapshot=model_before is not None or parameters_before is not None,
         )
         progress.report("Done with iteration %d!", iteration)
         if no_progress >= maximum_no_progress_rounds:
-            stop_reason = "no_novel_designs"
+            stop_reason = LearningStopReason.NO_NOVEL_DESIGNS
             break
 
     progress.report("Completed %d rounds; %s", history.completed_rounds, stop_reason)
@@ -1372,4 +1634,5 @@ def train_bayesian_uncertainty(
         history.completed_rounds,
         known,
         final_checkpoint=history.final_checkpoint,
+        elapsed_seconds=time.perf_counter() - started,
     )

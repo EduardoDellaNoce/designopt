@@ -2,6 +2,334 @@
 
 ## Unreleased
 
+- Behavior change: integer controls use the core rule `designopt.core.validation.validate_integer`. A Boolean, a
+  float, text, or another non-integer raises `TypeError` instead of `ValueError`. An integer below the minimum raises
+  `ValueError`. The rule applies to the region fields `measure_samples`, `check_redundancy_cadence`,
+  `measure_estimation_factor`, `redundancy_batch_size`, `redundancy_maximum_cells`, and
+  `redundancy_digit_rounding_tolerance`; to `estimate_measure` (`number_samples`, `seed`, `maximum_evaluations`); to
+  `PlanarTrimmingOptions` and `CornerTrimmingOptions` (`maximum_candidates`) and the trimming target index; to
+  `SamplingControls`; to the region samplers (`number_samples`, `maximum_batches`,
+  `maximum_evaluations_per_component`); to `sample_set_hit_and_run` (`number_samples`, `number_candidate_samples`,
+  `steps_per_sample`, `maximum_direction_attempts`, `boundary_refinement_steps`); to the `maximum_cells` cap of the
+  geometry comparisons and corner redundancy proofs; and to the family enumeration counts (`n_elements`,
+  `n_variants`, `n_ones`) and work limits (`maximum_schemes`, `maximum_patterns`, `maximum_vectors`,
+  `maximum_states`, `evaluation_budget`). The private copies `_positive_integer`, `_integer`, and `_optional_count`
+  of `designopt.sso.regions.base` and `_validate_nonnegative_integer` of `designopt.sso.family.assignments` are
+  removed.
+- Behavior change: the optional work limits above, `SamplingControls`, the trimming `maximum_candidates`, the
+  region-sampler counts and caps, and the `sample_set_hit_and_run` counts and walk limits now accept NumPy integers
+  and use them as built-in `int` values. Before, these controls rejected NumPy integers with `ValueError`.
+- Behavior change: `sample_set_hit_and_run` names the invalid walk limit in its error, for example
+  `boundary_refinement_steps must be a positive integer; received 0`. Before, every walk limit gave the message
+  `walk limits must be positive`.
+- Behavior change: the Box X-Ray counts (`number_samples_per_plot`, `monitor`, `maximum_number_of_plots_per_row`,
+  the workload `number_samples`, and `maximum_evaluation_batch_size`) still accept a whole-number real such as
+  `5000.0` from a workbook. A Boolean, or a value that is neither an integer nor a real number, now raises
+  `TypeError` instead of `ValueError`. A fractional, nonfinite, or nonpositive value still raises `ValueError`.
+- Typing: these array inputs are annotated `numpy.typing.ArrayLike` instead of `object`: the `samples`,
+  `is_inside`, `is_keep`, and `fixed_variables` inputs of the built-in candidate regions and of the
+  `CandidateRegion` protocol; the inputs of the planar and corner proposal functions; `group_boxes`,
+  `optimize_box_product_family_exhaustive`, `component_product_family_constraints`,
+  `optimize_component_product_family_exhaustive` (`assignment_bounds`, `initial_designs`), `canonicalize_assignment_with_arrays`, `increase_binary_cardinality`;
+  and `XRayDomain.physical_lower`, `XRayDomain.physical_upper`, and `XRayDomain.set_solution_box`. Calls are
+  unchanged.
+- Interface change (no alias): the package root `designopt.sso` imports every listed name when it is imported.
+  This is an eager import. The lazy-loading hooks (the module-level `__getattr__` and `__dir__` and the
+  `_EXPORT_MODULES` map) are removed. One literal `__all__` lists the root names; strict type checking reads it.
+  Plots and the Box X-Ray engine are no longer root names, and importing the root does not import Matplotlib:
+  - import `plot_box`, `plot_intervals`, `plot_box_metrics`, `plot_component_metrics`, `plot_component_evolution`,
+    `plot_candidate_space_1d`, `plot_candidate_space_2d`, `plot_candidate_space_3d`, `plot_region`,
+    `plot_projection`, `plot_selective_projection`, `evaluate_selective_projection`, and
+    `SelectiveProjectionPlotResult` from `designopt.sso.plotting`;
+  - import `plot_batch_box_metrics`, `plot_batch_component_metrics`, and
+    `plot_sso_comparison_box_component_metrics` from `designopt.sso.batch_plotting`;
+  - import `XRayDomain`, `XRaySession`, `XRayResourceLimits`, `XRayWorkPlan`, `XRayOptimizationWorkPlan`,
+    `XRayProjectionResult`, `XRayOptimizationResult`, `XRayEvaluationCancelledError`, `DesignVariable`,
+    `DesignParameter`, `QuantityOfInterest`, and `parse_xray_workbook` from `designopt.sso.xray`.
+- Interface change (no alias): each core object has one import path, in `designopt.core`. The root no longer lists
+  `Box` and `grow_box` (import them from `designopt.core.geometry`) or `DesignEvaluation`, `DesignEvaluator`,
+  `RequirementSpace`, `deficit_to_label_score`, and `measure_to_deficit` (import them from `designopt.core`).
+  `designopt.sso.models` no longer re-exports `Box`, `DesignEvaluation`, `RequirementSpace`, `FloatArray`,
+  `BoolArray`, and `IntArray`; `designopt.sso.evaluation` no longer re-exports `deficit_to_label_score`,
+  `measure_to_deficit`, and `requirement_space_labels`; `designopt.sso.box` no longer re-exports `grow_box`.
+- Removal (no alias): the re-export module `designopt.sso.component` is deleted. Import the component names from
+  `designopt.sso`. The root now also lists `choose_component_trim_result` and the strategy types `CutCostStrategy`,
+  `ComponentChoiceStrategy`, `OptimalComponentChoiceStrategy`, and `SelectionCriterion`, which before only that
+  module listed. `corner_cut_candidates` stays in `designopt.sso.regions.corner`. The component progress logger keeps
+  its name, `designopt.sso.component`. A pickle that names `designopt.sso.component` no longer loads and raises
+  `ModuleNotFoundError`; a pickle that names the owning module, such as `designopt.sso._component_trimming`, still
+  loads.
+- Interface change (no alias): public types no longer live in underscore modules. `_work.py` is renamed
+  `model_work.py` (`ModelWorkPolicy`, `ModelWorkSummary`, `ModelWorkLimitError`), and `_geometry_policy.py` is
+  renamed `geometry_policy.py` (`GeometryWorkPolicy`, `GeometryEvidence`, `GeometryUnavailableError`). The root and
+  `designopt.sso.regions` still list the names that they listed before.
+- Import time (fresh processes, median of 9 paired runs on the development machine, where
+  `import numpy, scipy.optimize` takes 0.84 s). The comparison root is a lazy (PEP 562) root rebuilt over the current
+  modules, so only the root design differs; it is not the exact earlier root. `import designopt.sso` takes 1.03 s,
+  against 0.005 s for the lazy root. The typical import
+  `from designopt.sso import BoxSsoOptions, MappingEvaluator, optimize_box` takes 1.02 s, against 0.98 s. Requesting
+  every root name takes 1.01 s, against 1.52 s, because the root no longer loads Matplotlib. The X-Ray application
+  start (`import designopt.xray`) takes 1.49 s with either root. Python imports a package before its submodules, so an
+  import of any submodule, such as `designopt.sso.xray`, now also imports every root owner, including
+  `designopt.sso.batch`. That import does not load `scipy.stats`, because `designopt.core.sampling` now imports it
+  only inside the Latin-hypercube sampler. Medians of cases that do the same work differ by up to about 0.07 s
+  between runs.
+- Interface change (no alias): `CommonSsoOptions.logging_level` uses the standard Python `logging` severities, with
+  the value rule of `designopt.surrogate`. It accepts an integer severity, such as `logging.INFO` (20), a
+  case-insensitive standard level name (`"debug"`, `"info"`, `"warning"`, `"error"`, `"critical"`), `"off"`, or
+  `None`. The former names `"all"` and `"trace"` now raise `ValueError`. `None` is new and equals `"off"`.
+  Behavior change: an integer is now a standard severity, not the former index 1--7. Before, `logging_level=4` meant
+  `info`; now it is severity 4, below DEBUG (10), so the run also writes the DEBUG label-count records. Before,
+  `logging_level=logging.INFO` (20) raised `ValueError`. The default `"info"` and the records that each standard name
+  selects are unchanged. The batch option `LoggingLevel` follows the same rule, except for `None`:
+  `batch_sso_stochastic_analysis`, `iter_batch_sso_stochastic_analysis`, and `sso_stochastic_options` treat a `None`
+  option value as blank, which keeps the inherited or default value, so use `"off"` there and in batch tables to
+  disable records. `CommonSsoOptions.allows_logging` takes a standard integer severity, such as `logging.WARNING`,
+  instead of a former level name.
+- Documentation: the library adds no log handlers, which follows the `logging` convention for libraries. By default,
+  Python displays only WARNING and higher records. Call `logging.basicConfig(level=logging.INFO)` to display the
+  per-iteration progress records. The examples `solution_space_sphere.py`, `tutorial_02_box_solution_space.py`, and
+  `tutorial_09_component_solution_space.py` now do this in their `__main__` block.
+- Removal (no alias): `CommonSsoOptions.random_state` and the method `CommonSsoOptions.random_generator` are
+  removed, with the precedence rule between them and the `rng` keyword. The `rng` keyword of `optimize_box` and
+  `optimize_components` is the only source of randomness of a run. The batch option `RandomStream` (Python
+  `random_stream`) and the callback-option spelling `random_state` are removed with it; a batch case or table can no
+  longer set its own generator.
+- Interface change (no alias): `run_batch`, `iter_batch`, `batch_sso_stochastic_analysis`, and
+  `iter_batch_sso_stochastic_analysis` rename `seed` to `rng`. The batch builds one starting generator with
+  `numpy.random.default_rng(rng)` and gives every case a full copy of it, made with
+  `designopt.core.sampling.copy_generator`. Before, a batch `seed` overrode each case `random_state`, and each case
+  state could differ. Behavior change: the full copy also keeps the seed sequence, so samplers that spawn child
+  generators, such as Latin-hypercube sampling, now draw the same values in every case and in every batch run with
+  the same integer `rng`; before, each case copy had a new seed sequence from fresh operating-system entropy, so
+  these draws differed between cases and between runs. Draws from the bit state are unchanged.
+- New option: every SSO function with an `rng` parameter accepts an integer seed as well as a `Generator` or `None`,
+  converted by `numpy.random.default_rng`: `optimize_box`, `optimize_components`, `trimming_order`,
+  `plot_selective_projection`, `evaluate_selective_projection`, the X-Ray session methods, the family grouping and
+  component optimizers, `genetic_assignment_metaheuristic`, and `CommonDesignOptions.rng`. A supplied Generator gives the
+  same draws as before.
+- Interface (no alias): `XRayDomain.configure` accepts option field names only, such as `number_samples_per_plot`.
+  A CamelCase option name, such as `NumberOfSamplesPerPlot`, raises `ValueError`. The workbook reader keeps the
+  CamelCase option-name table, so workbook `Other Options` descriptions still accept field names and CamelCase names.
+- Interface (no alias): `plot_box` drops the `YValue` spelling of `y_value`. A `YValue` keyword now reaches
+  Matplotlib, which rejects it.
+- Interface (no alias): `plot_selective_projection` always returns a `SelectiveProjectionPlotResult` with the figure,
+  the axes, the projection records, the initial generator state, and the effective options. The `return_result`
+  option and the `(figure, projections)` pair are removed; read `result.figure` and `result.projections`.
+- New option: `plot_candidate_space_1d`, `plot_candidate_space_2d`, and `plot_candidate_space_3d` take
+  `dimensions`, the axis order of the displayed coordinates. `plot_region` passes its `dimensions` through this
+  keyword. Before, it passed a private `_dimensions` value inside the Matplotlib keyword arguments.
+- Behavior change (limits): `XRayResourceLimits` accepts any positive finite value directly. The confirmation phrase
+  (`TRUSTED_ADVANCED_CONFIRMATION`, `with_trusted_advanced_override`), the trusted-destination binding
+  (`validate_output_destination`), and the mandatory absolute caps are removed. The domain-size, computation,
+  output, memory-estimate, wall-time, sheet-count, and theme-size limits keep their defaults and checks.
+- Behavior change (limits): the workbook file, archive, worksheet, and literal limits move from `XRayResourceLimits`
+  to the shared `designopt.core.InputLimits`, passed as `parse_xray_workbook(..., input_limits=...)`. The ten fields
+  `maximum_workbook_bytes`, `maximum_archive_members`, `maximum_archive_expanded_bytes`,
+  `maximum_archive_compression_ratio`, `maximum_worksheet_rows`, `maximum_worksheet_columns`,
+  `maximum_worksheet_cells`, `maximum_string_length`, `maximum_literal_depth`, and `maximum_literal_elements` are
+  removed from `XRayResourceLimits`. The default worksheet caps rise to the shared values: 200,000 rows instead of
+  50,000, 1,024 columns instead of 128, and 5,000,000 cells instead of 1,000,000. The file, archive, text, and literal
+  defaults are unchanged. A workbook between the old and new caps is now read instead of rejected.
+- Efficiency: `XRaySession.export_results_table` counts the encoded bytes while it writes, so each row is formatted
+  once instead of twice. The count is exact, as before. Above `maximum_output_bytes` the export stops and removes
+  its temporary file; the error now reports the bytes counted when it stopped, not the full table size.
+- Behavior change (figures): `plot_sso_comparison_box_component_metrics` drops `close_after_saving`. Its figures are
+  unmanaged `Figure` objects that pyplot never registers, so the option closed nothing. In `plot_batch_box_metrics`
+  and `plot_batch_component_metrics`, `close_after_saving` stays: it closes the per-run pyplot figures of
+  `plot_box_metrics` and `plot_component_metrics`. Its documentation now says so.
+- Internal: the projection core module `_xray_evaluator` is renamed `_projection`, because
+  `evaluate_selective_projection` and the X-Ray session both use it.
+
+- Correctness fix (result signal): Box X-Ray sessions apply the domain's `marker_colors_criterion` when they compute
+  `requirement_violated`. Before, a session always used `"worst"`, while the session record reported the configured
+  criterion. `"random"` draws one violated requirement from the sampling generator after the samples of each pair,
+  so seeded `"random"` results change. `None` computes with `"worst"`. `XRayProjectionResult.evaluation_options`
+  records the criterion that a result used.
+- Behavior change: `plot_projection` draws model-rejected rows as their own category, crosses in the
+  new `rejected_color` (default `"C4"`, purple), styled by `bad_options`. The gray category holds only physically
+  infeasible rows and is labeled `"physically infeasible"`. Before, rejected rows joined the gray category labeled
+  "physically infeasible or model rejected". New options: `requirement_labels` names the requirement categories, and
+  `plot_solution_box=False` omits the box outline. A caller `color`, `facecolor`, or `facecolors` option now replaces
+  the default category color; before, `color` raised `ValueError` and `facecolors` was ignored. A requirement color
+  given as one red-green-blue (RGB) triple colors a three-row category correctly; before, Matplotlib mapped the three
+  numbers onto its colormap. An empty `requirement_colors` sequence raises `ValueError`.
+- Correctness fix: `MarkerSize` in X-Ray plot options is a marker diameter in points. The sample-class options
+  (`plot_options_good`, `plot_options_bad`, `plot_options_physically_infeasible`) store the scatter marker area
+  `s = MarkerSize**2`; before, they stored `s = MarkerSize`, so a 10-point marker had the area 10 instead of 100. The
+  line options (`plot_options_intervals`, `plot_options_box`, `draggable_line_options`) store `markersize`,
+  `markerfacecolor`, and `markeredgecolor`; before, they received the scatter names, and `plot_options_box` with
+  `MarkerSize` made the application fail at construction. A nonpositive `MarkerSize` raises `ValueError`.
+- Correctness fix: direct assignment to an `XRayDomain` option field runs the checks of `configure`. Before,
+  `domain.marker_colors_criterion = "bogus"`, `domain.monitor = -3`, or `domain.patch_alpha = 7` was stored.
+- Correctness fix: workbook theme fills read Excel theme colors 0 to 3 as light 1, dark 1, light 2, and dark 2.
+  Before, they used the scheme order dark 1, light 1, dark 2, light 2, so theme color 0 (white) became black. A scheme
+  entry without a valid color keeps its position, so it cannot shift later colors.
+- Behavior change: `XRaySession.export_results_table` and `export_npz` raise `FileExistsError` when the destination
+  exists, before they write anything. Before, they replaced an existing file silently.
+- Correctness fix: `plot_intervals` raises `ValueError` (or `TypeError` for nonnumeric values) for an input that is
+  neither one valid box nor a nonempty sequence of valid boxes. Before, an invalid box array drew nothing and
+  returned no artists.
+- Correctness fix (result signal): the sample-count view of `plot_box_metrics` and `plot_component_metrics` plots
+  the acceptable-and-useful (or good) count only when the metrics record it. Before, a missing series was replaced by
+  `evaluations * purity`, which is the acceptable count, under the acceptable-and-useful label.
+- Interface: `XRaySession` uses identity equality and hashing and supports weak references. Equality of two sessions
+  compared their fields before; a registry can now hold a session by a weak reference.
+- Correctness fix: `growth_rate_adaptation_linear` takes the `GrowthAdaptationStrategy` call `(purity, target_purity,
+  dimension, acceptable_fraction_of_increase)` and ignores the last two arguments. Before, it took two arguments, so
+  `growth_adaptation=growth_rate_adaptation_linear`, and the batch option `GrowthAdaptationFactorFunction` with it,
+  raised `TypeError` at the second exploration iteration. Direct callers pass the two extra arguments.
+- Correctness fix: component SSO applies the configured final leanness (`ALWAYS` or `END_ONLY`) after every stop
+  reason, as box SSO does. Before, a `work-limit` or `geometry-unavailable` stop skipped it, so the returned regions
+  kept geometry that no useful sample supports: an `END_ONLY` run on [0, 1], whose rows above 0.6 are not useful,
+  returned [0, 1] instead of [0, 0.69] after a model-row stop. Results change for such stops. An unavailable final
+  leanness no longer replaces an earlier `work-limit` or `geometry-unavailable` reason; the last record keeps its
+  evidence.
+- Correctness fix (result signal): each model-work operation keeps its own row ledger. An operation is an optimizer
+  run, one `evaluate()` call of a composite evaluator, or one `evaluate(..., model_work=...)` call. A model row counts
+  in every enclosing operation. Before, all nested operations shared the outermost counter: an optimizer run inside
+  an evaluator call ignored its own `model_work` cap and reported 0 rows, and the `model_work` in the metadata of a
+  `MultiFidelityEvaluator` or `CompensationEvaluator` call inside a run reported the run's cumulative rows (8 rows for
+  a 4-row call). Interface (no alias): `evaluate` drops its private `_work_budget` and `_channel` keywords.
+- Correctness fix (result signal): Box X-Ray optimization counts each model row once. The quantity-of-interest mask
+  adapter that the X-Ray domain puts around its evaluator now declares itself a composite evaluator, so only the rows
+  of the wrapped model count. Before, both the adapter call and the model call counted the same rows: a 4-row batch
+  reported 8 model rows, and `ModelWorkPolicy(4)` stopped the run with `work-limit` before the model ran.
+- Behavior change: the `model_work` cap of `MultiFidelityEvaluator` and `CompensationEvaluator` limits each
+  `evaluate()` call. Before, a nested evaluator cap became a permanent cap of the enclosing run:
+  `MultiFidelityEvaluator(..., model_work=ModelWorkPolicy(8))` stopped `optimize_box` with 4-row batches after two
+  iterations. Now such a run completes; `CommonSsoOptions.model_work` limits the whole run, including the rows of
+  nested calls. The `summary` of `ModelWorkLimitError` describes the operation whose cap rejected the batch.
+- Behavior change: `MultiFidelityEvaluator` sends every row with a `+inf` low-fidelity deficit to
+  high fidelity, whatever the decision returns, and `is_uncertain` includes these rows. `+inf` rejects a row without
+  a usable estimate. Before, such a row kept `+inf` unless the decision selected it. Results change for these rows,
+  and the rule can add high-fidelity model rows beyond the rows that the decision selects.
+- Breaking: remove the declared-schema and validity-column
+  subsystem. Removed: the module `designopt.sso.evaluation_schema` and the export `EvaluationSchema`; the
+  `low_schema` and `high_schema` fields and `get_channel_schema()` of `MultiFidelityEvaluator`; `get_channel_schema()`
+  of `FastForwardEvaluator` and `CompensationEvaluator`; the `MultiFidelityOutput` fields
+  `performance_validity_column`, `physical_validity_column`, `raw_performance_deficit`, and
+  `raw_physical_feasibility_deficit`; and the `FastForwardEvaluationOutput` properties `performance_validity_column`
+  and `physical_validity_column`.
+  - `FastForwardEvaluator` with `treat_designs_outside_prediction_range_as_bad=True` gives an out-of-range row `+inf`
+    in every deficit column of its group instead of appending a validity column, so the deficit width equals the
+    number of predicted quantities. The raw deficits and the range masks stay in the metadata. An out-of-range row is
+    now model rejected, and inside `MultiFidelityEvaluator` it reaches high fidelity.
+  - Without range checking, `FastForwardEvaluator` no longer compares the prediction width with the training width.
+    With range checking, a mismatch still raises `ValueError`.
+  - An empty `MultiFidelityEvaluator` batch calls the low-fidelity evaluator with zero rows. An empty
+    `CompensationEvaluator` batch takes its widths from `requirement_widths` or an earlier call only.
+  - Projections and Box X-Ray mark a row model rejected only by a `+inf` deficit. Active masks have one entry per
+    deficit column. Box X-Ray CSV headings name deficit columns beyond the quantities `performance_<index>` instead of
+    `model_validity_<index>`.
+- Behavior change: a `SamplingLimitError` during candidate sampling or shape completion ends a component run with
+  `work-limit`. The run keeps the last accepted regions and the records of the completed iterations, and it charges the
+  attempted proposals. The new `ComponentOptimizationResult.sampler_proposals` and `sampler_batches` report the
+  sampler work of the whole run, including the stopped iteration, which has no record. Before, the error reached the
+  caller and discarded the completed work. The shape-completion pre-check raises `SamplingLimitError` instead of a
+  plain `RuntimeError`, and a `SamplingLimitError` from `sample_component_shapes` counts the work of the earlier
+  components of that call.
+- Behavior change: the pass chooser `choose_component_trim_result` accepts `NumberInsideExclude`
+  (fewest excluded rows inside the product) and defaults to the criteria `NumberInsideViable`,
+  `NumberInsideExclude`, `NumberInsideNotExclude`. `trim_components` with `optimal_choice=None` uses the same function,
+  so one rule selects the pass. Each per-pass `ComponentTrimResult` reports `residual_exclusions`. Every pass and
+  every cut diagnostic counts exclusions against the rows listed in any removal order, so passes with
+  different orders are compared on the same rows. Before, the batch chooser rejected `NumberInsideExclude` and
+  defaulted to two criteria, and each pass counted only the rows of its own order. Changed results: batch runs with
+  `TrimmingOptimalChoiceOptions` can select a different pass, and so can `trim_components` calls whose order columns
+  list different rows. Default runs are unchanged, because the built-in orders list the same rejected rows in every
+  column.
+- Removal (no alias): `component_trimming_cost`, `component_trimming_component_choice`, and
+  `component_trimming_optimal_choice`. These mask selectors had no caller and duplicated the
+  diagnostic strategies `preserve_viable_cut_cost`, `balanced_component_choice`, and `choose_component_trim_result`,
+  onto which batch options map these names.
+- Removal (no alias): the grouped retention switches `save_samples`, `save_labels`, and `save_spaces`, and the record
+  field `labels`. Each duplicated data that an individual flag stores. Use `save_evaluated_samples`; the label flags
+  `save_design_score`, `save_is_good_performance`, `save_is_physically_feasible`, `save_is_acceptable`, and
+  `save_is_useful`; and the box and region snapshot flags. `save_evaluation` stays: it retains the complete
+  evaluation, the only record of the raw deficits, and also fills `evaluation_output`. Batch `SaveIterationAllData`
+  sets the individual flags.
+- Interface: `designopt.sso` exports `SsoTerminationReason`, `BoxIterationRecord`, `ComponentIterationRecord`,
+  `IterationTimings`, and `sso_stochastic_options`.
+- Documentation fixes: the default `scipy_compensation_optimizer` method is `"SLSQP"`;
+  `CompensationOptimizationStep.score` is one score of the design; `ComponentTrimmingControls` carries no geometry
+  work limit; the multifidelity and compensation evaluators document their per-call `model_work`.
+- Component SSO uses one leanness function for the per-iteration and the final pass, inlines its convergence check,
+  and validates sampler results once. Results are unchanged.
+- Correctness fix (result signal): product-family infeasibility certificates use membership boxes. A membership box is
+  a box outside which a region's `classify` accepts no design; the new read-only `RegionQuery.membership_box` returns
+  it, or `None` when the region gives none. `common_bounds` intersects membership boxes, and that box is also the
+  differential-evolution search box and the witness bounds of every group.
+  - Before, the declared domains `bounds` were intersected. That certificate was false for an `AnalyticalRegion` with
+    `consider_sampling_box=False`, which accepts designs outside its bounds: two such regions with disjoint bounds were
+    reported `CERTIFIED_INFEASIBLE` although they share designs. For built-in regions in one shared domain the
+    certificate never fired: two disjoint fitted boxes gave a search miss after 1,162 score rows instead of a proof.
+  - Membership boxes: `BoundingBoxRegion` the fitted `box` (else `bounds`); `PlanarRegion` and `CornerRemovalRegion`
+    the `sampling_box`; a fitted `ConvexHullRegion` its `bounds`, because the facet tolerance accepts points far
+    outside the vertex box (the wedge (0, 0), (1, 0.01), (1, -0.01) with tolerance 1e-3 accepts (-0.05, 0)); an
+    unfitted hull its `sampling_box`; `AnalyticalRegion` its `sampling_box`, or `None` with
+    `consider_sampling_box=False`.
+  - A region without a membership box constrains no coordinate. A family search raises `ValueError` only when no
+    region of the queried group has a membership box, because the search box is then unbounded.
+  - `all_inclusive_bounds`, the proposal envelope of random grouping and of the worst-incompatible ranking point, now
+    joins the `sampling_box` of each region (else its membership box, else its bounds). Random grouping of small boxes
+    in a large 5-D domain now completes instead of raising `RuntimeError`.
+  - The certificate reason is `"disjoint-membership-boxes"` and the certificate `"empty-membership-box-intersection"`
+    (before `"disjoint-bounds"` and `"empty-bounding-box-intersection"`).
+  - Changed results: component-family optimization receives the tighter membership-box block bounds, so seeded results
+    change. Witness bounds of grouping results are membership-box intersections.
+- Interface (no alias): the product-family region protocols merge into `RegionQuery` (`bounds`, `membership_box`,
+  `classify`). `FamilyRegionQuery`, `ScoredFamilyRegionQuery`, and the family `CandidateRegion` alias are removed; the
+  `lower_bounds`/`upper_bounds`/`contains` adapter form and its normalized-distance score are gone. A family adapter
+  now implements `RegionQuery`, and its `classify` must return a `RegionClassification`. The family result record
+  `OptimizationResult` is renamed `SubproblemResult`, so it no longer shares its name with the point-optimization
+  result.
+- Behavior change: `find_common_design` passes the incumbent, or the box midpoint, to differential evolution as `x0`,
+  as its documentation stated. Seeded results change. `score_optimizer_options` can set `x0`.
+- Behavior change: `CommonDesignResult.budget` reports the generation limit in effect, `maxiter` when supplied, else
+  `maximum_iterations`. It is `None` for a supplied score optimizer or with `check_score_optimization=False`. Before,
+  it reported `maximum_iterations` in every case.
+- Performance: the common-design search validates its regions once per search instead of once per score row, and
+  classifies each row once: the default score and the membership labels come from the same classification. The
+  incumbent keeps the feasibility computed when its row was scored, so known designs are not classified and checked
+  against the constraints again. Results are unchanged for repeatable region and constraint functions.
+- Correctness fix: `group_boxes` reports the exact intersection of each group's boxes. Before, a later coordinate
+  could drop the box that set an earlier lower bound, so the reported box was a smaller box around the stabbing point.
+  For A = [0, 3] x [2, 3], B = [2, 3] x [0, 1], C = A, the group {A, C} now shares [0, 3] x [2, 3] instead of
+  [2, 3] x [2, 3]. The grouping itself is unchanged.
+- Correctness fix: the scalar `measure` property of planar and corner regions draws at most 100,000 rows when the
+  count comes from `measure_estimation_factor` times the evidence rows. Before, more than 10,000 evidence rows exceeded
+  the 100,000-row estimate budget and the property raised a work-limit error, which component runs did not catch.
+  Estimates below the bound are unchanged. An explicit `measure_samples` above 100,000 still raises that error.
+- Correctness fix: `sample_set_hit_and_run` rejects a custom `selection_strategy` result that is not an exact integer
+  index vector. Before, `[0.9, 1.9]` was cast silently to the rows `[0, 1]`.
+- Behavior change: rejection samplers that reach `maximum_evaluations`, `maximum_evaluations_per_component`, or
+  `maximum_batches` before they fill the sample raise the new `SamplingLimitError` (a `RuntimeError`, exported from
+  `designopt.sso.regions`). It keeps `attempted_count`, `batches`, `accepted_count`, `requested_count`, the exhausted
+  `limit`, and the stopped `component`. Cancellation still raises a plain `RuntimeError`.
+- Behavior change: the proposal unit of the samplers is one component-region membership test. `sample_all_feasible`
+  tests each complete design against all `k` component regions, so it reports `attempted_count = k * n` and its
+  `maximum_evaluations` cap admits `k` units per complete design. Before, it counted complete designs, unlike
+  `sample_individual_feasible`.
+- Behavior change: a `SearchDiagnostics` snapshot in a completed product-family result is read-only. Assigning to or
+  deleting a field raises `dataclasses.FrozenInstanceError`. The counters of a `SearchCache` stay changeable.
+- Interface: remove parameters without effect. `PlanarRegion.updated` no longer takes `parallel_tolerance`: its cheap
+  pass always compared directions by decimal rounding. `assignment_schemes_from_commonality` no longer takes
+  `cadence_removal`, a batch cadence that did not change the result.
+- Behavior change: `corner_removal_candidates` defaults to `use_vectorized_operations=False`, as
+  `CornerTrimmingOptions` does. Both modes give the same masks and cuts; the default now uses the smaller workspace.
+- The hull growth error from a box names its fixed limit of 100,000 corner points instead of a nonexistent
+  `maximum_candidates` argument.
+- Behavior change: the batch-table reader applies the literal limits of its `InputLimits` (`maximum_string_length`,
+  `maximum_literal_depth`, and `maximum_literal_elements`) as given, also when they are raised above the defaults.
+  Before, the core literal parser capped them at 1,000,000 characters, depth 32, and 100,000 elements. X-Ray workbook
+  parsing is unchanged; it now passes its literal limits to the parser as one `InputLimits` object.
+- Behavior change: the package requires SciPy 1.12 or later (`scipy>=1.12,<2`) instead of 1.11.4. SciPy 1.12 also passes
+  the `intermediate_result` record to `differential_evolution` callbacks, so the point SciPy adapters can record
+  backend observations without extra objective calls.
+- Packaging: the wheel and sdist builds ignore `.gitignore` (`[tool.hatch.build] ignore-vcs = true`). The explicit
+  package list defines the build inputs, so a subpackage named like an ignored folder (for example `lib/`) can no
+  longer drop out of the archives silently.
 - Scientific change (owner request): exact ranking ties in box and component trimming keep the
   first tied choice again. A component tie keeps the first tied proposal of a region, the first tied component in
   layout order, and the incumbent pass. A box tie keeps the box that the search found first.
@@ -452,8 +780,8 @@
 - `find_common_design` stores the verified feasibility of its best design so far. Before, each scored row
   classified that design again and called the constraint function for it. Results are identical.
   The constraint function is called fewer times.
-- Behavior change: sso uses the core evaluator contract. `designopt.sso.DesignEvaluator` is now the same object as
-  `designopt.core.DesignEvaluator`. Its `evaluate` method takes the batch by position and is annotated to return `DesignEvaluation`.
+- Behavior change: sso uses the core evaluator contract, `designopt.core.DesignEvaluator`; import it from
+  `designopt.core` (see the core-import entry above). Its `evaluate` method takes the batch by position and is annotated to return `DesignEvaluation`.
   Remove `designopt.sso.evaluation.coerce_evaluation`. Use `designopt.core.coerce_evaluation`.
   An evaluator result object must expose `performance_deficit`, `physical_feasibility_deficit`, and `metadata`.
   The alias names `performance_deficits`, `physical_feasibility_deficits`, `feasibility_deficit`, `output`, and
@@ -469,17 +797,21 @@
   Import names that the package root does not export, such as `OrderMode`, `ScoreFunction`, `PatternKey`,
   `FamilyCostFunction`, `VariantConstraint`, `ScalarObjective`, and `InequalityConstraint`, from their owning modules.
   Import `BoolArray`, `FloatArray`, and `IntArray` from `designopt.core.arrays`.
-- Behavior change: Objects that `designopt.sso.component` and `designopt.sso.xray` re-export keep the module name
-  of their owning private module. Before, these modules changed `__module__` to their own name.
+- Behavior change: Objects that `designopt.sso.xray` and the former `designopt.sso.component` re-export keep the
+  module name of their owning private module. Before, these modules changed `__module__` to their own name.
   Class representations, `help`, tracebacks, configuration descriptors, and new pickles now show names such as
   `designopt.sso._component_trimming.ComponentTrimResult` and `designopt.sso._xray_types.DesignVariable`.
   `inspect.getsource` now finds the source of these objects. Before, it raised `OSError`.
-  Pickles saved before this change still load, because both public modules still export the names.
+  Pickles saved before this change that name `designopt.sso.xray` still load, because that module still exports the
+  names. Pickles that name `designopt.sso.component` no longer load, because that module is deleted (see the removal
+  entry above).
 - Behavior change: `designopt.sso.xray` no longer exports the private helpers `_theme_colors` and `_worksheet_rows`.
 - Behavior change: `planar_cut_candidates` and `planar_trimming_candidates` move to `designopt.sso.regions.planar`.
   `corner_cut_candidates` and `corner_removal_candidates` move to `designopt.sso.regions.corner`.
   `designopt.sso.regions.trimming` keeps only `PlanarTrimmingOptions`, `CornerTrimmingOptions`, and their shared helpers,
-  so the four names are no longer importable from it. `designopt.sso` and `designopt.sso.component` still export them.
+  so the four names are no longer importable from it. `designopt.sso` exports `planar_cut_candidates`,
+  `planar_trimming_candidates`, and `corner_removal_candidates`; import `corner_cut_candidates` from
+  `designopt.sso.regions.corner`.
   This removes the import cycle between the trimming module and the corner and planar modules, and the deferred
   imports inside the proposal functions that the cycle required. Proposal results are unchanged.
 - Behavior change: `read_batch_cases(limits=...)`, `batch_sso_stochastic_analysis(input_limits=...)`, and

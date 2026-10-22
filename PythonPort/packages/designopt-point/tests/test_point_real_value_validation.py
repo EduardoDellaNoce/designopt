@@ -1,6 +1,7 @@
 """Check real-value validation before numeric conversion at point optimization boundaries.
 
-Complex arrays include zero imaginary components to test representation-based rejection.
+Each boundary receives one complex128 array whose conversion to float would drop the imaginary
+part; every boundary calls the same core rule, whose own tests cover the other complex forms.
 Real object arrays exercise accepted inputs and the meanings of infinite or unavailable values.
 Analytic optima check that validation preserves valid numerical behavior.
 
@@ -13,7 +14,7 @@ from collections.abc import Callable
 import numpy as np
 import pytest
 
-from designopt.point.adapters import scipy_minimize
+from designopt.point.adapters import ScipyMinimizeOptions, scipy_minimize
 from designopt.point.coefficients import (
     AffineCoefficients,
     QuadraticCoefficients,
@@ -62,22 +63,15 @@ from designopt.point.workflow_dispatch import solve
 from designopt.point.workflow_mapping import optimize_performance_score
 
 
-@pytest.fixture(
-    params=[
-        (1.0 + 2.0j, complex),
-        (1.0 + 0.0j, complex),
-        (1.0 + 2.0j, object),
-        (1.0 + 0.0j, object),
-    ]
-)
-def complex_value(request: pytest.FixtureRequest) -> np.ndarray:
-    """Include nonzero and zero imaginary values in numeric and object arrays.
+@pytest.fixture
+def complex_value() -> np.ndarray:
+    """Return one complex128 array whose conversion to float would drop the imaginary part.
 
-    This parameterized pytest fixture supplies each controlled complex input to the requesting test.
-    NumPy dtype selects the stored element type.
+    NumPy converts complex values to float with only a warning, so a missing check would
+    silently lose ``2j``. One form per boundary is enough: every boundary calls the same core
+    real-value rule, whose own tests cover the zero-imaginary and object-array forms.
     """
-    value, dtype = request.param
-    return np.array([value], dtype=dtype)
+    return np.array([1.0 + 2.0j], dtype=np.complex128)
 
 
 def _problem(
@@ -317,7 +311,7 @@ def test_scipy_derivatives_reject_complex(complex_value: np.ndarray, boundary: s
     }
     kwargs[boundary] = lambda point: value
     with pytest.raises(ValueError, match=boundary):
-        scipy_minimize(problem, method="trust-constr", **kwargs)
+        scipy_minimize(problem, options=ScipyMinimizeOptions(method="trust-constr", **kwargs))
 
 
 def test_line_search_objective_rejects_complex(complex_value: np.ndarray) -> None:
@@ -369,7 +363,7 @@ def test_genetic_callbacks_reject_complex_design_and_fitness(
                 population_size=2,
                 crossover_rate=1.0,
                 mutation_rate=1.0,
-                generator=np.random.default_rng(3),
+                rng=np.random.default_rng(3),
             ),
             **kwargs,
         )
@@ -380,9 +374,8 @@ def test_sampling_callback_rejects_complex_designs(complex_value: np.ndarray) ->
     with pytest.raises(ValueError, match="sampler"):
         sampling_optimization(
             _problem(),
-            options=SamplingOptions(
-                max_evaluations=1, sampling_function=lambda *args: complex_value.reshape(1, 1)
-            ),
+            options=SamplingOptions(max_evaluations=1),
+            sampling_function=lambda *args: complex_value.reshape(1, 1),
         )
 
 

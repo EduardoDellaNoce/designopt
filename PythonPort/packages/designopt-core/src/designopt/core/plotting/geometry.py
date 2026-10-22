@@ -19,12 +19,14 @@ from matplotlib.lines import Line2D
 from matplotlib.patches import Polygon
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 from mpl_toolkits.mplot3d.axes3d import Axes3D
+from numpy.typing import ArrayLike
 
 from designopt.core.arrays import FloatArray, IntArray, as_integer_array, as_samples, as_vector
 from designopt.core.geometry.ellipsoid import ellipsoid_3d
+from designopt.core.validation import validate_integer
 
 
-def _indices(value: object, dimension: int) -> IntArray:
+def _indices(value: ArrayLike, dimension: int) -> IntArray:
     """Validate hull indices and return a facet-index matrix of the required width.
 
     Parameters
@@ -59,8 +61,8 @@ def _indices(value: object, dimension: int) -> IntArray:
 
 def plot_convex_hull_1d(
     axes: Axes,
-    hull_samples: object,
-    hull_indices: object,
+    hull_samples: ArrayLike,
+    hull_indices: ArrayLike,
     **line_options: object,
 ) -> Line2D:
     """Plot the endpoint interval of a one-dimensional convex hull on the supplied axes.
@@ -70,7 +72,8 @@ def plot_convex_hull_1d(
     axes : matplotlib.axes.Axes
         Destination axes.
     hull_samples, hull_indices : array_like
-        One-dimensional samples and hull indices starting at zero for the first point.
+        Sample matrix with one column, and hull point indices starting at zero for the first
+        point, as a vector or a one-column matrix.
     **line_options : object
         Options forwarded to ``axes.plot``.
 
@@ -90,10 +93,7 @@ def plot_convex_hull_1d(
     -----
     Place the selected one-dimensional endpoints on y=0. Their x coordinates retain the hull's
     interval. The caller supplies its endpoints; this function does not calculate a convex hull.
-
-    ``hull_indices`` contains point indices starting at zero with one column. Keyword options
-    are forwarded to :meth:`Axes.plot`; markers default to circles. Returns the created
-    :class:`~matplotlib.lines.Line2D`.
+    Markers default to circles.
     """
 
     samples = as_samples(hull_samples)
@@ -107,8 +107,8 @@ def plot_convex_hull_1d(
 
 def plot_convex_hull_2d(
     axes: Axes,
-    hull_samples: object,
-    hull_indices: object,
+    hull_samples: ArrayLike,
+    hull_indices: ArrayLike,
     **collection_options: object,
 ) -> LineCollection:
     """Plot indexed edges of a two-dimensional convex hull on the supplied axes.
@@ -138,11 +138,8 @@ def plot_convex_hull_2d(
     Notes
     -----
     Gather two vertices per edge and create a line collection. Rendering these supplied facets
-    preserves their boundary geometry without recalculating the convex hull.
-
-    Each row of ``hull_indices`` selects two vertices using indices starting at zero from the
-    ``hull_samples`` matrix, with one sample per row. Collection options are forwarded to
-    :class:`~matplotlib.collections.LineCollection`.
+    preserves their boundary geometry without recalculating the convex hull. The view limits
+    are autoscaled.
     """
 
     samples = as_samples(hull_samples)
@@ -156,8 +153,8 @@ def plot_convex_hull_2d(
 
 def plot_convex_hull_3d(
     axes: Axes3D,
-    hull_samples: object,
-    hull_indices: object,
+    hull_samples: ArrayLike,
+    hull_indices: ArrayLike,
     **collection_options: object,
 ) -> Poly3DCollection:
     """Plot indexed triangular facets of a three-dimensional convex hull on the supplied axes.
@@ -187,10 +184,8 @@ def plot_convex_hull_3d(
     Notes
     -----
     Gather three vertices per supplied facet. A polygon collection draws those triangles;
-    this function does not calculate hull facets from the points.
-
-    Each index row selects three vertices using indices starting at zero. The collection
-    defaults to alpha (opacity) 0.25, is added to ``axes``, and the view limits are autoscaled.
+    this function does not calculate hull facets from the points. The collection defaults to
+    alpha (opacity) 0.25, and the view limits are autoscaled.
     """
 
     samples = as_samples(hull_samples)
@@ -205,7 +200,7 @@ def plot_convex_hull_3d(
 
 def plot_circle_2d(
     axes: Axes,
-    center: object,
+    center: ArrayLike,
     radius: float,
     *,
     number_points: int = 1_000,
@@ -220,13 +215,13 @@ def plot_circle_2d(
     axes : matplotlib.axes.Axes
         Destination axes.
     center : array_like
-        Two-value center.
+        Two finite x/y center coordinates.
     radius : float
         Positive finite radius.
     number_points : int, default=1000
-        Polygon vertex count.
+        Polygon vertex count, at least three, including the repeated closing point.
     **patch_options : object
-        Polygon properties.
+        Polygon properties forwarded to :func:`plot_ellipse_2d`.
 
     Returns
     -------
@@ -235,11 +230,10 @@ def plot_circle_2d(
 
     Raises
     ------
+    TypeError
+        If number_points is not an integer.
     ValueError
         If center, radius, or point count is invalid.
-
-    ``center`` contains x/y coordinates, ``radius`` is positive and finite, and
-    ``number_points`` is at least three. Patch options are forwarded to :func:`plot_ellipse_2d`.
     """
 
     if not np.isfinite(radius) or radius <= 0:
@@ -257,15 +251,14 @@ def plot_circle_2d(
 
 def plot_ellipse_2d(
     axes: Axes,
-    center: object,
-    semi_axes: object,
+    center: ArrayLike,
+    semi_axes: ArrayLike,
     theta: float = 0.0,
     *,
     number_points: int = 1_000,
     **patch_options: object,
 ) -> Polygon:
-    """Plot a counterclockwise-rotated ellipse and return the polygon attached to the supplied
-    axes.
+    """Plot a counterclockwise-rotated ellipse as a polygon on the supplied axes.
 
     Rotate parametric semi-axis coordinates around the center. The requested point count
     includes the repeated closing endpoint.
@@ -296,6 +289,8 @@ def plot_ellipse_2d(
 
     Raises
     ------
+    TypeError
+        If number_points is not an integer.
     ValueError
         If center, semi_axes, theta, or point count is invalid.
 
@@ -313,7 +308,7 @@ def plot_ellipse_2d(
     )
     if np.any(~np.isfinite(axes_value)):
         raise ValueError("semi_axes must be finite")
-    count = _number_points(number_points, minimum=3)
+    count = validate_integer(number_points, "number_points", minimum=3)
     if np.any(axes_value <= 0) or not np.isfinite(theta):
         raise ValueError("semi axes must be positive and theta finite")
     angle = np.linspace(0.0, 2.0 * np.pi, count)
@@ -331,8 +326,8 @@ def plot_ellipse_2d(
 
 def plot_ellipsoid_3d(
     axes: Axes3D,
-    center: object,
-    semi_axes: object,
+    center: ArrayLike,
+    semi_axes: ArrayLike,
     alpha: float = 0.0,
     beta: float = 0.0,
     gamma: float = 0.0,
@@ -356,8 +351,8 @@ def plot_ellipsoid_3d(
         Three finite center coordinates.
     semi_axes : float or array_like
         Positive scalar radius or three positive semi-axis lengths.
-    alpha, beta, gamma : float
-        x/y/z rotation angles in radians, applied as ``Rz @ Ry @ Rx``.
+    alpha, beta, gamma : float, default=0.0
+        Finite x/y/z rotation angles in radians, applied as ``Rz @ Ry @ Rx``.
     number_points : int, default=100
         Exact azimuth and polar grid size, at least two.
     **surface_options : object
@@ -370,11 +365,13 @@ def plot_ellipsoid_3d(
 
     Raises
     ------
+    TypeError
+        If number_points is not an integer.
     ValueError
         If geometry, angles, or point count is invalid.
     """
 
-    count = _number_points(number_points, minimum=2)
+    count = validate_integer(number_points, "number_points", minimum=2)
     raw_axes = np.asarray(semi_axes)
     axes_value = np.full(3, float(raw_axes), dtype=np.float64) if raw_axes.ndim == 0 else semi_axes
     geometry = ellipsoid_3d(center, axes_value, alpha, beta, gamma)
@@ -401,7 +398,7 @@ def plot_ellipsoid_3d(
 
 def plot_sphere_3d(
     axes: Axes,
-    center: object,
+    center: ArrayLike,
     radius: float,
     *,
     number_points: int = 100,
@@ -431,9 +428,13 @@ def plot_sphere_3d(
 
     Raises
     ------
+    TypeError
+        If number_points is not an integer.
     ValueError
         If center, radius, or point count is invalid.
 
+    Notes
+    -----
     This convenience wrapper passes three equal semi-axes to :func:`plot_ellipsoid_3d`;
     resolution and surface options are unchanged.
     """
@@ -448,21 +449,10 @@ def plot_sphere_3d(
     )
 
 
-def _number_points(value: object, *, minimum: int) -> int:
-    """Validate an integer plotting resolution and require it to be at least ``minimum``."""
-
-    if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)):
-        raise ValueError("number_points must be an integer")
-    count = int(value)
-    if count < minimum:
-        raise ValueError(f"number_points must be at least {minimum}")
-    return count
-
-
 def shaded_region_polygon(
-    x: object,
-    lower: object,
-    upper: object,
+    x: ArrayLike,
+    lower: ArrayLike,
+    upper: ArrayLike,
 ) -> FloatArray:
     """Build boundary vertices from the lower and upper interval bounds along a line.
 
@@ -503,10 +493,10 @@ def shaded_region_polygon(
 
 def plot_line_with_shaded_region(
     axes: Axes,
-    x: object,
-    line: object,
-    upper_difference: object,
-    lower_difference: object | None = None,
+    x: ArrayLike,
+    line: ArrayLike,
+    upper_difference: ArrayLike,
+    lower_difference: ArrayLike | None = None,
     *,
     line_options: dict[str, Any] | None = None,
     region_options: dict[str, Any] | None = None,
@@ -520,8 +510,8 @@ def plot_line_with_shaded_region(
     axes : matplotlib.axes.Axes
         Destination axes.
     x, line, upper_difference, lower_difference : array_like
-        Equal-length coordinates, center line, and difference bands. ``lower_difference``
-        defaults to ``upper_difference``.
+        Equal-length finite vectors: coordinates, center line, and difference bands.
+        ``lower_difference`` defaults to ``upper_difference``.
     line_options, region_options : dict, optional
         Properties for the line and filled collection.
 
@@ -537,9 +527,11 @@ def plot_line_with_shaded_region(
     ValueError
         If coordinate, line, or difference vectors have invalid lengths or real values.
 
-    ``x``, ``line``, and differences are equal-length finite vectors. When ``lower_difference``
-    is omitted, the upper difference is used symmetrically. The region defaults to alpha
-    (opacity) 0.25. Returns the line and filled-region collection after adding both to ``axes``.
+    Notes
+    -----
+    The band spans ``line - lower_difference`` to ``line + upper_difference``. When
+    ``lower_difference`` is omitted, the band is symmetric. The region defaults to alpha
+    (opacity) 0.25. Both artists are added to ``axes``, and the view limits are autoscaled.
     """
 
     x_values = as_vector(x, name="x")

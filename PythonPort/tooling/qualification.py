@@ -3,20 +3,25 @@
 ``run_pre_release_checks.py`` calls ``main``. The run copies the current source into a
 private candidate folder, then runs each stage on that candidate in a fixed order:
 release metadata, the dependency lock, filesystem link support, source licenses, the base
-installation, and the built archives. ``--release-support`` adds security, the selected
-Python runtimes, and the dependency-range edges. The first failing stage stops the run.
+installation, the built archives, and the slow end-to-end tests. ``--release-support`` adds
+security, the selected Python runtimes, and the dependency-range edges. The first failing
+stage stops the run.
 
-Each stage runs one command in its own process tree with a deadline. Its complete output
-goes to ``logs/<stage>.log`` below the artifact folder. After each stage the run rewrites
-``pre-release-report.json``. The archive stage leaves the tested wheels and source archives
-in ``distributions/`` with their digests in ``distributions/SHA256SUMS``.
+Each stage runs one command in its own process tree with a deadline. Its output appears on
+the console while the stage runs and is also saved in ``logs/<stage>.log`` below the artifact
+folder. After each stage the run rewrites ``pre-release-report.json``. The archive stage
+leaves the tested wheels and source archives in ``distributions/``. Each run needs its own
+artifact folder: the default is a new ``artifacts/YYYY-MM-DD-HH-MM-SS_pre-release`` folder,
+and a folder that already holds a report is refused.
 
 The report field ``package_checks_passed`` is true only when every required stage passed in
-release mode and ``SHA256SUMS`` names one matching wheel and source archive for each
-distribution, with digests that match the files. A skipped stage makes the run a diagnostic
-run, which cannot pass. ``support_qualified`` adds the support stages to that condition.
-The checks do not run the behavior test suite or the static quality checks; run those
-separately.
+release mode and ``distributions/`` holds exactly one wheel and one source archive of each
+distribution, with the same version. A skipped stage makes the run a diagnostic run, which
+cannot pass. ``support_qualified`` adds the support stages to that condition. The final
+report is written only after the private execution folder has been removed, so a cleanup
+failure cannot leave a passing report.
+The checks do not run the ordinary behavior test suite or the static quality checks; run
+those separately.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -32,6 +37,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import tomllib
 from collections.abc import Iterable, Iterator, Mapping, Sequence
@@ -40,29 +46,27 @@ from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
-from typing import Any, Protocol
+from typing import IO, Any, Protocol
 
 from packaging.version import InvalidVersion, Version
 
-from tooling.distributions import (
-    discover_distributions,
-    matching_artifact_pairs,
-    verified_archives,
-)
+from tooling.distributions import discover_distributions, matching_artifact_pairs
 from tooling.process_tree import owned_process
 from tooling.runtimes import declared_python_support, selected_python_versions
 
 PYTHON_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_ARTIFACT_ROOT = (
-    PYTHON_ROOT / "artifacts" / ("pre-release-" + datetime.now().strftime("%Y%m%d-%H%M%S-%f"))
-)
-QUALIFICATION_POLICY_VERSION = "7"
+REPORT_FILE_NAME = "pre-release-report.json"
 RELEASE_QUALIFICATION_MODE = "release"
 DIAGNOSTIC_MODE = "diagnostic"
 # Reserve path space for dependency dynamic-link libraries (DLLs).
 # A 100-character root, observed 114-character library suffix, and 21-character
 # session suffix leave 25 characters below the Windows 260-character limit.
 WINDOWS_EXECUTION_ROOT_MAX_CHARACTERS = 100
+# Stage output is copied in pieces of at most this many bytes as soon as they arrive.
+OUTPUT_CHUNK_BYTES = 65_536
+# After a stage ends, wait at most this long for the output copy to reach the end of output.
+# A copy that does not reach it leaves an incomplete log and an infrastructure failure.
+OUTPUT_DRAIN_SECONDS = 10.0
 UNTRUSTED_STAGE_ENVIRONMENT_KEYS = frozenset(
     {
         "PYTHONHOME",
@@ -108,7 +112,8 @@ class StageResult:
         Elapsed time of the stage. It describes cost and does not affect the verdict.
     return_code : int or None
         Process exit status. 124 means the deadline expired, and 127 means the command
-        could not start. None means no process outcome exists.
+        could not start. None means no process outcome exists, for example after a failed
+        process cleanup.
     error : str or None, optional
         Failure context. None means no error was recorded.
     stage_id : str, optional
@@ -117,7 +122,10 @@ class StageResult:
         Whether this stage must pass for the package checks to pass.
     status : str, optional
         ``passed``, ``failed``, ``timed_out``, ``skipped``, ``not_run``, ``cancelled``, or
-        ``infrastructure_failed``.
+        ``infrastructure_failed``. An infrastructure failure means that the stage tooling
+        failed, for example when the process cleanup could not confirm that every process
+        of the stage exited, or when the stage log could not keep the complete output; it
+        says nothing about the checked source.
     log_file : str or None, optional
         Complete stage log. None means no log is available.
     timeout_seconds : int or None, optional
@@ -177,8 +185,81 @@ class StageExecutor(Protocol):
         ...
 
 
+@dataclass(frozen=True)
+class GateRun:
+    """Store the outcome of the pre-release stages until the final report is written.
+
+    The final report is written after the private execution folder has been removed, so
+    this record keeps everything that the report needs from that folder.
+
+    Parameters
+    ----------
+    started_at : str
+        Start time of the run, with its time-zone offset.
+    mode : str
+        ``release`` or ``diagnostic``. A diagnostic run skipped at least one stage.
+    stages : tuple of StageResult
+        Stage outcomes in run order. Stages after a failure keep the status ``not_run``.
+    projects : tuple of str
+        Distribution names of the candidate. They are read before the private candidate
+        copy is removed, because the archive verdict needs them.
+    stop : tuple of int and str, or None
+        Exit status and message of a run that stopped early: an unknown stage name or a
+        stage that did not pass. None means that every selected stage passed; the final
+        report then decides the exit status.
+    interruption : BaseException or None, optional
+        Exception that interrupted a stage, such as cancellation (``KeyboardInterrupt``) or
+        a failure of the stage executor. The caller raises it again after the final report.
+        None means that no stage was interrupted.
+    """
+
+    started_at: str
+    mode: str
+    stages: tuple[StageResult, ...]
+    projects: tuple[str, ...]
+    stop: tuple[int, str] | None
+    interruption: BaseException | None = None
+
+
+@dataclass
+class _OutputCopy:
+    """Record the outcome of the stage-output copy that a reader thread makes.
+
+    ``reached_end`` becomes true when the copy read the end of output. ``error`` holds the
+    first failure that left the stage log incomplete, or None.
+    """
+
+    reached_end: bool = False
+    error: str | None = None
+
+
 class ExecutionPathError(ValueError):
     """Report execution paths that exceed the Windows compiled-library path budget."""
+
+
+def dated_artifact_root(lane: str, python_root: Path = PYTHON_ROOT) -> Path:
+    """Return the path of a new run folder ``artifacts/YYYY-MM-DD-HH-MM-SS_<lane>``.
+
+    Parameters
+    ----------
+    lane : str
+        Short name of the check lane, such as ``tests``, ``local-quality``, or
+        ``pre-release``.
+    python_root : pathlib.Path, optional
+        Workspace whose ignored ``artifacts`` folder receives the run folder.
+
+    Returns
+    -------
+    pathlib.Path
+        Folder path with the local start time to the second. The folder is not created.
+
+    Notes
+    -----
+    The runners create this folder with ``exist_ok=False``, so each run keeps its own
+    reports and logs and never mixes them with an earlier run. Two runs of one lane that
+    start within the same second collide; the second one stops with an error.
+    """
+    return python_root / "artifacts" / f"{datetime.now():%Y-%m-%d-%H-%M-%S}_{lane}"
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -190,10 +271,9 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--artifact-root",
         type=Path,
-        default=DEFAULT_ARTIFACT_ROOT,
         help=(
-            "Report and tested-package directory "
-            "(default: a new timestamped PythonPort/artifacts/pre-release-* directory)."
+            "Report and tested-package directory. It must not hold a pre-release-report.json "
+            "(default: a new PythonPort/artifacts/YYYY-MM-DD-HH-MM-SS_pre-release directory)."
         ),
     )
     parser.add_argument(
@@ -506,7 +586,6 @@ def qualification_environment(
         environment["MPLCONFIGDIR"] = str(environment_root / "m")
         environment["PIP_CACHE_DIR"] = str(environment_root / "p")
         environment["DESIGNOPT_QUALIFICATION_STORAGE_PARENT"] = str(environment_root.parent)
-    environment.setdefault("MPLBACKEND", "Agg")
     environment["DESIGNOPT_ARTIFACT_DIR"] = str(artifact_root / "distributions")
     return environment
 
@@ -539,13 +618,28 @@ def run_stage(
     -------
     StageResult
         Exit status, log, duration, and, after a failure, the final log lines.
-        A timeout returns status 124, and a command that cannot start returns 127.
+        A timeout returns status 124 (``timed_out``), and a command that cannot start
+        returns 127 (``failed``). A failed process cleanup returns ``infrastructure_failed``
+        with no exit status. An incomplete log also returns ``infrastructure_failed``, with
+        the exit status of the command kept.
 
     Notes
     -----
     The command runs in its own process tree (see ``tooling.process_tree``). The tree is
     killed after the command exits, after the deadline, and after cancellation, so no
     process of the stage outlives it. Cancellation propagates after the cleanup.
+
+    The combined output goes through a pipe. A reader thread copies each piece to the
+    console and to ``log_file`` as it arrives; this double copy is called a tee. Thus
+    progress appears while the stage runs, and the log still holds the complete output.
+    The log is the evidence of the stage. If a log write fails, or the copy does not reach
+    the end of output within ``OUTPUT_DRAIN_SECONDS`` after the stage, the stage is an
+    infrastructure failure, even with exit status 0. A failed console write does not
+    affect the result, because the copy into the log continues.
+
+    ``TimeoutError`` from the cleanup is a subclass of ``OSError``. It is handled first,
+    because it means that the tooling could not confirm the end of every stage process,
+    not that the command could not start.
     """
 
     print(f"\n--- {name} ---", flush=True)
@@ -553,26 +647,52 @@ def run_stage(
     started_at = _timestamp()
     log_file.parent.mkdir(parents=True, exist_ok=True)
     workspace = Path(environment.get("DESIGNOPT_CANDIDATE_WORKSPACE", str(PYTHON_ROOT)))
+    return_code: int | None
     error = None
-    try:
-        with (
-            log_file.open("w", encoding="utf-8", errors="replace") as log_stream,
-            owned_process(command, cwd=workspace, env=environment, stdout=log_stream) as process,
-        ):
-            return_code = process.wait(timeout=timeout_seconds)
-        status = "passed" if return_code == 0 else "failed"
-    except subprocess.TimeoutExpired:
-        return_code, status = 124, "timed_out"
-        error = f"stage exceeded its {timeout_seconds}-second timeout"
-    except OSError as exception:
-        return_code, status, error = 127, "failed", str(exception)
+    copy = _OutputCopy()
+    copy_error: str | None = None
+    with log_file.open("wb") as log_stream:
+        output: IO[bytes] | None = None
+        copier: threading.Thread | None = None
+        try:
+            with owned_process(
+                command, cwd=workspace, env=environment, stdout=subprocess.PIPE
+            ) as process:
+                output = process.stdout
+                copier = threading.Thread(
+                    target=_copy_output, args=(output, log_stream, copy), daemon=True
+                )
+                copier.start()
+                return_code = process.wait(timeout=timeout_seconds)
+            status = "passed" if return_code == 0 else "failed"
+        except subprocess.TimeoutExpired:
+            return_code, status = 124, "timed_out"
+            error = f"stage exceeded its {timeout_seconds}-second timeout"
+        except TimeoutError as exception:
+            return_code, status = None, "infrastructure_failed"
+            error = f"process cleanup failed: {exception}"
+        except OSError as exception:
+            return_code, status, error = 127, "failed", str(exception)
+        finally:
+            if copier is not None:
+                copier.join(timeout=OUTPUT_DRAIN_SECONDS)
+                if copier.is_alive():
+                    copy_error = (
+                        f"stage output did not end within {OUTPUT_DRAIN_SECONDS:g} s after the "
+                        "stage; the log can be incomplete"
+                    )
+                elif copy.error is not None or not copy.reached_end:
+                    copy_error = copy.error or "stage output copy stopped before the end"
+            # A reader that is still blocked holds the pipe; closing it then could block too.
+            if output is not None and (copier is None or not copier.is_alive()):
+                output.close()
+    if copy_error is not None:
+        status = "infrastructure_failed"
+        error = copy_error if error is None else f"{error}; {copy_error}"
     duration = round(time.perf_counter() - started, 3)
     log_tail = () if status == "passed" else _read_log_tail(log_file)
     if error is not None:
         print(error, file=sys.stderr, flush=True)
-    if log_tail:
-        print("--- log tail ---", file=sys.stderr, flush=True)
-        print("\n".join(log_tail), file=sys.stderr, flush=True)
     print(f"{name}: {status} after {duration:.1f} s", flush=True)
     return StageResult(
         name=name,
@@ -587,6 +707,61 @@ def run_stage(
         started_at=started_at,
         finished_at=_timestamp(),
     )
+
+
+def _copy_output(source: IO[bytes], log_stream: IO[bytes], copy: _OutputCopy) -> None:
+    """Copy stage output to the stage log and to the console until the output ends.
+
+    Parameters
+    ----------
+    source : binary file object
+        Read end of the pipe that receives the combined stage output.
+    log_stream : binary file object
+        Open stage log. Each piece is written unchanged and flushed, so the log can be read
+        while the stage runs.
+    copy : _OutputCopy
+        Receives the outcome: whether the copy reached the end of output, and the first
+        failure that left the log incomplete.
+
+    Notes
+    -----
+    ``os.read`` returns the bytes that are available, up to ``OUTPUT_CHUNK_BYTES``, so
+    progress without a line end, such as pytest dots, appears at once. The bytes reach the
+    console unchanged, without decoding. End of output arrives when every process of the
+    stage has closed the pipe.
+
+    The two destinations fail independently. A failed log write is recorded in ``copy``,
+    and the copy continues to the console. A failed console write, for example after the
+    console closed, stops only the console copy. In both cases the reader keeps reading
+    the pipe until the end of output. A pipe holds a limited number of bytes, and a stage
+    that writes to a full pipe waits until they are read; continued reading prevents that
+    wait. A failed read of the pipe is recorded and ends the copy.
+    """
+    console = getattr(sys.stdout, "buffer", None)
+    log_open = console_open = True
+    try:
+        while chunk := os.read(source.fileno(), OUTPUT_CHUNK_BYTES):
+            if log_open:
+                try:
+                    log_stream.write(chunk)
+                    log_stream.flush()
+                except (OSError, ValueError) as error:
+                    log_open = False
+                    copy.error = f"stage log write failed: {error}"
+            if console_open:
+                try:
+                    if console is not None:
+                        console.write(chunk)
+                        console.flush()
+                    else:
+                        sys.stdout.write(chunk.decode(errors="replace"))
+                        sys.stdout.flush()
+                except (OSError, ValueError):
+                    console_open = False
+    except (OSError, ValueError) as error:
+        copy.error = copy.error or f"stage output read failed: {error}"
+        return
+    copy.reached_end = True
 
 
 def _read_log_tail(log_file: Path, maximum_lines: int = 20) -> tuple[str, ...]:
@@ -639,10 +814,54 @@ def _nox_command(nox_environment_root: Path, *sessions: str) -> tuple[str, ...]:
     return (sys.executable, "-m", "nox", "--envdir", str(nox_environment_root), "-s", *sessions)
 
 
+def stage_status(result: StageResult) -> str:
+    """Return the verdict status of a finished stage from its process outcome.
+
+    Parameters
+    ----------
+    result : StageResult
+        Outcome returned by a stage executor.
+
+    Returns
+    -------
+    str
+        ``timed_out`` or ``infrastructure_failed`` when the executor reported one of them;
+        otherwise ``passed`` for exit status zero and ``failed`` for any other status.
+
+    Notes
+    -----
+    A deadline and a cleanup failure keep their own status, so the report does not turn
+    them into an ordinary failure or a pass. Controlled executors in tests return only an
+    exit status, so the remaining statuses are derived from it.
+    """
+    if result.status in {"timed_out", "infrastructure_failed"}:
+        return result.status
+    return "passed" if result.return_code == 0 else "failed"
+
+
+def retained_archive_names(distribution_root: Path) -> list[str]:
+    """Return the names of the files that the archive stage left in ``distribution_root``.
+
+    Parameters
+    ----------
+    distribution_root : pathlib.Path
+        The ``distributions`` folder of the artifact folder.
+
+    Returns
+    -------
+    list of str
+        File names in sorted order, or an empty list when the folder does not exist. Every
+        file is listed, so an unexpected file makes the archive set incomplete.
+    """
+    if not distribution_root.is_dir():
+        return []
+    return sorted(path.name for path in distribution_root.iterdir() if path.is_file())
+
+
 def are_package_checks_passed(
     mode: str,
     stages: Sequence[StageResult],
-    artifacts: Sequence[Mapping[str, str]],
+    archives: Sequence[str],
     *,
     projects: Iterable[str],
 ) -> bool:
@@ -654,8 +873,8 @@ def are_package_checks_passed(
         Run mode. Only release mode can pass.
     stages : sequence of StageResult
         Stage outcomes.
-    artifacts : sequence of mapping
-        Archive records with a ``file`` name, read from a verified ``SHA256SUMS``.
+    archives : sequence of str
+        File names in the ``distributions`` folder of the run.
     projects : iterable of str
         Distribution names of the candidate.
 
@@ -679,7 +898,7 @@ def are_package_checks_passed(
         for stage in required_stages
     ):
         return False
-    return matching_artifact_pairs((artifact["file"] for artifact in artifacts), projects)
+    return matching_artifact_pairs(archives, projects)
 
 
 def stage_commands(
@@ -705,9 +924,10 @@ def stage_commands(
     Notes
     -----
     Package stages build the candidate source, install the exact archives, and run a short
-    smoke test of public functions. Support stages install the built wheels and run the
-    component behavior tests on each declared Python runtime and at the dependency-range
-    edges.
+    smoke test of public functions. The slow stage runs the tests marked ``slow``, such as
+    fresh-process imports and complete example scripts, which the ordinary behavior suite
+    deselects. Support stages install the built wheels and run the component behavior tests
+    on each declared Python runtime and at the dependency-range edges.
     """
 
     nox_root = artifact_root / ".nox" if environment_root is None else environment_root
@@ -748,6 +968,12 @@ def stage_commands(
             "Wheel and sdist installed behavior",
             _nox_command(nox_root, "package"),
         ),
+        StageDefinition(
+            "slow-tests",
+            "Slow end-to-end behavior tests",
+            _nox_command(nox_root, "slow"),
+            timeout_seconds=3_600,
+        ),
     )
     if not release_support:
         return base
@@ -778,13 +1004,14 @@ def stage_commands(
     )
 
 
-# Stage definitions determine the verdict. Constructing them starts no process.
+# Stage definitions determine the verdict. Constructing them starts no process, and the
+# folder argument only names where Nox environments would go.
 REQUIRED_STAGE_IDS = tuple(
-    stage.stage_id for stage in stage_commands(DEFAULT_ARTIFACT_ROOT) if stage.required
+    stage.stage_id for stage in stage_commands(PYTHON_ROOT / "artifacts") if stage.required
 )
 SUPPORT_STAGE_IDS = tuple(
     stage.stage_id
-    for stage in stage_commands(DEFAULT_ARTIFACT_ROOT, release_support=True)
+    for stage in stage_commands(PYTHON_ROOT / "artifacts", release_support=True)
     if stage.stage_id not in REQUIRED_STAGE_IDS
 )
 
@@ -796,7 +1023,8 @@ def write_report(
     finished_at: str | None,
     mode: str,
     stages: Sequence[StageResult],
-    candidate_root: Path,
+    projects: Sequence[str],
+    terminal_failure: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Write the run report and return its content.
 
@@ -812,40 +1040,41 @@ def write_report(
         Release or diagnostic mode. A diagnostic run cannot pass.
     stages : sequence of StageResult
         Stage outcomes in run order.
-    candidate_root : pathlib.Path
-        Source whose archives were tested. Its distributions define the complete set.
+    projects : sequence of str
+        Distribution names of the candidate. They define the complete archive set.
+    terminal_failure : mapping of str to str or None, optional
+        Exception type and message of a failure after the stages ended, such as a failed
+        removal of the private execution folder. A report with a terminal failure cannot
+        pass. None means that no such failure occurred.
 
-    Notes
-    -----
-    The ``artifacts`` list comes from ``distributions/SHA256SUMS`` after each digest is
-    compared with its file. If that comparison fails, the list is empty and
-    ``artifact_error`` names the reason, so the package checks cannot pass.
+    Returns
+    -------
+    dict of str to Any
+        The written report. ``passed`` and ``package_checks_passed`` hold the package
+        verdict, ``support_qualified`` adds the support stages, and ``archives`` lists the
+        files found in ``distributions``.
     """
 
-    artifacts: list[dict[str, str]] = []
-    artifact_error = None
-    if finished_at is not None:
-        try:
-            records = verified_archives(report_file.parent / "distributions")
-            artifacts = [{"file": name, "sha256": digest} for name, digest in records.items()]
-        except (OSError, ValueError) as error:
-            artifact_error = str(error)
-    projects = tuple(project.name for project in discover_distributions(candidate_root))
-    package_checks_passed = finished_at is not None and are_package_checks_passed(
-        mode, stages, artifacts, projects=projects
+    archives = (
+        retained_archive_names(report_file.parent / "distributions")
+        if finished_at is not None
+        else []
+    )
+    completed = finished_at is not None and terminal_failure is None
+    package_checks_passed = completed and are_package_checks_passed(
+        mode, stages, archives, projects=projects
     )
     support_qualified = package_checks_passed and set(SUPPORT_STAGE_IDS).issubset(
         stage.stage_id for stage in stages if stage.status == "passed"
     )
     payload: dict[str, Any] = {
-        "qualification_policy_version": QUALIFICATION_POLICY_VERSION,
         "mode": mode,
         "started_at": started_at,
         "finished_at": finished_at,
         "passed": package_checks_passed,
         "package_checks_passed": package_checks_passed,
         "support_qualified": support_qualified,
-        "diagnostic_succeeded": finished_at is not None
+        "diagnostic_succeeded": completed
         and any(stage.status == "passed" for stage in stages)
         and all(stage.status in {"passed", "skipped"} for stage in stages),
         "environment": {
@@ -857,10 +1086,10 @@ def write_report(
             {**asdict(stage), "log_file": f"logs/{stage.stage_id}.log" if stage.log_file else None}
             for stage in stages
         ],
-        "artifacts": artifacts,
+        "archives": archives,
     }
-    if artifact_error is not None:
-        payload["artifact_error"] = artifact_error
+    if terminal_failure is not None:
+        payload["terminal_failure"] = dict(terminal_failure)
     report_file.parent.mkdir(parents=True, exist_ok=True)
     report_file.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     return payload
@@ -885,15 +1114,27 @@ def main(
     -------
     int
         Zero when the package checks pass, or when a diagnostic run completes; a diagnostic
-        run never passes the package checks. A failed stage returns its process status.
-        Unknown stage names and an over-long Windows execution path return two. Missing or
-        incomplete archive evidence returns one.
+        run never passes the package checks. A stage that did not pass returns its nonzero
+        process status, otherwise one, for example after a failed process cleanup or an
+        incomplete log. Unknown stage names, an artifact folder that already holds a
+        report, and an over-long Windows execution path return two. Missing or incomplete
+        archive evidence returns one.
 
     Raises
     ------
     BaseException
-        Cancellation or an infrastructure failure propagates after the report records the
-        interrupted stage.
+        Cancellation or a failure of the stage executor propagates after the private
+        execution folder is removed and the final report records the interrupted stage.
+        A failure while that folder is removed propagates after the report records it under
+        ``terminal_failure``. When a stage was also interrupted, the report keeps both
+        errors, and the cleanup exception names the stage exception as its cause.
+
+    Notes
+    -----
+    The stages run inside a private execution folder (see ``qualification_storage``). The
+    final report and the final message come only after that folder has been removed, on
+    every exit path. A passing report therefore always describes a run whose cleanup also
+    succeeded.
     """
 
     options = _parser().parse_args(argv)
@@ -905,14 +1146,98 @@ def main(
             print(error, file=sys.stderr)
         return int(bool(errors))
 
-    artifact_root = options.artifact_root.resolve()
-    artifact_root.mkdir(parents=True, exist_ok=True)
+    explicit_root = options.artifact_root is not None
+    artifact_root = (
+        options.artifact_root if explicit_root else dated_artifact_root("pre-release")
+    ).resolve()
+    report_file = artifact_root / REPORT_FILE_NAME
+    if report_file.exists():
+        print(
+            f"{report_file} already exists. Use a new --artifact-root for each candidate, "
+            "so an earlier report cannot describe this run.",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        artifact_root.mkdir(parents=True, exist_ok=explicit_root)
+    except FileExistsError:
+        print(f"Run folder {artifact_root} already exists; start the run again.", file=sys.stderr)
+        return 2
+    run: GateRun | None = None
     try:
         with qualification_storage(options.environment_root) as environment_root:
-            return _execute_gate(options, artifact_root, environment_root, stage_executor)
+            run = _execute_gate(options, artifact_root, environment_root, stage_executor)
     except ExecutionPathError as error:
         print(error, file=sys.stderr)
         return 2
+    except BaseException as error:
+        if run is not None:
+            # The stages ended, but the private execution folder could not be removed.
+            write_report(
+                report_file,
+                started_at=run.started_at,
+                finished_at=_timestamp(),
+                mode=run.mode,
+                stages=run.stages,
+                projects=run.projects,
+                terminal_failure={"type": type(error).__name__, "error": str(error)},
+            )
+            if run.interruption is not None:
+                # Keep the stage exception in the traceback of the cleanup failure.
+                raise error from run.interruption
+        raise
+    return _finish_run(run, report_file)
+
+
+def _finish_run(run: GateRun, report_file: Path) -> int:
+    """Write the final report after storage removal, print the outcome, and return a status.
+
+    Parameters
+    ----------
+    run : GateRun
+        Stage outcomes and candidate distribution names of the completed run.
+    report_file : pathlib.Path
+        Destination of the final report.
+
+    Returns
+    -------
+    int
+        The early-stop status when the run stopped; otherwise zero for a passed package
+        check or a completed diagnostic run, and one when the archive set is incomplete.
+
+    Raises
+    ------
+    BaseException
+        The exception that interrupted a stage (``run.interruption``), after the final
+        report records it.
+    """
+    final = write_report(
+        report_file,
+        started_at=run.started_at,
+        finished_at=_timestamp(),
+        mode=run.mode,
+        stages=run.stages,
+        projects=run.projects,
+    )
+    if run.interruption is not None:
+        raise run.interruption
+    if run.stop is not None:
+        status, message = run.stop
+        print(f"\n{message} Report: {report_file}", file=sys.stderr, flush=True)
+        return status
+    if run.mode != RELEASE_QUALIFICATION_MODE:
+        print(f"\nDiagnostic run completed; the package checks did not pass: {report_file}")
+        return 0
+    if not final["package_checks_passed"]:
+        print(
+            "\nEvery stage passed, but distributions/ does not hold exactly one wheel and one "
+            f"sdist of each distribution. Report: {report_file}",
+            file=sys.stderr,
+            flush=True,
+        )
+        return 1
+    print(f"\nPre-release checks passed. Report: {report_file}", flush=True)
+    return 0
 
 
 def _execute_gate(
@@ -920,15 +1245,19 @@ def _execute_gate(
     artifact_root: Path,
     environment_root: Path,
     stage_executor: StageExecutor | None,
-) -> int:
-    """Run the selected stages in order, rewrite the report after each, and return a status.
+) -> GateRun:
+    """Run the selected stages in order and return the outcome for the final report.
 
     Copy the source into a private candidate first, so that every stage checks the same bytes
-    even when the working tree changes during the run.
+    even when the working tree changes during the run. Rewrite the progress report after
+    each stage. Read the candidate distribution names before the caller removes the private
+    folder that holds the candidate. An exception from a stage, including cancellation, is
+    recorded in the returned ``interruption`` instead of raised. Thus the caller removes the
+    private folder normally, writes the final report, and then raises the exception again.
     """
 
     execute = run_stage if stage_executor is None else stage_executor
-    report_file = artifact_root / "pre-release-report.json"
+    report_file = artifact_root / REPORT_FILE_NAME
     environment = qualification_environment(artifact_root, environment_root=environment_root)
     names = {
         stage.name
@@ -942,6 +1271,7 @@ def _execute_gate(
 
         candidate_root = snapshot_workspace(environment_root / "candidate")
         environment["DESIGNOPT_CANDIDATE_WORKSPACE"] = str(candidate_root)
+    projects = tuple(project.name for project in discover_distributions(candidate_root))
     definitions = stage_commands(
         artifact_root,
         environment_root=environment_root,
@@ -964,24 +1294,26 @@ def _execute_gate(
     ]
     started_at = _timestamp()
 
-    def report(*, finished: bool) -> dict[str, Any]:
+    def outcome(stop: tuple[int, str] | None, interruption: BaseException | None = None) -> GateRun:
+        """Return the current stage outcomes as the record for the final report."""
+        return GateRun(started_at, mode, tuple(stages), projects, stop, interruption)
+
+    def report(*, finished: bool) -> None:
         """Write the report with the current stage outcomes."""
-        return write_report(
+        write_report(
             report_file,
             started_at=started_at,
             finished_at=_timestamp() if finished else None,
             mode=mode,
             stages=stages,
-            candidate_root=candidate_root,
+            projects=projects,
         )
 
     print("=== DesignOpt Python local pre-release checks ===", flush=True)
     print(f"Workspace: {PYTHON_ROOT}", flush=True)
     print(f"Started: {started_at}", flush=True)
     if unknown:
-        report(finished=True)
-        print(f"Unknown --skip-stage name(s): {', '.join(sorted(unknown))}", file=sys.stderr)
-        return 2
+        return outcome((2, f"Unknown --skip-stage name(s): {', '.join(sorted(unknown))}."))
     for index, definition in enumerate(definitions):
         if definition.name in skipped:
             print(f"\n--- {definition.name} (skipped) ---", flush=True)
@@ -1010,40 +1342,20 @@ def _execute_gate(
                 if isinstance(exception, KeyboardInterrupt)
                 else "infrastructure_failed",
             )
-            report(finished=True)
-            raise
+            # Progress report: it keeps the interrupted stage if the folder removal stalls.
+            report(finished=False)
+            return outcome(None, exception)
         stages[index] = replace(
             result,
             stage_id=definition.stage_id,
             required=definition.required,
-            status="timed_out"
-            if result.status == "timed_out"
-            else ("passed" if result.return_code == 0 else "failed"),
+            status=stage_status(result),
         )
-        if result.return_code != 0:
-            report(finished=True)
-            print(
-                f"\nPre-release checks failed at '{definition.name}'. Report: {report_file}",
-                file=sys.stderr,
-                flush=True,
-            )
-            return result.return_code if result.return_code is not None else 1
+        if stages[index].status != "passed":
+            message = f"Pre-release checks failed at '{definition.name}'."
+            return outcome((result.return_code or 1, message))
         report(finished=False)
-
-    final = report(finished=True)
-    if mode != RELEASE_QUALIFICATION_MODE:
-        print(f"\nDiagnostic run completed; the package checks did not pass: {report_file}")
-        return 0
-    if not final["package_checks_passed"]:
-        print(
-            "\nEvery stage passed, but SHA256SUMS does not verify a complete archive set "
-            f"({final.get('artifact_error', 'incomplete set')}). Report: {report_file}",
-            file=sys.stderr,
-            flush=True,
-        )
-        return 1
-    print(f"\nPre-release checks passed. Report: {report_file}", flush=True)
-    return 0
+    return outcome(None)
 
 
 if __name__ == "__main__":

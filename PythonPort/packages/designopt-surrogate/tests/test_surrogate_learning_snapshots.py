@@ -300,10 +300,9 @@ def test_snapshot_policy_retention_follows_cadence_and_the_final_round() -> None
         else record.model_before_update.design_samples.shape[0]
         for record in checkpoints.iterations
     ] == [None, 2, None, 4, 5]
-    assert not checkpoints.save_models
-    full = run(save_models=True)
+    assert checkpoints.snapshot_policy.mode is SnapshotMode.CHECKPOINTS
+    full = run(snapshot_policy=ActiveLearningSnapshotPolicy(SnapshotMode.FULL_MODELS))
     assert all(record.model_before_update is not None for record in full.iterations)
-    assert full.save_models
     assert full.snapshot_policy.mode is SnapshotMode.FULL_MODELS
 
 
@@ -317,14 +316,13 @@ def test_bayesian_uncertainty_can_opt_into_model_snapshots() -> None:
         batch_size=2,
         sampling_function=lambda box, count, rng: np.linspace(0.0, 1.0, count)[:, None],
         optimizer=keep_starts,
-        save_models=True,
+        snapshot_policy=ActiveLearningSnapshotPolicy(SnapshotMode.FULL_MODELS),
         logging_level="off",
     )
     snapshot = result.iterations[0].model_before_update
     assert snapshot is not None
     assert snapshot is not result.model
     assert_allclose(snapshot.design_samples, [[0.0], [1.0]], rtol=1e-12, atol=1e-12)
-    assert result.options.save_models
     assert result.options.snapshot_policy.mode is SnapshotMode.FULL_MODELS
 
 
@@ -348,7 +346,6 @@ def test_bayesian_snapshot_cadence_retains_checkpoints_and_final_iteration() -> 
         True,
     ]
     assert all(record.model_parameters_before_update is None for record in result.iterations)
-    assert not result.options.save_models
     assert result.options.snapshot_policy.mode is SnapshotMode.CHECKPOINTS
 
 
@@ -449,16 +446,20 @@ def test_classifier_sparse_final_snapshot_follows_actual_stop(
 
 
 def test_top_down_empty_final_round_keeps_its_checkpoint_without_claiming_no_progress() -> None:
-    """An empty last iteration retains final state while the no-progress allowance remains."""
+    """An empty last iteration retains final state while the no-progress allowance remains.
+
+    The limit strategy is asked for a design and returns none, so the round is empty.
+    """
     result = train_top_down(
         ResponseModel,
         forbidden,
         np.empty((0, 1)),
         UNIT_BOX,
         initial_model=ResponseModel().fit(np.array([[0.25]]), np.array([[0.25]])),
+        upper_limits=0.5,
         iterations=1,
-        individual_limit_cadence=None,
-        pure_exploration_cadence=None,
+        individual_limit_cadence=np.inf,
+        limit_strategy=lambda request: CandidateSelection(np.empty((0, 1))),
         maximum_no_progress_rounds=3,
         snapshot_policy=ActiveLearningSnapshotPolicy(SnapshotMode.CHECKPOINTS, cadence=3),
     )

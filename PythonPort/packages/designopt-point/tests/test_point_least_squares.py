@@ -15,6 +15,7 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
+from designopt.core.arrays import FloatArray
 from designopt.point.least_squares import (
     LeastSquaresOptions,
     LeastSquaresProblem,
@@ -25,7 +26,7 @@ from designopt.point.methods.levenberg_marquardt import (
     LevenbergMarquardtOptions,
     levenberg_marquardt,
 )
-from designopt.point.problem import FloatArray, OptimizationProblem
+from designopt.point.problem import OptimizationProblem
 from designopt.point.results import IterationRecord, OptimizationStatus
 
 type LeastSquaresSolver = Callable[..., LeastSquaresResult]
@@ -170,7 +171,10 @@ def test_finite_difference_fit_converges_on_nonlinear_residuals(solver: LeastSqu
 
 @pytest.mark.parametrize("solver", [gauss_newton, levenberg_marquardt])
 def test_residual_count_includes_all_observed_numerical_probes(solver: LeastSquaresSolver) -> None:
-    """Sample and batch counts include model evaluations used by numerical Jacobians."""
+    """Sample and batch counts include model evaluations used by numerical Jacobians.
+
+    The solver loop also reports its own finite nonnegative elapsed time.
+    """
     observed_rows: list[int] = []
 
     def residual(points: FloatArray) -> FloatArray:
@@ -183,6 +187,8 @@ def test_residual_count_includes_all_observed_numerical_probes(solver: LeastSqua
     assert result.counts.objective_batches == len(observed_rows)
     assert result.counts.objective > result.n_iterations + 1
     assert result.counts.gradient > 0
+    assert result.elapsed_seconds is not None
+    assert 0.0 <= result.elapsed_seconds < np.inf
 
 
 @pytest.mark.parametrize("solver", [gauss_newton, levenberg_marquardt])

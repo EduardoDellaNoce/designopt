@@ -21,6 +21,11 @@ dependencies = [
 [project.scripts]
 designopt-xray = "designopt.xray.gui:main"
 
+[tool.hatch.build]
+# The target lists below name every build input. Do not let a .gitignore rule, such as an
+# unanchored lib/ or target/ pattern, drop a source subpackage from the archives.
+ignore-vcs = true
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/designopt"]
 

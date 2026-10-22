@@ -73,57 +73,42 @@ def selected_python_versions(
     *,
     current: tuple[int, int] | None = None,
 ) -> tuple[str, ...]:
-    """Return selected runtimes from declared bounds and the current interpreter.
+    """Return the Python minor versions that the declared ranges accept, up to known bounds.
 
     Parameters
     ----------
     specifications : mapping of str to str
-        Independent distribution compatibility ranges.
+        Distribution names and their requires-python specifications, such as
+        ``">=3.12,<3.15"``.
     current : tuple of int and int or None, optional
-        Current major and minor version. None reads the running interpreter.
+        Major and minor version of the running interpreter. None reads it from
+        :data:`sys.version_info`.
 
     Returns
     -------
     tuple of str
-        Selected compatible runtimes in numeric order. Patch bounds use an explicit
-        compatible patch version instead of an ambiguous minor-version label.
+        Minor versions such as ``"3.12"``, in numeric order, that at least one specification
+        accepts.
 
     Notes
     -----
-    Expand minor versions between declared minor bounds. Compatible-release bounds
-    provide their implied upper endpoint. Major wildcards select the supplied current
-    interpreter. Open ranges do not qualify untested future interpreter releases.
+    The candidates are ``major.0`` through ``major.N`` of the current major version. ``N`` is
+    the largest minor version that a specification names or the current minor version,
+    whichever is larger. A SpecifierSet (the parsed form of a requires-python value) then
+    filters the candidates. A bounded range, such as ``">=3.12,<3.15"``, gives 3.12, 3.13,
+    and 3.14. An open range, such as ``">=3.12"``, stops at the running interpreter, because
+    no test can qualify an interpreter release that does not exist yet.
+
+    Limitations: only ``major.minor`` candidates are tested, so a patch-level lower bound,
+    such as ``">=3.12.1"``, excludes its own minor version. Every workspace project declares
+    minor-level bounds.
     """
-    current = sys.version_info[:2] if current is None else current
+    major, current_minor = sys.version_info[:2] if current is None else current
     selected: set[Version] = set()
     for specification in specifications.values():
         constraint = SpecifierSet(specification)
-        points: set[tuple[int, int]] = set()
-        patch_boundaries: dict[tuple[int, int], set[int]] = {}
-        if constraint.contains(f"{current[0]}.{current[1]}"):
-            points.add(current)
-        for item in constraint:
-            version = Version(item.version.removesuffix(".*"))
-            if len(version.release) < 2:
-                continue
-            major, minor = version.release[:2]
-            points.add((major, minor))
-            patch = version.release[2] if len(version.release) > 2 else 0
-            patch_boundaries.setdefault((major, minor), set()).update((patch, patch + 1))
-            if item.operator == "<" and minor:
-                points.add((major, minor - 1))
-            if item.operator == "~=":
-                if len(version.release) > 2:
-                    points.add((major, minor + 1))
-                elif major == current[0]:
-                    points.add(current)
-        for major in {point[0] for point in points}:
-            minors = [point[1] for point in points if point[0] == major]
-            for minor in range(min(minors), max(minors) + 1):
-                patches = {0, *patch_boundaries.get((major, minor), ())}
-                for patch in sorted(patches):
-                    candidate = Version(f"{major}.{minor}.{patch}" if patch else f"{major}.{minor}")
-                    if constraint.contains(candidate):
-                        selected.add(candidate)
-                        break
+        named_minors = (Version(item.version.removesuffix(".*")).minor for item in constraint)
+        highest_minor = max([current_minor, *named_minors])
+        candidates = [Version(f"{major}.{minor}") for minor in range(highest_minor + 1)]
+        selected.update(constraint.filter(candidates))
     return tuple(str(version) for version in sorted(selected))

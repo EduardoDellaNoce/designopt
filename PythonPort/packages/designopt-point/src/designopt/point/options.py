@@ -15,38 +15,57 @@ import numpy as np
 from numpy.random import Generator
 
 from designopt.core.arrays import ImmutableArrayRecord
+from designopt.core.validation import validate_integer
 from designopt.point.evaluation import EvaluationOptions
 from designopt.point.line_search import GoldenSectionOptions
 from designopt.point.problem import EvaluationBudget, _normalize_real_fields
 from designopt.point.results import StopCallback
 
 
-def _validate_integer(value: object, name: str, minimum: int) -> None:
-    """Validate one non-boolean integer control.
+def _validate_rng(value: object, name: str = "rng") -> None:
+    """Validate one random-generator control before any solver work.
 
-    Require an integer at or above the supplied minimum and reject booleans.
-    Work and retention controls need discrete counts rather than truth values.
+    A random number generator (RNG) control accepts a NumPy ``Generator``, a nonnegative integer
+    seed, or None. A seed is an integer that sets the initial state of a new generator. The
+    solver later converts the value with ``numpy.random.default_rng``: a Generator is used
+    directly, an integer seed creates a new generator at each solve, and None draws fresh
+    operating-system entropy. Booleans are rejected, because ``True`` is not a meaningful seed.
+
+    Parameters
+    ----------
+    value : object
+        Candidate control value.
+    name : str
+        Field name used in the error messages.
+
+    Raises
+    ------
+    TypeError
+        ``value`` is not a Generator, a non-boolean integer, or None.
+    ValueError
+        ``value`` is a negative integer; NumPy seeds must be nonnegative.
     """
 
+    if value is None or isinstance(value, Generator):
+        return
     if isinstance(value, bool) or not isinstance(value, (int, np.integer)):
-        raise TypeError(f"{name} must be an integer.")
-    if value < minimum:
-        qualifier = "nonnegative" if minimum == 0 else f"at least {minimum}"
-        raise ValueError(f"{name} must be {qualifier}.")
+        raise TypeError(f"{name} must be a numpy.random.Generator, an integer seed, or None.")
+    if value < 0:
+        raise ValueError(f"{name} integer seed must be nonnegative.")
 
 
 @dataclass(frozen=True, slots=True, eq=False)
 class FeasibleStartOptions(ImmutableArrayRecord):
     """Scoped recovery controls used before a wrapper's main solver.
 
-    Set separate recovery work limits, randomness, and optional callback row limits.
-    The recovery phase minimizes positive inequality residuals plus squared equality residuals.
-    The main solver continues from the returned candidate even if the recovery attempt remains
-    infeasible.
-    Recovery termination and original residual feasibility are separate evidence.
+    Set separate recovery work limits, randomness, and optional callback row limits. The recovery
+    phase minimizes positive inequality residuals plus squared equality residuals. The main solver
+    continues from the returned candidate even if the recovery attempt remains infeasible. Recovery
+    termination and original residual feasibility are separate evidence.
 
     Polishing runs a local solver after population search.
-    A random generator stores and advances the state used to produce reproducible draws.
+    A random number generator (RNG) stores and advances the state used to produce reproducible
+    draws. A seed is an integer that sets the initial state of a new generator.
 
     Parameters
     ----------
@@ -55,14 +74,17 @@ class FeasibleStartOptions(ImmutableArrayRecord):
         default 200. Its ftol remains the constraint
         tolerance floored at ``1e-12``.
     integer_max_iterations : int
-        Differential-evolution recovery iterations; default 50.
+        Differential-evolution recovery iterations; default 50. A nonnegative integer.
     integer_population_size : int
-        Differential-evolution population multiplier per variable; default 8.
+        Differential-evolution population multiplier per variable; default 8. A positive integer.
     integer_polish : bool
         Enable differential-evolution local polishing; default False.
-    generator : numpy.random.Generator | None
-        Explicit recovery generator. Omitted, use the main population solver's
-        generator when available. The same generator advances through both phases.
+    rng : numpy.random.Generator | int | None
+        Recovery random generator: a Generator, a nonnegative integer seed, or None. None uses
+        the ``rng`` of the main solver options when that record has one. ``solve`` converts that
+        main ``rng`` into one Generator before the run, so the same generator advances through
+        the recovery and the main solver, and one integer seed reproduces both phases. Only
+        integer recovery (SciPy differential evolution) draws random values.
     evaluation_budget : EvaluationBudget | None
         Independent recovery callback row caps. The enclosing problem's caps
         also apply to the entire workflow, including recovery and final checks.
@@ -72,23 +94,23 @@ class FeasibleStartOptions(ImmutableArrayRecord):
     integer_max_iterations: int = 50
     integer_population_size: int = 8
     integer_polish: bool = False
-    generator: Generator | None = None
+    rng: Generator | int | None = None
     evaluation_budget: EvaluationBudget | None = None
 
     def __post_init__(self) -> None:
-        """Validate recovery counts, generator, and independent callback budget.
+        """Validate recovery counts, random generator, and independent callback budget.
 
         Require discrete work limits before model evaluation.
-        Validate a supplied Generator; None remains allowed for the generator and callback budget.
-        Recovery uses its own settings while the enclosing workflow can impose a total row cap.
+        Validate the random generator control; None remains allowed for it and for the callback
+        budget. Recovery uses its own settings while the enclosing workflow can impose a total
+        row cap.
         """
-        _validate_integer(self.continuous_max_iterations, "continuous_max_iterations", 0)
-        _validate_integer(self.integer_max_iterations, "integer_max_iterations", 0)
-        _validate_integer(self.integer_population_size, "integer_population_size", 1)
+        validate_integer(self.continuous_max_iterations, "continuous_max_iterations", minimum=0)
+        validate_integer(self.integer_max_iterations, "integer_max_iterations", minimum=0)
+        validate_integer(self.integer_population_size, "integer_population_size", minimum=1)
         if not isinstance(self.integer_polish, bool):
             raise TypeError("integer_polish must be a boolean.")
-        if self.generator is not None and not isinstance(self.generator, Generator):
-            raise TypeError("generator must be numpy.random.Generator or None.")
+        _validate_rng(self.rng)
         if self.evaluation_budget is not None and not isinstance(
             self.evaluation_budget, EvaluationBudget
         ):
@@ -100,18 +122,26 @@ class FeasibleStartOptions(ImmutableArrayRecord):
 class LocalOptions(ImmutableArrayRecord):
     """Shared controls for local derivative-based methods.
 
-    Control derivative-based solver work, direction calculation, and retained records.
+    Control derivative-based solver work, direction calculation, stop rules, and retained records.
     Separate retention controls preserve work counts when callers discard detailed trace data.
 
-    The Hessian contains second derivatives. float64 eps is the gap between 1 and the next
-    larger double-precision value.
-    A stride keeps records at a chosen iteration spacing.
+    Steepest descent, conjugate gradient, quasi-Newton, and modified Newton use two stop
+    tolerances. ``objective_tolerance`` decides when progress has become small.
+    ``gradient_tolerance`` then decides whether that stop is a convergence certificate.
+    The solver computes one more gradient g at the accepted design x and measures the infinity
+    norm of the projected gradient mapping ``x - clip(x - g, lower, upper)``.
+    This norm is zero exactly when no bound-feasible first-order descent remains, which is
+    first-order stationarity for a box. A value at most ``gradient_tolerance`` gives CONVERGED.
+    A larger value gives STALLED, which is not a success.
+
+    The Hessian contains second derivatives. float64 eps is the gap between 1 and the next larger
+    double-precision value. A stride keeps records at a chosen iteration spacing.
 
     Attributes
     ----------
     history_stride : int
         Retain the first, latest, and each stride-th iteration; one keeps the
-        full trace. Stop callbacks still observe every completed iteration.
+        full trace. Stop callbacks still observe every completed iteration. A positive integer.
     history_limit : int | None
         Maximum retained iteration records after stride thinning. None keeps
         every selected record; a positive cap keeps the most recent records.
@@ -123,9 +153,21 @@ class LocalOptions(ImmutableArrayRecord):
         Retain gradients, directions, and method curvature matrices. False
         stores empty arrays and disables corresponding trace visualizations.
     max_iterations : int
-        Maximum number of algorithm iterations.
+        Maximum number of algorithm iterations. A nonnegative integer.
     objective_tolerance : float
-        Absolute objective-change convergence tolerance.
+        Finite nonnegative tolerance on the absolute change of the evaluator scalar between
+        accepted designs; default ``1e-6``. A change at most this value stops the search.
+        The stop is a success only if the projected-gradient check also passes.
+    gradient_tolerance : float
+        Finite nonnegative tolerance on the infinity norm of the projected gradient mapping
+        ``x - clip(x - g, lower, upper)``; default ``1e-6``. It is absolute. The subtraction
+        ``x - g`` is a gradient step with step size one. A component equals ``g_i`` when that step
+        stays inside the bounds; otherwise its magnitude equals the distance to the crossed bound.
+        The measure therefore depends on the scaling of the objective and the design
+        coordinates. Finite-difference gradients carry rounding noise of about
+        ``eps * |f| / h``, where ``h = gradient_step * max(1, |x_i|)`` is the probe step.
+        A large objective magnitude can therefore need a larger tolerance or an analytic
+        ``gradient_function``.
     gradient_step : float
         Finite-difference step size used when estimating gradients numerically.
     hessian_step : float
@@ -135,6 +177,10 @@ class LocalOptions(ImmutableArrayRecord):
         default ``1e-12``.
     normalize_direction : bool
         Whether the search direction is rescaled to unit norm before the line search.
+        Only the line-search copy is rescaled. The conjugate-gradient recurrence keeps the
+        unnormalized projected direction. A line search that selects the same point for any
+        positive direction scale, such as the default golden-section search or an exact
+        search, then gives the same iterates in exact arithmetic.
     line_search : GoldenSectionOptions
         Controls for the golden-section line search along the descent direction.
     evaluation : EvaluationOptions
@@ -147,6 +193,7 @@ class LocalOptions(ImmutableArrayRecord):
     history_stride: int = 1
     max_iterations: int = 100
     objective_tolerance: float = 1e-6
+    gradient_tolerance: float = 1e-6
     gradient_step: float = np.sqrt(np.finfo(np.float64).eps)
     hessian_step: float = np.cbrt(np.finfo(np.float64).eps)
     curvature_tolerance: float = 1e-12
@@ -166,11 +213,13 @@ class LocalOptions(ImmutableArrayRecord):
         """
         _normalize_real_fields(self)
         if self.history_limit is not None:
-            _validate_integer(self.history_limit, "history_limit", 1)
-        _validate_integer(self.history_stride, "history_stride", 1)
-        _validate_integer(self.max_iterations, "max_iterations", 0)
+            validate_integer(self.history_limit, "history_limit", minimum=1)
+        validate_integer(self.history_stride, "history_stride", minimum=1)
+        validate_integer(self.max_iterations, "max_iterations", minimum=0)
         if self.objective_tolerance < 0.0 or not np.isfinite(self.objective_tolerance):
             raise ValueError("objective_tolerance must be finite and nonnegative.")
+        if self.gradient_tolerance < 0.0 or not np.isfinite(self.gradient_tolerance):
+            raise ValueError("gradient_tolerance must be finite and nonnegative.")
         if self.gradient_step <= 0.0 or not np.isfinite(self.gradient_step):
             raise ValueError("gradient_step must be finite and positive.")
         if self.hessian_step <= 0.0 or not np.isfinite(self.hessian_step):
@@ -198,28 +247,32 @@ class PopulationOptions(ImmutableArrayRecord):
     Control population size, random sampling, stopping rules, and retained generations.
     A population maintains several candidate designs rather than one local iterate.
 
-    The supplied NumPy Generator stores the random state used for sampling and variation.
-    Reusing it advances that state; equal fresh seeds reproduce the same draws for the same calls.
+    The random number generator (RNG) stores the random state used for sampling and variation.
+    The solver converts ``rng`` with ``numpy.random.default_rng`` and records the state of the
+    converted generator before its first draw in ``initial_rng_state`` of the result.
+    A supplied Generator advances with each solve. An integer seed creates a new generator at
+    each solve, so repeated solves with the same options give the same draws.
 
     Attributes
     ----------
     history_stride : int
         Retain the first, latest, and each stride-th iteration; one keeps the
-        full trace. Stop callbacks still observe every completed iteration.
+        full trace. Stop callbacks still observe every completed iteration. A positive integer.
     history_limit : int | None
         Maximum retained iteration records after stride thinning. None keeps
         every selected record; a positive cap keeps the most recent records.
     max_iterations : int
-        Maximum number of algorithm iterations.
+        Maximum number of algorithm iterations. A nonnegative integer.
     population_size : int
-        Number of candidate solutions maintained in the population.
+        Number of candidate solutions maintained in the population. A positive integer.
     population_tolerance : float
         Convergence tolerance on the spread of objective values across the population.
         Only the default criterion uses it; a supplied convergence_function does not.
     evaluation : EvaluationOptions
         Scalarization, constraint penalties, barriers, and merit weights.
-    generator : Generator | None
-        NumPy Generator controlling random operations; integer seeds are not accepted.
+    rng : Generator | int | None
+        Random generator of the initial sampling and the variation steps: a NumPy Generator,
+        a nonnegative integer seed, or None for fresh operating-system entropy.
     stop_callback : StopCallback | None
         Optional user callback invoked each iteration to request early termination.
     """
@@ -230,27 +283,27 @@ class PopulationOptions(ImmutableArrayRecord):
     population_size: int = 40
     population_tolerance: float = 1e-5
     evaluation: EvaluationOptions = field(default_factory=EvaluationOptions)
-    generator: Generator | None = None
+    rng: Generator | int | None = None
     stop_callback: StopCallback | None = None
 
     def __post_init__(self) -> None:
-        """Validate population size, work limits, stopping controls, and explicit random state.
+        """Validate population size, work limits, stopping controls, and the random generator.
 
         Require discrete counts and a finite nonnegative convergence tolerance.
-        A supplied Generator owns its random state instead of changing NumPy's global state.
+        The random generator control owns its random state instead of changing NumPy's global
+        state.
         """
         _normalize_real_fields(self)
         if self.history_limit is not None:
-            _validate_integer(self.history_limit, "history_limit", 1)
-        _validate_integer(self.history_stride, "history_stride", 1)
-        _validate_integer(self.max_iterations, "max_iterations", 0)
-        _validate_integer(self.population_size, "population_size", 1)
+            validate_integer(self.history_limit, "history_limit", minimum=1)
+        validate_integer(self.history_stride, "history_stride", minimum=1)
+        validate_integer(self.max_iterations, "max_iterations", minimum=0)
+        validate_integer(self.population_size, "population_size", minimum=1)
         if self.population_tolerance < 0.0 or not np.isfinite(self.population_tolerance):
             raise ValueError("population_tolerance must be finite and nonnegative.")
         if not isinstance(self.evaluation, EvaluationOptions):
             raise TypeError("evaluation must be EvaluationOptions.")
-        if self.generator is not None and not isinstance(self.generator, Generator):
-            raise TypeError("generator must be a numpy.random.Generator when supplied.")
+        _validate_rng(self.rng)
         if self.stop_callback is not None and not callable(self.stop_callback):
             raise TypeError("stop_callback must be callable when supplied.")
         ImmutableArrayRecord.__post_init__(self)

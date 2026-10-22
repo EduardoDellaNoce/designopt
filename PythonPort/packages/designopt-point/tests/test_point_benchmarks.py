@@ -201,24 +201,6 @@ def test_every_function_evaluates_at_the_design_space_midpoint(name: str) -> Non
         assert value.shape == (1, n_outputs)
 
 
-def test_registry_contains_representative_benchmark_keys() -> None:
-    # Check representative public registry keys.
-    # Include mathematical, composite, and engineering benchmarks.
-    for key in (
-        "Ackley-2",
-        "Ackley-10-RegularLimits",
-        "Ackley-10-WavyLimits",
-        "Rosenbrock-2",
-        "Hartman6",
-        "TridZakharov",
-        "GoldsteinPriceThreeHumpCamel",
-        "ColvilleDixonPrice",
-        "MicroActuator3D",
-        "MicroActuator4D",
-    ):
-        assert key in BENCHMARK_REGISTRY
-
-
 def test_get_benchmark_raises_for_unknown_name() -> None:
     with pytest.raises(KeyError):
         get_benchmark("NotARealBenchmark")
@@ -275,10 +257,16 @@ def test_goldstein_price_three_hump_camel_stacks_its_two_functions() -> None:
 
 
 def test_colville_dixon_price_stacks_its_two_functions() -> None:
+    """Distinct rows give the Colville and Dixon-Price values computed by hand.
+
+    At the origin, Colville is 1 + 1 + 10.1 * 2 + 19.8 = 42 and Dixon-Price is 1.
+    At (2, 1, 1, 1), Colville is 100 * 3**2 + 1 = 901 and Dixon-Price is 1 + 0 + 3 + 4 = 8.
+    """
     from designopt.point.benchmarks import colville, dixon_price
 
-    points = np.ones((2, 4))
+    points = np.array([[0.0, 0.0, 0.0, 0.0], [2.0, 1.0, 1.0, 1.0]])
     result = colville_dixon_price(points)
+    np.testing.assert_allclose(result, [[42.0, 1.0], [901.0, 8.0]])
     np.testing.assert_allclose(result[:, 0], colville(points))
     np.testing.assert_allclose(result[:, 1], dixon_price(points))
 

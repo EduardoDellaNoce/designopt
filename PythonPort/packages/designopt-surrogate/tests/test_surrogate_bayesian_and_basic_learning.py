@@ -284,10 +284,17 @@ def test_basic_active_learning_rejects_invalid_bounds_before_evaluation() -> Non
         )
 
 
-@pytest.mark.parametrize("value", [1.5, True, None])
-@pytest.mark.parametrize("control", ["iterations", "candidate_count"])
+@pytest.mark.parametrize(
+    ("control", "value"),
+    [("iterations", True), ("candidate_count", 1.5), ("iterations", -1), ("candidate_count", 0)],
+)
 def test_basic_integer_controls_are_rejected_before_evaluation(control: str, value: object) -> None:
-    """Invalid required integer settings cannot reach an expensive measurement callback."""
+    """Invalid required integer settings cannot reach an expensive measurement callback.
+
+    Each case checks one rule: a Boolean is not a count, a count must be an integer,
+    the iteration count may be zero but not negative, and the candidate count must be
+    positive.
+    """
     options: dict[str, object] = {"iterations": 1, "candidate_count": 2, control: value}
     with pytest.raises(ValueError, match=control):
         train_active(

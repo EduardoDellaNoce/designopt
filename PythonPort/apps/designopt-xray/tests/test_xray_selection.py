@@ -23,13 +23,9 @@ from xray_domains import (
     parameter_measure,
 )
 
-from designopt.sso import (
-    Box,
-    DesignEvaluation,
-    DesignVariable,
-    QuantityOfInterest,
-    XRayDomain,
-)
+from designopt.core import DesignEvaluation
+from designopt.core.geometry import Box
+from designopt.sso.xray import DesignVariable, QuantityOfInterest, XRayDomain
 from designopt.xray import XRayRenderPolicy, create_xray_gui
 
 

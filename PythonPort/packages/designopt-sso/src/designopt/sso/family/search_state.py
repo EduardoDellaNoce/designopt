@@ -12,7 +12,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, MutableMapping, Sequence, Set
-from dataclasses import dataclass, field, fields, is_dataclass, replace
+from dataclasses import FrozenInstanceError, dataclass, field, fields, is_dataclass, replace
 from enum import Enum
 
 import numpy as np
@@ -44,7 +44,9 @@ class CommonDesignResult(ImmutableArrayRecord):
     """Result of seeking one design shared by a product-variant subset.
 
     A witness is one design verified inside every requested region. The bounds are the
-    intersection of the region bounding boxes: an outer envelope, not a proof of membership.
+    intersection of the region membership boxes (see
+    :class:`~designopt.sso.regions.base.RegionQuery`): an outer envelope that contains every
+    shared design, not a proof of membership.
 
     Attributes
     ----------
@@ -58,17 +60,18 @@ class CommonDesignResult(ImmutableArrayRecord):
     evaluations : int
         Number of scored design rows evaluated during this search.
     lower_bounds, upper_bounds : FloatArray | None
-        Bounding-box intersection in design-variable order. ``None`` means unavailable.
+        Membership-box intersection in design-variable order. ``None`` means unavailable.
     outcome : SearchOutcome | None
         Search outcome. ``None`` infers ``FEASIBLE`` for a feasible result and ``SEARCH_MISS``
         otherwise. An inferred search miss does not prune groups that contain these members.
     reason : str | None
         Optional stable diagnostic reason for the outcome.
     budget : int | None
-        Reported search-iteration setting. :func:`find_common_design` stores its
-        ``maximum_iterations`` option, even when ``score_optimizer_options['maxiter']`` overrides
-        the solver's generation limit. Score-row limits and cancellation keep this value;
-        ``reason`` identifies those stops.
+        Generation limit of the search. :func:`find_common_design` stores the limit of its
+        default differential-evolution search: ``score_optimizer_options['maxiter']`` when given,
+        else ``maximum_iterations``. It stores ``None`` when a supplied score optimizer owns the
+        budget or score optimization is disabled. Score-row limits and cancellation keep this
+        value; ``reason`` identifies those stops.
     certificate : object | None
         Optional proof or diagnostic object for certified infeasibility.
 
@@ -142,11 +145,14 @@ class CommonDesignResult(ImmutableArrayRecord):
 
 
 @dataclass(frozen=True, slots=True, eq=False)
-class OptimizationResult(ImmutableArrayRecord):
-    """One continuous bounded-optimization result.
+class SubproblemResult(ImmutableArrayRecord):
+    """Result of one continuous bounded subproblem of a product-family search.
 
+    A family search solves one such subproblem per assignment, or per common-design refinement:
+    a bounded optimizer proposes the shared designs, and the workflow qualifies the proposal.
     An unavailable design carries infinite cost, so it cannot outrank a finite feasible candidate.
-    Solver output stays the caller's object and is not inspected.
+    Solver output stays the caller's object and is not inspected. This record differs from the
+    point-optimization ``OptimizationResult`` of ``designopt.point``.
 
     Attributes
     ----------
@@ -182,8 +188,9 @@ class OptimizationResult(ImmutableArrayRecord):
 class SearchDiagnostics:
     """Operation counters accumulated by a product-family search cache.
 
-    A diagnostics snapshot copies the counters, so later searches do not change a completed
-    result's values.
+    The counters of a :class:`SearchCache` change while searches run. A completed result keeps a
+    read-only snapshot instead (see :meth:`snapshot`), so later searches, and the caller, cannot
+    change the values that the result reports.
 
     Attributes
     ----------
@@ -226,10 +233,47 @@ class SearchDiagnostics:
     number_product_variants: int | None = None
     number_component_variants: int | None = None
     elapsed_seconds: float | None = None
+    _read_only: bool = field(default=False, init=False, repr=False, compare=False)
+
+    def __setattr__(self, name: str, value: object) -> None:
+        """Set a field, unless this object is a read-only snapshot.
+
+        Raises
+        ------
+        dataclasses.FrozenInstanceError
+            This object came from :meth:`snapshot`. The error is an ``AttributeError``.
+        """
+        # During construction the slot is still empty, so getattr returns the default False.
+        if getattr(self, "_read_only", False):
+            raise FrozenInstanceError(f"cannot assign to field {name!r} of a diagnostics snapshot")
+        object.__setattr__(self, name, value)
+
+    def __delattr__(self, name: str) -> None:
+        """Delete a field, unless this object is a read-only snapshot.
+
+        The guard also protects the private read-only flag, so deletion cannot reopen a snapshot.
+
+        Raises
+        ------
+        dataclasses.FrozenInstanceError
+            This object came from :meth:`snapshot`. The error is an ``AttributeError``.
+        """
+        if getattr(self, "_read_only", False):
+            raise FrozenInstanceError(f"cannot delete field {name!r} of a diagnostics snapshot")
+        object.__delattr__(self, name)
 
     def snapshot(self) -> SearchDiagnostics:
-        """Return an independent copy of the current counters."""
-        return replace(self)
+        """Return an independent, read-only copy of the current counters.
+
+        Returns
+        -------
+        SearchDiagnostics
+            Copy with the same values. Assigning to or deleting one of its fields raises
+            ``dataclasses.FrozenInstanceError``.
+        """
+        copy = replace(self)
+        object.__setattr__(copy, "_read_only", True)
+        return copy
 
 
 @dataclass(slots=True)
@@ -247,7 +291,7 @@ class SearchCache:
     ----------
     common_designs : MutableMapping[PatternKey, CommonDesignResult]
         Conclusive common-design results keyed by sorted member tuples.
-    subproblem_optimizations : MutableMapping[PatternKey, OptimizationResult]
+    subproblem_optimizations : MutableMapping[PatternKey, SubproblemResult]
         Continuous assignment results keyed by canonical assignment labels.
     failed_patterns : set[PatternKey]
         Minimal member subsets with certified infeasibility.
@@ -256,7 +300,7 @@ class SearchCache:
     """
 
     common_designs: MutableMapping[PatternKey, CommonDesignResult] = field(default_factory=dict)
-    subproblem_optimizations: MutableMapping[PatternKey, OptimizationResult] = field(
+    subproblem_optimizations: MutableMapping[PatternKey, SubproblemResult] = field(
         default_factory=dict
     )
     failed_patterns: set[PatternKey] = field(default_factory=set)
@@ -412,7 +456,7 @@ class SearchCache:
             self.diagnostics.cache_entries -= 1
         self._subproblem_configurations[key] = configuration
 
-    def get_subproblem(self, assignment: AssignmentScheme) -> OptimizationResult | None:
+    def get_subproblem(self, assignment: AssignmentScheme) -> SubproblemResult | None:
         """Return a cached assignment optimization and count the hit, or ``None``.
 
         Canonical labels are the key, so equivalent groupings share one answer.
@@ -424,7 +468,7 @@ class SearchCache:
 
         Returns
         -------
-        OptimizationResult | None
+        SubproblemResult | None
             Cached continuous result, or ``None`` when the scheme is absent.
         """
         key = assignment.groups
@@ -433,14 +477,14 @@ class SearchCache:
         self.diagnostics.cache_hits += 1
         return self.subproblem_optimizations[key]
 
-    def store_subproblem(self, assignment: AssignmentScheme, result: OptimizationResult) -> None:
+    def store_subproblem(self, assignment: AssignmentScheme, result: SubproblemResult) -> None:
         """Store one assignment subproblem result under its canonical labels.
 
         Parameters
         ----------
         assignment : AssignmentScheme
             Canonical scheme used as the key.
-        result : OptimizationResult
+        result : SubproblemResult
             Qualified continuous result to cache.
         """
         is_new = assignment.groups not in self.subproblem_optimizations
@@ -457,12 +501,12 @@ class FamilyOptimizationCandidate:
     ----------
     assignment : AssignmentScheme
         Canonical scheme.
-    optimization : OptimizationResult
+    optimization : SubproblemResult
         Qualified continuous result for this assignment.
     """
 
     assignment: AssignmentScheme
-    optimization: OptimizationResult
+    optimization: SubproblemResult
 
 
 @dataclass(frozen=True, slots=True)
@@ -666,8 +710,22 @@ def _configuration_key(value: object) -> object:
     Encode complete array contents, data types, and shapes, and keep scalar and container types.
     The snapshot therefore distinguishes ``True`` from ``1`` and a list from a tuple, which a
     policy can treat differently. A configured function enters by identity; the cache owner keeps
-    a reference to it. Other objects, such as a random generator, enter as themselves and compare
-    by identity.
+    a reference to it. Other objects enter as themselves and use their own equality and hash.
+    An object without custom equality, such as a random generator, therefore compares by
+    identity.
+
+    Parameters
+    ----------
+    value : object
+        Configuration value: an array, mapping, data class, sequence, set, scalar, function,
+        or other object.
+
+    Returns
+    -------
+    object
+        Nested tuple that starts with the value type. Floats enter as their exact hexadecimal
+        text, so ``0.0`` and ``-0.0`` differ and equal floats match. The key is hashable only
+        when every object that enters as itself is hashable.
     """
     if isinstance(value, np.ndarray):
         contents = (
@@ -696,7 +754,23 @@ def _configuration_key(value: object) -> object:
 
 
 def _pattern_key(members: tuple[int, ...]) -> PatternKey:
-    """Return sorted unique nonnegative member indices; reject empty or duplicated members."""
+    """Return sorted unique nonnegative member indices; reject empty or duplicated members.
+
+    Parameters
+    ----------
+    members : tuple[int, ...]
+        Zero-based product-variant indices in any order.
+
+    Returns
+    -------
+    PatternKey
+        The indices in increasing order.
+
+    Raises
+    ------
+    ValueError
+        If ``members`` is empty, has a negative index, or repeats an index.
+    """
     key = tuple(sorted(members))
     if not key or key[0] < 0 or len(set(key)) != len(key):
         raise ValueError("pattern members must be unique nonnegative indices")

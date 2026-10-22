@@ -6,7 +6,9 @@ for their own runtime, so they test the packaged files.
 
 Nox runs named command sessions in separate Python environments.
 A dependency lock records selected versions; uv reads it to install reproducible
-dependency sets.
+dependency sets. The static checks and the behavior tests are defined once, in
+``run_local_quality_checks.py`` and ``run_all_tests.py``; the ``quality``, ``tests``, and
+``slow`` sessions only provide their locked environments.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -15,23 +17,34 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import os
+import re
 import shutil
+import sys
 import tarfile
 import tomllib
 from collections.abc import Sequence
 from pathlib import Path
 
+# The nox console script does not put this file's folder on the import path, so the
+# workspace tooling package would not import. Add the folder once when it is missing;
+# ``python -m nox`` and pytest already list it.
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 import nox
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 
-from tooling.distributions import RELEASE_DISTRIBUTIONS, artifact_identity, write_checksums
+from tooling.distributions import RELEASE_DISTRIBUTIONS, artifact_identity
 from tooling.repository import copy_workspace_source
 from tooling.runtimes import compatible_projects, declared_python_support, selected_python_versions
 from tooling.workspace import discover_workspace
 
 nox.options.default_venv_backend = "uv"
 nox.options.sessions = ["quality"]
+# A session whose Python interpreter is missing fails instead of being skipped. A skipped
+# session counts as a success in Nox, so a missing runtime could otherwise look tested.
+nox.options.error_on_missing_interpreters = True
 PYTHON_ROOT = Path(__file__).resolve().parent
 
 
@@ -139,9 +152,12 @@ import designopt.xray
 
 
 def _configure_headless_environment(session: nox.Session) -> Path:
-    """Set plotting and temporary-directory settings before test processes start.
+    """Set plotting and temporary-directory settings before session commands start.
 
-    Use private writable paths so tests run without a display or shared cache state.
+    Use private writable paths so commands run without a display or shared cache state.
+    The root ``conftest.py`` already selects the Agg backend for pytest. ``MPLBACKEND=Agg``
+    is still set here, because sessions also run Python commands outside pytest, such as
+    the installed-archive smoke test and ``designopt-xray --help``.
     """
 
     environment_root = Path(session.create_tmp())
@@ -284,19 +300,56 @@ def _artifact_distribution(path: Path) -> str:
     return artifact_identity(path.name, projects=PUBLISHABLE_DISTRIBUTIONS)[0]
 
 
+def render_citation(text: str, version: str) -> str:
+    """Return citation text with the package version supplied by project metadata.
+
+    Parameters
+    ----------
+    text : str
+        Complete ``CITATION.cff`` text. CFF, the Citation File Format, is a plain-text
+        format for software citation metadata.
+    version : str
+        Version read from the metadata-only ``designopt`` project. The metadata stage
+        checks its canonical spelling.
+
+    Returns
+    -------
+    str
+        Citation metadata whose ``version:`` entry holds the supplied version. An entry is
+        added when none exists.
+
+    Raises
+    ------
+    ValueError
+        If the citation contains more than one version entry, so the intended entry is
+        ambiguous.
+
+    Notes
+    -----
+    Packaging renders this text in its candidate copy, so the authored citation does not
+    need a synchronized version.
+    """
+
+    pattern = r"(?m)^version:[^\n]*$"
+    entries = re.findall(pattern, text)
+    if len(entries) > 1:
+        raise ValueError("Citation metadata contains duplicate version entries.")
+    entry = f'version: "{version}"'
+    return re.sub(pattern, entry, text) if entries else text.rstrip() + "\n" + entry + "\n"
+
+
 def snapshot_workspace(destination: Path, workspace: Path = PYTHON_ROOT) -> Path:
     """Copy current source files into a private package candidate without Git.
 
     Discover current files with the shared workspace source policy. Exclude generated
     output and local state. Include modified and added files; omit deleted files.
     Reject source paths that leave the workspace and linked source directories.
+    Write the umbrella version into the candidate ``CITATION.cff`` (see ``render_citation``).
     Build and validate this snapshot so archives describe the same source candidate.
     """
     copy_workspace_source(workspace, destination)
     citation = destination / "CITATION.cff"
     if citation.is_file():
-        from prepare_release import render_citation
-
         project = tomllib.loads((destination / "pyproject.toml").read_text(encoding="utf-8"))
         citation.write_text(
             render_citation(citation.read_text(encoding="utf-8"), project["project"]["version"]),
@@ -307,11 +360,18 @@ def snapshot_workspace(destination: Path, workspace: Path = PYTHON_ROOT) -> Path
 
 @nox.session
 def quality(session: nox.Session) -> None:
-    """Run routine static checks in a locked environment.
+    """Run the static checks of ``run_local_quality_checks.py`` in a locked environment.
 
-    Run the separate tests session before review. Quality does not execute tests.
+    Parameters
+    ----------
+    session : nox.Session
+        Environment receiving every workspace distribution and the development tools.
 
-    The shared local runner retains reports and reads current source.
+    Notes
+    -----
+    The runner defines the checks: Ruff, the repository policy, strict mypy, the import
+    source check, and Import Linter. It keeps its report in a new dated artifact folder.
+    Quality does not execute tests; run the ``tests`` session separately before review.
     """
 
     _configure_headless_environment(session)
@@ -334,6 +394,37 @@ def tests(session: nox.Session) -> None:
         "run_all_tests.py",
         *session.posargs,
         "--fail-on-skips",
+    )
+
+
+@nox.session
+def slow(session: nox.Session) -> None:
+    """Run the tests marked ``slow`` in every test path, which the ordinary suite deselects.
+
+    Parameters
+    ----------
+    session : nox.Session
+        Locked environment with every workspace distribution and the test tools.
+        ``session.posargs`` can narrow the selection to test paths.
+
+    Notes
+    -----
+    Slow tests start fresh Python processes, for example to check the first import of each
+    public package or to run a complete example script. The pytest configuration deselects
+    them by default (``-m 'not slow'``). This session selects only them through
+    ``run_all_tests.py --markers slow`` in strict mode, where a skip fails the run. The
+    pre-release checks run this session as the ``slow-tests`` stage.
+    """
+
+    _configure_headless_environment(session)
+    _sync_locked(session)
+    session.run(
+        "python",
+        "run_all_tests.py",
+        "--markers",
+        "slow",
+        "--fail-on-skips",
+        *session.posargs,
     )
 
 
@@ -398,7 +489,9 @@ def isolated(session: nox.Session, target: str) -> None:
     These sessions verify that each publishable distribution is independently
     installable using only its declared runtime dependencies. ``uv export`` selects the
     distribution, the workspace distributions that it requires, and their locked
-    third-party dependencies; the test tools come from the separate ``dev`` group.
+    third-party dependencies. The only addition is the ``test`` dependency group, which
+    holds pytest alone. Thus an undeclared import of a development tool, such as
+    ``packaging``, fails here instead of being satisfied by the development environment.
 
     A Nox session runs named commands in an isolated Python environment.
     """
@@ -408,7 +501,7 @@ def isolated(session: nox.Session, target: str) -> None:
     _sync_locked(
         session,
         ("--package", distribution, "--no-dev", "--all-extras"),
-        (("--only-group", "dev"),),
+        (("--only-group", "test"),),
     )
     if not TEST_PATHS[target]:
         session.run(
@@ -449,7 +542,7 @@ def matrix(session: nox.Session) -> None:
             f"No implementation behavior tests are available for Python {session.python}."
         )
     wheels = _built_wheels(session)
-    session.install("pytest>=9.0.3,<10", "packaging>=24,<27")
+    session.install("pytest>=9.0.3,<10")
     session.install(*_wheel_requirements(wheels, names))
     session.run(
         "pytest",
@@ -461,16 +554,18 @@ def matrix(session: nox.Session) -> None:
 
 
 def _dependency_range(session: nox.Session, resolution: str) -> None:
-    """Install the built wheels at one dependency-range edge and run representative behavior.
+    """Install the built wheels at one dependency-range edge and run their behavior tests.
 
     Resolve either the minimum direct requirements (``lowest-direct``) or the newest
     compatible requirements (``highest``) for the selected environment. The declared
     third-party requirements are passed directly, so the minimum resolution applies to them.
+    The test roots are calculated from the workspace metadata, as in the ``matrix``
+    session, so a new or removed test file needs no change here.
     """
 
     _configure_headless_environment(session)
     wheels = _built_wheels(session)
-    session.install("pytest>=9.0.3,<10", "packaging>=24,<27")
+    session.install("pytest>=9.0.3,<10")
     session.install(
         "--resolution",
         resolution,
@@ -481,14 +576,7 @@ def _dependency_range(session: nox.Session, resolution: str) -> None:
         "pytest",
         "-q",
         *_pytest_arguments(session, f"dependencies-{resolution}"),
-        "packages/designopt-core/tests",
-        "packages/designopt-point/tests",
-        "packages/designopt-truss/tests",
-        "packages/designopt-surrogate/tests/test_surrogate_family_behavior.py",
-        "packages/designopt-surrogate/tests/test_surrogate_gaussian_process.py",
-        "packages/designopt-sso/tests/test_sso_box_workflow.py",
-        "packages/designopt-sso/tests/test_sso_component_workflow.py",
-        "apps/designopt-xray/tests",
+        *matrix_test_roots(PUBLISHABLE_DISTRIBUTIONS),
     )
 
 
@@ -542,7 +630,9 @@ def examples(session: nox.Session) -> None:
 
     Notes
     -----
-    Install the complete distribution set so examples exercise package composition.
+    Install the complete distribution set so examples exercise package composition. Add
+    only the ``test`` dependency group (pytest), so an example cannot rely on a development
+    tool that its project does not declare.
 
     A Nox session runs named commands in an isolated Python environment.
     """
@@ -551,7 +641,7 @@ def examples(session: nox.Session) -> None:
     _sync_locked(
         session,
         ("--package", "designopt-examples", "--no-dev"),
-        (("--only-group", "dev"),),
+        (("--only-group", "test"),),
     )
     session.run(
         "pytest",
@@ -561,62 +651,6 @@ def examples(session: nox.Session) -> None:
         *_pytest_arguments(session, "examples"),
         "examples/tests",
     )
-
-
-@nox.session
-def lint(session: nox.Session) -> None:
-    """Check source style and declared package dependency directions.
-
-    Parameters
-    ----------
-    session : nox.Session
-        Environment in which Ruff and Import Linter are installed and run.
-
-    Notes
-    -----
-    Ruff checks source rules. Import Linter checks the architecture dependency interface
-    rules.
-
-    Linting checks source rules without running the program. Import Linter checks
-    declared directions between package imports.
-
-    A Nox session runs named commands in an isolated Python environment.
-    """
-
-    _configure_headless_environment(session)
-    _sync_locked(session)
-    session.run("ruff", "check", ".")
-    session.run("ruff", "format", "--check", ".")
-    session.run("lint-imports")
-    session.run("python", "-m", "tooling.architecture")
-    session.run("python", "-m", "tooling.repository_policy")
-
-
-@nox.session
-def types(session: nox.Session) -> None:
-    """Run strict mypy checking against all importable distributions.
-
-    Parameters
-    ----------
-    session : nox.Session
-        Environment containing the workspace distributions and mypy.
-
-    Notes
-    -----
-    Strict type checking checks the public adapter protocols and distribution (an
-    installable Python project with its own metadata and version) annotations.
-
-    mypy checks declared value types without running the program. A protocol specifies
-    required methods and attributes.
-    Checking compatibility by these declared interfaces is structural typing;
-    implementations need not inherit from one shared class.
-
-    A Nox session runs named commands in an isolated Python environment.
-    """
-
-    _configure_headless_environment(session)
-    _sync_locked(session)
-    session.run("mypy")
 
 
 @nox.session
@@ -657,9 +691,8 @@ def package(session: nox.Session) -> None:
     Supplying each complete archive set to one installation command ensures that
     inter-distribution requirements resolve to the exact archives just built. Each
     component wheel is also installed alone with its locked runtime dependencies.
-    When ``DESIGNOPT_ARTIFACT_DIR`` is set, the session copies the tested archives there,
-    writes their digests to ``SHA256SUMS``, and copies the tested ``uv.lock`` to
-    ``qualification-inputs``. The digests are computed from the tested files.
+    When ``DESIGNOPT_ARTIFACT_DIR`` is set, the session copies the tested archives there
+    and copies the tested ``uv.lock`` to ``qualification-inputs``.
 
     A Nox session runs named commands in an isolated Python environment.
     """
@@ -719,10 +752,8 @@ def package(session: nox.Session) -> None:
         shutil.copy2(build_root / "uv.lock", inputs / "uv.lock")
         retained = Path(retained_root)
         retained.mkdir(parents=True, exist_ok=True)
-        tested = (*artifact_sets["wheel"], *artifact_sets["sdist"])
-        for artifact in tested:
+        for artifact in (*artifact_sets["wheel"], *artifact_sets["sdist"]):
             shutil.copy2(artifact, retained / artifact.name)
-        write_checksums(retained, tested)
 
 
 def _test_component_wheels(session: nox.Session, wheels: Sequence[Path]) -> None:
@@ -877,7 +908,7 @@ def _test_artifact_set(
     session.run(str(python), "-c", ARTIFACT_BEHAVIOR_STATEMENT, external=True)
     session.run(str(_venv_script(environment, "designopt-xray")), "--help", external=True)
     if kind == "sdist":
-        test_requirements = _export_locked(session, ("--only-group", "dev"), "sdist-test-tools")
+        test_requirements = _export_locked(session, ("--only-group", "test"), "sdist-test-tools")
         session.run(
             "uv",
             "pip",

@@ -19,6 +19,7 @@ from dataclasses import asdict, dataclass, field, replace
 from itertools import product
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from designopt.core import deficit_to_label_score
 from designopt.core.arrays import (
@@ -29,6 +30,7 @@ from designopt.core.arrays import (
     as_vector,
 )
 from designopt.core.geometry import Box, grow_box
+from designopt.core.validation import validate_integer
 
 from .base import (
     MEASURE_ESTIMATION_SEED,
@@ -40,8 +42,8 @@ from .base import (
     _estimate_measure,
     _extreme_evidence,
     _inside_evidence_box,
+    _measure_property_count,
     _points,
-    _positive_integer,
     _strict_logical,
     _validate_contained_box,
     _validate_region_fields,
@@ -176,6 +178,20 @@ def _corner_removal(cut: CornerCut, points: FloatArray) -> BoolArray:
     """Return the rows of ``points`` inside the open orthant that ``cut`` removes.
 
     A row is removed only when every directed difference from the anchor is positive.
+    A row on a face of the orthant (a zero difference) stays, because the orthant is open.
+
+    Parameters
+    ----------
+    cut : CornerCut
+        Anchor and Boolean direction of the removed orthant. True means the orthant extends
+        toward larger values of that coordinate.
+    points : FloatArray, shape (n_points, n_variables)
+        Rows to test.
+
+    Returns
+    -------
+    BoolArray, shape (n_points,)
+        True for a row strictly inside the removed orthant.
     """
     directional = np.where(cut.corner_direction, points - cut.anchor, cut.anchor - points)
     return np.all(directional > 0, axis=1)
@@ -275,7 +291,7 @@ def _detailed_corner_prune(
     same sequential decision as testing each cut against the others separately. Memory holds
     one Boolean per representative and cut.
     """
-    maximum_cells = _positive_integer(maximum_cells, "maximum_cells")
+    maximum_cells = validate_integer(maximum_cells, "maximum_cells", minimum=1)
     selected = tuple(cuts)
     axes = _corner_partition_axes(bounds, selected)
     count = int(np.prod([axis.size for axis in axes], dtype=object))
@@ -355,9 +371,9 @@ class CornerRemovalRegion(ImmutableArrayRecord):
 
     Each :class:`CornerCut` anchor and Boolean direction identifies one open corner to remove.
     This corner is an orthant: it extends from the anchor in one selected direction on every axis.
-    The retained region also intersects the design bounds
-    and, by default, the tight definition box.  ``measure`` is a repeatable
-    Monte Carlo estimate.  ``definition=None`` denotes an uninitialized region.
+    The retained region also intersects the design bounds and, by default, the tight
+    definition box. ``measure`` is a repeatable Monte Carlo estimate. ``definition=None``
+    denotes an uninitialized region.
 
     Attributes
     ----------
@@ -370,7 +386,8 @@ class CornerRemovalRegion(ImmutableArrayRecord):
     measure_samples : int | None
         Monte Carlo row count; ``None`` uses the configured factor times evidence rows.
     sampling_bounds : Box | None
-        Axis-aligned lower and upper limits in design-variable order.
+        Explicit proposal box inside ``bounds``. ``None`` uses the tight box of the
+        inside evidence, or ``bounds`` without evidence.
     detach_tolerance : float
         Inside-span fraction allowed for aligning close, oppositely oriented anchors.
         Positive values can change geometry; zero disables alignment.
@@ -430,10 +447,9 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         Number of completed growth or update checks since the detailed-check cadence restarted.
     trimming_options : CornerTrimmingOptions
         Read-only validated removal-proposal settings owned by this region.
-        By default, proposals process one corner at a time to reduce coordinate workspace.
-        Sample-by-corner distances and masks remain allocated. The direct
-        :func:`corner_removal_candidates` helper
-        separately defaults to vectorized coordinate operations.
+        By default, proposals process one corner at a time to reduce coordinate workspace,
+        as the direct :func:`corner_removal_candidates` helper does.
+        Sample-by-corner distances and masks remain allocated.
     """
 
     bounds: Box
@@ -479,7 +495,7 @@ class CornerRemovalRegion(ImmutableArrayRecord):
             object.__setattr__(
                 self,
                 "measure_samples",
-                _positive_integer(self.measure_samples, "measure_samples"),
+                validate_integer(self.measure_samples, "measure_samples", minimum=1),
             )
         for name in (
             "check_redundancy_cadence",
@@ -487,7 +503,7 @@ class CornerRemovalRegion(ImmutableArrayRecord):
             "redundancy_maximum_cells",
             "measure_estimation_factor",
         ):
-            object.__setattr__(self, name, _positive_integer(getattr(self, name), name))
+            object.__setattr__(self, name, validate_integer(getattr(self, name), name, minimum=1))
         if self.redundancy_check_count < 0:
             raise ValueError("redundancy_check_count must be nonnegative")
         for name in (
@@ -534,6 +550,18 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         return _inside_evidence_box(self.definition, self.bounds)
 
     @property
+    def membership_box(self) -> Box:
+        """Return the box outside which the default :meth:`classify` accepts no point.
+
+        Returns
+        -------
+        Box
+            :attr:`sampling_box`. The default classification, ``include_bounding_box=True``,
+            requires every accepted point to lie in this box, so it contains the region.
+        """
+        return self.sampling_box
+
+    @property
     def active_design(self) -> FloatArray:
         """Return retained definition points currently classified inside.
 
@@ -555,16 +583,27 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         float | None
             Geometric measure. If unavailable, return ``None``.
 
+        Raises
+        ------
+        GeometryUnavailableError
+            An explicit ``measure_samples`` above 100,000 exceeds the default budget of
+            :meth:`estimate_measure`. Its status is ``work-limit``.
+
+        Notes
+        -----
         The Monte Carlo estimate uses a local generator seeded with
         :data:`MEASURE_ESTIMATION_SEED` rather than a caller-supplied one, so
         querying the property is repeatable and free of side effects on any
         caller-supplied generator.
+        The sample count is ``measure_samples`` when set. Otherwise it is
+        ``measure_estimation_factor`` rows per evidence row, at most 100,000, so a large evidence
+        set still gives a value. The bound changes no estimate below 100,000 rows.
         """
         if self._measure_cache is not None:
             return self._measure_cache
         if self.definition is None:
             return None
-        result = self.estimate_measure()
+        result = self.estimate_measure(_measure_property_count(self))
         object.__setattr__(self, "_measure_cache", result.value)
         return result.value
 
@@ -606,6 +645,8 @@ class CornerRemovalRegion(ImmutableArrayRecord):
 
         Raises
         ------
+        TypeError
+            ``number_samples``, ``seed``, or ``maximum_evaluations`` is not an integer.
         ValueError
             Inputs are invalid.
         GeometryUnavailableError
@@ -615,14 +656,14 @@ class CornerRemovalRegion(ImmutableArrayRecord):
 
     def classify(
         self,
-        samples: object,
+        samples: ArrayLike,
         include_bounding_box: bool = True,
     ) -> RegionClassification:
         """Classify points against removed corners and optional tight bounds.
 
         Parameters
         ----------
-        samples : object
+        samples : array_like
             Values with samples on the first axis.
         include_bounding_box : bool
             If true, also restrict membership to the tight box around retained
@@ -688,14 +729,14 @@ class CornerRemovalRegion(ImmutableArrayRecord):
 
     def generated(
         self,
-        samples: object,
+        samples: ArrayLike,
         trimming_information: Sequence[CornerCut] | None = None,
     ) -> CornerRemovalRegion:
         """Replace corner cuts and definition evidence in a new read-only region.
 
         Parameters
         ----------
-        samples : object
+        samples : array_like
             Values with samples on the first axis.
         trimming_information : Sequence[CornerCut] | None
             Corner cuts for the new region. ``None`` applies no cuts.
@@ -713,17 +754,17 @@ class CornerRemovalRegion(ImmutableArrayRecord):
 
     def update_candidate_space(
         self,
-        samples: object,
-        is_inside: object | None = None,
+        samples: ArrayLike,
+        is_inside: ArrayLike | None = None,
         trimming_information: Sequence[CornerCut] | None = None,
     ) -> CornerRemovalRegion:
         """Return a new read-only region with updated samples and cuts.
 
         Parameters
         ----------
-        samples : object
+        samples : array_like
             Values with samples on the first axis.
-        is_inside : object | None
+        is_inside : array_like or None
             Corner geometry determines labels from cuts; supplied labels do
             not replace geometric membership.
         trimming_information : Sequence[CornerCut] | None
@@ -854,22 +895,21 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         return self.detach_tolerance == 0
 
     def propose_trimming(
-        self, samples: object, remove_index: int, is_keep: object
+        self, samples: ArrayLike, remove_index: int, is_keep: ArrayLike
     ) -> tuple[BoolArray, tuple[object, ...]]:
         """Propose removals using this region's validated trimming options.
 
         By default, process one corner at a time to reduce coordinate workspace.
         Sample-by-corner distances and masks remain allocated. The direct
-        :func:`corner_removal_candidates` helper
-        separately defaults to vectorized coordinate operations.
+        :func:`corner_removal_candidates` helper has the same default.
 
         Parameters
         ----------
-        samples : object
+        samples : array_like
             All sample rows currently inside this component, in local coordinates.
         remove_index : int
             Zero-based rejected-row index within samples.
-        is_keep : object
+        is_keep : array_like
             Binary mask selecting retained data from the supplied rows.
 
         Returns
@@ -884,8 +924,8 @@ class CornerRemovalRegion(ImmutableArrayRecord):
 
     def apply_trimming(
         self,
-        samples: object,
-        is_inside: object,
+        samples: ArrayLike,
+        is_inside: ArrayLike,
         information: Sequence[object],
         *,
         trial: bool = False,
@@ -894,9 +934,9 @@ class CornerRemovalRegion(ImmutableArrayRecord):
 
         Parameters
         ----------
-        samples : object
+        samples : array_like
             Local component rows used to refresh definition evidence.
-        is_inside : object
+        is_inside : array_like
             Binary labels after selected removals. They are validated; combined cuts determine
             the returned geometric labels.
         information : sequence of object
@@ -1089,8 +1129,8 @@ def all_corner_directions(dimension: int) -> tuple[BoolArray, ...]:
 
 
 def corner_cut_candidates(
-    remove: object,
-    keep: object,
+    remove: ArrayLike,
+    keep: ArrayLike,
     *,
     away_only: bool = True,
     slack: float = 0.5,
@@ -1101,9 +1141,9 @@ def corner_cut_candidates(
 
     Parameters
     ----------
-    remove : object
+    remove : array_like
         One finite rejected vector with shape ``(dimension,)``.
-    keep : object
+    keep : array_like
         Finite retained reference matrix with shape ``(n_keep, dimension)``.
     away_only : bool
         If true, generate only the corner directed away from the retained-row
@@ -1143,15 +1183,15 @@ def corner_cut_candidates(
 
 
 def corner_removal_candidates(
-    samples: object,
+    samples: ArrayLike,
     remove_index: int,
-    is_keep: object,
+    is_keep: ArrayLike,
     *,
     corners_to_test: str = "all",
     trimming_slack: float = 0.5,
     consider_only_keep_in_slack: bool = True,
     normalize_variables: bool = True,
-    use_vectorized_operations: bool = True,
+    use_vectorized_operations: bool = False,
     maximum_candidates: int | None = None,
 ) -> tuple[BoolArray, tuple[CornerCut, ...]]:
     """Construct corner-removal masks and cuts from labeled samples.
@@ -1161,12 +1201,12 @@ def corner_removal_candidates(
 
     Parameters
     ----------
-    samples : object
+    samples : array_like
         Values with samples on the first axis.
     remove_index : int
         Zero-based index of the target row proposed for removal. Removal is
         not guaranteed; inspect its entries in the returned mask.
-    is_keep : object
+    is_keep : array_like
         One Boolean entry per sample. True identifies preferred keep evidence,
         not a guarantee of survival under every proposed cut.
     corners_to_test : str
@@ -1186,11 +1226,11 @@ def corner_removal_candidates(
         when determining limiting dimensions and slack, default true. Equal
         fractions of nonzero ranges receive equal weight. This can change
         limiting faces and retained geometry. A zero span uses working scale one.
-    use_vectorized_operations : bool, default=True
+    use_vectorized_operations : bool, default=False
         If True, use arrays with axes (samples, corners, coordinates). Coordinate workspace
-        grows as their product. If False, process one corner at a time.
-        Both retain sample-by-corner distances and masks. This direct helper defaults
-        to True; :class:`CornerTrimmingOptions` and corner regions default to False.
+        grows as their product. If False, process one corner at a time, with workspace
+        samples times coordinates. Both give the same masks and cuts and retain
+        sample-by-corner distances and masks. The default matches :class:`CornerTrimmingOptions`.
     maximum_candidates : int | None
         Optional orthant enumeration cap; None permits any candidate count.
 
@@ -1206,6 +1246,9 @@ def corner_removal_candidates(
     TrimmingGeometryUnavailableError
         A sample span, corner distance, or anchor is outside the floating-point range.
         Unavailable arithmetic never means an ordinary proposal that removes no rows.
+    TypeError
+        A setting has the wrong type: a switch is not Boolean, or ``maximum_candidates`` is
+        neither an integer nor None.
     ValueError
         Samples or settings are invalid, or the orthant count exceeds ``maximum_candidates``.
 

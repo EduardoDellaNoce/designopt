@@ -56,25 +56,19 @@ def test_numeric_literals_reject_missing_comma_fields(literal: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("literal", "keyword_limit", "input_limit", "token"),
+    ("literal", "input_limit", "token"),
     [
-        ("12345", {"maximum_text_length": 4}, {"maximum_string_length": 4}, "characters"),
-        ("{{{{1}}}}", {"maximum_nesting_depth": 3}, {"maximum_literal_depth": 3}, "nesting"),
-        ("[1 2; 3 4]", {"maximum_elements": 3}, {"maximum_literal_elements": 3}, "elements"),
-        ("{1, {2, 3}}", {"maximum_elements": 2}, {"maximum_literal_elements": 2}, "elements"),
+        ("12345", {"maximum_string_length": 4}, "characters"),
+        ("{{{{1}}}}", {"maximum_literal_depth": 3}, "nesting"),
+        ("[1 2; 3 4]", {"maximum_literal_elements": 3}, "elements"),
+        ("{1, {2, 3}}", {"maximum_literal_elements": 2}, "elements"),
     ],
 )
-@pytest.mark.parametrize("form", ["keyword", "input-limits"])
-def test_literal_resource_limits_apply_in_both_accepted_forms(
-    literal: str,
-    keyword_limit: dict[str, int],
-    input_limit: dict[str, int],
-    token: str,
-    form: str,
+def test_literal_resource_limits_reject_oversized_literals(
+    literal: str, input_limit: dict[str, int], token: str
 ) -> None:
-    options = keyword_limit if form == "keyword" else {"limits": InputLimits(**input_limit)}
     with pytest.raises(ValueError, match=token):
-        parse_spreadsheet_value(literal, **options)
+        parse_spreadsheet_value(literal, limits=InputLimits(**input_limit))
 
 
 def test_field_extraction_combines_rename_prefix_and_nested_values() -> None:

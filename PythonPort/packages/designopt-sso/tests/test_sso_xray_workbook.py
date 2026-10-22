@@ -21,8 +21,8 @@ from numpy.testing import assert_allclose
 from openpyxl import Workbook
 from openpyxl.styles import Color, PatternFill
 
-from designopt.sso import (
-    DesignEvaluation,
+from designopt.core import DesignEvaluation, InputLimits
+from designopt.sso.xray import (
     DesignVariable,
     XRayDomain,
     XRayResourceLimits,
@@ -69,12 +69,14 @@ def _write_xray_workbook(
     qoi_upper: object = "1",
     omit_options: bool = False,
     theme: bytes = _FIXTURE_THEME,
+    theme_index: int = 4,
 ) -> None:
     """Write a small styled workbook with literal Box X-Ray schema values.
 
     Decimal-comma strings, blank metadata, and one theme fill exercise the public parser's inputs.
     Values and styles live in the same workbook archive that the parser admits and reads. The
-    fixture theme gives the accent color 336699, which is the RGB triple (0.2, 0.4, 0.6).
+    violation color cell uses the Excel theme color ``theme_index``. The default index 4 is
+    accent1 of the fixture theme, 336699, which is the RGB triple (0.2, 0.4, 0.6).
     """
     tables = {
         "Design Variables": [
@@ -125,7 +127,7 @@ def _write_xray_workbook(
             for row in rows:
                 sheet.append(row)
         workbook["Quantities of Interest"]["H2"].fill = PatternFill(
-            fill_type="solid", fgColor=Color(theme=4)
+            fill_type="solid", fgColor=Color(theme=theme_index)
         )
         workbook.loaded_theme = theme
         workbook.save(path)
@@ -497,10 +499,8 @@ def test_workbook_byte_cap_rejects_before_archive_reading(tmp_path: Path) -> Non
     """Workbook byte admission rejects the controlled input before parsing a ZIP archive."""
     filename = tmp_path / "oversized.xlsx"
     filename.write_bytes(b"more than four bytes")
-    limits = XRayResourceLimits(maximum_workbook_bytes=4)
-    domain = XRayDomain(_DeficitEvaluator(), resource_limits=limits)
     with pytest.raises(ValueError, match="bytes"):
-        parse_xray_workbook(filename, domain)
+        parse_xray_workbook(filename, input_limits=InputLimits(maximum_file_bytes=4))
 
 
 def test_malformed_workbook_archive_reports_container_rejection(tmp_path: Path) -> None:
@@ -546,12 +546,8 @@ def test_declared_worksheet_row_cap_rejects_before_reader_allocation(tmp_path: P
     with ZipFile(declared, "w", compression=ZIP_DEFLATED) as archive:
         for name, content in members.items():
             archive.writestr(name, content)
-    limited_domain = XRayDomain(
-        _DeficitEvaluator(),
-        resource_limits=XRayResourceLimits(maximum_worksheet_rows=10),
-    )
     with pytest.raises(ValueError, match="row"):
-        parse_xray_workbook(declared, limited_domain)
+        parse_xray_workbook(declared, input_limits=InputLimits(maximum_rows=10))
 
 
 @pytest.mark.parametrize("dimension", ["missing", "understated"])
@@ -573,9 +569,11 @@ def test_real_worksheet_data_survives_missing_or_understated_dimensions(
     domain, session = parse_xray_workbook(path, evaluator=_mapping)
     np.testing.assert_allclose(domain.design_space.as_array(), [[0, 0], [1, 1]], atol=1e-12)
     np.testing.assert_array_equal(session.evaluate_projections()[0].is_good, [False, False])
-    limited = XRayDomain(resource_limits=XRayResourceLimits(maximum_worksheet_rows=2))
+    limited = XRayDomain()
     with pytest.raises(ValueError, match="maximum_rows"):
-        parse_xray_workbook(path, limited, evaluator=_mapping)
+        parse_xray_workbook(
+            path, limited, evaluator=_mapping, input_limits=InputLimits(maximum_rows=2)
+        )
     assert not limited.variables
 
 
@@ -595,9 +593,8 @@ def test_sparse_far_coordinate_is_rejected_before_reader_expansion(tmp_path: Pat
         return xml
 
     _rewrite(path, sparse)
-    limited = XRayDomain(resource_limits=XRayResourceLimits(maximum_worksheet_columns=20))
     with pytest.raises(ValueError, match="maximum_columns"):
-        parse_xray_workbook(path, limited, evaluator=_mapping)
+        parse_xray_workbook(path, evaluator=_mapping, input_limits=InputLimits(maximum_columns=20))
 
 
 def test_worksheet_cell_cap_rejects_a_larger_sheet_before_any_domain_change(
@@ -606,9 +603,11 @@ def test_worksheet_cell_cap_rejects_a_larger_sheet_before_any_domain_change(
     """A three-cell cap rejects the controlled workbook, whose first sheet has more cells."""
     path = tmp_path / "cells.xlsx"
     _book(path)
-    limited = XRayDomain(resource_limits=XRayResourceLimits(maximum_worksheet_cells=3))
+    limited = XRayDomain()
     with pytest.raises(ValueError, match="maximum_cells"):
-        parse_xray_workbook(path, limited, evaluator=_mapping)
+        parse_xray_workbook(
+            path, limited, evaluator=_mapping, input_limits=InputLimits(maximum_cells=3)
+        )
     assert not limited.variables
 
 
@@ -636,6 +635,28 @@ def test_unsafe_theme_declarations_produce_no_color_evidence(tmp_path: Path) -> 
     _write_xray_workbook(filename, theme=b"<!DOCTYPE theme [<!ENTITY x 'x'>]><theme>&x;</theme>")
     domain, _ = parse_xray_workbook(filename)
     assert_allclose(domain.quantities_of_interest[0].violation_color, [1.0, 0.0, 0.0])
+
+
+@pytest.mark.parametrize(
+    ("theme_index", "theme", "expected"),
+    [
+        (0, _FIXTURE_THEME, [1.0, 1.0, 1.0]),
+        (4, _FIXTURE_THEME.replace(b'val="EEEEEE"', b'val="broken"'), [0.2, 0.4, 0.6]),
+    ],
+    ids=["index-0-is-light-1", "invalid-entry-keeps-its-position"],
+)
+def test_theme_fill_resolves_the_excel_theme_color_index(
+    tmp_path: Path, theme_index: int, theme: bytes, expected: list[float]
+) -> None:
+    """Excel theme color 0 is light 1 (FFFFFF), not the first scheme entry dark 1 (000000).
+
+    The scheme lists dk1, lt1, dk2, lt2, then the accents; Excel numbers lt1, dk1, lt2, dk2,
+    then the accents. An lt2 entry without a valid color must not shift accent1 (index 4).
+    """
+    filename = tmp_path / "theme-index.xlsx"
+    _write_xray_workbook(filename, theme=theme, theme_index=theme_index)
+    domain, _ = parse_xray_workbook(filename)
+    assert_allclose(domain.quantities_of_interest[0].violation_color, expected, atol=1e-12)
 
 
 @pytest.mark.parametrize("omit_options", [False, True])

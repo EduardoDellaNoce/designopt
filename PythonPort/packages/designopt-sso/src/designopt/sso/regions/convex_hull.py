@@ -17,6 +17,7 @@ from dataclasses import dataclass, field, replace
 from itertools import product
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, as_float_array
 from designopt.core.geometry import (
@@ -27,7 +28,7 @@ from designopt.core.geometry import (
     grow_box,
 )
 
-from .._geometry_policy import GeometryUnavailableError
+from ..geometry_policy import GeometryUnavailableError
 from ._planar_geometry import unit_directions
 from .base import (
     RegionClassification,
@@ -51,6 +52,20 @@ def _spans_every_coordinate(rows: FloatArray, scale: FloatArray) -> bool:
     A full-dimensional hull in d coordinates needs at least d + 1 rows whose differences from
     the first row have rank d. ``scale`` holds the fit coordinate widths, so the rank test uses
     the coordinates of the hull fit.
+
+    Parameters
+    ----------
+    rows : FloatArray, shape (n_rows, d)
+        Finite candidate hull rows.
+    scale : FloatArray, shape (d,)
+        Positive coordinate widths of the fit.
+
+    Returns
+    -------
+    bool
+        True when ``n_rows > d`` and the scaled differences have numerical rank d, as
+        :func:`numpy.linalg.matrix_rank` computes it with its default singular-value
+        tolerance.
     """
     dimension = rows.shape[1]
     return rows.shape[0] > dimension and bool(
@@ -183,8 +198,8 @@ class ConvexHullRegion(ImmutableArrayRecord):
     def fit(
         cls,
         bounds: Box,
-        samples: object,
-        is_inside: object,
+        samples: ArrayLike,
+        is_inside: ArrayLike,
         *,
         sampling_box_slack: float = 0.0,
         trimming_options: PlanarTrimmingOptions | None = None,
@@ -198,9 +213,9 @@ class ConvexHullRegion(ImmutableArrayRecord):
         ----------
         bounds : Box
             Lower and upper design bounds.
-        samples : object
+        samples : array_like
             Values with samples on the first axis.
-        is_inside : object
+        is_inside : array_like
             Boolean membership mask with exactly one entry per sample row.
         sampling_box_slack : float
             Fraction in [0, 1], default zero. Zero uses the tight inside-evidence
@@ -353,6 +368,26 @@ class ConvexHullRegion(ImmutableArrayRecord):
         )
 
     @property
+    def membership_box(self) -> Box:
+        """Return the box outside which :meth:`classify` accepts no point.
+
+        Returns
+        -------
+        Box
+            The outer ``bounds`` of a fitted hull, or :attr:`sampling_box` before fitting.
+
+        Notes
+        -----
+        A fitted hull accepts a point when every facet residual is at most the classification
+        tolerance, and the point lies in ``bounds``. Near a sharp vertex, that tolerance accepts
+        points far outside the vertex box. For the triangle (0, 0), (1, 0.01), (1, -0.01) with
+        tolerance 1e-3, the hull accepts (-0.05, 0), which is 50 times the tolerance outside
+        the vertex box. Only the hard outer bounds therefore contain every accepted point.
+        Before fitting, classification is the inclusive test of the sampling box.
+        """
+        return self.sampling_box if self.equations is None else self.bounds
+
+    @property
     def measure(self) -> float | None:
         """Return hull volume, or ``None`` for an uninitialized region.
 
@@ -378,16 +413,16 @@ class ConvexHullRegion(ImmutableArrayRecord):
 
     def generated(
         self,
-        samples: object,
-        is_inside: object | None = None,
+        samples: ArrayLike,
+        is_inside: ArrayLike | None = None,
     ) -> ConvexHullRegion:
         """Replace the convex-hull definition while preserving options.
 
         Parameters
         ----------
-        samples : object
+        samples : array_like
             Values with samples on the first axis.
-        is_inside : object | None
+        is_inside : array_like or None
             One Boolean membership label per sample row. If ``None``, label every supplied sample as
             inside.
 
@@ -411,8 +446,8 @@ class ConvexHullRegion(ImmutableArrayRecord):
 
     def update_candidate_space(
         self,
-        samples: object,
-        is_inside: object | None = None,
+        samples: ArrayLike,
+        is_inside: ArrayLike | None = None,
         trimming_information: object | None = None,
     ) -> ConvexHullRegion:
         """Merge labeled evidence, letting new labels override repeated rows.
@@ -423,9 +458,9 @@ class ConvexHullRegion(ImmutableArrayRecord):
 
         Parameters
         ----------
-        samples : object
+        samples : array_like
             Values with samples on the first axis.
-        is_inside : object | None
+        is_inside : array_like or None
             One Boolean membership label per sample row. If ``None``, label every supplied sample as
             inside.
         trimming_information : object | None
@@ -441,7 +476,7 @@ class ConvexHullRegion(ImmutableArrayRecord):
         points, labels = _merge_labeled_evidence(self, samples, is_inside)
         return self.generated(points, labels)
 
-    def classify(self, samples: object) -> RegionClassification:
+    def classify(self, samples: ArrayLike) -> RegionClassification:
         """Classify points by adjusted facet violations and hard outer bounds.
 
         Subtract an explicit classification tolerance from the largest facet
@@ -452,7 +487,7 @@ class ConvexHullRegion(ImmutableArrayRecord):
 
         Parameters
         ----------
-        samples : object
+        samples : array_like
             Values with samples on the first axis.
 
         Returns
@@ -508,17 +543,17 @@ class ConvexHullRegion(ImmutableArrayRecord):
         )
 
     def propose_trimming(
-        self, samples: object, remove_index: int, is_keep: object
+        self, samples: ArrayLike, remove_index: int, is_keep: ArrayLike
     ) -> tuple[BoolArray, tuple[object, ...]]:
         """Propose removals using this region's validated trimming options.
 
         Parameters
         ----------
-        samples : object
+        samples : array_like
             All sample rows currently inside this component, in local coordinates.
         remove_index : int
             Zero-based rejected-row index within samples.
-        is_keep : object
+        is_keep : array_like
             Binary mask selecting retained data from the supplied rows.
 
         Returns
@@ -540,8 +575,8 @@ class ConvexHullRegion(ImmutableArrayRecord):
 
     def apply_trimming(
         self,
-        samples: object,
-        is_inside: object,
+        samples: ArrayLike,
+        is_inside: ArrayLike,
         information: Sequence[object],
         *,
         trial: bool = False,
@@ -550,9 +585,9 @@ class ConvexHullRegion(ImmutableArrayRecord):
 
         Parameters
         ----------
-        samples : object
+        samples : array_like
             Local component rows used to refresh definition evidence.
-        is_inside : object
+        is_inside : array_like
             Membership labels after the selected removals.
         information : sequence of object
             Accepted but unused proposal descriptions. The supplied labels determine the refit.
@@ -614,6 +649,9 @@ class ConvexHullRegion(ImmutableArrayRecord):
         ------
         GeometryUnavailableError
             The refit hull is unavailable. :meth:`fit` states the statuses.
+        ValueError
+            An unfitted region grows from its proposal box, whose ``2**dimension`` corners would
+            exceed the fixed limit of 100,000 points (more than 16 coordinates).
 
         Notes
         -----
@@ -631,7 +669,10 @@ class ConvexHullRegion(ImmutableArrayRecord):
             if np.any(box.lengths == 0):
                 return replace(self, sampling_bounds=box)
             if 2**box.dimension > 100_000:
-                raise ValueError("hull growth exceeds maximum_candidates")
+                raise ValueError(
+                    "hull growth from a box needs 2**dimension corner points, "
+                    "which exceeds the fixed limit of 100,000"
+                )
             points = np.asarray(list(product(*zip(box.lower, box.upper, strict=True))))
             return self.generated(points)
         coordinates = self.bounds.unit_coordinates(self.vertices)

@@ -16,10 +16,10 @@ import numpy as np
 import pytest
 
 from designopt.core.arrays import FloatArray
+from designopt.core.geometry import Box
 from designopt.sso import (
     AnalyticalRegion,
     BoundingBoxRegion,
-    Box,
     ComponentLayout,
     RegionDefinition,
     SamplingControls,
@@ -28,6 +28,7 @@ from designopt.sso import (
     sample_individual_feasible,
     sample_set_hit_and_run,
 )
+from designopt.sso.regions import SamplingLimitError
 
 
 def test_component_sampling() -> None:
@@ -49,7 +50,11 @@ def test_component_sampling() -> None:
 
 
 def test_all_and_individual_sampler_options_are_forwarded() -> None:
-    """Forward one read-only-style option mapping at every sampling call."""
+    """Forward one read-only-style option mapping at every sampling call.
+
+    Both samplers count one proposal per component-region membership test. Three complete
+    designs of two components therefore cost six units in either sampler.
+    """
 
     calls: list[tuple[int, int, float]] = []
 
@@ -88,6 +93,7 @@ def test_all_and_individual_sampler_options_are_forwarded() -> None:
     )
     np.testing.assert_allclose(all_result.samples, 0.25)
     np.testing.assert_allclose(individual.samples, 0.25)
+    assert all_result.attempted_count == individual.attempted_count == 6
     assert calls
     np.testing.assert_allclose([value for _, _, value in calls], 0.25, atol=1e-12)
 
@@ -178,10 +184,14 @@ def test_refill_uses_only_needed_rows_within_remaining_allowance(
 
 
 def test_individual_sampler_obeys_global_total_and_optional_component_caps() -> None:
-    """Two independent components cannot double a four-proposal operation cap."""
+    """Two independent components cannot double a four-proposal operation cap.
+
+    The first component uses all four proposals, so the second component stops with no rows.
+    The typed error keeps that completed work.
+    """
     regions = [BoundingBoxRegion(Box([0], [1])) for _ in range(2)]
     layout = ComponentLayout((np.array([0]), np.array([1])), 2)
-    with pytest.raises(RuntimeError, match="sampling limit"):
+    with pytest.raises(SamplingLimitError, match="sampling limit") as stopped:
         sample_individual_feasible(
             regions,
             layout,
@@ -189,6 +199,10 @@ def test_individual_sampler_obeys_global_total_and_optional_component_caps() -> 
             np.random.default_rng(1),
             controls=SamplingControls(maximum_evaluations=4),
         )
+    assert stopped.value.limit == "maximum_evaluations"
+    assert stopped.value.component == 1
+    assert (stopped.value.attempted_count, stopped.value.accepted_count) == (4, 0)
+    assert stopped.value.requested_count == 4
     result = sample_individual_feasible(
         regions,
         layout,
@@ -202,21 +216,28 @@ def test_individual_sampler_obeys_global_total_and_optional_component_caps() -> 
 
 
 def test_sampling_proposal_budget_and_cancellation_stop_sampling() -> None:
-    """Two proposals cannot supply three rows, and cancellation stops before any proposal."""
-    region = BoundingBoxRegion(Box([0], [1]))
-    layout = ComponentLayout((np.array([0]),), 1)
-    with pytest.raises(RuntimeError, match="sampling limit"):
+    """Five membership tests cannot supply three designs of two components.
+
+    Each complete design costs two tests, so the cap admits two designs (four tests). The typed
+    error reports that work. Cancellation stops before any proposal with a plain RuntimeError.
+    """
+    regions = [BoundingBoxRegion(Box([0], [1])), BoundingBoxRegion(Box([0], [1]))]
+    layout = ComponentLayout((np.array([0]), np.array([1])), 2)
+    with pytest.raises(SamplingLimitError, match="sampling limit") as stopped:
         sample_all_feasible(
-            [region],
+            regions,
             layout,
             3,
             np.random.default_rng(1),
-            controls=SamplingControls(maximum_evaluations=2, maximum_padding=0),
+            controls=SamplingControls(maximum_evaluations=5, maximum_padding=0),
         )
-    with pytest.raises(RuntimeError, match="cancelled"):
-        sample_all_feasible(
-            [region], layout, 1, np.random.default_rng(1), cancellation=lambda: True
-        )
+    assert stopped.value.limit == "maximum_evaluations"
+    assert (stopped.value.attempted_count, stopped.value.accepted_count) == (4, 2)
+    assert stopped.value.requested_count == 3
+    assert stopped.value.component is None
+    with pytest.raises(RuntimeError, match="cancelled") as cancelled:
+        sample_all_feasible(regions, layout, 1, np.random.default_rng(1), cancellation=lambda: True)
+    assert not isinstance(cancelled.value, SamplingLimitError)
 
 
 @pytest.mark.parametrize("sample", [sample_individual_feasible, sample_set_hit_and_run])
@@ -503,6 +524,19 @@ def test_hit_and_run_uses_supplied_direction_boundary_and_selection() -> None:
     assert boundary_calls
     assert all(value == 5 for value in boundary_calls)
     assert base_calls
+
+
+def test_hit_and_run_rejects_fractional_selection_indices() -> None:
+    """Indices [0.9, 1.9] raise; an integer cast would truncate them to the rows [0, 1]."""
+    with pytest.raises(ValueError, match="selection_strategy"):
+        sample_set_hit_and_run(
+            (BoundingBoxRegion(Box([0], [1])),),
+            ComponentLayout(([0],), 1),
+            2,
+            np.random.default_rng(3),
+            number_candidate_samples=4,
+            selection_strategy=lambda seeds, chains, count, rng: np.array([0.9, 1.9]),
+        )
 
 
 def test_hit_and_run_accepts_scoped_line_search_and_distance_options() -> None:

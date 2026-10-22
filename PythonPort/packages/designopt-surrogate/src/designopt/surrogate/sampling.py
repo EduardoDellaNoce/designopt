@@ -1,6 +1,8 @@
 """Select active-learning candidates near response limits or within predicted regions.
 
 Use random pools, bounded line searches, or acquisition optimization.
+Each regional sampler returns a ``CandidateSelection``: the selected design and the evidence
+of how it was chosen.
 Maximin selection prefers the candidate farthest from its nearest observed design.
 A random pool of ``n`` candidates in ``d`` dimensions stores about ``8 * n * (4 * d + 8)``
 bytes while it is ranked. Choose the candidate count with this cost in mind.
@@ -20,15 +22,17 @@ from collections.abc import Callable, Mapping
 from typing import Literal, Protocol
 
 import numpy as np
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, NDArray
 from scipy.optimize import minimize
 
 from designopt.core import measure_normalization_factor, measure_to_deficit
 from designopt.core.arrays import FloatArray, IntArray
 from designopt.core.geometry import Box
 from designopt.core.regions import region_limit_line_search, select_max_distance
+from designopt.core.validation import validate_integer
 from designopt.surrogate.acquisition import (
     AcquisitionOptimizationResult,
+    CandidateSelection,
     accepted_optimizer_designs,
 )
 from designopt.surrogate.active_learning import (
@@ -52,6 +56,10 @@ from designopt.surrogate.model_protocols import (
 
 type ScalarAcquisition = Callable[[FloatArray], FloatArray]
 type ConstraintFunction = Callable[[FloatArray], FloatArray]
+
+# SciPy ``minimize`` methods that honor general inequality constraints. Other methods
+# ignore them with only a warning.
+_CONSTRAINED_SCIPY_METHODS = frozenset({"slsqp", "trust-constr", "cobyla", "cobyqa"})
 
 
 class LimitAcquisition(Protocol):
@@ -81,7 +89,7 @@ class LimitAcquisition(Protocol):
             Inclusive response bounds for each output.
         exploration_factor : float
             Weight controlling uncertainty-driven exploration.
-        options : object
+        **options : object
             Named acquisition settings.
 
         Returns
@@ -110,7 +118,7 @@ class InitialPointSelector(Protocol):
             Available training rows and requested starts.
         rng : numpy.random.Generator
             Random source controlling selection.
-        options : object
+        **options : object
             Named selection settings, including any replacement policy.
 
         Returns
@@ -139,7 +147,7 @@ class DirectionSamplingFunction(Protocol):
             Requested direction rows and components per row.
         rng : numpy.random.Generator
             Random source controlling direction generation.
-        options : object
+        **options : object
             Named sampling settings.
 
         Returns
@@ -183,7 +191,7 @@ class InternalAcquisitionOptimizer(Protocol):
             Residual callback. Nonpositive residuals indicate feasible designs.
         rng : numpy.random.Generator
             Random source controlling stochastic searches.
-        options : object
+        **options : object
             Named optimizer settings.
 
         Returns
@@ -217,7 +225,15 @@ def random_initial_point_selector(
     Returns
     -------
     ndarray of int, shape (number_selected,)
-        Selected zero-based indices, potentially repeated.
+        Selected zero-based indices in ``[0, number_available)``, potentially repeated.
+
+    Raises
+    ------
+    TypeError
+        If ``replace`` is not Boolean or another option is supplied.
+    ValueError
+        If NumPy rejects the counts, for example more selections than available indices
+        without replacement.
 
     Notes
     -----
@@ -260,7 +276,14 @@ def uniform_direction_sampler(
     Returns
     -------
     ndarray of shape (number_directions, dimension)
-        Unnormalized sampled directions.
+        Unnormalized sampled directions with components in ``[lower, upper)``.
+
+    Raises
+    ------
+    TypeError
+        If an endpoint is not a real number or another option is supplied.
+    ValueError
+        If the endpoints are not finite or ``lower >= upper``.
     """
 
     lower_value = options.pop("lower", -1.0)
@@ -307,13 +330,25 @@ def scipy_internal_acquisition_optimizer(
         Accepted for optimizer protocol compatibility; this implementation is deterministic
         (reproducible for the same inputs).
     **options : object
-        Optional SciPy ``method``, ``tol``, and nested ``options`` mapping.
+        Optional SciPy ``method`` (default ``"SLSQP"``), ``tol``, and nested ``options``
+        mapping. With a constraint, the method must be SLSQP, trust-constr, COBYLA, or
+        COBYQA.
 
     Returns
     -------
     AcquisitionOptimizationResult
         Useful bounded coordinates and negative acquisition with independent
-        convergence/status and actual query/iteration work.
+        convergence/status and actual query/iteration work. ``optimizer_iterations`` is
+        None and ``status_codes`` is empty when SciPy reports no iteration count or
+        status, for example on a fixed box whose lower and upper bounds are equal.
+
+    Raises
+    ------
+    ValueError
+        If the start is invalid, or if a constraint is given with a method that ignores
+        constraints. The method check runs before any acquisition call.
+    TypeError
+        If an option is unsupported or has the wrong type.
 
     Notes
     -----
@@ -322,6 +357,11 @@ def scipy_internal_acquisition_optimizer(
     A callable is a function or object supporting a function call. Convergence means the
     optimizer met its numerical convergence criteria. An iteration limit alone does
     not establish convergence.
+    SciPy ignores a constraint with a method such as L-BFGS-B and only warns. The
+    optimizer could then return a design outside the predicted region while the caller
+    believes the constraint held, so this function rejects that configuration first.
+    On a fixed box SciPy skips the optimization and omits the iteration count and the
+    status. The result reports them as unavailable instead of failing.
     """
 
     del rng
@@ -344,6 +384,11 @@ def scipy_internal_acquisition_optimizer(
         -------
         float
             Negative scalar acquisition at the candidate.
+
+        Raises
+        ------
+        ValueError
+            If the acquisition does not return one finite value.
         """
         nonlocal predictor_rows
         predictor_rows += 1
@@ -374,6 +419,10 @@ def scipy_internal_acquisition_optimizer(
         raise TypeError("optimizer option 'tol' must be numeric")
     if minimize_options is not None and not isinstance(minimize_options, Mapping):
         raise TypeError("optimizer option 'options' must be a mapping")
+    if constraint is not None and method.casefold() not in _CONSTRAINED_SCIPY_METHODS:
+        raise ValueError(
+            f"method {method!r} ignores constraints; use SLSQP, trust-constr, COBYLA, or COBYQA"
+        )
     result = minimize(
         objective,
         initial_design,
@@ -388,26 +437,41 @@ def scipy_internal_acquisition_optimizer(
         raise ValueError("optimizer returned invalid design coordinates")
     if not bool(design_space.classify(point[None, :])[0][0]) or not np.isfinite(result.fun):
         raise ValueError("optimizer returned an out-of-domain design or nonfinite objective")
+    # A fixed box has no free coordinate; SciPy then omits ``nit`` and ``status``.
+    iterations = getattr(result, "nit", None)
+    status = getattr(result, "status", None)
     return AcquisitionOptimizationResult(
         point[None, :],
         np.array([result.fun]),
         bool(result.success),
         "converged" if result.success else "nonconvergence",
         predictor_rows,
-        int(result.nit),
-        (int(result.status),),
+        None if iterations is None else int(iterations),
+        () if status is None else (int(status),),
     )
 
 
-def _positive_integer(value: object, name: str) -> int:
-    """Validate a positive non-Boolean integer sampling option."""
-    if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or int(value) <= 0:
-        raise ValueError(f"{name} must be a positive integer")
-    return int(value)
-
-
 def _candidate_count(parameters: object) -> int:
-    """Resolve the requested positive number of candidate designs from acquisition options."""
+    """Resolve the requested positive number of candidate designs from acquisition options.
+
+    Parameters
+    ----------
+    parameters : int or mapping
+        Candidate count, or options containing ``NumberOfCandidates`` or
+        ``number_of_candidates``.
+
+    Returns
+    -------
+    int
+        Positive candidate count.
+
+    Raises
+    ------
+    ValueError
+        If a mapping has no candidate count, or the count is below one.
+    TypeError
+        If the count is not an integer.
+    """
     value = parameters
     if isinstance(parameters, Mapping):
         for name in ("NumberOfCandidates", "number_of_candidates"):
@@ -416,7 +480,7 @@ def _candidate_count(parameters: object) -> int:
                 break
         else:
             raise ValueError("acquisition_parameters must contain NumberOfCandidates")
-    return _positive_integer(value, "NumberOfCandidates")
+    return validate_integer(value, "NumberOfCandidates", minimum=1)
 
 
 def _exploration_factor(parameters: object) -> float:
@@ -458,7 +522,7 @@ def _exploration_factor(parameters: object) -> float:
     return factor
 
 
-def _limit(value: object, measure_index: int, default: float) -> float:
+def _limit(value: ArrayLike | None, measure_index: int, default: float) -> float:
     """Return a scalar limit for one selected response output.
 
     Parameters
@@ -478,8 +542,8 @@ def _limit(value: object, measure_index: int, default: float) -> float:
     Raises
     ------
     ValueError
-        If supplied values are not real, contain NaN at the selected output,
-        or do not contain the requested output.
+        If supplied values are not real, contain NaN at the selected output, or do not
+        contain the requested output.
 
     Notes
     -----
@@ -507,14 +571,31 @@ def _training(
 ) -> tuple[FloatArray, FloatArray]:
     """Read the retained training designs and one response column for a sampling request.
 
+    Parameters
+    ----------
+    model : RetainedPredictionModel
+        Fitted model with readable training data.
+    design_space : Box
+        Proposal box. Its dimension must match the training designs.
+    measure_index : int
+        Zero-based response column.
+
+    Returns
+    -------
+    designs : ndarray of shape (n_samples, design_space.dimension)
+        Independent copy of the finite training designs.
+    responses : ndarray of shape (n_samples,)
+        The selected finite response column.
+
     Raises
     ------
+    TypeError
+        If ``measure_index`` is not an integer.
     ValueError
-        If ``measure_index`` is invalid, the model lacks finite aligned training data,
+        If ``measure_index`` is negative, the model lacks finite aligned training data,
         or the data do not match the proposal width or the requested output.
     """
-    if isinstance(measure_index, bool) or not isinstance(measure_index, int) or measure_index < 0:
-        raise ValueError("measure_index must be a nonnegative integer")
+    measure_index = validate_integer(measure_index, "measure_index", minimum=0)
     x, y = _model_training_data(model, "model")
     if x.shape[1] != design_space.dimension or measure_index >= y.shape[1]:
         raise ValueError("model training data are incompatible with the sampling request")
@@ -522,7 +603,27 @@ def _training(
 
 
 def _predict_measure(model: RetainedPredictionModel, designs: FloatArray, index: int) -> FloatArray:
-    """Return one selected column of predicted mean responses."""
+    """Return one selected column of predicted mean responses.
+
+    Parameters
+    ----------
+    model : RetainedPredictionModel
+        Fitted model.
+    designs : ndarray of shape (n_samples, n_dimensions)
+        Query designs.
+    index : int
+        Nonnegative zero-based output column.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Finite predicted means of the selected output.
+
+    Raises
+    ------
+    ValueError
+        If the prediction is not one finite row per design or has no column ``index``.
+    """
     prediction = validate_prediction_batch(model.predict(designs), designs.shape[0]).mean
     if index >= prediction.shape[1]:
         raise ValueError("model prediction does not contain the requested measure")
@@ -532,6 +633,28 @@ def _predict_measure(model: RetainedPredictionModel, designs: FloatArray, index:
 def _grown_training_box(points: FloatArray, design_space: Box, growth_rate: float) -> Box:
     """Project training-region bounds into the proposal box before configured growth.
 
+    Parameters
+    ----------
+    points : ndarray of shape (n_points, n_dimensions)
+        Training designs. They can lie outside ``design_space``.
+    design_space : Box
+        Proposal box.
+    growth_rate : float
+        Nonnegative finite growth fraction passed to :meth:`Box.grown`.
+
+    Returns
+    -------
+    Box
+        The bounding box of ``points``, clipped to ``design_space`` and then grown
+        within it.
+
+    Raises
+    ------
+    ValueError
+        If ``growth_rate`` is negative or not finite.
+
+    Notes
+    -----
     Historical rows stay unchanged. Projecting bounds permits a narrower proposal domain
     while the regional candidate box remains valid for bounded growth.
     """
@@ -572,8 +695,22 @@ def _region_membership_and_margin(
 
     Notes
     -----
-    Two limits define an interval; its nearer boundary sets the signed margin.
-    A single limit defines the corresponding exterior region used for exploration.
+    This function is the one region-membership rule of the package. The random and
+    line-search exploration samplers and ``top_down.ExplorationCandidateStrategy`` all
+    call it:
+
+    - both limits: the closed interval ``lower <= y <= upper``;
+    - only an upper limit: the open exterior ``y > upper``;
+    - only a lower limit: the open exterior ``y < lower``.
+
+    Two limits define the acceptable interval, so its boundary belongs to it. One limit
+    asks for the rejected side of that boundary, so the boundary itself is excluded.
+    The nearer boundary sets the signed margin.
+
+    The one exception is ``sample_exploration_optimal_acquisition``. It passes the region
+    to a constrained optimizer as the residual condition ``r(x) <= 0``, which also holds
+    on a one-sided boundary. A constrained optimizer needs a closed feasible set: on an
+    open set, the best point can lie on the excluded boundary, so no optimum exists.
     """
     if lower_limit is None and upper_limit is None:
         raise ValueError("an exploration region requires at least one limit")
@@ -697,7 +834,20 @@ def _excluded_rows(
 
 
 def _novel(designs: FloatArray, known: FloatArray | None) -> NDArray[np.bool_]:
-    """Mark rows absent from ``known`` by exact coordinates; with None, every row is novel."""
+    """Mark rows absent from ``known`` by exact coordinates.
+
+    Parameters
+    ----------
+    designs : ndarray of shape (n_designs, n_dimensions)
+        Proposed designs.
+    known : ndarray of shape (n_known, n_dimensions) or None
+        Rows to exclude. None means repeats are allowed.
+
+    Returns
+    -------
+    ndarray of bool, shape (n_designs,)
+        True for rows not in ``known``. With ``known=None``, every row is True.
+    """
     if known is None:
         return np.ones(designs.shape[0], dtype=bool)
     return ~_existing_rows(designs, known)
@@ -707,8 +857,8 @@ def sample_limit_random(
     model: RetainedPredictionModel,
     design_space: Box,
     measure_index: int,
-    lower_limit: object,
-    upper_limit: object,
+    lower_limit: ArrayLike | None,
+    upper_limit: ArrayLike | None,
     acquisition_parameters: object,
     *,
     sampling_function: BoxSamplingFunction = uniform_design_box_sampler,
@@ -718,10 +868,10 @@ def sample_limit_random(
     maximum_tolerance_cutoff: float = 1e-1,
     distance_metric: str = "euclidean",
     distance_options: Mapping[str, object] | None = None,
-    rng: np.random.Generator | None = None,
+    rng: np.random.Generator | int | None = None,
     evaluation_ledger: FloatArray | None = None,
     allow_repeated_evaluations: bool = True,
-) -> FloatArray:
+) -> CandidateSelection:
     """Sample a maximin design near either requested measure limit.
 
     Parameters
@@ -750,9 +900,9 @@ def sample_limit_random(
         Metric used for maximin selection from training designs.
     distance_options : mapping, optional
         Options forwarded to the distance calculation.
-    rng : numpy.random.Generator, optional
+    rng : numpy.random.Generator | int | None
         Generator controlling candidate sampling.
-
+        An integer seed creates a new generator through ``numpy.random.default_rng``.
     evaluation_ledger : ndarray or None
         Previously evaluated coordinates supplied by a learning workflow.
     allow_repeated_evaluations : bool, default=True
@@ -761,9 +911,20 @@ def sample_limit_random(
 
     Returns
     -------
-    ndarray of shape (0 or 1, n_dimensions)
-        Candidate farthest from retained training points among those passing the adaptive cutoff.
-        If none meets the maximum cutoff, return the valid candidate nearest a response boundary.
+    CandidateSelection
+        ``designs`` of shape (0 or 1, n_dimensions): the candidate farthest from retained
+        training points among those passing the adaptive cutoff. If none meets the maximum
+        cutoff, the valid candidate nearest a response boundary. The ranking is a distance,
+        so ``acquisition`` is None. A limit request defines no response region, so
+        ``is_in_requested_region`` and ``used_region_fallback`` are None (not reported).
+
+    Raises
+    ------
+    ValueError
+        If the candidate count, limits, cutoffs, growth rate, model data, ledger, or
+        sampler output is invalid, or no candidate has a finite nonnegative margin.
+    TypeError
+        If ``measure_index`` or the candidate count is not an integer.
 
     Notes
     -----
@@ -800,11 +961,11 @@ def sample_limit_random(
     good = (training_measure >= lower) & (training_measure <= upper)
     region_points = training[good] if np.any(good) else training
     region = _grown_training_box(region_points, design_space, region_growth_rate)
-    generator = np.random.default_rng() if rng is None else rng
+    generator = np.random.default_rng(rng)
     candidates = _draw_box_sample(sampling_function, region, count, generator, sampling_options)
     candidates = candidates[_novel(candidates, known)]
     if not candidates.shape[0]:
-        return candidates.copy()
+        return CandidateSelection(candidates)
     margin = _margin_to_limits(_predict_measure(model, candidates, measure_index), lower, upper)
     selected = candidates[_cutoff(margin, minimum_tolerance_cutoff, maximum_tolerance_cutoff)]
     index = select_max_distance(
@@ -814,15 +975,15 @@ def sample_limit_random(
         metric=distance_metric,
         distance_options=distance_options,
     )[0]
-    return selected[index : index + 1].copy()
+    return CandidateSelection(selected[index : index + 1])
 
 
 def sample_exploration_random(
     model: RetainedPredictionModel,
     design_space: Box,
     measure_index: int,
-    lower_limit: object,
-    upper_limit: object,
+    lower_limit: ArrayLike | None,
+    upper_limit: ArrayLike | None,
     acquisition_parameters: object,
     *,
     sampling_function: BoxSamplingFunction = uniform_design_box_sampler,
@@ -830,10 +991,10 @@ def sample_exploration_random(
     region_growth_rate: float = 0.1,
     distance_metric: str = "euclidean",
     distance_options: Mapping[str, object] | None = None,
-    rng: np.random.Generator | None = None,
+    rng: np.random.Generator | int | None = None,
     evaluation_ledger: FloatArray | None = None,
     allow_repeated_evaluations: bool = True,
-) -> FloatArray:
+) -> CandidateSelection:
     """Sample a maximin design in the requested predicted-measure region.
 
     Parameters
@@ -861,9 +1022,9 @@ def sample_exploration_random(
         SciPy distance name used for maximin selection.
     distance_options : mapping, optional
         Metric-specific settings forwarded to the distance calculation.
-    rng : numpy.random.Generator, optional
+    rng : numpy.random.Generator | int | None
         Generator controlling sampling.
-
+        An integer seed creates a new generator through ``numpy.random.default_rng``.
     evaluation_ledger : ndarray or None
         Previously evaluated coordinates supplied by a learning workflow.
     allow_repeated_evaluations : bool, default=True
@@ -872,8 +1033,20 @@ def sample_exploration_random(
 
     Returns
     -------
-    ndarray of shape (0 or 1, n_dimensions)
-        Maximin in-region candidate, or the candidate closest to the region.
+    CandidateSelection
+        ``designs`` of shape (0 or 1, n_dimensions): the maximin in-region candidate, or
+        the candidate closest to the region. ``is_in_requested_region`` labels the
+        selected row, and ``used_region_fallback`` is True when no eligible candidate
+        belonged to the region. The ranking is a distance, so ``acquisition`` is None.
+        An empty eligible pool returns no design, no labels, and no fallback.
+
+    Raises
+    ------
+    ValueError
+        If both limits are missing, a limit, the candidate count, the growth rate, the
+        model data, the ledger, or the sampler output is invalid.
+    TypeError
+        If ``measure_index`` or the candidate count is not an integer.
 
     Notes
     -----
@@ -884,6 +1057,7 @@ def sample_exploration_random(
     If none belong, choose the candidate with the smallest predicted-response distance to the
     region.
     This fallback can return a one-sided boundary point, which is outside the strict region.
+    The returned evidence reports ``is_in_requested_region`` and ``used_region_fallback``.
 
     These one-sided requests explore rejected response regions outside an acceptable interval.
     Learning these regions helps the surrogate distinguish acceptable and rejected designs.
@@ -903,11 +1077,11 @@ def sample_exploration_random(
     in_region, _ = _region_membership_and_margin(training_measure, lower, upper)
     region_points = training[in_region] if np.any(in_region) else training
     region = _grown_training_box(region_points, design_space, region_growth_rate)
-    generator = np.random.default_rng() if rng is None else rng
+    generator = np.random.default_rng(rng)
     candidates = _draw_box_sample(sampling_function, region, count, generator, sampling_options)
     candidates = candidates[_novel(candidates, known)]
     if not candidates.shape[0]:
-        return candidates.copy()
+        return CandidateSelection(candidates, used_region_fallback=False)
     candidate_measure = _predict_measure(model, candidates, measure_index)
     valid, margin = _region_membership_and_margin(candidate_measure, lower, upper)
     if np.any(valid):
@@ -919,17 +1093,25 @@ def sample_exploration_random(
             metric=distance_metric,
             distance_options=distance_options,
         )[0]
-        return valid_candidates[selected : selected + 1].copy()
+        return CandidateSelection(
+            valid_candidates[selected : selected + 1],
+            is_in_requested_region=np.array([True]),
+            used_region_fallback=False,
+        )
     selected = int(np.argmax(margin))
-    return candidates[selected : selected + 1].copy()
+    return CandidateSelection(
+        candidates[selected : selected + 1],
+        is_in_requested_region=np.array([False]),
+        used_region_fallback=True,
+    )
 
 
 def _line_inputs(
     model: RetainedPredictionModel,
     design_space: Box,
     measure_index: int,
-    lower_limit: object,
-    upper_limit: object,
+    lower_limit: ArrayLike | None,
+    upper_limit: ArrayLike | None,
     acquisition_parameters: object,
     vector_norm: float,
     selector: InitialPointSelector,
@@ -974,8 +1156,11 @@ def _line_inputs(
 
     Raises
     ------
+    TypeError
+        If the candidate count is not an integer.
     ValueError
-        If training data, limits, norm order, selected indices, or directions are invalid.
+        If the candidate count is below one, or training data, limits, norm order, selected
+        indices, or directions are invalid.
 
     Notes
     -----
@@ -1041,8 +1226,8 @@ def sample_limit_line_search(
     model: RetainedPredictionModel,
     design_space: Box,
     measure_index: int,
-    lower_limit: object,
-    upper_limit: object,
+    lower_limit: ArrayLike | None,
+    upper_limit: ArrayLike | None,
     acquisition_parameters: object,
     *,
     vector_norm: float = 2.0,
@@ -1055,10 +1240,10 @@ def sample_limit_line_search(
     maximum_tolerance_cutoff: float = 1e-1,
     distance_metric: str = "euclidean",
     distance_options: Mapping[str, object] | None = None,
-    rng: np.random.Generator | None = None,
+    rng: np.random.Generator | int | None = None,
     evaluation_ledger: FloatArray | None = None,
     allow_repeated_evaluations: bool = True,
-) -> FloatArray:
+) -> CandidateSelection:
     """Search both ray directions for predicted limit-boundary points.
 
     Parameters
@@ -1095,9 +1280,9 @@ def sample_limit_line_search(
         SciPy distance name used for the final maximin selection.
     distance_options : mapping, optional
         Metric-specific settings forwarded to the distance calculation.
-    rng : numpy.random.Generator, optional
+    rng : numpy.random.Generator | int | None
         Generator controlling start and direction choices.
-
+        An integer seed creates a new generator through ``numpy.random.default_rng``.
     evaluation_ledger : ndarray or None
         Previously evaluated coordinates supplied by a learning workflow.
     allow_repeated_evaluations : bool, default=True
@@ -1106,9 +1291,21 @@ def sample_limit_line_search(
 
     Returns
     -------
-    ndarray of shape (0 or 1, n_dimensions)
-        Candidate maximizing distance from training designs among those passing the adaptive cutoff.
-        If none meets the maximum cutoff, return the valid candidate nearest a response boundary.
+    CandidateSelection
+        ``designs`` of shape (0 or 1, n_dimensions): the candidate maximizing distance from
+        training designs among those passing the adaptive cutoff. If none meets the maximum
+        cutoff, the valid candidate nearest a response boundary. The ranking is a distance,
+        so ``acquisition`` is None. A limit request defines no response region, so
+        ``is_in_requested_region`` and ``used_region_fallback`` are None (not reported).
+
+    Raises
+    ------
+    ValueError
+        If the ray count, limits, norm order, cutoffs, model data, ledger, selected
+        indices, or directions are invalid, or no candidate has a finite nonnegative
+        margin.
+    TypeError
+        If ``measure_index`` or the ray count is not an integer.
 
     Notes
     -----
@@ -1133,7 +1330,7 @@ def sample_limit_line_search(
     A mapping stores option names and their values.
     """
 
-    generator = np.random.default_rng() if rng is None else rng
+    generator = np.random.default_rng(rng)
     training, starts, directions, lower, upper = _line_inputs(
         model,
         design_space,
@@ -1187,7 +1384,7 @@ def sample_limit_line_search(
     )
     candidates = candidates[_novel(candidates, known)]
     if not candidates.shape[0]:
-        return candidates.copy()
+        return CandidateSelection(candidates)
     margin = _margin_to_limits(_predict_measure(model, candidates, measure_index), lower, upper)
     selected_candidates = candidates[
         _cutoff(margin, minimum_tolerance_cutoff, maximum_tolerance_cutoff)
@@ -1199,15 +1396,15 @@ def sample_limit_line_search(
         metric=distance_metric,
         distance_options=distance_options,
     )[0]
-    return selected_candidates[selected : selected + 1].copy()
+    return CandidateSelection(selected_candidates[selected : selected + 1])
 
 
 def sample_exploration_line_search(
     model: RetainedPredictionModel,
     design_space: Box,
     measure_index: int,
-    lower_limit: object,
-    upper_limit: object,
+    lower_limit: ArrayLike | None,
+    upper_limit: ArrayLike | None,
     acquisition_parameters: object,
     *,
     vector_norm: float = 2.0,
@@ -1218,10 +1415,10 @@ def sample_exploration_line_search(
     direction_sampling_options: Mapping[str, object] | None = None,
     distance_metric: str = "euclidean",
     distance_options: Mapping[str, object] | None = None,
-    rng: np.random.Generator | None = None,
+    rng: np.random.Generator | int | None = None,
     evaluation_ledger: FloatArray | None = None,
     allow_repeated_evaluations: bool = True,
-) -> FloatArray:
+) -> CandidateSelection:
     """Interpolate across predicted regional chords and select maximin.
 
     Parameters
@@ -1257,9 +1454,9 @@ def sample_exploration_line_search(
         SciPy distance name used for the final maximin selection.
     distance_options : mapping, optional
         Metric-specific settings forwarded to the distance calculation.
-    rng : numpy.random.Generator, optional
+    rng : numpy.random.Generator | int | None
         Generator controlling random choices and chord interpolation.
-
+        An integer seed creates a new generator through ``numpy.random.default_rng``.
     evaluation_ledger : ndarray or None
         Previously evaluated coordinates supplied by a learning workflow.
     allow_repeated_evaluations : bool, default=True
@@ -1268,8 +1465,20 @@ def sample_exploration_line_search(
 
     Returns
     -------
-    ndarray of shape (0 or 1, n_dimensions)
-        Maximin in-region chord point, or the point closest to the region.
+    CandidateSelection
+        ``designs`` of shape (0 or 1, n_dimensions): the maximin in-region chord point, or
+        the point closest to the region. ``is_in_requested_region`` labels the selected
+        row, and ``used_region_fallback`` is True when no eligible point belonged to the
+        region. The ranking is a distance, so ``acquisition`` is None. An empty eligible
+        pool returns no design, no labels, and no fallback.
+
+    Raises
+    ------
+    ValueError
+        If both limits are missing, or the ray count, a limit, the norm order, the model
+        data, the ledger, the selected indices, or the directions are invalid.
+    TypeError
+        If ``measure_index`` or the ray count is not an integer.
 
     Notes
     -----
@@ -1293,7 +1502,7 @@ def sample_exploration_line_search(
     A mapping stores option names and their values.
     """
 
-    generator = np.random.default_rng() if rng is None else rng
+    generator = np.random.default_rng(rng)
     training, starts, directions, lower, upper = _line_inputs(
         model,
         design_space,
@@ -1348,7 +1557,7 @@ def sample_exploration_line_search(
     candidates = first + fraction * (second - first)
     candidates = candidates[_novel(candidates, known)]
     if not candidates.shape[0]:
-        return candidates.copy()
+        return CandidateSelection(candidates, used_region_fallback=False)
     valid, margin = _region_membership_and_margin(
         _predict_measure(model, candidates, measure_index), lower, upper
     )
@@ -1363,9 +1572,17 @@ def sample_exploration_line_search(
                 distance_options=distance_options,
             )[0]
         )
-        return valid_candidates[selected : selected + 1].copy()
+        return CandidateSelection(
+            valid_candidates[selected : selected + 1],
+            is_in_requested_region=np.array([True]),
+            used_region_fallback=False,
+        )
     selected = int(np.argmax(margin))
-    return candidates[selected : selected + 1].copy()
+    return CandidateSelection(
+        candidates[selected : selected + 1],
+        is_in_requested_region=np.array([False]),
+        used_region_fallback=True,
+    )
 
 
 def _single_measure_prediction(
@@ -1423,7 +1640,7 @@ def _optimized_trial_designs(
     optimizer_options: Mapping[str, object] | None,
     nonconvergence: Literal["use_candidate", "error"],
     known: FloatArray | None,
-) -> tuple[FloatArray, FloatArray]:
+) -> tuple[FloatArray, FloatArray, AcquisitionOptimizationResult]:
     """Refine every trial start and return the novel refined designs with their objectives.
 
     Parameters
@@ -1451,6 +1668,9 @@ def _optimized_trial_designs(
         Novel refined designs in trial order.
     objective : ndarray of shape (n_novel,)
         Minimized negative acquisition of each design.
+    optimizer_result : AcquisitionOptimizationResult
+        Every optimizer output in trial order, before novelty filtering, with the
+        combined convergence and work evidence. See Notes.
 
     Raises
     ------
@@ -1464,10 +1684,18 @@ def _optimized_trial_designs(
     A refinement can reach a known design. When repeats are disabled, replace a known
     refinement by its start if that start is novel. This keeps the number of trial designs
     at the trial count. Then remove the rows that remain known.
+
+    The combined record follows ``scipy_uncertainty_optimizer``, which also runs one
+    local optimization per start. ``converged`` is True only when every start reported
+    convergence, False when any start reported nonconvergence, and None otherwise.
+    Query rows and iterations are sums, or None when any start did not report them.
+    Status codes are concatenated in trial order. A coordinate-only optimizer, which
+    returns a design and an objective, reports none of this evidence.
     """
     settings = dict(optimizer_options or {})
     optimized = np.empty_like(starts)
     objective = np.empty(starts.shape[0], dtype=float)
+    reports: list[AcquisitionOptimizationResult | None] = []
     for index, start in enumerate(starts):
         optimizer_result = optimizer(
             acquisition, design_space, start, constraint, generator, **settings
@@ -1479,8 +1707,10 @@ def _optimized_trial_designs(
             if accepted.shape != (1, design_space.dimension) or optimizer_result.objective is None:
                 raise ValueError("optimizer result must contain one candidate and objective")
             candidate, candidate_objective = accepted[0], optimizer_result.objective[0]
+            reports.append(optimizer_result)
         else:
             candidate, candidate_objective = optimizer_result
+            reports.append(None)
         point = np.asarray(candidate)
         value = np.asarray(candidate_objective)
         if (
@@ -1494,21 +1724,62 @@ def _optimized_trial_designs(
         ):
             raise ValueError("optimizer must return a finite in-box point and scalar objective")
         optimized[index], objective[index] = point, float(value)
+
+    # Combine the per-start evidence before the novelty step changes any row.
+    reported = [report for report in reports if report is not None]
+    complete = len(reported) == len(reports)
+
+    def total(counts: list[int | None]) -> int | None:
+        """Sum per-start counts, or return None when any start did not report its count.
+
+        Parameters
+        ----------
+        counts : list of int or None
+            Nonnegative count of each reporting start; None marks an unreported count.
+
+        Returns
+        -------
+        int or None
+            Sum over all starts, or None when a start reported nothing or no count.
+        """
+        if not complete or any(count is None for count in counts):
+            return None
+        return sum(count for count in counts if count is not None)
+
+    if any(report.converged is False for report in reported):
+        converged: bool | None = False
+        reason = "nonconvergence"
+    elif complete and all(report.converged is True for report in reported):
+        converged = True
+        reason = "converged"
+    else:
+        converged = None
+        reason = "unreported"
+    combined = AcquisitionOptimizationResult(
+        optimized,
+        objective,
+        converged,
+        reason,
+        total([report.predictor_rows for report in reported]),
+        total([report.optimizer_iterations for report in reported]),
+        tuple(code for report in reported for code in report.status_codes),
+    )
+
     if known is not None:
         fallback = ~_novel(optimized, known) & _novel(starts, known)
         if np.any(fallback):
             optimized[fallback] = starts[fallback]
             objective[fallback] = -acquisition(starts[fallback])
     eligible = _novel(optimized, known)
-    return optimized[eligible], objective[eligible]
+    return optimized[eligible], objective[eligible], combined
 
 
 def sample_limit_optimal_acquisition(
     model: RetainedPredictionModel,
     design_space: Box,
     measure_index: int,
-    lower_limit: object,
-    upper_limit: object,
+    lower_limit: ArrayLike | None,
+    upper_limit: ArrayLike | None,
     acquisition_parameters: object,
     *,
     sampling_function: BoxSamplingFunction = uniform_design_box_sampler,
@@ -1519,10 +1790,10 @@ def sample_limit_optimal_acquisition(
     optimizer: InternalAcquisitionOptimizer = scipy_internal_acquisition_optimizer,
     optimizer_options: Mapping[str, object] | None = None,
     nonconvergence: Literal["use_candidate", "error"] = "use_candidate",
-    rng: np.random.Generator | None = None,
+    rng: np.random.Generator | int | None = None,
     evaluation_ledger: FloatArray | None = None,
     allow_repeated_evaluations: bool = True,
-) -> FloatArray:
+) -> CandidateSelection:
     """Optimize Gaussian limit acquisition from a batch of trial starts.
 
     Parameters
@@ -1555,9 +1826,9 @@ def sample_limit_optimal_acquisition(
         Accept finite in-box candidates after reported nonconvergence, or raise RuntimeError.
         Coordinate/objective-only callbacks provide no convergence evidence and remain accepted.
         Configuration and callback errors propagate under either policy.
-    rng : numpy.random.Generator, optional
+    rng : numpy.random.Generator | int | None
         Generator controlling trial starts and stochastic optimizers.
-
+        An integer seed creates a new generator through ``numpy.random.default_rng``.
     evaluation_ledger : ndarray or None
         Previously evaluated coordinates supplied by a learning workflow.
     allow_repeated_evaluations : bool, default=True
@@ -1566,8 +1837,23 @@ def sample_limit_optimal_acquisition(
 
     Returns
     -------
-    ndarray of shape (0 or 1, n_dimensions)
-        Optimized candidate with the smallest optimizer objective.
+    CandidateSelection
+        ``designs`` of shape (0 or 1, n_dimensions): the optimized candidate with the
+        smallest optimizer objective. ``acquisition`` holds its limit-acquisition value,
+        and ``optimizer_result`` combines the evidence of every trial optimization. A limit
+        request defines no response region, so ``is_in_requested_region`` and
+        ``used_region_fallback`` are None (not reported).
+
+    Raises
+    ------
+    ValueError
+        If the exploration factor, limits, trial count, model data, ledger, sampler
+        output, acquisition values, or optimizer results are invalid.
+    TypeError
+        If ``measure_index`` or ``batch_trial_size`` is not an integer, or an optimizer
+        option is unsupported.
+    RuntimeError
+        If ``nonconvergence="error"`` rejects a reported nonconvergence.
 
     Notes
     -----
@@ -1590,9 +1876,9 @@ def sample_limit_optimal_acquisition(
     upper = _limit(upper_limit, measure_index, np.inf)
     if lower > upper:
         raise ValueError("lower_limit must not exceed upper_limit")
-    count = _positive_integer(batch_trial_size, "batch_trial_size")
+    count = validate_integer(batch_trial_size, "batch_trial_size", minimum=1)
     known = _excluded_rows(evaluation_ledger, design_space, allow_repeated_evaluations)
-    generator = np.random.default_rng() if rng is None else rng
+    generator = np.random.default_rng(rng)
     starts = _draw_box_sample(sampling_function, design_space, count, generator, sampling_options)
 
     def acquisition(designs: FloatArray) -> FloatArray:
@@ -1619,7 +1905,7 @@ def sample_limit_optimal_acquisition(
             "acquisition_function",
         ).reshape(-1)
 
-    optimized, objective = _optimized_trial_designs(
+    optimized, objective, optimizer_result = _optimized_trial_designs(
         optimizer,
         acquisition,
         None,
@@ -1631,17 +1917,24 @@ def sample_limit_optimal_acquisition(
         known,
     )
     if not optimized.shape[0]:
-        return optimized.copy()
+        return CandidateSelection(
+            optimized, np.empty(0, dtype=np.float64), optimizer_result=optimizer_result
+        )
     selected = int(np.argmin(objective))
-    return optimized[selected : selected + 1].copy()
+    # The objective is the negative acquisition, so its negation is the acquisition value.
+    return CandidateSelection(
+        optimized[selected : selected + 1],
+        -objective[selected : selected + 1],
+        optimizer_result=optimizer_result,
+    )
 
 
 def sample_exploration_optimal_acquisition(
     model: RetainedPredictionModel,
     design_space: Box,
     measure_index: int,
-    lower_limit: object,
-    upper_limit: object,
+    lower_limit: ArrayLike | None,
+    upper_limit: ArrayLike | None,
     acquisition_parameters: object = None,
     *,
     sampling_function: BoxSamplingFunction = uniform_design_box_sampler,
@@ -1652,10 +1945,10 @@ def sample_exploration_optimal_acquisition(
     optimizer: InternalAcquisitionOptimizer = scipy_internal_acquisition_optimizer,
     optimizer_options: Mapping[str, object] | None = None,
     nonconvergence: Literal["use_candidate", "error"] = "use_candidate",
-    rng: np.random.Generator | None = None,
+    rng: np.random.Generator | int | None = None,
     evaluation_ledger: FloatArray | None = None,
     allow_repeated_evaluations: bool = True,
-) -> FloatArray:
+) -> CandidateSelection:
     """Optimize pure uncertainty subject to a predicted response region.
 
     Parameters
@@ -1671,6 +1964,12 @@ def sample_exploration_optimal_acquisition(
         If both are supplied, target the interval, including both boundaries.
         If only upper is supplied, target predictions at or above it.
         If only lower is supplied, target predictions at or below it.
+        If both are None, the target region is empty: the exterior of the whole real
+        line. Every candidate then violates the region. If an eligible candidate
+        remains, the result reports ``used_region_fallback=True`` and
+        ``is_in_requested_region=[False]``. The optimizer receives an infinite
+        constraint residual and can warn. The random and line-search exploration
+        samplers raise ValueError for this input instead.
     acquisition_parameters : object, optional
         Accepted for the common strategy signature and otherwise ignored.
     sampling_function : BoxSamplingFunction, optional
@@ -1692,9 +1991,9 @@ def sample_exploration_optimal_acquisition(
         Accept finite in-box candidates after reported nonconvergence, or raise RuntimeError.
         Coordinate/objective-only callbacks provide no convergence evidence and remain accepted.
         Configuration and callback errors propagate under either policy.
-    rng : numpy.random.Generator, optional
+    rng : numpy.random.Generator | int | None
         Generator controlling starts and stochastic optimization.
-
+        An integer seed creates a new generator through ``numpy.random.default_rng``.
     evaluation_ledger : ndarray or None
         Previously evaluated coordinates supplied by a learning workflow.
     allow_repeated_evaluations : bool, default=True
@@ -1703,9 +2002,26 @@ def sample_exploration_optimal_acquisition(
 
     Returns
     -------
-    ndarray of shape (0 or 1, n_dimensions)
-        Best nonviolating optimized candidate; if all violate, the optimizer's
-        lowest-objective candidate is retained.
+    CandidateSelection
+        ``designs`` of shape (0 or 1, n_dimensions): the best nonviolating optimized
+        candidate; if all violate, the optimizer's lowest-objective candidate.
+        ``acquisition`` holds its predictive uncertainty, ``is_in_requested_region`` labels
+        it with the closed constraint convention, and ``used_region_fallback`` is True when
+        every eligible candidate violated the region. ``optimizer_result`` combines the
+        evidence of every trial optimization. An empty eligible pool returns no design, no
+        labels, and no fallback.
+
+    Raises
+    ------
+    ValueError
+        If a limit, the trial count, the model data, the ledger, the sampler output, the
+        acquisition values, or the optimizer results are invalid, or the optimizer method
+        ignores constraints.
+    TypeError
+        If ``measure_index`` or ``batch_trial_size`` is not an integer, or an optimizer
+        option is unsupported.
+    RuntimeError
+        If ``nonconvergence="error"`` rejects a reported nonconvergence.
 
     Notes
     -----
@@ -1736,9 +2052,9 @@ def sample_exploration_optimal_acquisition(
     _training(model, design_space, measure_index)
     lower = None if lower_limit is None else _limit(lower_limit, measure_index, -np.inf)
     upper = None if upper_limit is None else _limit(upper_limit, measure_index, np.inf)
-    count = _positive_integer(batch_trial_size, "batch_trial_size")
+    count = validate_integer(batch_trial_size, "batch_trial_size", minimum=1)
     known = _excluded_rows(evaluation_ledger, design_space, allow_repeated_evaluations)
-    generator = np.random.default_rng() if rng is None else rng
+    generator = np.random.default_rng(rng)
     starts = _draw_box_sample(sampling_function, design_space, count, generator, sampling_options)
 
     def acquisition(designs: FloatArray) -> FloatArray:
@@ -1786,7 +2102,7 @@ def sample_exploration_optimal_acquisition(
             deficit = -deficit
         return deficit
 
-    optimized, objective = _optimized_trial_designs(
+    optimized, objective, optimizer_result = _optimized_trial_designs(
         optimizer,
         acquisition,
         constraint,
@@ -1798,9 +2114,22 @@ def sample_exploration_optimal_acquisition(
         known,
     )
     if not optimized.shape[0]:
-        return optimized.copy()
+        return CandidateSelection(
+            optimized,
+            np.empty(0, dtype=np.float64),
+            used_region_fallback=False,
+            optimizer_result=optimizer_result,
+        )
     violating = constraint(optimized) > 0
-    if not np.all(violating):
-        objective[violating] = np.inf
-    selected = int(np.argmin(objective))
-    return optimized[selected : selected + 1].copy()
+    used_fallback = bool(np.all(violating))
+    # Rank only region members unless every candidate violates the region (the fallback).
+    ranking = objective if used_fallback else np.where(violating, np.inf, objective)
+    selected = int(np.argmin(ranking))
+    # The objective is the negative acquisition, so its negation is the acquisition value.
+    return CandidateSelection(
+        optimized[selected : selected + 1],
+        -objective[selected : selected + 1],
+        is_in_requested_region=~violating[selected : selected + 1],
+        used_region_fallback=used_fallback,
+        optimizer_result=optimizer_result,
+    )

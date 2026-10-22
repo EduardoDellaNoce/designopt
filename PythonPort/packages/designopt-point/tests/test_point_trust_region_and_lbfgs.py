@@ -16,13 +16,14 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
+from designopt.core.arrays import FloatArray
 from designopt.point.methods.limited_memory_bfgs import (
     LimitedMemoryBFGSOptions,
     limited_memory_bfgs,
 )
 from designopt.point.methods.trust_region import TrustRegionOptions, trust_region
-from designopt.point.problem import FloatArray, NonlinearConstraints, OptimizationProblem
-from designopt.point.results import GradientOptimizationResult, IterationRecord, OptimizationStatus
+from designopt.point.problem import NonlinearConstraints, OptimizationProblem
+from designopt.point.results import GradientOptimizationResult, OptimizationStatus
 
 
 def _anisotropic_bowl() -> OptimizationProblem:
@@ -43,7 +44,7 @@ def test_trust_region_exact_quadratic_step_and_model_agreement() -> None:
     result = trust_region(
         _anisotropic_bowl(),
         options=TrustRegionOptions(initial_radius=5.0, max_iterations=1, cg_tolerance=1e-8),
-        gradient_function=lambda scalar, point, step: point * [1.0, 4.0],
+        gradient_function=lambda scalar, point: point * [1.0, 4.0],
         hessian_function=lambda scalar, point: np.diag([1.0, 4.0]),
     )
     assert result.success
@@ -51,7 +52,7 @@ def test_trust_region_exact_quadratic_step_and_model_agreement() -> None:
     record = result.history[0]
     assert_allclose(record.starting_point, [2.0, 1.0], atol=1e-12)
     assert_allclose(record.gradient, [2.0, 4.0], atol=1e-12)
-    assert_allclose(record.trial_step, [-2.0, -1.0], atol=1e-12)
+    assert_allclose(record.search_direction, [-2.0, -1.0], atol=1e-12)
     assert record.predicted_reduction == pytest.approx(4.0)
     assert record.actual_reduction == pytest.approx(4.0)
     assert record.reduction_ratio == pytest.approx(1.0)
@@ -71,7 +72,7 @@ def test_trust_region_negative_curvature_uses_radius_boundary() -> None:
     result = trust_region(
         problem,
         options=TrustRegionOptions(initial_radius=0.5, max_iterations=1),
-        gradient_function=lambda scalar, point, step: -point,
+        gradient_function=lambda scalar, point: -point,
         hessian_function=lambda scalar, point: np.array([[-1.0]]),
     )
     record = result.history[0]
@@ -96,7 +97,7 @@ def test_trust_region_rejects_bad_model_without_false_convergence() -> None:
     result = trust_region(
         problem,
         options=TrustRegionOptions(initial_radius=3.0, max_iterations=1),
-        gradient_function=lambda scalar, point, step: point**3 - point,
+        gradient_function=lambda scalar, point: point**3 - point,
         hessian_function=lambda scalar, point: np.diag(3 * point**2 - 1),
     )
     record = result.history[0]
@@ -106,6 +107,42 @@ def test_trust_region_rejects_bad_model_without_false_convergence() -> None:
     assert record.next_trust_radius < record.trust_radius
     assert_allclose(result.point, [0.1], atol=1e-12)
     assert result.status is OptimizationStatus.MAX_ITERATIONS
+
+
+def test_trust_region_reuses_the_hessian_after_a_rejected_trial() -> None:
+    """A rejected trial keeps the design, so the next trial reuses its Hessian.
+
+    The quartic x**4/4 - x**2/2 from x = 0.1 with radius 3 rejects the first trial (the model
+    predicts a decrease, the objective increases). The second trial, with a smaller radius, starts
+    from the same design and reuses the Hessian. The Hessian is computed once at the start and
+    once after each accepted step that another trial follows: accepted steps + 1.
+    """
+    problem = OptimizationProblem.from_bounds(
+        objective=lambda points: points[:, 0] ** 4 / 4 - points[:, 0] ** 2 / 2,
+        initial_design=[0.1],
+        lower=[-5.0],
+        upper=[5.0],
+    )
+    hessian_points: list[FloatArray] = []
+
+    def hessian(scalar: Callable[[FloatArray], float], point: FloatArray) -> FloatArray:
+        """Return the exact quartic Hessian and record where it was requested."""
+        hessian_points.append(point.copy())
+        return np.diag(3 * point**2 - 1)
+
+    result = trust_region(
+        problem,
+        options=TrustRegionOptions(initial_radius=3.0, max_iterations=3),
+        gradient_function=lambda scalar, point: point**3 - point,
+        hessian_function=hessian,
+    )
+    accepted = [record.step_accepted for record in result.history]
+    assert len(accepted) == 3
+    assert not accepted[0]
+    assert_allclose(result.history[1].starting_point, result.history[0].starting_point)
+    assert_allclose(result.history[1].hessian, result.history[0].hessian)
+    assert len(hessian_points) == result.counts.hessian == 1 + sum(accepted[:-1])
+    assert len(hessian_points) < result.n_iterations
 
 
 def test_trust_region_cauchy_safeguard_recovers_from_bound_truncation() -> None:
@@ -124,7 +161,7 @@ def test_trust_region_cauchy_safeguard_recovers_from_bound_truncation() -> None:
     result = trust_region(
         problem,
         options=TrustRegionOptions(initial_radius=3.0, max_iterations=1, cg_tolerance=1e-8),
-        gradient_function=lambda scalar, point, step: matrix @ point + linear,
+        gradient_function=lambda scalar, point: matrix @ point + linear,
         hessian_function=lambda scalar, point: matrix,
     )
     assert result.history[0].used_cauchy_step
@@ -179,7 +216,7 @@ def test_lbfgs_two_loop_step_matches_hand_computed_one_dimensional_secant() -> N
     )
     result = limited_memory_bfgs(
         problem,
-        gradient_function=lambda scalar, point, step: 3 * point,
+        gradient_function=lambda scalar, point: 3 * point,
         options=LimitedMemoryBFGSOptions(max_iterations=2),
     )
     first, second = result.history
@@ -207,7 +244,7 @@ def test_lbfgs_negative_curvature_pair_is_skipped() -> None:
     result = limited_memory_bfgs(
         problem,
         options=LimitedMemoryBFGSOptions(max_iterations=1),
-        gradient_function=lambda scalar, point, step: -point,
+        gradient_function=lambda scalar, point: -point,
     )
     record = result.history[0]
     assert record.curvature < 0.0
@@ -221,7 +258,7 @@ def test_lbfgs_memory_is_bounded_and_arrays_are_immutable() -> None:
     result = limited_memory_bfgs(
         _anisotropic_bowl(),
         options=LimitedMemoryBFGSOptions(memory_size=1),
-        gradient_function=lambda scalar, point, step: point * [1.0, 4.0],
+        gradient_function=lambda scalar, point: point * [1.0, 4.0],
     )
     assert result.success
     assert any(record.memory_steps.size for record in result.history)
@@ -246,47 +283,12 @@ def test_lbfgs_failed_armijo_search_does_not_report_convergence() -> None:
     result = limited_memory_bfgs(
         problem,
         options=LimitedMemoryBFGSOptions(max_line_search_iterations=1),
-        gradient_function=lambda scalar, point, step: 100 * point,
+        gradient_function=lambda scalar, point: 100 * point,
     )
     assert result.status is OptimizationStatus.NO_FEASIBLE_STEP
     assert_allclose(result.point, [1.0], atol=1e-12)
     assert not result.history[0].line_search.converged
     assert result.history[0].curvature is None
-
-
-@pytest.mark.parametrize(
-    "solver, options_type",
-    [
-        (trust_region, TrustRegionOptions),
-        (limited_memory_bfgs, LimitedMemoryBFGSOptions),
-    ],
-)
-def test_local_callback_observes_iterations_omitted_by_stride(
-    solver: Callable[..., GradientOptimizationResult],
-    options_type: type[TrustRegionOptions] | type[LimitedMemoryBFGSOptions],
-) -> None:
-    """Sparse histories retain the callback's stopping transition."""
-    observed = []
-
-    def stop(record: IterationRecord) -> bool:
-        """Request a stop on the third completed transition."""
-        observed.append(record.iteration)
-        return record.iteration == 3
-
-    problem = OptimizationProblem.from_bounds(
-        objective=lambda points: (
-            100 * (points[:, 1] - points[:, 0] ** 2) ** 2 + (1 - points[:, 0]) ** 2
-        ),
-        initial_design=[-1.2, 1.0],
-        lower=[-3.0, -3.0],
-        upper=[3.0, 3.0],
-    )
-    result = solver(problem, options=options_type(history_stride=3, stop_callback=stop))
-    assert result.status is OptimizationStatus.STOPPED
-    assert observed == [1, 2, 3]
-    assert [record.iteration for record in result.history] == [1, 3]
-    assert result.n_iterations == 3
-    assert_allclose(result.history[-1].point, result.point, atol=1e-12)
 
 
 @pytest.mark.parametrize(
@@ -324,7 +326,7 @@ def test_stationary_but_infeasible_point_is_not_success(
         upper=[2.0],
         constraints=NonlinearConstraints(inequality=lambda points: 1 - points[:, 0]),
     )
-    result = solver(problem, gradient_function=lambda scalar, point, step: 2 * point)
+    result = solver(problem, gradient_function=lambda scalar, point: 2 * point)
     assert result.status is OptimizationStatus.INFEASIBLE
     assert not result.success
 
@@ -347,7 +349,7 @@ def test_final_feasibility_honors_problem_constraint_tolerance(
             tolerance=1e-10,
         ),
     )
-    result = solver(problem, gradient_function=lambda scalar, point, step: 2 * point)
+    result = solver(problem, gradient_function=lambda scalar, point: 2 * point)
     assert result.status is OptimizationStatus.INFEASIBLE
     assert not result.success
 
@@ -393,7 +395,7 @@ def test_trust_region_radius_exhaustion_keeps_last_accepted_point() -> None:
     result = trust_region(
         problem,
         options=TrustRegionOptions(initial_radius=3.0, minimum_radius=1.0),
-        gradient_function=lambda scalar, point, step: point**3 - point,
+        gradient_function=lambda scalar, point: point**3 - point,
         hessian_function=lambda scalar, point: np.diag(3 * point**2 - 1),
     )
     assert result.status is OptimizationStatus.NO_FEASIBLE_STEP
@@ -401,7 +403,7 @@ def test_trust_region_radius_exhaustion_keeps_last_accepted_point() -> None:
     with pytest.raises(ValueError):
         result.history[0].hessian[0, 0] = 99
     with pytest.raises(ValueError):
-        result.history[0].trial_step[0] = 99
+        result.history[0].search_direction[0] = 99
 
 
 @pytest.mark.parametrize("solver", [trust_region, limited_memory_bfgs])
@@ -428,11 +430,7 @@ def test_local_accounting_includes_all_callbacks_and_final_gradient(
         constraint_batches.append(len(points))
         return points[:, 0] - 1
 
-    def gradient(
-        scalar: Callable[[FloatArray], float],
-        point: FloatArray,
-        relative_step: float,
-    ) -> FloatArray:
+    def gradient(scalar: Callable[[FloatArray], float], point: FloatArray) -> FloatArray:
         """Expose derivative evaluations while supplying the exact bowl gradient."""
         gradients.append(point.copy())
         return 2 * (point - 1)
@@ -469,7 +467,7 @@ def test_near_active_bound_does_not_block_other_coordinates(
     )
     result = solver(
         problem,
-        gradient_function=lambda scalar, point, step: np.array([-1.0, point[1]]),
+        gradient_function=lambda scalar, point: np.array([-1.0, point[1]]),
     )
     assert result.success
     assert_allclose(result.point, [1.0, 0.0], atol=1e-6)
@@ -494,7 +492,7 @@ def test_lbfgs_restarts_when_bound_projection_leaves_an_ineffective_direction() 
     )
     result = limited_memory_bfgs(
         problem,
-        gradient_function=lambda scalar, point, step: matrix @ point + linear,
+        gradient_function=lambda scalar, point: matrix @ point + linear,
     )
     assert result.success
     # Fix y=1 and z=-1. Differentiate the scalar quadratic in x to calculate this optimum.

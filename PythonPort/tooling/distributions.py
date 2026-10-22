@@ -1,8 +1,7 @@
-"""Identify publishable projects and release archives, and record archive checksums.
+"""Identify buildable projects and their wheel and source archives.
 
-Project metadata determines release eligibility. Archive names identify each
-distribution and its version. A ``SHA256SUMS`` file records the digest of each archive
-that the package checks built and tested.
+Project metadata determines which projects the package checks build. Archive names identify
+each distribution and its version, so the package verdict can confirm a complete archive set.
 
 A distribution is an installable project with its own metadata and version.
 Its import packages can have different names from the distribution installed by pip.
@@ -13,8 +12,6 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-import hashlib
-import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,8 +20,6 @@ from packaging.utils import parse_sdist_filename, parse_wheel_filename
 from packaging.version import Version
 
 from tooling.workspace import discover_workspace
-
-CHECKSUM_FILE = "SHA256SUMS"
 
 
 @dataclass(frozen=True)
@@ -153,59 +148,3 @@ def matching_artifact_pairs(filenames: Iterable[str], projects: Iterable[str]) -
         len({version for name, _, version in identities if name == project}) == 1
         for project in required_projects
     )
-
-
-def _sha256(path: Path) -> str:
-    """Return the hexadecimal SHA-256 digest of a file's bytes."""
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
-
-
-def write_checksums(directory: Path, archives: Iterable[Path]) -> Path:
-    """Write the SHA-256 digest of each archive to ``directory/SHA256SUMS``.
-
-    Each line holds 64 hexadecimal digits, two spaces, and the archive file name, sorted by
-    name. This is the format of the ``sha256sum`` program, so ``sha256sum -c SHA256SUMS``
-    can check the archives without this repository. Lines end with a line feed on every
-    platform. SHA-256 (Secure Hash Algorithm, 256-bit) gives a digest that changes when
-    any byte of the file changes.
-    """
-    ordered = sorted(archives, key=lambda path: path.name)
-    target = directory / CHECKSUM_FILE
-    target.write_bytes("".join(f"{_sha256(path)}  {path.name}\n" for path in ordered).encode())
-    return target
-
-
-def verified_archives(directory: Path) -> dict[str, str]:
-    """Return the archive names and digests that ``directory/SHA256SUMS`` lists.
-
-    Read each listed archive from ``directory`` and compare its digest with the record.
-
-    Raises
-    ------
-    ValueError
-        If the list is empty or malformed, names a path instead of a file name, names a
-        missing file, or records a digest that differs from the file's bytes.
-    OSError
-        If the list or an archive cannot be read.
-
-    Notes
-    -----
-    A match shows that the files are the bytes that the package checks recorded.
-    It does not show who produced the files: the checksum file has no signature.
-    """
-    records: dict[str, str] = {}
-    for line in (directory / CHECKSUM_FILE).read_text(encoding="utf-8").splitlines():
-        match = re.fullmatch(r"([0-9a-f]{64}) [ *](.+)", line)
-        if match is None or Path(match[2]).name != match[2] or match[2] in records:
-            raise ValueError(f"{CHECKSUM_FILE} has an invalid line: {line!r}")
-        records[match[2]] = match[1]
-    if not records:
-        raise ValueError(f"{CHECKSUM_FILE} lists no archives")
-    for name, digest in records.items():
-        archive = directory / name
-        if not archive.is_file():
-            raise ValueError(f"{CHECKSUM_FILE} names a missing archive: {name}")
-        if _sha256(archive) != digest:
-            raise ValueError(f"Archive bytes differ from {CHECKSUM_FILE}: {name}")
-    return records

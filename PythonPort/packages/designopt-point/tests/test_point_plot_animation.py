@@ -11,7 +11,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import pickle
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -30,20 +30,6 @@ from designopt.point.plotting import (
     SliderOptions,
     plot_create_gif_video_slider,
 )
-
-
-@pytest.fixture(autouse=True)
-def owned_figures() -> Iterator[None]:
-    """Close only the figures that the current test creates.
-
-    Cleanup runs after success or failure. Figures that existed before the test stay open.
-    """
-    existing = set(plt.get_fignums())
-    try:
-        yield
-    finally:
-        for number in set(plt.get_fignums()) - existing:
-            plt.close(number)
 
 
 @pytest.mark.parametrize(("fps", "duration_ms"), [(5.0, 200), (2.5, 400)])

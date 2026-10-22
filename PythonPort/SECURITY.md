@@ -31,9 +31,12 @@ Pickle and joblib can reconstruct Python objects and execute code while loading.
   before they create the related data.
 - An Excel workbook is a ZIP archive containing Extensible Markup Language (XML) files.
   The `io` extra, an optional dependency group, uses OpenPyXL in read-only mode and defusedxml for workbook-theme XML.
-- X-Ray checks archive, worksheet, and expansion limits before reading a workbook.
+- The X-Ray workbook reader applies `InputLimits` (file, archive, expansion, worksheet, text, and literal limits)
+  and the X-Ray sheet-count and theme-size limits before it reads worksheet data.
   `XRayResourceLimits`, `XRayWorkPlan`, and `XRayOptimizationWorkPlan` check planned projection and optimization work
-  before the evaluator is called or owned arrays are allocated.
+  before the evaluator is called or owned arrays are allocated. Exports check their row and byte limits before
+  they publish a file, and the background job stops at its next check after its wall-time deadline.
+  A caller sets a larger X-Ray limit directly; no confirmation text, trusted destination, or absolute cap applies.
 - Comma-separated values (CSV) exports prefix formula-like text so spreadsheet applications do not run it as a formula by default.
 - Run archives require source and destination paths contained within their permitted roots.
   They reject path collisions, nested links, and reparse points.
@@ -69,4 +72,4 @@ The source-example scripts are outside this scan.
 `run_pre_release_checks.py --release-support` runs the security session and retains its log.
 A pass records evidence from the rules and advisory data available when the checks ran.
 It does not guarantee that the code or dependency graph has no vulnerabilities.
-[CONTRIBUTING.md](CONTRIBUTING.md#publish) explains the release checks and the publish step.
+[CONTRIBUTING.md](CONTRIBUTING.md#qualify-a-candidate) explains the package and release-support checks.

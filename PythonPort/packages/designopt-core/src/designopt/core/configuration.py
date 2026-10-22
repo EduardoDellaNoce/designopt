@@ -23,6 +23,7 @@ from types import MappingProxyType
 from typing import Literal, cast
 
 import numpy as np
+from numpy.typing import NDArray
 
 from .arrays import _FrozenMapping, snapshot_value
 
@@ -47,6 +48,12 @@ def capture_configuration(value: object) -> ConfigurationCapture:
     tuple[object, bool]
         Independent comparable input description and whether every visited input is
         verifiable. Unknown objects and callbacks remain descriptive references.
+
+    Raises
+    ------
+    TypeError
+        If a ``configuration_snapshot()`` declaration returns a completeness flag that is
+        not Boolean.
 
     Notes
     -----
@@ -76,21 +83,29 @@ def configuration_status(
 
     Parameters
     ----------
-    current, producing : ConfigurationCapture, optional
-        Captured inputs and their verification flags. None means no producing record.
+    current : ConfigurationCapture
+        Capture of the inputs now in use, from :func:`capture_configuration`.
+    producing : ConfigurationCapture or None
+        Capture of the inputs that produced a stored result. None means no producing record.
 
     Returns
     -------
     dict[str, bool | str]
-        Matching and changed-input flags, provenance confidence, availability, and a
-        freshness category. Unknown hidden state is not a known input change.
+        Six entries. ``producing_inputs_available``, ``inputs_match``, ``inputs_changed``,
+        ``provenance_verifiable``, and ``results_are_stale`` are Boolean flags.
+        ``freshness`` is one of ``"unavailable_producing_inputs"``, ``"changed_inputs"``,
+        ``"matching_unverifiable_inputs"``, ``"matching_verified_inputs"``, or
+        ``"unverifiable_producing_inputs"``. Unknown hidden state is not a known input
+        change.
 
     Notes
     -----
     Compare independent input descriptions. Array fingerprints make equality independent
-    of array truth-value rules. False changed-input status alone does not certify freshness.
-    Class tokens apply within one capture session. Foreign or older serialized descriptions
-    provide unavailable identity evidence, rather than a known input change.
+    of array truth-value rules. False changed-input status alone does not certify freshness;
+    only ``"matching_verified_inputs"`` does. Class tokens apply within one capture session
+    and one process. A description from another session or process gives the category
+    ``"unverifiable_producing_inputs"``: its identity evidence is unavailable, which is not a
+    known input change.
     """
     available = producing is not None
     local_identity = producing is not None and all(
@@ -302,13 +317,26 @@ def clone_configuration[T](value: T) -> T:
     Returns
     -------
     T
-        Independent supported value copy, declared model clone, or borrowed unknown object.
+        Declared model clone, independent copy of a supported container with the same
+        concrete type, or the same borrowed object.
+
+    Raises
+    ------
+    TypeError
+        If a declared ``clone_configuration()`` returns an object of another class.
 
     Notes
     -----
-    Never reconstruct arbitrary models as base classes. Borrow opaque collaborators so
-    their overridden behavior remains intact. Their hidden state remains unverifiable.
-    Container values deeper than 16 levels remain borrowed and unverifiable.
+    Copy only the exact container types that :func:`capture_configuration` reads: ``dict``,
+    ``list``, ``tuple``, ``types.MappingProxyType``, the core read-only mapping, and plain
+    ``numpy.ndarray``. An object array (data type ``object``) copies each element by these
+    same rules. A subclass of these types, such as a dictionary subclass that overrides
+    item access or a named tuple, is borrowed. Rebuilding it as its base type would remove its
+    overridden behavior and change the inputs that a model receives. A copy keeps the concrete
+    container type, so a capture of the clone equals a capture of the original.
+    Borrow opaque collaborators so their overridden behavior remains intact. Their hidden
+    state remains unverifiable. Container values deeper than 16 levels remain borrowed and
+    unverifiable.
     """
     return cast(T, _clone(value, 0))
 
@@ -326,8 +354,11 @@ def _clone(value: object, depth: int) -> object:
     Returns
     -------
     object
-        Exact-class declared clone, copied dictionary or list, or tuple for other sequences.
-        Other mappings use owned snapshot storage. Unsupported values remain borrowed.
+        Exact-class declared clone; a copied ``dict``, ``list``, ``tuple``,
+        ``MappingProxyType``, or core read-only mapping of the same concrete type; or an
+        independent read-only copy of a plain NumPy array. An object array (data type
+        ``object``) copies each element by these same rules. Every other value, including a
+        subclass of a supported container, is the same borrowed object.
 
     Raises
     ------
@@ -336,9 +367,10 @@ def _clone(value: object, depth: int) -> object:
 
     Notes
     -----
-    Structural container copies isolate supported entries. They do not certify hidden
-    subclass state. Explicit model cloning preserves the declared implementation instead
-    of reconstructing it as a base class.
+    The exact type checks match :func:`_capture`. Copies isolate the supported entries, and
+    the unchanged concrete types keep the clone's capture equal to the original capture.
+    Explicit model cloning preserves the declared implementation instead of reconstructing it
+    as a base class.
     """
     if depth > 16:
         return value
@@ -348,18 +380,45 @@ def _clone(value: object, depth: int) -> object:
         if type(copied) is not type(value):
             raise TypeError("clone_configuration must preserve the original model class")
         return copied
-    if isinstance(value, Mapping):
-        copied_values = {key: _clone(item, depth + 1) for key, item in value.items()}
-        return copied_values if isinstance(value, dict) else snapshot_value(copied_values)
-    if isinstance(value, list):
-        return [_clone(item, depth + 1) for item in value]
-    if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
-        return tuple(_clone(item, depth + 1) for item in value)
-    return snapshot_value(value)
+    if type(value) in (dict, MappingProxyType, _FrozenMapping):
+        mapping = cast(Mapping[object, object], value)
+        copied_values = {key: _clone(item, depth + 1) for key, item in mapping.items()}
+        if type(value) is dict:
+            return copied_values
+        if type(value) is MappingProxyType:
+            return MappingProxyType(copied_values)
+        return _FrozenMapping(copied_values)
+    if type(value) is list:
+        return [_clone(item, depth + 1) for item in cast(list[object], value)]
+    if type(value) is tuple:
+        return tuple(_clone(item, depth + 1) for item in cast(tuple[object, ...], value))
+    if type(value) is np.ndarray and value.dtype.kind == "O":
+        # _capture reads each element of an object array with these exact type rules.
+        # snapshot_value would freeze a dict element and turn a list element into a tuple.
+        # The original data type keeps any dtype metadata that a model can read.
+        copied_array = cast(NDArray[np.object_], np.empty(value.shape, dtype=value.dtype))
+        for index in np.ndindex(value.shape):
+            copied_array[index] = _clone(value[index], depth + 1)
+        copied_array.setflags(write=False)
+        return copied_array
+    if type(value) is np.ndarray:
+        return snapshot_value(value)
+    return value
 
 
 def _type_name(value: object) -> str:
-    """Describe an object class without retaining an executable object reference."""
+    """Describe an object class without retaining an executable object reference.
+
+    Parameters
+    ----------
+    value : object
+        Value whose concrete class is described.
+
+    Returns
+    -------
+    str
+        ``"module.QualifiedName"`` of the concrete class.
+    """
     return f"{type(value).__module__}.{type(value).__qualname__}"
 
 
@@ -391,7 +450,16 @@ def _type_identity(value: object) -> tuple[str, str]:
         token = uuid.uuid4().hex
 
         def release(reference: weakref.ReferenceType[type[object]]) -> None:
-            """Remove only the expired class entry, including address reuse cases."""
+            """Remove only the expired class entry, including address reuse cases.
+
+            Python calls this weak-reference callback after the class is garbage collected.
+
+            Parameters
+            ----------
+            reference : weakref.ReferenceType
+                The expired weak reference. The entry is removed only when it still stores
+                this reference, so a new class at a reused address keeps its token.
+            """
             with _CLASS_TOKEN_LOCK:
                 entry = _CLASS_TOKENS.get(address)
                 if entry is not None and entry[0] is reference:

@@ -25,7 +25,8 @@ def _staged_export(folder: Path, *, maximum_bytes: int) -> Iterator[Path]:
     folder : pathlib.Path
         New destination folder. Its parent is created when needed.
     maximum_bytes : int
-        Maximum combined file size accepted before commitment.
+        Largest combined file size, in bytes, accepted before commitment. The caller passes
+        the positive domain limit ``maximum_output_bytes``.
 
     Yields
     ------
@@ -45,9 +46,9 @@ def _staged_export(folder: Path, *, maximum_bytes: int) -> Iterator[Path]:
     -----
     Reject an existing destination before allocating staging. Check the combined byte count
     after writing, then rename the complete folder. The finally block owns staging cleanup
-    from allocation onward, including cancellation and unexpected writer failures.
-    Staging and destination share a parent so commitment uses a directory rename rather than
-    copying partially completed files. Exceptions raised by writers propagate after cleanup.
+    from allocation onward, including cancellation and unexpected writer failures. Staging
+    and destination share a parent so commitment uses a directory rename rather than copying
+    partially completed files. Exceptions raised by writers propagate after cleanup.
     """
     if folder.exists():
         raise FileExistsError(f"X-Ray save destination already exists: {folder}")

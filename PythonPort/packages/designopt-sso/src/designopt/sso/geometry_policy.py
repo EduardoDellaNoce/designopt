@@ -51,6 +51,7 @@ class GeometryEvidence:
 @dataclass(frozen=True, slots=True)
 class GeometryWorkPolicy:
     """Bound geometry cells and optional convex comparison work.
+
     Geometry cells are coordinate intervals and their multidimensional combinations used to compare
     region membership.
 

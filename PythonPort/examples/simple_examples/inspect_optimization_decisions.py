@@ -1,10 +1,12 @@
-"""Solve known point-optimization problems and print selected decisions from seven methods.
+"""Solve known point-optimization problems and print selected decisions from nine methods.
 
 Run from PythonPort with ``python examples/simple_examples/inspect_optimization_decisions.py``.
-The bounded quadratic has minimum [0.25, -0.5]. An equality fixes the constrained design
-at one.
+The bounded quadratic has minimum [0.25, -0.5]. An equality fixes the constrained design at one.
+The one-variable Forrester function ``(6x - 2)**2 * sin(12x - 4)`` on ``[0, 1]`` has its
+global minimum near x = 0.7572 with value -6.0207, and a second, local minimum near x = 0.14.
 The residual problem fits a line with slope two and intercept one.
 These formula-based results let the histories illustrate each method's decisions.
+Pass ``figure_folder`` to :func:`run` to save the population-stage and Bayesian views.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -12,8 +14,10 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import cast
 
+import matplotlib.pyplot as plt
 import numpy as np
 
 from designopt.point.least_squares import LeastSquaresProblem
@@ -21,10 +25,20 @@ from designopt.point.methods.augmented_lagrangian import (
     AugmentedLagrangianIteration,
     augmented_lagrangian,
 )
+from designopt.point.methods.bayesian_optimization import (
+    BayesianIteration,
+    BayesianOptions,
+    bayesian_optimization,
+)
 from designopt.point.methods.covariance_matrix_adaptation import (
     CovarianceMatrixAdaptationIteration,
     CovarianceMatrixAdaptationOptions,
     covariance_matrix_adaptation,
+)
+from designopt.point.methods.differential_evolution import (
+    DifferentialEvolutionIteration,
+    DifferentialEvolutionOptions,
+    differential_evolution,
 )
 from designopt.point.methods.gauss_newton import GaussNewtonIteration, gauss_newton
 from designopt.point.methods.levenberg_marquardt import (
@@ -37,16 +51,22 @@ from designopt.point.methods.limited_memory_bfgs import (
 )
 from designopt.point.methods.nelder_mead import NelderMeadIteration, nelder_mead
 from designopt.point.methods.trust_region import TrustRegionIteration, trust_region
+from designopt.point.plotting import (
+    PlotResult,
+    plot_bayesian_progress_1d,
+    plot_population_progress,
+)
 from designopt.point.problem import NonlinearConstraints, OptimizationProblem
 from designopt.point.results import OptimizationResult
 
 
-def run() -> dict[str, OptimizationResult]:
-    """Return seven optimizer results and print selected retained decisions.
+def run(*, figure_folder: str | Path | None = None) -> dict[str, OptimizationResult]:
+    """Return nine optimizer results and print selected retained decisions.
 
     Use known bounded, constrained, and least-squares problems to explain the histories.
-    Covariance matrix adaptation evolution strategy (CMA-ES) uses a local seeded (using
-    a specified random-generator initial value) generator.
+    Covariance matrix adaptation evolution strategy (CMA-ES), differential evolution, and
+    Bayesian optimization draw random numbers. Each starts its own generator from a fixed
+    seed, so every run prints the same decisions.
     Limited-memory Broyden-Fletcher-Goldfarb-Shanno (L-BFGS) retains curvature
     information through vector pairs: design steps and their gradient changes.
     Curvature describes how the gradient changes as the design moves.
@@ -56,12 +76,20 @@ def run() -> dict[str, OptimizationResult]:
     which expands compatible length-one array axes. This vectorized residual callback
     computes a complete batch through array arithmetic.
 
+    Parameters
+    ----------
+    figure_folder : str or pathlib.Path, optional
+        Existing folder that receives Portable Network Graphics (PNG) files from two library
+        views. ``differential_evolution_stages.png`` shows the mutation, donor,
+        recombination, and selection stages of the last differential-evolution generation.
+        ``bayesian_frame_<n>.png`` shows the surrogate, its uncertainty, and the expected
+        improvement before and after each Bayesian iteration; frame 0 shows the initial data.
+        Omitted draws no figure. Each figure is closed after saving, also after an error.
+
     Returns
     -------
     dict[str, OptimizationResult]
-        Results by method name, with immutable (cannot be changed) histories for further
-        exploration.
-        CMA-ES uses a local seeded generator so the example is repeatable.
+        Results by method name, with read-only histories for further exploration.
 
     Notes
     -----
@@ -79,6 +107,16 @@ def run() -> dict[str, OptimizationResult]:
     parameters can be determined from these observations.
     Levenberg-Marquardt adds damping to this solve. More damping gives a more cautious step;
     the before/after values show the response to the trial's agreement with the residual model.
+    Differential evolution builds each trial from a donor, the sum of one population member
+    and the scaled difference of two others. A trial replaces its target only when it is
+    strictly better; the accepted count shows how many trials survived selection.
+    Bayesian optimization fits a Gaussian-process surrogate to the observed objective values
+    and evaluates next where the expected improvement over the best value is largest. The
+    expected improvement averages the possible improvements under the surrogate prediction.
+    It is large where the prediction is low or uncertain, so the search balances the use of
+    the current model against the exploration of unknown regions. The Forrester function has a
+    local minimum that can attract a purely local search.
+    The surrogate views need ``retain_surrogates=True``, the default of ``BayesianOptions``.
     """
     box_problem = OptimizationProblem.from_bounds(
         objective=lambda points: np.sum((points - [0.25, -0.5]) ** 2, axis=1),
@@ -91,7 +129,7 @@ def run() -> dict[str, OptimizationResult]:
     simplex = nelder_mead(box_problem)
     evolution = covariance_matrix_adaptation(
         box_problem,
-        options=CovarianceMatrixAdaptationOptions(generator=np.random.default_rng(8)),
+        options=CovarianceMatrixAdaptationOptions(rng=8),
     )
     # The original objective is retained separately from each augmented objective.
     constrained_problem = OptimizationProblem.from_bounds(
@@ -102,6 +140,23 @@ def run() -> dict[str, OptimizationResult]:
         constraints=NonlinearConstraints(equality=lambda points: points[:, :1] - 1.0),
     )
     constrained = augmented_lagrangian(constrained_problem)
+    evolution_stages = differential_evolution(
+        box_problem,
+        options=DifferentialEvolutionOptions(population_size=12, max_iterations=30, rng=5),
+    )
+    # The Forrester et al. (2008) function; a fine grid locates its minimum at 0.7572.
+    line_problem = OptimizationProblem.from_bounds(
+        objective=lambda points: (
+            (6.0 * points[:, 0] - 2.0) ** 2 * np.sin(12.0 * points[:, 0] - 4.0)
+        ),
+        initial_design=[0.5],
+        lower=[0.0],
+        upper=[1.0],
+    )
+    bayesian = bayesian_optimization(
+        line_problem,
+        options=BayesianOptions(max_iterations=6, initial_evaluations=4, rng=3),
+    )
 
     # Each row is a parameter set; each residual column corresponds to a datum.
     observations = np.array([1.0, 3.0, 5.0])
@@ -120,6 +175,8 @@ def run() -> dict[str, OptimizationResult]:
         "limited-memory-bfgs": limited_memory,
         "nelder-mead": simplex,
         "cma-es": evolution,
+        "differential-evolution": evolution_stages,
+        "bayesian-optimization": bayesian,
         "augmented-lagrangian": constrained,
         "gauss-newton": gauss,
         "levenberg-marquardt": damped,
@@ -145,6 +202,21 @@ def run() -> dict[str, OptimizationResult]:
     print(
         "CMA-ES: normalized covariance eigenvalues", np.linalg.eigvalsh(evolution_step.covariance)
     )
+    print("Differential evolution: a trial replaces its target only when it is better.")
+    generation = cast(DifferentialEvolutionIteration, evolution_stages.history[-1])
+    print(
+        "Differential evolution: trials accepted in the last generation",
+        int(np.count_nonzero(generation.accepted)),
+        "of",
+        generation.accepted.size,
+    )
+    print("Bayesian optimization: the next design maximizes the expected improvement.")
+    acquisition = cast(BayesianIteration, bayesian.history[0])
+    print(
+        "Bayesian optimization: first evaluated design and the largest expected improvement",
+        acquisition.evaluated_points[0],
+        float(np.max(acquisition.predicted_improvement)),
+    )
     print("Augmented Lagrangian: the multiplier keeps x=1 while the objective favors x=2.")
     multiplier_step = cast(AugmentedLagrangianIteration, constrained.history[-1])
     print("Augmented Lagrangian: equality multiplier", multiplier_step.equality_multipliers)
@@ -162,6 +234,22 @@ def run() -> dict[str, OptimizationResult]:
         damped_step.damping,
         damped_step.next_damping,
     )
+    if figure_folder is not None:
+        folder = Path(figure_folder)
+        stages = plot_population_progress(evolution_stages, stage="differential_evolution")
+        if not isinstance(stages, PlotResult):
+            raise TypeError("a static population view must return a PlotResult")
+        try:
+            stages.figure.savefig(folder / "differential_evolution_stages.png", dpi=150)
+        finally:
+            plt.close(stages.figure)
+        frames = plot_bayesian_progress_1d(bayesian)
+        try:
+            for index, frame in enumerate(frames):
+                frame.figure.savefig(folder / f"bayesian_frame_{index}.png", dpi=150)
+        finally:
+            for frame in frames:
+                plt.close(frame.figure)
     return results
 
 

@@ -1,8 +1,9 @@
-"""Validate acquisition candidates and retain optimizer completion information.
+"""Validate acquisition candidates and retain optimizer completion and selection evidence.
 
 A bounded finite candidate can remain useful when optimization reaches an iteration limit.
 Keep candidate coordinates separate from convergence status and apply the selected acceptance
-policy.
+policy. A selection record keeps the selected designs together with the evidence of how they
+were chosen.
 
 An acquisition function assigns each proposed design a score for choosing the next
 expensive evaluation.
@@ -21,7 +22,7 @@ from typing import Literal
 
 import numpy as np
 
-from designopt.core.arrays import FloatArray, ImmutableArrayRecord
+from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord
 from designopt.core.geometry import Box
 from designopt.surrogate.model_protocols import _real_numeric_array
 
@@ -45,8 +46,17 @@ class AcquisitionOptimizationResult(ImmutableArrayRecord):
         Reported actual objective query rows and optimizer iterations; None
         signals unavailable accounting for a custom implementation.
     status_codes : tuple of int, default=()
-        Implementation status for each local optimization, in optimizer invocation
-        order. An empty tuple means no implementation statuses were reported.
+        Implementation status of each local optimization that reported one, in optimizer
+        invocation order. An empty tuple means no implementation statuses were reported.
+
+    Raises
+    ------
+    ValueError
+        If designs are not a finite matrix, the objective is not one finite value per
+        design, a count is negative or not an integer, or a status code is not an
+        integer.
+    TypeError
+        If ``converged`` is neither bool nor None.
 
     Notes
     -----
@@ -86,6 +96,97 @@ class AcquisitionOptimizationResult(ImmutableArrayRecord):
                 raise ValueError(f"{name} must be a nonnegative integer or None")
         if any(isinstance(code, bool) or not isinstance(code, int) for code in self.status_codes):
             raise ValueError("status_codes must contain integer backend statuses")
+        ImmutableArrayRecord.__post_init__(self)
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class CandidateSelection(ImmutableArrayRecord):
+    """Retain selected designs with their acquisition values and selection evidence.
+
+    Top-down candidate strategies and the six regional samplers return this record.
+    ``train_top_down`` evaluates the selected designs and keeps the record in its round
+    trace. Fields that a selection rule does not compute stay None, which means
+    unavailable, not zero or false.
+
+    Parameters
+    ----------
+    designs : ndarray of shape (n_selected, n_dimensions)
+        Finite selected designs, one per row. Zero rows mean that no eligible design
+        remained.
+    acquisition : ndarray of shape (n_selected,), optional
+        Finite acquisition value of each selected design. None means that the selection
+        rule computed no acquisition value, for example a ranking by distance from the
+        training designs.
+    candidates : ndarray of shape (n_candidates, n_dimensions), optional
+        Saved candidate pool. Save it together with ``candidate_acquisition``.
+    candidate_acquisition : ndarray of shape (n_candidates,), optional
+        Acquisition value of each saved candidate.
+    is_in_requested_region : ndarray of bool, shape (n_selected,), optional
+        True where the predicted response of a selected design lies in the requested
+        response region. None means that the rule did not classify the designs.
+    used_region_fallback : bool or None, default=None
+        True when no eligible candidate lay in the requested region, so the rule selected
+        a design outside it. False when the rule selected without that fallback. None
+        means that the rule does not report fallback.
+    optimizer_result : AcquisitionOptimizationResult, optional
+        Convergence and work evidence of the optimizer that refined the candidates.
+
+    Raises
+    ------
+    ValueError
+        If designs or acquisition values are not finite, or if acquisition values,
+        membership labels, or the saved pool do not match their designs.
+    TypeError
+        If ``used_region_fallback`` is neither bool nor None.
+
+    Notes
+    -----
+    An acquisition value is a score that ranks a design for its next expensive
+    evaluation. The requested region is a range of one predicted response, such as an
+    interval between two limits or the exterior beyond one limit. Membership uses model
+    predictions, which a new evaluation can contradict. A fallback keeps a useful
+    proposal when the region holds no candidate. The record states it, because such a
+    design is not a member of the requested region.
+    """
+
+    designs: FloatArray
+    acquisition: FloatArray | None = None
+    candidates: FloatArray | None = None
+    candidate_acquisition: FloatArray | None = None
+    is_in_requested_region: BoolArray | None = None
+    used_region_fallback: bool | None = None
+    optimizer_result: AcquisitionOptimizationResult | None = None
+
+    def __post_init__(self) -> None:
+        """Validate shapes, finiteness, and evidence types, then store read-only copies."""
+        designs = _real_numeric_array(self.designs, "designs")
+        if designs.ndim != 2 or np.any(~np.isfinite(designs)):
+            raise ValueError("selected designs must be a finite sample-major matrix")
+        object.__setattr__(self, "designs", designs)
+        if self.acquisition is not None:
+            acquisition = _real_numeric_array(self.acquisition, "acquisition").reshape(-1)
+            if acquisition.shape != (designs.shape[0],) or np.any(~np.isfinite(acquisition)):
+                raise ValueError("acquisition must contain one finite value per selected design")
+            object.__setattr__(self, "acquisition", acquisition)
+        if self.is_in_requested_region is not None:
+            membership = np.asarray(self.is_in_requested_region)
+            if membership.dtype != np.bool_ or membership.shape != (designs.shape[0],):
+                raise ValueError("is_in_requested_region must contain one boolean per selected row")
+        if self.used_region_fallback is not None and not isinstance(
+            self.used_region_fallback, bool
+        ):
+            raise TypeError("used_region_fallback must be bool or None")
+        if self.candidates is not None or self.candidate_acquisition is not None:
+            if self.candidates is None or self.candidate_acquisition is None:
+                raise ValueError("candidate designs and scores must be saved together")
+            candidates = _real_numeric_array(self.candidates, "candidates")
+            candidate_scores = _real_numeric_array(
+                self.candidate_acquisition, "candidate_acquisition"
+            ).reshape(-1)
+            if candidates.ndim != 2 or candidate_scores.shape != (candidates.shape[0],):
+                raise ValueError("candidate designs and scores have incompatible shapes")
+            object.__setattr__(self, "candidates", candidates)
+            object.__setattr__(self, "candidate_acquisition", candidate_scores)
         ImmutableArrayRecord.__post_init__(self)
 
 

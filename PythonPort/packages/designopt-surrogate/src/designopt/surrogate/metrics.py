@@ -64,6 +64,9 @@ def _weighted_median(values: FloatArray, weights: FloatArray) -> float:
 class RegressionMetrics(ImmutableArrayRecord):
     """One value per output measure for common regression diagnostics.
 
+    Every field is an ndarray of shape ``(n_outputs,)``. :func:`regression_metrics`
+    defines each formula, its numeric domain, and when a value is NaN.
+
     MAE means mean absolute error; MSE means mean squared error; RMSE is its square root.
     MAPE means mean absolute percentage error; SMAPE means symmetric mean absolute
     percentage error. Both use percentage units, with the denominator conventions in
@@ -115,7 +118,7 @@ def regression_metrics(
     true_measures: FloatArray,
     predicted_measures: FloatArray,
     *,
-    sample_weights: FloatArray | None = None,
+    sample_weight: FloatArray | None = None,
     n_predictors: int | None = None,
 ) -> RegressionMetrics:
     """Compute multi-output regression metrics.
@@ -125,7 +128,7 @@ def regression_metrics(
     true_measures, predicted_measures : array_like
         Equal finite arrays with shape ``(n_samples, n_outputs)``. Vectors are
         interpreted as a single output.
-    sample_weights : array_like, optional
+    sample_weight : array_like, optional
         Nonnegative finite weight per sample with at least one positive entry and a finite sum.
         Zero-weight rows are excluded before weighted arithmetic, scale
         estimates, and logarithmic-domain checks. Maximum error remains the
@@ -186,10 +189,12 @@ def regression_metrics(
       half within rounding tolerance, it averages the two adjacent residuals.
 
     SS_tot = 0 is a mathematical case, not a range failure. It occurs when all effective
-    observations of an output are equal, and then R-squared and explained variance are 0/0.
-    Both are NaN when the range of the effective observations is at most one floating-point
-    spacing at their largest magnitude. This includes SS_tot = 0. At one spacing, the rounding
-    error of ``y_mean`` is as large as the variation itself, so SS_tot has no correct digits.
+    observations of an output are equal. Then the ratios in R-squared and explained variance
+    have a zero denominator. Their numerators can be zero (0/0) or positive (x/0), so both
+    ratios are undefined. Both are NaN when the range of the effective observations is at most
+    one floating-point spacing at their largest magnitude. This includes SS_tot = 0. At one
+    spacing, the rounding error of ``y_mean`` is as large as the variation itself, so SS_tot
+    has no correct digits.
     scikit-learn instead reports 1.0 for a perfect constant fit and 0.0 otherwise.
 
     The variances subtract the weighted mean before squaring (centering). The equivalent form
@@ -214,20 +219,20 @@ def regression_metrics(
     ):
         raise ValueError("n_predictors must be a nonnegative integer")
     n_samples = truth.shape[0]
-    if sample_weights is None:
+    if sample_weight is None:
         weights = np.ones(n_samples)
     else:
-        weights = as_float_array(sample_weights, name="sample_weights").reshape(-1)
+        weights = as_float_array(sample_weight, name="sample_weight").reshape(-1)
         if (
             weights.shape != (n_samples,)
             or np.any(~np.isfinite(weights))
             or np.any(weights < 0)
             or not np.any(weights > 0)
         ):
-            raise ValueError("sample_weights must be finite and nonnegative with a positive entry")
+            raise ValueError("sample_weight must be finite and nonnegative with a positive entry")
         with np.errstate(over="ignore"):
             if not np.isfinite(np.sum(weights)):
-                raise ValueError("sample_weights must have a finite sum")
+                raise ValueError("sample_weight must have a finite sum")
     # Outside the numeric domain, these formulas can overflow or underflow.
     # The finiteness check after this block names the affected metric.
     with np.errstate(all="ignore"):

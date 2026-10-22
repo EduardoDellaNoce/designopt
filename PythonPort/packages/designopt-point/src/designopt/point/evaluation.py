@@ -14,13 +14,11 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from designopt.core.arrays import ImmutableArrayRecord
+from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
 from designopt.point.problem import (
     ConstraintValues,
-    FloatArray,
     OptimizationProblem,
     PenalizedObjectiveValues,
-    _as_real_array,
     _normalize_constraint_output,
     _normalize_real_fields,
     as_points,
@@ -83,12 +81,12 @@ def evaluate_optimization_constraint(
         equality_raw = np.empty((samples.shape[0], 0), dtype=np.float64)
         single_output = True
     inequality = _normalize_constraint_output(
-        _as_real_array(inequality_raw, name="inequality"),
+        as_float_array(inequality_raw, name="inequality"),
         sample_count=samples.shape[0],
         name="inequality",
     )
     equality = _normalize_constraint_output(
-        _as_real_array(equality_raw, name="equality"),
+        as_float_array(equality_raw, name="equality"),
         sample_count=samples.shape[0],
         name="equality",
     )
@@ -100,15 +98,14 @@ class ScalarizationOptions(ImmutableArrayRecord):
     """Weights and target values for reducing vector objectives.
 
     Configure weights, normalization divisors, nominal targets, and lower and upper objective
-    targets.
-    These output targets determine scalarization terms; they do not constrain design coordinates.
-    Expanding one supplied weight across all objective columns is scalar broadcasting.
+    targets. These output targets determine scalarization terms; they do not constrain design
+    coordinates. Expanding one supplied weight across all objective columns is scalar broadcasting.
 
     Attributes
     ----------
     weights : FloatArray | None
         Per-objective weights applied to each term; broadcasts a scalar or
-        defaults to one when omitted.
+        defaults to one when omitted. Weights must be finite.
     normalization : FloatArray | None
         Positive finite per-objective divisors used to scale lower/upper violation terms;
         derived from target width and target magnitudes when omitted.
@@ -126,18 +123,16 @@ class ScalarizationOptions(ImmutableArrayRecord):
 
     Notes
     -----
-    Select one term per objective column before linear, quadratic, or worst-case aggregation.
-    If either limit is non-NaN, select its weighted violation; add both violations when both limits
-    exist.
-    Otherwise, select weighted absolute nominal deviation when the nominal value is non-NaN.
+    Select one term per objective column before linear, quadratic, or worst-case aggregation. If
+    either limit is non-NaN, select its weighted violation; add both violations when both limits
+    exist. Otherwise, select weighted absolute nominal deviation when the nominal value is non-NaN.
     If no target term exists, select the weighted raw objective. This selection does not add all
     four term families.
 
     For an omitted divisor, try upper minus lower, absolute upper, absolute lower, then absolute
-    nominal.
-    Use the first positive finite value in that order. If none exists, use one.
-    For objective 3, nominal 2, lower 1, and upper 5, the selected limit violation is zero.
-    The nominal deviation of one is not selected. All values assume unit weight.
+    nominal. Use the first positive finite value in that order. If none exists, use one. For
+    objective 3, nominal 2, lower 1, and upper 5, the selected limit violation is zero. The nominal
+    deviation of one is not selected. All values assume unit weight.
     """
 
     weights: FloatArray | None = None
@@ -157,7 +152,7 @@ class ScalarizationOptions(ImmutableArrayRecord):
             value = getattr(self, name)
             if value is None:
                 continue
-            array = _as_real_array(value, name=name)
+            array = as_float_array(value, name=name)
             if array.ndim > 1 or array.size == 0:
                 raise ValueError(f"{name} must be a nonempty scalar or vector.")
             if name in ("weights", "normalization") and not np.all(np.isfinite(array)):
@@ -202,17 +197,13 @@ class EvaluationOptions(ImmutableArrayRecord):
         ``c`` strengthens barriers and weakens penalties. Zero disables both,
         while Lagrange and merit-weight terms still apply. Default is zero.
     inequality_penalty : PenaltyFunction | None
-        Custom penalty applied to inequality residuals, replacing the default
-        squared-violation penalty.
-        Receive residuals with shape (n_samples, n_constraints).
-        Return finite values with the same shape.
-        The evaluator sums returned constraint columns for each design row.
+        Custom penalty applied to inequality residuals, replacing the default squared-violation
+        penalty. Receive residuals with shape (n_samples, n_constraints). Return finite values with
+        the same shape. The evaluator sums returned constraint columns for each design row.
     equality_penalty : PenaltyFunction | None
-        Custom penalty applied to equality residuals, replacing the default
-        squared-residual penalty.
-        Receive residuals with shape (n_samples, n_constraints).
-        Return finite values with the same shape.
-        The evaluator sums returned constraint columns for each design row.
+        Custom penalty applied to equality residuals, replacing the default squared-residual
+        penalty. Receive residuals with shape (n_samples, n_constraints). Return finite values with
+        the same shape. The evaluator sums returned constraint columns for each design row.
     inequality_barrier : PenaltyFunction | None
         Custom interior-point barrier applied to inequality residuals instead
         of a penalty, active only when ``inequality_penalty`` is unset.
@@ -231,7 +222,7 @@ class EvaluationOptions(ImmutableArrayRecord):
         each inequality residual in an augmented-Lagrangian merit term.
     equality_merit_weight : FloatArray | float
         Per-constraint (or scalar) weight applied to the absolute value of
-        each equality residual in an augmented-Lagrangian merit term.
+        each equality residual in an augmented-Lagrangian merit term. Values must be finite.
 
     Notes
     -----
@@ -277,7 +268,7 @@ class EvaluationOptions(ImmutableArrayRecord):
             "inequality_merit_weight",
             "equality_merit_weight",
         ):
-            values = _as_real_array(getattr(self, name), name=name)
+            values = as_float_array(getattr(self, name), name=name)
             if values.size == 0 or values.ndim > 1 or not np.all(np.isfinite(values)):
                 raise ValueError(f"{name} must contain finite scalar or vector values.")
             object.__setattr__(self, name, values)
@@ -302,7 +293,7 @@ def squared_inequality_penalty(values: FloatArray) -> FloatArray:
         nonpositive residuals map to zero.
     """
 
-    return np.maximum(_as_real_array(values, name="values"), 0.0) ** 2
+    return np.maximum(as_float_array(values, name="values"), 0.0) ** 2
 
 
 def squared_equality_penalty(values: FloatArray) -> FloatArray:
@@ -314,15 +305,16 @@ def squared_equality_penalty(values: FloatArray) -> FloatArray:
     Parameters
     ----------
     values : FloatArray
-        Equality residuals to square element by element.
+        Real equality residuals of any shape, squared element by element.
 
     Returns
     -------
     FloatArray
-        Element-wise squared residuals with the same shape as ``values``.
+        Nonnegative squared residuals with the same shape as ``values``. A residual above about
+        1.3e154 in magnitude overflows to positive infinity.
     """
 
-    return _as_real_array(values, name="values") ** 2
+    return as_float_array(values, name="values") ** 2
 
 
 def logarithmic_barrier(values: FloatArray) -> FloatArray:
@@ -344,7 +336,7 @@ def logarithmic_barrier(values: FloatArray) -> FloatArray:
         ``inf`` for zero or positive residuals, preserving the input shape.
     """
 
-    values = _as_real_array(values, name="values")
+    values = as_float_array(values, name="values")
     result = np.full(values.shape, np.inf, dtype=np.float64)
     feasible = values < 0.0
     result[feasible] = -np.log(-values[feasible])
@@ -369,7 +361,7 @@ def inverse_barrier(values: FloatArray) -> FloatArray:
         ``inf`` for zero or positive residuals, preserving the input shape.
     """
 
-    values = _as_real_array(values, name="values")
+    values = as_float_array(values, name="values")
     result = np.full(values.shape, np.inf, dtype=np.float64)
     feasible = values < 0.0
     result[feasible] = -1.0 / values[feasible]
@@ -382,8 +374,7 @@ def objective_base_terms(
     """Return weighted raw, nominal, lower, and upper objective terms.
 
     Return four weighted matrices for raw values, nominal deviations, and lower and upper target
-    violations.
-    Target violations use positive parts divided by positive normalization factors.
+    violations. Target violations use positive parts divided by positive normalization factors.
 
     Parameters
     ----------
@@ -404,7 +395,7 @@ def objective_base_terms(
     """
 
     options = ScalarizationOptions() if options is None else options
-    base = _as_real_array(values, name="values")
+    base = as_float_array(values, name="values")
     if base.ndim == 1:
         base = base.reshape(-1, 1)
     if base.ndim != 2 or not np.all(np.isfinite(base)):
@@ -436,8 +427,24 @@ def _normalization_factors(options: ScalarizationOptions, size: int) -> FloatArr
 
     Use supplied normalization divisors, or derive divisors from target widths and magnitudes.
     Replace unusable derived divisors with 1 so normalization does not divide by zero or a NaN or
-    infinite
-    value.
+    infinite value.
+
+    A derived divisor is the first finite nonzero value of ``upper - lower``, ``abs(upper)``,
+    ``abs(lower)``, and ``abs(nominal)``, in that order. A missing target is NaN and therefore
+    skipped.
+
+    Parameters
+    ----------
+    options : ScalarizationOptions
+        Supplied divisors and the nominal, lower, and upper targets.
+    size : int
+        Number of objective columns.
+
+    Returns
+    -------
+    FloatArray
+        One divisor per objective column, shape (size,). Derived divisors are finite and
+        nonzero. The caller checks that supplied divisors are positive and finite.
     """
     if options.normalization is not None:
         return _vector_option(options.normalization, size, 1.0)
@@ -475,13 +482,11 @@ def scalarize_linear(values: FloatArray, options: ScalarizationOptions | None = 
 
     Notes
     -----
-    A non-NaN limit term replaces nominal deviation and the raw objective in its column.
-    With both limits, add their weighted violations before summing columns.
-    Without limit terms, use weighted nominal deviation when available, otherwise the weighted raw
-    value.
-    This priority measures target satisfaction when limits exist. It does not also minimize the raw
-    value.
-    See ScalarizationOptions for derived divisors and NaN versus outward-infinity markers.
+    A non-NaN limit term replaces nominal deviation and the raw objective in its column. With both
+    limits, add their weighted violations before summing columns. Without limit terms, use weighted
+    nominal deviation when available, otherwise the weighted raw value. This priority measures
+    target satisfaction when limits exist. It does not also minimize the raw value. See
+    ScalarizationOptions for derived divisors and NaN versus outward-infinity markers.
     """
 
     effective_options = ScalarizationOptions() if options is None else options
@@ -514,12 +519,10 @@ def scalarize_quadratic(
     Notes
     -----
     Select limit violation before nominal deviation before the raw value, independently for each
-    column.
-    Paired limit violations are added before squaring. Weights are applied before squaring.
-    Therefore, a weight w contributes a factor w**2 to the squared selected term.
-    This score emphasizes larger selected magnitudes; raw objectives can be negative before
-    squaring.
-    See ScalarizationOptions for limit selection, derived divisors, and inactive markers.
+    column. Paired limit violations are added before squaring. Weights are applied before squaring.
+    Therefore, a weight w contributes a factor w**2 to the squared selected term. This score
+    emphasizes larger selected magnitudes; raw objectives can be negative before squaring. See
+    ScalarizationOptions for limit selection, derived divisors, and inactive markers.
     """
 
     effective_options = ScalarizationOptions() if options is None else options
@@ -552,10 +555,9 @@ def scalarize_worst_case(
     Notes
     -----
     Select limit violation before nominal deviation before the raw value, independently for each
-    column.
-    Paired limit violations are added before comparing columns.
-    The maximum compares signed weighted terms, not their absolute magnitudes.
-    See ScalarizationOptions for limit selection, derived divisors, and inactive markers.
+    column. Paired limit violations are added before comparing columns. The maximum compares signed
+    weighted terms, not their absolute magnitudes. See ScalarizationOptions for limit selection,
+    derived divisors, and inactive markers.
     """
 
     effective_options = ScalarizationOptions() if options is None else options
@@ -567,8 +569,26 @@ def _select_objective_terms(values: FloatArray, options: ScalarizationOptions) -
     """Select objective columns and apply configured normalization and weights.
 
     Prefer target violation terms when target limits exist, then nominal deviations, then raw
-    objectives.
-    This priority supplies one applicable term per objective column.
+    objectives. This priority supplies one applicable term per objective column.
+
+    With both limits, the term is the sum of the lower and upper violations. With one limit, it
+    is that violation. A limit term replaces the raw value, so a column with limits measures
+    target satisfaction only.
+
+    Parameters
+    ----------
+    values : FloatArray
+        Finite objective values, shape (n_samples, n_objectives).
+    options : ScalarizationOptions
+        Weights, normalization divisors, nominal values, and target limits.
+
+    Returns
+    -------
+    FloatArray
+        Weighted selected term per entry, shape (n_samples, n_objectives). Each term is the
+        column weight times the unweighted term. Unweighted violations and nominal deviations are
+        nonnegative, so these terms take the sign of the weight. A raw term is the weight times
+        the objective value. Weights are finite but may be negative.
     """
     raw, nominal, lower, upper = objective_base_terms(values, options)
     both = lower + upper
@@ -589,10 +609,29 @@ def _vector_option(value: FloatArray | None, size: int, default: float) -> Float
 
     Broadcast a scalar to the requested width or accept a vector with that width.
     Consistent widths align weights and targets with objective or constraint columns.
+
+    Parameters
+    ----------
+    value : FloatArray | None
+        Scalar or vector option value, or None.
+    size : int
+        Number of columns.
+    default : float
+        Value for every column when ``value`` is None, for example NaN for a missing target.
+
+    Returns
+    -------
+    FloatArray
+        Option vector, shape (size,). The values are not range-checked here.
+
+    Raises
+    ------
+    ValueError
+        A vector option has another number of values.
     """
     if value is None:
         return np.full(size, default, dtype=np.float64)
-    array = _as_real_array(value, name="option").reshape(-1)
+    array = as_float_array(value, name="option").reshape(-1)
     if array.size == 1:
         return np.full(size, float(array[0]), dtype=np.float64)
     if array.size != size:
@@ -678,14 +717,41 @@ class ObjectiveEvaluator:
         """Share merit validation while allocating records only for retained evaluations.
 
         Validate callback output groups and apply the same scalar merit formula with or without
-        retained
-        records.
-        Skipping record allocation reduces storage without changing merit values.
+        retained records. Skipping record allocation reduces storage without changing merit values.
+
+        The merit of one row is the scalarized objective plus Lagrange terms
+        ``lambda @ c + mu @ h``, merit-weight terms ``w @ max(c, 0) + v @ abs(h)``, and, when
+        ``penalty_constant`` r is positive, ``r * barrier + (inequality_penalty +
+        equality_penalty) / r``. Here c are inequality residuals and h equality residuals. Each
+        call adds the row count to ``objective_evaluations`` and, for nonlinear constraint
+        callbacks, the callback rows to ``constraint_evaluations``.
+
+        Parameters
+        ----------
+        points : object
+            One design vector or design rows, shape (n_samples, n_variables).
+        include_records : bool
+            True builds one read-only ``ObjectiveEvaluation`` record per row.
+
+        Returns
+        -------
+        values : FloatArray
+            Merit per row, shape (n_samples,): finite or positive infinity. Positive infinity
+            comes from a barrier, from a penalized objective value, or from floating-point
+            overflow of finite terms, so it does not by itself prove barrier rejection.
+        records : tuple[ObjectiveEvaluation, ...]
+            Per-row decomposition, or an empty tuple when ``include_records`` is False.
+
+        Raises
+        ------
+        ValueError
+            The objective output has another shape or a non-finite raw value, the scalarizer
+            or a policy returns invalid values, or the merit contains NaN or negative infinity.
         """
         samples = as_points(points, dimension=self.problem.bounds.dimension)
         raw = self.problem.objective(samples)
         penalized = isinstance(raw, PenalizedObjectiveValues)
-        base = _as_real_array(
+        base = as_float_array(
             raw.values if isinstance(raw, PenalizedObjectiveValues) else raw, name="objective"
         )
         if base.ndim == 0:
@@ -711,16 +777,16 @@ class ObjectiveEvaluator:
         elif self.options.scalarizer is None:
             unconstrained = scalarize_linear(base)
         else:
-            unconstrained = _as_real_array(
+            unconstrained = as_float_array(
                 self.options.scalarizer(base), name="scalarizer"
             ).reshape(-1)
         valid = np.isfinite(unconstrained) | (penalized & np.isposinf(unconstrained))
         if unconstrained.shape != (samples.shape[0],) or not np.all(valid):
             raise ValueError("scalarizer must return one finite scalar per sample.")
 
-        constraints = ConstraintValues.empty(samples.shape[0])
+        # Linear rows come from coefficient arithmetic and add no callback rows.
+        constraints = self.problem.evaluate_constraints(samples)
         if self.problem.constraints is not None:
-            constraints = self.problem.constraints.evaluate(samples)
             self.constraint_evaluations += (
                 samples.shape[0] * self.problem.constraints.callback_count
             )
@@ -828,8 +894,31 @@ def _policy_values(
 
     Require each custom penalty or barrier to preserve the residual matrix shape.
     Allow positive infinity only for a barrier policy, so finite residual penalties remain valid.
+
+    Parameters
+    ----------
+    policy : PenaltyFunction
+        Elementwise penalty or barrier callback.
+    residuals : FloatArray
+        Residual matrix, shape (n_samples, n_constraints).
+    name : str
+        Option name used in the error message.
+    allow_positive_infinity : bool
+        True for a barrier, whose value is positive infinity at or beyond the boundary.
+
+    Returns
+    -------
+    FloatArray
+        Policy values, shape (n_samples, n_constraints): finite, or positive infinity for a
+        barrier.
+
+    Raises
+    ------
+    ValueError
+        The values have another shape, contain NaN, or contain an infinity that the policy kind
+        does not allow.
     """
-    values = _as_real_array(policy(residuals), name=name)
+    values = as_float_array(policy(residuals), name=name)
     valid = np.isfinite(values) | (allow_positive_infinity & np.isposinf(values))
     if values.shape != residuals.shape or not np.all(valid):
         raise ValueError(f"{name} must return valid values with the residual shape.")

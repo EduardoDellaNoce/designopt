@@ -22,12 +22,8 @@ from xray_domains import (
     constant_measure_domain,
 )
 
-from designopt.sso import (
-    DesignEvaluation,
-    DesignVariable,
-    QuantityOfInterest,
-    XRayDomain,
-)
+from designopt.core import DesignEvaluation
+from designopt.sso.xray import DesignVariable, QuantityOfInterest, XRayDomain
 from designopt.xray import XRayController, XRayRenderPolicy, create_xray_gui
 
 
@@ -188,6 +184,6 @@ def test_headless_editor_and_cleanup_remain_controller_owned() -> None:
     finally:
         controller.close()
     assert controller.editor_figure is None
-    assert not controller.view.controls
-    assert not controller.view.axes
+    assert not controller.axes
+    assert not controller.buttons
     assert controller.runtime.projections

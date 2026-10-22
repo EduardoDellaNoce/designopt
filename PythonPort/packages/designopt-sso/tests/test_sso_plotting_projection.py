@@ -10,7 +10,6 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Literal
 
@@ -21,20 +20,14 @@ from matplotlib.colors import to_rgba
 from matplotlib.figure import Figure
 
 from designopt.core import DeficitScoringPolicy, DesignEvaluation, MappingResult
-from designopt.sso import Box, evaluate_selective_projection, plot_selective_projection
-from designopt.sso.plotting import SelectiveProjectionPlotResult, plot_projection
+from designopt.core.geometry import Box
+from designopt.sso.plotting import (
+    SelectiveProjectionPlotResult,
+    evaluate_selective_projection,
+    plot_projection,
+    plot_selective_projection,
+)
 from designopt.sso.xray import DesignVariable, QuantityOfInterest, XRayDomain, XRaySession
-
-
-@pytest.fixture(autouse=True)
-def _close_new_figures() -> Iterator[None]:
-    """Close the figures that a test creates, also when an assertion fails."""
-    previous = set(plt.get_fignums())
-    try:
-        yield
-    finally:
-        for number in set(plt.get_fignums()) - previous:
-            plt.close(number)
 
 
 class ProjectionEvaluator:
@@ -194,7 +187,7 @@ def test_projection_sampler_receives_the_generator_as_third_positional_argument(
 def test_selective_projection_preserves_controlled_points() -> None:
     """Selective projections render independently controlled two-dimensional points."""
 
-    projection_figure, projections = plot_selective_projection(
+    result = plot_selective_projection(
         BatchEvaluator(),
         Box(-np.full(2, 0.25), np.full(2, 0.25)),
         Box(-np.ones(2), np.ones(2)),
@@ -203,6 +196,7 @@ def test_selective_projection_preserves_controlled_points() -> None:
         sampling_method=lambda box, count, rng, **options: np.array([[-0.2, -0.2], [0.2, 0.2]]),
         rng=np.random.default_rng(6),
     )
+    projection_figure, projections = result.figure, result.projections
     assert len(projections) == 1
     np.testing.assert_allclose(projections[0].samples, [[-0.2, -0.2], [0.2, 0.2]], atol=1e-12)
     offsets = np.concatenate(
@@ -427,17 +421,13 @@ def test_inactive_requirements_preserve_explicit_model_rejection(
         figure.clear()
 
 
-def test_declared_prediction_failure_has_no_ordinary_requirement_category() -> None:
-    """A positive validity column identifies model rejection independently of a finite score."""
+def test_rejected_physical_prediction_has_no_ordinary_requirement_category() -> None:
+    """A physical ``+inf`` rejection stays active under a mask and adds no violation index."""
 
     def evaluate(samples: np.ndarray) -> DesignEvaluation:
-        """Reject prediction validity in the physical group for every controlled design."""
+        """Reject the physical prediction of every controlled design."""
         count = len(samples)
-        return DesignEvaluation(
-            -np.ones((count, 1)),
-            np.tile([-1.0, 1.0], (count, 1)),
-            {"raw_physical_feasibility_deficit": -np.ones((count, 1))},
-        )
+        return DesignEvaluation(-np.ones((count, 1)), np.full((count, 1), np.inf))
 
     box = Box([0, 0], [1, 1])
     (projection,) = evaluate_selective_projection(
@@ -451,14 +441,14 @@ def test_declared_prediction_failure_has_no_ordinary_requirement_category() -> N
 
 
 @pytest.mark.parametrize("retain_full_evidence", [False, True])
-def test_projection_gray_category_includes_physical_and_model_rejections(
+def test_projection_draws_model_rejection_as_its_own_category(
     retain_full_evidence: bool,
 ) -> None:
-    """Group physical failure and model rejection while retaining their distinct evidence.
+    """Draw physical failure in gray and model rejection as a separate category.
 
     A finite positive physical deficit proves violation. An infinite performance deficit rejects
     that model result while the separate physical deficit still satisfies its requirement.
-    The projection combines both rows in gray without treating the rejection as physical proof.
+    The rejected row therefore gets its own artist in the rejection color, not the gray one.
     """
     points = np.array([[0.1, 0.2], [0.3, 0.4], [0.5, 0.6], [0.7, 0.8]])
 
@@ -491,52 +481,51 @@ def test_projection_gray_category_includes_physical_and_model_rejections(
             )
             assert matches.any(axis=1).all()
             row_groups.append((matches.any(axis=0), artist.get_facecolors()))
-        gray_groups = [
-            colors
-            for membership, colors in row_groups
-            if np.array_equal(membership, [False, False, True, True])
-        ]
-        assert gray_groups
-        for colors in gray_groups:
-            np.testing.assert_allclose(colors, [to_rgba("0.6")], rtol=0, atol=1e-12)
+        expected_groups = {
+            "gray": ([False, False, True, False], to_rgba("0.6")),
+            "rejected": ([False, False, False, True], to_rgba("C4")),
+        }
+        for membership_expected, color in expected_groups.values():
+            matching = [
+                colors
+                for membership, colors in row_groups
+                if np.array_equal(membership, membership_expected)
+            ]
+            assert len(matching) == 1
+            np.testing.assert_allclose(matching[0], [color], rtol=0, atol=1e-12)
         for expected in ([True, False, False, False], [False, True, False, False]):
             assert any(np.array_equal(membership, expected) for membership, _ in row_groups)
     finally:
         figure.clear()
 
 
-class _ValidityEvaluator:
-    """Return an ordinary column, a declared validity column, and an explicit rejection."""
+class _RejectingEvaluator:
+    """Return one ordinary performance column and reject two regions with ``+inf``."""
 
     def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
-        """Reject x below 0.1 explicitly and y above 0.8 through the validity column."""
+        """Reject x below 0.1, and y above 0.8 as an out-of-range surrogate does."""
         ordinary = samples[:, :1] - 0.5
-        ordinary[samples[:, 0] < 0.1] = np.inf
-        validity = np.where(samples[:, 1:2] > 0.8, 1.0, -np.inf)
-        return DesignEvaluation(
-            np.hstack((ordinary, validity)),
-            samples[:, 1:2] - 0.9,
-            {"raw_performance_deficit": ordinary},
-        )
+        ordinary[(samples[:, 0] < 0.1) | (samples[:, 1] > 0.8)] = np.inf
+        return DesignEvaluation(ordinary, samples[:, 1:2] - 0.9)
 
 
 def _controlled_rows(box: Box, count: int, rng: np.random.Generator) -> np.ndarray:
-    """Return good, ordinary-violation, explicit-rejection, and validity-rejection rows."""
+    """Return good, ordinary-violation, and two rejected rows."""
     del box, rng
     return np.array([[0.3, 0.5], [0.7, 0.5], [0.05, 0.5], [0.3, 0.85]])[:count]
 
 
 @pytest.mark.parametrize("route", ["plotting", "xray"])
 def test_controlled_projection_rows_receive_the_documented_rejection_labels(route: str) -> None:
-    """Explicit infinity and a positive validity column both reject without a violation index.
+    """A ``+inf`` deficit rejects a row without a violation index.
 
     The general projection and the X-Ray session label the same controlled rows. The rows are
-    good, an ordinary violation, an explicit rejection, and a validity-column rejection.
+    good, an ordinary violation, an explicit rejection, and an out-of-range rejection.
     """
     solution, design = Box([0.25, 0.25], [0.75, 0.75]), Box([0.0, 0.0], [1.0, 1.0])
     if route == "plotting":
         (projection,) = evaluate_selective_projection(
-            _ValidityEvaluator(),
+            _RejectingEvaluator(),
             solution,
             design,
             number_samples=4,
@@ -544,7 +533,7 @@ def test_controlled_projection_rows_receive_the_documented_rejection_labels(rout
         )
     else:
         domain = XRayDomain(
-            _ValidityEvaluator(),
+            _RejectingEvaluator(),
             (DesignVariable("x", 0, 1, 0.25, 0.75), DesignVariable("y", 0, 1, 0.25, 0.75)),
             (QuantityOfInterest("q", upper=1),),
             number_samples_per_plot=4,
@@ -610,7 +599,7 @@ def test_projection_plot_exposes_requirement_colors_intervals_and_navigation() -
 def test_selective_projection_preserves_shared_axes_labels_from_options() -> None:
     """User labels supplied via projection_options survive the generic fallback."""
 
-    figure, projections = plot_selective_projection(
+    result = plot_selective_projection(
         ProjectionEvaluator(),
         Box(np.full(3, -0.25), np.full(3, 0.25)),
         Box(-np.ones(3), np.ones(3)),
@@ -619,6 +608,7 @@ def test_selective_projection_preserves_shared_axes_labels_from_options() -> Non
         rng=np.random.default_rng(4),
         projection_options={"axes_labels": ("shared x", "shared y")},
     )
+    figure, projections = result.figure, result.projections
     axes = figure.axes
     assert len(projections) == 2
     for subplot in axes:
@@ -630,7 +620,7 @@ def test_selective_projection_preserves_shared_axes_labels_from_options() -> Non
 def test_selective_projection_slices_per_pair_axes_labels() -> None:
     """Each variable pair receives its corresponding design-variable labels."""
 
-    figure, projections = plot_selective_projection(
+    result = plot_selective_projection(
         ProjectionEvaluator(),
         Box(np.full(3, -0.25), np.full(3, 0.25)),
         Box(-np.ones(3), np.ones(3)),
@@ -640,6 +630,7 @@ def test_selective_projection_slices_per_pair_axes_labels() -> None:
         axes_labels=("var 0", "var 1", "var 2"),
         columns=2,
     )
+    figure, projections = result.figure, result.projections
     assert len(projections) == 2
     first_axes, second_axes = figure.axes[0], figure.axes[1]
     assert first_axes.get_xlabel() == "var 0"
@@ -652,7 +643,7 @@ def test_selective_projection_slices_per_pair_axes_labels() -> None:
 def test_selective_projection_defaults_to_generic_labels_when_unset() -> None:
     """Without any caller-supplied labels the generic x{i} fallback still applies."""
 
-    figure, projections = plot_selective_projection(
+    result = plot_selective_projection(
         ProjectionEvaluator(),
         Box(np.full(2, -0.25), np.full(2, 0.25)),
         Box(-np.ones(2), np.ones(2)),
@@ -660,6 +651,7 @@ def test_selective_projection_defaults_to_generic_labels_when_unset() -> None:
         number_samples=5,
         rng=np.random.default_rng(6),
     )
+    figure, projections = result.figure, result.projections
     assert len(projections) == 1
     (subplot,) = figure.axes
     assert subplot.has_data()
@@ -686,7 +678,6 @@ def test_selective_projection_reuses_axes_and_returns_provenance() -> None:
         rng=generator,
         axes=axes,
         plot_grid=(1, 2),
-        return_result=True,
     )
 
     assert isinstance(result, SelectiveProjectionPlotResult)
@@ -743,7 +734,7 @@ def test_canceling_raw_channel_rows_fail_before_aggregation() -> None:
 
 def test_reduced_evidence_is_honest_and_renders_nonfirst_pair() -> None:
     """Reduced samples carry only plotted coordinates and mark raw arrays unavailable."""
-    figure, projections = plot_selective_projection(
+    result = plot_selective_projection(
         _analytic,
         Box([0, 10, 100], [1, 20, 200]),
         Box([0, 10, 100], [1, 20, 200]),
@@ -752,6 +743,7 @@ def test_reduced_evidence_is_honest_and_renders_nonfirst_pair() -> None:
         retain_full_evidence=False,
         maximum_evaluation_batch_size=1,
     )
+    figure, projections = result.figure, result.projections
     try:
         (projection,) = projections
         assert projection.samples_are_projected

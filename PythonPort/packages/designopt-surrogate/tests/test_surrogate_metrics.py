@@ -43,7 +43,7 @@ def test_unweighted_metrics_match_hand_calculation() -> None:
 
 def test_weighted_metrics_match_hand_calculation() -> None:
     """Weights 1, 1, 2 normalize to 1/4, 1/4, 1/2 for residuals 0, 1, 2."""
-    result = regression_metrics([0.0, 1.0, 2.0], [0.0, 0.0, 0.0], sample_weights=[1, 1, 2])
+    result = regression_metrics([0.0, 1.0, 2.0], [0.0, 0.0, 0.0], sample_weight=[1, 1, 2])
     # Bias 1.25; centered residuals -1.25, -0.25, 0.75 give variance 0.6875.
     # The prediction is zero, so the observations have the same variance.
     np.testing.assert_allclose(result.mae, [1.25], rtol=1e-14)
@@ -59,7 +59,7 @@ def test_weighted_metrics_match_hand_calculation() -> None:
 
 def test_zero_target_and_zero_mass_outlier_keep_manual_percentage_errors() -> None:
     """Errors zero and minus one give mean square 0.5 and symmetric percentage error 100/3."""
-    result = regression_metrics([0.0, 1.0, 1e6], [0.0, 2.0, -1e6], sample_weights=[1, 1, 0])
+    result = regression_metrics([0.0, 1.0, 1e6], [0.0, 2.0, -1e6], sample_weight=[1, 1, 0])
     # The zero target contributes zero error. The second row contributes 100% absolute
     # percentage error and 200/3% symmetric percentage error. Average both effective rows.
     np.testing.assert_allclose(result.mse, [0.5], rtol=1e-12, atol=1e-12)
@@ -72,7 +72,7 @@ def test_zero_target_and_zero_mass_outlier_keep_manual_percentage_errors() -> No
 @pytest.mark.parametrize("outlier", [1e3, 1e6])
 def test_zero_mass_outlier_cannot_change_weighted_metrics(outlier: float) -> None:
     """The two effective observations have literal known errors."""
-    result = regression_metrics([1.0, 2.0, outlier], [2.0, 2.0, 0.0], sample_weights=[1, 1, 0])
+    result = regression_metrics([1.0, 2.0, outlier], [2.0, 2.0, 0.0], sample_weight=[1, 1, 0])
     np.testing.assert_allclose(result.mae, [0.5], rtol=2e-14)
     np.testing.assert_allclose(result.mse, [0.5], rtol=2e-14)
     np.testing.assert_allclose(result.rmse, [np.sqrt(0.5)], rtol=2e-14)
@@ -101,7 +101,7 @@ def test_tiny_units_and_huge_zero_mass_outliers_keep_metric_quality() -> None:
     zero_weight_outlier = regression_metrics(
         np.array([1e-20, 2e-20, 1e150]),
         np.array([1e-20, 2e-20, 0.0]),
-        sample_weights=np.array([1.0, 1.0, 0.0]),
+        sample_weight=np.array([1.0, 1.0, 0.0]),
     )
     np.testing.assert_allclose(zero_weight_outlier.r_squared, [1.0])
     np.testing.assert_allclose(zero_weight_outlier.explained_variance, [1.0])
@@ -118,7 +118,7 @@ def test_adjusted_r_squared_requires_a_model_or_caller_count() -> None:
 
 def test_zero_mass_rows_do_not_supply_adjusted_sample_count() -> None:
     """Two effective rows remain insufficient for one predictor after append."""
-    result = regression_metrics([1, 2, 100], [1, 2, 0], sample_weights=[1, 1, 0], n_predictors=1)
+    result = regression_metrics([1, 2, 100], [1, 2, 0], sample_weight=[1, 1, 0], n_predictors=1)
     np.testing.assert_allclose(result.r_squared, [1.0], atol=1e-12)
     assert np.isnan(result.adjusted_r_squared[0])
 
@@ -145,7 +145,7 @@ def test_logarithmic_domain_is_defined_by_effective_observations() -> None:
     """A zero-weight negative row cannot invalidate MSLE for positive effective data."""
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        result = regression_metrics([1, 2, -10], [1, 2, -20], sample_weights=[1, 1, 0])
+        result = regression_metrics([1, 2, -10], [1, 2, -20], sample_weight=[1, 1, 0])
     assert not caught
     np.testing.assert_allclose(result.msle, [0.0], atol=1e-12)
     np.testing.assert_allclose(result.rmsle, [0.0], atol=1e-12)
@@ -172,7 +172,7 @@ def test_squared_error_outside_the_numeric_domain_raises() -> None:
 
 @pytest.mark.parametrize(
     "options,parameter",
-    [({"n_predictors": 0.5}, "n_predictors"), ({"sample_weights": np.zeros(2)}, "sample_weights")],
+    [({"n_predictors": 0.5}, "n_predictors"), ({"sample_weight": np.zeros(2)}, "sample_weight")],
 )
 def test_invalid_predictor_count_or_zero_weight_mass_is_rejected(
     options: dict[str, object], parameter: str
@@ -186,7 +186,7 @@ def test_invalid_predictor_count_or_zero_weight_mass_is_rejected(
 def test_weighted_median_preserves_ordinary_exact_split(weight_scale: float) -> None:
     """Errors zero, two and four with weights one, one, and two have median three."""
     result = regression_metrics(
-        [0.0, 2.0, 4.0], [0.0, 0.0, 0.0], sample_weights=weight_scale * np.array([1, 1, 2])
+        [0.0, 2.0, 4.0], [0.0, 0.0, 0.0], sample_weight=weight_scale * np.array([1, 1, 2])
     )
     np.testing.assert_allclose(result.median_absolute_error, [3.0], rtol=0.0, atol=1e-12)
 
@@ -194,7 +194,7 @@ def test_weighted_median_preserves_ordinary_exact_split(weight_scale: float) -> 
 def test_zero_weight_middle_error_is_not_the_weighted_median() -> None:
     """Errors 0 and 100 carry equal mass, so the median is 50 and not the zero-weight 1."""
     result = regression_metrics(
-        [0.0, 1.0, 100.0], [0.0, 0.0, 0.0], sample_weights=np.array([1.0, 0.0, 1.0])
+        [0.0, 1.0, 100.0], [0.0, 0.0, 0.0], sample_weight=np.array([1.0, 0.0, 1.0])
     )
     np.testing.assert_allclose(result.median_absolute_error, [50.0], rtol=0.0, atol=1e-12)
 
@@ -202,6 +202,6 @@ def test_zero_weight_middle_error_is_not_the_weighted_median() -> None:
 def test_weighted_median_resolves_repeated_mass_half_boundary() -> None:
     """Equal repeated weight groups put the median midway between two and three."""
     result = regression_metrics(
-        [0, 1, 2, 3, 4, 5], np.zeros(6), sample_weights=[1, 1, 0.9, 1, 1, 0.9]
+        [0, 1, 2, 3, 4, 5], np.zeros(6), sample_weight=[1, 1, 0.9, 1, 1, 0.9]
     )
     np.testing.assert_allclose(result.median_absolute_error, [2.5], rtol=0.0, atol=1e-12)

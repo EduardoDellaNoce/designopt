@@ -22,6 +22,7 @@ from designopt.core.sampling import (
     HitAndRunOptions,
     LatinHypercubeBackendOptions,
     RandomBackendOptions,
+    copy_generator,
     full_factorial_sample,
     latin_hypercube_sample,
     point_hit_and_run_sample,
@@ -103,6 +104,20 @@ def test_latin_hypercube_occupies_each_stratum_once_per_dimension() -> None:
     normalized = (latin - box.lower) / box.lengths
     for dimension in range(2):
         assert_array_equal(np.sort((normalized[:, dimension] * 10).astype(int)), np.arange(10))
+
+
+def test_generator_copy_replays_a_latin_hypercube_design_after_earlier_spawns() -> None:
+    """A full generator copy gives the parent's next Latin-hypercube design.
+
+    SciPy's Latin-hypercube sampler spawns a child generator from the seed sequence, so the
+    copy must carry the spawn count as well as the bit state.
+    """
+    parent = np.random.default_rng(5)
+    latin_hypercube_sample(_UNIT_BOX, 4, rng=parent)
+    saved = copy_generator(parent)
+    replayed = latin_hypercube_sample(_UNIT_BOX, 4, rng=saved)
+    assert_array_equal(replayed, latin_hypercube_sample(_UNIT_BOX, 4, rng=parent))
+    assert_array_equal(saved.random(3), parent.random(3))
 
 
 def test_strength_two_latin_hypercube_covers_each_coarse_cell_once() -> None:
@@ -240,12 +255,14 @@ def test_hit_and_run_single_point_line_scan_evaluates_the_ray_midpoint(
 ) -> None:
     """Only x = 0.5 is feasible, and the preferred start 0.25 is infeasible.
 
-    The controlled generator places the random candidate at 0 and the scan ray along +1, so the
-    ray crosses [0, 1]. One scan point lies at the ray midpoint 0.5. Two scan points lie at the
-    ray ends 0 and 1 and miss the feasible point.
+    The second coordinate is fixed at 2. The controlled generator places the random candidate
+    at x = 0 and the scan ray along +x, so the ray crosses [0, 1]. The scan ray has no
+    component along the fixed coordinate; such a component would end the ray at its start.
+    One scan point lies at the ray midpoint 0.5. Two scan points lie at the ray ends 0 and 1
+    and miss the feasible point.
     """
     options = HitAndRunOptions(
-        initial_point=np.array([0.25]),
+        initial_point=np.array([0.25, 2.0]),
         initial_random_draws=1,
         initial_line_scans=1,
         initial_line_scan_grid_points=grid_points,
@@ -255,7 +272,7 @@ def test_hit_and_run_single_point_line_scan_evaluates_the_ray_midpoint(
 
     def sample() -> np.ndarray:
         return point_hit_and_run_sample(
-            Box([0.0], [1.0]),
+            Box([0.0, 2.0], [1.0, 2.0]),
             2,
             rng=_RayMidpointGenerator(np.random.PCG64(1)),
             region_criterion=lambda rows: np.abs(rows[:, 0] - 0.5) < 1e-12,
@@ -263,7 +280,7 @@ def test_hit_and_run_single_point_line_scan_evaluates_the_ray_midpoint(
         )
 
     if found:
-        assert_allclose(sample(), [[0.5], [0.5]], atol=1e-14)
+        assert_allclose(sample(), [[0.5, 2.0], [0.5, 2.0]], atol=1e-14)
     else:
         with pytest.raises(RuntimeError, match="initial point"):
             sample()
@@ -341,14 +358,14 @@ def test_samplers_reject_dimensionless_boxes_and_boolean_counts(
 ) -> None:
     with pytest.raises(ValueError, match="design variable"):
         sampler(Box(np.empty(0), np.empty(0)), 1, rng=np.random.default_rng(1))
-    with pytest.raises(ValueError, match="integer"):
+    with pytest.raises(TypeError, match="integer"):
         sampler(Box(np.zeros(1), np.ones(1)), True, rng=np.random.default_rng(1))
 
 
 def test_full_factorial_rejects_dimensionless_boxes_and_boolean_counts() -> None:
     with pytest.raises(ValueError, match="design variable"):
         full_factorial_sample(Box(np.empty(0), np.empty(0)), 1)
-    with pytest.raises(ValueError, match="integer"):
+    with pytest.raises(TypeError, match="integer"):
         full_factorial_sample(Box(np.zeros(1), np.ones(1)), True)
 
 

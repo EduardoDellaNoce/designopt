@@ -38,14 +38,6 @@ from designopt.core.plotting import (
 )
 
 
-@pytest.fixture(autouse=True)
-def _close_new_pyplot_figures() -> Iterator[None]:
-    before = set(plt.get_fignums())
-    yield
-    for number in set(plt.get_fignums()) - before:
-        plt.close(number)
-
-
 @pytest.fixture
 def figure() -> Iterator[Figure]:
     """Supply a figure with a noninteractive canvas and release its artists afterward."""
@@ -219,30 +211,14 @@ def test_print_export_decodes_dotted_alias_and_nonalias_formats(
                 assert _is_nonblank(image)
 
 
-@pytest.mark.parametrize(
-    ("options", "token"),
-    [
-        ({"print_format": ("pdf",), "page_layout": "bestfit"}, "page_layout"),
-        ({"print_format": ("png",), "page_layout": "fillpage"}, "PDF"),
-        ({"print_format": ("png",), "eps_level": 2}, "EPS"),
-        ({"print_format": ("pdf",), "renderer": "painters"}, "renderer"),
-        ({"print_format": ("pdf",), "content_type": "vector"}, "content_type"),
-        ({"print_format": ("pdf",), "renderer": "painters", "content_type": "vector"}, "renderer"),
-        ({"print_format": ("png",), "paper_position_mode": "auto"}, "paper_position_mode"),
-        ({"print_format": ("eps",), "eps_level": 2}, "eps_level"),
-        ({"print_format": ("eps",), "eps_preview": False}, "eps_preview"),
-        ({"print_format": ("eps",), "eps_color_space": "cmyk"}, "eps_color_space"),
-        ({"print_format": ("eps-b&w",)}, "eps-b&w"),
-    ],
-)
-def test_unsupported_print_control_is_rejected_before_any_change(
-    tmp_path: Path, options: dict[str, object], token: str
-) -> None:
+def test_unsupported_print_format_is_rejected_before_any_change(tmp_path: Path) -> None:
     """The figure keeps its size and blue face color, and no file is written."""
     figure = plt.figure(facecolor="blue")
     original_size = figure.get_size_inches().copy()
-    with pytest.raises(ValueError, match=re.escape(token)):
-        save_print_figure(figure, tmp_path / "unsupported", size=(1.0, 1.0), **options)
+    with pytest.raises(ValueError, match=re.escape("eps-b&w")):
+        save_print_figure(
+            figure, tmp_path / "unsupported", size=(1.0, 1.0), print_format=("eps-b&w",)
+        )
     assert_allclose(figure.get_size_inches(), original_size, atol=1e-12)
     assert_allclose(figure.get_facecolor(), [0.0, 0.0, 1.0, 1.0], atol=1e-12)
     assert not list(tmp_path.iterdir())

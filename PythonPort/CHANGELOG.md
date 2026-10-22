@@ -2,6 +2,141 @@
 
 ## Unreleased
 
+- Component changes. Each component changelog states the old behavior, the new behavior, and the reason.
+  Changed interfaces have no aliases, so update callers together with the upgrade.
+  - Core: see [packages/designopt-core/CHANGELOG.md](packages/designopt-core/CHANGELOG.md). Correctness fixes:
+    Hessian stencil weights on scaled steps, configuration copies of container subclasses, run-archive link
+    containment, the hit-and-run start over free coordinates, structured-array snapshots, and empty triangulations.
+    New: one integer validator, `validate_integer`; samplers accept an integer seed as `rng`; `copy_generator`.
+    Mappings are frozen, and `DerivativePolicy` moved to point. A lower limit of `+inf` or an upper limit of `-inf`
+    raises `ValueError`, because no measure can satisfy it.
+  - Point: see [packages/designopt-point/CHANGELOG.md](packages/designopt-point/CHANGELOG.md). Result signals:
+    steepest descent, conjugate gradient, quasi-Newton, and modified Newton report `STALLED`, not success, when the
+    objective-change stop fires away from a stationary point; budget stops are never a success; SciPy work limits
+    map to budget statuses. Fixes: the conjugate-gradient recurrence with normalized directions, best-feasible
+    selection, refinement merit, and SciPy history rows. Options name their generator `rng`; results record
+    `initial_rng_state` and `elapsed_seconds`. The package root imports eagerly and no longer exports the plot views.
+  - SSO: see [packages/designopt-sso/CHANGELOG.md](packages/designopt-sso/CHANGELOG.md). Result signals:
+    product-family infeasibility certificates use membership boxes, model-work counts belong to each operation and
+    count each model row once, and sampler exhaustion ends a run with `WORK_LIMIT`. Rejected designs: the validity
+    columns are removed and rejected rows carry `+inf` deficits; multi-fidelity sends `+inf` low-fidelity rows to
+    high fidelity.
+    `logging_level` uses the standard `logging` severities. Owner-approved removals: the component selector trio,
+    the option aliases, and the X-Ray confirmation phrase and trusted destination.
+  - Surrogate: see [packages/designopt-surrogate/CHANGELOG.md](packages/designopt-surrogate/CHANGELOG.md).
+    Top-down learning skips unscheduled rounds and reports its region fallback truthfully; Gaussian-process searches
+    score only folds of the named kernel and count only fits that run. New: `LearningStopReason` and
+    `elapsed_seconds`. Removed: the `models` hub module, the cascade forwarder, `save_models`, and kernel aliases.
+  - Truss: see [packages/designopt-truss/CHANGELOG.md](packages/designopt-truss/CHANGELOG.md). The equilibrium check
+    accepts valid rigid trusses with near-zero bar forces. A tube wall thicker than its radius, a rejected solve, or a
+    rejected node position gives that row `+inf` performance and a `+inf` structural-rejection deficit, instead of
+    invented finite values or an error for the whole batch. Unused two-bar models, the dependent-material wrapper,
+    and `PreparedTrussApplication` are removed.
+  - X-Ray application: see [apps/designopt-xray/CHANGELOG.md](apps/designopt-xray/CHANGELOG.md). The figure and the
+    exported numbers always describe the same samples, a second controller cannot run beside an active worker, and
+    the window draws projections with the library rule. `XRayViewState` is removed.
+- Examples (the examples project has no changelog of its own):
+  - Tutorials print analytic references beside their results. Tutorials 02 and 09 add `sampled_purity` checks that use
+    separate generators. Tutorials 02, 03, and 09 add an optional `figure_path`, and tutorial 06 adds
+    `figure_folder`; both are off by default and draw with library views. `inspect_optimization_decisions` adds
+    differential evolution and Bayesian optimization (Forrester function); its result has the new keys
+    `differential-evolution` and `bayesian-optimization`. Its new optional `figure_folder` saves the population-stage
+    and Bayesian-frame figures.
+  - Tutorial 03 computes the root-mean-square error (RMSE) directly and returns the new key `constant_prediction`, the
+    RMSE of a constant mean prediction, as a reference.
+  - `starting_recipes.run_point` no longer asserts the analytic answer; the example tests check it.
+  - `visualize_benchmark_functions` evaluates each grid in one call. Removed: the `batch_size` and
+    `maximum_projection_points` parameters, the `BenchmarkStatistics` fields `number_evaluations`,
+    `number_samples_requested`, `number_good`, and `grid_shape`, and the script `tests/run_benchmark_export_checks.py`.
+  - The compensation benchmark renames its fields: `good_feasible_count` to `satisfying_count`,
+    `bad_infeasible_count` to `returned_violating_count`, and `feasible_fraction` to `satisfying_fraction`.
+  - The quadrotor catalogue cache and `refresh_component_catalogues` are removed; each evaluation reads the files.
+  - `xray_session.run` raises the controller error when a requested optimization fails, instead of returning normally.
+  - `truss_analysis` prints hand-derived member forces beside the computed ones and counts the designs that meet the
+    limits.
+  - Example tests: the raw-real-input file (core covers it) and the duplicate X-Ray export test are removed. The
+    standalone lane now runs `starting_recipes.py`.
+- Headless tests: the root `conftest.py` now sets `MPLBACKEND=Agg` before any import, for every pytest run.
+  It replaces an ambient value: before, plain `pytest` used the interactive `tkagg` backend of the environment, and
+  2 of 4 rerun figure tests failed nondeterministically. The `MPLBACKEND` settings of `run_all_tests.py` and
+  `qualification_environment` are removed. Nox sessions still set `MPLBACKEND=Agg`, because they also run Python
+  commands outside pytest.
+- Figure cleanup in tests: the core, point, SSO, surrogate, X-Ray, and examples test folders each have a
+  `tests/conftest.py` with one automatic fixture. It closes the figures that each test opens and leaves earlier figures
+  open; it reads Matplotlib only when a test already imported `matplotlib.pyplot`. A component sdist contains this
+  file, so a standalone run of its tests also closes figures. The fixture replaces ten per-file copies: five
+  `owned_figures` fixtures in the point plot tests and five similar fixtures in the core, SSO, and surrogate plot tests.
+- Run folders: each run of `run_all_tests.py`, `run_local_quality_checks.py`, and `run_pre_release_checks.py` now
+  writes to a new folder `artifacts/YYYY-MM-DD-HH-MM-SS_<lane>/` (lanes `tests`, `local-quality`, `pre-release`),
+  created with `exist_ok=False`. Before, the static checks reused `artifacts/local-quality`, so logs of an earlier run
+  stayed beside new ones; the test timing went to `artifacts/test-timing.json`; and the strict JUnit report went to a
+  temporary folder that was deleted after the run. Strict test runs now keep `junit.xml` beside `test-timing.json`.
+  Explicit `--timing-file`, `--junit-file`, quality-folder, and `--artifact-root` arguments still select other paths.
+  Stage output of the static and package checks now appears on the console while the stage runs and is also saved in
+  its log; the final log lines are no longer printed a second time after a failure. A stage whose log is incomplete is
+  `infrastructure_failed` and keeps its exit status: a log write failed, or the output did not end within 10 seconds
+  after the stage. A closed console stops only the console copy; the copy into the log continues.
+- Package checks (`run_pre_release_checks.py`):
+  - The final report and the success message now come after the private execution folder is removed. Before, a
+    passing report was written and success printed first, so a cleanup failure exited with status 1 and left
+    `passed=true`. Now the report records that failure under `terminal_failure` and does not pass. This also applies
+    after a stage was cancelled or its executor raised: the report keeps that stage error and the cleanup failure.
+  - An `--artifact-root` that already holds `pre-release-report.json` is refused with exit status 2, and the earlier
+    report stays unchanged. Before, a preflight failure in a reused folder left an older passing report there.
+  - A command that cannot start now returns 127 on Windows too, with a one-line reason (before: exit status 1 and a
+    Python traceback of the start-up helper in the log). A process-cleanup deadline (`TimeoutError`) is now an
+    `infrastructure_failed` stage without an exit status; before, it was reported as 127, "cannot start". The
+    verdict keeps the `timed_out` and `infrastructure_failed` statuses of a stage.
+  - A new required stage, `slow-tests`, runs the new Nox `slow` session (`run_all_tests.py --markers slow
+    --fail-on-skips` over every test path). Most tests marked `slow`, including the fresh-process import tests of
+    core, ran in no lane before. This adds their run time to every package check.
+  - Removed with the publication layer: `distributions/SHA256SUMS`, the digest comparison, the report fields
+    `qualification_policy_version`, `artifacts`, and `artifact_error`. The report now lists the file names in
+    `distributions/` under `archives`, and `package_checks_passed` requires exactly one wheel and one sdist of each
+    distribution with the same version. The archive digests are no longer recorded.
+- Removed before any release exists: `prepare_release.py`, `publish_qualified_artifacts.py`, and their tests. Set a
+  version with `uv version --package <distribution> <version> --no-sync` (see CONTRIBUTING, "Set a version"). The
+  citation rendering of candidate packaging moved into `noxfile.py` (`render_citation`) and is unchanged, except that
+  it no longer repeats the canonical-version check of the metadata stage.
+- Static checks: the calculated dependency-cycle check and its `grimp` dependency are removed. The import-linter
+  contracts allow only edges toward core and the X-Ray edges to SSO and core, so a cycle cannot pass them.
+  `tooling/architecture.py` keeps only the check that import-linter reads this workspace's source; it now runs as the
+  `import-sources` stage before `import-contracts`. The Nox `lint` and `types` sessions, which repeated these checks,
+  are removed; `uv run nox` (the `quality` session) calls `run_local_quality_checks.py`. `run_all_tests.py` no longer
+  passes `-p tooling.pytest_policy`; the root `conftest.py` loads that plugin.
+- Ruff configuration uses `extend-exclude` instead of `exclude`, which had replaced Ruff's built-in exclusions. Without
+  Git metadata, Ruff then scanned 336,522 files, including `.venv`, `.nox`, and `artifacts`; now it scans the same
+  files as with Git (365 files at this change).
+- Markdown heading fragments follow GitLab, the repository host, instead of GitHub: the anchor rule now removes
+  symbols and merges repeated hyphens, and digits-only anchors get the prefix `anchor-`. No current heading changes.
+  The check that documented `designopt[...]` extras exist is removed together with the umbrella extras.
+- Nox sessions:
+  - `uv run nox` now works through the Nox console script; before, it failed with `ModuleNotFoundError: tooling`.
+  - A missing Python interpreter now fails its session. Before, Nox skipped the session and counted it as a pass.
+  - `dependencies-minimum` and `dependencies-latest` now run the calculated behavior test roots of every
+    distribution, as `matrix` does, instead of 8 hand-written paths. They take longer.
+  - A new `test` dependency group holds only pytest; `dev` includes it. The `isolated` and `examples` sessions and the
+    sdist test collection install only this group beside the declared dependencies, instead of the 58-package `dev`
+    group, so an undeclared import of a development tool fails there. `matrix` and the dependency-range sessions no
+    longer install `packaging`.
+- Packaging: the umbrella extras `io`, `colors`, and `all` are removed. They selected nothing, because the umbrella
+  already requires `designopt-core[all]`. `examples` depends on plain `designopt`. The unused `build` pin is removed
+  from the `dev` group. The six component projects set `[tool.hatch.build] ignore-vcs = true`, so a `.gitignore` rule
+  cannot drop a source subpackage named, for example, `lib` or `target` from their archives; their target lists name
+  every input. `PythonPort/.gitignore` is reduced to anchored workspace outputs (`/.venv/`, `/.nox/`, `/dist/`,
+  `/build/`, `/site/`, `/artifacts/`, `/.env`); the repository-root `.gitignore` still covers caches.
+- SciPy: the core, point, SSO, surrogate, and truss distributions now require `scipy>=1.12,<2` (before:
+  `>=1.11.4`). SciPy 1.12 added the `intermediate_result` callback form to differential evolution; with this floor, the
+  point SciPy adapters can read the backend's recorded observations without a version branch. `uv.lock` records the
+  new ranges.
+- Runtime selection: `selected_python_versions` filters the minor versions up to the highest declared bound with the
+  declared `SpecifierSet`. Compatible-release (`~=`), wildcard, and patch-level bounds, which no project declares, are
+  no longer handled; a patch-level lower bound excludes its own minor version.
+- Static checks: the repository policy check of lazily loaded package initializers is removed. The package roots
+  import eagerly and list their names once in a literal `__all__`, so no `_EXPORT_MODULES` map remains to compare.
+- The archive-limit test of the X-Ray workbook policy moved from `tests/integration` to
+  `packages/designopt-sso/tests/test_sso_xray_archive_limits.py`, because it imports only core and SSO.
+
 - Behavior change: The example crash models `car_crash_2d` and `car_crash_5d` in
   `examples/application_examples/engineering_applications.py` return the peak acceleration `max(F1, F2) / m`, the largest
   acceleration of the two crash stages, instead of the second-stage acceleration `F2 / m`. Rows with
@@ -150,8 +285,7 @@
   Exhausted initialization returns no model. Repeated observations remain available when explicitly enabled.
 - Separate uncertainty calibration coverage from physical batch size.
   Missing error evidence leaves the threshold unavailable and defaults to physical evaluation.
-- Stream teaching benchmark evaluation in bounded batches.
-  Keep full statistics and report actual retained projection and training rows separately from requests.
+- Report actual surrogate-benchmark training rows separately from requested rows.
 - Provide independently installable core, point, surrogate, solution space optimization (SSO), truss, and
   X-Ray distributions, with `designopt` as the complete-family installer.
 - Align documented numerical definitions and selected defaults: inactive

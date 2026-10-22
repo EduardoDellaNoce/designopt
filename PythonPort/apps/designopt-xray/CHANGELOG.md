@@ -2,6 +2,55 @@
 
 ## Unreleased
 
+- Documentation and callers: the README example and the tests import `DesignVariable`, `QuantityOfInterest`,
+  `XRayDomain`, and the other X-Ray names from `designopt.sso.xray`, `DesignEvaluation` from `designopt.core`, and
+  `Box` from `designopt.core.geometry`, because `designopt.sso` no longer lists them. The job service imports
+  `RequirementSpace` from `designopt.core`, its only import path. The application already imported the engine from
+  `designopt.sso.xray`; its behavior does not change. Its start now also imports the eager `designopt.sso` root.
+  The start time does not change measurably: `import designopt.xray` takes 1.49 s with the eager root and with a
+  lazy root rebuilt over the current modules (median of 9 fresh-process runs on the development machine).
+- New option: `create_xray_gui(rng=...)` and `XRayController(rng=...)` accept an integer seed as well as a NumPy
+  `Generator` or `None`; construction converts the value once with `numpy.random.default_rng`. The controller field
+  `rng` keeps the supplied value, and its default is now `None` (a fresh generator, as before). The console command
+  passes `--seed` to `create_xray_gui` unchanged, so the same seed gives the same samples as before.
+- Interface (no alias): `XRayViewState` is removed. `XRayController` keeps its window state as its own attributes:
+  `axes`, `sliders`, `buttons`, `qoi_checkboxes`, `editor_figure`, `editors`, and `last_error` are fields, and
+  `figure` raises `RuntimeError` before construction finishes and after `close()`. `controller.view` and the
+  write-only `controls`, `draggable_vertical_lines`, and `draggable_horizontal_lines` dictionaries are removed.
+- Behavior change (limits): `save()` and the editor `Output` row no longer check a trusted destination, because
+  `XRayResourceLimits` no longer has one. The output byte estimate, the staged export with its combined byte check,
+  and the job deadline stay.
+
+- Correctness fix (result signal): a new controller for a session raises `RuntimeError` while the worker of an
+  earlier controller of that session still runs the model, also after that window was closed. Construction raises
+  before it closes or rebinds anything. Before, replacing a controller or reopening one after a native window close
+  started a second model call while the earlier worker was still inside the same model object. The session registry
+  holds sessions by weak references, so a dropped session releases its entry.
+- Correctness fix (result signal): the figure and the exported numbers always describe the same samples. A failed
+  evaluation keeps the earlier projections drawn, as the session keeps them, and shows the error in the status line.
+  Every redraw invalidates a render stamp first and sets it, with the projection result that it shows, only when every
+  retained projection has its own axes and the canvas finished drawing. `ready` and `save()` require a stamp for the
+  session's current projection result, so a rendering failure, or a `desired_pairs` edit that the construction-time
+  axes cannot show, makes `ready` False and `save()` raise `ValueError` before it writes anything. `refresh()` stores
+  such a failure in `last_error`. `refresh()` now draws the canvas at once instead of at the next idle event, because
+  Matplotlib parses texts such as legend labels only while it draws; an interactive window that completes a
+  background job can therefore draw twice. `ready` no longer depends on `last_error`, and it compares the producing
+  inputs once. Before, a failed refresh drew no samples while `save()` exported the retained rows, and a failed save
+  made `ready` False and blocked sample selection. `refresh()` returns the drawn records, which are the retained ones
+  after a failed evaluation.
+- Behavior change (reproducibility): synchronous `refresh()` and `optimize()` draw one child seed from the controller
+  generator, as background jobs do, so the same seed gives the same samples with and without a display. Seeded
+  synchronous results change.
+- Behavior change: the window draws each projection with `designopt.sso.plotting.plot_projection`, so the window and
+  the library plots classify rows by one rule. The window draws the requirement indices that the session computed
+  with `marker_colors_criterion`; a redraw no longer draws new random colors from the controller generator, and the
+  `"random"` criterion now takes effect. Model-rejected samples are their own category (purple crosses, styled by
+  `plot_options_bad`) instead of joining the gray physically infeasible samples. A physically infeasible sample with
+  a violated requirement now also shows its violation marker. The default markers are those of `plot_projection`
+  (gray circles of area 24, crosses of area 24, green dots of area 18) instead of area 9 for every class.
+- Packaging: the wheel and sdist builds ignore `.gitignore` (`[tool.hatch.build] ignore-vcs = true`). The explicit
+  package list defines the build inputs, so a subpackage named like an ignored folder (for example `lib/`) can no
+  longer drop out of the archives silently.
 - Behavior change: `designopt-xray` requires Matplotlib 3.11 or later (`matplotlib>=3.11,<4`) instead of 3.8.
   Matplotlib before 3.11 cannot draw a three-dimensional polygon collection, such as a surface, with
   `facecolor="none"`.

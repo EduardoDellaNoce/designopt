@@ -15,6 +15,10 @@ It leaves NumPy's global random state unchanged.
 
 Each module provides a `run()` function with a typed return value.
 Import it to inspect the result, or execute it with `uv run python examples/tutorials/tutorial_NN_name.py`.
+Where an exact answer exists, the executed script prints it beside the computed result.
+Solution space lessons also print an independent sampled purity: the fraction of new random designs in the result that meet the requirements.
+Lessons with a library view accept an optional figure argument, `figure_path` or `figure_folder`, that is off by default.
+It saves Portable Network Graphics (PNG) files and closes each figure; run under `MPLBACKEND=Agg` without a display.
 
 ## Learning sequence
 
@@ -52,6 +56,11 @@ Starting from a feasible seed, the algorithm grows the box and trims it using sa
 Box bounds provide interpretable variable ranges for design and manufacturing decisions.
 Finite samples guide the search but cannot prove that every point in the returned box is feasible.
 
+The analytic reference is the largest square inside the unit circle, with half-width `1/sqrt(2)` (about 0.7071) and area 2.
+`sampled_purity(box)` checks the returned box with new samples from a separate generator.
+The script also prints the squared radius of the box corner farthest from the origin: a value above one proves that part of the box lies outside the circle.
+`run(figure_path="box.png")` saves the circle, the reference square, the returned box, and the labeled samples of the last iteration.
+
 **Prerequisites:** Tutorial 01.
 
 ### Tutorial 03: Surrogate models
@@ -59,12 +68,14 @@ Finite samples guide the search but cannot prove that every point in the returne
 **File:** [tutorial_03_surrogate_model.py](tutorial_03_surrogate_model.py)
 
 Fit `PolynomialSurrogate` and `GaussianProcessSurrogate` to the same observations.
-Use their shared `fit` and `predict` methods, then compare errors with `regression_metrics`.
+Use their shared `fit` and `predict` methods, then compare their root-mean-square errors (RMSE).
 The example validates predictions at interval midpoints excluded from training.
 
 A surrogate approximates a system function from training data.
 Polynomial and Gaussian-process models differ in smoothness, extrapolation behavior, and fitting cost.
-`regression_metrics` uses the same error definitions for both models, which supports a direct comparison.
+The lesson computes `RMSE = sqrt(mean((prediction - truth) ** 2))` with the same formula for both models, which supports a direct comparison.
+The constant prediction of the training mean gives the reference RMSE that a useful surrogate must clearly beat.
+`run(figure_path="surrogate.png")` saves both predictions, the training points, and the true response.
 
 **Prerequisites:** Tutorial 01.
 
@@ -115,6 +126,9 @@ Point optimization searches for one best design.
 Steepest descent follows the negative gradient and uses a line search to select accepted steps.
 Solvers use the same `OptimizationResult` interface across algorithm families.
 The retained trace, the saved iteration records, also supports progress plots in `designopt.point.plotting`.
+`run(figure_folder=folder)` saves two of these views: `dashboard.png` with the design and objective histories, and `line_search.png` with the trial steps of the first line search.
+The script prints the analytic minimum `[1, -2]` and the gradient norm at the returned point.
+[inspect_optimization_decisions.py](../simple_examples/inspect_optimization_decisions.py) adds the population-stage and Bayesian views.
 
 **Prerequisites:** Tutorial 01.
 
@@ -130,6 +144,7 @@ Each case starts its generator from the same seed.
 The first 50 draws therefore match across these two cases.
 This pairing reduces sampling differences unrelated to sample count.
 One paired comparison does not establish statistical significance.
+The mean of `n` standard-normal draws has expected value 0 and standard error `1/sqrt(n)`, the analytic reference that the script prints.
 Batch analysis supports option-sensitivity studies and algorithm tuning.
 
 **Prerequisites:** Tutorial 02.
@@ -183,6 +198,10 @@ To see their geometric difference, use a two-variable component in an interactiv
 An oblique planar cut can retain different points from an axis-aligned corner cut.
 Keep the bounded first lesson: its sampled feasibility estimates do not certify every combined design.
 
+The exact acceptable intervals `[-1, 1]` and `[-0.5, 0.5]`, with lengths 2 and 1, are the analytic reference for the region measures.
+`sampled_purity(result)` draws new values from each region and checks the combined designs directly.
+`run(figure_path="components.png")` saves each region over its exact interval.
+
 **Prerequisites:** Tutorial 02.
 
 ## Choose a bounded workflow
@@ -198,7 +217,8 @@ The analytic optimum is `[0.5, 0.5]` with objective 0.5.
 Sequential least squares programming (SLSQP) receives at most 40 iterations.
 Separate callback-row caps allow at most 200 objective rows and 200 constraint rows.
 A callback-row cap limits how many design rows a supplied function may evaluate.
-The recipe rejects failed termination or an independently detected final infeasibility, then checks the analytic answer.
+The recipe rejects failed termination or an independently detected final infeasibility.
+The script prints the analytic answer beside the result, and the tutorial tests compare them.
 
 `run_region()` searches for designs whose squared radius is at most one, starting from the feasible origin.
 Each iteration samples 100 designs, and a fixed seed makes the search repeatable.

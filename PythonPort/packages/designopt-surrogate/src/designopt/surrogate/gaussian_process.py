@@ -32,6 +32,7 @@ from scipy.optimize import minimize
 from scipy.spatial.distance import cdist
 
 from designopt.core.arrays import FloatArray, read_only_array
+from designopt.core.validation import validate_integer
 from designopt.surrogate.model_protocols import (
     FitFailureKind,
     MeasureSelection,
@@ -40,7 +41,6 @@ from designopt.surrogate.model_protocols import (
     _matrix,
     _measure_selection_indices,
     _OptimizerConvergenceError,
-    _positive_integer,
     _real_numeric_array,
     _training_matrices,
 )
@@ -56,6 +56,16 @@ GaussianKernelName = Literal[
     "rational_quadratic",
 ]
 GaussianBasisName = Literal["zero", "constant", "linear", "quadratic"]
+
+# The documented native names, in the order of GaussianKernelName and GaussianBasisName.
+_NATIVE_KERNEL_NAMES: tuple[GaussianKernelName, ...] = (
+    "squared_exponential",
+    "exponential",
+    "matern32",
+    "matern52",
+    "rational_quadratic",
+)
+_NATIVE_BASIS_NAMES: tuple[GaussianBasisName, ...] = ("zero", "constant", "linear", "quadratic")
 
 _SCIPY_MINIMIZE_METHODS = frozenset(
     {
@@ -149,11 +159,11 @@ def _log_scaled_squared_distances(
 class GaussianProcessSurrogate:
     """Fit and predict multiple outputs with a NumPy and SciPy Gaussian process.
 
-    The built-in model supports these continuous settings: standardization,
-    basis/mean choice, kernel choice, scalar or
-    automatic-relevance length scales, noise, hyperparameter optimization,
-    optimizer options, an observable fit-failure policy, and optional
-    cross-validated search over discrete kernel and basis families.
+    The built-in model supports these settings:
+    standardization, basis/mean choice, kernel choice, scalar or automatic-relevance
+    length scales, noise, hyperparameter optimization, optimizer options, an observable
+    fit-failure policy, and optional cross-validated search over discrete kernel and
+    basis families.
 
     Memory and run-time cost. A fit with ``n`` training rows stores dense ``n``-by-``n``
     covariance arrays and their Cholesky factor, about ``8 * n**2`` bytes each, and the
@@ -162,21 +172,20 @@ class GaussianProcessSurrogate:
     The library does not limit ``n``; choose the training size for the available memory.
     Prediction processes query rows in blocks whose pairwise temporaries use about
     32 MiB. The block size depends only on the training-row count and the kernel type.
-    It is the previous default block, so predictions are unchanged. Another block size
-    can change predictions in the last digits through linear-algebra rounding.
+    Another block size can change predictions in the last digits through linear-algebra
+    rounding.
 
     Response uncertainty is the default. ``noise`` is observation-noise variance
     in the response coordinates used for fitting. Standardization makes these
     coordinates dimensionless; disabling it retains original response units.
     Explicit ``uncertainty_kind="latent"`` omits modeled observation noise.
     :meth:`predict_latent` gives that prediction; acquisitions call it.
-    ``maximum_model_selection_fits`` (256)
-    caps the product of kernel families, basis families, and scoring folds plus
-    the final fit. Invalid pending configuration is rejected before refitting.
-    ``model_selection_policy`` exposes grouped partitions, custom splitters,
-    observation/output weights, and a scoped minimized scorer. Defaults retain
-    deterministic (reproducible for the same inputs) modulo folds and raw unweighted mean squared
-    error (MSE). Its row metadata matches
+    ``maximum_model_selection_fits`` (256) caps the product of kernel families, basis
+    families, and scoring folds plus the final fit. Invalid pending configuration is
+    rejected before refitting. ``model_selection_policy`` exposes grouped partitions,
+    custom splitters, observation/output weights, and a scoped minimized scorer. The
+    defaults use deterministic (reproducible for the same inputs) modulo folds and the
+    raw, unweighted mean squared error (MSE). The policy's row metadata must match the
     accepted finite observations; configure a new policy when appending rows.
 
     Parameters
@@ -184,6 +193,8 @@ class GaussianProcessSurrogate:
     kernel : str or callable, default="squared_exponential"
         Covariance family: ``"squared_exponential"``, ``"exponential"``,
         ``"matern32"``, ``"matern52"``, or ``"rational_quadratic"``.
+        The name must match exactly. Another spelling, such as
+        ``"ardsquaredexponential"``, raises ``ValueError``.
         A callable receives ``kernel(left, right, length_scale)``.
         The design matrices have shapes ``(n_left, n_dimensions)`` and
         ``(n_right, n_dimensions)``. The positive scale vector has shape
@@ -194,11 +205,14 @@ class GaussianProcessSurrogate:
         coordinates. Otherwise, they use original design coordinates.
         The covariance must be positive semidefinite on every design set.
         Finite entries, symmetry, and nonnegative diagonals alone do not establish
-        this property. See Notes for its meaning.
+        this property. See Notes for its meaning. The model copies the returned matrix
+        before it adds noise, so a cached or read-only result stays unchanged.
     basis : str or callable, default="constant"
         Mean-basis family. ``"zero"`` supplies no trend terms. ``"constant"``
         supplies an intercept. ``"linear"`` adds each design coordinate.
         ``"quadratic"`` also adds each coordinate's square, without cross products.
+        The name must match exactly; other spellings such as ``"pureQuadratic"`` raise
+        ``ValueError``.
         A callable receives ``basis(designs)`` in the kernel's design coordinates.
         Return a finite real matrix of shape ``(n_samples, n_basis_terms)``.
         A vector of shape ``(n_samples,)`` supplies one basis term.
@@ -245,12 +259,15 @@ class GaussianProcessSurrogate:
         Method-specific options passed through the optimizer's ``options`` argument.
         An empty mapping retains SciPy defaults.
     optimizer_starts : int, default=5
-        Number of covariance optimizations from different starting length scales.
-        The first start uses the initial length scales. Further starts multiply them by
-        10**-0.5, 10**0.5, 10**-1, 10**1, and so on, within ``length_scale_bounds``.
-        The fit keeps the converged result with the lowest negative log marginal likelihood.
-        One start can stop in a poor local optimum, such as a length scale at its lower
-        bound. Each start adds one optimization run to every fit.
+        Positive number of covariance optimizations from different starting length
+        scales. The first start uses the initial length scales. Further starts multiply
+        them by 10**-0.5, 10**0.5, 10**-1, 10**1, and so on, within
+        ``length_scale_bounds``. The fit keeps the converged result with the lowest
+        negative log marginal likelihood. One start can stop in a poor local optimum,
+        such as a length scale at its lower bound. Further starts exist only when length
+        scales are optimized; each adds one optimization run to the fit. Noise-only
+        optimization uses one start. Disabled optimization, or one accepted training
+        row, runs no optimization.
     length_scale_bounds : tuple of float, default=(exp(-8), exp(8))
         Increasing positive finite bounds for each optimized length scale.
         Fixed scales are not constrained by these optimization bounds.
@@ -273,24 +290,66 @@ class GaussianProcessSurrogate:
         and ``fit_failure_kinds`` report recovery.
     kernel_candidates : sequence of str or None, default=None
         Nonempty kernel families to compare through cross-validation before the final fit.
-        None keeps the configured kernel family.
+        None keeps the configured kernel family. Each scoring fit raises on numerical
+        failure instead of using the fallback above, so a candidate that cannot be fitted
+        scores infinity. If no candidate can be fitted, the search raises RuntimeError.
+        The final fit keeps ``fit_failure_action``.
     basis_candidates : sequence of str or None, default=None
         Nonempty mean-basis families to compare through cross-validation.
         None keeps the configured basis family.
     model_selection_folds : int, default=5
-        Requested scoring-fold count, limited by the accepted training-row count.
-        With fewer than two folds, use the first candidate configuration without scoring.
+        Requested scoring-fold count, an integer of at least 2. The accepted
+        training-row count limits the folds that run. With fewer than two folds, use the
+        first candidate configuration without scoring.
     model_selection_policy : ModelSelectionPolicy, optional
         Partition, scorer, and weighting settings for discrete family selection.
         Defaults use modulo folds and original-unit, unweighted mean squared error.
     maximum_model_selection_fits : int, default=256
-        Positive bound on candidate-family scoring fits plus the final fit.
+        Positive bound on the planned fits: one scoring fit per candidate family and
+        fold, plus the final fit. The check runs before any candidate fit. With fewer
+        than two folds no scoring fit is planned, and a bound of 1 suffices.
+        ``model_selection_fit_count`` records the scoring fits that actually ran; it can
+        be lower, because a failed candidate skips its remaining folds.
     optimizer : callable or None, default=None
         Optional covariance optimizer replacing :func:`scipy.optimize.minimize`.
         Receive ``optimizer(objective, initial, method=..., bounds=..., options=...)``.
         The initial vector and bounds use logarithms of enabled positive settings.
         Return a result with ``success``, finite ``x`` and ``fun``, and failure ``message``.
         None uses SciPy's optimizer.
+
+    Attributes
+    ----------
+    design_samples, measures : ndarray or None
+        Accepted finite training data, one row per sample. None before fitting.
+    fitted_length_scale : ndarray of shape (n_dimensions,) or None
+        Fitted length scales in the training coordinates.
+    fitted_noise : float or None
+        Fitted observation-noise variance.
+    used_fallback : tuple of bool
+        One entry per output. True when the last fit used the reduced recovery fit.
+    fit_failures : tuple of str or None
+        One entry per output. The recovered failure message, or None.
+    fit_failure_kinds : tuple of {"convergence", "numerical", None}
+        Machine-readable kind of each ``fit_failures`` entry.
+    hyperparameters_at_bounds : bool
+        True when an optimized length scale or the noise ended at an optimization bound.
+    selected_kernel, selected_basis : str, callable, or None
+        Families chosen by the last fit. None before fitting.
+    model_selection_scores : tuple of (kernel, basis, float)
+        Validation score of each scored candidate. Infinity marks a candidate whose
+        scoring fit failed. NaN marks an unscored configuration (fewer than two folds).
+        Empty when no candidate search is configured.
+    model_selection_fit_count : int
+        Scoring fits that ran during the last fit, including failed ones.
+
+    Raises
+    ------
+    ValueError
+        If an option lies outside its stated domain, including a kernel or basis name
+        that is not a documented native name.
+    TypeError
+        If ``optimizer_method`` is not a string, ``optimizer_options`` is not a mapping
+        with string keys, or an integer option has a non-integer type.
 
     Notes
     -----
@@ -400,8 +459,12 @@ class GaussianProcessSurrogate:
     optimizer: Callable[..., Any] | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
-        _positive_integer(self.maximum_model_selection_fits, "maximum_model_selection_fits")
-        _positive_integer(self.optimizer_starts, "optimizer_starts")
+        self.maximum_model_selection_fits = validate_integer(
+            self.maximum_model_selection_fits, "maximum_model_selection_fits", minimum=1
+        )
+        self.optimizer_starts = validate_integer(
+            self.optimizer_starts, "optimizer_starts", minimum=1
+        )
         if self.uncertainty_kind not in {"response", "latent"}:
             raise ValueError("uncertainty_kind must be response or latent")
         if not np.isfinite(self.noise) or self.noise < 0:
@@ -417,12 +480,9 @@ class GaussianProcessSurrogate:
         if any(not isinstance(name, str) for name in self.optimizer_options):
             raise TypeError("optimizer_options keys must be strings")
         object.__setattr__(self, "optimizer_options", dict(self.optimizer_options))
-        if (
-            isinstance(self.model_selection_folds, bool)
-            or not isinstance(self.model_selection_folds, int)
-            or self.model_selection_folds < 2
-        ):
-            raise ValueError("model_selection_folds must be an integer of at least two")
+        self.model_selection_folds = validate_integer(
+            self.model_selection_folds, "model_selection_folds", minimum=2
+        )
         if self.kernel_candidates is not None and not self.kernel_candidates:
             raise ValueError("kernel_candidates must be nonempty when supplied")
         if self.basis_candidates is not None and not self.basis_candidates:
@@ -440,41 +500,21 @@ class GaussianProcessSurrogate:
                 raise ValueError(f"{name} must contain increasing positive finite values")
         if not np.isfinite(self.rational_quadratic_alpha) or self.rational_quadratic_alpha <= 0:
             raise ValueError("rational_quadratic_alpha must be positive and finite")
-        if not callable(self.kernel):
-            if not isinstance(self.kernel, str):
-                raise ValueError("kernel must be a supported name or callable")
-            kernel_name = self.kernel.casefold().replace("_", "").replace("-", "")
-            aliases: dict[str, GaussianKernelName] = {
-                "rbf": "squared_exponential",
-                "squaredexponential": "squared_exponential",
-                "ardsquaredexponential": "squared_exponential",
-                "exponential": "exponential",
-                "ardexponential": "exponential",
-                "matern32": "matern32",
-                "ardmatern32": "matern32",
-                "matern52": "matern52",
-                "ardmatern52": "matern52",
-                "rationalquadratic": "rational_quadratic",
-                "ardrationalquadratic": "rational_quadratic",
-            }
-            if kernel_name not in aliases:
-                raise ValueError("kernel is not a supported native kernel")
-            self.kernel = aliases[kernel_name]
-        if not callable(self.basis):
-            if not isinstance(self.basis, str):
-                raise ValueError("basis must be a supported name or callable")
-            basis_name = self.basis.casefold().replace("_", "").replace("-", "")
-            basis_aliases: dict[str, GaussianBasisName] = {
-                "none": "zero",
-                "zero": "zero",
-                "constant": "constant",
-                "linear": "linear",
-                "quadratic": "quadratic",
-                "purequadratic": "quadratic",
-            }
-            if basis_name not in basis_aliases:
-                raise ValueError("basis must be zero, constant, linear, quadratic, or callable")
-            self.basis = basis_aliases[basis_name]
+        # Accept only the documented names. A single-scale kernel name (such as
+        # "squaredexponential") would mean one shared length scale, whereas every native
+        # kernel here fits one length scale per coordinate. An alias would change the model.
+        if not callable(self.kernel) and (
+            not isinstance(self.kernel, str) or self.kernel not in _NATIVE_KERNEL_NAMES
+        ):
+            raise ValueError(
+                "kernel must be a callable or one of: " + ", ".join(_NATIVE_KERNEL_NAMES)
+            )
+        if not callable(self.basis) and (
+            not isinstance(self.basis, str) or self.basis not in _NATIVE_BASIS_NAMES
+        ):
+            raise ValueError(
+                "basis must be a callable or one of: " + ", ".join(_NATIVE_BASIS_NAMES)
+            )
         try:
             self._optimization_flags()
         except (TypeError, ValueError) as error:
@@ -525,11 +565,44 @@ class GaussianProcessSurrogate:
             )
 
     def _select_discrete_configuration(self, x: FloatArray, y: FloatArray) -> None:
-        """Choose kernel and basis families by deterministic (reproducible for the same inputs)
-        out-of-fold mean-square error.
+        """Choose kernel and basis families by their out-of-fold validation score.
 
+        Parameters
+        ----------
+        x : ndarray of shape (n_samples, n_dimensions)
+            Accepted finite training designs.
+        y : ndarray of shape (n_samples, n_measures)
+            Accepted finite training responses.
+
+        Raises
+        ------
+        ValueError
+            If the scoring fits plus the final fit exceed ``maximum_model_selection_fits``,
+            or if a candidate configuration or the scoring policy is invalid.
+        RuntimeError
+            If no candidate configuration can be fitted on every scoring fold.
+
+        Notes
+        -----
         A kernel calculates covariance; a mean basis describes the response trend.
         Each out-of-fold prediction comes from a fit that excluded its validation group.
+        The default policy uses deterministic (reproducible for the same inputs) modulo
+        folds and the mean squared error. The lowest finite score wins; ties keep the
+        first candidate in kernel-then-basis order.
+        The method sets the selected kernel and basis, the scores, and the count of
+        scoring fits on this model. The count includes failed scoring fits, because they
+        also did the fitting work.
+
+        The fit budget charges one scoring fit per candidate and fold, plus the final fit.
+        With fewer than two folds, for example with one training row, no scoring fit
+        runs, so the search needs only the final fit. A candidate that fails on one fold
+        skips its remaining folds, so the count can stay below the charged number.
+
+        Every scoring fit uses ``fit_failure_action="error"``. A fallback fit would
+        replace the candidate kernel with a squared-exponential kernel, and the search
+        would store that kernel's score under the candidate's name. A candidate whose
+        scoring fit fails therefore scores infinity. The final fit keeps the configured
+        ``fit_failure_action``.
         """
 
         self.model_selection_fit_count = 0
@@ -545,13 +618,15 @@ class GaussianProcessSurrogate:
             (self.basis,) if self.basis_candidates is None else self.basis_candidates
         )
         folds = min(self.model_selection_folds, x.shape[0])
+        # A policy split always has at least two folds; fewer folds mean no scoring.
         partitions = () if folds < 2 else self.model_selection_policy.splits(x, y, folds)
         if partitions:
-            folds = len(partitions)
             # Validate scoring settings before fitting a candidate model.
             self.model_selection_policy.score(y, y)
-        if len(kernel_choices) * len(basis_choices) * folds + 1 > self.maximum_model_selection_fits:
+        scoring_fits = len(kernel_choices) * len(basis_choices) * len(partitions)
+        if scoring_fits + 1 > self.maximum_model_selection_fits:
             raise ValueError("Gaussian-process search exceeds maximum_model_selection_fits")
+        # Construct every candidate once: its validation rejects an invalid name before any fit.
         for kernel_name, basis_name in product(kernel_choices, basis_choices):
             replace(
                 self,
@@ -560,7 +635,7 @@ class GaussianProcessSurrogate:
                 kernel_candidates=None,
                 basis_candidates=None,
             )
-        if folds < 2:
+        if not partitions:
             self.kernel = kernel_choices[0]
             self.basis = basis_choices[0]
             self.selected_kernel = self.kernel
@@ -572,14 +647,18 @@ class GaussianProcessSurrogate:
             predicted = np.empty_like(y)
             try:
                 for training, validation in partitions:
+                    # Raise on numerical failure: a fallback fit would score another kernel.
                     candidate = replace(
                         self,
                         kernel=kernel_name,
                         basis=basis_name,
                         kernel_candidates=None,
                         basis_candidates=None,
-                    ).fit(x[training], y[training])
+                        fit_failure_action="error",
+                    )
+                    # Count the fit before it runs: a failed scoring fit also did the work.
                     self.model_selection_fit_count += 1
+                    candidate.fit(x[training], y[training])
                     predicted[validation] = candidate.predict(x[validation]).mean
             except (
                 FloatingPointError,
@@ -632,12 +711,32 @@ class GaussianProcessSurrogate:
         return self._fitted_noise
 
     def _initial_length_scale(self, dimension: int) -> FloatArray:
-        """Broadcast and validate initial scalar or automatic relevance determination (ARD) Gaussian
-        process (GP) length scales.
+        """Broadcast and validate the initial length scales of the Gaussian process (GP).
 
-        Automatic relevance determination assigns a separate correlation length to each
-        design coordinate.
-        Broadcasting repeats a scalar scale across all coordinates.
+        Parameters
+        ----------
+        dimension : int
+            Number of design columns.
+
+        Returns
+        -------
+        ndarray of shape (dimension,)
+            Positive finite initial scales. Without :attr:`length_scale`, every entry is
+            ``max(sqrt(dimension), 1)``.
+
+        Raises
+        ------
+        ValueError
+            If :attr:`length_scale` is not positive and finite, or is a vector of another
+            length.
+
+        Notes
+        -----
+        Automatic relevance determination (ARD) assigns a separate correlation length to
+        each design coordinate. Broadcasting repeats a scalar scale across all
+        coordinates. For standardized coordinates, the root-mean-square distance between
+        two training designs is about ``sqrt(2 * dimension)``, so the default scale has
+        the same order as typical design separations.
         """
         if self.length_scale is None:
             return np.full(dimension, max(np.sqrt(dimension), 1.0), dtype=np.float64)
@@ -651,9 +750,31 @@ class GaussianProcessSurrogate:
     def _basis_matrix(self, designs: FloatArray, *, fitted: bool = False) -> FloatArray:
         """Build the selected finite Gaussian-process mean-function matrix.
 
+        Parameters
+        ----------
+        designs : ndarray of shape (n_samples, n_dimensions)
+            Designs in training coordinates.
+        fitted : bool, default=False
+            Use the basis of the last accepted fit instead of :attr:`basis`.
+
+        Returns
+        -------
+        ndarray of shape (n_samples, n_basis_terms)
+            Finite basis matrix: no columns for ``"zero"``, one intercept column for
+            ``"constant"``, ``1 + n_dimensions`` columns for ``"linear"``, and
+            ``1 + 2 * n_dimensions`` columns for ``"quadratic"``.
+
+        Raises
+        ------
+        ValueError
+            If the basis is not supported, or a basis callable returns a matrix that is
+            not finite or has another row count.
+
+        Notes
+        -----
         A mean basis supplies functions whose weighted combination describes the
-        response trend.
-        The returned matrix has one row per design and one column per basis function.
+        response trend. The returned matrix has one row per design and one column per
+        basis function.
         """
         basis = self._fitted_basis if fitted else self.basis
         if callable(basis):
@@ -681,9 +802,34 @@ class GaussianProcessSurrogate:
         length_scale: FloatArray,
         kernel: str | GaussianKernelFunction | None = None,
     ) -> FloatArray:
-        """Evaluate and validate the configured Gaussian process (GP) covariance matrix between
-        sample sets.
+        """Evaluate and validate the Gaussian process (GP) covariance between sample sets.
 
+        Parameters
+        ----------
+        left : ndarray of shape (n_left, n_dimensions)
+            Finite designs in training coordinates.
+        right : ndarray of shape (n_right, n_dimensions)
+            Finite designs in training coordinates. Pass the same object as ``left`` to
+            request a self-covariance check.
+        length_scale : ndarray of shape (n_dimensions,)
+            Positive finite correlation scales.
+        kernel : str or callable, optional
+            Kernel of the last accepted fit. None uses :attr:`kernel` with
+            :attr:`rational_quadratic_alpha`.
+
+        Returns
+        -------
+        ndarray of shape (n_left, n_right)
+            New finite covariance matrix. Native kernels give values in ``[0, 1]``.
+
+        Raises
+        ------
+        ValueError
+            If the kernel is not supported, the matrix is not finite or has another
+            shape, or a self-covariance is not symmetric or has a negative diagonal.
+
+        Notes
+        -----
         Each matrix entry pairs one left design with one right design. Covariance measures
         how their modeled responses vary together around their means. A covariance kernel
         calculates this value from the paired design coordinates.
@@ -693,6 +839,7 @@ class GaussianProcessSurrogate:
         Rational-quadratic covariance adds its terms in logarithmic space. This avoids
         rounding a small increment away when the positive shape value is large.
         Stable addition of exponentials in logarithmic space is called log-sum-exp.
+        The returned matrix is always a new array, so a caller can change it in place.
         """
         selected = self.kernel if kernel is None else kernel
         alpha = (
@@ -701,7 +848,9 @@ class GaussianProcessSurrogate:
             else self._fitted_rational_quadratic_alpha
         )
         if callable(selected):
-            matrix = _real_numeric_array(selected(left, right, length_scale), "kernel")
+            # Copy the callback's matrix: fitting adds noise to it in place, and the
+            # callback can return a cached or read-only array that must stay unchanged.
+            matrix = _real_numeric_array(selected(left, right, length_scale), "kernel").copy()
         else:
             with np.errstate(over="ignore", invalid="ignore"):
                 scaled_left = left / length_scale
@@ -770,8 +919,30 @@ class GaussianProcessSurrogate:
     ) -> FloatArray:
         """Evaluate the configured kernel's validated self-covariance diagonal.
 
+        Parameters
+        ----------
+        samples : ndarray of shape (n_samples, n_dimensions)
+            Designs in training coordinates.
+        length_scale : ndarray of shape (n_dimensions,)
+            Positive finite correlation scales.
+        kernel : str or callable
+            Kernel of the last accepted fit.
+
+        Returns
+        -------
+        ndarray of shape (n_samples,)
+            Nonnegative prior variances. Native kernels give 1 for every design.
+
+        Raises
+        ------
+        ValueError
+            If a kernel callable returns an invalid self-covariance block.
+
+        Notes
+        -----
         Self-covariance is the covariance of a design with itself, equal to its prior
-        response variance.
+        response variance. A callable kernel is evaluated on square blocks of at most
+        2048 rows, so the temporary block stays near 32 MiB.
         """
 
         if not callable(kernel):
@@ -826,9 +997,23 @@ class GaussianProcessSurrogate:
         return max(rows, 1)
 
     def _optimization_flags(self) -> tuple[bool, bool]:
-        """Resolve whether Gaussian process (GP) length-scale and noise likelihood optimization are
-        enabled.
+        """Resolve which Gaussian process (GP) hyperparameters likelihood optimization changes.
 
+        Returns
+        -------
+        optimize_length : bool
+            True when length scales are optimized.
+        optimize_noise : bool
+            True when the noise variance is optimized.
+
+        Raises
+        ------
+        ValueError
+            If :attr:`optimize_hyperparameters` names a discrete choice
+            (``"basisfunction"`` or ``"kernelfunction"``) or an unknown hyperparameter.
+
+        Notes
+        -----
         Likelihood evaluates the observation probability density under candidate model
         settings. Density describes probability spread across continuous response values.
         Comparing likelihoods helps select settings that explain the observed responses.
@@ -866,17 +1051,54 @@ class GaussianProcessSurrogate:
         initial_length: FloatArray,
         initial_noise: float,
     ) -> tuple[FloatArray, float, tuple[FloatArray, bool], FloatArray, bool]:
-        """Optimize configured Gaussian process (GP) hyperparameters and produce a Cholesky
-        factorization.
+        """Optimize Gaussian process (GP) hyperparameters and factor the final covariance.
 
+        Parameters
+        ----------
+        xs : ndarray of shape (n_samples, n_dimensions)
+            Training designs in training coordinates.
+        residual : ndarray of shape (n_samples, n_measures)
+            Training responses minus the fitted trend, in training coordinates.
+        initial_length : ndarray of shape (n_dimensions,)
+            Positive initial length scales.
+        initial_noise : float
+            Positive initial noise variance.
+
+        Returns
+        -------
+        fitted_length : ndarray of shape (n_dimensions,)
+            Fitted length scales, or ``initial_length`` when they are not optimized.
+        fitted_noise : float
+            Fitted noise variance, or ``initial_noise`` when it is not optimized.
+        factor : tuple of (ndarray, bool)
+            Lower Cholesky factor of the covariance plus noise, in SciPy ``cho_factor``
+            form.
+        alpha : ndarray of shape (n_samples, n_measures)
+            Solution of ``(K + noise * I) alpha = residual``.
+        at_bounds : bool
+            True when an optimized parameter ended within ``1e-8`` (in log space) of an
+            optimization bound.
+
+        Raises
+        ------
+        _OptimizerConfigurationError
+            If the optimizer rejects its configuration with TypeError or ValueError.
+        _OptimizerConvergenceError
+            If no start returns a converged finite result.
+        numpy.linalg.LinAlgError
+            If the final covariance is not numerically positive definite.
+
+        Notes
+        -----
         Hyperparameters are covariance settings such as correlation length scales and
-        observation-noise variance.
-        Run one optimization from each of ``optimizer_starts`` starting points and keep the
-        converged result with the lowest negative log marginal likelihood. The last return
-        value reports whether an optimized parameter ended at its bound.
-        Cholesky factorization writes a positive-definite covariance matrix as a
-        triangular factor times its transpose. Positive definiteness gives positive
-        modeled variance for every nonzero weighted combination.
+        observation-noise variance. They are optimized as logarithms, so every value stays
+        positive. When length scales are optimized, run one optimization from each of
+        ``optimizer_starts`` starting points. Noise-only optimization uses one start.
+        Keep the converged result with the lowest negative log marginal likelihood.
+        A single training row disables optimization. Cholesky factorization writes a
+        positive-definite covariance matrix as a triangular factor times its transpose.
+        Positive definiteness gives positive modeled variance for every nonzero weighted
+        combination.
         """
         optimize_length, optimize_noise = self._optimization_flags()
         optimize_length = optimize_length and xs.shape[0] > 1
@@ -934,11 +1156,16 @@ class GaussianProcessSurrogate:
             Notes
             -----
             Account for the Gaussian process distribution of unknown function values when
-            evaluating the observation density. Integrating over those values is marginalization;
-            the resulting density is the marginal likelihood.
-            A density describes how probability is distributed across continuous response values.
+            evaluating the observation density. Integrating over those values is
+            marginalization; the resulting density is the marginal likelihood. A density
+            describes how probability is distributed across continuous response values.
             Its logarithm is the log marginal likelihood. Minimize its negative to select
             covariance settings.
+
+            With ``m`` outputs, residual matrix ``R``, and ``K + noise * I = L L^T``, the
+            value is ``0.5 * trace(R^T (K + noise * I)^-1 R) + m * sum(log(diag(L)))
+            + 0.5 * n * m * log(2 * pi)``. This is the sum of the per-output values with
+            one shared covariance.
             """
             length, noise = unpack(log_parameters)
             covariance = self._kernel_matrix(xs, xs, length)
@@ -1030,7 +1257,11 @@ class GaussianProcessSurrogate:
         Raises
         ------
         RuntimeError
-            If fitting fails and ``fit_failure_action`` is ``"error"``.
+            If fitting fails and ``fit_failure_action`` is ``"error"``, or if no
+            candidate family can be fitted during discrete selection.
+        ValueError
+            If an option is invalid, no training row is finite, or the discrete search
+            exceeds ``maximum_model_selection_fits``.
 
         Notes
         -----
@@ -1040,9 +1271,9 @@ class GaussianProcessSurrogate:
         log marginal likelihoods across outputs. Discrete kernel and basis selection
         uses the ``model_selection_policy`` cross-validation score, with mean squared
         error as the default. All outputs share covariance settings in the response
-        coordinates used for fitting. Factor covariance and retain accepted finite observations.
-        Fit on an isolated candidate so failed refitting preserves prior predictions.
-        The candidate begins as a shallow copy: its fields initially
+        coordinates used for fitting. Factor covariance and retain accepted finite
+        observations. Fit on an isolated candidate so failed refitting preserves prior
+        predictions. The candidate begins as a shallow copy: its fields initially
         reference the same values. Fitting replaces candidate state before installing it
         on the original mutable model, whose fitted fields can change.
         Recognized numerical failures and completed optimizer nonconvergence
@@ -1068,9 +1299,33 @@ class GaussianProcessSurrogate:
     def _fit_validated(self, x: FloatArray, y: FloatArray) -> None:
         """Fit validated matrices on an isolated candidate before atomic commit.
 
+        Parameters
+        ----------
+        x : ndarray of shape (n_samples, n_dimensions)
+            Accepted finite training designs.
+        y : ndarray of shape (n_samples, n_measures)
+            Accepted finite training responses.
+
+        Raises
+        ------
+        _GaussianProcessFittingError
+            If a recognized numerical or convergence failure occurs and
+            ``fit_failure_action`` is ``"error"``.
+        numpy.linalg.LinAlgError
+            If the reduced recovery fit also fails. The first failure stays attached as
+            the exception context.
+
+        Notes
+        -----
+        Select the discrete families, standardize, fit the trend by ordinary least
+        squares, and optimize the covariance. On a recognized failure with
+        ``fit_failure_action="fallback"``, refit once with a squared-exponential kernel,
+        length scales ``max(sqrt(n_dimensions), 1)``, and noise at least ``1e-8``. The
+        method then sets ``used_fallback``, ``fit_failures``, and ``fit_failure_kinds``
+        for every output, so the recovery is visible in the result.
+
         Replacement fitted state is installed only after the entire candidate fit
-        succeeds.
-        A rejected candidate therefore leaves the earlier fitted model usable.
+        succeeds. A rejected candidate therefore leaves the earlier fitted model usable.
         """
 
         self._select_discrete_configuration(x, y)
@@ -1156,6 +1411,14 @@ class GaussianProcessSurrogate:
         -------
         Self
             This refitted Gaussian-process model.
+
+        Raises
+        ------
+        ValueError
+            If no new row is finite or the new data widths differ from the fitted widths.
+        RuntimeError
+            If the refit fails as described in :meth:`fit`. The previous fit then stays
+            in place.
         """
         x, y = _training_matrices(design_samples, measures)
         if self.design_samples is None or self.measures is None:
@@ -1174,7 +1437,7 @@ class GaussianProcessSurrogate:
         Parameters
         ----------
         design_samples : ndarray of shape (n_samples, n_dimensions)
-            Query designs matching the fitted input width.
+            Finite query designs matching the fitted input width.
         uncertainty_kind : {"response", "latent"}, optional
             Response uncertainty includes fitted observation noise. The default
             is the model's ``uncertainty_kind`` (response). With standardization,
@@ -1188,13 +1451,18 @@ class GaussianProcessSurrogate:
         Returns
         -------
         Prediction
-            Mean and standard-deviation matrices of shape
+            Mean and nonnegative standard-deviation matrices of shape
             ``(n_samples, n_selected_measures)``.
 
         Raises
         ------
         RuntimeError
             If the model has not been fitted.
+        ValueError
+            If ``uncertainty_kind`` is invalid, the queries are not finite or have another
+            width, or ``measure_index`` is invalid.
+        IndexError
+            If ``measure_index`` names an unavailable output.
 
         Notes
         -----
@@ -1303,6 +1571,13 @@ class GaussianProcessSurrogate:
         Prediction
             Mean and latent standard-deviation matrices of shape ``(n_samples, n_measures)``
             with ``uncertainty_kind="latent"``.
+
+        Raises
+        ------
+        RuntimeError
+            If the model has not been fitted.
+        ValueError
+            If the queries are not finite or their width differs from the fitted width.
         """
         return self.predict(design_samples, uncertainty_kind="latent")
 
@@ -1327,6 +1602,15 @@ class GaussianProcessSurrogate:
         -------
         Prediction
             Mean and standard-deviation matrices of shape ``(n_samples, n_selected_measures)``.
+
+        Raises
+        ------
+        RuntimeError
+            If the model has not been fitted.
+        ValueError
+            If the queries or ``measure_index`` are invalid, as in :meth:`predict`.
+        IndexError
+            If ``measure_index`` names an unavailable output.
         """
         return self.predict(design_samples, measure_index=measure_index)
 
@@ -1359,7 +1643,7 @@ def gaussian_process_search_surrogate(
     ----------
     kernel_candidates : sequence of str
         Kernel families compared by deterministic (reproducible for the same inputs)
-        cross-validation.
+        cross-validation. Every name must be a documented native kernel name.
     basis_candidates : sequence of str
         Mean-basis families compared by deterministic cross-validation.
     model_selection_folds : int, default=5
@@ -1374,6 +1658,16 @@ def gaussian_process_search_surrogate(
     GaussianProcessSurrogate
         Unfitted built-in surrogate configured to select its kernel and basis.
 
+    Raises
+    ------
+    ValueError
+        If a candidate sequence is empty or an option is invalid. An invalid candidate
+        name raises at the first fit.
+
+    See Also
+    --------
+    GaussianProcessSurrogate : Constructor and conditional-uncertainty contracts.
+
     Notes
     -----
     Score each kernel and basis configuration with held-out observations. Fit the
@@ -1385,10 +1679,6 @@ def gaussian_process_search_surrogate(
     A validation fold is withheld from fitting, then used to assess each kernel and
     basis choice.
     Hyperparameters are covariance settings such as length scales and noise variance.
-
-    See Also
-    --------
-    GaussianProcessSurrogate : Constructor and conditional-uncertainty contracts.
     """
 
     return GaussianProcessSurrogate(

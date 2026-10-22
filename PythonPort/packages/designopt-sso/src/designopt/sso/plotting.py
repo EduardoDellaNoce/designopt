@@ -23,27 +23,26 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.axes import Axes
 from matplotlib.collections import PathCollection
+from matplotlib.colors import is_color_like, to_rgba
 from matplotlib.figure import Figure
 
-from designopt.core import BottomUpMapping, DeficitScoringPolicy, DesignEvaluator
-from designopt.core.arrays import ImmutableArrayRecord, as_float_array
+from designopt.core import BottomUpMapping, DeficitScoringPolicy, DesignEvaluator, RequirementSpace
+from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
+from designopt.core.geometry import Box
 from designopt.sso.box_plotting import plot_box as plot_box
 from designopt.sso.box_plotting import plot_intervals as plot_intervals
 
+from ._component_orchestration import postprocess_components
 from ._figure_export import _retain_figure
 from .box import postprocess_box
-from .component import postprocess_components
 from .evaluation import MappingEvaluator
 from .models import (
-    Box,
     BoxOptimizationResult,
     BoxRunMetrics,
     ComponentOptimizationResult,
     ComponentRunMetrics,
-    FloatArray,
     OptimizationPhase,
     ProjectionEvaluation,
-    RequirementSpace,
 )
 from .regions import CandidateRegion
 
@@ -58,6 +57,26 @@ def _slice_coordinates(
 
     Some coordinates stay fixed while the remaining coordinates vary. This cross-section of the full
     region is a slice.
+
+    Parameters
+    ----------
+    region : CandidateRegion
+        Region whose bounds define the coordinate count and the admissible fixed values.
+    plot_dimension : int
+        Number of displayed coordinates, 1, 2, or 3.
+    fixed_variables : object | None
+        One value per region coordinate: NaN for a displayed coordinate, a finite in-bounds
+        value for a fixed one. ``None`` displays every coordinate of a region whose
+        dimension equals ``plot_dimension``.
+    dimensions : tuple[int, ...] | None
+        Order of the displayed coordinates on the plot axes. It must contain exactly the
+        displayed coordinates. ``None`` uses increasing index order.
+
+    Returns
+    -------
+    tuple[tuple[int, ...], FloatArray]
+        The displayed coordinate indices in axis order, and the full-length template of
+        fixed values with NaN at the displayed coordinates.
     """
     dimension = region.bounds.dimension
     if fixed_variables is None:
@@ -65,22 +84,28 @@ def _slice_coordinates(
             raise ValueError(
                 f"a {plot_dimension}D plot of a {dimension}D region requires fixed_variables"
             )
-        return tuple(range(dimension)), np.full(dimension, np.nan)
-    fixed = as_float_array(fixed_variables, name="fixed_variables").reshape(-1)
-    if fixed.shape != (dimension,):
-        raise ValueError("fixed_variables must have one value per region dimension")
-    free = tuple(int(index) for index in np.flatnonzero(np.isnan(fixed)))
-    if len(free) != plot_dimension:
-        raise ValueError(f"fixed_variables must leave exactly {plot_dimension} NaN entries")
-    fixed_indices = np.flatnonzero(~np.isnan(fixed))
-    if np.any(~np.isfinite(fixed[fixed_indices])) or np.any(
-        (fixed[fixed_indices] < region.bounds.lower[fixed_indices])
-        | (fixed[fixed_indices] > region.bounds.upper[fixed_indices])
-    ):
-        raise ValueError("fixed variable values must be finite and inside region bounds")
+        free = tuple(range(dimension))
+        fixed = np.full(dimension, np.nan)
+    else:
+        fixed = as_float_array(fixed_variables, name="fixed_variables").reshape(-1)
+        if fixed.shape != (dimension,):
+            raise ValueError("fixed_variables must have one value per region dimension")
+        free = tuple(int(index) for index in np.flatnonzero(np.isnan(fixed)))
+        if len(free) != plot_dimension:
+            raise ValueError(f"fixed_variables must leave exactly {plot_dimension} NaN entries")
+        fixed_indices = np.flatnonzero(~np.isnan(fixed))
+        if np.any(~np.isfinite(fixed[fixed_indices])) or np.any(
+            (fixed[fixed_indices] < region.bounds.lower[fixed_indices])
+            | (fixed[fixed_indices] > region.bounds.upper[fixed_indices])
+        ):
+            raise ValueError("fixed variable values must be finite and inside region bounds")
     if dimensions is not None:
-        if len(set(dimensions)) != len(dimensions) or set(dimensions) != set(free):
-            raise ValueError("dimensions must match the free coordinates in fixed_variables")
+        if (
+            any(isinstance(index, bool) or not isinstance(index, int) for index in dimensions)
+            or len(set(dimensions)) != len(dimensions)
+            or set(dimensions) != set(free)
+        ):
+            raise ValueError("dimensions must list the displayed coordinates once each")
         free = tuple(dimensions)
     return free, fixed
 
@@ -126,7 +151,29 @@ def _classify_slice(
 
 
 def _grid_axis(lower: float, upper: float, step_size: float) -> FloatArray:
-    """Return an inclusive regular grid over an interval."""
+    """Return an inclusive regular grid over an interval.
+
+    ``step_size`` is a fraction of the interval length, so the grid has
+    ``ceil(1 / step_size)`` equal segments and always includes both endpoints.
+
+    Parameters
+    ----------
+    lower, upper : float
+        Finite interval endpoints.
+    step_size : float
+        Finite positive fraction of the interval length per segment. A value of one or more
+        gives one segment.
+
+    Returns
+    -------
+    FloatArray, shape (n_segments + 1,)
+        Equally spaced points from ``lower`` to ``upper``.
+
+    Raises
+    ------
+    ValueError
+        If ``step_size`` is not finite and positive.
+    """
     if not np.isfinite(step_size) or step_size <= 0:
         raise ValueError("step_size must be finite and positive")
     segments = max(1, int(np.ceil(1.0 / step_size)))
@@ -138,7 +185,22 @@ def _complete_slice(
     free: tuple[int, ...],
     fixed: FloatArray,
 ) -> FloatArray:
-    """Embed projected coordinates into full-dimensional fixed designs."""
+    """Embed projected coordinates into full-dimensional fixed designs.
+
+    Parameters
+    ----------
+    coordinates : Sequence[FloatArray]
+        One vector per free coordinate, all with ``n_points`` entries.
+    free : tuple[int, ...]
+        Zero-based indices of the free coordinates, in the order of ``coordinates``.
+    fixed : FloatArray, shape (n_variables,)
+        Values of the fixed coordinates; entries at ``free`` are replaced.
+
+    Returns
+    -------
+    FloatArray, shape (n_points, n_variables)
+        Full designs.
+    """
     count = coordinates[0].size
     complete = np.tile(fixed, (count, 1))
     for values, index in zip(coordinates, free, strict=True):
@@ -152,6 +214,7 @@ def plot_candidate_space_1d(
     *,
     step_size: float = 0.001,
     fixed_variables: object | None = None,
+    dimensions: tuple[int, ...] | None = None,
     y_value: float = 0.0,
     **kwargs: object,
 ) -> tuple[object, ...]:
@@ -170,6 +233,9 @@ def plot_candidate_space_1d(
         One value per region coordinate. Use NaN for the one displayed
         coordinate and finite in-bounds values for all fixed coordinates.
         ``None`` displays the entire region when its dimension is 1.
+    dimensions : tuple[int, ...] | None
+        The displayed coordinate as a one-element tuple. It must be the NaN coordinate of
+        ``fixed_variables``. ``None`` takes it from ``fixed_variables``.
     y_value : float
         Vertical coordinate used to display the one-dimensional region.
     **kwargs : object
@@ -191,9 +257,7 @@ def plot_candidate_space_1d(
     Finer spacing can resolve smaller features and requires more classification work.
     """
 
-    free, fixed = _slice_coordinates(
-        region, 1, fixed_variables, cast(tuple[int, ...] | None, kwargs.pop("_dimensions", None))
-    )
+    free, fixed = _slice_coordinates(region, 1, fixed_variables, dimensions)
     index = free[0]
     values = _grid_axis(region.bounds.lower[index], region.bounds.upper[index], step_size)
     inside = _classify_slice(region, (values,), free, fixed)
@@ -217,6 +281,7 @@ def plot_candidate_space_2d(
     *,
     step_size: float = 0.001,
     fixed_variables: object | None = None,
+    dimensions: tuple[int, ...] | None = None,
     **kwargs: object,
 ) -> object:
     """Plot a grid approximation of a two-dimensional candidate-space boundary.
@@ -234,6 +299,9 @@ def plot_candidate_space_2d(
         One value per region coordinate. Use NaN for the two displayed
         coordinates and finite in-bounds values for all fixed coordinates.
         ``None`` displays the entire region when its dimension is 2.
+    dimensions : tuple[int, ...] | None
+        The displayed coordinates in axis order: horizontal, then vertical. They must be
+        the NaN coordinates of ``fixed_variables``. ``None`` uses increasing index order.
     **kwargs : object
         Matplotlib contour properties, or box-artist properties when every
         grid position is classified inside the candidate region.
@@ -252,9 +320,7 @@ def plot_candidate_space_2d(
     Finer spacing increases resolution, classification work, and rendering allocations.
     """
 
-    free, fixed = _slice_coordinates(
-        region, 2, fixed_variables, cast(tuple[int, ...] | None, kwargs.pop("_dimensions", None))
-    )
+    free, fixed = _slice_coordinates(region, 2, fixed_variables, dimensions)
     x = _grid_axis(region.bounds.lower[free[0]], region.bounds.upper[free[0]], step_size)
     y = _grid_axis(region.bounds.lower[free[1]], region.bounds.upper[free[1]], step_size)
     x_grid, y_grid = np.meshgrid(x, y)
@@ -280,9 +346,11 @@ def plot_candidate_space_3d(
     *,
     step_size: float = 0.01,
     fixed_variables: object | None = None,
+    dimensions: tuple[int, ...] | None = None,
     **kwargs: object,
 ) -> tuple[object, ...]:
     """Plot a voxelized boundary of a three-dimensional candidate-space slice.
+
     A voxel is a small three-dimensional grid cell used to approximate the displayed boundary.
 
     Parameters
@@ -298,6 +366,9 @@ def plot_candidate_space_3d(
         One value per region coordinate. Use NaN for the three displayed
         coordinates and finite in-bounds values for all fixed coordinates.
         ``None`` displays the entire region when its dimension is 3.
+    dimensions : tuple[int, ...] | None
+        The displayed coordinates in axis order: x, y, then z. They must be the NaN
+        coordinates of ``fixed_variables``. ``None`` uses increasing index order.
     **kwargs : object
         Matplotlib voxel properties. Supplied face color, edge color, or alpha
         overrides the translucent candidate-region defaults.
@@ -315,9 +386,7 @@ def plot_candidate_space_3d(
     more classification work and rendering memory.
     """
 
-    free, fixed = _slice_coordinates(
-        region, 3, fixed_variables, cast(tuple[int, ...] | None, kwargs.pop("_dimensions", None))
-    )
+    free, fixed = _slice_coordinates(region, 3, fixed_variables, dimensions)
     axes_values = tuple(
         _grid_axis(region.bounds.lower[index], region.bounds.upper[index], step_size)
         for index in free
@@ -404,7 +473,6 @@ def plot_region(
             )
         ):
             raise ValueError("dimensions must contain unique valid integer indices")
-        kwargs["_dimensions"] = dimensions
         fixed = np.full(region.bounds.dimension, np.nan)
         fixed_indices = sorted(set(range(region.bounds.dimension)) - set(dimensions))
         if fixed_variables is None and fixed_indices:
@@ -435,6 +503,7 @@ def plot_region(
             region,
             step_size=0.001 if step_size is None else step_size,
             fixed_variables=fixed_variables,
+            dimensions=dimensions,
             **style,
         )
     if plot_dimension == 2:
@@ -444,6 +513,7 @@ def plot_region(
             region,
             step_size=0.001 if step_size is None else step_size,
             fixed_variables=fixed_variables,
+            dimensions=dimensions,
             **style,
         )
     if plot_dimension == 3:
@@ -453,6 +523,7 @@ def plot_region(
             region,
             step_size=0.01 if step_size is None else step_size,
             fixed_variables=fixed_variables,
+            dimensions=dimensions,
             **style,
         )
     raise ValueError("candidate-space plotting supports one to three free dimensions")
@@ -460,14 +531,31 @@ def plot_region(
 
 @dataclass(frozen=True, slots=True, eq=False)
 class SelectiveProjectionPlotResult(ImmutableArrayRecord):
-    """Composed projection figure plus reproducibility and layout metadata.
+    """Store the projection figure, its axes, the evaluated projections, and their inputs.
 
-    The regular plotting return remains the backward-compatible
-    ``(figure, projections)`` pair.  Callers requesting ``return_result=True``
-    receive this richer Python result record instead.
+    :func:`plot_selective_projection` returns this record.
 
-    Generator state and effective options describe how the plotted results arose. This descriptive
-    data is metadata; its record of producing inputs is provenance.
+    Attributes
+    ----------
+    figure : matplotlib.figure.Figure
+        Figure that holds the projection axes.
+    axes : tuple[matplotlib.axes.Axes, ...]
+        One axes per projection, in projection order.
+    projections : tuple[ProjectionEvaluation, ...]
+        Evaluated samples, labels, and diagnostics of each projection.
+    initial_rng_state : Mapping[str, object]
+        State of the random generator before sampling. Restoring it repeats the samples.
+    evaluation_options : Mapping[str, object]
+        Effective sampling and classification options.
+    plot_options : Mapping[str, object]
+        Effective layout options: the subplot grid, the axis labels, and the projection
+        options.
+
+    Notes
+    -----
+    The generator state and the effective options describe how the plotted results arose.
+    This record of producing inputs is called provenance. It lets a reader reproduce or
+    audit a figure without the code that made it.
     """
 
     figure: Figure
@@ -508,6 +596,8 @@ def _projection_pair_count(
 
     Raises
     ------
+    TypeError
+        If ``retain_full_evidence`` is not a bool.
     ValueError
         If bounds, indices, or counts are invalid.
     """
@@ -557,7 +647,7 @@ def evaluate_selective_projection(
     requirement_space: RequirementSpace = RequirementSpace.OMEGA_2,
     maximum_evaluation_batch_size: int = 10_000,
     retain_full_evidence: bool = True,
-    rng: np.random.Generator | None = None,
+    rng: np.random.Generator | int | None = None,
     sampling_method: Callable[..., object] | None = None,
     sampling_options: Mapping[str, object] | None = None,
     marker_colors_criterion: Literal["worst", "random"] = "worst",
@@ -583,10 +673,10 @@ def evaluate_selective_projection(
     Parameters
     ----------
     evaluator : DesignEvaluator | BottomUpMapping
-        Evaluator or function or object that can be called following the evaluation input and result
-        rules with one sample per row.
+        Evaluator object, or a function that accepts a design matrix with one sample per row
+        and returns deficits.
     solution_box : Box
-        Axis-aligned lower and upper limits in design-variable order.
+        Box that bounds every coordinate outside the displayed pair.
     design_space : Box
         Lower and upper bounds for each design coordinate.
     desired_pairs : tuple[tuple[int, int], ...] | None
@@ -599,8 +689,9 @@ def evaluate_selective_projection(
         records retain separate performance/feasibility masks and performance scores.
         For the same evaluated samples, this rule does not change those masks,
         scores, or rendered diagnostic categories.
-    rng : np.random.Generator | None
+    rng : numpy.random.Generator | int | None
         Random generator used for sampling. Sampling advances its state.
+        An integer seed creates a new generator through ``numpy.random.default_rng``.
     sampling_method : Callable[..., object] | None
         Optional projection sampler, called as
         ``sampling_method(projection_box, number_samples, rng, **sampling_options)``.
@@ -644,6 +735,16 @@ def evaluate_selective_projection(
         Evaluated samples, separate performance/feasibility masks, performance
         scores, and row-aligned violation and model-rejection diagnostics.
 
+    Raises
+    ------
+    TypeError
+        If ``retain_full_evidence`` is not a bool, or a scoring policy is neither a
+        ``DeficitScoringPolicy`` nor ``None``.
+    ValueError
+        If ``solution_box`` is not inside ``design_space``, a pair or count is invalid,
+        ``marker_colors_criterion`` is not ``"worst"`` or ``"random"``, or a bottom-up
+        mapping lacks performance measure limits.
+
     Notes
     -----
     Each displayed point represents one sampled full-design completion of its coordinates.
@@ -651,14 +752,13 @@ def evaluate_selective_projection(
     exact projected boundary. Increasing ``number_samples`` supplies more sample evidence
     and uses more model work. Explicit rejection remains distinct from an ordinary violation.
 
-    A row is model rejected when a deficit is positive infinity or when a model-validity
-    requirement is positive. Model-validity requirements are the deficit columns after the
-    ordinary columns that the metadata entries ``raw_performance_deficit`` and
-    ``raw_physical_feasibility_deficit`` declare, such as the prediction-range column of
-    ``FastForwardEvaluator``. The X-Ray session applies the same sampling and classification.
+    A row is model rejected when any of its deficits is positive infinity, the evaluator
+    rejection signal. For example, ``FastForwardEvaluator`` rejects a surrogate prediction
+    outside its trusted range this way. The X-Ray session applies the same sampling and
+    classification.
     """
 
-    from ._xray_evaluator import evaluate_projection_pair
+    from ._projection import evaluate_projection_pair
 
     _projection_pair_count(
         solution_box,
@@ -674,7 +774,7 @@ def evaluate_selective_projection(
     ):
         if policy is not None and not isinstance(policy, DeficitScoringPolicy):
             raise TypeError(f"{name} must be DeficitScoringPolicy or None")
-    generator = np.random.default_rng() if rng is None else rng
+    generator = np.random.default_rng(rng)
     pairs = (
         tuple(combinations(range(design_space.dimension), 2))
         if desired_pairs is None
@@ -744,13 +844,46 @@ def evaluate_selective_projection(
     return tuple(output)
 
 
+def _scatter_category_style(
+    defaults: Mapping[str, Any], options: Mapping[str, Any] | None
+) -> dict[str, Any]:
+    """Merge caller scatter options over the default style of one sample category.
+
+    Parameters
+    ----------
+    defaults : Mapping[str, Any]
+        Default ``Axes.scatter`` options of the category, including its color ``c``.
+    options : Mapping[str, Any] or None
+        Caller options. They replace defaults with the same name.
+
+    Returns
+    -------
+    dict[str, Any]
+        Options for one ``Axes.scatter`` call.
+
+    Notes
+    -----
+    Matplotlib rejects ``c`` together with ``color`` and ignores ``facecolor`` or
+    ``facecolors`` when ``c`` is given. A caller color option therefore removes the default
+    ``c``, so that the caller's color applies.
+    """
+    caller = {} if options is None else dict(options)
+    style = {**defaults, **caller}
+    if "c" not in caller and any(name in caller for name in ("color", "facecolor", "facecolors")):
+        style.pop("c", None)
+    return style
+
+
 def plot_projection(
     axes: Axes,
     projection: ProjectionEvaluation,
     *,
     axes_labels: tuple[str, str] | None = None,
     requirement_colors: Sequence[object] | object = "C3",
+    requirement_labels: Sequence[str] | None = None,
+    rejected_color: object = "C4",
     plot_intervals: bool = True,
+    plot_solution_box: bool = True,
     good_options: Mapping[str, Any] | None = None,
     bad_options: Mapping[str, Any] | None = None,
     infeasible_options: Mapping[str, Any] | None = None,
@@ -761,6 +894,9 @@ def plot_projection(
 ) -> tuple[PathCollection, ...]:
     """Plot separate performance, physical-feasibility, and model-rejection diagnostics.
 
+    Draw the samples of one projection in four categories: physically infeasible, violated
+    requirement, model rejected, and good. Then draw the projected solution box.
+
     Parameters
     ----------
     axes : Axes
@@ -770,18 +906,28 @@ def plot_projection(
     axes_labels : tuple[str, str] | None
         Display labels aligned with the corresponding axes labels entries.
     requirement_colors : Sequence[object] | object
-        A Matplotlib color or a color sequence aligned with the plotted series.
+        One Matplotlib color for every violated requirement, or one color per requirement
+        in one-based index order. An index beyond the sequence uses its last color.
+    requirement_labels : Sequence[str] | None
+        Legend labels in one-based requirement index order. ``None``, or an index beyond
+        the sequence, uses ``"requirement <index>"``.
+    rejected_color : object, default="C4"
+        Matplotlib color of model-rejected rows.
     plot_intervals : bool
         Draw vertical and horizontal guides at the projected solution-box
         lower and upper limits.
+    plot_solution_box : bool, default=True
+        Draw the outline of the projected solution box. A caller that draws its own bound
+        lines, such as the X-Ray application, sets False.
     good_options : Mapping[str, Any] | None
         Matplotlib options for rows with good performance, physical feasibility,
         and no model rejection.
     bad_options : Mapping[str, Any] | None
-        Matplotlib options for rows with an assigned performance-violation index.
+        Matplotlib options for rows with an assigned performance-violation index and for
+        model-rejected rows. A color option here replaces the category colors.
     infeasible_options : Mapping[str, Any] | None
-        Matplotlib options for physically infeasible or model-rejected rows.
-        The default label names both diagnostics. A supplied ``label`` overrides it.
+        Matplotlib options for physically infeasible rows. A supplied ``label`` overrides
+        the default label.
     interval_options : Mapping[str, Any] | None
         Matplotlib keyword options for requirement-limit guides.
     box_options : Mapping[str, Any] | None
@@ -794,19 +940,44 @@ def plot_projection(
     Returns
     -------
     tuple[PathCollection, ...]
-        Scatter collections for each plotted diagnostic category.
+        Scatter collections in drawing order: physically infeasible, one per requirement
+        index from 1 to the largest assigned index, model rejected (only when a row is
+        rejected), and good.
+
+    Raises
+    ------
+    ValueError
+        If ``requirement_colors`` is an empty sequence or a color is invalid.
 
     Notes
     -----
-    Default green points require good performance, physical feasibility, and no rejection.
-    Default gray points combine physical infeasibility and model rejection. A model rejection
-    does not itself establish physical infeasibility. Requirement-colored points show assigned
-    performance violations. A physically infeasible row can also have a violation marker.
+    The categories are separate diagnostics:
 
-    These categories expose independent diagnostics rather than the selected Omega acceptance set.
-    Under default Omega2, a performance-good but infeasible row is acceptable and not useful;
-    this renderer groups it with the gray points. Requirement-space rules combine labels,
-    while this plot preserves their separate performance and physical-feasibility meanings.
+    1. Gray circles are physically infeasible rows: their physical-feasibility label is
+       False.
+    2. Requirement-colored crosses are rows whose ``requirement_violated`` index is k.
+       A model-rejected row has index 0, so it never appears here.
+    3. Crosses in ``rejected_color`` are model-rejected rows. An evaluator rejects a row
+       with a positive-infinity deficit when its model result is unavailable, for example
+       outside the trusted range of a surrogate. A rejection is not a finite requirement
+       violation and does not itself establish physical infeasibility.
+    4. Green dots are good rows: good performance, physical feasibility, and no rejection.
+
+    A row can carry two markers: a physically infeasible row can also be violated or
+    rejected. A row with a positive-infinity physical deficit is both rejected and
+    physically infeasible by its label.
+
+    These categories expose independent diagnostics rather than the selected Omega acceptance
+    set. Under default Omega2, a performance-good but infeasible row is acceptable and not
+    useful; this renderer shows it with the gray points. Requirement-space rules combine
+    labels, while this plot preserves their separate performance and physical-feasibility
+    meanings.
+
+    A color sequence such as ``(1, 0, 0)`` is ambiguous: it can be one red color or three
+    gray levels. A value that Matplotlib accepts as one color is read as one color. Each
+    category color is passed to ``Axes.scatter`` as a one-element color list, because
+    Matplotlib maps a bare three-number ``c`` onto its colormap when a category has exactly
+    three rows.
     """
 
     x, y = projection.dimensions
@@ -816,54 +987,61 @@ def plot_projection(
         if projection.model_rejected is None
         else projection.model_rejected
     )
-    infeasible = ~projection.is_feasible | rejected
+    infeasible = ~projection.is_feasible
     good = projection.is_good & projection.is_feasible & ~rejected
-    artists: list[PathCollection] = []
-    infeasible_style = {
-        "c": "0.6",
-        "s": 24,
-        "marker": "o",
-        "label": "physically infeasible or model rejected",
-    }
-    infeasible_style.update({} if infeasible_options is None else infeasible_options)
-    artists.append(
-        cast(Any, axes).scatter(
-            projection.samples[infeasible, sample_x],
-            projection.samples[infeasible, sample_y],
-            **infeasible_style,
-        )
-    )
-    violated = projection.requirement_violated
-    number_requirements = int(np.max(violated, initial=0))
     colors = (
-        tuple(requirement_colors)
-        if isinstance(requirement_colors, Sequence) and not isinstance(requirement_colors, str)
-        else (requirement_colors,)
+        (requirement_colors,)
+        if is_color_like(requirement_colors)
+        else tuple(cast(Sequence[object], requirement_colors))
     )
-    bad_style = {"s": 24, "marker": "x"}
-    bad_style.update({} if bad_options is None else bad_options)
-    for requirement in range(1, number_requirements + 1):
-        mask = violated == requirement
-        style: dict[str, Any] = {
-            "c": colors[min(requirement - 1, len(colors) - 1)],
-            "label": f"requirement {requirement}",
-            **bad_style,
-        }
+    if not colors:
+        raise ValueError("requirement_colors must contain at least one color")
+    labels = () if requirement_labels is None else tuple(requirement_labels)
+    bad_defaults = {"s": 24, "marker": "x"}
+    artists: list[PathCollection] = []
+
+    def scatter(mask: np.ndarray, style: Mapping[str, Any]) -> None:
+        """Draw the rows selected by ``mask`` as one scatter collection."""
         artists.append(
             cast(Any, axes).scatter(
-                projection.samples[mask, sample_x],
-                projection.samples[mask, sample_y],
-                **style,
+                projection.samples[mask, sample_x], projection.samples[mask, sample_y], **style
             )
         )
-    good_style = {"c": "C2", "s": 18, "marker": ".", "label": "good"}
-    good_style.update({} if good_options is None else good_options)
-    artists.append(
-        cast(Any, axes).scatter(
-            projection.samples[good, sample_x],
-            projection.samples[good, sample_y],
-            **good_style,
+
+    scatter(
+        infeasible,
+        _scatter_category_style(
+            {"c": "0.6", "s": 24, "marker": "o", "label": "physically infeasible"},
+            infeasible_options,
+        ),
+    )
+    violated = projection.requirement_violated
+    for requirement in range(1, int(np.max(violated, initial=0)) + 1):
+        color = colors[min(requirement - 1, len(colors) - 1)]
+        label = (
+            labels[requirement - 1] if requirement <= len(labels) else f"requirement {requirement}"
         )
+        scatter(
+            violated == requirement,
+            _scatter_category_style(
+                {"c": [to_rgba(cast(Any, color))], "label": label, **bad_defaults}, bad_options
+            ),
+        )
+    if np.any(rejected):
+        scatter(
+            rejected,
+            _scatter_category_style(
+                {
+                    "c": [to_rgba(cast(Any, rejected_color))],
+                    "label": "model rejected",
+                    **bad_defaults,
+                },
+                bad_options,
+            ),
+        )
+    scatter(
+        good,
+        _scatter_category_style({"c": "C2", "s": 18, "marker": ".", "label": "good"}, good_options),
     )
     axes.set_xlim(projection.design_space.lower[x], projection.design_space.upper[x])
     axes.set_ylim(projection.design_space.lower[y], projection.design_space.upper[y])
@@ -878,14 +1056,15 @@ def plot_projection(
             cast(Any, axes).axvline(limit, **interval_style)
         for limit in (projection.solution_box.lower[y], projection.solution_box.upper[y]):
             cast(Any, axes).axhline(limit, **interval_style)
-    plot_box(
-        axes,
-        Box(
-            projection.solution_box.lower[[x, y]],
-            projection.solution_box.upper[[x, y]],
-        ),
-        **({"color": "black", "line_width": 2.0} if box_options is None else box_options),
-    )
+    if plot_solution_box:
+        plot_box(
+            axes,
+            Box(
+                projection.solution_box.lower[[x, y]],
+                projection.solution_box.upper[[x, y]],
+            ),
+            **({"color": "black", "line_width": 2.0} if box_options is None else box_options),
+        )
     if fix_navigation:
         axes.set_navigate(False)
     axes.grid(False)
@@ -902,7 +1081,7 @@ def plot_selective_projection(
     maximum_evaluation_batch_size: int = 10_000,
     retain_full_evidence: bool = True,
     requirement_space: RequirementSpace = RequirementSpace.OMEGA_2,
-    rng: np.random.Generator | None = None,
+    rng: np.random.Generator | int | None = None,
     sampling_method: Callable[..., object] | None = None,
     sampling_options: Mapping[str, object] | None = None,
     marker_colors_criterion: Literal["worst", "random"] = "worst",
@@ -925,9 +1104,9 @@ def plot_selective_projection(
     close_after_saving: bool = False,
     save_options: Mapping[str, Any] | None = None,
     figure_formatter: Callable[[Figure], object] | None = None,
-    return_result: bool = False,
-) -> tuple[Figure, tuple[ProjectionEvaluation, ...]] | SelectiveProjectionPlotResult:
+) -> SelectiveProjectionPlotResult:
     """Evaluate and plot every requested two-variable design-space projection.
+
     A projection varies two displayed coordinates while sampling other coordinates within the
     solution box.
     Matplotlib Artist objects are plotted lines, points, or patches. The caller retains control of
@@ -940,10 +1119,10 @@ def plot_selective_projection(
     Parameters
     ----------
     evaluator : DesignEvaluator | BottomUpMapping
-        Evaluator or function or object that can be called following the evaluation input and result
-        rules with one sample per row.
+        Evaluator object, or a function that accepts a design matrix with one sample per row
+        and returns deficits.
     solution_box : Box
-        Axis-aligned lower and upper limits in design-variable order.
+        Box that bounds every coordinate outside the displayed pair.
     design_space : Box
         Lower and upper bounds for each design coordinate.
     desired_pairs : tuple[tuple[int, int], ...] | None
@@ -963,8 +1142,9 @@ def plot_selective_projection(
         records retain separate performance/feasibility masks and performance scores.
         For the same evaluated samples, this rule does not change those masks,
         scores, or rendered diagnostic categories.
-    rng : np.random.Generator | None
+    rng : numpy.random.Generator | int | None
         Random generator used for sampling. Sampling advances its state.
+        An integer seed creates a new generator through ``numpy.random.default_rng``.
     sampling_method : Callable[..., object] | None
         Optional projection sampler with the call form of
         :func:`evaluate_selective_projection`; ``None`` selects uniform sampling.
@@ -1026,16 +1206,22 @@ def plot_selective_projection(
         not forwarded to :meth:`Figure.savefig`.
     figure_formatter : Callable[[Figure], object] | None
         Function applied to the figure before it is saved.
-    return_result : bool, default=False
-        Return :class:`SelectiveProjectionPlotResult`, including axes, the
-        generator's initial state, and effective option recorded inputs and source.  The
-        default preserves the historical ``(figure, projections)`` pair.
 
     Returns
     -------
-    tuple or SelectiveProjectionPlotResult
-        Figure and projection evaluations, optionally with layout and
-        reproducibility metadata.
+    SelectiveProjectionPlotResult
+        The figure, one axes per projection, the projection evaluations, the generator's
+        initial state, and the effective evaluation and layout options.
+
+    Raises
+    ------
+    ValueError
+        If no projection pair is selected, ``figure``, ``axes``, and ``figure_options`` are
+        combined in a forbidden way, supplied ``axes`` are too few or belong to different
+        figures, ``columns`` or ``plot_grid`` is invalid or too small, or
+        :func:`evaluate_selective_projection` rejects the request.
+    TypeError
+        If :func:`evaluate_selective_projection` rejects an argument type.
 
     Notes
     -----
@@ -1045,7 +1231,7 @@ def plot_selective_projection(
     use more model work. Colors show the independent diagnostics defined by :func:`plot_projection`.
     """
 
-    generator = np.random.default_rng() if rng is None else rng
+    generator = np.random.default_rng(rng)
     initial_rng_state = copy.deepcopy(generator.bit_generator.state)
     pair_count = _projection_pair_count(
         solution_box,
@@ -1166,8 +1352,6 @@ def plot_selective_projection(
             save_options=save_options,
             figure_formatter=figure_formatter,
         )
-        if not return_result:
-            return target_figure, projections
         evaluation_options: dict[str, object] = {
             "desired_pairs": desired_pairs,
             "number_samples": number_samples,
@@ -1237,13 +1421,37 @@ _COMPONENT_TIME_STAGES: tuple[tuple[str, str], ...] = (
 
 
 def _metric_series(metrics: object, name: str) -> FloatArray | None:
-    """Return one recorded metric series as a float array, or ``None`` when it is empty."""
+    """Return one recorded metric series as a float array, or ``None`` when it is empty.
+
+    Parameters
+    ----------
+    metrics : object
+        Run-metrics record.
+    name : str
+        Attribute name of the series.
+
+    Returns
+    -------
+    FloatArray | None
+        The series, or ``None`` for an empty series (not recorded).
+    """
     array = np.asarray(getattr(metrics, name), dtype=float)
     return array if array.size else None
 
 
 def _exploration_end(metrics: BoxRunMetrics) -> int | None:
-    """Return the one-based iteration index that ends the exploration phase."""
+    """Return the one-based iteration index that ends the exploration phase.
+
+    Parameters
+    ----------
+    metrics : BoxRunMetrics
+        Run metrics with phase labels and, optionally, ``index_exploration_end``.
+
+    Returns
+    -------
+    int | None
+        One-based index of the last exploration iteration, or ``None`` without exploration.
+    """
     recorded = getattr(metrics, "index_exploration_end", None)
     if isinstance(recorded, int) and not isinstance(recorded, bool):
         return recorded + 1
@@ -1260,7 +1468,19 @@ def _normalized_before_trim(metrics: BoxRunMetrics) -> FloatArray | None:
 
     ``BoxRunMetrics.normalized_measure`` divides the post-trim measure by the
     design-space measure, so the same constant scale recovers the pre-trim
-    series whenever the metrics do not expose it directly.
+    series when the metrics do not record it directly.
+
+    Parameters
+    ----------
+    metrics : BoxRunMetrics
+        Run metrics.
+
+    Returns
+    -------
+    FloatArray | None
+        The recorded normalized pre-trim series. Otherwise the raw pre-trim measures times
+        the median ratio ``normalized_measure / measure_after_trim`` over finite nonzero
+        entries. ``None`` when no positive finite scale can be recovered.
     """
     explicit = _metric_series(metrics, "normalized_measure_before_trim")
     if explicit is not None:
@@ -1281,15 +1501,28 @@ def _normalized_before_trim(metrics: BoxRunMetrics) -> FloatArray | None:
 def _labeled_sample_counts(
     metrics: BoxRunMetrics,
 ) -> tuple[tuple[str, FloatArray], ...]:
-    """Return the labeled sample-count series available for one run."""
+    """Return the labeled sample-count series available for one run.
+
+    Parameters
+    ----------
+    metrics : BoxRunMetrics
+        Per-iteration metrics of one run.
+
+    Returns
+    -------
+    tuple[tuple[str, FloatArray], ...]
+        ``(label, counts)`` pairs: the recorded acceptable-and-useful (or good) counts, the
+        acceptable and useful counts under requirement spaces, and the sample size.
+
+    Notes
+    -----
+    Only recorded series appear. No count is derived from another quantity: purity is the
+    acceptable fraction, so ``evaluations * purity`` would be the acceptable count, not the
+    acceptable-and-useful count that the label names.
+    """
     requirement_spaces = bool(getattr(metrics, "is_using_requirement_spaces", False))
     series: list[tuple[str, FloatArray]] = []
     acceptable_useful = _metric_series(metrics, "number_acceptable_and_useful_designs")
-    if acceptable_useful is None:
-        evaluations = np.asarray(metrics.evaluations, dtype=float)
-        purity = np.asarray(metrics.purity, dtype=float)
-        if evaluations.shape == purity.shape and np.all(np.isfinite(purity)):
-            acceptable_useful = evaluations * purity
     if acceptable_useful is not None:
         series.append(
             (
@@ -1311,7 +1544,20 @@ def _labeled_sample_counts(
 
 
 def _measure_change_ratio(metrics: BoxRunMetrics) -> tuple[FloatArray, FloatArray]:
-    """Return iteration steps and the pre-trim measure ratio of consecutive steps."""
+    """Return iteration steps and the pre-trim measure ratio of consecutive steps.
+
+    Parameters
+    ----------
+    metrics : BoxRunMetrics
+        Run metrics.
+
+    Returns
+    -------
+    tuple[FloatArray, FloatArray]
+        One-based iteration steps and ratios. With a recorded ratio series, the steps are
+        ``1..n`` and the first ratio is ``inf`` or NaN. Otherwise the steps are ``2..n`` and
+        each ratio divides a measure by its predecessor; a zero predecessor gives NaN.
+    """
     explicit = _metric_series(metrics, "ratio_measure_change_before_trim")
     measure = np.asarray(metrics.measure_before_trim, dtype=float)
     if explicit is not None and explicit.size == measure.size:
@@ -1709,7 +1955,27 @@ def _selected_indices(
     count: int,
     name: str,
 ) -> tuple[int, ...]:
-    """Select selected indices using validated indices or policy options."""
+    """Return validated zero-based indices, or every index when none are selected.
+
+    Parameters
+    ----------
+    selected : Sequence[int] | None
+        Requested zero-based indices, or ``None`` for all.
+    count : int
+        Number of available items.
+    name : str
+        Argument name used in the error message.
+
+    Returns
+    -------
+    tuple[int, ...]
+        Unique indices in ``[0, count)`` in the requested order.
+
+    Raises
+    ------
+    ValueError
+        If an index repeats or lies outside ``[0, count)``.
+    """
     indices = tuple(range(count)) if selected is None else tuple(selected)
     if len(set(indices)) != len(indices) or any(index < 0 or index >= count for index in indices):
         raise ValueError(f"{name} must contain unique valid zero-based indices")
@@ -1804,9 +2070,10 @@ def plot_component_evolution(
 
     Notes
     -----
-    Enable region retention before optimization with ``ComponentSsoOptions(save_spaces=True)``.
-    For evaluated points, also enable ``save_evaluated_samples`` and ``save_is_acceptable``
-    or their grouped alternatives ``save_samples`` and ``save_labels``.
+    Enable region retention before optimization with
+    ``ComponentSsoOptions(save_candidate_regions_before_trim=True,
+    save_candidate_regions_after_trim=True)``.
+    For evaluated points, also enable ``save_evaluated_samples`` and ``save_is_acceptable``.
     Standard compact traces omit this evidence. The plot cannot reconstruct discarded states.
     Retained regions and sample arrays use additional history storage.
     For geometry alone, retain spaces and set ``plot_evaluated_points=False``.
@@ -1816,10 +2083,12 @@ def plot_component_evolution(
     --------
     Prepare the inputs for :func:`designopt.sso.optimize_components`, then retain plot evidence::
 
-        from designopt.sso import ComponentSsoOptions, optimize_components, plot_component_evolution
+        from designopt.sso import ComponentSsoOptions, optimize_components
+        from designopt.sso.plotting import plot_component_evolution
 
         options = ComponentSsoOptions(
-            save_spaces=True,
+            save_candidate_regions_before_trim=True,
+            save_candidate_regions_after_trim=True,
             save_evaluated_samples=True,
             save_is_acceptable=True,
         )
@@ -1828,7 +2097,7 @@ def plot_component_evolution(
         )
         figures = plot_component_evolution(result)
 
-    For a geometry-only history, use ``ComponentSsoOptions(save_spaces=True)`` when running
+    For a geometry-only history, retain only the two candidate-region snapshots when running
     optimization, then call ``plot_component_evolution(result, plot_evaluated_points=False)``.
     """
 
@@ -1870,9 +2139,7 @@ def plot_component_evolution(
                 raise ValueError("candidate regions must align with component_indices")
         if plot_evaluated_points:
             samples = record.evaluated_samples
-            acceptable = (
-                record.labels.is_acceptable if record.labels is not None else record.is_acceptable
-            )
+            acceptable = record.is_acceptable
             if samples is None or acceptable is None:
                 missing.append(f"iteration {iteration}: evaluated_samples and is_acceptable")
             if samples is not None:
@@ -1939,11 +2206,7 @@ def plot_component_evolution(
                         cast(CandidateRegion, regions[component]),
                         **style,
                     )
-                acceptable = (
-                    record.labels.is_acceptable
-                    if record.labels is not None
-                    else record.is_acceptable
-                )
+                acceptable = record.is_acceptable
                 if (
                     plot_evaluated_points
                     and record.evaluated_samples is not None

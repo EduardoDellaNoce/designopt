@@ -1,9 +1,9 @@
-"""Check local links, declared options, and text encoding in Python
-documentation.
+"""Check local links, heading fragments, and text encoding in Python documentation.
 
 Run these source consistency rules in the local static-policy session.
 The documentation is the authored Markdown in the workspace, such as READMEs and changelogs.
-Links and heading fragments follow the GitHub rendering of repository Markdown.
+Links and heading fragments follow the GitLab rendering of repository Markdown, because the
+repository is hosted on GitLab (gitlab.lrz.de).
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -12,8 +12,6 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import re
-import tomllib
-import unicodedata
 from collections import defaultdict
 from html.parser import HTMLParser
 from pathlib import Path
@@ -39,22 +37,31 @@ def _python_markdown(python_root: Path = PYTHON_ROOT) -> tuple[Path, ...]:
 
 
 def _slug_base(heading: str) -> str:
-    """Return a GitHub heading anchor from rendered heading text.
+    """Return the GitLab heading anchor of rendered heading text, before duplicate numbering.
 
-    Remove formatting and punctuation, normalize case, and replace whitespace with
-    hyphens.
+    Parameters
+    ----------
+    heading : str
+        Rendered heading text, including the text of inline code.
 
-    An anchor identifies a location within a document. A fragment after # in a link
-    selects that location.
+    Returns
+    -------
+    str
+        Anchor text. ``"Inputs & outputs"`` gives ``"inputs-outputs"``.
+
+    Notes
+    -----
+    An anchor identifies a location within a document. A fragment after # in a link selects
+    that location. GitLab documents these steps ("Heading IDs and links"): convert the text
+    to lowercase; remove every character that is not a word character (letter, digit, or
+    underscore), a hyphen, or a space; replace each space with a hyphen; merge repeated
+    hyphens into one. GitLab also prefixes an anchor of digits only with ``anchor-``, so it
+    cannot collide with an issue reference.
     """
 
-    value = heading.strip().casefold()
-    value = "".join(
-        character
-        for character in value
-        if not unicodedata.category(character).startswith("P") or character in "-_"
-    )
-    return re.sub(r"\s+", "-", value)
+    value = re.sub(r"[^\w\- ]", "", heading.strip().lower())
+    value = re.sub(r"-+", "-", value.replace(" ", "-"))
+    return re.sub(r"\A(\d+)\Z", r"anchor-\1", value)
 
 
 class _RenderedMarkdown(HTMLParser):
@@ -127,10 +134,11 @@ def _render_markdown(markdown: Path) -> _RenderedMarkdown:
 
 
 def _anchors(markdown: Path) -> set[str]:
-    """Return the GitHub heading anchors of one document, with duplicate suffixes.
+    """Return the GitLab heading anchors of one document, with duplicate suffixes.
 
-    Repeated headings receive different anchors so links remain unambiguous.
-    Raw attribute syntax, such as ``{#custom}``, stays literal heading text.
+    GitLab counts each anchor text. The first heading keeps the text; the n-th repeat gets
+    the suffix ``-n``, starting at 1. Raw attribute syntax, such as ``{#custom}``, stays
+    literal heading text.
     """
 
     anchors: set[str] = set()
@@ -176,26 +184,6 @@ def check_python_markdown_local_links_and_anchors_resolve(python_root: Path = PY
                     )
     if errors:
         raise ValueError("\n".join(errors))
-
-
-def check_documented_extras_exist_in_project_metadata(python_root: Path = PYTHON_ROOT) -> None:
-    """Reject documented designopt optional extras (named groups of optional dependencies) that
-    the umbrella metadata does not declare.
-
-    Compare referenced extras with the project optional-dependency keys.
-
-    An extra is a named group of optional dependencies. The umbrella is the metadata-
-    only project that selects DesignOpt components.
-    """
-
-    python_root = python_root.resolve()
-    project = tomllib.loads((python_root / "pyproject.toml").read_text(encoding="utf-8"))
-    extras = set(project["project"]["optional-dependencies"])
-    documents = _python_markdown(python_root)
-    text = "\n".join(path.read_text(encoding="utf-8") for path in documents)
-    referenced = set(re.findall(r"designopt\[([a-z][a-z0-9-]*)\]", text))
-    if referenced - extras:
-        raise ValueError(f"Undeclared documentation extras: {sorted(referenced - extras)}")
 
 
 def check_python_docs_are_utf8_without_known_mojibake(python_root: Path = PYTHON_ROOT) -> None:

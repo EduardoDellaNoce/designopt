@@ -1,8 +1,9 @@
 """Check the values that the tutorial lessons and starting recipes return.
 
 Each lesson uses small controlled designs with hand-computed or bounded expected results.
-Stochastic lessons, which use random samples or choices, are checked through invariants such as
-bounds, positive widths, and finite values.
+Stochastic lessons use random samples or choices. Their checks use invariants such as bounds,
+positive widths, and finite values, and an independent sampled purity. Lessons with an
+optional figure write it as a Portable Network Graphics (PNG) file and close it.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -12,12 +13,14 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import matplotlib.pyplot as plt
 import numpy as np
 from numpy.testing import assert_allclose, assert_array_equal
 
 from examples.tutorials.starting_recipes import run_budget_limited_point, run_point, run_region
 from examples.tutorials.tutorial_01_system_mapping import run as mapping_lesson
 from examples.tutorials.tutorial_02_box_solution_space import run as box_lesson
+from examples.tutorials.tutorial_02_box_solution_space import sampled_purity as box_purity
 from examples.tutorials.tutorial_03_surrogate_model import run as surrogate_lesson
 from examples.tutorials.tutorial_04_multi_fidelity import run as multi_fidelity
 from examples.tutorials.tutorial_05_compensation import run as compensation_lesson
@@ -25,39 +28,47 @@ from examples.tutorials.tutorial_06_point_optimization import run as point_lesso
 from examples.tutorials.tutorial_07_batch_analysis import run as batch_lesson
 from examples.tutorials.tutorial_08_requirement_spaces import run as requirement_lesson
 from examples.tutorials.tutorial_09_component_solution_space import run as component_lesson
+from examples.tutorials.tutorial_09_component_solution_space import (
+    sampled_purity as component_purity,
+)
+
+PNG_SIGNATURE = b"\x89PNG"
 
 
 def test_mapping_lesson_returns_analytic_distances() -> None:
     """Verify hand-computed distances from the mapping lesson's teaching fixtures.
 
     These fixtures are controlled designs with known expected distances.
-    The result retains one response column."""
+    The result retains one response column.
+    """
     assert_allclose(mapping_lesson(), [[np.sqrt(3.0)], [0.0], [1.0]], atol=1e-12)
 
 
-def test_box_lesson_returns_nonempty_region_inside_its_domain() -> None:
-    """The stochastic (using random samples or choices) box result stays bounded and has
-    positive width."""
-    box = box_lesson().candidate_box
+def test_box_lesson_returns_a_mostly_feasible_box_and_saves_its_figure(tmp_path: Path) -> None:
+    """The box stays in its domain, has positive width, and is mostly inside the circle.
+
+    Independent uniform samples in the box estimate its purity. The search aims at boxes whose
+    sampled designs are acceptable, so a purity below 0.9 would mean a wrong box.
+    """
+    figure_path = tmp_path / "box.png"
+    box = box_lesson(figure_path=figure_path).candidate_box
     assert np.all(box.lower >= -1.5) and np.all(box.upper <= 1.5)
     assert np.all(box.upper > box.lower)
+    assert box_purity(box) >= 0.9
+    assert figure_path.read_bytes().startswith(PNG_SIGNATURE)
 
 
-def test_surrogate_lesson_returns_finite_nonnegative_validation_errors() -> None:
-    """Independent held-out errors remain interpretable for both surrogate families."""
-    errors = surrogate_lesson()
-    assert {"polynomial", "gaussian_process"} <= errors.keys()
-    assert all(np.isfinite(error) and error >= 0.0 for error in errors.values())
+def test_surrogate_lesson_gaussian_process_follows_the_oscillation(tmp_path: Path) -> None:
+    """Both validation errors are finite, and the Gaussian process beats a constant prediction.
 
-
-def test_surrogate_lesson_gaussian_process_follows_the_oscillation() -> None:
-    """A constant prediction has validation RMSE 0.31, the spread of the withheld values.
-
-    The fitted Gaussian process must do much better than that collapse.
+    Predicting the training mean everywhere gives a validation RMSE of about 0.31. The fitted
+    Gaussian process must do much better than that collapse.
     """
-    errors = surrogate_lesson()
+    figure_path = tmp_path / "surrogate.png"
+    errors = surrogate_lesson(figure_path=figure_path)
+    assert np.isfinite(errors["polynomial"]) and errors["polynomial"] >= 0.0
     assert errors["gaussian_process"] < 0.05
-    assert 0.1 < errors["gaussian_process_length_scale"] < 2.0
+    assert figure_path.read_bytes().startswith(PNG_SIGNATURE)
 
 
 def test_multi_fidelity_corrects_the_boundary_classification() -> None:
@@ -77,16 +88,22 @@ def test_compensation_lesson_retains_feasible_compensating_designs() -> None:
         assert np.all((sample.b_space_optimal >= 0.0) & (sample.b_space_optimal <= 1.0))
 
 
-def test_point_lesson_retains_analytic_optimum() -> None:
-    """Direct point return values carry the known quadratic optimum."""
-    result = point_lesson()
+def test_point_lesson_reaches_the_analytic_optimum_and_saves_two_views(tmp_path: Path) -> None:
+    """Steepest descent reaches [1, -2], and its two views are saved and closed."""
+    open_figures = plt.get_fignums()
+    result = point_lesson(figure_folder=tmp_path)
     assert result.success
     assert_allclose(result.point, [1.0, -2.0], atol=1e-5)
+    for name in ("dashboard.png", "line_search.png"):
+        assert (tmp_path / name).read_bytes().startswith(PNG_SIGNATURE)
+    assert plt.get_fignums() == open_figures
 
 
 def test_batch_lesson_returns_finite_evidence_for_different_sample_budgets() -> None:
-    """Seeded (using a specified random-generator initial value) study outcomes expose each
-    requested variant's workload and estimate."""
+    """The study outcomes expose each requested variant's workload and estimate.
+
+    The study starts from a fixed seed, so its outcomes repeat exactly.
+    """
     study = batch_lesson()
     runs = {run.case.id: run for run in study.runs}
     assert {"small", "large"} <= runs.keys()
@@ -104,14 +121,24 @@ def test_requirement_lesson_returns_inclusive_omega_labels() -> None:
     assert_array_equal(labels["Omega3"][0], [True, True, False, True])
 
 
-def test_component_lesson_returns_nonempty_regions_inside_their_domains() -> None:
-    """Stochastic (using random samples or choices) component results satisfy physical bounds
-    and viable measures."""
-    components = component_lesson().candidate_regions
-    for region, lower, upper in zip(components, [-2.0, -1.0], [2.0, 1.0], strict=True):
+def test_component_lesson_returns_mostly_feasible_regions_and_saves_its_figure(
+    tmp_path: Path,
+) -> None:
+    """Regions stay in their domains with positive measures; combined designs are mostly feasible.
+
+    Independent uniform samples from the two regions estimate the purity of their Cartesian
+    product. A purity below 0.9 would mean wrong regions.
+    """
+    figure_path = tmp_path / "components.png"
+    result = component_lesson(figure_path=figure_path)
+    for region, lower, upper in zip(
+        result.candidate_regions, [-2.0, -1.0], [2.0, 1.0], strict=True
+    ):
         assert region.measure > 0.0
         assert np.all(region.bounds.lower >= lower)
         assert np.all(region.bounds.upper <= upper)
+    assert component_purity(result) >= 0.9
+    assert figure_path.read_bytes().startswith(PNG_SIGNATURE)
 
 
 def test_starting_recipes_bound_work_and_export_owned_headless_figure(tmp_path: Path) -> None:
@@ -126,7 +153,7 @@ def test_starting_recipes_bound_work_and_export_owned_headless_figure(tmp_path: 
     assert np.all(region.validation_samples <= box.upper)
     assert np.all(box.lower >= -1.25) and np.all(box.upper <= 1.25)
     assert np.isfinite(region.validation_samples).all()
-    assert (tmp_path / "region.png").read_bytes().startswith(b"\x89PNG")
+    assert (tmp_path / "region.png").read_bytes().startswith(PNG_SIGNATURE)
 
 
 def test_budget_limited_recipe_retains_feasible_incumbent_without_convergence() -> None:

@@ -21,7 +21,7 @@ from typing import Any
 
 import numpy as np
 import pytest
-from numpy.testing import assert_allclose
+from numpy.testing import assert_allclose, assert_array_equal
 from numpy.typing import NDArray
 
 from designopt.core.arrays import FloatArray, ImmutableArrayRecord
@@ -75,9 +75,9 @@ def test_recursive_snapshots_break_aliases_and_reject_nested_mutation() -> None:
     assert isinstance(nested, np.ndarray)
     assert_allclose(nested, np.array([[2.0, 3.0], [4.0, 5.0]]), rtol=1e-14, atol=1e-14)
     assert not record.samples.flags.writeable
-    assert record.samples.flags.owndata
+    assert not np.shares_memory(record.samples, source)
     assert not nested.flags.writeable
-    assert nested.flags.owndata
+    assert not np.shares_memory(nested, source)
     with pytest.raises(TypeError):
         record.payload["new"] = 1  # type: ignore[index]
     with pytest.raises(ValueError):
@@ -86,28 +86,52 @@ def test_recursive_snapshots_break_aliases_and_reject_nested_mutation() -> None:
 
 
 @pytest.mark.parametrize(
-    "record",
+    ("record_type", "array_fields", "other_fields"),
     [
-        ConvexPolytope(
-            points=np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]),
-            facets=np.array([[0, 1], [1, 2], [2, 0]]),
-            equations=np.array([[0.0, -1.0, 0.0], [1.0, 1.0, -1.0], [-1.0, 0.0, 0.0]]),
-            measure=0.5,
+        (
+            ConvexPolytope,
+            {
+                "points": [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+                "facets": [[0, 1], [1, 2], [2, 0]],
+                "equations": [[0.0, -1.0, 0.0], [1.0, 1.0, -1.0], [-1.0, 0.0, 0.0]],
+            },
+            {"measure": 0.5},
         ),
-        Ellipsoid(np.zeros(2), np.ones(2), np.eye(2)),
-        WorkbookModelData(np.array([[0.25]]), np.array([[1.5]]), ("x",), ("measure",)),
-        DesignSpaceGridData(np.array([[0.25]]), np.array([[1.5]]), np.empty((1, 0))),
+        (
+            Ellipsoid,
+            {"center": [0.0, 0.0], "semi_axes": [1.0, 1.0], "rotation": [[1.0, 0.0], [0.0, 1.0]]},
+            {},
+        ),
+        (
+            WorkbookModelData,
+            {"design_samples": [[0.25]], "measure_samples": [[1.5]]},
+            {"design_variable_names": ("x",), "measure_names": ("measure",)},
+        ),
+        (
+            DesignSpaceGridData,
+            {"points_evaluated": [[0.25]], "function_values": [[1.5]]},
+            {},
+        ),
     ],
-    ids=lambda record: type(record).__name__,
+    ids=["ConvexPolytope", "Ellipsoid", "WorkbookModelData", "DesignSpaceGridData"],
 )
-def test_records_store_owning_read_only_arrays_before_and_after_pickle(
-    record: ImmutableArrayRecord,
+def test_records_keep_independent_read_only_arrays_before_and_after_pickle(
+    record_type: type[ImmutableArrayRecord],
+    array_fields: dict[str, list[list[float]] | list[float]],
+    other_fields: dict[str, object],
 ) -> None:
+    """Caller edits after construction must not reach the stored arrays, also after pickle."""
+    sources = {name: np.array(value) for name, value in array_fields.items()}
+    expected = {name: source.copy() for name, source in sources.items()}
+    record = record_type(**sources, **other_fields)
+    for source in sources.values():
+        source[...] = 7
     for stored in (record, pickle.loads(pickle.dumps(record))):
-        arrays = _arrays_in(stored)
-        assert arrays
-        assert all(not array.flags.writeable for array in arrays)
-        assert all(array.flags.owndata for array in arrays)
+        assert all(not array.flags.writeable for array in _arrays_in(stored))
+        for name, source in sources.items():
+            array = getattr(stored, name)
+            assert not np.shares_memory(array, source)
+            assert_array_equal(array, expected[name])
 
 
 def test_grid_evaluation_data_retains_the_callback_payload_identity() -> None:

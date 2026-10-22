@@ -50,8 +50,7 @@ def staged_output_files(
     *,
     replace_output: Callable[[Path, Path], object] | None = None,
 ) -> Iterator[tuple[Path, ...]]:
-    """Write outputs to temporary files and replace their destinations when the ``with`` block
-    exits normally.
+    """Stage outputs in temporary files and replace the destinations on a normal block exit.
 
     Back up existing destinations before replacement. Restore prior contents if a handled
     replacement fails.

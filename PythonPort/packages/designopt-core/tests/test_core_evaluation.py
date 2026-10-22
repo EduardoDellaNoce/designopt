@@ -101,6 +101,28 @@ def test_inactive_bounds_never_subtract_matching_infinities() -> None:
     assert_allclose(factors, [1.0, 1.0], atol=1e-12)
 
 
+def test_reject_positive_infinity_rejects_infinite_measures_whatever_the_limits() -> None:
+    """Column 0 has only a lower limit; column 1 has no active limit.
+
+    By default, +inf satisfies both columns. With the keyword, +inf rejects the design in each
+    column, and the scoring path labels the row as rejected by the model.
+    """
+    measure = [[np.inf, 1.0], [1.0, np.inf], [1.0, 1.0]]
+    lower, upper = [0.0, np.nan], np.nan
+    default_deficit, _ = measure_to_deficit(measure, lower, upper)
+    assert np.isneginf(default_deficit[0, 0]) and np.isneginf(default_deficit[1, 1])
+    deficit, _ = measure_to_deficit(measure, lower, upper, reject_positive_infinity=True)
+    policy = DeficitConversionPolicy(lower, upper, reject_positive_infinity=True)
+    assert_array_equal(policy.convert(measure)[0], deficit)
+    assert np.isposinf(deficit[0, 0]) and np.isposinf(deficit[1, 1])
+    assert_allclose(deficit[2], default_deficit[2], atol=1e-12)
+    label, score = deficit_to_label_score(deficit)
+    assert_array_equal(label, [False, False, True])
+    assert np.isposinf(score[:2]).all()
+    evaluation = DesignEvaluation(deficit, np.empty((3, 0)))
+    assert_array_equal(evaluation.model_rejected, [True, True, False])
+
+
 def test_empty_measure_batches_preserve_width_and_validate_metadata() -> None:
     measure = np.empty((0, 3))
     deficit, factor = measure_to_deficit(
@@ -263,12 +285,46 @@ def test_scoring_configuration_is_validated_independently_of_data_branch(
         deficit_to_label_score(deficits, **{f"score_{branch}_options": "invalid"})
 
 
-def test_omega_3_acceptable_designs_are_good_or_infeasible() -> None:
+@pytest.mark.parametrize(
+    ("space", "expected_acceptable", "expected_useful"),
+    [
+        (RequirementSpace.OMEGA_0, [True, True, False, False], [True, True, True, True]),
+        (RequirementSpace.OMEGA_1, [True, False, False, False], [True, True, True, True]),
+        (RequirementSpace.OMEGA_2, [True, True, False, False], [True, False, True, False]),
+        (RequirementSpace.OMEGA_3, [True, True, False, True], [True, False, True, False]),
+    ],
+)
+def test_requirement_spaces_follow_their_good_and_feasible_truth_tables(
+    space: RequirementSpace, expected_acceptable: list[bool], expected_useful: list[bool]
+) -> None:
+    """The four columns are (good, feasible) = (T, T), (T, F), (F, T), and (F, F).
+
+    Omega0 accepts good designs and finds every design useful. Omega1 also requires
+    feasibility for acceptance. Omega2 accepts good designs and finds feasible designs useful.
+    Omega3 accepts good designs and physically infeasible designs, so the performance of an
+    infeasible design cannot force a solution-space trim. It finds feasible designs useful.
+    """
     good = np.array([True, True, False, False])
     feasible = np.array([True, False, True, False])
-    acceptable, useful = requirement_space_labels(RequirementSpace.OMEGA_3, good, feasible)
-    assert_array_equal(acceptable, [True, True, False, True])
-    assert_array_equal(useful, feasible)
+    acceptable, useful = requirement_space_labels(space, good, feasible)
+    assert_array_equal(acceptable, expected_acceptable)
+    assert_array_equal(useful, expected_useful)
+
+
+@pytest.mark.parametrize(
+    ("lower_limit", "upper_limit"),
+    [(np.inf, np.nan), (np.nan, -np.inf)],
+    ids=["lower-limit-plus-infinity", "upper-limit-minus-infinity"],
+)
+def test_restrictive_infinite_limit_is_a_configuration_error(
+    lower_limit: float, upper_limit: float
+) -> None:
+    """No measure lies above +inf or below -inf, so no design could satisfy the requirement.
+
+    Converting the limit would label every design as rejected by the model.
+    """
+    with pytest.raises(ValueError, match="admits no measure"):
+        measure_to_deficit([[1.0], [5.0]], lower_limit=lower_limit, upper_limit=upper_limit)
 
 
 def test_finite_solver_residuals_preserve_sign_and_weighted_magnitude() -> None:

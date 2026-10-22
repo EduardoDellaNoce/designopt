@@ -37,7 +37,7 @@ uv run python examples/application_examples/truss_analysis.py
 
 The first script prints model outputs for a small set of designs.
 The sphere script prints box bounds and the acceptable fraction of an independently sampled validation set.
-The truss script prints displacement and stress arrays.
+The truss script prints displacements, stresses, and bar forces beside hand statics, and counts the sampled tube designs that meet the strength limits.
 These three examples print terminal output and open no plot window.
 Each folder guide describes the remaining scripts, required data, and figure options.
 
@@ -90,7 +90,7 @@ For algorithm options, read the component guides listed in the
 
 ## Source layout and verification
 
-- The former flat scripts now reside in the two problem folders. Include the folder in commands and imports. The ellipse and distance models moved from `engineering_applications.py` to [simple_examples/geometric_models.py](simple_examples/geometric_models.py).
+- Scripts reside in the two problem folders. Include the folder in commands and imports. The ellipse and distance models are in [simple_examples/geometric_models.py](simple_examples/geometric_models.py).
 - [tests](tests/) verifies behavior. Full script checks run without a display in temporary directories through the dedicated examples lane, a separate check group. See [local checks](../CONTRIBUTING.md#local-checks).
 - Application inputs reside under `application_examples/data`. Drone snapshots, saved copies of catalogue data, reside in its `quadrotor_catalogues` subdirectory. Keep that directory when copying source examples. Read the [provenance and redistribution-rights record](application_examples/data/quadrotor_catalogues/provenance.json). Runtime distributions exclude these source-example inputs.
 - For long studies, select an output directory explicitly. Importing the library creates no result folders.

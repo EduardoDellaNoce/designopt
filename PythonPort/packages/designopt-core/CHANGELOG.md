@@ -2,6 +2,133 @@
 
 ## Unreleased
 
+- New function: `designopt.core.validation.validate_integer(value, name, *, minimum=None)` checks one integer
+  control, such as a count, a work limit, or a seed, and returns it as a built-in `int`. A Python or NumPy integer is
+  valid. A Boolean, a float (also a whole-number float such as `3.0`), text, or `None` raises `TypeError`. An integer
+  below `minimum` raises `ValueError`. The core, point, sso, and surrogate packages now call it instead of separate
+  private copies whose error types disagreed.
+- Behavior change: a count of the wrong type now raises `TypeError` instead of `ValueError` in `random_sample`,
+  `latin_hypercube_sample`, `full_factorial_sample`, and `point_hit_and_run_sample` (`n_sample`, `max_iterations`),
+  `LatinHypercubeBackendOptions` (`iterations`), `colormap_viridis` and `colormap_cmocean` (`number_levels`),
+  `convert_base10hexcode_to_rgb` (`number_digits`), and `plot_circle_2d`, `plot_ellipse_2d`, `plot_ellipsoid_3d`,
+  and `plot_sphere_3d` (`number_points`). A value below the minimum still raises `ValueError`. The samplers and
+  `LatinHypercubeBackendOptions` now accept NumPy integer counts, such as `np.int64(4)`; before, they raised
+  `ValueError`. Error messages state the requirement and the received type or value.
+- Behavior change: `is_valid_component_index` and `is_valid_design_box` accept only a Python or NumPy integer as
+  `n_dimension`. A whole-number float such as `2.0` or a zero-dimensional array now gives the result `False` with the
+  message `n_dimension must be a nonnegative integer`. Before, the predicates accepted it as the equal integer.
+- Typing: the array inputs of the geometry plot functions and of `convert_base10hexcode_to_rgb` are annotated
+  `numpy.typing.ArrayLike` instead of `object`. Calls are unchanged.
+- Import time: `designopt.core.sampling` imports SciPy's quasi-Monte Carlo module, `scipy.stats.qmc`, inside the
+  Latin-hypercube sampler at its first call, instead of at module import. Importing the module therefore no longer
+  loads `scipy.stats` (about 0.5 s on the development machine). Every import of `designopt.sso` reaches this module
+  through `copy_generator`, so it gains the same saving. Samples are unchanged. The core root is unchanged.
+- New option: `random_sample`, `latin_hypercube_sample`, and `point_hit_and_run_sample` accept an integer seed or
+  `None` for their required keyword `rng`, as well as a NumPy `Generator`. `numpy.random.default_rng` converts the
+  value, so one seed gives one reproducible sample and `None` draws fresh operating-system entropy. A supplied
+  Generator is used directly, as before, so its draws are unchanged. This is the one random-generator contract of
+  every DesignOpt package: the name `rng` and the type `Generator | int | None`.
+- New function: `designopt.core.sampling.copy_generator(generator)` returns an independent full copy of a NumPy
+  `Generator`: an equal bit state and an equal, separate seed sequence. SciPy quasi-Monte Carlo samplers, such as
+  the Latin-hypercube sampler, spawn child generators from the seed sequence, so a replay of their draws needs both
+  parts. `copy.deepcopy` keeps the seed sequence only with NumPy 2.0 and later; NumPy 1.26 gives the copy a new
+  seed sequence from fresh entropy, so a spawning sampler draws different values from the copy. A generator without
+  a seed sequence, such as `Generator(Philox(key=42))` or a legacy-seeded MT19937, gives a copy without one, so a
+  spawning sampler fails for the copy as it fails for the source. Another seed source, such as a user-defined
+  `ISeedSequence`, raises `TypeError`.
+- New option: `measure_to_deficit` and `DeficitConversionPolicy` take `reject_positive_infinity` (default `False`).
+  With `True`, every measure of `+inf` gives a deficit of `+inf`, whatever the limits of its column, so
+  `DesignEvaluation.model_rejected` reports the design. The default keeps the limit-only rule: `+inf`
+  satisfies a lower-only limit and gives `-inf` in a column without active limits. The sso mapping evaluator and the
+  surrogate uncertainty validators patched their deficits after the conversion to get the rejection rule; they now
+  set this option, with the same labels and scores.
+- Behavior change: `CallableMapping` and `SurrogateMapping` are frozen. Assigning a field after construction raises
+  `dataclasses.FrozenInstanceError`. Before, an assignment could bypass the construction checks, so `response` checked
+  the parameter mode again at every call; it no longer does. `CallableMapping` stores `parameter_mode` and
+  `feasibility_parameter_mode` in lower case, so `"Single"` is stored as `"single"`; the calls are unchanged. A frozen
+  `CallableMapping` compares by fields and is therefore hashable when every field is hashable. Neither adapter copies
+  its functions, models, or parameter objects. When the system function supplies the feasibility group, or no
+  feasibility source is configured, `CallableMapping.response` returns the converted system result itself instead of
+  an equal copy.
+- Removal: `parse_spreadsheet_value` takes only `limits: InputLimits | None`. The keywords `maximum_text_length`,
+  `maximum_nesting_depth`, and `maximum_elements` are removed; set `maximum_string_length`, `maximum_literal_depth`,
+  and `maximum_literal_elements` of `InputLimits` instead. `None` uses `InputLimits()`, whose values equal the
+  removed keyword defaults. Behavior change: limits raised above the defaults now apply as given. Before, the parser
+  used the smaller of each `InputLimits` field and the keyword default, so a raised limit stayed capped at 1,000,000
+  characters, depth 32, or 100,000 elements.
+- Removal: `DerivativePolicy` moved to `designopt.point.differentiation` and is exported from `designopt.point`.
+  `designopt.core` and `designopt.core.numdiff` no longer provide it. Only point methods use its relative steps; the
+  core `gradient` and `hessian` functions default to absolute steps and keep their own relative-step option.
+- Removal: `save_print_figure` no longer takes `renderer`, `content_type`, `page_layout`, `paper_position_mode`,
+  `eps_level`, `eps_preview`, or `eps_color_space`, and no longer accepts the format `eps-b&w`. Every non-default
+  value of these controls raised `ValueError`, because Matplotlib cannot implement it, and the defaults had no
+  effect. A removed keyword now raises `TypeError`; `eps-b&w` raises `ValueError` as an unsupported format.
+- Documentation: `latin_hypercube_sample` states that SciPy spawns a child generator from the seed sequence of `rng`.
+  The bit state of `rng` does not change, so replay needs a full copy of the generator, made with the new
+  `copy_generator(rng)`. Before, the docstring said that the call advances the generator.
+  `low_pass_filter_first_order` and `derivative_with_low_pass_filter` state that the time-constant clamp replaces a
+  smaller requested value and prevents a sign-alternating homogeneous transient (the part of the output set by the
+  initial value); the trapezoidal recurrence is stable without it.
+  Before, the docstring gave numerical stability as the reason. `ConvexPolytope` states that its construction checks
+  are local, so a caller must supply the complete facet set.
+- `hessian` compares the weights of each derivative order with that order's own largest weight before it leaves an
+  offset out of the evaluation set, as `gradient` already did. Before, the comparison scale had a floor of one. A
+  scaled stencil such as `(-1e8, 0, 1e8)` with step `1e-8` therefore lost its center second-derivative weight
+  `-2e-16`. For the channels 1, `x**2`, and `1 + x**2` at 0 it returned the curvatures 2, 2, 4 instead of 0, 2, 2.
+  An offset is now left out only if the remaining weights still satisfy every moment equation of the stencil within
+  rounding; otherwise every offset is evaluated. A moment equation states that the weights differentiate a
+  polynomial `x**k` exactly. For example, the stencil `(-1, 0, 1, 1e5)` now keeps its far offset, so with step 1 the
+  slope of `x**2` at 0 is 0 instead of `1e-5`. Stencils whose weights are not tiny, such as the default `(-1, 0, 1)`,
+  keep the same evaluation points and values.
+- `clone_configuration` copies only the exact container types that `capture_configuration` reads: `dict`, `list`,
+  `tuple`, `types.MappingProxyType`, the core read-only mapping, and plain `numpy.ndarray`. Each copy keeps its
+  concrete type. An object array copies each element by the same rules; before, its dictionaries became the core
+  read-only mapping and its lists became tuples, so the clone's capture differed from the original's. Every other
+  value is borrowed, including subclasses of these types, sets, and bytearrays. Before,
+  `isinstance` checks rebuilt subclasses as base containers. A dictionary subclass that returned ten times its stored
+  gain 2 gave the response 20 before cloning and 2 after; a named tuple became a plain tuple without its fields; a
+  `MappingProxyType` became the core read-only mapping. X-Ray computes on a cloned domain, so it could compute with a
+  changed model and then reject its own result as stale. Sets are no longer converted to frozensets, and bytearrays
+  no longer to bytes.
+- `create_run_directory`, and therefore `RunArchive` entry and `save_diary_files`, create `RESULTS` and
+  `RESULTS/<folder_name>` one level at a time. Each level must be an ordinary directory; a symbolic link or a
+  Windows junction raises `ValueError` that names the level before anything is written through it, also when the
+  link target is missing. Before, a
+  `RESULTS` junction or symbolic link to a folder outside the root received the run directory there. A failed entry
+  then raised `RuntimeError: refusing to clean a failed run directory outside RESULTS`, which hid the original error
+  and left a stray directory outside the root. A link in the root path itself is still accepted.
+- `point_hit_and_run_sample` draws the ray directions of its initial line scans over the free coordinates only, as
+  its chain transitions already did. Before, a box with a fixed coordinate gave every scan ray a direction component
+  along that coordinate and therefore a zero ray length, so the scan never left its start point. Seeded results for
+  boxes without fixed coordinates are unchanged. For a box with fixed coordinates, the scan draws fewer normal
+  variates, so later draws of a seeded run change. A box whose coordinates are all fixed raises the same
+  `RuntimeError` without scanning, because its only point was already tested.
+- `snapshot_value` and the immutable records copy the object fields of a structured NumPy array. Before, a field
+  value such as a list stayed shared with the caller's array, so a later change to that list changed the snapshot.
+- Behavior change: `RequirementSpace.parse`, `requirement_space_labels`, `RungeKuttaMethod.parse`,
+  `integrate_runge_kutta`, and `region_limit_line_search` raise `TypeError` when an option name is not a string,
+  such as `3` or `None`. Before, they raised `AttributeError` from `casefold`.
+- `find_triangulation_facets` returns facets with shape `(0, k - 1)` for an empty triangulation of `k`-vertex
+  simplices. Before, it returned shape `(0,)`.
+- Typing: `BottomUpMapping.response` and `FunctionalDesignMapping.response` return the new type alias
+  `MappingResponse`, and `DesignEvaluator.evaluate` returns the new type alias `EvaluationResponse`. Both are exported
+  from `designopt.core`. They name the forms that `coerce_mapping_result` and `coerce_evaluation` accept: the record,
+  the tuple, and, for a mapping, a bare performance array. Before, the protocols named only `MappingResult` and
+  `DesignEvaluation`, so a type checker rejected adapters that return the documented tuple or array forms. Code that
+  reads the result of a protocol-typed object converts it with `coerce_mapping_result` or `coerce_evaluation`. The
+  `DesignEvaluator` docstring no longer lists the attribute-object form, which `coerce_evaluation` still accepts.
+  Runtime behavior is unchanged.
+- Behavior change: `measure_to_deficit`, and therefore `DeficitConversionPolicy.convert`, raises `ValueError` for a
+  lower limit of `+inf` or an upper limit of `-inf`. No measure satisfies such a limit, so it is a configuration
+  error. Before, the conversion returned positive-infinity deficits, so `DesignEvaluation.model_rejected` labeled
+  every design as rejected by the model, and X-Ray cleared the violated requirement of every such row. An absent
+  limit remains NaN, `-inf` for a lower limit, or `+inf` for an upper limit.
+- Behavior change: the package requires SciPy 1.12 or later (`scipy>=1.12,<2`) instead of 1.11.4. SciPy 1.12 also passes
+  the `intermediate_result` record to `differential_evolution` callbacks, so the point SciPy adapters can record
+  backend observations without extra objective calls.
+- Packaging: the wheel and sdist builds ignore `.gitignore` (`[tool.hatch.build] ignore-vcs = true`). The explicit
+  package list defines the build inputs, so a subpackage named like an ignored folder (for example `lib/`) can no
+  longer drop out of the archives silently.
 - Behavior change: `convex_hull` sets each facet offset to `-max(points @ normal)` with the Qhull normal, so each
   plane passes through the outermost point. Qhull rounds each normal. A point, mostly a nearly coplanar one, could
   therefore lie a few machine epsilons (eps) times the hull extent outside the plane through the facet vertices, and

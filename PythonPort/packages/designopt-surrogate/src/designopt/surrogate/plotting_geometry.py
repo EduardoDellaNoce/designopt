@@ -23,6 +23,25 @@ from designopt.core.arrays import FloatArray
 def _crosses_level(scores: FloatArray, level: float) -> bool:
     """Test whether vertex scores intersect a requested isosurface level.
 
+    Parameters
+    ----------
+    scores : ndarray
+        Real grid scores of any shape. A NaN score makes the test false.
+    level : float
+        Finite level to test.
+
+    Returns
+    -------
+    bool
+        True when ``min(scores) <= level <= max(scores)``.
+
+    Raises
+    ------
+    ValueError
+        If ``level`` is not finite.
+
+    Notes
+    -----
     An isosurface contains points with the same score. The vertex range must reach that
     score for an intersection to exist.
     """
@@ -158,9 +177,32 @@ def _tetrahedron_intersections(
 ) -> list[FloatArray]:
     """Interpolate unique isosurface intersections on tetrahedron edges.
 
+    Parameters
+    ----------
+    points : ndarray of shape (4, 3)
+        Corner coordinates of one tetrahedron.
+    scores : ndarray of shape (4,)
+        Finite corner scores.
+    level : float
+        Finite level to extract.
+
+    Returns
+    -------
+    list of ndarray of shape (3,)
+        Distinct crossing points, usually three or four. An edge whose two corners
+        both lie exactly on the level adds no point; a single corner on the level adds
+        that corner.
+
+    Notes
+    -----
     An isosurface contains points with the same score. A tetrahedron is a solid with
-    four corners.
-    Linear interpolation estimates each crossing between the two endpoint scores.
+    four corners. Linear interpolation estimates each crossing between the two endpoint
+    scores.
+
+    Divide the scores and the level by their largest magnitude before subtracting. This
+    keeps very large or very small scores from overflowing or underflowing in the
+    difference. Two crossings closer than ``64 * eps`` times the tetrahedron extent
+    count as one point, where ``eps`` is the float64 machine epsilon.
     """
     intersections: list[FloatArray] = []
     response_scale = max(float(np.max(np.abs(scores))), abs(level)) or 1.0
@@ -191,8 +233,23 @@ def _tetrahedron_intersections(
 def _order_coplanar_polygon(points: list[FloatArray]) -> list[FloatArray]:
     """Order coplanar polygon vertices cyclically for a stable rendered face.
 
+    Parameters
+    ----------
+    points : list of ndarray of shape (3,)
+        Three or more distinct coplanar points.
+
+    Returns
+    -------
+    list of ndarray of shape (3,)
+        The same points, ordered by angle around their centroid. A list of three or
+        fewer points is returned unchanged.
+
+    Notes
+    -----
     Coplanar means all vertices lie in one plane. Cyclic ordering places successive
-    vertices around the polygon boundary.
+    vertices around the polygon boundary. The method builds two in-plane axes from
+    the centroid offsets and the plane normal, then sorts the vertices by
+    ``arctan2`` angle.
     """
     if len(points) <= 3:
         return points

@@ -171,7 +171,7 @@ def test_cv_fit_adapter_receives_aligned_metadata_and_covariance() -> None:
     ) -> LinearSurrogate:
         """Fit adjusted observations using the already-subset covariance matrix."""
         adjusted = y + np.asarray(metadata.row_metadata["offset"])[:, None]
-        return model.fit(x, adjusted, sample_weights=weights)
+        return model.fit(x, adjusted, sample_weight=weights)
 
     result = cross_validate(
         LinearSurrogate,
@@ -224,7 +224,7 @@ def test_model_selection_groups_and_weighted_loss_have_independent_expectations(
     """
     policy = ModelSelectionPolicy(
         partition=[4, 4, 9, 9],
-        sample_weights=np.array([1.0, 0.0, 3.0, 0.0]),
+        sample_weight=np.array([1.0, 0.0, 3.0, 0.0]),
         output_weights=np.array([0.0, 1.0]),
     )
     x = np.arange(4.0)[:, None]
@@ -251,7 +251,7 @@ def test_model_selection_groups_and_weighted_loss_have_independent_expectations(
 def test_selection_weight_scaling_and_zero_exclusion_preserve_literal_loss() -> None:
     """Finite large weights normalize safely and zero-weight outliers are excluded."""
     policy = ModelSelectionPolicy(
-        sample_weights=np.array([1e308, 1e308, 0.0]), output_weights=np.array([1e308, 0.0])
+        sample_weight=np.array([1e308, 1e308, 0.0]), output_weights=np.array([1e308, 0.0])
     )
     loss = policy.score(np.zeros((3, 2)), np.array([[1.0, 1e308], [3.0, -1e308], [1e308, 1e308]]))
     # The two effective first-output squared errors 1 and 9 have equal weight.

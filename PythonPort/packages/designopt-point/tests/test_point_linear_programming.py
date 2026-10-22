@@ -13,6 +13,7 @@ import pytest
 from numpy.testing import assert_allclose
 
 from designopt.point.methods.linear_program import LPBackendOptions, solve_linear_program
+from designopt.point.methods.simplex import simplex
 from designopt.point.problem import Bounds
 from designopt.point.program_models import LinearProgram, QuadraticProgram, typed_program_to_problem
 from designopt.point.results import OptimizationStatus
@@ -54,11 +55,46 @@ def test_linear_program_reports_infeasible_model() -> None:
 
 
 def test_free_unbounded_lp_retains_its_status() -> None:
-    """Missing solver candidates use a finite diagnostic anchor."""
+    """Missing solver candidates use a finite diagnostic anchor.
+
+    HiGHS reports one status for the whole solve, so both simplex phase statuses are
+    unavailable (None) rather than derived from that one status.
+    """
     result = solve_linear_program(LinearProgram(np.array([1.0]), 0.0, Bounds([-np.inf], [np.inf])))
     assert result.status is OptimizationStatus.UNBOUNDED
     assert not result.success
     assert np.all(np.isfinite(result.point))
+    assert result.phase_one_status is None
+    assert result.phase_two_status is None
+
+
+def test_highs_and_simplex_report_slack_in_one_layout() -> None:
+    """Both LP solvers return slack [b - A @ x, x - lower, upper - x] at the same optimum.
+
+    Minimizing 3 - x - 2*y with x + y <= 2, 0 <= x <= 2, and y >= 0 gives (0, 2).
+    The slack is 0 for the row, (0, 2) above the lower bounds, and (2, inf) below the upper bounds.
+    """
+    program = LinearProgram(
+        linear=np.array([-1.0, -2.0]),
+        constant=3.0,
+        bounds=Bounds(np.zeros(2), np.array([2.0, np.inf])),
+        inequality_matrix=np.array([[1.0, 1.0]]),
+        inequality_rhs=np.array([2.0]),
+    )
+    highs = solve_linear_program(program)
+    dense = simplex(
+        program.linear,
+        program.constant,
+        program.inequality_matrix,
+        program.inequality_rhs,
+        None,
+        None,
+        program.bounds.lower,
+        program.bounds.upper,
+    )
+    assert highs.status is dense.status is OptimizationStatus.OPTIMAL
+    assert_allclose(highs.slack_values, [0.0, 0.0, 2.0, 2.0, np.inf], atol=1e-9)
+    assert_allclose(dense.slack_values, highs.slack_values, atol=1e-9)
 
 
 def test_lp_backend_controls_solve_literal_problem() -> None:
@@ -126,7 +162,7 @@ def test_program_adapter_retains_objective_and_affine_feasibility(quadratic: boo
     problem = typed_program_to_problem(program)
     points = np.array([[0.5, 0.25], [0.75, 0.25], [0.5, 0.5]])
     np.testing.assert_array_equal(
-        problem.constraints.evaluate(points).feasible(), [True, False, False]
+        problem.evaluate_constraints(points).feasible(), [True, False, False]
     )
     expected = [1.8125, 1.875, 2.0] if quadratic else [1.5, 1.25, 1.5]
     np.testing.assert_allclose(problem.objective(points), expected, atol=1e-12)

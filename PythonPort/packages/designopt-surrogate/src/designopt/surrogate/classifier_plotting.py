@@ -90,8 +90,8 @@ def plot_classifier_decision_boundary_2d(
     Returns
     -------
     tuple of matplotlib.artist.Artist
-        One-element tuple containing the contour set, or an empty tuple when
-        the sampled scores do not cross ``level``.
+        One-element tuple containing the contour set, or an empty tuple when the
+        sampled scores do not cross ``level``.
 
     Raises
     ------
@@ -167,13 +167,12 @@ def plot_classifier_decision_boundary_3d(
     ValueError
         If training_samples, resolution, level, score_index, or classifier scores are invalid.
 
-    A compact marching-tetrahedra implementation keeps this visualization
-    within NumPy and Matplotlib; scikit-image is not required.
-
     Notes
     -----
     Query signed scores on a cuboid grid. Subdivide cells into tetrahedra and
-    interpolate edges that cross the selected score level.
+    interpolate edges that cross the selected score level. A compact
+    marching-tetrahedra implementation keeps this visualization within NumPy and
+    Matplotlib; scikit-image is not required.
 
     The first score-column index is zero. An implicit surface is specified by a score
     equation rather than explicit coordinates.
@@ -209,8 +208,29 @@ def _training_data(
     labels: object,
     dimension: int,
 ) -> tuple[FloatArray, NDArray[np.bool_]]:
-    """Extract finite sample-major (one row per sample) classifier data and Boolean labels for
-    plotting.
+    """Extract finite sample-major classifier data and Boolean labels for plotting.
+
+    Parameters
+    ----------
+    training_samples : array_like
+        Finite training designs, one row per sample (sample-major).
+    labels : array_like
+        One label per training row. NumPy truth conversion applies: any nonzero value
+        becomes True.
+    dimension : int
+        Required number of design columns.
+
+    Returns
+    -------
+    samples : ndarray of shape (n_samples, dimension)
+        Validated designs.
+    labels : ndarray of bool, shape (n_samples,)
+        Boolean labels.
+
+    Raises
+    ------
+    ValueError
+        If the designs are invalid, have another width, or the label count differs.
     """
     samples = as_samples(training_samples, name="training_samples")
     if samples.shape[1] != dimension:
@@ -228,6 +248,29 @@ def _support_vectors(
 ) -> FloatArray:
     """Extract optional support vectors and validate their design dimension.
 
+    Parameters
+    ----------
+    classifier : object
+        Fitted classifier. Its ``support_vectors_`` attribute is read when
+        ``support_vectors`` is None; a missing attribute means no support vectors.
+    support_vectors : array_like or None
+        Explicit support vectors. They take precedence over the classifier attribute.
+    dimension : int
+        Required number of design columns.
+
+    Returns
+    -------
+    ndarray of shape (n_support, dimension)
+        Finite support vectors. An empty input gives a ``(0, dimension)`` matrix.
+
+    Raises
+    ------
+    ValueError
+        If the values are not real, cannot form rows of ``dimension`` columns, or are
+        not finite.
+
+    Notes
+    -----
     Support vectors are selected training points that define a fitted support-vector
     machine boundary.
     """
@@ -283,6 +326,13 @@ def plot_classifier_training_data_2d(
     true_artist, false_artist, support_artist : matplotlib.artist.Artist
         Line artists for true labels, false labels, and support vectors,
         respectively. Empty groups still produce an artist.
+
+    Raises
+    ------
+    ValueError
+        If ``training_samples`` is not a finite real matrix with two columns, if the
+        label count differs from the row count, or if the support vectors are not
+        real, are not finite, or cannot form rows of two columns.
 
     Notes
     -----
@@ -362,6 +412,13 @@ def plot_classifier_training_data_3d(
     true_artist, false_artist, support_artist : matplotlib.artist.Artist
         Line artists for true labels, false labels, and support vectors,
         respectively. Empty groups still produce an artist.
+
+    Raises
+    ------
+    ValueError
+        If ``training_samples`` is not a finite real matrix with three columns, if the
+        label count differs from the row count, or if the support vectors are not
+        real, are not finite, or cannot form rows of three columns.
 
     Notes
     -----
@@ -449,7 +506,28 @@ def _signed_score(
     samples: FloatArray,
     score_index: int,
 ) -> FloatArray:
-    """Normalize decision-function output to one finite signed score per design."""
+    """Normalize decision-function output to one finite signed score per design.
+
+    Parameters
+    ----------
+    classifier : DecisionClassifier
+        Fitted classifier with a ``decision_function`` method.
+    samples : ndarray of shape (n_samples, n_dimensions)
+        Grid query designs.
+    score_index : int
+        Nonnegative score column. It must be 0 for a one-dimensional score vector.
+
+    Returns
+    -------
+    ndarray of float64, shape (n_samples,)
+        Finite signed scores of the selected column.
+
+    Raises
+    ------
+    ValueError
+        If ``score_index`` is invalid, the scores are not one value or one row per
+        design, or a score is not finite.
+    """
     if not isinstance(score_index, int) or isinstance(score_index, bool) or score_index < 0:
         raise ValueError("score_index must be a nonnegative integer")
     value = _real_numeric_array(classifier.decision_function(samples), "classifier scores")

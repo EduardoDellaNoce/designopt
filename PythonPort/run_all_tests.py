@@ -1,7 +1,9 @@
 """Run selected DesignOpt Python behavior tests.
 
-Run pytest in a separate process (a subprocess) with private temporary folders and the
-shared strict-skip policy. The test output streams while the tests run.
+Run pytest in a separate process (a subprocess) with private temporary folders. The root
+``conftest.py`` loads the shared strict-skip policy and selects the noninteractive Agg
+plotting backend. The ``tests/conftest.py`` of each component that makes pyplot figures closes
+the figures that each test creates. The test output streams while the tests run.
 
 With ``--fail-on-skips`` (strict execution), a skipped test or a selected test without a
 call-phase outcome fails the run. Collection discovers tests; a call-phase outcome shows
@@ -9,9 +11,11 @@ that a test body ran. Strict runs also remove ambient pytest options and import
 redirectors. Diagnostic runs keep ambient pytest options and do not establish strict
 qualification.
 
-The run records the duration of each test file in ``--timing-file`` (default
-``artifacts/test-timing.json``) and prints the slowest files. Optional coverage reports
-measure the exercised source without a pass or fail threshold.
+The run records the duration of each test file in ``--timing-file`` and prints the slowest
+files. Strict runs also write a JUnit report, an Extensible Markup Language (XML) file of
+test outcomes. By default both files go to a new ``artifacts/YYYY-MM-DD-HH-MM-SS_tests``
+folder, so each run keeps its own evidence. Optional coverage reports measure the
+exercised source without a pass or fail threshold.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -28,10 +32,9 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from tooling.process_tree import owned_process
-from tooling.qualification import qualification_environment
+from tooling.qualification import dated_artifact_root, qualification_environment
 
 PYTHON_ROOT = Path(__file__).resolve().parent
-DEFAULT_TIMING_FILE = PYTHON_ROOT / "artifacts" / "test-timing.json"
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -48,13 +51,18 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--junit-file",
         type=Path,
-        help="Write JUnit XML to this path.",
+        help=(
+            "Write JUnit XML to this path (default for strict runs: junit.xml in a new "
+            "artifacts/YYYY-MM-DD-HH-MM-SS_tests folder)."
+        ),
     )
     parser.add_argument(
         "--timing-file",
         type=Path,
-        default=DEFAULT_TIMING_FILE,
-        help="Write the duration of each test file as JSON.",
+        help=(
+            "Write the duration of each test file as JSON (default: test-timing.json in a new "
+            "artifacts/YYYY-MM-DD-HH-MM-SS_tests folder)."
+        ),
     )
     parser.add_argument(
         "--coverage",
@@ -73,7 +81,10 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--markers",
-        help="Explicit marker expression for a dedicated integration or diagnostic lane.",
+        help=(
+            "Explicit marker expression, such as 'slow', for a dedicated lane. It replaces "
+            "the default deselection of slow tests."
+        ),
     )
     parser.add_argument(
         "--fail-on-skips",
@@ -97,6 +108,39 @@ def _prepare_parent(path: Path) -> Path:
     return absolute
 
 
+def _select_outputs(options: argparse.Namespace, strict: bool) -> None:
+    """Fill in the default timing and JUnit paths of this run in ``options``.
+
+    Parameters
+    ----------
+    options : argparse.Namespace
+        Parsed options. ``timing_file`` becomes an absolute path; for a strict run without
+        ``--junit-file``, ``junit_file`` is also set.
+    strict : bool
+        Whether the run is strict. Strict runs always write a JUnit report.
+
+    Raises
+    ------
+    FileExistsError
+        If the new default run folder already exists, because another run of this lane
+        started within the same second.
+
+    Notes
+    -----
+    A default path lies in a new ``artifacts/YYYY-MM-DD-HH-MM-SS_tests`` folder, created
+    with ``exist_ok=False`` so that two runs never share one folder. The folder is created
+    only when a default path is used, so explicit paths leave the workspace unchanged.
+    """
+    if options.timing_file is None or (strict and options.junit_file is None):
+        folder = dated_artifact_root("tests")
+        folder.mkdir(parents=True, exist_ok=False)
+        if options.timing_file is None:
+            options.timing_file = folder / "test-timing.json"
+        if strict and options.junit_file is None:
+            options.junit_file = folder / "junit.xml"
+    options.timing_file = options.timing_file.resolve()
+
+
 def _coverage_requested(options: argparse.Namespace) -> bool:
     """Return whether any parsed option requests coverage measurement or reporting."""
 
@@ -110,7 +154,8 @@ def _pytest_environment(options: argparse.Namespace, base_temp: Path) -> dict[st
 
     Strict runs remove ambient selectors and import redirectors through the shared sanitizer.
     Diagnostic runs keep ambient settings for deliberate local selections.
-    Configure plotting before imports so tests can run without a display.
+    The root ``conftest.py`` selects the Agg plotting backend, so tests run without a display.
+    Coverage data goes beside the first requested report: XML, HTML, JUnit, or timing.
     """
 
     environment: dict[str, str]
@@ -118,7 +163,6 @@ def _pytest_environment(options: argparse.Namespace, base_temp: Path) -> dict[st
         environment = qualification_environment(base_temp, environment_root=base_temp)
     else:
         environment = os.environ.copy()
-    environment["MPLBACKEND"] = "Agg"
     environment["MPLCONFIGDIR"] = str(base_temp / "matplotlib")
     environment["TMPDIR"] = str(base_temp)
     environment["TEMP"] = str(base_temp)
@@ -132,7 +176,7 @@ def _pytest_environment(options: argparse.Namespace, base_temp: Path) -> dict[st
     elif options.junit_file is not None:
         data_root = options.junit_file.resolve().parent
     else:
-        data_root = base_temp
+        data_root = options.timing_file.parent
     data_root.mkdir(parents=True, exist_ok=True)
     environment["COVERAGE_FILE"] = str(data_root / ".coverage")
     return environment
@@ -143,7 +187,8 @@ def _pytest_command(options: argparse.Namespace, base_temp: Path) -> tuple[str, 
 
     Translate test paths, private caches, the timing report, coverage outputs, and the skip
     policy into explicit arguments. JUnit is a test-report format in Extensible Markup
-    Language (XML); strict runs always write it, by default to the private folder.
+    Language (XML). The root ``conftest.py`` registers the skip policy, which defines
+    ``--fail-on-skips``; the timing plugin is registered here.
     """
 
     command = [
@@ -152,18 +197,14 @@ def _pytest_command(options: argparse.Namespace, base_temp: Path) -> tuple[str, 
         "pytest",
         "-q",
         "-p",
-        "tooling.pytest_policy",
-        "-p",
         "tooling.pytest_timing",
-        f"--designopt-timing-file={options.timing_file.resolve()}",
+        f"--designopt-timing-file={options.timing_file}",
         f"--basetemp={base_temp}",
         "-o",
         f"cache_dir={base_temp / 'pytest-cache'}",
     ]
     if options.junit_file is not None:
         command.append(f"--junitxml={_prepare_parent(options.junit_file)}")
-    elif options.fail_on_skips:
-        command.append(f"--junitxml={base_temp / 'junit.xml'}")
     if options.fail_on_skips:
         command.append("--fail-on-skips")
     if options.markers is not None:
@@ -195,7 +236,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     int
         The pytest exit status: zero when every selected test passes. With
         ``--fail-on-skips``, skipped or unexecuted selected tests fail the run.
-        124 means the suite deadline expired.
+        124 means the suite deadline expired. 2 means that the new default run folder
+        already exists.
 
     Notes
     -----
@@ -209,6 +251,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     if options.timeout_seconds <= 0:
         _parser().error("--timeout-seconds must be positive")
     strict = options.fail_on_skips or os.environ.get("DESIGNOPT_QUALIFICATION") == "1"
+    try:
+        _select_outputs(options, strict)
+    except FileExistsError as error:
+        print(f"Run folder {error.filename} already exists; start the run again.", flush=True)
+        return 2
     with tempfile.TemporaryDirectory(prefix="designopt-pytest-") as storage:
         base_temp = Path(storage)
         command = _pytest_command(options, base_temp)

@@ -1,14 +1,10 @@
 """Minimize an unconstrained residual sum of squares with Gauss-Newton steps.
 
-Accept a LeastSquaresProblem with one initial point and optional analytic
-residual Jacobian.
-Return the accepted design, final residual vector, half-squared cost, counts,
-and retained step records.
-Backtrack until the true cost strictly decreases and satisfies the Armijo
-sufficient-decrease inequality.
-Only ``||J.T @ r||_inf <= gradient_tolerance`` certifies the selected
-first-order convergence check.
-A small step with a remaining gradient reports stagnation.
+Accept a LeastSquaresProblem with one initial point and optional analytic residual Jacobian. Return
+the accepted design, final residual vector, half-squared cost, counts, and retained step records.
+Backtrack until the true cost strictly decreases and satisfies the Armijo sufficient-decrease
+inequality. Only ``||J.T @ r||_inf <= gradient_tolerance`` certifies the selected first-order
+convergence check. A small step with a remaining gradient reports stagnation.
 
 For ``F(x) = 0.5 ||r(x)||²``, linearize ``r(x+p) ≈ r + Jp`` and solve ``min_p
 ||Jp+r||``.
@@ -24,6 +20,11 @@ A minimum-norm solution has the shortest Euclidean step among equally good least
 Rank deficiency means fewer independent rows or columns than the smaller matrix dimension.
 Normal equations multiply by J.T and can worsen numerical conditioning. Ill-conditioning means
 small input errors can cause large solution changes.
+
+This solver has no design bounds and no ``evaluation_budget``: a
+LeastSquaresProblem holds neither, and no accounting boundary wraps the solver.
+Its own evaluator counts the residual and Jacobian work; ``max_iterations`` limits the attempts.
+The result's ``elapsed_seconds`` is the wall-clock time of this solver loop.
 
 Examples
 --------
@@ -46,9 +47,12 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from dataclasses import dataclass
+from time import perf_counter
 
 import numpy as np
 
+from designopt.core.arrays import FloatArray
+from designopt.core.validation import validate_integer
 from designopt.point.least_squares import (
     LeastSquaresOptions,
     LeastSquaresProblem,
@@ -56,8 +60,7 @@ from designopt.point.least_squares import (
     _LeastSquaresEvaluator,
     _residual_cost,
 )
-from designopt.point.options import _validate_integer
-from designopt.point.problem import FloatArray, _normalize_real_fields
+from designopt.point.problem import _normalize_real_fields
 from designopt.point.results import (
     GradientIteration,
     LineSearchIteration,
@@ -100,7 +103,7 @@ class GaussNewtonOptions(LeastSquaresOptions):
         """
         _normalize_real_fields(self)
         LeastSquaresOptions.__post_init__(self)
-        _validate_integer(self.max_backtracks, "max_backtracks", 0)
+        validate_integer(self.max_backtracks, "max_backtracks", minimum=0)
         for name in ("sufficient_decrease_fraction", "step_contraction_factor"):
             if not 0.0 < getattr(self, name) < 1.0:
                 raise ValueError(f"{name} must lie strictly between zero and one.")
@@ -110,14 +113,11 @@ class GaussNewtonOptions(LeastSquaresOptions):
 class GaussNewtonIteration(GradientIteration):
     """Record a residual linearization, its search trials, and the retained endpoint.
 
-    residuals, jacobian, gradient, and search_direction belong to starting_point.
-    trial_point and trial_objective describe the final trial, including a rejected
-    trial.
-    step_size is zero on failure and otherwise scales the full direction.
-    line_search retains all Armijo trials, including rejections before an accepted
-    step.
-    jacobian_rank is the rank used by the minimum-norm least-squares solve.
-    These separate fields keep sparse step histories interpretable.
+    residuals, jacobian, gradient, and search_direction belong to starting_point. trial_point and
+    trial_objective describe the final trial, including a rejected trial. step_size is zero on
+    failure and otherwise scales the full direction. line_search retains all Armijo trials,
+    including rejections before an accepted step. jacobian_rank is the rank used by the minimum-norm
+    least-squares solve. These separate fields keep sparse step histories interpretable.
     """
 
     residuals: FloatArray
@@ -133,14 +133,11 @@ def gauss_newton(
 ) -> LeastSquaresResult:
     """Minimize half the squared residual norm with unconstrained Gauss-Newton steps.
 
-    Use the supplied GaussNewtonOptions or its defaults and the problem's analytic
-    or numerical residual Jacobian.
-    Solve the residual linearization directly, then backtrack for strict cost
-    decrease and Armijo sufficient decrease.
-    Return the accepted endpoint and final residuals with exact callback counts and
-    retained search records.
-    Only a sufficiently small residual gradient reports convergence; a small
-    nonstationary step reports stagnation.
+    Use the supplied GaussNewtonOptions or its defaults and the problem's analytic or numerical
+    residual Jacobian. Solve the residual linearization directly, then backtrack for strict cost
+    decrease and Armijo sufficient decrease. Return the accepted endpoint and final residuals with
+    exact callback counts and retained search records. Only a sufficiently small residual gradient
+    reports convergence; a small nonstationary step reports stagnation.
 
     The residual Jacobian contains first derivatives.
     Linearization replaces residual change with J times the step.
@@ -154,14 +151,18 @@ def gauss_newton(
     options : GaussNewtonOptions | None
         Residual-gradient convergence, finite-difference, history, and backtracking controls.
 
+    The solver has no design bounds and no ``evaluation_budget``; ``max_iterations`` limits
+    its work.
+
     Returns
     -------
     LeastSquaresResult
-        Final residual vector, half-squared cost, callback accounting, and
+        Final residual vector, half-squared cost, callback accounting, elapsed time, and
         read-only residual-linearization histories.
     """
     if not isinstance(problem, LeastSquaresProblem):
         raise TypeError("gauss_newton requires LeastSquaresProblem.")
+    started = perf_counter()
     options = GaussNewtonOptions() if options is None else options
     if not isinstance(options, GaussNewtonOptions):
         raise TypeError("options must be GaussNewtonOptions.")
@@ -249,7 +250,7 @@ def gauss_newton(
                 jacobian_rank=int(rank),
             )
         )
-        _retain_history(history, options.history_stride)
+        _retain_history(history, options.history_stride, options.history_limit)
         completed_iterations = iteration
         small_step = np.linalg.norm(endpoint - current) <= options.step_tolerance * (
             1.0 + np.linalg.norm(current)
@@ -294,4 +295,5 @@ def gauss_newton(
         n_iterations=completed_iterations,
         counts=evaluator.counts(),
         history=tuple(history),
+        elapsed_seconds=perf_counter() - started,
     )

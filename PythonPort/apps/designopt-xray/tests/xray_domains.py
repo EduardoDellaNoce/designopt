@@ -15,9 +15,9 @@ from pathlib import Path
 
 import numpy as np
 
-from designopt.sso import (
-    Box,
-    DesignEvaluation,
+from designopt.core import DesignEvaluation
+from designopt.core.geometry import Box
+from designopt.sso.xray import (
     DesignParameter,
     DesignVariable,
     QuantityOfInterest,

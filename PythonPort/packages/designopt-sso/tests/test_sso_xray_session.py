@@ -20,24 +20,27 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
-from designopt.core import DesignEvaluation, MappingResult
+from designopt.core import CallableMapping, DesignEvaluation, MappingResult, RequirementSpace
+from designopt.core.geometry import Box
 from designopt.sso import (
-    Box,
     BoxSsoOptions,
-    DesignVariable,
     FastForwardEvaluator,
     LeannessPolicy,
     MappingEvaluator,
+    ModelWorkPolicy,
     MultiFidelityEvaluator,
+    SsoTerminationReason,
+)
+from designopt.sso.plotting import evaluate_selective_projection
+from designopt.sso.xray import (
+    DesignVariable,
     QuantityOfInterest,
-    RequirementSpace,
     XRayDomain,
     XRayEvaluationCancelledError,
     XRayResourceLimits,
     XRaySession,
     XRayWorkPlan,
 )
-from designopt.sso.plotting import evaluate_selective_projection
 
 
 class CircleEvaluator:
@@ -267,6 +270,48 @@ def test_session_honors_sampling_method_options_and_resets_runtime() -> None:
     assert session.selected_values is None
 
 
+def test_default_sampler_keeps_the_other_coordinates_inside_the_solution_box() -> None:
+    """Each pair spans the design space, and the third coordinate stays inside the box.
+
+    Every design interval is [0, 1] and every solution interval is [0.25, 0.75]. Among 200
+    uniform rows per pair, some pair coordinates fall outside the solution box, so the pair
+    spans the design space. The remaining coordinate never leaves the solution box. This is
+    the defining sampling rule of a Box X-Ray projection.
+    """
+    domain = XRayDomain(CircleEvaluator(), _unit_variables(3), number_samples_per_plot=200)
+    projections = XRaySession(domain).evaluate_projections(rng=np.random.default_rng(6))
+    assert {item.dimensions for item in projections} == {(0, 1), (0, 2), (1, 2)}
+    for projection in projections:
+        pair = list(projection.dimensions)
+        (other,) = {0, 1, 2} - set(pair)
+        assert np.all(
+            (projection.samples[:, other] >= 0.25) & (projection.samples[:, other] <= 0.75)
+        )
+        assert np.all((projection.samples[:, pair] >= 0.0) & (projection.samples[:, pair] <= 1.0))
+        assert np.any((projection.samples[:, pair] < 0.25) | (projection.samples[:, pair] > 0.75))
+
+
+def test_random_marker_criterion_assigns_every_violated_requirement() -> None:
+    """With two equal violations, the random criterion selects both requirement indices.
+
+    Both raw measures equal 2 and exceed their upper limit 1 by the same amount, so the worst
+    criterion would select the first quantity in every row. The seeded random criterion
+    selects each quantity for some of the 40 rows. The result records the criterion it used.
+    """
+    domain = XRayDomain(
+        lambda samples: np.full((len(samples), 2), 2.0),
+        _unit_variables(),
+        (QuantityOfInterest("a", upper=1), QuantityOfInterest("b", upper=1)),
+        number_samples_per_plot=40,
+        marker_colors_criterion="random",
+    )
+    session = XRaySession(domain)
+    (projection,) = session.evaluate_projections(rng=np.random.default_rng(3))
+    assert set(projection.requirement_violated.tolist()) == {1, 2}
+    assert session.projection_result is not None
+    assert session.projection_result.evaluation_options["marker_colors_criterion"] == "random"
+
+
 @pytest.mark.parametrize("imaginary", [0, 10])
 @pytest.mark.parametrize("object_array", [False, True])
 def test_complex_sampler_is_rejected_before_real_conversion(
@@ -342,6 +387,44 @@ def test_qoi_activation_masks_normalized_object_evaluators() -> None:
     assert np.all(session.evaluate_projections()[0].is_good)
 
 
+def test_masked_xray_optimization_counts_each_model_row_once() -> None:
+    """The quantity-mask adapter adds no model rows, so a cap equal to the batch admits it."""
+
+    class CountingModel:
+        """Return one satisfied performance deficit per row and count the evaluated rows."""
+
+        def __init__(self) -> None:
+            self.rows = 0
+
+        def configuration_snapshot(self) -> tuple[Mapping[str, int], bool]:
+            """Exclude the row counter from the scientific inputs."""
+            return {}, True
+
+        def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
+            """Count the rows and return satisfied deficits without physical requirements."""
+            self.rows += len(samples)
+            return DesignEvaluation(-np.ones((len(samples), 1)), np.empty((len(samples), 0)))
+
+    model = CountingModel()
+    domain = XRayDomain(
+        model, (DesignVariable("x", 0, 1, 0.2, 0.8),), (QuantityOfInterest("q", upper=0),)
+    )
+    result = XRaySession(domain).optimize(
+        options=BoxSsoOptions(
+            maximum_exploration_iterations=1,
+            maximum_consolidation_iterations=0,
+            number_samples=4,
+            apply_leanness=LeannessPolicy.NEVER,
+            model_work=ModelWorkPolicy(4),
+        ),
+        rng=7,
+    )
+    assert model.rows == 4
+    assert result.model_work.total_rows == 4
+    assert result.termination_reason is SsoTerminationReason.ITERATION_LIMIT
+    assert len(result.iterations) == 1
+
+
 def test_session_projection_exports_model_rejection_separately(tmp_path: Path) -> None:
     """An inactive ordinary requirement cannot erase rejected-row evidence in session results."""
 
@@ -365,7 +448,7 @@ def test_session_projection_exports_model_rejection_separately(tmp_path: Path) -
 
 
 def test_xray_projection_rejects_out_of_range_multifidelity_predictions() -> None:
-    """A positive multifidelity validity column marks model rejection, not a QOI violation."""
+    """An out-of-range high-fidelity surrogate row is model rejected, not a QOI violation."""
     high = FastForwardEvaluator(
         performance_model=_MeanPredictor(),
         performance_upper=0.5,
@@ -373,7 +456,7 @@ def test_xray_projection_rejects_out_of_range_multifidelity_predictions() -> Non
     )
 
     def low(samples: np.ndarray) -> DesignEvaluation:
-        """Return the exact mean deficit without a validity column."""
+        """Return the exact mean deficit."""
         return DesignEvaluation(
             np.mean(samples, axis=1, keepdims=True) - 0.5, np.empty((len(samples), 0))
         )
@@ -894,6 +977,39 @@ def test_snapshot_preserves_subclass_override_without_certifying_unknown_inputs(
     assert not session.result_configuration_status()["provenance_verifiable"]
 
 
+class _ScaledGains(dict[str, float]):
+    """Return ten times each stored gain, as a dictionary subclass may change item access."""
+
+    def __getitem__(self, key: str) -> float:
+        """Return the stored gain multiplied by ten."""
+        return 10.0 * super().__getitem__(key)
+
+
+def test_dictionary_subclass_parameters_keep_their_response_and_freshness() -> None:
+    """The isolated domain copy keeps a dictionary-subclass parameter, so its result commits.
+
+    The stored gain 2 reads as 20 through the subclass, so the rows x = 0.25 and 0.75 have the
+    measures 5 and 15. A copy rebuilt as a plain dictionary would read 2, and its input record
+    would differ from the live inputs, so the session would reject its own result as stale.
+    """
+    mapping = CallableMapping(
+        lambda samples, values: samples[:, :1] * values["gain"],
+        parameters=_ScaledGains(gain=2.0),
+        parameter_mode="single",
+    )
+    domain = XRayDomain(
+        mapping,
+        _unit_variables(),
+        (QuantityOfInterest("q", upper=100),),
+        number_samples_per_plot=2,
+        sampling_method=_samples,
+    )
+    session = XRaySession(domain)
+    (projection,) = session.evaluate_projections(rng=np.random.default_rng(1))
+    assert_allclose(projection.evaluator_output.performance_measure, [[5.0], [15.0]], atol=1e-12)
+    assert session.is_current("projection")
+
+
 def test_declared_clone_preserves_frozen_response_after_source_edit() -> None:
     """Independent model input copies preserve the offset accepted at snapshot time."""
     model = _ClonedEvaluator()
@@ -1287,6 +1403,19 @@ def test_archive_records_resolved_projection_inputs_over_configured_defaults(
     assert record["projection_work_plan"]["sample_count"] == 3
 
 
+@pytest.mark.parametrize("export", ["export_results_table", "export_npz"])
+def test_exports_refuse_to_replace_an_existing_file(tmp_path: Path, export: str) -> None:
+    """An existing destination raises FileExistsError and keeps its bytes."""
+    session = _xray_session()
+    session.evaluate_projections(number_samples=3, rng=np.random.default_rng(55))
+    target = tmp_path / "earlier-output"
+    target.write_bytes(b"earlier evidence")
+    with pytest.raises(FileExistsError):
+        getattr(session, export)(target)
+    assert target.read_bytes() == b"earlier evidence"
+    assert list(tmp_path.iterdir()) == [target]
+
+
 def test_xray_export_limits_preserve_an_existing_destination(tmp_path: Path) -> None:
     """Validate the row limit before opening or replacing the output file."""
 
@@ -1299,3 +1428,22 @@ def test_xray_export_limits_preserve_an_existing_destination(tmp_path: Path) -> 
         session.export_results_table(target)
     assert target.read_text(encoding="utf-8") == "prior\n"
     assert tuple(tmp_path.glob(".*.tmp")) == ()
+
+
+def test_table_byte_limit_counts_the_written_bytes_exactly(tmp_path: Path) -> None:
+    """A limit one byte below the table size stops the export and leaves no file.
+
+    The table export counts the encoded bytes while it writes. A limit equal to the size of
+    the complete table admits the same table again.
+    """
+    session = _xray_session()
+    session.evaluate_projections(number_samples=3, rng=np.random.default_rng(55))
+    complete = session.export_results_table(tmp_path / "complete.csv")
+    size = complete.stat().st_size
+    session.domain.resource_limits = XRayResourceLimits(maximum_output_bytes=size - 1)
+    with pytest.raises(ValueError, match="maximum_output_bytes"):
+        session.export_results_table(tmp_path / "over.csv")
+    assert [item.name for item in tmp_path.iterdir()] == ["complete.csv"]
+    session.domain.resource_limits = XRayResourceLimits(maximum_output_bytes=size)
+    exact = session.export_results_table(tmp_path / "exact.csv")
+    assert exact.read_bytes() == complete.read_bytes()

@@ -1,8 +1,8 @@
 """Select scalar steps along a supplied design direction and retain search evaluations.
 
 Golden-section search brackets and refines a local minimum. Armijo backtracking requires sufficient
-objective decrease.
-Both methods inspect objective values along one line; they do not certify a global minimum.
+objective decrease. Both methods inspect objective values along one line; they do not certify a
+global minimum.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -15,13 +15,9 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from designopt.core.arrays import FloatArray, as_float_array
 from designopt.point.differentiation import finite_difference_gradient
-from designopt.point.problem import (
-    FloatArray,
-    _as_real_array,
-    _as_real_scalar,
-    _normalize_real_fields,
-)
+from designopt.point.problem import _as_real_scalar, _normalize_real_fields
 from designopt.point.results import LineSearchIteration, LineSearchResult
 
 
@@ -51,7 +47,7 @@ class GoldenSectionOptions:
         bracketing.
     bracketing_update_factor : float
         Factor by which the trial step is expanded or contracted while
-        searching for a bracket.
+        searching for a bracket. Finite and greater than one.
     """
 
     max_iterations: int = 20
@@ -104,9 +100,9 @@ class BacktrackingOptions:
         predicted linear decrease that a step must achieve to be accepted.
     step_contraction_factor : float
         Contraction factor applied to the step size after each rejected
-        trial.
+        trial. Strictly between zero and one.
     max_iterations : int
-        Maximum number of algorithm iterations.
+        Maximum number of algorithm iterations. A positive integer.
     """
 
     sufficient_decrease_fraction: float = 0.3
@@ -139,6 +135,7 @@ def golden_section_search(
     maximum_step: float,
     *,
     options: GoldenSectionOptions | None = None,
+    starting_value: float | None = None,
 ) -> LineSearchResult:
     """Minimize a scalar objective along a bounded nonnegative line.
 
@@ -148,7 +145,9 @@ def golden_section_search(
     Then try guarded quadratic interpolation.
     Bracketing and sectioning have separate max_iterations caps.
     Refinement still runs if bracketing exhausts its cap.
-    The trace retains every objective call and labels all three phases.
+    The trace retains every objective value that the search uses and labels all three phases.
+    The first record is the start of the line (step zero). With ``starting_value`` that record
+    reuses the supplied value, so the search makes one objective call fewer.
     If final evaluation is disabled, the interpolation record has an unavailable objective value.
 
     A sampled bracket has a middle value no higher than its endpoint values.
@@ -169,10 +168,15 @@ def golden_section_search(
     direction : object
         Search direction applied to the starting point.
     maximum_step : float
-        Largest admissible scalar step along the direction.
+        Largest admissible scalar step along the direction, finite and nonnegative.
     options : GoldenSectionOptions | None
         Bracketing, sectioning tolerance, iteration, and final-evaluation controls;
         :class:`GoldenSectionOptions` defaults are used when omitted.
+    starting_value : float | None
+        ``objective(starting_point)`` when the caller already has it, for example the current
+        scalar of a solver. It must equal that value; a different value can change the bracket.
+        None evaluates the objective at the start. For a deterministic objective the selected
+        step is the same either way.
 
     Returns
     -------
@@ -184,8 +188,8 @@ def golden_section_search(
     """
 
     options = GoldenSectionOptions() if options is None else options
-    start = _as_real_array(starting_point, name="starting_point").reshape(-1)
-    search_direction = _as_real_array(direction, name="direction").reshape(-1)
+    start = as_float_array(starting_point, name="starting_point").reshape(-1)
+    search_direction = as_float_array(direction, name="direction").reshape(-1)
     if start.size != search_direction.size:
         raise ValueError("starting_point and direction must have the same size.")
     if not np.all(np.isfinite(start)) or not np.all(np.isfinite(search_direction)):
@@ -195,8 +199,14 @@ def golden_section_search(
     maximum = _as_real_scalar(maximum_step, name="maximum_step")
     if maximum < 0.0 or not np.isfinite(maximum):
         raise ValueError("maximum_step must be finite and nonnegative.")
+    if starting_value is not None:
+        starting_value = _as_real_scalar(starting_value, name="starting_value")
     if maximum == 0.0 or not np.any(search_direction):
-        value = _as_real_scalar(objective(start), name="objective")
+        value = (
+            _as_real_scalar(objective(start), name="objective")
+            if starting_value is None
+            else starting_value
+        )
         record = LineSearchIteration(
             iteration=0,
             search_type="zero_length",
@@ -210,7 +220,11 @@ def golden_section_search(
     sectioning_ratio = 2.0 - (1.0 + np.sqrt(5.0)) / 2.0
     left = 0.0
     right = options.initial_step_relative_factor * maximum
-    f_left = _as_real_scalar(objective(start), name="objective")
+    f_left = (
+        _as_real_scalar(objective(start), name="objective")
+        if starting_value is None
+        else starting_value
+    )
     f_right = _as_real_scalar(objective(start + right * search_direction), name="objective")
     records = [
         _line_search_record(0, "bracketing", left, start, search_direction, f_left, left, right),
@@ -422,6 +436,26 @@ def _quadratic_interpolation_step(
     Use safeguards when curvature or the fitted step cannot provide an admissible improvement.
     Center and scale the step coordinates before fitting. This preserves the parabola's minimum
     while avoiding overflow from squaring very large line multipliers.
+
+    The safeguards return the sampled step with the lowest objective when the steps coincide,
+    an objective is not finite, the fit matrix is ill-conditioned (condition number of at least
+    1e12), or the fitted curvature is not resolved as positive. The caller clips the returned
+    step to its search interval.
+
+    Parameters
+    ----------
+    steps : FloatArray
+        Three line multipliers, shape (3,); the middle entry is the fit origin.
+    objectives : FloatArray
+        Objective values at ``steps``, shape (3,).
+    fallback : float
+        Step returned when the fitted vertex is not finite.
+
+    Returns
+    -------
+    float
+        Vertex of the fitted parabola, a sampled step, or ``fallback``. The vertex can lie
+        outside the sampled interval.
     """
 
     origin = float(steps[1])
@@ -458,8 +492,7 @@ def backtracking_search(
     If no step is accepted, return zero while retaining the last rejected trial separately.
 
     The Armijo threshold uses the starting objective plus a fraction of the gradient-predicted
-    change.
-    This local test does not prove that the selected step minimizes the entire line.
+    change. This local test does not prove that the selected step minimizes the entire line.
 
     Parameters
     ----------
@@ -471,7 +504,7 @@ def backtracking_search(
     direction : object
         Search direction applied to the starting point.
     maximum_step : float
-        Largest admissible scalar step along the direction.
+        Largest admissible scalar step along the direction, finite and nonnegative.
     gradient : FloatArray | None
         Optional finite real objective gradient at starting_point, with shape
         ``(n_variables,)``. If omitted, use finite differences without domain bounds.
@@ -490,8 +523,8 @@ def backtracking_search(
     """
 
     options = BacktrackingOptions() if options is None else options
-    start = _as_real_array(starting_point, name="starting_point").reshape(-1)
-    search_direction = _as_real_array(direction, name="direction").reshape(-1)
+    start = as_float_array(starting_point, name="starting_point").reshape(-1)
+    search_direction = as_float_array(direction, name="direction").reshape(-1)
     maximum_step = _as_real_scalar(maximum_step, name="maximum_step")
     if (
         start.shape != search_direction.shape
@@ -500,7 +533,7 @@ def backtracking_search(
     ):
         raise ValueError("starting_point and direction must have equal finite dimensions.")
     supplied_gradient = (
-        None if gradient is None else _as_real_array(gradient, name="gradient").reshape(-1)
+        None if gradient is None else as_float_array(gradient, name="gradient").reshape(-1)
     )
     if supplied_gradient is not None and (
         supplied_gradient.shape != start.shape or not np.all(np.isfinite(supplied_gradient))

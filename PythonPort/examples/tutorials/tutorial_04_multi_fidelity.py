@@ -1,7 +1,6 @@
 """Tutorial 04: replace selected approximate evaluations with exact model results.
 
-A threshold policy chooses which samples receive high-fidelity correction near the
-requirement
+A threshold policy chooses which samples receive high-fidelity correction near the requirement
 boundary.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
@@ -14,22 +13,16 @@ from functools import partial
 
 import numpy as np
 
-from designopt.sso import (
-    DesignEvaluation,
-    MappingEvaluator,
-    MultiFidelityEvaluator,
-    score_threshold_decision,
-)
+from designopt.core import DesignEvaluation
+from designopt.sso import MappingEvaluator, MultiFidelityEvaluator, score_threshold_decision
 
 
 def run() -> DesignEvaluation:
     """Return corrected evaluations for three two-variable designs.
 
     The approximate model underestimates squared radius by ten percent.
-    Send samples with performance scores within 0.15 of the feasibility boundary to the
-    exact model.
-    This threshold corrects selected boundary labels while retaining other approximate
-    results.
+    Send samples with performance scores within 0.15 of the feasibility boundary to the exact model.
+    This threshold corrects selected boundary labels while retaining other approximate results.
 
     Returns
     -------
@@ -64,4 +57,8 @@ def run() -> DesignEvaluation:
 
 
 if __name__ == "__main__":
+    print("Combined performance deficits:")
     print(run().performance_deficit)
+    # Exact deficits r**2 - 1 for the radii 0, 1.02, and 2 of the three lesson designs.
+    print("Exact deficits:", np.array([0.0, 1.02, 2.0]) ** 2 - 1.0)
+    print("The far design keeps its approximate deficit 0.9 * 4 - 1 = 2.6 with the same label.")

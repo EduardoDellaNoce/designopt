@@ -17,6 +17,7 @@ import pytest
 from numpy.random import default_rng
 from numpy.testing import assert_allclose
 
+from designopt.core.arrays import FloatArray
 from designopt.point import (
     GaussianProcessPrediction,
     expected_improvement,
@@ -30,7 +31,6 @@ from designopt.point.methods.bayesian_optimization import (
 from designopt.point.problem import (
     Bounds,
     EvaluationBudget,
-    FloatArray,
     NonlinearConstraints,
     OptimizationProblem,
 )
@@ -230,7 +230,7 @@ def test_bayesian_optimizer_expands_training_data_and_returns_surrogate() -> Non
             initial_evaluations=3,
             trial_batch_size=5,
             evaluate_from_batch=1,
-            generator=default_rng(50),
+            rng=default_rng(50),
         ),
     )
     assert result.evaluated_points.shape[0] == 5
@@ -265,7 +265,7 @@ def test_bayesian_optimizer_can_fit_surrogate_hyperparameters() -> None:
             max_iterations=1,
             initial_evaluations=5,
             trial_batch_size=4,
-            generator=default_rng(55),
+            rng=default_rng(55),
             kernel_length_scale=50.0,
             noise=0.5,
             fit_hyperparameters=True,
@@ -299,7 +299,7 @@ def _seeded_bayesian_result() -> object:
             max_iterations=2,
             initial_evaluations=4,
             trial_batch_size=3,
-            generator=np.random.default_rng(31),
+            rng=np.random.default_rng(31),
         ),
     )
 
@@ -374,7 +374,7 @@ def test_bayesian_callbacks_update_exploration_and_report_infeasibility() -> Non
             trial_batch_size=2,
             evaluate_from_batch=1,
             allow_repeated_evaluations=True,
-            generator=default_rng(12),
+            rng=default_rng(12),
         ),
         sampling_function=sampler,
         acquisition_optimizer=acquisition_optimizer,
@@ -521,7 +521,10 @@ def test_bayesian_success_requires_a_final_feasible_threshold_certificate(
     constraint_residual: float,
     expected: bool,
 ) -> None:
-    """Initial threshold attainment survives only the configured final feasibility check."""
+    """Initial threshold attainment survives only the configured final feasibility check.
+
+    Without best-feasible selection, the solver-run status equals the returned-design status.
+    """
     result = bayesian_optimization(
         OptimizationProblem(
             lambda x: x[:, 0] ** 2,
@@ -544,6 +547,7 @@ def test_bayesian_success_requires_a_final_feasible_threshold_certificate(
     assert result.status is (
         OptimizationStatus.OBJECTIVE_THRESHOLD if expected else OptimizationStatus.MAX_ITERATIONS
     )
+    assert result.solver_status is result.status
 
 
 @pytest.mark.parametrize("reverse", [False, True])

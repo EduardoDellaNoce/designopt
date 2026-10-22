@@ -19,7 +19,6 @@ import pytest
 from numpy.testing import assert_allclose
 
 from designopt.core.arrays import FloatArray
-from designopt.core.numdiff import DerivativePolicy
 from designopt.point import (
     NonlinearConstraints,
     OptimizationProblem,
@@ -27,6 +26,7 @@ from designopt.point import (
     sequential_quadratic_programming,
 )
 from designopt.point.differentiation import (
+    DerivativePolicy,
     bfgs_hessian_update,
     bfgs_inverse_update,
     finite_difference_gradient,
@@ -179,6 +179,15 @@ def test_derivative_rejects_invalid_steps(derivative: Callable[..., FloatArray])
     """Every derivative boundary enforces the documented positive step."""
     with pytest.raises(ValueError, match="relative_step"):
         derivative(lambda x: np.sum(x * x), [0.0], relative_step=0.0)
+
+
+@pytest.mark.parametrize(
+    "name", ["gradient_relative_step", "jacobian_relative_step", "hessian_relative_step"]
+)
+@pytest.mark.parametrize("value", [True, 0.0, -1.0, np.inf, np.nan, 1 + 1j, [0.1]])
+def test_derivative_policy_rejects_invalid_relative_controls(name: str, value: object) -> None:
+    with pytest.raises(ValueError, match=name):
+        DerivativePolicy(**{name: value})
 
 
 @pytest.mark.parametrize(

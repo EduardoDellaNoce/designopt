@@ -54,7 +54,7 @@ def test_callable_mapping_preserves_signed_signals_and_absent_group() -> None:
     assert result.metadata is None
 
 
-def test_mapping_tuple_none_preserves_an_unavailable_performance_channel() -> None:
+def test_mapping_tuple_none_preserves_an_absent_performance_channel() -> None:
     mapping = CallableMapping(lambda points: (None, np.ones((len(points), 1))))
     result = mapping.response(np.zeros((2, 1)))
     assert result.performance is None

@@ -15,8 +15,9 @@ from designopt.core.arrays import BoolArray, FloatArray, as_float_array, as_samp
 
 
 def _points(value: object, dimension: int, name: str = "samples") -> FloatArray:
-    """Convert points to a finite matrix with the required number of columns. Each row is one
-    sample.
+    """Convert points to a finite matrix with the required number of columns.
+
+    Each row is one sample.
 
     Converting an accepted input form to the required numeric array type is coercion. Validation
     rejects invalid values before later calculations.
@@ -40,9 +41,10 @@ def _points(value: object, dimension: int, name: str = "samples") -> FloatArray:
     ValueError
         If points are NaN or infinite, nonreal, or have incompatible axes.
     """
+    # as_samples already requires a finite real matrix, so only the width remains to check.
     points = as_samples(value, name=name)
-    if points.ndim != 2 or points.shape[1] != dimension or np.any(~np.isfinite(points)):
-        raise ValueError(f"{name} must be finite with shape (n_samples, {dimension})")
+    if points.shape[1] != dimension:
+        raise ValueError(f"{name} must have shape (n_samples, {dimension})")
     return points
 
 
@@ -78,7 +80,7 @@ def _binary_labels(value: object, count: int, name: str = "is_inside") -> BoolAr
 def _trim_inputs(
     samples: object, mask: object, order: object, dimension: int | None, mask_name: str
 ) -> tuple[FloatArray, BoolArray, np.ndarray]:
-    """Validate sample, binary-label, and zero-based trimming-index input and result rules.
+    """Validate the samples, binary labels, and zero-based removal order of a trimmer.
 
     Parameters
     ----------

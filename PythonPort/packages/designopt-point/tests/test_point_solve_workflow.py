@@ -10,6 +10,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+import pickle
 from collections.abc import Callable
 from dataclasses import FrozenInstanceError, replace
 
@@ -18,6 +19,7 @@ import pytest
 from numpy.random import default_rng
 from numpy.testing import assert_allclose
 
+from designopt.core.arrays import FloatArray
 from designopt.point import (
     ActiveSetOptions,
     AugmentedLagrangianOptions,
@@ -50,11 +52,36 @@ from designopt.point import (
     sampling_optimization,
     solve,
 )
+from designopt.point.adapters import ScipyDifferentialEvolutionOptions, ScipyMinimizeOptions
+from designopt.point.evaluation import EvaluationOptions
 from designopt.point.methods.pattern_search import PatternSearchResult
-from designopt.point.problem import Bounds, EvaluationBudget, FloatArray
+from designopt.point.problem import Bounds, EvaluationBudget
 from designopt.point.results import EvaluationCounts, OptimizationResult, OptimizationStatus
 from designopt.point.workflow_dispatch import SolverSpec
 from designopt.point.workflow_logging import ObjectiveLog
+
+
+def _distance_to_point_two(points: FloatArray) -> FloatArray:
+    """Return (x - 0.2)**2 for each one-dimensional design row; pickle needs a module function."""
+    return (points[:, 0] - 0.2) ** 2
+
+
+def _at_least_point_four(points: FloatArray) -> FloatArray:
+    """Return the inequality residual 0.4 - x, so x >= 0.4 is feasible."""
+    return 0.4 - points[:, :1]
+
+
+def _quasi_newton_pair(
+    problem: OptimizationProblem, *, options: LocalOptions | None = None
+) -> OptimizationResult:
+    """Custom solver for a SolverSpec: a quasi-Newton search refined by quasi-Newton."""
+    return solve(
+        problem,
+        "quasi-newton",
+        options=options,
+        refinement="quasi-newton",
+        refinement_options=options,
+    )
 
 
 @pytest.mark.parametrize(
@@ -65,7 +92,7 @@ from designopt.point.workflow_logging import ObjectiveLog
         ("nelder-mead", NelderMeadOptions()),
         (
             "covariance-matrix-adaptation",
-            CovarianceMatrixAdaptationOptions(generator=np.random.default_rng(35)),
+            CovarianceMatrixAdaptationOptions(rng=np.random.default_rng(35)),
         ),
     ],
 )
@@ -167,13 +194,47 @@ def test_workflow_options_require_a_named_solver() -> None:
 
 def test_solver_spec_loads_a_small_existing_adapter_with_capability_validation() -> None:
     """A passed read-only spec selects a solver and enforces its option rules."""
-    spec = SolverSpec("analytic-local", "designopt.point.adapters.scipy_minimize", None)
+    spec = SolverSpec(
+        "analytic-local",
+        "designopt.point.adapters.scipy_minimize",
+        "designopt.point.adapters.ScipyMinimizeOptions",
+    )
     problem = OptimizationProblem(lambda points: points[:, 0] ** 2, [[0.5]], Bounds([-1.0], [1.0]))
-    result = solve(problem, spec, options={"maxiter": 5})
+    result = solve(problem, spec, options=ScipyMinimizeOptions(scipy_options={"maxiter": 5}))
     assert result.success
     np.testing.assert_allclose(result.point, [0.0], atol=1e-6)
-    with pytest.raises(TypeError, match="options"):
+    with pytest.raises(TypeError, match="ScipyMinimizeOptions"):
         solve(problem, spec, options=LocalOptions())
+
+
+def test_solve_selects_the_scipy_method_and_seeds_differential_evolution() -> None:
+    """The options records reach SciPy: the method choice and the random generator.
+
+    Powell reports its final direction set ``direc``; SLSQP, the default method, does not.
+    Two differential-evolution runs with equal fresh generators draw the same populations.
+    """
+    problem = OptimizationProblem.from_bounds(
+        lambda points: (points[:, 0] - 0.3) ** 2 + (points[:, 1] - 0.4) ** 2,
+        [0.9, 0.9],
+        [0.0, 0.0],
+        [1.0, 1.0],
+    )
+    powell = solve(problem, "scipy-minimize", options=ScipyMinimizeOptions(method="Powell"))
+    assert isinstance(powell, OptimizationResult)
+    assert "direc" in powell.backend_result
+    assert_allclose(powell.point, [0.3, 0.4], atol=1e-5)
+    seeded = [
+        solve(
+            problem,
+            "scipy-differential-evolution",
+            options=ScipyDifferentialEvolutionOptions(
+                rng=default_rng(5), scipy_options={"maxiter": 3, "popsize": 5}
+            ),
+        )
+        for _ in range(2)
+    ]
+    np.testing.assert_array_equal(seeded[0].point, seeded[1].point)
+    assert seeded[0].counts == seeded[1].counts
 
 
 def test_solver_descriptions_drive_a_bounded_solve() -> None:
@@ -233,76 +294,50 @@ def test_solver_options_reject_invalid_iteration_and_tolerance_controls(
         factory(**keywords)
 
 
-def test_custom_solver_supports_function_call_style_and_option_forwarding() -> None:
-    """Dispatch converts problem records into the selected constrained solver parameter list."""
+def test_custom_solver_reports_the_user_rows_it_caused() -> None:
+    """A custom solver receives the counted problem and its options value unchanged.
 
-    observed: list[object] = []
+    The solver sweeps x = 0 and x = 1 for the minimum of (x - 1)**2 subject to x <= 0.8.
+    Only x = 0 is feasible, so the result is x = 0 with objective 1. The counts report the two
+    objective rows of the sweep, and the constraint rows of the sweep plus the final check.
+    """
+    rows = {"objective": 0, "constraints": 0}
+    received: list[object] = []
 
-    def custom_solver(
-        objective: object,
-        initial: np.ndarray,
-        lower: np.ndarray,
-        upper: np.ndarray,
-        constraints: object,
-        marker: str,
-        *,
-        options: object,
-    ) -> object:
-        observed.extend((marker, options))
-        assert_allclose(initial, [[0.5]], atol=1e-12)
-        assert_allclose(lower, [0.0], atol=1e-12)
-        assert_allclose(upper, [1.0], atol=1e-12)
-        assert_allclose(objective(np.array([[0.0], [1.0]])), [1.0, 0.0], atol=1e-12)
-        assert_allclose(
-            constraints.evaluate(np.array([[0.0], [1.0]])).inequality,
-            [[-0.8], [0.2]],
-            atol=1e-12,
-        )
-        forwarded = OptimizationProblem.from_bounds(
-            objective, initial, lower, upper, constraints=constraints
-        )
+    def objective(points: FloatArray) -> FloatArray:
+        """Count rows of (x - 1)**2."""
+        rows["objective"] += len(points)
+        return (points[:, 0] - 1.0) ** 2
+
+    def inequality(points: FloatArray) -> FloatArray:
+        """Count rows of the residual x - 0.8."""
+        rows["constraints"] += len(points)
+        return points[:, [0]] - 0.8
+
+    def custom_solver(problem: OptimizationProblem, *, options: object) -> OptimizationResult:
+        """Sweep two designs with the bundled sampling method."""
+        received.append(options)
         return sampling_optimization(
-            forwarded,
-            options=SamplingOptions(points=np.array([[0.0], [1.0]])),
+            problem, options=SamplingOptions(points=np.array([[0.0], [1.0]]))
         )
 
     problem = OptimizationProblem.from_bounds(
-        lambda points: (points[:, 0] - 1.0) ** 2,
+        objective,
         np.array([0.5]),
         np.array([0.0]),
         np.array([1.0]),
-        constraints=NonlinearConstraints(inequality=lambda points: points[:, [0]] - 0.8),
+        constraints=NonlinearConstraints(inequality=inequality),
     )
-    result = solve(
-        problem,
-        custom_solver,
-        call_style="constrained",
-        solver_arguments=("payload",),
-        options={"limit": 3},
-    )
-    assert observed[-2:] == ["payload", {"limit": 3}]
+    payload = {"limit": 3}
+    result = solve(problem, custom_solver, options=payload)
+    assert isinstance(result, OptimizationResult)
+    assert received == [payload]
     assert_allclose(result.point, np.array([0.0]))
     assert result.objective_value == pytest.approx(1.0, abs=5e-8)
-    assert result.success
-    assert_allclose(result.evaluated_constraints.inequality, [[-0.8], [0.2]], atol=1e-12)
-
-
-def test_unconstrained_custom_solver_style_rejects_a_constrained_problem() -> None:
-    """The unconstrained call style refuses to discard configured constraints."""
-    problem = OptimizationProblem.from_bounds(
-        lambda points: (points[:, 0] - 1.0) ** 2,
-        [0.5],
-        [0.0],
-        [1.0],
-        constraints=NonlinearConstraints(inequality=lambda points: points[:, [0]] - 0.8),
-    )
-
-    def unconstrained_solver(*arguments: object) -> object:
-        """Fail if dispatch calls the solver without the constraints."""
-        raise AssertionError("dispatch must reject the call before the solver runs")
-
-    with pytest.raises(ValueError, match="cannot discard"):
-        solve(problem, unconstrained_solver, call_style="unconstrained")
+    # A completed explicit sweep is a budget stop: a usable feasible design, not a success.
+    assert result.feasible and not result.success
+    assert rows["objective"] == result.counts.objective >= 2
+    assert rows["constraints"] == result.counts.constraints >= 2
 
 
 def test_workflow_options_reach_each_named_solver() -> None:
@@ -317,7 +352,7 @@ def test_workflow_options_reach_each_named_solver() -> None:
     local = solve(
         scalar,
         "scipy-minimize",
-        options={"maxiter": 50},
+        options=ScipyMinimizeOptions(scipy_options={"maxiter": 50}),
         feasible_start=FeasibleStartOptions(),
         return_best_feasible=True,
     )
@@ -327,7 +362,7 @@ def test_workflow_options_reach_each_named_solver() -> None:
         options=GeneticAlgorithmOptions(
             max_iterations=0,
             population_size=4,
-            generator=default_rng(70),
+            rng=default_rng(70),
         ),
         feasible_start=FeasibleStartOptions(),
     )
@@ -350,7 +385,7 @@ def test_workflow_options_reach_each_named_solver() -> None:
         options=ParetoSearchOptions(
             max_iterations=1,
             population_size=4,
-            generator=default_rng(71),
+            rng=default_rng(71),
         ),
         feasible_start=FeasibleStartOptions(),
     )
@@ -401,7 +436,7 @@ def test_seeded_integer_recovery_reuses_generator_and_retains_controls() -> None
             problem,
             "genetic-algorithm",
             options=GeneticAlgorithmOptions(
-                generator=np.random.default_rng(12), population_size=8, max_iterations=2
+                rng=np.random.default_rng(12), population_size=8, max_iterations=2
             ),
             feasible_start=FeasibleStartOptions(
                 integer_max_iterations=4, integer_population_size=3
@@ -414,7 +449,7 @@ def test_seeded_integer_recovery_reuses_generator_and_retains_controls() -> None
     assert results[0].counts == results[1].counts
     assert results[0].feasibility_result is not None
     assert results[0].feasibility_options.integer_max_iterations == 4
-    assert results[0].feasibility_options.generator is not None
+    assert results[0].feasibility_options.rng is not None
     assert results[0].problem.constraints.evaluate(results[0].point).feasible()[0]
 
 
@@ -503,6 +538,28 @@ def test_best_feasible_selection_keeps_a_feasible_converged_result() -> None:
     np.testing.assert_allclose(result.point, [0.2], atol=1e-6)
 
 
+def test_best_feasible_selection_replaces_a_final_design_outside_the_bounds() -> None:
+    """The explicit sweep x = 0.5 and x = 3 minimizes -x on the bounds [0, 1].
+
+    The sweep returns x = 3 with the lower objective -3, but x = 3 lies outside the bounds.
+    Selection must treat that final design as infeasible and return x = 0.5, the best design
+    inside the domain, even though its objective -0.5 is higher.
+    """
+    problem = OptimizationProblem(lambda points: -points[:, 0], [[0.5]], Bounds([0.0], [1.0]))
+    result = solve(
+        problem,
+        "sampling",
+        options=SamplingOptions(points=np.array([[0.5], [3.0]]), outside_points="sweep"),
+        return_best_feasible=True,
+    )
+    assert isinstance(result, OptimizationResult)
+    np.testing.assert_allclose(result.point, [0.5], atol=0.0)
+    assert result.objective_value == pytest.approx(-0.5, abs=0.0)
+    assert result.status is OptimizationStatus.BEST_FEASIBLE_SELECTED
+    assert result.feasible
+    assert not result.success
+
+
 def test_pattern_search_workflow_stops_at_the_linear_constraint() -> None:
     """The minimum of (x - 0.9)**2 subject to x <= 0.5 is x = 0.5 with objective 0.16."""
 
@@ -533,7 +590,7 @@ def test_refinement_requires_a_scalar_solver_and_its_own_name() -> None:
     with pytest.raises(TypeError, match="refinement"):
         solve(problem, "pattern-search", refinement=solve)  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="refinement_options"):
-        solve(problem, "pattern-search", refinement_options={"maxiter": 5})
+        solve(problem, "pattern-search", refinement_options=ScipyMinimizeOptions())
     with pytest.raises(ValueError, match="refinement"):
         solve(
             OptimizationProblem(
@@ -584,7 +641,7 @@ def test_feasible_start_logging_and_refinement_retain_each_phase() -> None:
     local = solve(
         problem,
         "scipy-minimize",
-        options={"maxiter": 50},
+        options=ScipyMinimizeOptions(scipy_options={"maxiter": 50}),
         log_evaluations=True,
         feasible_start=FeasibleStartOptions(),
         return_best_feasible=True,
@@ -609,7 +666,7 @@ def test_feasible_start_logging_and_refinement_retain_each_phase() -> None:
         "pattern-search",
         options=PatternSearchOptions(max_iterations=4),
         refinement="scipy-minimize",
-        refinement_options={"maxiter": 50},
+        refinement_options=ScipyMinimizeOptions(scipy_options={"maxiter": 50}),
         log_evaluations=True,
         feasible_start=FeasibleStartOptions(),
         return_best_feasible=True,
@@ -625,6 +682,111 @@ def test_feasible_start_logging_and_refinement_retain_each_phase() -> None:
     assert combined.refinement_result.objective_value <= (
         combined.search_result.objective_value + 1e-6
     )
+
+
+def test_refinement_merit_matches_its_objective_value() -> None:
+    """The merit of a refinement result uses the scalarizer of the refinement phase.
+
+    The scalarizer 10 * x**2 + (x - 1)**2 has its minimum 10/11 at x = 1/11. The default sum
+    x**2 + (x - 1)**2 would give 101/121 there instead, so a merit that fell back to the
+    default policy would disagree with ``objective_value``.
+    """
+    problem = OptimizationProblem(
+        lambda points: np.column_stack((points[:, 0] ** 2, (points[:, 0] - 1.0) ** 2)),
+        [[0.8]],
+        Bounds([-2.0], [2.0]),
+    )
+    evaluation = EvaluationOptions(scalarizer=lambda values: 10.0 * values[:, 0] + values[:, 1])
+    result = solve(
+        problem,
+        "nelder-mead",
+        options=NelderMeadOptions(evaluation=evaluation),
+        refinement="quasi-newton",
+        refinement_options=LocalOptions(evaluation=evaluation),
+    )
+    assert isinstance(result, SequentialOptimizationResult)
+    assert result.merit_function(result.point)[0] == pytest.approx(
+        result.objective_value, abs=1e-15
+    )
+    assert result.objective_value == pytest.approx(10.0 / 11.0, abs=1e-8)
+
+
+def test_retained_workflow_results_use_caller_callbacks_after_the_budget_is_used() -> None:
+    """Retained phase and recovery results call the caller's model, not the counted run.
+
+    The refinement workflow starts at the infeasible x = 0.1, so the search phase recovers a
+    feasible start first. The second run gets an objective budget equal to the rows of the first
+    run, so it uses its whole budget. Afterwards, the merit of the retained refinement result
+    still returns its objective value: it does not charge the finished run. Module-level
+    callbacks let the whole result pickle. The restored recovery result evaluates the violation
+    of the caller's constraint, 0.4 - 0.1 = 0.3 at the start.
+    """
+
+    def problem_with(budget: EvaluationBudget | None) -> OptimizationProblem:
+        """Return min (x - 0.2)**2 subject to x >= 0.4 on [0, 1], started at x = 0.1."""
+        return OptimizationProblem(
+            _distance_to_point_two,
+            [[0.1]],
+            Bounds([0.0], [1.0]),
+            NonlinearConstraints(inequality=_at_least_point_four),
+            evaluation_budget=budget,
+        )
+
+    unbudgeted = solve(
+        problem_with(None),
+        "scipy-minimize",
+        refinement="scipy-minimize",
+        feasible_start=FeasibleStartOptions(),
+    )
+    rows = unbudgeted.counts.objective
+    result = solve(
+        problem_with(EvaluationBudget(objective=rows)),
+        "scipy-minimize",
+        refinement="scipy-minimize",
+        feasible_start=FeasibleStartOptions(),
+    )
+    assert isinstance(result, SequentialOptimizationResult)
+    assert result.counts.objective == rows
+    refinement = result.refinement_result
+    for _ in range(2):
+        assert refinement.merit_function(refinement.point)[0] == pytest.approx(
+            refinement.objective_value, rel=1e-15
+        )
+    restored = pickle.loads(pickle.dumps(result))
+    assert isinstance(restored, SequentialOptimizationResult)
+    recovery = restored.search_result.feasibility_result
+    assert recovery is not None
+    assert recovery.merit_function([0.1])[0] == pytest.approx(0.3, abs=1e-12)
+    assert restored.refinement_result.merit_function(restored.point)[0] == pytest.approx(
+        restored.objective_value, rel=1e-15
+    )
+
+
+def test_nested_workflow_phases_use_caller_callbacks() -> None:
+    """The phases of a workflow result that a custom solver returns also call the caller's model.
+
+    The custom solver runs its own refinement workflow on the counted problem that it receives.
+    The outer workflow rebuilds its retained results recursively. A nested phase that kept a
+    counted callback, a local function, would make ``pickle`` fail.
+    """
+    spec = SolverSpec(
+        "quasi-newton-pair",
+        f"{__name__}._quasi_newton_pair",
+        "designopt.point.options.LocalOptions",
+    )
+    problem = OptimizationProblem(_distance_to_point_two, [[0.9]], Bounds([0.0], [1.0]))
+    settings = LocalOptions(max_iterations=2)
+    result = solve(
+        problem, spec, options=settings, refinement="quasi-newton", refinement_options=settings
+    )
+    restored = pickle.loads(pickle.dumps(result))
+    assert isinstance(restored, SequentialOptimizationResult)
+    nested = restored.search_result
+    assert isinstance(nested, SequentialOptimizationResult)
+    for phase in (nested.search_result, nested.refinement_result):
+        assert phase.merit_function(phase.point)[0] == pytest.approx(
+            phase.objective_value, rel=1e-15
+        )
 
 
 def test_sequential_history_uses_completed_search_work_after_retention_cap() -> None:
@@ -756,6 +918,58 @@ def test_evaluation_logging_leaves_returned_design_and_counts_unchanged(
     assert logged.counts.constraint_batches == plain.counts.constraint_batches
 
 
+def test_logging_counts_each_call_of_separate_constraint_callbacks() -> None:
+    """Logged and unlogged runs count exactly the rows that the user callbacks received.
+
+    SciPy SLSQP requests the inequality and the equality group in separate calls. The logger
+    keeps the two user callbacks separate, so each runs only for its own group, as without
+    logging. The constraint log holds one entry per user-callback call.
+    """
+    received = {"objective": 0, "inequality": 0, "equality": 0}
+
+    def objective(points: FloatArray) -> FloatArray:
+        """Count rows and return the squared distance to (0.3, 0.4)."""
+        received["objective"] += len(points)
+        return (points[:, 0] - 0.3) ** 2 + (points[:, 1] - 0.4) ** 2
+
+    def inequality(points: FloatArray) -> FloatArray:
+        """Count rows and return x + y - 0.6, which is feasible when nonpositive."""
+        received["inequality"] += len(points)
+        return points[:, :1] + points[:, 1:2] - 0.6
+
+    def equality(points: FloatArray) -> FloatArray:
+        """Count rows and return x - 0.3, which is feasible when zero."""
+        received["equality"] += len(points)
+        return points[:, :1] - 0.3
+
+    problem = OptimizationProblem(
+        objective,
+        [[0.9, 0.9]],
+        Bounds([0.0, 0.0], [1.0, 1.0]),
+        NonlinearConstraints(inequality=inequality, equality=equality),
+    )
+    counts: dict[bool, tuple[int, int, int | None, int | None]] = {}
+    for log_evaluations in (False, True):
+        received.update(objective=0, inequality=0, equality=0)
+        result = solve(problem, "scipy-minimize", log_evaluations=log_evaluations)
+        assert isinstance(result, OptimizationResult)
+        assert result.counts.objective == received["objective"]
+        assert result.counts.constraints == received["inequality"] + received["equality"]
+        counts[log_evaluations] = (
+            result.counts.objective,
+            result.counts.constraints,
+            result.counts.objective_batches,
+            result.counts.constraint_batches,
+        )
+    assert counts[True] == counts[False]
+    log = result.constraint_log
+    assert log is not None
+    assert log.number_of_evaluations == result.counts.constraints
+    assert log.inequality.shape == (received["inequality"], 1)
+    assert log.equality.shape == (received["equality"], 1)
+    np.testing.assert_allclose(log.equality, log.equality_samples[:, :1] - 0.3, atol=0.0)
+
+
 @pytest.mark.parametrize("multiobjective", [False, True])
 def test_generated_population_skips_absent_start_and_checks_restrictions(
     multiobjective: bool,
@@ -788,7 +1002,7 @@ def test_generated_population_skips_absent_start_and_checks_restrictions(
         result = solve(
             problem,
             "pareto-search",
-            options=ParetoSearchOptions(population_size=4, max_iterations=0, generator=generator),
+            options=ParetoSearchOptions(population_size=4, max_iterations=0, rng=generator),
             feasible_start=FeasibleStartOptions(),
         )
         assert isinstance(result, MultiobjectiveOptimizationResult)
@@ -800,9 +1014,7 @@ def test_generated_population_skips_absent_start_and_checks_restrictions(
         result = solve(
             problem,
             "genetic-algorithm",
-            options=GeneticAlgorithmOptions(
-                population_size=4, max_iterations=0, generator=generator
-            ),
+            options=GeneticAlgorithmOptions(population_size=4, max_iterations=0, rng=generator),
             feasible_start=FeasibleStartOptions(),
         )
         assert isinstance(result, OptimizationResult)
@@ -811,7 +1023,7 @@ def test_generated_population_skips_absent_start_and_checks_restrictions(
     assert result.feasibility_result is None
     assert result.feasible
     assert np.all(problem.domain_contains(selected))
-    assert np.all(result.problem.constraints.evaluate(selected).feasible())
+    assert np.all(result.problem.evaluate_constraints(selected).feasible())
 
 
 @pytest.mark.parametrize("multiobjective", [False, True])
@@ -836,7 +1048,7 @@ def test_generated_population_does_not_invent_feasibility(multiobjective: bool) 
         result = solve(
             problem,
             "pareto-search",
-            options=ParetoSearchOptions(population_size=4, max_iterations=0, generator=generator),
+            options=ParetoSearchOptions(population_size=4, max_iterations=0, rng=generator),
             feasible_start=FeasibleStartOptions(),
         )
         assert isinstance(result, MultiobjectiveOptimizationResult)
@@ -845,9 +1057,7 @@ def test_generated_population_does_not_invent_feasibility(multiobjective: bool) 
         result = solve(
             problem,
             "genetic-algorithm",
-            options=GeneticAlgorithmOptions(
-                population_size=4, max_iterations=0, generator=generator
-            ),
+            options=GeneticAlgorithmOptions(population_size=4, max_iterations=0, rng=generator),
             feasible_start=FeasibleStartOptions(),
         )
     assert not result.feasible

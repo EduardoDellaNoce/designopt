@@ -10,7 +10,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -29,19 +29,22 @@ from mpl_toolkits.mplot3d import proj3d
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 from scipy.spatial import ConvexHull
 
+from designopt.core import DesignEvaluation
+from designopt.core.geometry import Box
 from designopt.sso import (
-    Box,
     BoxRunMetrics,
     ComponentLayout,
     ComponentOptimizationResult,
     ComponentRunMetrics,
     ComponentSsoOptions,
-    DesignEvaluation,
     OptimizationPhase,
     PlanarCut,
     PlanarRegion,
     SamplingResult,
     optimize_components,
+)
+from designopt.sso.models import ComponentIterationRecord
+from designopt.sso.plotting import (
     plot_box,
     plot_box_metrics,
     plot_candidate_space_1d,
@@ -50,20 +53,8 @@ from designopt.sso import (
     plot_component_evolution,
     plot_component_metrics,
     plot_intervals,
+    plot_region,
 )
-from designopt.sso.models import ComponentIterationRecord
-from designopt.sso.plotting import plot_region
-
-
-@pytest.fixture(autouse=True)
-def _close_new_figures() -> Iterator[None]:
-    """Close the figures that a test creates, also when an assertion fails."""
-    previous = set(plt.get_fignums())
-    try:
-        yield
-    finally:
-        for number in set(plt.get_fignums()) - previous:
-            plt.close(number)
 
 
 class BatchEvaluator:
@@ -219,6 +210,14 @@ def test_interval_plot_rejects_geometry_outside_the_domain() -> None:
         )
 
 
+def test_interval_plot_rejects_an_invalid_box_instead_of_drawing_nothing() -> None:
+    """A box array whose lower bound 1 exceeds its upper bound 0 raises ValueError."""
+    _figure, axes = plt.subplots()
+    with pytest.raises(ValueError, match="ordered"):
+        plot_intervals(axes, np.array([[1.0, 0.0], [0.0, 1.0]]))
+    assert not axes.lines
+
+
 def test_interval_plot_rejects_labels_that_do_not_cover_every_variable() -> None:
     """A two-variable interval plot requires one supplied label for each variable."""
     _figure, axes = plt.subplots()
@@ -233,12 +232,19 @@ def test_interval_plot_rejects_labels_that_do_not_cover_every_variable() -> None
 
 
 def test_region_dimension_order_controls_axis_orientation() -> None:
-    """Reversing two coordinates also reverses their displayed spans."""
+    """Reversing two coordinates also reverses their displayed spans.
+
+    ``plot_region`` and a direct two-dimensional slice accept the same ``dimensions`` order.
+    """
     region = PlanarRegion(Box([0, 0], [1, 10])).generated([[0, 0], [1, 10]])
     _, axis = plt.subplots()
     plot_region(axis, region, dimensions=(1, 0), step_size=0.25)
     assert axis.get_xlim()[1] > 9
     assert axis.get_ylim()[1] < 2
+    _, direct = plt.subplots()
+    plot_candidate_space_2d(direct, region, dimensions=(1, 0), step_size=0.25)
+    assert direct.get_xlim()[1] > 9
+    assert direct.get_ylim()[1] < 2
 
 
 def test_candidate_plots_support_step_size_and_fixed_variables() -> None:
@@ -567,6 +573,19 @@ def test_box_metric_series_are_rendered() -> None:
         assert any(axis.lines for axis in figure.axes)
 
 
+def test_sample_count_view_derives_no_missing_good_sample_series() -> None:
+    """Metrics without the acceptable-and-useful counts draw no such count line.
+
+    Purity 0.5 and 0.8 of 10 samples would give 5 and 8 acceptable samples. That is not the
+    acceptable-and-useful count, so the view must not derive it from the purity.
+    """
+    figures = plot_box_metrics(_box_metrics())
+    labels = {line.get_label() for figure in figures for axis in figure.axes for line in axis.lines}
+    assert "sample size" in labels
+    assert "number of good samples" not in labels
+    assert "number of acceptable & useful samples" not in labels
+
+
 def test_optional_box_metric_series_are_rendered(tmp_path: Path) -> None:
     """Populated optional interval, count, and timing fields appear in plotted data."""
     figures = plot_box_metrics(_full_box_metrics(), save_folder=tmp_path)
@@ -772,9 +791,10 @@ def test_component_evolution_preserves_evaluated_points() -> None:
             maximum_exploration_iterations=1,
             maximum_consolidation_iterations=0,
             adaptive_growth=False,
-            save_samples=True,
-            save_labels=True,
-            save_spaces=True,
+            save_evaluated_samples=True,
+            save_is_acceptable=True,
+            save_candidate_regions_before_trim=True,
+            save_candidate_regions_after_trim=True,
         ),
         rng=np.random.default_rng(5),
     )

@@ -110,7 +110,7 @@ class AnimationOptions(ImmutableArrayRecord):
     ----------
     frames_per_second : float
         Playback rate used both for the interactive animation and, unless
-        overridden, for :meth:`AnimationController.save`.
+        overridden, for :meth:`AnimationController.save`. Finite and positive.
     slider : SliderOptions
         Geometry and initial-state policy for the iteration slider.
     save_path : str | Path | None
@@ -135,7 +135,7 @@ class AnimationOptions(ImmutableArrayRecord):
     writer_options : Mapping[str, object] | None
         Dictionary-like additional options passed to the animation writer.
     dpi : int
-        Output resolution in dots per inch.
+        Positive integer output resolution in dots per inch. Default 100.
     pause_between_frames : bool
         Whether playback pauses for ``frames_per_second``-derived intervals
         between frames when stepping interactively.
@@ -221,9 +221,8 @@ class AnimationController:
     Notes
     -----
     The controller uses one update callback for playback, explicit frame selection, and slider
-    changes.
-    Slider events are temporarily disabled during synchronization to prevent recursive updates.
-    Closing the controller stops its timer and closes its figure.
+    changes. Slider events are temporarily disabled during synchronization to prevent recursive
+    updates. Closing the controller stops its timer and closes its figure.
     """
 
     figure: Figure
@@ -318,12 +317,14 @@ class AnimationController:
         ----------
         path : str | Path
             Output filename; its suffix selects GIF or video writer behavior.
-        frames_per_second : float
-            Positive output animation frame rate.
-        dpi : int
-            Output resolution in dots per inch.
+        frames_per_second : float | None
+            Positive output animation frame rate, or None for the configured rate.
+        dpi : int | None
+            Positive integer output resolution in dots per inch, or None for the configured
+            resolution.
         writer : str | AbstractMovieWriter | None
-            Matplotlib animation writer name or writer instance.
+            Matplotlib animation writer name or writer instance, or None for the configured
+            writer.
         writer_options : Mapping[str, object] | None
             Dictionary-like additional options passed to the animation writer.
 
@@ -335,10 +336,9 @@ class AnimationController:
         Notes
         -----
         Use the configured writer, frame rate, and resolution unless explicit values override them.
-        For Graphics Interchange Format (GIF) files, an unspecified writer defaults to Pillow.
-        Write to a temporary file in the target directory, then replace the destination after
-        successful export.
-        Always remove the temporary file and restore the selected frame.
+        For Graphics Interchange Format (GIF) files, an unspecified writer defaults to Pillow. Write
+        to a temporary file in the target directory, then replace the destination after successful
+        export. Always remove the temporary file and restore the selected frame.
         """
 
         frames_per_second = (

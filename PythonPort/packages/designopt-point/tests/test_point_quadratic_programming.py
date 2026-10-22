@@ -13,10 +13,11 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
-from designopt.point.adapters import scipy_minimize
+from designopt.core.arrays import FloatArray
+from designopt.point.adapters import ScipyMinimizeOptions, scipy_minimize
 from designopt.point.coefficients import ProgramCoefficients
 from designopt.point.methods.active_set import ActiveSetOptions, solve_quadratic_program
-from designopt.point.problem import Bounds, FloatArray
+from designopt.point.problem import Bounds
 from designopt.point.program_models import QuadraticProgram
 from designopt.point.results import OptimizationStatus
 
@@ -481,7 +482,9 @@ def test_scipy_adapter_reuses_the_coherent_symmetric_quadratic_model() -> None:
         Bounds([-np.inf, -np.inf], [np.inf, np.inf]),
     )
     native = solve_quadratic_program(program, [0.25, -0.75])
-    adapted = scipy_minimize(native.problem, gradient=lambda point: 2.0 * point - 2.0)
+    adapted = scipy_minimize(
+        native.problem, options=ScipyMinimizeOptions(gradient=lambda point: 2.0 * point - 2.0)
+    )
     assert adapted.success
     np.testing.assert_allclose(adapted.point, [1.0, 1.0], atol=1e-7)
     assert adapted.initial_objective_value == pytest.approx(1.625, abs=1e-9)
