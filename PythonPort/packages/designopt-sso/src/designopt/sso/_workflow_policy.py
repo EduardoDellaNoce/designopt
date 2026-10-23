@@ -5,7 +5,8 @@ batch adapts it from the observed sample purity and the estimated acceptable add
 Iteration limits come only from the iteration options. Evaluation caps only cap: a phase admits a
 scheduled batch only when the whole batch fits every remaining cap. Work diagnostics distinguish
 complete and incomplete trimming searches.
-Specific stopping outcomes take precedence over a general evaluation-limit outcome.
+The stopping facts of a run are classified in a fixed priority, so specific
+stopping outcomes take precedence over the general evaluation and iteration limits.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -325,96 +326,127 @@ def _validate_trimming_work(result: object, maximum_passes: int | None) -> None:
         raise ValueError("capped trimmer must report valid passes_completed and search_complete")
 
 
-def _reconcile_termination(
-    reason: SsoTerminationReason,
+def _classify_termination(
     options: CommonSsoOptions,
+    *,
     exploration_evaluations: int,
     consolidation_evaluations: int,
     has_consolidation_phase: bool,
-    *,
-    total_cap_refused: bool,
-    incomplete_trim_reason: SsoTerminationReason | None,
+    invalid_sample_stopped_run: bool,
     has_useful_retained_evidence: bool,
-) -> SsoTerminationReason:
-    """Classify the final stop without overriding more specific outcomes.
+    consolidation_purity_satisfied: bool,
+    exploration_converged: bool,
+    work_stop_reason: SsoTerminationReason | None,
+    incomplete_trim_reason: SsoTerminationReason | None,
+    total_cap_refused: bool,
+    exploration_cap_refused: bool,
+    consolidation_cap_refused: bool,
+) -> tuple[SsoTerminationReason, ...]:
+    """Classify the stop of one run from its facts, in a fixed priority order.
 
-    The rules apply in this priority order:
+    The function tests each fact of the finished run and returns every triggered reason in
+    this priority order; the first reason is the run status:
 
-    1. A run that evaluated at least one batch and whose returned region keeps no
-       acceptable and useful evaluated row (``has_useful_retained_evidence`` is False)
-       reports ``NO_VALID_SAMPLE``, whatever stopped it. An invalid consolidation sample
-       already reports ``NO_VALID_SAMPLE``.
-    2. ``incomplete_trim_reason`` is ``WORK_LIMIT`` or ``GEOMETRY_UNAVAILABLE`` when any
-       trimming search was incomplete, and ``None`` otherwise. An incomplete trim does not
-       stop a run. If the run then stops at its iteration limit or its evaluation limit, the
-       incomplete-trim reason replaces that limit.
-    3. Otherwise, a run that ended at its iteration limit reports ``EVALUATION_LIMIT`` when an
-       evaluation cap is exhausted: the run total reached ``maximum_function_evaluations``,
-       or that cap refused a scheduled batch in either phase (``total_cap_refused``); in a
-       run with a consolidation phase, the consolidation rows reached
-       ``maximum_consolidation_evaluations``; in a run without one, the exploration rows
-       reached ``maximum_exploration_evaluations``.
+    1. ``NOT_RUN``: no row was evaluated.
+    2. ``NO_VALID_SAMPLE``: an invalid consolidation sample stopped the run, or the run
+       evaluated rows and the returned region keeps no acceptable and useful evaluated row
+       (``has_useful_retained_evidence`` is False).
+    3. ``CONSOLIDATION_COMPLETE``: the last evaluated consolidation batch met
+       ``consolidation_purity``.
+    4. ``EXPLORATION_CONVERGED``: exploration converged in a run without a consolidation
+       phase.
+    5. ``work_stop_reason`` and then ``incomplete_trim_reason``, each ``WORK_LIMIT`` or
+       ``GEOMETRY_UNAVAILABLE`` when present.
+    6. ``EVALUATION_LIMIT``: the run total reached ``maximum_function_evaluations``, or that
+       cap refused a scheduled batch in either phase.
+    7. ``CONSOLIDATION_EVALUATION_LIMIT``: in a run with a consolidation phase, the
+       consolidation rows reached ``maximum_consolidation_evaluations``, or that cap refused
+       a scheduled batch.
+    8. ``EXPLORATION_EVALUATION_LIMIT``: in a run without a consolidation phase, the
+       exploration rows reached ``maximum_exploration_evaluations``, or that cap refused a
+       scheduled batch.
+    9. ``ITERATION_LIMIT``: no other reason applies.
 
-    A phase-cap refusal inside the loops already sets ``EVALUATION_LIMIT``. A later phase
-    replaces that reason, so an exploration-cap refusal names the run only without a
-    consolidation phase. Convergence and work or geometry stops inside the loop keep their
-    reason unless rule 1 applies.
-
-    A region without a retained witness has no supporting evidence, so a convergence or limit
-    status would overstate it. In the priority order, ``no-valid-sample`` therefore follows
-    only ``not-run``.
-    An iteration or evaluation limit states only that the run used its schedule or cap.
-    An incomplete-trim reason also states that a trimming search stopped before it
-    finished, so a complete search could have changed the returned geometry.
-    The specific reason therefore takes precedence over both general limits.
-    Logical evaluation caps admit whole scheduled batches, so up to one batch minus one row
-    of a cap can stay unused. The row count alone then does not show that the cap stopped
-    work; the refusal fact does. The run total covers both phases, so its refusal in either
-    phase is a fact of the run. Rule 3 reports an exhausted total, consolidation, or
-    exploration cap with the one reason ``EVALUATION_LIMIT``.
+    A primary status names the fact that ended the run, so each reason is valid only in
+    the phase that it can stop. Only consolidation stops on an invalid sample; exploration
+    rolls such a batch back and continues. The exploration cap ends only exploration, so it
+    names the run only when no consolidation phase follows. A run without an evaluated row
+    returns its seed without evidence, so ``NOT_RUN`` comes first. A region without a
+    retained witness has no supporting evidence, so a completion, convergence, or limit
+    status would overstate it. Purity completion and convergence name what the run
+    established, so they precede the work and limit reasons. A work stop ended the run
+    before its schedule, and an incomplete trim means that a complete search could have
+    returned other geometry; both facts are more specific than a general evaluation or
+    iteration limit. Whole-batch admission can leave up to one batch minus one row of a cap
+    unused, so the row count alone does not show that a cap stopped the work; the refusal
+    fact does.
 
     Parameters
     ----------
-    reason : SsoTerminationReason
-        Reason observed when the iteration loops ended.
     options : CommonSsoOptions
         Run options with the evaluation caps.
     exploration_evaluations, consolidation_evaluations : int
         Nonnegative evaluated sample rows of each phase.
     has_consolidation_phase : bool
         True when the consolidation iteration limit is positive.
-    total_cap_refused : bool
-        True when ``maximum_function_evaluations`` refused a scheduled batch in either phase.
-    incomplete_trim_reason : SsoTerminationReason | None
-        ``WORK_LIMIT`` or ``GEOMETRY_UNAVAILABLE`` after an incomplete trimming search, or
-        ``None``.
+    invalid_sample_stopped_run : bool
+        True when a consolidation sample without an acceptable and useful row stopped the
+        run.
     has_useful_retained_evidence : bool
         True when the returned region, after final leanness, contains an acceptable and
         useful row of the latest accepted evidence.
+    consolidation_purity_satisfied : bool
+        True when the last evaluated consolidation batch met ``consolidation_purity``.
+    exploration_converged : bool
+        True when exploration met its convergence criterion.
+    work_stop_reason : SsoTerminationReason | None
+        ``WORK_LIMIT`` or ``GEOMETRY_UNAVAILABLE`` when a work budget or unavailable
+        geometry stopped the run, or when final leanness was unavailable; ``None``
+        otherwise.
+    incomplete_trim_reason : SsoTerminationReason | None
+        ``WORK_LIMIT`` or ``GEOMETRY_UNAVAILABLE`` after an incomplete trimming search, or
+        ``None``.
+    total_cap_refused, exploration_cap_refused, consolidation_cap_refused : bool
+        True when ``maximum_function_evaluations``, ``maximum_exploration_evaluations``, or
+        ``maximum_consolidation_evaluations`` refused a scheduled batch.
 
     Returns
     -------
-    SsoTerminationReason
-        The reported stopping reason.
+    tuple[SsoTerminationReason, ...]
+        Every triggered reason in priority order, never empty. The first entry is the run
+        status.
     """
     total_evaluations = exploration_evaluations + consolidation_evaluations
-    if total_evaluations > 0 and not has_useful_retained_evidence:
-        return SsoTerminationReason.NO_VALID_SAMPLE
-    if incomplete_trim_reason is not None and reason in (
-        SsoTerminationReason.ITERATION_LIMIT,
-        SsoTerminationReason.EVALUATION_LIMIT,
-    ):
-        return incomplete_trim_reason
-    if reason is not SsoTerminationReason.ITERATION_LIMIT:
-        return reason
+    not_run = total_evaluations == 0
+    reasons: list[SsoTerminationReason] = []
+    if not_run:
+        reasons.append(SsoTerminationReason.NOT_RUN)
+    if invalid_sample_stopped_run or (not not_run and not has_useful_retained_evidence):
+        reasons.append(SsoTerminationReason.NO_VALID_SAMPLE)
+    if consolidation_purity_satisfied:
+        reasons.append(SsoTerminationReason.CONSOLIDATION_COMPLETE)
+    if exploration_converged and not has_consolidation_phase:
+        reasons.append(SsoTerminationReason.EXPLORATION_CONVERGED)
+    for work_reason in (work_stop_reason, incomplete_trim_reason):
+        if work_reason is not None and work_reason not in reasons:
+            reasons.append(work_reason)
     total_cap = options.maximum_function_evaluations
-    phase_rows, phase_cap = (
-        (consolidation_evaluations, options.maximum_consolidation_evaluations)
-        if has_consolidation_phase
-        else (exploration_evaluations, options.maximum_exploration_evaluations)
-    )
-    total_exhausted = total_cap is not None and (
-        total_cap_refused or total_evaluations >= total_cap
-    )
-    phase_exhausted = phase_cap is not None and phase_rows >= phase_cap
-    return SsoTerminationReason.EVALUATION_LIMIT if total_exhausted or phase_exhausted else reason
+    if total_cap is not None and (total_cap_refused or total_evaluations >= total_cap):
+        reasons.append(SsoTerminationReason.EVALUATION_LIMIT)
+    consolidation_cap = options.maximum_consolidation_evaluations
+    if (
+        has_consolidation_phase
+        and consolidation_cap is not None
+        and (consolidation_cap_refused or consolidation_evaluations >= consolidation_cap)
+    ):
+        reasons.append(SsoTerminationReason.CONSOLIDATION_EVALUATION_LIMIT)
+    exploration_cap = options.maximum_exploration_evaluations
+    if (
+        not has_consolidation_phase
+        and exploration_cap is not None
+        and (exploration_cap_refused or exploration_evaluations >= exploration_cap)
+    ):
+        reasons.append(SsoTerminationReason.EXPLORATION_EVALUATION_LIMIT)
+    if not reasons:
+        reasons.append(SsoTerminationReason.ITERATION_LIMIT)
+    return tuple(reasons)

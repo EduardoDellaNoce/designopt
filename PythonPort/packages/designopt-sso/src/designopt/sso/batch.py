@@ -1180,6 +1180,8 @@ def _build_options[OptionsT: (BoxSsoOptions, ComponentSsoOptions)](
             callback_name=callback_name,
         )
     if save_all:
+        # save_all keeps the values that the run computes anyway. save_geometry_change
+        # requests extra comparisons, so it stays separate.
         values.update(
             save_evaluated_samples=True,
             save_evaluation_output=True,

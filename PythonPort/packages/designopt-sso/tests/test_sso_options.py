@@ -109,21 +109,25 @@ def test_total_iterations_allocate_missing_phase_limits(
 
 
 @pytest.mark.parametrize(
-    "options",
+    ("options", "expected"),
     [
-        {
-            "maximum_iterations": 2,
-            "maximum_exploration_iterations": 8,
-            "maximum_consolidation_iterations": 4,
-        },
-        {"maximum_iterations": 2, "maximum_exploration_iterations": 8},
-        {"maximum_iterations": 2, "maximum_consolidation_iterations": 8},
+        (
+            {
+                "maximum_iterations": 2,
+                "maximum_exploration_iterations": 8,
+                "maximum_consolidation_iterations": 4,
+            },
+            (8, 4),
+        ),
+        ({"maximum_iterations": 2, "maximum_exploration_iterations": 8}, (8, 0)),
+        ({"maximum_iterations": 2, "maximum_consolidation_iterations": 8}, (0, 8)),
     ],
 )
-def test_total_iterations_that_conflict_with_other_limits_raise(options: dict[str, int]) -> None:
-    """A total cannot disagree with explicit phase limits."""
-    with pytest.raises(ValueError, match="maximum_iterations"):
-        BoxSsoOptions(**options)  # type: ignore[arg-type]
+def test_explicit_phase_limits_take_precedence_over_a_disagreeing_total(
+    options: dict[str, int], expected: tuple[int, int]
+) -> None:
+    """A total that disagrees with explicit phase limits gives way to them."""
+    assert BoxSsoOptions(**options).phase_iterations() == expected  # type: ignore[arg-type]
 
 
 def test_consistent_total_and_phase_limits_keep_the_phase_limits() -> None:
@@ -149,6 +153,14 @@ def test_box_geometry_change_must_be_callable() -> None:
     """A custom box convergence metric is a function of two boxes or None."""
     with pytest.raises(TypeError, match="geometry_change"):
         BoxSsoOptions(geometry_change=0.01)  # type: ignore[arg-type]
+
+
+def test_save_geometry_change_must_be_bool() -> None:
+    """The geometry-change diagnostic flag is a bool in both box and component options."""
+    with pytest.raises(TypeError, match="save_geometry_change"):
+        BoxSsoOptions(save_geometry_change=1)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="save_geometry_change"):
+        ComponentSsoOptions(save_geometry_change="yes")  # type: ignore[arg-type]
 
 
 def test_invalid_schedules_and_ranges_are_rejected() -> None:

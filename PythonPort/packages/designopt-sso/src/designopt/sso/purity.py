@@ -163,8 +163,7 @@ def estimate_solution_space_purity(
     design. A deficit of negative infinity is an inactive limit and accepts. The
     :class:`designopt.core.DesignEvaluation` contract treats NaN as malformed data, so an
     evaluator result with a NaN deficit raises ``ValueError``, as in the SSO optimizers.
-    accepts NaN deficits and counts those designs as rejected; a Python evaluator reports
-    such a response with positive infinity instead.
+    Counting NaN as a rejection would hide an evaluator defect inside the purity estimate.
 
     Drawing from the box and keeping only the draws inside the region is rejection
     sampling. It gives uniform draws in the intersection of the sampling box and the region;

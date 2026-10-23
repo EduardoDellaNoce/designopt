@@ -259,8 +259,13 @@ def test_capped_custom_trimmer_must_report_its_completed_passes() -> None:
         )
 
 
-def test_box_reports_evaluation_budget_termination() -> None:
-    """Stopping before a requested batch exposes the exhausted budget."""
+def test_cap_that_refuses_the_first_batch_reports_not_run() -> None:
+    """A run without an evaluated batch is not-run; the refusing cap stays in the reasons.
+
+    The one-row cap cannot fund a two-row batch, so the run returns its seed without
+    evidence. The termination priority puts not-run first, and termination_reasons keeps
+    the evaluation limit that stopped the work.
+    """
 
     def forbidden(samples: np.ndarray) -> DesignEvaluation:
         """Fail if the unfunded batch reaches the evaluator."""
@@ -272,7 +277,11 @@ def test_box_reports_evaluation_budget_termination() -> None:
         Box([0], [1]),
         options=BoxSsoOptions(number_samples=2, maximum_function_evaluations=1),
     )
-    assert result.termination_reason is SsoTerminationReason.EVALUATION_LIMIT
+    assert result.termination_reason is SsoTerminationReason.NOT_RUN
+    assert result.termination_reasons == (
+        SsoTerminationReason.NOT_RUN,
+        SsoTerminationReason.EVALUATION_LIMIT,
+    )
     assert result.final_measure == pytest.approx(1.0)
     assert not result.iterations
 
@@ -302,27 +311,36 @@ _CAPPED_BOX_RUNS = {
 
 
 @pytest.mark.parametrize(
-    ("run", "reason", "rows"),
+    ("run", "reasons", "rows"),
     [
-        ("budget", SsoTerminationReason.EVALUATION_LIMIT, 4),
-        ("converged", SsoTerminationReason.CONVERGED, 2),
-        ("invalid", SsoTerminationReason.NO_VALID_SAMPLE, 2),
+        ("budget", (SsoTerminationReason.EVALUATION_LIMIT,), 4),
+        (
+            "converged",
+            (SsoTerminationReason.CONSOLIDATION_COMPLETE, SsoTerminationReason.EVALUATION_LIMIT),
+            2,
+        ),
+        (
+            "invalid",
+            (SsoTerminationReason.NO_VALID_SAMPLE, SsoTerminationReason.EVALUATION_LIMIT),
+            2,
+        ),
     ],
 )
 def test_exact_evaluation_cap_keeps_specific_termination_reasons(
-    run: str, reason: SsoTerminationReason, rows: int
+    run: str, reasons: tuple[SsoTerminationReason, ...], rows: int
 ) -> None:
     """A cap reached at the last iteration is an evaluation limit; specific outcomes persist.
 
     The cap never sets the iteration limits, so exploration keeps its 20 iterations. Two-row
     batches under a four-row cap fund two exploration iterations; the next whole batch does
     not fit, and consolidation cannot start. Under a two-row cap, the only funded
-    consolidation iteration either converges on purity or rejects every sample. Those specific
-    outcomes take precedence over the exhausted cap.
+    consolidation iteration either meets its purity or rejects every sample. Those specific
+    outcomes take precedence over the exhausted cap, which stays second in the reasons.
     """
     evaluator, options = _CAPPED_BOX_RUNS[run]
     result = optimize_box(evaluator, Box([0.4], [0.6]), Box([0.0], [1.0]), options=options)
-    assert result.termination_reason is reason
+    assert result.termination_reasons == reasons
+    assert result.termination_reason is reasons[0]
     assert sum(item.number_evaluated_samples for item in result.iterations) == rows
 
 
@@ -504,7 +522,7 @@ def test_pure_consolidation_batch_still_applies_iteration_leanness() -> None:
     ("metric", "reason", "count"),
     [
         (None, SsoTerminationReason.ITERATION_LIMIT, 3),
-        (lambda previous, current: 0.0, SsoTerminationReason.CONVERGED, 1),
+        (lambda previous, current: 0.0, SsoTerminationReason.EXPLORATION_CONVERGED, 1),
     ],
     ids=["normalized-endpoint-change", "custom-zero-change"],
 )
@@ -554,6 +572,39 @@ def test_invalid_custom_geometry_change_is_rejected(bad: object) -> None:
             ),
             rng=0,
         )
+
+
+def test_saved_geometry_change_is_recorded_under_fixed_iterations() -> None:
+    """The save_geometry_change diagnostic records the comparison without convergence.
+
+    Fixed iterations disable exploration convergence, so the comparison runs only on request.
+    Growth by 0.1 moves each endpoint by 0.1 in unit coordinates, and every row is acceptable,
+    so each accepted batch changes the box by 0.1. The diagnostic changes no decision: both
+    runs evaluate both batches and return the same box.
+    """
+    results = [
+        optimize_box(
+            _good,
+            Box([0.4], [0.6]),
+            Box([0.0], [1.0]),
+            options=BoxSsoOptions(
+                number_samples=2,
+                maximum_exploration_iterations=2,
+                maximum_consolidation_iterations=0,
+                adaptive_growth=False,
+                save_geometry_change=save,
+            ),
+            rng=0,
+        )
+        for save in (False, True)
+    ]
+    assert all(record.geometry_change is None for record in results[0].iterations)
+    saved = [record.geometry_change for record in results[1].iterations]
+    assert saved == pytest.approx([0.1, 0.1], abs=1e-12)
+    for result in results:
+        assert len(result.iterations) == 2
+        assert result.candidate_box.lower[0] == pytest.approx(0.2, abs=1e-12)
+        assert result.candidate_box.upper[0] == pytest.approx(0.8, abs=1e-12)
 
 
 def test_budget_does_not_evaluate_a_partial_final_batch() -> None:
@@ -760,7 +811,7 @@ def test_consolidation_accepts_pure_enough_box_before_trim() -> None:
         ),
     )
     np.testing.assert_allclose(result.candidate_box.as_array(), [[0], [1]], atol=1e-12)
-    assert result.termination_reason.value == "converged"
+    assert result.termination_reason.value == "consolidation-complete"
 
 
 def test_failed_exploration_never_claims_convergence() -> None:
@@ -836,7 +887,7 @@ def test_disabled_adaptation_supports_purity_endpoint_and_zero_geometry_toleranc
         ),
     )
     np.testing.assert_allclose(result.candidate_box.as_array(), [[0.4], [0.6]], atol=1e-12)
-    assert result.termination_reason.value == "converged"
+    assert result.termination_reason.value == "exploration-converged"
     with pytest.raises(ValueError, match="maximum_purity_for_adaptation"):
         BoxSsoOptions(maximum_purity_for_adaptation=1)
 

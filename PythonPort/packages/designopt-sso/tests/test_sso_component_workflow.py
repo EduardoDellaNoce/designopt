@@ -414,9 +414,18 @@ def test_component_run_with_default_options_runs_to_its_iteration_limit(
 ) -> None:
     """Updates keep only the coordinate extrema of earlier evidence, so evidence stays bounded.
 
-    Measure estimates then stay within their sample budget for every iteration.
+    Measure estimates then stay within their sample budget for every iteration. Fixed
+    iterations do not stop on purity, so the run ends at its limit. Its status is
+    ``consolidation-complete`` when the last consolidation batch met the default purity one,
+    and ``iteration-limit`` otherwise.
     """
-    assert default_component_run.termination_reason is SsoTerminationReason.ITERATION_LIMIT
+    last = default_component_run.iterations[-1]
+    expected = (
+        SsoTerminationReason.CONSOLIDATION_COMPLETE
+        if last.purity >= 1.0
+        else SsoTerminationReason.ITERATION_LIMIT
+    )
+    assert default_component_run.termination_reason is expected
     # The default total is 40 iterations.
     assert len(default_component_run.iterations) == 40
 
@@ -439,9 +448,10 @@ def test_unmeasurable_regions_keep_the_seed_and_report_work_limit() -> None:
     No trimmed region can then be measured, so the run keeps the initial point regions and
     records the work-limit evidence of every incomplete trim. Consolidation samples these
     point regions, so its rows are the acceptable seed (0, 0). They are witnesses inside the
-    returned regions, so ``no-valid-sample`` does not apply (sso-search:SSO-16). The run
-    reaches its iteration limit after incomplete trims, so it reports ``work-limit``
-    (sso-search:SSO-07).
+    returned regions, so ``no-valid-sample`` does not apply (sso-search:SSO-16). The last
+    consolidation batch is pure, so the termination priority names
+    ``consolidation-complete`` first; the incomplete trims keep ``work-limit`` second, ahead of
+    the iteration limit (sso-search:SSO-07).
     """
 
     evaluator = MappingEvaluator(
@@ -463,7 +473,10 @@ def test_unmeasurable_regions_keep_the_seed_and_report_work_limit() -> None:
         options=options,
         rng=np.random.default_rng(3),
     )
-    assert result.termination_reason == SsoTerminationReason.WORK_LIMIT
+    assert result.termination_reasons == (
+        SsoTerminationReason.CONSOLIDATION_COMPLETE,
+        SsoTerminationReason.WORK_LIMIT,
+    )
     assert result.has_useful_retained_evidence
     assert not result.iterations[-1].trimming_search_complete
     assert "work-limit" in {item.status for item in result.trimming_geometry_evidence}
@@ -508,7 +521,8 @@ def test_growth_that_cannot_refit_a_hull_stops_with_the_supplied_region() -> Non
     """A plain fit of the thin triangle passes the facet consistency check.
 
     Zero growth refits the same vertices in unit coordinates, where the check fails.
-    The run therefore stops before it evaluates a design.
+    The run therefore stops before it evaluates a design: it is ``not-run``, and the
+    unavailable geometry that stopped it follows in ``termination_reasons``.
     """
     domain = Box([-2.0, -1.5], [2.0, 1.5])
     plain = ConvexHullRegion.fit(domain, [[-1.0, 0.0], [0.0, 0.0001], [1.0, 0.0]], [True] * 3)
@@ -534,7 +548,10 @@ def test_growth_that_cannot_refit_a_hull_stops_with_the_supplied_region() -> Non
         ),
         rng=np.random.default_rng(1),
     )
-    assert result.termination_reason is SsoTerminationReason.GEOMETRY_UNAVAILABLE
+    assert result.termination_reasons == (
+        SsoTerminationReason.NOT_RUN,
+        SsoTerminationReason.GEOMETRY_UNAVAILABLE,
+    )
     assert evaluated == []
     assert result.iterations == ()
     assert result.candidate_regions == (region,)
@@ -675,7 +692,7 @@ def _left_half_acceptable(samples: np.ndarray) -> DesignEvaluation:
 @pytest.mark.parametrize(
     ("tolerance", "geometry_work", "iterations", "reason"),
     [
-        (1e9, GeometryWorkPolicy(), 1, SsoTerminationReason.CONVERGED),
+        (1e9, GeometryWorkPolicy(), 1, SsoTerminationReason.EXPLORATION_CONVERGED),
         (1e-12, GeometryWorkPolicy(), 3, SsoTerminationReason.ITERATION_LIMIT),
         (
             1e9,
@@ -747,7 +764,7 @@ def test_component_consolidation_converges_only_after_purity_meets_its_target(
         ),
     )
     assert len(result.iterations) == iterations
-    assert result.termination_reason is SsoTerminationReason.CONVERGED
+    assert result.termination_reason is SsoTerminationReason.CONSOLIDATION_COMPLETE
     assert result.iterations[-1].purity >= target
     assert all(record.purity < target for record in result.iterations[:-1])
 
@@ -866,7 +883,11 @@ def test_minimum_purity_rolls_back_and_factory_is_injected() -> None:
 def test_final_leanness_after_a_pure_consolidation_sample_keeps_only_the_useful_row(
     leanness: LeannessPolicy,
 ) -> None:
-    """Final leanness uses the evidence of a consolidation sample that needed no main trim."""
+    """Final leanness uses the evidence of a consolidation sample that needed no main trim.
+
+    Both rows have good performance, so the sample meets the purity 0.5 and the run reports
+    ``consolidation-complete``.
+    """
     points = np.array([[0.2, 0.2], [0.8, 0.8]])
     domain = Box([0, 0], [1, 1])
     result = optimize_components(
@@ -885,7 +906,7 @@ def test_final_leanness_after_a_pure_consolidation_sample_keeps_only_the_useful_
             candidate_sampler=_fixed_candidate_sampler(points),
         ),
     )
-    assert result.termination_reason is SsoTerminationReason.ITERATION_LIMIT
+    assert result.termination_reason is SsoTerminationReason.CONSOLIDATION_COMPLETE
     np.testing.assert_array_equal(
         result.candidate_regions[0].classify(points).is_inside, [True, False]
     )
@@ -1089,8 +1110,10 @@ def test_sampler_exhaustion_ends_the_run_with_work_limit_and_keeps_completed_rec
 
     The first consolidation iteration accepts its one proposal and completes. In the second,
     every proposal lies outside the triangular region, so the sampler stops after the cap of
-    three proposals. The run returns work-limit with the completed record, and its sampler
-    total also charges the three attempted proposals of the stopped iteration.
+    three proposals. The run keeps the completed record, and its sampler total also charges
+    the three attempted proposals of the stopped iteration. The last evaluated consolidation
+    batch was pure, so the termination priority names ``consolidation-complete`` first;
+    the sampler work limit that stopped the run follows.
     """
     generated = []
 
@@ -1132,7 +1155,10 @@ def test_sampler_exhaustion_ends_the_run_with_work_limit_and_keeps_completed_rec
         options=config,
         rng=np.random.default_rng(2),
     )
-    assert result.termination_reason is SsoTerminationReason.WORK_LIMIT
+    assert result.termination_reasons == (
+        SsoTerminationReason.CONSOLIDATION_COMPLETE,
+        SsoTerminationReason.WORK_LIMIT,
+    )
     assert len(result.iterations) == 1
     assert result.iterations[0].sampler_proposals == 1
     assert sum(len(rows) for rows in generated) == 4
@@ -1189,7 +1215,10 @@ def test_sampler_wrapping_does_not_change_a_capped_run() -> None:
 
 @pytest.mark.parametrize("wrapping", ["plain", "partial", "lambda"])
 def test_sampler_cap_below_component_minimum_stops_before_sampling(wrapping: str) -> None:
-    """Two components need four local rows; a three-proposal cap cannot supply them."""
+    """Two components need four local rows; a three-proposal cap cannot supply them.
+
+    The run evaluates no batch, so it is ``not-run``, with the work limit second.
+    """
     evaluated = []
 
     def model(samples: FloatArray) -> DesignEvaluation:
@@ -1215,7 +1244,10 @@ def test_sampler_cap_below_component_minimum_stops_before_sampling(wrapping: str
     )
     assert not result.iterations
     assert not evaluated
-    assert result.termination_reason is SsoTerminationReason.WORK_LIMIT
+    assert result.termination_reasons == (
+        SsoTerminationReason.NOT_RUN,
+        SsoTerminationReason.WORK_LIMIT,
+    )
     assert generator.bit_generator.state == initial_state
 
 
@@ -1282,6 +1314,9 @@ def test_component_geometry_unavailable_preserves_evidence_and_reports_truthfull
 
     No trim can complete, so the run uses every scheduled iteration: 3 + 2, or 1 for the
     final-leanness stage. It then reports the incomplete trims instead of the iteration limit.
+    In the final-leanness stage, both rows have good performance, so the consolidation batch is
+    pure. The ``SsoTerminationReason`` priority names ``consolidation-complete`` first, then the
+    unavailable leanness, then the reached two-row evaluation cap.
     """
 
     @dataclass(frozen=True, slots=True, eq=False)
@@ -1379,7 +1414,16 @@ def test_component_geometry_unavailable_preserves_evidence_and_reports_truthfull
         options=config,
         rng=np.random.default_rng(2),
     )
-    assert result.termination_reason is reason
+    expected = (
+        (
+            SsoTerminationReason.CONSOLIDATION_COMPLETE,
+            reason,
+            SsoTerminationReason.EVALUATION_LIMIT,
+        )
+        if stage == "final"
+        else (reason,)
+    )
+    assert result.termination_reasons == expected
     assert len(result.iterations) == (1 if stage == "final" else 5)
     assert sum(observed) == 2 * len(result.iterations)
     assert all(record.trimming_search_complete is False for record in result.iterations)

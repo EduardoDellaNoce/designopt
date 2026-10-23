@@ -451,7 +451,8 @@ def test_end_only_leanness_applies_after_a_model_work_stop(component: bool) -> N
 def test_evaluator_model_work_cap_limits_each_call_inside_a_run() -> None:
     """An evaluator cap of 8 rows limits each 4-row call, not the 12-row run.
 
-    Each call reports its own 4 rows, and the run reports all 12 rows.
+    Each call reports its own 4 rows, and the run reports all 12 rows. No cap stops the run,
+    and its last consolidation batch is pure, so it reports ``consolidation-complete``.
     """
     evaluator = MultiFidelityEvaluator(
         _constant,
@@ -472,7 +473,7 @@ def test_evaluator_model_work_cap_limits_each_call_inside_a_run() -> None:
         ),
         rng=1,
     )
-    assert result.termination_reason is SsoTerminationReason.ITERATION_LIMIT
+    assert result.termination_reasons == (SsoTerminationReason.CONSOLIDATION_COMPLETE,)
     assert result.model_work.total_rows == 12
     assert [record.evaluation_output.model_work.total_rows for record in result.iterations] == [
         4,
@@ -485,7 +486,9 @@ def test_nested_optimizer_keeps_its_own_cap_and_counts_in_the_enclosing_call() -
     """A capped run inside an evaluator call stops at its own cap and reports its own rows.
 
     The inner run allows 4 model rows: two 2-row consolidation iterations, then work-limit.
-    The enclosing multifidelity call counts the same 4 rows in its own summary.
+    The last evaluated batch is pure, so the inner status is ``consolidation-complete`` with
+    ``work-limit`` second. The enclosing multifidelity call counts the same 4 rows in its own
+    summary.
     """
     inner_results = []
 
@@ -519,7 +522,10 @@ def test_nested_optimizer_keeps_its_own_cap_and_counts_in_the_enclosing_call() -
         lambda samples, evaluation: np.zeros(len(samples), dtype=bool),
     ).evaluate(np.zeros((1, 1)))
     (inner,) = inner_results
-    assert inner.termination_reason is SsoTerminationReason.WORK_LIMIT
+    assert inner.termination_reasons == (
+        SsoTerminationReason.CONSOLIDATION_COMPLETE,
+        SsoTerminationReason.WORK_LIMIT,
+    )
     assert inner.model_work.total_rows == 4
     assert len(inner.iterations) == 2
     assert output.metadata.model_work.total_rows == 4
@@ -527,7 +533,13 @@ def test_nested_optimizer_keeps_its_own_cap_and_counts_in_the_enclosing_call() -
 
 @pytest.mark.parametrize("component", [False, True])
 def test_total_and_phase_budgets_count_actual_evaluated_rows(component: bool) -> None:
-    """Explicit iteration limits cannot override total or additional phase caps."""
+    """Explicit iteration limits cannot override total or additional phase caps.
+
+    The exploration cap of 3 rows refuses the second exploration batch. Consolidation then
+    runs two pure batches until the total cap of 9 and the consolidation cap of 6 refuse the
+    third. Every triggered reason stays in ``termination_reasons``, in priority order. The
+    exploration cap does not name a run with a consolidation phase.
+    """
     evaluated_rows = 0
 
     def counting(points: np.ndarray) -> DesignEvaluation:
@@ -569,6 +581,11 @@ def test_total_and_phase_budgets_count_actual_evaluated_rows(component: bool) ->
             if item.phase.value == "exploration"
         )
         == 3
+    )
+    assert result.termination_reasons == (
+        SsoTerminationReason.CONSOLIDATION_COMPLETE,
+        SsoTerminationReason.EVALUATION_LIMIT,
+        SsoTerminationReason.CONSOLIDATION_EVALUATION_LIMIT,
     )
 
 

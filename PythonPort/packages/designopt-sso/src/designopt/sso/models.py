@@ -901,7 +901,8 @@ class BoxIterationRecord(SsoIterationRecord):
         Convergence metric that compared the accepted box before and after this batch: the
         largest normalized endpoint change, or the value of
         ``BoxSsoOptions.geometry_change``. ``None`` when no comparison ran: in consolidation,
-        for a rolled-back batch, and with ``fixed_exploration_iterations=True``.
+        for a rolled-back batch, and with ``fixed_exploration_iterations=True`` unless
+        ``save_geometry_change`` is True.
     """
 
     box_before_trim: Box | None = None
@@ -953,7 +954,10 @@ class ComponentIterationRecord(SsoIterationRecord):
     trimming_diagnostics_generated : int
         Applied-cut diagnostic count, also when the history is not retained.
     geometry_evidence : tuple[GeometryEvidence, ...]
-        Boundary comparisons in component order. Empty means not processed.
+        Boundary comparisons in component order. Empty means not processed. The comparison
+        runs for an accepted exploration batch that can converge (convergence enabled, a
+        completed trim, and purity at least ``exploration_purity``), and for every accepted
+        exploration batch when ``save_geometry_change`` is True.
         Unavailable changes are ``None`` and cannot certify convergence.
     trimming_geometry_evidence : tuple[GeometryEvidence, ...]
         Reasons trimming or leanness could not represent requested geometry.
@@ -1042,32 +1046,64 @@ class SsoOptimizationResult(ImmutableArrayRecord):
 class SsoTerminationReason(StrEnum):
     """Reason a stochastic search stopped; this is not a feasibility proof.
 
-    ``geometry-unavailable`` means requested growth, trimming, or leanness arithmetic
-    could not preserve representable geometry. Safe available work is retained.
-    This reason differs from ``work-limit``, which reports an exhausted work budget:
-    model rows, sampler proposals or batches, trimming passes, or geometry work.
-    An unavailable trimming search cannot certify convergence.
-    An incomplete trim does not stop a run. A run that then reaches its iteration limit or
-    its evaluation limit reports ``work-limit`` or ``geometry-unavailable`` instead of
-    ``iteration-limit`` or ``evaluation-limit``.
-    ``no-valid-sample`` means that the returned region has no supporting evaluated
-    evidence. Two facts give it: a consolidation sample had no row that is both acceptable
-    and useful, which stops the run; or the run evaluated a batch, and after final leanness
-    the returned region keeps no acceptable and useful row of the latest accepted evidence
-    (``has_useful_retained_evidence`` is False). This reason takes precedence over every
-    other reason except ``not-run``: a convergence
-    or limit status would overstate a region without evidence. If no sampled design was
-    acceptable in any iteration, a warning also asks the caller to check the initial
-    design; an infeasible initial design typically causes this.
+    A run can meet several reasons at once, for example consolidation purity and a reached
+    evaluation cap. ``termination_reasons`` of a result keeps every triggered reason in the
+    priority order below, and ``termination_reason`` is the first one. The members are
+    listed in that order:
+
+    1. ``not-run``: the run evaluated no batch, so it returns its seed without evidence.
+       This also holds when an evaluation cap refused the first batch or a work limit
+       stopped the run before its first evaluation; the stopping cause then follows in
+       ``termination_reasons``.
+    2. ``no-valid-sample``: the returned region has no supporting evaluated evidence. Two
+       facts give it: a consolidation sample had no row that is both acceptable and useful,
+       which stops the run; or the run evaluated a batch, and after final leanness the
+       returned region keeps no acceptable and useful row of the latest accepted evidence
+       (``has_useful_retained_evidence`` is False). A convergence or limit status would
+       overstate a region without evidence. If no sampled design was acceptable in any
+       iteration, a warning also asks the caller to check the initial design; an
+       infeasible initial design typically causes this.
+    3. ``consolidation-complete``: the last evaluated consolidation batch met
+       ``consolidation_purity``. This is a sampled purity certificate of the final region,
+       not a convergence of its geometry. It holds also with fixed consolidation
+       iterations, where it does not stop the run.
+    4. ``exploration-converged``: exploration met its convergence criterion in a run
+       without a consolidation phase. With a consolidation phase, consolidation decides
+       the status.
+    5. ``work-limit`` and ``geometry-unavailable``: a work budget stopped the run (model
+       rows, sampler proposals or batches, trimming passes, or geometry work), or a
+       trimming search was incomplete. ``geometry-unavailable`` means that requested growth,
+       trimming, or leanness arithmetic could not preserve representable geometry; safe
+       available work is retained. The reason that stopped the run comes first. An
+       incomplete trim does not stop a run, but a complete search could have changed the
+       returned geometry, so these reasons precede every evaluation and iteration limit. An
+       unavailable trimming search cannot certify convergence.
+    6. ``evaluation-limit``: the run total reached ``maximum_function_evaluations``, or
+       that cap refused a scheduled batch in either phase.
+    7. ``consolidation-evaluation-limit``: in a run with a consolidation phase, the
+       consolidation rows reached ``maximum_consolidation_evaluations``, or that cap refused
+       a scheduled batch.
+    8. ``exploration-evaluation-limit``: in a run without a consolidation phase, the
+       exploration rows reached ``maximum_exploration_evaluations``, or that cap refused a
+       scheduled batch. The exploration cap ends only exploration, so with a consolidation
+       phase it does not name the run.
+    9. ``iteration-limit``: no other reason applies.
+
+    A phase admits a scheduled batch only when the whole batch fits every remaining cap, so
+    up to one batch minus one row of a cap can stay unused. The row count alone then does
+    not show that the cap stopped the work; the refusal fact does.
     """
 
-    ITERATION_LIMIT = "iteration-limit"
-    EVALUATION_LIMIT = "evaluation-limit"
-    CONVERGED = "converged"
     NOT_RUN = "not-run"
+    NO_VALID_SAMPLE = "no-valid-sample"
+    CONSOLIDATION_COMPLETE = "consolidation-complete"
+    EXPLORATION_CONVERGED = "exploration-converged"
     WORK_LIMIT = "work-limit"
     GEOMETRY_UNAVAILABLE = "geometry-unavailable"
-    NO_VALID_SAMPLE = "no-valid-sample"
+    EVALUATION_LIMIT = "evaluation-limit"
+    CONSOLIDATION_EVALUATION_LIMIT = "consolidation-evaluation-limit"
+    EXPLORATION_EVALUATION_LIMIT = "exploration-evaluation-limit"
+    ITERATION_LIMIT = "iteration-limit"
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -1081,7 +1117,13 @@ class BoxOptimizationResult(SsoOptimizationResult):
     iterations : tuple[BoxIterationRecord, ...]
         Chronological read-only optimization iteration records.
     termination_reason : SsoTerminationReason
-        Observed stopping condition, separate from sampled feasibility.
+        Primary stopping condition, separate from sampled feasibility: the first entry of
+        ``termination_reasons``.
+    termination_reasons : tuple[SsoTerminationReason, ...]
+        Every triggered stopping reason in the :class:`SsoTerminationReason` priority order.
+        It keeps the stopping cause visible when
+        a higher reason wins, for example the cap that refused the first batch of a
+        ``not-run`` result.
     final_measure : float | None
         Returned geometry measured with useful fraction one, after leanness.
         ``None`` means unavailable; sampled objectives remain in the trace.
@@ -1090,6 +1132,7 @@ class BoxOptimizationResult(SsoOptimizationResult):
     candidate_box: Box
     iterations: tuple[BoxIterationRecord, ...]
     termination_reason: SsoTerminationReason = SsoTerminationReason.ITERATION_LIMIT
+    termination_reasons: tuple[SsoTerminationReason, ...] = (SsoTerminationReason.ITERATION_LIMIT,)
     final_measure: float | None = None
 
 
@@ -1107,9 +1150,12 @@ class ComponentOptimizationResult(SsoOptimizationResult):
     iterations : tuple[ComponentIterationRecord, ...]
         Chronological read-only optimization iteration records.
     termination_reason : SsoTerminationReason
-        Observed stopping condition, separate from sampled feasibility.
-        ``GEOMETRY_UNAVAILABLE`` retains safe regions when grown or trimmed geometry
-        is unavailable. It cannot certify convergence or imply an exhausted work budget.
+        Primary stopping condition, separate from sampled feasibility: the first entry of
+        ``termination_reasons``. ``GEOMETRY_UNAVAILABLE`` retains safe regions when grown or
+        trimmed geometry is unavailable. It cannot certify convergence or imply an
+        exhausted work budget.
+    termination_reasons : tuple[SsoTerminationReason, ...]
+        Every triggered stopping reason in the :class:`SsoTerminationReason` priority order.
     final_measure : float | None
         Product measure of returned regions after final leanness, when known.
     final_component_measure : FloatArray | None
@@ -1134,6 +1180,7 @@ class ComponentOptimizationResult(SsoOptimizationResult):
     component_indices: tuple[IntArray, ...]
     iterations: tuple[ComponentIterationRecord, ...]
     termination_reason: SsoTerminationReason = SsoTerminationReason.ITERATION_LIMIT
+    termination_reasons: tuple[SsoTerminationReason, ...] = (SsoTerminationReason.ITERATION_LIMIT,)
     final_measure: float | None = None
     final_component_measure: FloatArray | None = None
     final_geometry_evidence: tuple[GeometryEvidence, ...] = ()
@@ -1200,19 +1247,23 @@ class CommonSsoOptions:
         ``None`` selects volume-model adaptation. Return a finite nonnegative factor.
     maximum_iterations : int or None, default=None
         Optional total of the exploration and consolidation iteration limits. ``None``
-        uses a total of 40. See Notes for the allocation rule and the conflicts that raise
-        ``ValueError``. Evaluation caps never change the iteration limits.
+        uses a total of 40. The total only allocates the phase limits that are not given:
+        explicit phase limits take precedence over it. See Notes for the allocation rule.
+        Evaluation caps never change the iteration limits.
     maximum_function_evaluations : int, optional
         Hard cap on the evaluated sample rows of the run. A phase admits a scheduled batch
         only when the whole batch fits every remaining evaluation cap; otherwise that phase
-        stops, and the run reports ``evaluation-limit``. An iteration is never partially
+        stops, and ``evaluation-limit`` joins the result's ``termination_reasons`` (see
+        :class:`SsoTerminationReason` for its priority). An iteration is never partially
         sampled, so up to one batch minus one row of a cap can stay unused. Exploration can
         spend the whole cap; set ``maximum_exploration_evaluations`` to reserve
         consolidation work.
     maximum_exploration_evaluations, maximum_consolidation_evaluations : int, optional
         Additional phase caps with the same whole-batch admission rule; explicit phase
         iteration limits never waive the hard run total. Only newly evaluated sample rows
-        consume these caps.
+        consume these caps. A stop at one of them reports
+        ``consolidation-evaluation-limit``, or ``exploration-evaluation-limit`` in a run
+        without a consolidation phase.
     maximum_exploration_iterations, maximum_consolidation_iterations : int or None
         Explicit phase iteration limits. A missing limit comes from the total iteration
         limit; see Notes.
@@ -1258,6 +1309,13 @@ class CommonSsoOptions:
         independently stable ascending and descending score orders. Equal scores
         preserve their original sample order in both directions. The better outcome
         is kept.
+    save_geometry_change : bool, default=False
+        Compute and record the boundary comparison of every accepted exploration batch, also
+        under fixed iterations and, in component runs, for batches that cannot converge.
+        Box runs record it in ``BoxIterationRecord.geometry_change`` and component runs in
+        ``ComponentIterationRecord.geometry_evidence``. It is a diagnostic: the extra
+        comparisons change no decision. Component comparisons can solve linear programs or
+        build corner partitions, so they can cost time.
     logging_level : int, str, or None, default="info"
         Lowest severity of the progress records that the run writes. Give a standard
         :mod:`logging` severity, such as ``logging.INFO`` (20), or its case-insensitive
@@ -1290,15 +1348,21 @@ class CommonSsoOptions:
     Component runs pass the product of the component measures. Sampled purity and the
     acceptable-prior assumption make the factor a heuristic, not a quality guarantee.
 
-    The phase iteration limits come from one source each, in this order:
+    The phase iteration limits come from one source each. An explicit phase setting takes
+    precedence over the generic ``maximum_iterations`` setting, as for every other phase
+    setting:
 
-    1. Two explicit phase limits are used as given. A given ``maximum_iterations``
-       must equal their sum.
-    2. Otherwise, the total allocates each missing phase limit. Without explicit phase
-       limits, exploration receives ``total // 2`` and consolidation the remainder.
-       With one explicit limit, the other phase receives the rest of the total. A given
-       ``maximum_iterations`` must not be smaller than the explicit limit. ``None`` uses a
-       total of 40, and the other phase receives ``max(0, 40 - explicit limit)``.
+    1. Two explicit phase limits are used as given. ``maximum_iterations`` does not take
+       part, so the run executes their sum, also when a given total differs.
+    2. Otherwise, the total (``None`` uses 40) allocates each missing phase limit. Without
+       explicit phase limits, exploration receives ``total // 2`` and consolidation the
+       remainder. With one explicit limit, the other phase receives
+       ``max(0, total - explicit limit)``, so a total smaller than the explicit limit
+       gives the other phase no iteration.
+
+    One general precedence rule is easier to apply than a special case for iteration
+    totals, so a total that disagrees with explicit phase limits does not raise. Read the
+    executed limits from :meth:`phase_iterations`.
 
     Evaluation caps only cap: they never set or change an iteration limit, so a large cap
     cannot raise the iteration count. A phase stops when its next scheduled batch does not
@@ -1376,6 +1440,7 @@ class CommonSsoOptions:
     save_is_acceptable: bool = False
     save_is_useful: bool = False
     save_evaluation: bool = False
+    save_geometry_change: bool = False
     logging_level: int | str | None = "info"
 
     def __post_init__(self) -> None:
@@ -1450,7 +1515,6 @@ class CommonSsoOptions:
                 raise ValueError(f"{name} must be a nonnegative integer or None")
         if self.maximum_trimming_passes == 0:
             raise ValueError("maximum_trimming_passes must be positive or None")
-        self._check_iteration_limits()
         for name in (
             "adaptive_growth",
             "do_not_adapt_on_full_purity",
@@ -1464,6 +1528,7 @@ class CommonSsoOptions:
             "save_is_acceptable",
             "save_is_useful",
             "save_evaluation",
+            "save_geometry_change",
         ):
             if not isinstance(getattr(self, name), bool):
                 raise TypeError(f"{name} must be bool")
@@ -1529,45 +1594,19 @@ class CommonSsoOptions:
         threshold = _resolve_logging_level(self.logging_level)
         return threshold is not None and severity >= threshold
 
-    def _check_iteration_limits(self) -> None:
-        """Reject a total iteration limit that disagrees with the explicit phase limits.
-
-        Raises
-        ------
-        ValueError
-            If ``maximum_iterations`` differs from the sum of two explicit phase limits or
-            is smaller than one explicit phase limit.
-
-        Notes
-        -----
-        Evaluation caps never allocate iteration limits, so ``maximum_iterations`` and
-        ``maximum_function_evaluations`` can be given together: for example, at most 40
-        iterations and at most 1000 evaluated rows.
-        """
-        total = self.maximum_iterations
-        if total is None:
-            return
-        exploration = self.maximum_exploration_iterations
-        consolidation = self.maximum_consolidation_iterations
-        if exploration is not None and consolidation is not None:
-            if exploration + consolidation != total:
-                raise ValueError(
-                    "maximum_iterations must equal maximum_exploration_iterations + "
-                    "maximum_consolidation_iterations when all three are given"
-                )
-        elif max(exploration or 0, consolidation or 0) > total:
-            raise ValueError("a phase iteration limit must not exceed maximum_iterations")
-
     def phase_iterations(self) -> tuple[int, int]:
         """Resolve exploration and consolidation iteration limits.
 
         Returns
         -------
         exploration, consolidation : tuple of int
-            Nonnegative phase limits. Two explicit phase limits are used as given.
-            Otherwise, the total iteration limit (40 for ``None``) allocates each missing
-            limit. Evaluation caps do not take part: they only stop a phase whose next
-            whole batch does not fit.
+            Nonnegative phase limits. Explicit phase limits take precedence over
+            ``maximum_iterations``: two explicit phase limits are used as given. Otherwise,
+            the total iteration limit (40 for ``None``) allocates each missing limit, and
+            one explicit limit leaves ``max(0, total - explicit limit)`` to the other phase.
+            Evaluation caps do not take part: they only stop a phase whose next whole batch
+            does not fit, so ``maximum_iterations`` and ``maximum_function_evaluations`` can
+            be given together, for example at most 40 iterations and at most 1000 rows.
         """
         exploration = self.maximum_exploration_iterations
         consolidation = self.maximum_consolidation_iterations

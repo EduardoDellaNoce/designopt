@@ -47,8 +47,8 @@ from ._component_trimming import (
 from ._iteration import _change_ratio, _common_metric_fields, _retained_fields, _stage_times
 from ._sample_contracts import _points, _trim_inputs
 from ._workflow_policy import (
+    _classify_termination,
     _clip_growth_rate,
-    _reconcile_termination,
     _update_growth_rate,
     _validate_trimming_work,
 )
@@ -865,6 +865,11 @@ def optimize_components(
     rows or completes shape rows. An iteration that such a stop interrupts has no record.
     Its model rows still count in ``model_work``, and its sampler proposals still count in
     ``sampler_proposals``. The configured final leanness applies after every stop reason.
+
+    The result keeps every triggered stopping reason in ``termination_reasons``, in the
+    :class:`~designopt.sso.SsoTerminationReason` priority, and ``termination_reason`` is the
+    priority), and ``termination_reason`` is the first one. A run that a cap or a work limit
+    stops before its first evaluation reports ``not-run`` with the stopping cause second.
     """
 
     config = ComponentSsoOptions() if options is None else options
@@ -880,15 +885,26 @@ def optimize_components(
     )
     records: list[ComponentIterationRecord] = []
     total_evaluations = 0
-    # Evaluated rows of each phase, and whether the run total refused a scheduled batch.
+    # Evaluated rows of each phase, and which evaluation cap refused a scheduled batch.
     phase_evaluations = {OptimizationPhase.EXPLORATION: 0, OptimizationPhase.CONSOLIDATION: 0}
     total_cap_refused = False
+    phase_cap_refused = {
+        OptimizationPhase.EXPLORATION: False,
+        OptimizationPhase.CONSOLIDATION: False,
+    }
     # The run's ledger counts every model row of the run, also the rows of nested
     # evaluator operations, and applies the run's own model_work cap.
     model_ledger = _ModelWorkLedger(config.model_work)
-    # Set when a work budget or unavailable grown geometry ends the run early.
-    stop_run = False
+    # Stopping facts of the run. The status is classified from them after the loops, in the
+    # SsoTerminationReason priority (_classify_termination). work_stop_reason is set when a work
+    # budget or unavailable grown geometry ends the run early, or when final leanness is
+    # unavailable.
+    work_stop_reason: SsoTerminationReason | None = None
     incomplete_trim_reason: SsoTerminationReason | None = None
+    exploration_converged = False
+    # Purity of the last evaluated consolidation batch met consolidation_purity.
+    consolidation_purity_satisfied = False
+    invalid_sample_stopped_run = False
     sampler_counts = _SamplerCounts()
     # With adaptive growth, every executed rate lies inside its bounds, also the first one.
     rate = (
@@ -914,7 +930,6 @@ def optimize_components(
     previous_labels: DesignLabels | None = None
     # Product of the accepted component measures: the previous size of the growth update.
     current_measure = float(np.prod(_component_measures(regions)))
-    termination_reason = SsoTerminationReason.NOT_RUN
     # Rows, acceptable, useful, and padding labels, and scores of the latest accepted
     # evidence: the evidence of final leanness and of the witness check.
     last_trimming_data: tuple[FloatArray, BoolArray, BoolArray, BoolArray, FloatArray] | None = None
@@ -938,7 +953,7 @@ def optimize_components(
         (OptimizationPhase.EXPLORATION, exploration_iterations),
         (OptimizationPhase.CONSOLIDATION, consolidation_iterations),
     ):
-        if stop_run:
+        if work_stop_reason is not None:
             break
         phase_cap = (
             config.maximum_exploration_evaluations
@@ -961,8 +976,9 @@ def optimize_components(
                 and total_evaluations + requested > config.maximum_function_evaluations
             )
             if phase_refusal or total_refusal:
+                # Record which cap refused the batch; the classification names it.
                 total_cap_refused = total_cap_refused or total_refusal
-                termination_reason = SsoTerminationReason.EVALUATION_LIMIT
+                phase_cap_refused[phase] = phase_refusal
                 break
             adapt_time = 0.0
             grow_time = 0.0
@@ -974,12 +990,11 @@ def optimize_components(
                 try:
                     before_regions = tuple(region.expanded(rate) for region in regions)
                 except GeometryUnavailableError as error:
-                    termination_reason = (
+                    work_stop_reason = (
                         SsoTerminationReason.WORK_LIMIT
                         if error.status == "work-limit"
                         else SsoTerminationReason.GEOMETRY_UNAVAILABLE
                     )
-                    stop_run = True
                     break
                 grow_time = perf_counter() - start
             else:
@@ -989,12 +1004,11 @@ def optimize_components(
             try:
                 before_measure = _component_measures(before_regions)
             except GeometryUnavailableError as error:
-                termination_reason = (
+                work_stop_reason = (
                     SsoTerminationReason.WORK_LIMIT
                     if error.status == "work-limit"
                     else SsoTerminationReason.GEOMETRY_UNAVAILABLE
                 )
-                stop_run = True
                 break
             start = perf_counter()
             minimum_padding, maximum_padding = config.padding_limits(iteration)
@@ -1010,8 +1024,7 @@ def optimize_components(
                 sampler_controls.maximum_evaluations is not None
                 and requested * len(component_layout.indices) > sampler_controls.maximum_evaluations
             ):
-                termination_reason = SsoTerminationReason.WORK_LIMIT
-                stop_run = True
+                work_stop_reason = SsoTerminationReason.WORK_LIMIT
                 break
             try:
                 sampled: SamplingResult = candidate_sampler(
@@ -1025,8 +1038,7 @@ def optimize_components(
                 # The sampler used its proposal or batch budget before it filled the sample.
                 # Charge the attempted work and stop with the last accepted regions.
                 sampler_counts.charge(error.attempted_count, error.batches)
-                termination_reason = SsoTerminationReason.WORK_LIMIT
-                stop_run = True
+                work_stop_reason = SsoTerminationReason.WORK_LIMIT
                 if config.allows_logging(logging.WARNING):
                     _LOGGER.warning(
                         "component SSO %s iteration %d stopped at a sampling limit: %s",
@@ -1074,13 +1086,11 @@ def optimize_components(
                 with _model_work_operation(config.model_work, model_ledger):
                     evaluation_data = evaluate(evaluator, samples)
             except ModelWorkLimitError:
-                termination_reason = SsoTerminationReason.WORK_LIMIT
-                stop_run = True
+                work_stop_reason = SsoTerminationReason.WORK_LIMIT
                 break
             evaluate_time = perf_counter() - start
             total_evaluations += requested
             phase_evaluations[phase] += samples.shape[0]
-            termination_reason = SsoTerminationReason.ITERATION_LIMIT
             start = perf_counter()
             labels = label_evaluation(
                 evaluation_data,
@@ -1151,6 +1161,10 @@ def optimize_components(
                 and purity >= config.consolidation_purity
                 and not invalid_sample
             )
+            if phase is OptimizationPhase.CONSOLIDATION:
+                # The last evaluated consolidation batch decides consolidation-complete, also
+                # with fixed iterations, where purity does not stop the run.
+                consolidation_purity_satisfied = purity_satisfied
             shape_time = 0.0
             prepare_time = 0.0
             order_time = 0.0
@@ -1193,8 +1207,7 @@ def optimize_components(
                     # cannot trim, so stop with the last accepted regions. Its evaluated
                     # rows stay counted in model_work; charge its sampler work as well.
                     sampler_counts.charge(error.attempted_count, error.batches)
-                    termination_reason = SsoTerminationReason.WORK_LIMIT
-                    stop_run = True
+                    work_stop_reason = SsoTerminationReason.WORK_LIMIT
                     if config.allows_logging(logging.WARNING):
                         _LOGGER.warning(
                             "component SSO %s iteration %d stopped at a sampling limit: %s",
@@ -1353,17 +1366,24 @@ def optimize_components(
             after_box = _combined_sampling_box(after_regions, component_layout)
             start = perf_counter()
             # Compare each component with its prior geometry only when the iteration can
-            # converge. An unavailable comparison stays explicit and cannot certify convergence.
+            # converge: a comparison can solve linear programs or build corner partitions.
+            # The save_geometry_change diagnostic compares every accepted exploration batch;
+            # the extra comparisons change no decision, because convergence also tests the
+            # conditions below. An unavailable comparison stays explicit and cannot certify
+            # convergence.
+            can_converge = (
+                not config.fixed_exploration_iterations
+                and (trim is None or trim.search_complete is not False)
+                and purity >= config.exploration_purity
+            )
             geometry_evidence = (
                 tuple(
                     geometry_change_evidence(prior, current, policy=config.geometry_work)
                     for prior, current in zip(regions, after_regions, strict=True)
                 )
                 if phase is OptimizationPhase.EXPLORATION
-                and not config.fixed_exploration_iterations
                 and performed_trim
-                and (trim is None or trim.search_complete is not False)
-                and purity >= config.exploration_purity
+                and (can_converge or config.save_geometry_change)
                 else ()
             )
             converged = _component_converged(
@@ -1441,10 +1461,10 @@ def optimize_components(
                     previous_samples = samples
                     previous_labels = labels
             if invalid_sample:
-                termination_reason = SsoTerminationReason.NO_VALID_SAMPLE
+                invalid_sample_stopped_run = True
                 break
             if converged:
-                termination_reason = SsoTerminationReason.CONVERGED
+                exploration_converged = phase is OptimizationPhase.EXPLORATION
                 break
     # Final leanness follows the same rule as box SSO: it applies after every stop reason.
     # A stop never replaces the regions before it records them, so `regions` and
@@ -1482,13 +1502,10 @@ def optimize_components(
                 else last_record.trimming_search_complete
             ),
         )
-        # An unavailable final leanness becomes the stop reason, unless a work limit or
-        # unavailable geometry already ended the run. The record keeps the evidence.
-        if final_lean_work.trimming_unavailable and termination_reason not in (
-            SsoTerminationReason.WORK_LIMIT,
-            SsoTerminationReason.GEOMETRY_UNAVAILABLE,
-        ):
-            termination_reason = (
+        # An unavailable final leanness is a work or geometry fact of the run, unless a work
+        # limit or unavailable geometry already ended the run. The record keeps the evidence.
+        if final_lean_work.trimming_unavailable and work_stop_reason is None:
+            work_stop_reason = (
                 SsoTerminationReason.GEOMETRY_UNAVAILABLE
                 if any(item.status != "work-limit" for item in final_lean_work.trimming_unavailable)
                 else SsoTerminationReason.WORK_LIMIT
@@ -1516,20 +1533,26 @@ def optimize_components(
         for final_region, indices in zip(regions, component_layout.indices, strict=True):
             witness = witness & final_region.classify(witness_samples[:, indices]).is_inside
         has_useful_retained_evidence = bool(np.any(witness))
-    # A missing witness takes precedence over every limit and convergence. An incomplete trim
-    # does not stop the search; a run that then reaches its iteration or evaluation limit
-    # reports the incomplete trim instead of that limit. A run that ends at its iteration
-    # limit reports an exhausted or refusing evaluation cap.
-    termination_reason = _reconcile_termination(
-        termination_reason,
+    # Classify the stop from the facts in the SsoTerminationReason priority: not-run, a missing
+    # witness, consolidation purity, exploration convergence, work limits and incomplete
+    # trims, then the evaluation caps and the iteration limit. Every triggered reason stays
+    # in termination_reasons.
+    termination_reasons = _classify_termination(
         config,
-        phase_evaluations[OptimizationPhase.EXPLORATION],
-        phase_evaluations[OptimizationPhase.CONSOLIDATION],
-        consolidation_iterations > 0,
-        total_cap_refused=total_cap_refused,
-        incomplete_trim_reason=incomplete_trim_reason,
+        exploration_evaluations=phase_evaluations[OptimizationPhase.EXPLORATION],
+        consolidation_evaluations=phase_evaluations[OptimizationPhase.CONSOLIDATION],
+        has_consolidation_phase=consolidation_iterations > 0,
+        invalid_sample_stopped_run=invalid_sample_stopped_run,
         has_useful_retained_evidence=has_useful_retained_evidence,
+        consolidation_purity_satisfied=consolidation_purity_satisfied,
+        exploration_converged=exploration_converged,
+        work_stop_reason=work_stop_reason,
+        incomplete_trim_reason=incomplete_trim_reason,
+        total_cap_refused=total_cap_refused,
+        exploration_cap_refused=phase_cap_refused[OptimizationPhase.EXPLORATION],
+        consolidation_cap_refused=phase_cap_refused[OptimizationPhase.CONSOLIDATION],
     )
+    termination_reason = termination_reasons[0]
     if (
         termination_reason is SsoTerminationReason.NO_VALID_SAMPLE
         and all(record.number_acceptable_designs == 0 for record in records)
@@ -1550,6 +1573,7 @@ def optimize_components(
         candidate_regions=tuple(regions),
         component_indices=component_layout.indices,
         termination_reason=termination_reason,
+        termination_reasons=termination_reasons,
         final_component_measure=final_components,
         final_measure=None if final_components is None else float(np.prod(final_components)),
         final_geometry_evidence=tuple(

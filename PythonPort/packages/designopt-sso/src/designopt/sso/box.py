@@ -26,8 +26,8 @@ from designopt.core.geometry import Box, bounding_boxes, box_measure, grow_box
 from ._iteration import _change_ratio, _common_metric_fields, _retained_fields
 from ._sample_contracts import _points, _trim_inputs
 from ._workflow_policy import (
+    _classify_termination,
     _clip_growth_rate,
-    _reconcile_termination,
     _update_growth_rate,
     _validate_trimming_work,
 )
@@ -1318,6 +1318,13 @@ def optimize_box(
     still contains an acceptable and useful row of the latest accepted batch. A run that
     evaluated a batch and keeps no such witness reports ``no-valid-sample``. Finite sample
     evidence does not certify requirements throughout the returned box.
+
+    The result keeps every triggered stopping reason in ``termination_reasons``, in the
+    :class:`SsoTerminationReason` priority, and
+    ``termination_reason`` is the first one. For example, a final consolidation batch that
+    meets ``consolidation_purity`` reports ``consolidation-complete`` also with fixed
+    consolidation iterations, and a cap that refuses the first batch reports ``not-run``
+    with ``evaluation-limit`` second.
     """
 
     config = BoxSsoOptions() if options is None else options
@@ -1341,20 +1348,29 @@ def optimize_box(
         else config.growth_rate
     )
     records: list[BoxIterationRecord] = []
-    termination_reason = SsoTerminationReason.NOT_RUN
-    # Box trims have no unavailable geometry, so an incomplete box trim is a work limit.
+    # Stopping facts of the run. The status is classified from them after the loops, in the
+    # SsoTerminationReason priority (_classify_termination). Box trims have no unavailable
+    # geometry, so an incomplete box trim is a work limit.
     incomplete_trim_reason: SsoTerminationReason | None = None
+    # Set when the model-work cap stops the run.
+    work_stop_reason: SsoTerminationReason | None = None
+    exploration_converged = False
+    # Purity of the last evaluated consolidation batch met consolidation_purity.
+    consolidation_purity_satisfied = False
+    invalid_consolidation_sample = False
+    # Evaluated rows of each phase, and which evaluation cap refused a scheduled batch.
     total_evaluations = 0
-    # Evaluated rows of each phase, and whether the run total refused a scheduled batch.
     phase_evaluations = {OptimizationPhase.EXPLORATION: 0, OptimizationPhase.CONSOLIDATION: 0}
     total_cap_refused = False
+    phase_cap_refused = {
+        OptimizationPhase.EXPLORATION: False,
+        OptimizationPhase.CONSOLIDATION: False,
+    }
     # The run's ledger counts every model row of the run, also the rows of nested
     # evaluator operations, and applies the run's own model_work cap.
     model_ledger = _ModelWorkLedger(config.model_work)
-    model_work_exhausted = False
     # Latest accepted evaluated rows: the evidence of final leanness and of the witness check.
     last_leanness_data: tuple[FloatArray, DesignLabels] | None = None
-    invalid_consolidation_sample = False
     # Iteration limits come only from the iteration options; evaluation caps only cap.
     exploration_iterations, consolidation_iterations = config.phase_iterations()
 
@@ -1362,7 +1378,7 @@ def optimize_box(
         (OptimizationPhase.EXPLORATION, exploration_iterations),
         (OptimizationPhase.CONSOLIDATION, consolidation_iterations),
     ):
-        if model_work_exhausted:
+        if work_stop_reason is not None:
             break
         phase_cap = (
             config.maximum_exploration_evaluations
@@ -1383,8 +1399,9 @@ def optimize_box(
                 and total_evaluations + requested > config.maximum_function_evaluations
             )
             if phase_refusal or total_refusal:
+                # Record which cap refused the batch; the classification names it.
                 total_cap_refused = total_cap_refused or total_refusal
-                termination_reason = SsoTerminationReason.EVALUATION_LIMIT
+                phase_cap_refused[phase] = phase_refusal
                 break
             adapt_time = 0.0
             grow_time = 0.0
@@ -1408,13 +1425,11 @@ def optimize_box(
                 with _model_work_operation(config.model_work, model_ledger):
                     evaluation_data = evaluate(evaluator, samples)
             except ModelWorkLimitError:
-                termination_reason = SsoTerminationReason.WORK_LIMIT
-                model_work_exhausted = True
+                work_stop_reason = SsoTerminationReason.WORK_LIMIT
                 break
             evaluate_time = perf_counter() - start
             total_evaluations += requested
             phase_evaluations[phase] += samples.shape[0]
-            termination_reason = SsoTerminationReason.ITERATION_LIMIT
             start = perf_counter()
             labels = label_evaluation(
                 evaluation_data,
@@ -1493,6 +1508,10 @@ def optimize_box(
                 and purity >= config.consolidation_purity
                 and not rollback
             )
+            if phase is OptimizationPhase.CONSOLIDATION:
+                # The last evaluated consolidation batch decides consolidation-complete, also
+                # with fixed iterations, where purity does not stop the run.
+                consolidation_purity_satisfied = purity_satisfied
             if not rollback:
                 last_leanness_data = (samples, labels)
             trimming_result = None
@@ -1522,13 +1541,15 @@ def optimize_box(
                 measure_after = trimming_result.measure
             trim_time = perf_counter() - start
             start = perf_counter()
-            # The boundary comparison serves exploration convergence only, so it runs for an
-            # accepted exploration batch when convergence stopping is enabled.
+            # The boundary comparison serves exploration convergence, so it runs for an
+            # accepted exploration batch when convergence stopping is enabled. The
+            # save_geometry_change diagnostic also runs it under fixed iterations; that
+            # extra comparison changes no decision.
             geometry_change = (
                 _box_geometry_change(current, after, design_space, config)
                 if phase is OptimizationPhase.EXPLORATION
                 and not rollback
-                and not config.fixed_exploration_iterations
+                and (not config.fixed_exploration_iterations or config.save_geometry_change)
                 else None
             )
             converged = _box_iteration_converged(
@@ -1585,12 +1606,11 @@ def optimize_box(
             elif phase is OptimizationPhase.CONSOLIDATION:
                 invalid_consolidation_sample = True
             if converged:
-                termination_reason = SsoTerminationReason.CONVERGED
+                exploration_converged = phase is OptimizationPhase.EXPLORATION
                 break
             if trimming_result is not None and trimming_result.search_complete is False:
                 incomplete_trim_reason = SsoTerminationReason.WORK_LIMIT
             if invalid_consolidation_sample:
-                termination_reason = SsoTerminationReason.NO_VALID_SAMPLE
                 break
     current = _end_box_leanness(
         current,
@@ -1608,20 +1628,26 @@ def optimize_box(
         has_useful_retained_evidence = bool(
             np.any(witness_labels.is_acceptable_and_useful & current.classify(witness_samples)[0])
         )
-    # A missing witness takes precedence over every limit and convergence. An incomplete trim
-    # does not stop the search; a run that then reaches its iteration or evaluation limit
-    # reports the incomplete trim instead of that limit. A run that ends at its iteration
-    # limit reports an exhausted or refusing evaluation cap.
-    termination_reason = _reconcile_termination(
-        termination_reason,
+    # Classify the stop from the facts in the SsoTerminationReason priority: not-run, a missing
+    # witness, consolidation purity, exploration convergence, work limits and incomplete
+    # trims, then the evaluation caps and the iteration limit. Every triggered reason stays
+    # in termination_reasons.
+    termination_reasons = _classify_termination(
         config,
-        phase_evaluations[OptimizationPhase.EXPLORATION],
-        phase_evaluations[OptimizationPhase.CONSOLIDATION],
-        consolidation_iterations > 0,
-        total_cap_refused=total_cap_refused,
-        incomplete_trim_reason=incomplete_trim_reason,
+        exploration_evaluations=phase_evaluations[OptimizationPhase.EXPLORATION],
+        consolidation_evaluations=phase_evaluations[OptimizationPhase.CONSOLIDATION],
+        has_consolidation_phase=consolidation_iterations > 0,
+        invalid_sample_stopped_run=invalid_consolidation_sample,
         has_useful_retained_evidence=has_useful_retained_evidence,
+        consolidation_purity_satisfied=consolidation_purity_satisfied,
+        exploration_converged=exploration_converged,
+        work_stop_reason=work_stop_reason,
+        incomplete_trim_reason=incomplete_trim_reason,
+        total_cap_refused=total_cap_refused,
+        exploration_cap_refused=phase_cap_refused[OptimizationPhase.EXPLORATION],
+        consolidation_cap_refused=phase_cap_refused[OptimizationPhase.CONSOLIDATION],
     )
+    termination_reason = termination_reasons[0]
     if (
         termination_reason is SsoTerminationReason.NO_VALID_SAMPLE
         and all(record.number_acceptable_designs == 0 for record in records)
@@ -1641,6 +1667,7 @@ def optimize_box(
         iterations=tuple(records),
         candidate_box=current,
         termination_reason=termination_reason,
+        termination_reasons=termination_reasons,
         final_measure=_measure_value(measure_fn, current, 1.0),
     )
 
