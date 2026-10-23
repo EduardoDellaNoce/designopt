@@ -72,9 +72,13 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
       returned design from all batches, for example for a population member found in an
       earlier generation, when they all agree on one feasibility verdict. An objective batch
       whose constraint rows were also observed is verified evidence, whatever the number of
-      objective columns. The incumbent observation (the best feasible design seen) is one of
-      these verified observations; it also requires one finite raw scalar objective per row,
-      because the boundary does not scalarize.
+      objective columns and whether or not its values are finite. A non-finite value (NaN or
+      an infinity) says nothing about the constraint rows of its design, so it does not
+      remove that observation from the feasibility evidence. The incumbent observation (the
+      best feasible design seen) is one of these verified observations; it also requires one
+      raw scalar objective per row, because the boundary does not scalarize, and only a row
+      with a finite value can become the incumbent. The finiteness filter therefore applies
+      only to incumbent selection.
       Rule (2) is a fallback for methods that keep no witness, for example differential
       evolution, the genetic algorithm, particle swarm, and the gradient methods. It matches
       the returned point by coordinate equality alone, so it does not know which observation
@@ -83,9 +87,18 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
       nothing and the final qualification query runs. When the verdicts agree, every verified
       observation of the design gives the same verdict, but the reported objective can still
       come from another observation of the same design. Only verified observations take part:
-      an objective batch with a non-finite value, or without matched constraint rows, is not
-      verified evidence. Rule (1) has no such limit, because the solver keeps the witness of
-      the accepted observation itself.
+      an objective batch without matched constraint rows, or with an output that is not one
+      row per design, is not verified evidence. Rule (1) has no such limit, because the solver
+      keeps the witness of the accepted observation itself.
+      Effect on budgeted row counts: a non-finite batch can add or remove the final
+      qualification query, one query at the returned design. A completed query costs one
+      constraint row per nonlinear callback: one row for a ``combined`` callback, and two rows
+      for separate ``inequality`` and ``equality`` callbacks. When the batch holds the only
+      observation of the returned design, rule (2) certifies the design and no query runs.
+      When its verdict at the returned design conflicts with another observation, rule (2)
+      certifies nothing, and the query runs or ends in the budget stop below. Each callback
+      reserves its own row, so the budget can deny the equality callback after the inequality
+      callback has spent its row. Objective rows and runs without a budget do not change.
     - Without a budget, or without such an observation, final residual qualification makes
       another counted constraint call: a fresh query can differ for a noisy or stateful callback.
       A finite budget that denies this query gives the budget-stop result described below.
@@ -175,10 +188,12 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
 
             Match the last objective design rows with recorded constraint design rows. Append the
             feasibility flags of a matched batch to the retained evidence, whatever the number of
-            objective columns. The final check certifies a design from this evidence only when
-            all of its rows at that design agree. Then select the lowest finite feasible objective
-            when the objective gives one raw scalar per row, without making another callback
-            request.
+            objective columns and whether or not its values are finite. The final check
+            certifies a design from this evidence only when all of its rows at that design agree.
+            Then select the lowest feasible objective among the rows with a finite value when the
+            objective gives one raw scalar per row, without making another callback request.
+            The finiteness filter applies only to this incumbent selection: a NaN cannot be
+            ranked, and an infinite value is not a useful best design.
             """
             nonlocal incumbent
             if last_objective is None:
@@ -192,7 +207,9 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
                 one_row_per_design = (values.ndim == 2 and values.shape[0] == count) or (
                     values.ndim < 2 and (values.size == count or count == 1)
                 )
-                if not one_row_per_design or values.size == 0 or not np.all(np.isfinite(values)):
+                # A non-finite value still leaves a valid observation of the constraint rows, so
+                # it does not stop evidence capture here.
+                if not one_row_per_design or values.size == 0:
                     return
                 values = values.reshape(count, -1)
                 feasible = problem.domain_contains(points)
@@ -233,7 +250,8 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
                 if values.shape[1] != 1:
                     return
                 scalars = values[:, 0]
-                indices = np.flatnonzero(feasible)
+                # Only a feasible row with a finite value can become the incumbent.
+                indices = np.flatnonzero(feasible & np.isfinite(scalars))
                 if indices.size:
                     best = int(indices[np.argmin(scalars[indices])])
                     if incumbent is None or scalars[best] < incumbent[1]:

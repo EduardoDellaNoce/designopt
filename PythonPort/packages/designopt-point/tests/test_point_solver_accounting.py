@@ -7,7 +7,8 @@ The local gradient methods and the constrained methods return a budget stop as a
 result, and a denied final feasibility check leaves feasibility unavailable. Under a finite budget,
 the final check reuses the constraint rows observed with the returned design, so it needs no new
 row; a result's own record of that design comes first. Observations of one design with
-conflicting verdicts certify nothing, so the final check queries again. Sampling and Bayesian
+conflicting verdicts certify nothing, so the final check queries again; an objective batch with a
+non-finite value still supplies such observations. Sampling and Bayesian
 results read the constraint row of their selected observation, also without a budget. A denied
 stationarity check or an inner budget stop is not convergence evidence.
 Callbacks see every iteration. Retained history keeps stride checkpoints and the last iteration.
@@ -536,6 +537,67 @@ def test_finite_budget_qualifies_a_constrained_result_by_its_own_record() -> Non
     assert result.status is OptimizationStatus.INFEASIBLE
     assert calls[0] == 2
     assert result.counts.constraints == 2
+
+
+def test_non_finite_objective_batch_still_counts_as_feasibility_evidence() -> None:
+    """A batch with a non-finite objective value still records the constraint rows it observed.
+
+    The noisy constraint returns -1 (satisfied) at its first call and +1 (violated) afterwards.
+    The fixture solver keeps no witness. It observes x = 0.5 alone, feasibly, and then in a
+    second batch with x = 0.9, whose objective value is NaN; that batch violates the constraint
+    at x = 0.5. The NaN row does not remove the second observation of x = 0.5 from the evidence,
+    so the two observations conflict and certify nothing. The final check therefore spends one
+    more constraint row, which the budget of ten rows allows, and the fresh violated query makes
+    the converged result infeasible. Without the second observation, the boundary would have
+    certified the design from the first observation alone, with three constraint rows.
+    """
+    calls = [0]
+
+    def objective(points: FloatArray) -> FloatArray:
+        """Return x**2, with NaN at x = 0.9."""
+        return np.where(points[:, 0] == 0.9, np.nan, points[:, 0] ** 2)
+
+    def inequality(points: FloatArray) -> FloatArray:
+        """Return a satisfied residual at the first call and a violated one afterwards."""
+        calls[0] += 1
+        return np.full((len(points), 1), -1.0 if calls[0] == 1 else 1.0)
+
+    def solver(problem: OptimizationProblem) -> OptimizationResult:
+        """Observe x = 0.5 alone, then with a NaN row, and return it without a witness."""
+        point = np.array([0.5])
+        rows = point.reshape(1, -1)
+        value = float(np.asarray(problem.objective(rows)).reshape(-1)[0])
+        problem.evaluate_constraints(rows)
+        pair = np.array([[0.5], [0.9]])
+        problem.objective(pair)
+        problem.evaluate_constraints(pair)
+        return OptimizationResult(
+            problem=problem,
+            point=point,
+            objective_value=value,
+            status=OptimizationStatus.CONVERGED,
+            success=True,
+            message="fixture",
+            n_iterations=1,
+            counts=EvaluationCounts(),
+            initial_point=point,
+            initial_objective_value=value,
+        )
+
+    problem = OptimizationProblem(
+        objective,
+        [[0.5]],
+        Bounds([0.0], [1.0]),
+        NonlinearConstraints(inequality=inequality),
+        evaluation_budget=EvaluationBudget(total=10),
+    )
+    result = solve(problem, solver)
+    assert calls[0] == 3
+    assert result.counts.objective == 3
+    assert result.counts.constraints == 4
+    assert result.feasible is False
+    assert not result.success
+    assert result.status is OptimizationStatus.INFEASIBLE
 
 
 def test_sampling_qualifies_its_selected_row_without_a_new_constraint_row() -> None:
