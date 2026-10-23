@@ -32,7 +32,7 @@ from designopt.point.methods.pareto_search import (
     nondominated_mask,
     pareto_search,
 )
-from designopt.point.problem import Bounds
+from designopt.point.problem import Bounds, EvaluationBudget
 from designopt.point.results import OptimizationStatus
 
 
@@ -263,6 +263,88 @@ def test_empty_pareto_archive_preserves_callback_stop() -> None:
     assert result.status is OptimizationStatus.STOPPED
     assert not result.success
     assert not result.feasible
+
+
+def _budgeted_pareto_problem(
+    total: int, constraints: NonlinearConstraints | None = None
+) -> OptimizationProblem:
+    """Return the two-objective problem on [-2, 2] with a total callback-row budget."""
+    return OptimizationProblem.from_bounds(
+        _two_objectives,
+        [[0.0]],
+        [-2.0],
+        [2.0],
+        constraints=constraints,
+        evaluation_budget=EvaluationBudget(total=total),
+    )
+
+
+def test_zero_budget_pareto_search_returns_the_initial_population_without_values() -> None:
+    """A denied initial population gives MAX_EVALUATIONS, an empty archive, and no feasibility.
+
+    No design was evaluated, so the result holds the projected initial population without
+    objective columns or residuals, and ``feasible`` is None.
+    """
+    result = pareto_search(
+        _budgeted_pareto_problem(0),
+        options=ParetoSearchOptions(population_size=4, max_iterations=3, rng=7),
+    )
+    assert result.status is OptimizationStatus.MAX_EVALUATIONS
+    assert not result.success and not result.converged
+    assert result.feasible is None
+    assert result.pareto_designs.shape == (0, 1)
+    assert result.final_population.shape == (4, 1)
+    assert_allclose(result.final_population[0], [0.0], atol=0.0)
+    assert result.final_population_objectives.shape == (4, 0)
+    assert result.final_population_constraints is None
+    assert result.n_iterations == 0
+    assert result.counts.objective == 0
+
+
+def test_denied_offspring_batch_keeps_the_last_completed_archive() -> None:
+    """A budget that admits only the initial population stops before the first generation.
+
+    Four rows pay for the initial population of the unconstrained problem. The first offspring
+    batch does not fit, so the run returns MAX_EVALUATIONS with the initial population and its
+    archive. Without constraints the final check needs no callback row, so the archive stays
+    qualified (``feasible`` True), but a budget stop is never a success.
+    """
+    result = pareto_search(
+        _budgeted_pareto_problem(4),
+        options=ParetoSearchOptions(population_size=4, max_iterations=3, rng=7),
+    )
+    assert result.status is OptimizationStatus.MAX_EVALUATIONS
+    assert result.solver_status is OptimizationStatus.MAX_EVALUATIONS
+    assert not result.success
+    assert result.n_iterations == 0
+    assert result.history == ()
+    assert result.feasible is True
+    assert result.final_population_objectives.shape == (4, 2)
+    assert result.counts.objective == 4
+
+
+def test_denied_final_archive_check_leaves_feasibility_unavailable() -> None:
+    """A budget that denies the final archive check keeps the loop status in solver_status.
+
+    Every population batch costs four objective rows and four constraint rows. Sixteen rows pay
+    for the initial population and one generation, so the final check of the archive does not
+    fit. The archive keeps its unchecked rows, ``feasible`` is None, ``status`` is
+    MAX_EVALUATIONS, and ``solver_status`` keeps MAX_ITERATIONS, the loop termination.
+    """
+    problem = _budgeted_pareto_problem(
+        16, NonlinearConstraints(inequality=lambda points: points[:, :1] - 10.0)
+    )
+    result = pareto_search(
+        problem, options=ParetoSearchOptions(population_size=4, max_iterations=1, rng=7)
+    )
+    assert result.status is OptimizationStatus.MAX_EVALUATIONS
+    assert result.solver_status is OptimizationStatus.MAX_ITERATIONS
+    assert not result.qualification_available
+    assert result.feasible is None
+    assert not result.success and not result.converged
+    assert result.pareto_designs.shape[0] > 0
+    assert result.n_iterations == 1
+    assert result.counts.constraints == 8
 
 
 def test_final_pareto_check_removes_designs_rejected_by_changed_model() -> None:
